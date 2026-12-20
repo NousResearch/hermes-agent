@@ -3,7 +3,7 @@ value-setter methods (mixed into ``CuaDriverBackend``)."""
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from tools.computer_use.backend import ActionResult
 from tools.computer_use.cua_backend_parse import _parse_key_combo
@@ -24,6 +24,14 @@ def _refuse(action: str, message: str, **fields: Any) -> ActionResult:
 class _InputMixin:
     """Pointer / keyboard / value-setter actions against the sticky target."""
 
+    if TYPE_CHECKING:
+        _session: Any
+        _active_pid: Optional[int]
+        _active_window_id: Optional[int]
+
+        def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult: ...
+        def _action(self, *args: Any, **kwargs: Any) -> ActionResult: ...
+
     def _target_args(self, action: str, *, need_window: bool = False) -> tuple[Optional[ActionResult], dict[str, Any]]:
         """``(refusal, base args)`` for an input action against the sticky target."""
         if self._active_pid is None or (need_window and self._active_window_id is None):
@@ -38,7 +46,11 @@ class _InputMixin:
             if extra is not None:
                 if self._active_window_id is None:
                     return _refuse(tool, f"No active window_id for {what}.")
-                args.update(extra() if callable(extra) else extra, window_id=self._active_window_id)
+                if isinstance(extra, dict):
+                    args.update(extra)
+                elif callable(extra):
+                    args.update(extra())
+                args["window_id"] = self._active_window_id
                 return None
         return _refuse(tool, missing_msg) if missing_msg else None
 

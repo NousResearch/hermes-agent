@@ -7,7 +7,7 @@
  * reveals what, at which width) comes from the browser and e2e runs; this suite pins the
  * shell-dependent seams so a redesign change cannot silently drop a plugin surface.
  */
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -23,6 +23,7 @@ import { host } from '@/sdk'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $shellChoice } from '@/store/shell-variant'
 import { makeSessionInfo } from '@/test/session-info'
+import { type ThemeContextValue, ThemeProvider, useTheme } from '@/themes/context'
 
 import { SimplifiedGlobalNav } from '../app/chat/sidebar/simplified-global-nav'
 import { SimplifiedSessionList } from '../app/chat/sidebar/simplified-session-list'
@@ -53,6 +54,7 @@ afterEach(() => {
   $shellChoice.set(null)
   setInterfaceMode('advanced')
   $widthClass.set('wide')
+  delete window.document.documentElement.dataset.customSkin
 })
 
 const markers = (area: string) => screen.queryAllByTestId(`probe-${area}`)
@@ -229,7 +231,8 @@ describe.each([
           </MemoryRouter>
         )
 
-        const labels = within(screen.getByRole('navigation'))
+        const core = screen.getByRole('navigation').querySelector('[data-slot="rail-core"]') as HTMLElement
+        const labels = within(core)
           .getAllByRole('button')
           .map(button => button.getAttribute('aria-label'))
 
@@ -243,8 +246,53 @@ describe.each([
     // all in Simple mode while the bar preference rests hidden. Pinned as current behaviour by the
     // browser/e2e matrix, not asserted here until the home is decided.
     it.todo('status bar contributions have a decided home in the redesign')
-    // OPEN DECISION (theme fidelity): a contributed theme lists in both shells, but the redesign
-    // paints its own tokens over theme CSS aimed at classic markup.
-    it.todo('contributed themes paint the redesign as they paint classic')
   })
+})
+
+// A contributed theme is a DesktopTheme: both shells must paint it from the same seeds. The
+// redesign adds its own surface roles, but they now read the active theme's palette through
+// [data-custom-skin] instead of Portal's navy, so a contributed theme looks like itself in either
+// shell. (This was the "theme fidelity" open decision.)
+it('paints a contributed theme from its own palette in both shells', () => {
+  const painted = [false, true].map(portal => {
+    $shellChoice.set(portal)
+
+    let api: ThemeContextValue | null = null
+
+    function Probe() {
+      api = useTheme()
+
+      return null
+    }
+
+    render(
+      <ThemeProvider>
+        <Probe />
+      </ThemeProvider>
+    )
+    act(() => api!.setMode('dark'))
+    act(() => api!.setTheme('contract-probe'))
+
+    const root = window.document.documentElement
+    const result = {
+      theme: root.dataset.hermesTheme,
+      custom: root.hasAttribute('data-custom-skin'),
+      background: root.style.getPropertyValue('--theme-background-seed'),
+      foreground: root.style.getPropertyValue('--theme-foreground'),
+      primary: root.style.getPropertyValue('--theme-primary')
+    }
+
+    cleanup()
+
+    return result
+  })
+
+  const [classic, redesign] = painted
+
+  // The switch keys on the theme, not the shell: a non-Portal theme gets it in classic too (where it
+  // is inert), and both shells resolve the same seed values from the contributed palette.
+  expect(classic).toMatchObject({ theme: 'contract-probe', custom: true, background: '#101014' })
+  expect(redesign).toMatchObject({ theme: 'contract-probe', custom: true, background: '#101014' })
+  expect(redesign!.foreground).toBe(classic!.foreground)
+  expect(redesign!.primary).toBe(classic!.primary)
 })

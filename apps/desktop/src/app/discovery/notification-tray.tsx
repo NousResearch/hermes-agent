@@ -9,8 +9,15 @@ import { Codicon } from '@/components/ui/codicon'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
+import {
+  $pendingTrayNoticeExperiment,
+  clearFailedFreeTierNoticeExperiments,
+  evaluateFreeTierNoticeExperiments
+} from '@/store/free-tier-notices'
+import { $globalNavEffectiveWidth, globalNavProgress } from '@/store/global-nav'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
 
+import { $widthClass } from '../redesign/breakpoints'
 import { useRailMenuCollisionPadding } from '../redesign/portal-status-menu'
 import { NEW_CHAT_ROUTE } from '../routes'
 
@@ -33,11 +40,37 @@ export function NotificationBell() {
   const unseen = useStore(notificationTray.$unseen)
   const renameReopenable = useStore($renameSplashReopenable)
   const firstTimeReopenable = useStore($firstTimeSplashReopenable)
+  const width = useStore($globalNavEffectiveWidth)
+  const compact = useStore($widthClass) === 'compact'
+  const collapsed = globalNavProgress(width) === 0 || compact
   const [open, setOpen] = useState(false)
-  // What was new when the tray opened: seeing it clears the bell, not the cards' marks.
   const [newOnOpen, setNewOnOpen] = useState(NOTHING_UNSEEN)
   const collisionPadding = useRailMenuCollisionPadding()
   useEffect(() => setOpen(false), [pathname, search])
+  const pendingTrayExperiment = useStore($pendingTrayNoticeExperiment)
+  useEffect(() => {
+    if (open && pendingTrayExperiment) {
+      void evaluateFreeTierNoticeExperiments('tray')
+    }
+  }, [open, pendingTrayExperiment])
+  // Gated tray notices can resolve while the popover is already open: mark them seen
+  // and keep their "New" badge visible until the popover closes.
+  useEffect(() => {
+    if (!open || unseen.size === 0) {
+      return
+    }
+
+    setNewOnOpen(prev => {
+      const merged = new Set(prev)
+
+      for (const id of unseen) {
+        merged.add(id)
+      }
+
+      return merged
+    })
+    notificationTray.markAllSeen()
+  }, [open, unseen])
   // A card that takes the person elsewhere (the splash, an update) keeps focus there on close.
   const handedOff = useRef(false)
   const trayRef = useRef<HTMLDivElement>(null)
@@ -49,13 +82,13 @@ export function NotificationBell() {
 
   const onOpenChange = (next: boolean) => {
     if (next) {
+      clearFailedFreeTierNoticeExperiments()
       setNewOnOpen(notificationTray.$unseen.get())
       notificationTray.markAllSeen()
     }
 
     setOpen(next)
   }
-
   // The row leaves with its ×, which held focus: the tray takes it, so the keyboard stays inside.
   const clearItem = (id: string) => {
     notificationTray.clear(id)
@@ -73,22 +106,31 @@ export function NotificationBell() {
       ? reopenFirstTimeSplash
       : null
 
+  const trigger = (
+    <button
+      aria-description={hasNews ? copy.tray.unseen : undefined}
+      aria-label={copy.tray.title}
+      className="portal-nav-row"
+      data-nav-spot="notifications"
+      type="button"
+    >
+      <span aria-hidden className="portal-nav-row-icon">
+        <Codicon name="bell" />
+        {hasNews && <span aria-hidden data-slot="rail-alert" data-tone="news" />}
+      </span>
+      <span className="portal-nav-row-label">{copy.tray.title}</span>
+      {unseen.size > 0 && (
+        <span aria-hidden className="portal-nav-row-count" data-slot="nav-unread-count">
+          {unseen.size}
+        </span>
+      )}
+    </button>
+  )
+
   return (
     <Popover onOpenChange={onOpenChange} open={open}>
-      <Tip label={copy.tray.title} placement="left-rail">
-        <PopoverTrigger asChild>
-          <Button
-            aria-description={hasNews ? copy.tray.unseen : undefined}
-            aria-label={copy.tray.title}
-            className="portal-chrome-button"
-            data-nav-spot="notifications"
-            size="icon"
-            variant="ghost"
-          >
-            <Codicon name="bell" />
-            {hasNews && <span aria-hidden data-slot="rail-alert" data-tone="news" />}
-          </Button>
-        </PopoverTrigger>
+      <Tip disabled={!collapsed} label={copy.tray.title} placement="left-rail">
+        <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       </Tip>
       <PopoverContent
         align="end"
@@ -124,6 +166,14 @@ export function NotificationBell() {
         )}
         {(openIntroduction || hasUnseenListed) && (
           <div className="discovery-welcome-actions">
+            {hasUnseenListed && (
+              <Button
+                onClick={() => setNewOnOpen(NOTHING_UNSEEN)}
+                variant="secondary"
+              >
+                {copy.tray.markAllRead}
+              </Button>
+            )}
             {openIntroduction && (
               <Button
                 className="discovery-welcome-action"
@@ -134,14 +184,6 @@ export function NotificationBell() {
                 }}
               >
                 {copy.tray.openIntroduction}
-              </Button>
-            )}
-            {hasUnseenListed && (
-              <Button
-                onClick={() => setNewOnOpen(NOTHING_UNSEEN)}
-                variant="secondary"
-              >
-                {copy.tray.markAllRead}
               </Button>
             )}
           </div>

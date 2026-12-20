@@ -210,7 +210,7 @@ def test_root_container_teardown_hands_every_sandbox_mount_back_before_removal(
     _assert_strip(strip, sandbox, caps)
     if scenario == "chown-timeout":  # the CLI is killed; the named throwaway must not run on
         name = chowns[0][0][chowns[0][0].index("--name") + 1]
-        assert name.startswith("hermes-handback-fake-cid-") and [docker_env.find_docker(), "rm", "-f", name] in [
+        assert name.startswith("hermes-handback-fake-cid-") and [docker_env.find_docker(), "rm", "-f", "-v", name] in [
             argv for argv, _ in calls], calls
         assert calls.index((chowns[0][0], chowns[0][1])) < calls.index((strip, b""))  # a timeout never skips it
         return

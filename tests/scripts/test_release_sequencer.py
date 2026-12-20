@@ -86,11 +86,13 @@ def test_unstarted_claim_waits_for_its_grace_period_before_burning():
     )
 
 
-def test_failed_run_retries_twice_before_burning():
+def test_only_an_infrastructure_red_reruns_and_only_once():
     from scripts.releases.sequencer import classify_runs, retry_due
 
     failed = {"id": 42, "status": "completed", "conclusion": "failure", "run_attempt": 1}
-    state, retry = classify_runs([failed])
+    # A real red (a build that failed its own work) never reruns the graph.
+    assert classify_runs([failed]) == ("burned", None)
+    state, retry = classify_runs([failed], infra=True)
     assert state == "running"
     assert retry is not None
     assert retry_due([{"version": "0.21.5", "state": state, "retry": retry}]) == [{
@@ -102,15 +104,21 @@ def test_failed_run_retries_twice_before_burning():
         {"version": "0.21.5", "state": state, "retry": retry},
         {"version": "0.21.6", "state": state, "retry": newer},
     ]) == [{"version": "0.21.5", "run_id": 42, "attempt": 2}]
+    # One rerun: the second infra red burns the attempt.
     failed["run_attempt"] = 2
-    state, retry = classify_runs([failed])
-    assert retry_due([{"version": "0.21.5", "state": state, "retry": retry}])[0]["attempt"] == 3
-    failed["run_attempt"] = 3
-    assert classify_runs([failed]) == ("burned", None)
+    assert classify_runs([failed], infra=True) == ("burned", None)
 
 
-@pytest.mark.parametrize(("attempt", "reruns"), [(1, True), (3, False)])
-def test_the_pass_that_observes_a_failure_reruns_it_unless_burned(attempt, reruns):
+BUILD_JOB = "Build signed release candidates (darwin-arm64) / bundled darwin-arm64 (darwin-arm64, mac)"
+
+
+@pytest.mark.parametrize(("attempt", "step", "log", "reruns"), [
+    (1, "Run ./.github/actions/setup-pm", "", True),
+    (1, "Stage macOS packages and feed inputs to R2", "TimeoutError: [Errno 60] Operation timed out", True),
+    (1, "Build and package", "error TS2304: Cannot find name", False),
+    (2, "Run ./.github/actions/setup-pm", "", False),
+])
+def test_the_pass_that_observes_a_failure_reruns_it_once_only_for_infra(attempt, step, log, reruns, tmp_path):
     """No cron re-wakes the reconciler, so the failure event's own pass must rerun."""
     from datetime import datetime, timezone
 
@@ -124,7 +132,10 @@ def test_the_pass_that_observes_a_failure_reruns_it_unless_burned(attempt, rerun
         "updated_at": datetime.now(UTC).isoformat(),
         "head_branch": "rc.1-v0.21.5", "head_sha": commit,
     }
-    discover_run = _discover_run(tags, workflow_runs=[failed])
+    rows = [{"name": BUILD_JOB, "conclusion": "failure", "id": 7, "html_url": "https://example.test/job/7",
+             "steps": [{"name": "Set up job", "conclusion": "success"}, {"name": step, "conclusion": "failure"}]},
+            {"name": "Stable release is green", "conclusion": "failure", "id": 8, "steps": []}]
+    discover_run = _discover_run(tags, workflow_runs=[failed], jobs=rows)
     posted = []
 
     def run(argv):
@@ -135,8 +146,11 @@ def test_the_pass_that_observes_a_failure_reruns_it_unless_burned(attempt, rerun
             return json.dumps({"id": 42, "run_attempt": attempt + 1, "status": "queued"})
         return discover_run(argv)
 
-    steps = reconcile({"GITHUB_REPOSITORY": "example/project"}, run=run,
-                      read_head=lambda: None, advance_head=lambda record: None)
+    output = tmp_path / "output"
+    output.touch()
+    steps = reconcile({"GITHUB_REPOSITORY": "example/project", "GITHUB_OUTPUT": str(output)}, run=run,
+                      read_log=lambda job_id: log, read_head=lambda: None, advance_head=lambda record: None)
+    assert not output.read_text()
     if reruns:
         assert posted == ["repos/example/project/actions/runs/42/rerun-failed-jobs"]
         assert steps == [{"retry": "0.21.5", "attempt": 2}]
@@ -236,8 +250,10 @@ def _final_message(version, attempt, commit, *, release_id, epoch=1_790_000_000)
     }
 
 
-def _discover_run(tags, releases=(), workflow_runs=()):
+def _discover_run(tags, releases=(), workflow_runs=(), jobs=()):
     def run(argv):
+        if argv[:3] == ["gh", "api", "--paginate"] and "/jobs?filter=latest" in argv[3]:
+            return "".join(json.dumps(row) + "\n" for row in jobs)
         if argv[:2] == ["git", "fetch"]:
             return ""
         if argv[:3] == ["git", "ls-remote", "--tags"]:
@@ -258,7 +274,11 @@ def _discover_run(tags, releases=(), workflow_runs=()):
         if argv[:4] == ["gh", "api", "--paginate", "--slurp"]:
             if "/releases?" in argv[-1]:
                 return json.dumps([list(releases)])
-            return json.dumps([{"workflow_runs": list(workflow_runs)}])
+            # The fields GitHub lists on every dispatched controller run (a row without a
+            # run-name on the claim tag is a run from before the controller moved).
+            return json.dumps([{"workflow_runs": [
+                {"event": "workflow_dispatch", "path": ".github/workflows/stable-release.yml",
+                 "created_at": "2026-10-01T00:00:00Z", **row} for row in workflow_runs]}])
         raise AssertionError(argv)
 
     return run
@@ -431,7 +451,9 @@ def _sequencer_fixture(*versions, manifest_digest, docker_digest="sha256:" + "b"
         else:
             workflow_runs.append({"id": 100 + index, "run_attempt": 1, "status": "completed",
                                   "conclusion": "success", "head_branch": claim_tag,
-                                  "head_sha": commit})
+                                  "head_sha": commit, "event": "workflow_dispatch",
+                                  "path": ".github/workflows/stable-release.yml",
+                                  "created_at": "2026-10-01T00:00:00Z"})
         releases.append({
             "id": index, "tag_name": claim_tag if drafts_on_claim_tag or not final_tags else tag,
             "draft": True, "prerelease": False, "published_at": None,
@@ -515,7 +537,7 @@ def _sequencer_fixture(*versions, manifest_digest, docker_digest="sha256:" + "b"
     return tags, releases, run
 
 
-def test_reconcile_discovers_custody_flips_then_advances_oldest_first():
+def test_reconcile_discovers_custody_flips_then_advances_oldest_first(tmp_path):
     from scripts.releases.sequencer import reconcile
 
     manifest_digest = hashlib.sha256(b"m").hexdigest()
@@ -532,8 +554,9 @@ def test_reconcile_discovers_custody_flips_then_advances_oldest_first():
         events.append(("advance", record["tag"]))
         head[0] = record["version"]
 
+    output = tmp_path / "output"
     steps = reconcile(
-        {"GITHUB_REPOSITORY": "example/project", "REQUESTED_VERSION": "0.21.6"},
+        {"GITHUB_REPOSITORY": "example/project", "REQUESTED_VERSION": "0.21.6", "GITHUB_OUTPUT": str(output)},
         run=run, read_head=lambda: head[0], advance_head=advance,
         read_archive=read_archive,
     )
@@ -545,6 +568,7 @@ def test_reconcile_discovers_custody_flips_then_advances_oldest_first():
     assert events == [
         ("advance", "v0.21.5"), ("advance", "v0.21.6"),
     ]
+    assert output.read_text().splitlines() == ["check-canary=true"]
     # Each pass hashes the manifest from its own attempt archive path.
     assert archive_keys == [
         "releases/tag/rc.1-v0.21.5/release-candidates.json",
@@ -725,6 +749,48 @@ def test_store_reconciliation_finds_the_newest_matching_published_submission(mon
     assert api.mode == "Immediate" and api.commits == 1
 
 
+def test_store_reconciliation_stops_at_a_draft_an_abandoned_earlier_attempt_owns(monkeypatch):
+    """0.21.7's rc.1 uploaded the pending draft and was abandoned; rc.2 was abandoned too, so the
+    one-record-per-version view keeps only rc.2. The draft still has an unpublished owner."""
+    from scripts.releases import channel_releases, docker, sequencer, store
+    from tests.scripts.test_release_store import STORE_FILE, _Api
+
+    newest_file = "Store-HermesBundled-2026.7000.1.0-win.msixbundle"
+    manifests = {
+        f"releases/tag/rc.1-v{version}/release-candidates.json":
+            json.dumps({"files": [{"path": filename}]}).encode()
+        for version, filename in [("0.21.5", STORE_FILE), ("0.21.6", newest_file)]
+    }
+    tags, releases, run = _sequencer_fixture("0.21.5", "0.21.6", manifest_digest=None)
+    for version, raw in zip(("0.21.5", "0.21.6"), manifests.values()):
+        tags[f"v{version}"][2]["candidateManifestSha256"] = hashlib.sha256(raw).hexdigest()
+    for attempt, claim_object, marker_object in ((1, "c", "e"), (2, "d", "f")):
+        tags[f"rc.{attempt}-v0.21.7"] = (claim_object * 40, "a" * 40, _claim_message("0.21.7", attempt, "a" * 40))
+        tags[f"abandoned-rc.{attempt}-v0.21.7"] = (marker_object * 40, "a" * 40, {})
+    manifests["releases/stable/release-candidates.json"] = manifests["releases/tag/rc.1-v0.21.6/release-candidates.json"]
+    for row in releases:
+        row.update(draft=False, published_at="2026-09-22T01:00:00Z")
+    api = _Api(status="PendingCommit", files=["Store-HermesBundled-2026.7100.1.0-win.msixbundle"],
+               claim_tag="rc.1-v0.21.7")
+    seen = []
+    release_from_env = store.release_from_env
+
+    def release_store(env, manifest):
+        seen.append(store.store_bundle(manifest))
+        return release_from_env(env, manifest, run=api)
+
+    monkeypatch.setattr(store, "release_from_env", release_store)
+    monkeypatch.setattr(channel_releases, "stable_head_version", lambda _env: "0.21.6")
+    monkeypatch.setattr(docker, "stable_alias_digest", lambda: "sha256:" + "b" * 64)
+    monkeypatch.setattr(docker, "stable_desktop_alias_behind", lambda _tag: False)
+    env = {"GITHUB_REPOSITORY": "example/project", "MS_STORE_PRODUCT_ID": "9NTEST",
+           "MS_STORE_TENANT_ID": "T", "MS_STORE_CLIENT_ID": "C", "MS_STORE_CLIENT_SECRET": "S"}
+    assert sequencer.reconcile(
+        env, run=run, read_head=lambda: "0.21.6", read_archive=manifests.__getitem__) == []
+    assert seen == [newest_file]
+    assert api.commits == 0
+
+
 def _registry(monkeypatch, images: dict[str, str]) -> dict[str, str]:
     """A fake image registry behind docker._inspect: tag -> digest, a missing tag fails like the CLI."""
     from scripts.releases import docker
@@ -802,6 +868,28 @@ def test_a_head_whose_advance_stopped_after_the_head_moved_finishes_it(monkeypat
     assert len(events) == 2
 
 
+def test_canary_check_survives_failed_verification_after_stable_moved(monkeypatch, tmp_path):
+    from scripts.releases import sequencer
+
+    _, run, read_archive, events = _unfinished_head_fixture(monkeypatch, None, slim=OLD, desktop=OLD)
+    output = tmp_path / "output"
+    output.touch()
+    heads = iter(["0.21.5", None, "0.21.5"])
+    reconcile = sequencer.reconcile
+    monkeypatch.setattr(sequencer, "reconcile", lambda env: reconcile(
+        env, run=run, read_head=lambda: next(heads), read_archive=read_archive))
+    env = {"GITHUB_REPOSITORY": "example/project", "GITHUB_OUTPUT": str(output)}
+
+    with pytest.raises(ValueError, match="did not reach the planned version"):
+        sequencer.main([], env)
+    assert not output.read_text()
+    assert events == [("feed", "0.21.5"), ("aliases", "rc.1-v0.21.5", "v0.21.5")]
+
+    sequencer.main([], env)
+    assert len(events) == 2  # Recovery must not republish Stable.
+    assert output.read_text().splitlines() == ["check-canary=true"]
+
+
 def test_an_unreadable_attempt_desktop_image_does_not_abort_the_pass(monkeypatch):
     """Pointer and slim alias are current; the recovery check of stable-desktop then needs the
     attempt's -desktop image, and a registry error there proves nothing about the promotion.
@@ -823,15 +911,17 @@ def test_an_unreadable_attempt_desktop_image_does_not_abort_the_pass(monkeypatch
     assert events == []
 
 
-def test_an_unfinished_head_under_a_newer_release_repeats_only_its_desktop_advance(monkeypatch):
+def test_an_unfinished_head_under_a_newer_release_repeats_only_its_desktop_advance(monkeypatch, tmp_path):
     """A newer release already moved the aliases; repeating 0.21.5's whole advance would move them back."""
     from scripts.releases import sequencer
 
     _tags, run, read_archive, events = _unfinished_head_fixture(monkeypatch, b'{"tag":"v0.21.4"}\n')
-    env = {"GITHUB_REPOSITORY": "example/project"}
+    output = tmp_path / "output"
+    env = {"GITHUB_REPOSITORY": "example/project", "GITHUB_OUTPUT": str(output)}
 
     assert sequencer.reconcile(env, run=run, read_head=lambda: "0.21.6", read_archive=read_archive) == [
         {"finish": "0.21.5"}]
+    assert output.read_text().splitlines() == ["check-canary=true"]
     assert events == [("feed", "0.21.5")]
     assert sequencer.reconcile(env, run=run, read_head=lambda: "0.21.6", read_archive=read_archive) == []
     assert events == [("feed", "0.21.5")]
@@ -929,7 +1019,9 @@ def test_a_publish_that_died_before_the_retarget_is_repaired():
     assert steps == [{"advance": "0.21.5"}]
     assert events == [("advance", "v0.21.5")]
     assert releases[0]["tag_name"] == "v0.21.5" and releases[0]["draft"] is False
-    assert releases[0]["body"].startswith("> [!NOTE]\n> Published with waived test: `nix / nix flake check` (cache blip")
+    # The waiver note ends the notes (owner rule: never at the top).
+    note = releases[0]["body"].rsplit("\n\n", 1)[-1]
+    assert note.startswith("> [!NOTE]\n> Published with waived test: `nix / nix flake check` (cache blip"), note
 
 
 def test_a_release_that_skipped_bundles_ships_only_its_tag_release_and_docker_aliases(monkeypatch):
@@ -1237,3 +1329,107 @@ def test_reconcilers_bound_r2_time_and_warn_on_stalled_endpoint(monkeypatch, cap
         assert "::warning title=Microsoft Store::R2 GET /" in err and "-> 502: bad gateway." in err
     finally:
         close()
+
+
+def _published_store_records(versions_and_files):
+    manifests = {}
+    records = []
+    for version, filename in versions_and_files:
+        claim_tag = f"rc.1-v{version}"
+        raw = json.dumps({"files": [{"path": filename}]}).encode()
+        manifests[f"releases/tag/{claim_tag}/release-candidates.json"] = raw
+        records.append({
+            "state": "published",
+            "lanes": frozenset({"windows-store"}),
+            "version": version,
+            "tag": f"v{version}",
+            "claim_tag": claim_tag,
+            "candidate_manifest_sha256": hashlib.sha256(raw).hexdigest(),
+        })
+    return records, manifests
+
+
+def test_reconcile_store_reuses_token_and_pending_submission_across_published_fallback(monkeypatch):
+    from scripts.releases import sequencer, store
+    from tests.scripts.test_release_store import STORE_FILE, _Api
+
+    records, manifests = _published_store_records([
+        ("0.21.5", STORE_FILE),
+        ("0.21.6", "Store-HermesBundled-2026.7000.1.0-win.msixbundle"),
+        ("0.21.7", "Store-HermesBundled-2026.7001.1.0-win.msixbundle"),
+    ])
+    api = _Api(status="PendingCommit", files=[STORE_FILE])
+    release_from_env = store.release_from_env
+    monkeypatch.setattr(store, "release_from_env", lambda env, manifest: release_from_env(env, manifest, run=api))
+    env = {"MS_STORE_PRODUCT_ID": "9NTEST", "MS_STORE_TENANT_ID": "T",
+           "MS_STORE_CLIENT_ID": "C", "MS_STORE_CLIENT_SECRET": "S"}
+
+    sequencer._reconcile_store(env, records, manifests.__getitem__)
+
+    assert api.mode == "Immediate" and api.commits == 1
+    assert sum(1 for r in api.requests if r["url"].endswith("/token")) == 1
+    assert sum(1 for r in api.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 1
+    assert sum(1 for r in api.requests if r["method"] == "GET" and r["url"].endswith(f"/submissions/{api.pending}")) == 1
+
+
+def test_reconcile_store_stops_when_pending_draft_belongs_to_an_unpublished_claim(monkeypatch, capsys):
+    from scripts.releases import sequencer, store
+    from tests.scripts.test_release_store import STORE_FILE, _Api
+
+    records, manifests = _published_store_records([
+        ("0.21.4", "Store-HermesBundled-2026.6800.1.0-win.msixbundle"),
+        ("0.21.5", STORE_FILE),
+        ("0.21.6", "Store-HermesBundled-2026.7000.1.0-win.msixbundle"),
+    ])
+    records.append({
+        "state": "running",
+        "lanes": frozenset({"windows-store"}),
+        "version": "0.21.7",
+        "tag": "v0.21.7",
+        "claim_tag": "rc.1-v0.21.7",
+        "candidate_manifest_sha256": None,
+    })
+    api = _Api(
+        status="PendingCommit",
+        files=["Store-HermesBundled-2026.7100.1.0-win.msixbundle"],
+        claim_tag="rc.1-v0.21.7",
+    )
+    release_from_env = store.release_from_env
+    monkeypatch.setattr(store, "release_from_env", lambda env, manifest: release_from_env(env, manifest, run=api))
+    read_keys = []
+
+    def read_archive(key):
+        read_keys.append(key)
+        return manifests[key]
+
+    env = {"MS_STORE_PRODUCT_ID": "9NTEST", "MS_STORE_TENANT_ID": "T",
+           "MS_STORE_CLIENT_ID": "C", "MS_STORE_CLIENT_SECRET": "S"}
+
+    sequencer._reconcile_store(env, records, read_archive)
+
+    assert api.commits == 0
+    assert read_keys == ["releases/tag/rc.1-v0.21.6/release-candidates.json"]
+    assert sum(1 for r in api.requests if r["url"].endswith("/token")) == 1
+    assert sum(1 for r in api.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 1
+    assert capsys.readouterr().out.count("::warning title=Microsoft Store::") == 1
+
+
+def test_reconcile_store_walks_older_published_when_pending_claim_is_also_published(monkeypatch):
+    from scripts.releases import sequencer, store
+    from tests.scripts.test_release_store import STORE_FILE, _Api
+
+    records, manifests = _published_store_records([
+        ("0.21.5", STORE_FILE),
+        ("0.21.6", "Store-HermesBundled-2026.7000.1.0-win.msixbundle"),
+    ])
+    api = _Api(status="PendingCommit", files=[STORE_FILE], claim_tag="rc.1-v0.21.5")
+    release_from_env = store.release_from_env
+    monkeypatch.setattr(store, "release_from_env", lambda env, manifest: release_from_env(env, manifest, run=api))
+    env = {"MS_STORE_PRODUCT_ID": "9NTEST", "MS_STORE_TENANT_ID": "T",
+           "MS_STORE_CLIENT_ID": "C", "MS_STORE_CLIENT_SECRET": "S"}
+
+    sequencer._reconcile_store(env, records, manifests.__getitem__)
+
+    assert api.mode == "Immediate" and api.commits == 1
+    assert sum(1 for r in api.requests if r["url"].endswith("/token")) == 1
+    assert sum(1 for r in api.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 1

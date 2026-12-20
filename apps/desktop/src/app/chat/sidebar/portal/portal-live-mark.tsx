@@ -1,34 +1,57 @@
-import { sessionDotLabel, SessionStatusDotView } from '@/app/chat/session-status-dot'
-import { GlyphSpinner } from '@/components/ui/glyph-spinner'
+import { useMemo } from 'react'
+
+import { sessionDotLabel } from '@/app/chat/session-status-dot'
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { useI18n } from '@/i18n'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
   $sessionDotStateById,
-  dominantLiveDotState,
-  type LiveSessionDotState,
+  type CollapsedLiveSummary,
+  hasLiveTurn,
   type SessionDotState,
-  showsRunningArc
+  summarizeLiveDotStates
 } from '@/store/session-dot-state'
 
-export function useCollapsedLiveState(
-  open: boolean,
-  sessions: readonly { id: string }[]
-): { state: LiveSessionDotState | null; workingAttr: 'true' | undefined } {
-  const state = useStoreSelector($sessionDotStateById, states =>
-    open ? null : dominantLiveDotState(sessions, states)
-  )
-
-  return { state, workingAttr: state ? 'true' : undefined }
+const EMPTY_SUMMARY: CollapsedLiveSummary = {
+  dominant: null,
+  needsInput: 0,
+  running: 0,
+  working: 0
 }
 
-export function PortalCollapsedRunningArc({ state }: { state: LiveSessionDotState | null }) {
-  if (!state || !showsRunningArc(state)) {
-    return null
+function encodeSummary(summary: CollapsedLiveSummary): string {
+  return summary.dominant ? `${summary.dominant}|${summary.needsInput}|${summary.working}|${summary.running}` : ''
+}
+
+function decodeSummary(encoded: string): CollapsedLiveSummary {
+  if (!encoded) {
+    return EMPTY_SUMMARY
   }
 
-  return <span aria-hidden="true" className="arc-border arc-row" />
+  const [dominant, needsInput, working, running] = encoded.split('|')
+
+  return {
+    dominant: dominant as CollapsedLiveSummary['dominant'],
+    needsInput: Number(needsInput),
+    running: Number(running),
+    working: Number(working)
+  }
 }
+
+export function useCollapsedLiveSummary(
+  open: boolean,
+  sessions: readonly { id: string }[]
+): { summary: CollapsedLiveSummary; workingAttr: 'true' | undefined } {
+  const encoded = useStoreSelector($sessionDotStateById, states =>
+    open ? '' : encodeSummary(summarizeLiveDotStates(sessions, states))
+  )
+
+  const summary = useMemo(() => decodeSummary(encoded), [encoded])
+
+  return { summary, workingAttr: summary.dominant ? 'true' : undefined }
+}
+
 
 interface PortalRowMarkProps {
   state: SessionDotState
@@ -38,42 +61,65 @@ interface PortalRowMarkProps {
   className?: string
 }
 
-/** The portal sidebar's leading mark for a resolved state, shared by chat rows and folded headers so
- *  the two can't drift apart: the quiet settled dot, the braille spinner while a turn runs, and
- *  `SessionStatusDot`'s dot (its labels included) for every other state. */
+/** The portal sidebar's leading mark for a resolved state. All glyphs are decorative
+ *  (`aria-hidden="true"`); the semantic state lives in the row's accessible name. */
 export function PortalRowMark({ state, slot, color, className }: PortalRowMarkProps) {
-  const { t } = useI18n()
   const markClassName = cn('portal-row-mark', className)
 
+  // A settled row draws no dot unless the user picked a session color; the empty mark keeps
+  // the title inset (HADESK-443).
   if (state === 'idle') {
     return (
-      <span aria-hidden className={markClassName} data-slot={slot} data-state="idle">
+      <span aria-hidden="true" className={markClassName} data-slot={slot} data-state="idle">
+        {color ? (
+          <span>
+            <span style={{ backgroundColor: color }} />
+          </span>
+        ) : null}
+      </span>
+    )
+  }
+
+  if (state === 'draft') {
+    return (
+      <span aria-hidden="true" className={markClassName} data-slot={slot} data-state="draft">
         <span>
-          <span style={color ? { backgroundColor: color } : undefined} />
+          <span />
         </span>
       </span>
     )
   }
 
-  if (state === 'working') {
-    return (
-      <span className={markClassName} data-slot={slot} data-state="working">
-        <GlyphSpinner
-          ariaLabel={sessionDotLabel('working', t.sidebar.row)}
-          className="portal-row-spinner"
-          spinner="braille"
-        />
-      </span>
-    )
-  }
-
   return (
-    <span className={markClassName} data-slot={slot} data-state={state}>
-      <SessionStatusDotView state={state} />
+    <span aria-hidden="true" className={markClassName} data-slot={slot} data-state={state}>
+      <PortalStatusGlyph state={state} />
     </span>
   )
 }
 
-export function PortalCollapsedLiveMark({ state }: { state: LiveSessionDotState | null }) {
-  return state ? <PortalRowMark className="portal-collapsed-live-mark" slot="collapsed-live-status" state={state} /> : null
+function usePortalTabDotState(storedSessionId: null | string): SessionDotState {
+  return useStoreSelector($sessionDotStateById, states =>
+    storedSessionId ? (states[storedSessionId] ?? 'idle') : 'idle'
+  )
+}
+
+/** A Portal chat tab's leading mark: the same glyph a sidebar row draws while
+ *  the conversation is live — running (incl. stalled, background, delegated)
+ *  or waiting on the user — or finished unread. Idle and draft tabs render
+ *  nothing, so the strip stays quiet (Figma 00 · Global). A canonical Bot
+ *  Chat's face is its lead instead (see `BotChatTabLead`). */
+export function PortalChatTabMark({ storedSessionId }: { storedSessionId: null | string }) {
+  const state = usePortalTabDotState(storedSessionId)
+
+  return hasLiveTurn(state) || state === 'unread' ? <PortalRowMark slot="session-status" state={state} /> : null
+}
+
+/** The spoken twin of `PortalChatTabMark`: what the tab draws as a decorative
+ *  glyph, it announces via `aria-describedby` (the strip supplies the node and
+ *  its id — see `PaneChrome.tabDescription`). Empty while the tab is quiet. */
+export function PortalChatTabStatus({ storedSessionId }: { storedSessionId: null | string }) {
+  const { t } = useI18n()
+  const state = usePortalTabDotState(storedSessionId)
+
+  return hasLiveTurn(state) || state === 'unread' ? sessionDotLabel(state, t.sidebar.row) : null
 }

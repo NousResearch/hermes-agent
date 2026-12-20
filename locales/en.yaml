@@ -20,9 +20,9 @@ approval:
     deny: "deny,no,reject,cancel,n"
     always: "always,approve always,always approve"
     session: "session,approve session,session approve"
-    confirm_once: "approve,approve once,once,yes,ok,confirm"
+    confirm_once: "approve,approve once,once,yes,y,ok,confirm"
     confirm_always: "always,always approve,remember"
-    confirm_cancel: "cancel,nevermind,no,deny"
+    confirm_cancel: "cancel,nevermind,no,n,deny"
 
   summary:
     denied: "You denied this {noun} — it did not run."
@@ -215,6 +215,8 @@ gateway:
     paused: "⏸ Goal paused: {goal}"
     no_resume: "No goal to resume."
     resumed: "▶ Goal resumed: {goal}\nContinuing now — I'll take the next step right away."
+    round_budget: "{turns} more turns before it pauses again."
+    continue_range: "/goal continue: N must be 1-{max} turns."
     invalid: "Invalid goal: {error}"
     set: "⊙ Goal set ({budget}-turn budget): {goal}\nI'll keep working until the goal is done, you pause/clear it, or the budget is exhausted.\nControls: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add requires an explicitly configured gateway admin (allow_admin_from for DMs, group_allow_admin_from for groups)."
@@ -291,7 +293,7 @@ gateway:
     level_disabled: "none (disabled)"
     scope_session: "session override"
     scope_global: "global config"
-    status: "🧠 **Reasoning Settings**\n\n**Effort:** `{level}`\n**Scope:** {scope}\n**Display:** {display}\n\n_Usage:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **Reasoning Settings**\n\n**Effort:** `{level}`\n**Scope:** {scope}\n**Display:** {display}\n\n_Usage:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "on ✓"
     display_off: "off"
     display_set_on: "🧠 ✓ Reasoning display: **ON**\nModel thinking will be shown before each response on **{platform}**."
@@ -314,6 +316,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp cancelled. MCP tools unchanged."
     always_followup: "ℹ️ Future `/reload mcp` calls will run without confirmation. Re-enable via `approvals.mcp_reload_confirm: true` in config.yaml."
+    always_save_failed: "⚠️ Could not save that preference, so `/reload mcp` will ask again next time. To silence it permanently, set `approvals.mcp_reload_confirm: false` in config.yaml."
     confirm_prompt: "⚠️ **Confirm /reload mcp**\n\nReloading MCP servers rebuilds the tool set for this session and **invalidates the provider prompt cache** — the next message will re-send full input tokens.  On long-context or high-reasoning models this can be expensive.\n\nChoose:\n• **Approve Once** — reload now\n• **Always Approve** — reload now and silence this prompt permanently\n• **Cancel** — leave MCP tools unchanged\n\n_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
     header: "🔄 **MCP Servers Reloaded**\n"
     reconnected: "♻️ Reconnected: {names}"
@@ -322,6 +325,7 @@ gateway:
     none_connected: "No MCP servers connected."
     tools_available: "\n🔧 {tools} tool(s) available from {servers} server(s)"
     failed: "❌ MCP reload failed: {error}"
+    not_connected: "⚠️ Did not connect: {names}"
   reload_skills:
     header: "🔄 **Skills Reloaded**\n"
     no_new: "No new skills detected."
@@ -479,6 +483,8 @@ gateway:
     state_yes: "Yes ⚡"
     state_no: "No"
     queued: "**Queued follow-ups:** {count}"
+    network_wait: "**Network wait recorded:** {since}; original limit {deadline}."
+    network_wait_interrupted: "**Unresolved turn:** network wait recorded at {since}."
     platforms: "**Connected Platforms:** {platforms}"
   discard:
     nothing: "Nothing to discard: this chat has no turn lost in a restart."
@@ -604,6 +610,7 @@ gateway:
   voice:
     enabled_voice_only: "Voice mode enabled.\nI'll reply with voice when you send voice messages.\nUse /voice tts to get voice replies for all messages."
     disabled_text: "Voice mode disabled. Text-only replies."
+    reply_failed: "Voice reply failed: {error}"
     tts_enabled: "Auto-TTS enabled.\nAll replies will include a voice message."
     status_mode: "Voice mode: {label}"
     status_channel: "Voice channel: #{channel}"
@@ -625,12 +632,16 @@ gateway:
     channel_deps_missing: "Voice dependencies are missing (PyNaCl / davey). Run: `{hint}`"
     channel_join_permissions: "Failed to join voice channel. Check bot permissions (Connect + Speak)."
     channel_joined: "Joined voice channel **{name}**.\nI'll speak my replies and listen to you. Use /voice leave to disconnect."
+    channel_pipeline_supervisor: "Voice pipeline: **realtime supervisor (grok)** — instant replies, real work delegated to Hermes."
+    channel_pipeline_classic: "Voice pipeline: **classic transcription** (record → STT → agent → TTS)."
     channel_not_joined: "Not in a voice channel."
     channel_left: "Left voice channel."
     transcript_echo: "**[Voice]** <@{user}>: {text}"
   yolo:
     disabled: "⚠️ YOLO mode **OFF** for this session — dangerous commands will require approval."
     enabled: "⚡ YOLO mode **ON** for this session — all commands auto-approved. Use with caution."
+    admin_only: "Only gateway admins can turn on YOLO mode."
+    shared_refused: "YOLO mode can't be turned on in a shared chat or thread — other members would inherit it. Use a DM."
   shared:
     fallback_model_suffix: " — fallback for `{primary}`"
     session_db_unavailable: "Session database not available."
@@ -739,6 +750,7 @@ gateway:
     no_credentials: "⚠️ I couldn't connect to the AI model service, so this message wasn't processed. Use /login to sign in again, or /model to pick a different model. If it keeps failing, run `hermes doctor` on the host."
     cron_session_read_only: "⚠️ This chat belongs to a scheduled job and only runs that job, so your message was not run. Start a new chat to send it."
     workspace_unavailable: "⚠️ This chat's working folder no longer exists ({path}), so your message was not run. Recreate the folder, or move the chat to another one (`/worktree new` in the CLI, Move to project in the desktop app), then send your message again."
+    workspace_recreated: "⚠️ This chat's worktree was gone, so Hermes made a new one at {path}. Uncommitted changes from the old one are not in it."
     launch_credentials_unavailable: "⚠️ This chat can't use the API key it was started with any more{detail}, so nothing can run in it. An open chat never switches to a different key on its own, so /retry fails the same way. Use /new to start a new chat on your current key."
 
   skills:
@@ -1268,6 +1280,7 @@ platform:
       ack_4: "Give me a sec."
       ack_5: "On it."
       left_inactivity: "Left voice channel (inactivity timeout)."
+      realtime_lost: "*Realtime voice lost — falling back to classic transcription.*"
     security:
       unauthorized_slash_alert: "⚠️ Unauthorized Discord slash attempt\nUser: {user_name} ({user_id})\nChannel: {chan_id} (guild {guild_id})\nCommand: {command_text}\nReason: {reason}"
     thread:
@@ -1559,6 +1572,8 @@ slash:
     model-runtime: "Toggle codex app-server runtime for OpenAI/Codex models"
     status-egress: "Show Docker egress proxy status"
     help-pages: "Browse all commands and skills (paginated)"
+    reload-mcp: "Reload MCP servers from config"
+    reload-skills: "Re-scan {home}/skills/ for new or removed skills"
   rewind:
     description: "Rewind to an earlier prompt to edit & resend it, or fork from there (Esc Esc)"
   approve:
@@ -2256,6 +2271,8 @@ cli:
     redirected_turn: "↪ Redirected current turn: '{preview}'"
     model_selection_failed: "✗ Model selection failed: {error}"
     auto_attached_image: "📎 Auto-attached image: {name}"
+    auto_attached_audio: "📎 Auto-attached audio: {name} ({duration})"
+    auto_attached_video: "📎 Auto-attached video: {name} ({duration})"
     detected_file: "📄 Detected file: {name}"
     images_attached_one: "📎 {count} image attached"
     images_attached_other: "📎 {count} images attached"
@@ -2339,6 +2356,31 @@ cli:
     label_recording: "  Recording: {value}"
     label_record_key: "  Record key: {shortcut}"
     label_requirements: "Requirements:"
+    realtime:
+      enabled_suffix: " — realtime (grok)"
+      auto_listen_hint: "Listening starts automatically — just talk"
+      record_key_hint: "{shortcut} to pause/resume listening"
+      start_failed: "Realtime voice failed to start: {error}"
+      connecting: "Connecting realtime voice (grok)..."
+      input_unavailable: "Voice input unavailable: {error}"
+      paused: "Realtime listening paused — {shortcut} to resume."
+      idle_paused: "No speech for a while — realtime listening paused ({shortcut} to resume)."
+      unsaid: "Not spoken (the voice chat ended while paused): {text}"
+      ready: "🎙 Realtime voice ready — just talk."
+      ready_hint: "({shortcut} pauses)"
+      reconnecting: "Realtime voice reconnecting…"
+      unavailable: "Realtime voice unavailable ({detail})."
+      configured_unavailable: "Realtime voice configured but unavailable: {detail}"
+      approval_spoken: "Hermes needs your approval in the terminal."
+      status_line: "  Realtime:  {state} — xAI grok S2S, brain: {brain}"
+      state_live: "{connection}, {listening}"
+      state_connected: "connected"
+      state_connecting: "connecting"
+      state_listening: "listening"
+      state_paused: "paused"
+      state_failed: "failed (classic fallback active)"
+      state_idle: "enabled (not active)"
+      brain_supervisor: "supervisor (grok chats, Hermes consults)"
 
   render:
     response_transformed: "[Response transformed after streaming]"
@@ -2397,6 +2439,7 @@ cli:
     process_goal_label: "background process"
     last_output: "last: {detail}"
     starting: "starting"
+    running: "running"
     exit_code: "exit {code}"
     verdict_killed: "killed"
     verdict_lost: "lost"
@@ -2422,6 +2465,17 @@ cli:
     secret_set: "Set"
     set_up: "Set up {name}"
     button_connect: "Connect"
+    button_install: "Install"
+    button_update: "Update"
+    button_enable: "Enable"
+    button_disable: "Disable"
+    button_remove: "Remove"
+    button_authorize: "Authorize"
+    launch_runs: "Runs: {target}"
+    launch_connects_to: "Connects to: {target}"
+    launch_previously: "Previously: {target}"
+    launch_working_dir: "Working dir: {cwd}"
+    launch_env: "Env: {vars}"
     button_cancel: "Cancel"
     button_continue: "Continue"
     press_enter_open: "Press Enter to open in browser"
@@ -2444,7 +2498,6 @@ cli:
     unrecognized_choice: "🟡 Unrecognized choice '{raw}'. /{command} cancelled."
     cancelled: "🟡 /{command} cancelled. {unchanged}"
     re_enable_hint: "   Re-enable via `approvals.{setting}: true` in config.yaml."
-    persist_opt_out_failed: "⚠️  Couldn't persist opt-out — {once_verb} once."
     persist_failed_proceeding: "⚠️  Couldn't persist opt-out — proceeding once."
     choice_prompt: "Choice [1/2/3]: "
     destructive_title: "⚠️  /{command} — destroys conversation state"
@@ -2597,13 +2650,14 @@ cli:
     provider_setup_incomplete: "Provider setup didn't complete. Run 'hermes model' to retry."
     unknown_toolsets: "Warning: Unknown toolsets: {names}"
     stdin_unusable: "\nError: stdin is not usable ({error}).\nThis can happen with certain Python installations (e.g. uv-managed cPython on macOS)\nwhere kqueue cannot register fd 0.\nTry reinstalling Python via pyenv or Homebrew, then re-run: hermes setup"
-    warning: "Warning: {warning}"
   chat:
     initializing_agent: "Initializing agent..."
     context_refs: "[@ context: {count} ref(s), {tokens} tokens]"
     context_injection_refused: "Context injection refused."
     skipped_unreadable_images: "⚠ skipped {count} unreadable image path(s)"
     attaching_images_natively: "📎 attaching {count} image(s) natively (model supports vision): {names}"
+    attaching_media_natively: "📎 sending {count} attachment(s) natively (model takes audio/video): {names}"
+    media_sent_as_path: "⚠ {name} sent as a file path instead: {reason}"
     new_message_interrupting: "⚡ New message detected, interrupting..."
     unknown_error: "Unknown error"
     continuous_voice_stopped: "Continuous voice mode stopped due to error."
@@ -2805,10 +2859,10 @@ cli:
       full_state_clamped: "clamped to 10 lines"
       effort_line: "Reasoning effort:  {level}"
       display_line: "Reasoning display: {display} ({full})"
-      usage: "Usage: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "Usage: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ Reasoning display: {headline} (saved)"
       display_off_note: "Note: reasoning display is OFF — run /reasoning show to see it."
-      valid_levels: "Valid levels: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "Valid levels: {levels}"
       valid_display: "Display:      show, hide"
       valid_scope: "Scope:        session-scoped by default, --global to persist"
       effort_set: "✓ Reasoning effort set to '{effort}' {scope}"
@@ -3363,8 +3417,6 @@ cli:
     choice_cancel: "Cancel"
     choice_cancel_hint: "leave MCP tools unchanged"
     unchanged: "MCP tools unchanged."
-    always_msg: "🔒 Future /reload mcp calls will run without confirmation."
-    once_verb: "reloading"
     reloading: "🔄 Reloading MCP servers..."
     reconnected: "♻️  Reconnected: {names}"
     added: "➕ Added: {names}"
@@ -3644,6 +3696,9 @@ explainer:
     compression_closed: "the turn was stopped because this session was rotated by context compression and its live continuation could not be adopted. The storage itself is healthy — refresh the client (or start a new turn) so it picks up the new session id, then send your message again."
     turn_lease: "the turn was stopped because another Hermes process took over this session. Your reply was not saved — wait for the other process to finish, then send your message again."
     session_row_missing: "this session was deleted from storage while the chat was still open, and Hermes could not recreate it, so this message was not saved. Send your message again; if it keeps failing, run `hermes {profile_arg}doctor`."
+    tool_round_busy: "session storage was busy. Some tools may have run. Check what happened before repeating any action."
+    tool_round: "Hermes couldn't save this tool round. Some tools may have run. Check what happened before repeating any action."
+    tool_round_check: "Some tools may have run. Check what happened before repeating any action."
     locked: "the turn was stopped because session storage was busy (another Hermes process was writing to the state database). Your message should already be saved — please send it again in a moment."
     replaced: "the session database file was replaced while Hermes was running, so this message was not saved (a copy is kept in {home}/sessions/). Stop Hermes (`hermes {profile_arg}gateway stop`), run `hermes {profile_arg}doctor` — not `hermes {profile_arg}doctor --fix`, which would repair the wrong file in place — then start it again and send your message once more. Advanced recovery steps are in the log."
     deleted_wal: "another Hermes process still holds an old copy of the session database's write-ahead log, so Hermes stopped writing to keep the file safe and this message was not saved (a copy is kept in {home}/sessions/). Nothing is lost. Quit every Hermes process on this profile (Desktop app, `hermes {profile_arg}gateway stop`, dashboard, cron), run `hermes {profile_arg}doctor` — it names any process still holding the log — then start Hermes again and send your message once more. Do not run `doctor --fix` or delete any state.db files while they run. Guide: {recovery_docs}"
@@ -3845,9 +3900,9 @@ tips:
   t181: "Camofox (anti-detection Firefox) is a plugin now: hermes plugins install camofox."
   t182: "browser_exec runs several browser steps in one Python call — navigate, extract and click together."
   t183: "browser.dialog_policy sets how native page dialogs are handled: must_respond (the agent answers with browser_dialog), auto_dismiss or auto_accept."
-  t184: "hermes mcp opens an interactive picker of Nous-approved MCPs you can install in one keystroke."
-  t185: "hermes mcp catalog lists Nous-approved MCP servers shipped with the repo."
-  t186: "hermes mcp install <name> installs a catalog entry, prompts for credentials, and lets you pick which of its tools to enable."
+  t184: "hermes mcp add <name> --url <url> --auth oauth connects a remote MCP server and signs you in with OAuth."
+  t185: "hermes mcp configure <name> opens a checklist to choose which of a server's tools the agent sees."
+  t186: "hermes mcp test <name> connects to a configured MCP server and lists its tools. Run it right after adding one."
   t187: "MCP servers are configured in config.yaml — both stdio and HTTP transports supported."
   t188: "Per-server tool filtering: tools.include whitelists and tools.exclude blacklists specific tools."
   t189: "MCP servers auto-generate toolsets at runtime — hermes tools can toggle them per platform."
@@ -4053,6 +4108,14 @@ tips:
     p10: "Set a reminder or schedule a recurring task"
     p11: "Type / to browse commands, or Ctrl+P for the palette"
 
+# A provider's persistent pooled allowance (account_usage_policy display_mode: persistent) in /usage and /status.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% used ({remaining}% remaining)"
+    reset: "Resets {time}"
+    shares: "Share of usage by model:"
+    unavailable: "Usage temporarily unavailable"
+
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Free"
@@ -4069,6 +4132,9 @@ plan_usage:
   then_wait: "only Free models until then"
   then_wait_large: "Large models paused until then"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Profile '{profile}' has no model provider set. Provider selection is per profile: run `hermes -p {profile} model` or set model.provider in {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Files changed in the undone turns: {files}. Run /rollback to see checkpoints and restore them."

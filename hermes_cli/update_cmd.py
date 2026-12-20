@@ -41,6 +41,8 @@ from hermes_cli.update_abort_recovery import (
     _warn_stale_serve_runtimes)
 from hermes_cli.update_cmd_windows import (
     _HOLDER_VALUE_FLAGS_FALLBACK,
+    _PauseRefused,
+    _SocketPauseFailed,
     _cold_start_windows_gateway_after_update, _desktop_owns_gateway_lifecycle,
     _detect_venv_python_processes, _hermes_holder_subcommand, _holder_value_flags,
     _holder_value_flags_cache, _looks_like_desktop_control_plane,
@@ -598,12 +600,9 @@ def _source_update_channel(args=None, *, channel=None, branch_explicit=False) ->
     if transient is not None:
         from hermes_cli.release_channels import validate_name
         return validate_name(transient)
-    from hermes_cli.update_channel import resolve_update_channel
+    from hermes_cli.update_channel import read_channel_config, resolve_update_channel
 
-    from hermes_cli.config import get_config_path, require_readable_config_before_write
-
-    config = require_readable_config_before_write(get_config_path())
-    return resolve_update_channel(config, _m().PROJECT_ROOT)
+    return resolve_update_channel(read_channel_config(), _m().PROJECT_ROOT)
 
 
 def _cmd_update_check(branch: str = "main", *, branch_explicit: bool = False, channel=None):
@@ -645,9 +644,10 @@ def _cmd_update_check(branch: str = "main", *, branch_explicit: bool = False, ch
 
     selected_channel = _source_update_channel(channel=channel, branch_explicit=branch_explicit)
     if not branch_explicit:
-        branch = _check.channel_compare_branch(selected_channel, git_cmd, root)
-        if branch is None:
+        resolved_branch = _check.channel_compare_branch(selected_channel, git_cmd, root)
+        if resolved_branch is None:
             return
+        branch = resolved_branch
 
     # Installer checkouts are shallow (`git clone --depth 1`). A plain fetch would unshallow
     # the repo (the exact cost the shallow clone avoided) and rev-list would then report a
@@ -1752,6 +1752,11 @@ def _finish_already_up_to_date(
         completion_request["completion_message"] = held_message or (
             "✓ Already up to date!" if _plan.upstream_checked
             else "✓ Up to date with your fork (official repo not checked).")
+    if refused := _commit.claim_no_move_commit_or_refuse():
+        print(f"✗ {refused}.")
+        _record_stop("commit_point_refused")
+        _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
+        sys.exit(1)
     _complete_source_update(completion_request)
 
 
@@ -1779,8 +1784,14 @@ def _apply_pulled_update(
 def _pause_gateways_for_update(opts):
     """Windows pauses here (venv locks); Linux/macOS only arm a pause the commit point performs."""
     try:
-        return _m()._pause_windows_gateways_for_update() or _posix_pause.arm_pause(
+        windows = _m()._pause_windows_gateways_for_update
+        paused = windows(force=True) if opts.force and _m()._is_windows() else windows()
+        return paused or _posix_pause.arm_pause(
             no_gateway_restart=opts.no_gateway_restart, force=opts.force)
+    except (_PauseRefused, _SocketPauseFailed) as exc:
+        print(f"✗ {exc}")
+        _record_stop("commit_point_refused" if isinstance(exc, _PauseRefused) else "gateway_pause_failed")
+        raise SystemExit(1) from exc
     except RuntimeError:  # update_cmd_windows._abort_on_error / ServicePauseFailed: nothing moved
         _record_stop("gateway_pause_failed")
         raise

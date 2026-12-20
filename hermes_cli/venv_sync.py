@@ -7,6 +7,7 @@ remain build-owned. ``--check`` is passive and never provisions tools.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import subprocess
@@ -57,7 +58,7 @@ def check_runtime(project_root: Path) -> str | None:
     if (Path(project_root) / ".git").exists() and read_install_stamp(project_root).get("updateMechanism") != "self":
         return None  # A developer's checkout does not owe managed products.
 
-    problems = pm.activate()
+    problems = pm.activate(venv_current=_LAUNCH_CURRENCY.pop(Path(project_root).resolve(), None))
     if not problems:
         return None
     steward = sealed_steward(Path(project_root))
@@ -137,6 +138,8 @@ def collect_superseded_generations(project_root: Path) -> None:
     Without this only a manual `hermes pm gc` reclaimed old environments. Safe
     right after a sync: the collectors skip leased, selected and day-young
     generations and yield to any in-flight install instead of waiting.
+    Every successful sync (launch, update, `hermes pm repair`) passes here, so it also drops a
+    failed-sync record the sync just answered.
     """
     import logging
 
@@ -144,6 +147,7 @@ def collect_superseded_generations(project_root: Path) -> None:
     from pm.environments import install_state_dir
     from pm.runtime import collect_runtime_generations
 
+    _forget_answered_sync_failure(Path(project_root))
     try:
         removed = collect_generations(project_root) + collect_runtime_generations(
             install_state_dir(project_root) / "pm-runtime")
@@ -249,6 +253,8 @@ def _record_completion_attempt(root: Path, *, failed: bool, inputs: str | None =
     if recorded is not None and recorded != (inputs or _sync_inputs_digest(root)):
         attempts = 0
     try:
+        # A sync can fail before anything created the install-state dir; it must still count.
+        record.parent.mkdir(parents=True, exist_ok=True)
         record.write_text(f"{attempts + 1}\n" + (f"{inputs}\n" if inputs else ""), encoding="utf-8")
     except OSError:
         pass  # a read-only install state degrades to unbounded retries, never blocks boot
@@ -307,6 +313,22 @@ def dependency_sync_failed(project_root: Path) -> bool:
     return attempts > 0 and inputs == _sync_inputs_digest(root)
 
 
+def _forget_answered_sync_failure(root: Path) -> None:
+    """A sync just committed an environment for the tree's current inputs: failed syncs of those
+    same inputs no longer describe it, and left on record they keep every launch announcing a
+    repair that could not finish. A record with no digest (tail failures) stays, as does the
+    pending marker; a repair that restored an older environment answers nothing."""
+    import pm
+
+    record = _completion_attempts_path(root)
+    try:
+        _attempts, inputs = _read_completion_attempts(record)
+        if inputs is not None and inputs == _sync_inputs_digest(root) and pm.venv_is_current(project_root=root):
+            record.unlink(missing_ok=True)
+    except (OSError, ValueError, RuntimeError):  # RuntimeError: a currency probe PM could not answer
+        pass  # bookkeeping never fails a committed sync
+
+
 def completion_retry_state(project_root: Path, *, now=None) -> tuple[bool, int, int]:
     """``(may_retry_now, attempts, backoff_seconds)`` for the owed tail.
 
@@ -342,9 +364,40 @@ def completion_retry_state(project_root: Path, *, now=None) -> tuple[bool, int, 
     return False, attempts, int(COMPLETION_RETRY_BACKOFF_SECONDS - age)
 
 
+def unbootable_launch_exit_code(project_root: Path) -> int:
+    """Exit status for a launch whose dependencies cannot be activated.
+
+    1 lets a service manager retry: a repair that failed while offline at boot heals on its
+    own. Once the owed repair is out of automatic retries, nothing a restart does can change
+    the answer, so a supervised launch exits EX_CONFIG: systemd, s6 and the Windows task park it
+    instead of restarting it forever (#163855). launchd still restarts it, as it did on 1.
+    """
+    # v0.23.6 processes cache hermes_constants at boot before GATEWAY_FATAL_CONFIG_EXIT_CODE moved there.
+    fatal_exit_code = getattr(
+        importlib.import_module("hermes_constants"), "GATEWAY_FATAL_CONFIG_EXIT_CODE", 78
+    )
+
+    may_retry, attempts, _backoff = completion_retry_state(project_root)
+    if not _supervised_child() or may_retry or attempts < COMPLETION_RETRY_MAX_ATTEMPTS:
+        return 1
+    import sys
+
+    print("hermes: stopping this service until the update is finished: run `hermes update` "
+          "(or `hermes pm repair`) from a shell, then start it again", file=sys.stderr, flush=True)
+    return fatal_exit_code
+
+
+def acl_repair_paths(project_root: Path) -> tuple[Path, Path]:
+    """``(update id, deferral record)`` of the Windows ACL repair, bound to the pending tail."""
+    pending = completion_pending_path(project_root)
+    return pending.with_name("windows-acl-repair-update-id"), pending.with_name("windows-acl-repair-deferred")
+
+
 def clear_completion(root: Path) -> None:
     completion_pending_path(root).unlink(missing_ok=True)
     _completion_attempts_path(root).unlink(missing_ok=True)
+    for path in acl_repair_paths(root):
+        path.unlink(missing_ok=True)
 
 
 def refuse_foreign_owned_venv(project_root: Path) -> None:
@@ -481,6 +534,124 @@ def _relaunch_target(root: Path, python: Path, *, same: bool) -> Path | None:
     return python
 
 
+# install root -> the currency verdict this launch computed before activation. check_runtime consumes
+# it instead of recomputing the same stamp a second later in the same process. It is dropped before
+# maintenance that may change what is current can run (the owed update tail, boot bootstrap's
+# steps), whether this launch or another one runs it.
+_LAUNCH_CURRENCY: dict[Path, bool] = {}
+
+
+def forget_launch_currency() -> None:
+    """Maintenance may run after this launch's verdict, here or in another launch: :func:`check_runtime`
+    judges currency again."""
+    _LAUNCH_CURRENCY.clear()
+
+
+def _is_managed_worker_launch() -> bool:
+    """True while ``python -m agent.managed_worker`` boots, before it binds its worker policy.
+
+    That worker freezes its session config (``agent.safe_worker_policy``) before any module in
+    ``_RUNTIME_IMPORTS`` (``hermes_cli.env_loader``, ``hermes_cli.config``) may load, and the
+    in-process currency check imports them to read the config backend, so its boot asks the
+    PM worker instead. The gateway spawns it only as ``-m`` (``gateway.session_managed_worker``).
+    """
+    import sys
+
+    main_spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    return getattr(main_spec, "name", None) == "agent.managed_worker"
+
+
+def _launch_venv_is_current(root: Path) -> bool:
+    """PM's currency verdict for *root*, answered in this process when it can be, else by a worker.
+
+    The checker needs ``packaging`` and ``ruamel.yaml``, which only the committed generation
+    carries before activation. A worker answers the same read-only question from PM's runtime,
+    at the cost of a validation child, an interpreter and its imports (0.6-1.8 s a launch).
+    Here the checker imports them from the committed generation itself, which this process
+    leases first, so it cannot be collected under modules already loaded from it. Those modules
+    stay loaded: they are what activation selects a moment later, and evicting a C extension
+    such as ``_ruamel_yaml`` breaks its re-import (every C parse then fails and re-reads pure).
+    A stale verdict either relaunches into a fresh process or, with no repair to run, boots the
+    generation it imported from; a generation built for another Python, a managed-worker boot
+    that must bind its policy before runtime imports, or one that cannot import the checker,
+    asks the worker. Only a current verdict answered here is kept, for :func:`check_runtime`.
+    """
+    import pm
+
+    if _is_managed_worker_launch():
+        return pm.venv_is_current(project_root=root)
+    current = _in_process_venv_is_current(root)
+    if current is None:
+        return pm.venv_is_current(project_root=root)
+    if current:
+        _LAUNCH_CURRENCY[root] = True
+    return current
+
+
+def _leased_launch_generation(root: Path) -> Path | None:
+    """The committed generation of *root*, leased, when this interpreter can import from it, else None.
+
+    The launch leases without ``runtime_lock``, so it re-reads the selection afterwards, as
+    ``lease_generation`` requires: an installer that moved it in between leaves the old generation
+    unselected, and the collector may remove it under the imports.
+    """
+    import sys
+
+    from hermes_cli.runtime_state import lease_generation
+    from pm.environments import committed_venv, site_packages, venv_python_version
+
+    try:
+        environment = committed_venv(root)
+        if environment is None or venv_python_version(environment) != sys.version_info[:2]:
+            return None
+        if not site_packages(environment).is_dir():
+            return None
+        release = lease_generation(environment)
+        try:
+            still_selected = committed_venv(root) == environment
+        except (OSError, RuntimeError, ValueError):
+            still_selected = False
+        if not still_selected:
+            release()
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return environment
+
+
+def _in_process_venv_is_current(root: Path) -> bool | None:
+    """``venv_is_current`` for *root* with the checker imported from the committed generation (None: not here).
+
+    This check is the one writer of PM's cross-launch plugin-selection cache: a file-backed source
+    launch whose check answers here keeps each parse, so the next one skips an unchanged config.yaml's.
+    Every other selection read only reads it. A non-file config backend asks the worker: PM installs
+    from the local selection, and this process would read the served one, so the two could disagree on
+    every launch and the worker's repair would never settle it."""
+    import sys
+
+    from hermes_cli import config_backend, config_backend_selection
+    from pm.environments import site_packages
+    from pm.plugins_state import remembering_selections
+
+    environment = _leased_launch_generation(root)
+    if environment is None:
+        return None
+    path = list(sys.path)
+    sys.path.append(str(site_packages(environment)))
+    try:
+        # After the append: the deployment bootstrap needs python-dotenv to read a .env selector.
+        if config_backend_selection.selected_backend_name() != config_backend.FileBackend.name:
+            return None
+        from pm.install import venv_is_current
+
+        with remembering_selections():
+            return venv_is_current(project_root=root)
+    except ImportError:
+        return None
+    finally:
+        sys.path[:] = path  # activation puts it back in its own place
+
+
 def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     """Finish a self-managed source update before importing app dependencies.
 
@@ -533,7 +704,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     from hermes_cli._launchers import resolve_store_python
     from hermes_cli.update_lock import UpdateLock, read_live_update
 
-    current = pm.venv_is_current(project_root=root)
+    current = _launch_venv_is_current(root)
     from pm.environments import owning_home_root
 
     owner = owning_home_root(root)
@@ -577,6 +748,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
                 # child) still runs.
                 if not lock.acquire_checkout(root):
                     raise RuntimeError("an update is still running; wait for it to exit, then relaunch Hermes")
+                forget_launch_currency()
                 _finish_source_update(root, current=current, pending=pending)
         finally:
             lock.release()
@@ -618,11 +790,23 @@ def _prepare_borrowed_launch(root: Path, owner: Path, *, current: bool) -> Path 
     from hermes_cli.update_lock import UpdateLock
 
     if not current:
+        # This root's sync spends the same retry budget as the owner's: unrecorded, a sync that
+        # keeps raising re-ran on every launch, holding this home's update lock each time.
+        may_retry, attempts, backoff = completion_retry_state(root)
+        if not may_retry:
+            if attempts >= COMPLETION_RETRY_MAX_ATTEMPTS:
+                # The owner's `hermes update` does not reach this home's environment; an install does.
+                raise RuntimeError(f"dependency sync for this data root failed {attempts} times; run "
+                                   "`hermes pm install` with this HERMES_HOME to retry it")
+            raise RuntimeError(f"dependency sync for this data root failed; next attempt in {backoff}s")
         lock = UpdateLock(install_root=root, checkout_first=False)  # R6, as in prepare_launch
         if not lock.acquire():
             raise RuntimeError("an update is still running; wait for it to exit, then relaunch Hermes")
         try:
             _sync_source_dependencies(root, arm=False, borrowed_from=owner)
+        except Exception:  # not BaseException: a user's Ctrl+C does not spend the budget
+            record_failed_sync(root)
+            raise
         finally:
             lock.release()
         if not pm.venv_is_current(project_root=root):
@@ -654,12 +838,10 @@ def _finish_source_update(root: Path, *, current: bool, pending: Path) -> None:
         try:
             _sync_source_dependencies(root, arm=not completed)
         except Exception:
-            # The pending marker is armed before this sync. A sync failure is
-            # therefore an automatic completion failure too: without recording
-            # it, every Desktop relaunch bypasses the retry backoff and starts
-            # the same expensive repair again.
-            if not completed:
-                record_failed_sync(root)
+            # A sync failure is an automatic completion failure too, armed or not: without
+            # recording it, every relaunch bypasses the retry backoff and starts the same
+            # expensive repair again (a supervised gateway did so on every restart, #163855).
+            record_failed_sync(root)
             raise
         if completed:
             clear_completion(root)

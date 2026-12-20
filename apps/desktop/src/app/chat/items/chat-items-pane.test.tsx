@@ -11,6 +11,7 @@ import { $chatItemsOpen } from '@/store/chat-items'
 import { beginCronJobsRequest, commitCronJobsRequest, invalidateCronJobsRequests } from '@/store/cron'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { _resetItemIndexForTests, ensureChatIndexed } from '@/store/item-index'
+import { $overviewOpen, closeOverviewPane } from '@/store/overview-pane'
 import { setSelectedStoredSessionId, setSessions } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $shellChoice } from '@/store/shell-variant'
@@ -73,7 +74,7 @@ it('lists the focused chat’s artifacts, files and links from the shared index,
   render(<ChatItemsPane />)
 
   const tabs = await screen.findByRole('tablist', { name: 'Chat items' })
-  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /All\s*4/ })).toBeTruthy())
+  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /All,\s*4/ })).toBeTruthy())
   expect(screen.getByRole('button', { name: /Status page/ })).toBeTruthy()
   expect(screen.getByRole('button', { name: /plan\.md/ })).toBeTruthy()
   expect(screen.getByRole('link', { name: /example\.com/ })).toBeTruthy()
@@ -120,7 +121,7 @@ it('lists the routines of the chat’s agent first, and opens one on the Routine
   )
 
   const tabs = await screen.findByRole('tablist', { name: 'Chat items' })
-  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /All\s*5/ })).toBeTruthy())
+  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /All,\s*5/ })).toBeTruthy())
   expect(within(tabs).getAllByRole('tab')[1].textContent).toMatch(/1$/)
   expect(screen.queryByRole('button', { name: /Someone else/ })).toBeNull()
 
@@ -132,17 +133,20 @@ function SimpleButton({ sessionId }: { sessionId: string }) {
   return <ChatItemsButton chat={useChatOwner(sessionId)} sessionId={sessionId} />
 }
 
-it('offers the items in simple mode only, with the count, and opens them on click', async () => {
+it('offers the items in simple mode only, with the count, and fronts Overview on click in Portal', async () => {
+  closeOverviewPane()
   setInterfaceMode('simple')
   render(<SimpleButton sessionId="busy" />)
 
   const button = await screen.findByRole('button', { name: '4 items' })
-  expect($chatItemsOpen.get()).toBe(false)
+  expect($overviewOpen.get()).toBe(false)
 
   await act(async () => fireEvent.click(button))
-  expect($chatItemsOpen.get()).toBe(true)
+  expect($overviewOpen.get()).toBe(true)
+  expect($chatItemsOpen.get()).toBe(false)
 
   cleanup()
+  closeOverviewPane()
   setInterfaceMode('advanced')
   render(<SimpleButton sessionId="busy" />)
   expect(screen.queryByRole('button', { name: /items/ })).toBeNull()

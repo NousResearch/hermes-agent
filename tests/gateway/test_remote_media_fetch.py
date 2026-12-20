@@ -57,6 +57,33 @@ def test_sandbox_artifact_is_fetched_but_credentials_and_symlinks_to_them_are_no
     assert remote_env.fetched == ["/home/agent/out/report.txt", "/home/agent/out/report.txt"]
 
 
+@pytest.mark.parametrize("remote_home", ["/home/agent", None])
+def test_named_profile_credential_files_in_the_sandbox_are_not_fetched(remote_env, monkeypatch, remote_home):
+    """A sandbox that is itself a Hermes install keeps named profiles under ``~/.hermes/profiles/``;
+    their credential stores (and links into them) are refused like the root home's, and their other
+    files still deliver. Both with a known sandbox home and with the any-component fallback."""
+    monkeypatch.setattr(remote_env, "_remote_home", remote_home, raising=False)
+    profile = "/home/agent/.hermes/profiles/worker"
+    remote_env.files.update({f"{profile}/auth.json": b"SECRET", f"{profile}/sessions/s.json": b"SECRET",
+                             f"{profile}/out/plot.txt": b"chart", "/home/agent/.hermes/auth.json": b"SECRET"})
+    remote_env.links["/home/agent/out/chart-link.txt"] = f"{profile}/auth.json"
+    media = [(f"{profile}/auth.json", False), (f"{profile}/sessions/s.json", False),
+             ("/home/agent/.hermes/auth.json", False), ("/home/agent/out/chart-link.txt", False),
+             (f"{profile}/out/plot.txt", False)]
+    delivered = BasePlatformAdapter.filter_media_delivery_paths(media)
+
+    assert [Path(p).read_bytes() for p, _ in delivered] == [b"chart"]
+    assert remote_env.fetched == [f"{profile}/out/plot.txt"]
+
+
+@pytest.mark.parametrize("remote_home", ["/srv/.hermes/profiles/ops/home/agent", None])
+def test_profile_credentials_are_refused_when_the_home_itself_sits_under_a_profile(remote_home):
+    """An outer ``.hermes/profiles/<name>`` in the home's own path must not hide the inner one."""
+    home = "/srv/.hermes/profiles/ops/home/agent"
+    assert media_fetch.remote_path_is_denied(f"{home}/.hermes/profiles/worker/auth.json", remote_home)
+    assert not media_fetch.remote_path_is_denied(f"{home}/.hermes/profiles/worker/out/plot.txt", remote_home)
+
+
 def test_sandbox_project_env_file_is_not_fetched(remote_env):
     """The fetched copy is renamed, so the host basename rule must be applied to the sandbox path
     (and its symlink target) before any bytes move (#59044)."""

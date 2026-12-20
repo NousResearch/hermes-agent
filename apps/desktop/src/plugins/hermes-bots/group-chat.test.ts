@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as groupChat from './group-chat'
 import type * as groupRounds from './group-rounds'
-import { createGroupGateway, deferTimers, drain, runTimersInline, scriptedStorage } from './group-test-utils'
+import { createGroupGateway, deferTimers, drain, runTimersInline, scriptedStorage, stubTimerHandle } from './group-test-utils'
 import type { GatewayOptions, ScriptedGateway } from './group-test-utils'
 import type { GroupChat, GroupMessage } from './types'
 
@@ -472,34 +472,39 @@ describe('durable projection', () => {
     const room = await loadRoom()
     const { disbandGroupChat } = await import('./group-chat-view')
     // Keep the secondary gateway's earlier changed-room job pending across disband.
-    vi.stubGlobal('setTimeout', () => 0)
-    let active = 'gw-b'
-    host.state = { ...host.state as object, connectionId: { get: () => active, listen: () => () => undefined } }
-    host.profileRoutes = async () => ['gw-a', 'gw-b'].map(connectionId => ({ connectionId, profile: 'default' }))
-    let release!: (value: unknown) => void
-    const read = new Promise(resolve => { release = resolve })
-    host.requestProfile = async () => read
-    room.chat.updateGroupChat('Live', current => ({ ...current, running, roomId,
-      engine: 'desktop', members: [{ name: 'a', connectionId: 'gw-a' }, { name: 'b', connectionId: 'gw-b' }],
-      log: [{ at: 1, from: { kind: 'user', name: 'You' }, text: 'Keep working', id: 'old:1' }]
-    }))
-    const snapshot = room.chat.groupChatSyncSnapshot(room.chat.$groupChats.get())
-    const pull = room.chat.pullGroupChatServerState('gw-b')
-    active = 'gw-a'
-    await disbandGroupChat('Live', [])
-    expect(room.chat.$groupChats.get().Live?.log ?? []).toEqual([])
+    vi.stubGlobal('setTimeout', () => stubTimerHandle(0))
 
-    release({ profiles: [{ name: 'default', ui_meta: { 'hermes-bots-groups': snapshot } }] })
-    await pull
-    expect(room.chat.$groupChats.get().Live).toBeUndefined()
-    expect(durable(room).Live).toBeUndefined()
-    expect(room.chat.groupChatSyncSnapshot(room.chat.$groupChats.get()).rooms).toEqual({})
-    room.chat.stopGroupChatServerSync()
-    // After pending jobs end, the name fence must not block a fresh identity.
-    const recreated = room.chat.groupChatSyncSnapshot({ Live: { roomId: 'fresh-room', log: [{ at: 2, from: { kind: 'user', name: 'You' }, text: 'New group chat' }], members: [], watermarks: {} } })
-    host.requestProfile = async () => ({ profiles: [{ name: 'default', ui_meta: { 'hermes-bots-groups': recreated } }] })
-    await room.chat.pullGroupChatServerState('gw-b')
-    expect(room.chat.$groupChats.get().Live?.roomId).toBe('fresh-room')
+    try {
+      let active = 'gw-b'
+      host.state = { ...host.state as object, connectionId: { get: () => active, listen: () => () => undefined } }
+      host.profileRoutes = async () => ['gw-a', 'gw-b'].map(connectionId => ({ connectionId, profile: 'default' }))
+      let release!: (value: unknown) => void
+      const read = new Promise(resolve => { release = resolve })
+      host.requestProfile = async () => read
+      room.chat.updateGroupChat('Live', current => ({ ...current, running, roomId,
+        engine: 'desktop', members: [{ name: 'a', connectionId: 'gw-a' }, { name: 'b', connectionId: 'gw-b' }],
+        log: [{ at: 1, from: { kind: 'user', name: 'You' }, text: 'Keep working', id: 'old:1' }]
+      }))
+      const snapshot = room.chat.groupChatSyncSnapshot(room.chat.$groupChats.get())
+      const pull = room.chat.pullGroupChatServerState('gw-b')
+      active = 'gw-a'
+      await disbandGroupChat('Live', [])
+      expect(room.chat.$groupChats.get().Live?.log ?? []).toEqual([])
+
+      release({ profiles: [{ name: 'default', ui_meta: { 'hermes-bots-groups': snapshot } }, { name: 'a' }, { name: 'b' }] })
+      await pull
+      expect(room.chat.$groupChats.get().Live).toBeUndefined()
+      expect(durable(room).Live).toBeUndefined()
+      expect(room.chat.groupChatSyncSnapshot(room.chat.$groupChats.get()).rooms).toEqual({})
+      room.chat.stopGroupChatServerSync()
+      // After pending jobs end, the name fence must not block a fresh identity.
+      const recreated = room.chat.groupChatSyncSnapshot({ Live: { roomId: 'fresh-room', log: [{ at: 2, from: { kind: 'user', name: 'You' }, text: 'New group chat' }], members: [{ name: 'a' }], watermarks: {} } })
+      host.requestProfile = async () => ({ profiles: [{ name: 'default', ui_meta: { 'hermes-bots-groups': recreated } }, { name: 'a' }] })
+      await room.chat.pullGroupChatServerState('gw-b')
+      expect(room.chat.$groupChats.get().Live?.roomId).toBe('fresh-room')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('stranded markers ride the durable map so late replies survive a reload', async () => {
@@ -1216,6 +1221,161 @@ describe('sync worker', () => {
 
     expect(configured.has('gw-a')).toBe(true)
     expect(configured.has('gw-b')).toBe(true)
+  })
+
+  /** Two gateways: the user's own (hosts their bots) and a team's shared
+   *  one whose mirror already holds a room an older Desktop leaked there. */
+  function scopedGateways() {
+    const leak = { name: 'Raul private', roomId: 'leak', revision: 1, members: [{ name: 'raul-finance' }, { name: 'raul-ops' }],
+      log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'l1', text: 'private numbers' }] }
+    const teamRoom = { name: 'Support', roomId: 'team-room', revision: 1, members: [{ name: 'support' }, { name: 'default' }],
+      log: [{ at: 2, from: { kind: 'user', name: 'You' }, id: 't1', text: 'ticket' }] }
+    const gateways: Record<string, { installId: string; profiles: string[]; meta: Record<string, unknown>; revision: number }> = {
+      mine: { installId: 'i-mine', profiles: ['default', 'raul-finance', 'raul-ops'], meta: {}, revision: 0 },
+      team: { installId: 'i-team', profiles: ['default', 'support'], revision: 1,
+        meta: { version: 3, rooms: { 'id:leak': leak, 'id:team-room': teamRoom } } }
+    }
+    host.profileRoutes = async () => Object.keys(gateways).map(connectionId => ({ connectionId, profile: 'default' }))
+    host.requestProfile = async (route: { connectionId: string }, method: string, params: Record<string, any>) => {
+      const gateway = gateways[route.connectionId]
+      if (method === 'profiles.list') {
+        return { install_id: gateway.installId, profiles: gateway.profiles.map(name => name === 'default'
+          ? { name, ui_meta: { 'hermes-bots-groups': gateway.meta }, ui_meta_revisions: { 'hermes-bots-groups': gateway.revision } }
+          : { name }) }
+      }
+      if (method === 'profiles.configure') {
+        gateway.meta = params.ui_meta['hermes-bots-groups']
+        gateway.revision += 1
+
+        return { applied: { ui_meta: true, ui_meta_revisions: { 'hermes-bots-groups': gateway.revision } } }
+      }
+
+      return {}
+    }
+
+    return gateways
+  }
+
+  const roomKeys = (meta: Record<string, any>) => Object.keys(meta?.rooms || {}).sort()
+
+  it("mirrors a room only to gateways hosting a member, and drops another Desktop's leaked copy", async () => {
+    const room = await loadRoom()
+    const gateways = scopedGateways()
+    host.state = { ...host.state as object, connectionId: { get: () => 'mine', listen: () => () => undefined } }
+
+    // Seated the way durableGroupChatMembers stores members from older
+    // builds: this Desktop's connection ids, no install_id, all remoteSource.
+    const seat = (name: string, connectionId = 'mine') => ({ name, connectionId, remoteSource: true, sourceScoped: true })
+    const driven = (roomId: string, members: object[]) => ({ roomId, members, sessions: {}, syncRevision: 0,
+      log: [{ at: 3, from: { kind: 'user', name: 'You' }, id: `${roomId}:1`, text: 'budget' }], watermarks: { [roomId]: 1 } })
+
+    // Used here too, but a newer copy from another Desktop then replaced its
+    // seats: that Desktop's `team` is not this Desktop's.
+    const imported = room.chat.mergeRemoteGroupChatSnapshotIntoRooms({ version: 3, rooms: { 'id:imp': {
+      name: 'Imported', roomId: 'imp', revision: 5, members: [{ name: 'default', connectionId: 'team' }],
+      log: [{ at: 4, from: { kind: 'user', name: 'You' }, id: 'imp:1', text: 'theirs' }] } } } as never,
+    { Imported: driven('imp', [seat('default')]) } as unknown as Record<string, GroupChat>)
+
+    room.chat.$groupChats.set({
+      ...imported,
+      Private: driven('p1', [seat('raul-finance'), seat('raul-ops')]),
+      Solo: driven('solo', [seat('default')]),
+      Mixed: driven('mixed', [seat('default'), seat('coder', 'laptop')])
+    } as unknown as Record<string, GroupChat>)
+    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), { changedRooms: ['Private', 'Solo', 'Mixed', 'Imported'] })
+    await drain(() => gateways.mine.revision < 1 || gateways.team.revision < 2, 80)
+
+    expect(roomKeys(gateways.mine.meta)).toEqual(['id:mixed', 'id:p1', 'id:solo'])
+    expect(roomKeys(gateways.team.meta)).toEqual(['id:team-room'])
+
+    // The laptop comes online after that publish read its own seats back:
+    // they are still this Desktop's, so the laptop gets its room.
+    gateways.laptop = { installId: 'i-laptop', profiles: ['default'], meta: {}, revision: 0 }
+    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get())
+    await drain(() => gateways.laptop.revision < 1, 80)
+    expect(roomKeys(gateways.laptop.meta)).toEqual(['id:mixed'])
+
+    // Its last agent there leaves the room: the laptop's copy goes stale and
+    // is dropped, though that copy still lists the departed agent.
+    room.chat.updateGroupChat('Mixed', current => ({ ...current, members: [seat('default')] }), { sync: false })
+    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), { changedRooms: ['Mixed'] })
+    await drain(() => gateways.laptop.revision < 2, 80)
+    expect(roomKeys(gateways.laptop.meta)).toEqual([])
+    expect(roomKeys(gateways.mine.meta)).toEqual(['id:mixed', 'id:p1', 'id:solo'])
+
+    // Another Desktop re-added a laptop agent meanwhile: that copy is newer
+    // than this Desktop's membership, so it stays.
+    gateways.laptop.meta = { version: 3, rooms: { 'id:mixed': { name: 'Mixed', roomId: 'mixed', revision: 99,
+      members: [{ name: 'coder', installId: 'i-laptop' }], log: [{ at: 9, from: { kind: 'user', name: 'You' }, id: 'm:9', text: 'back' }] } } }
+    room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), { changedRooms: ['Solo'] })
+    await drain(() => gateways.laptop.revision < 3, 80)
+    expect(roomKeys(gateways.laptop.meta)).toEqual(['id:mixed'])
+    // The mirror names the machine, so other Desktops can check the room.
+    expect((gateways.mine.meta as any).rooms['id:solo'].members[0].installId).toBe('i-mine')
+    // Reading the team mirror adopted its own room, never the leaked one.
+    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Imported', 'Mixed', 'Private', 'Solo', 'Support'])
+  })
+
+  it('stops holding a leaked room it adopted, only with every gateway answering', async () => {
+    const room = await loadRoom()
+    const gateways = scopedGateways()
+    const adopted = (members: object[]) => ({ log: [{ at: 1, from: { kind: 'user', name: 'You' }, text: 'x' }],
+      members: members.map(member => ({ ...member, remoteSource: true })), sessions: {}, watermarks: {} })
+
+    host.state = { ...host.state as object, connectionId: { get: () => 'team', listen: () => () => undefined } }
+    room.chat.$groupChats.set({
+      'Raul private': adopted([{ name: 'raul-finance' }, { name: 'raul-ops' }]),
+      Support: adopted([{ name: 'support' }]),
+      Theirs: adopted([{ name: 'default', installId: 'i-mine' }]),
+      // A bare `default` could be on any machine: never provably foreign.
+      Unprovable: adopted([{ name: 'default' }]),
+      // Driven on this Desktop: the user's own room, whatever is reachable.
+      Mine: { ...adopted([{ name: 'offline-bot', connectionId: 'laptop' }]), watermarks: { 'offline-bot': 1 } }
+    } as unknown as Record<string, GroupChat>)
+    delete (gateways as Record<string, unknown>).mine
+    const before = room.chat.$groupChats.get()
+    const list = host.requestProfile as (...args: any[]) => Promise<any>
+    host.requestProfile = async () => { throw new Error('unreachable') }
+
+    expect(await room.chat.dropForeignGroupChats()).toBe(false)
+    expect(room.chat.$groupChats.get()).toBe(before)
+
+    host.requestProfile = list
+    // Only the active machine known: never enough to judge a room foreign.
+    const routes = host.profileRoutes as () => Promise<unknown>
+    host.profileRoutes = async () => { throw new Error('inventory unavailable') }
+    expect(await room.chat.dropForeignGroupChats()).toBe(false)
+    expect(room.chat.$groupChats.get()).toBe(before)
+
+    host.profileRoutes = routes
+    expect(await room.chat.dropForeignGroupChats()).toBe(true)
+    // The cleanup itself rewrites the shared machine's mirror without the leak.
+    await drain(() => gateways.team.revision < 2, 80)
+    expect(roomKeys(gateways.team.meta)).toEqual(['id:team-room', 'name:Support'])
+    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Mine', 'Support', 'Unprovable'])
+    expect(Object.keys(durable(room)).sort()).toEqual(['Mine', 'Support', 'Unprovable'])
+  })
+
+  it('a relayed Webapp pop-out asks only its pinned gateway, never the hub it is served from', async () => {
+    const room = await loadRoom()
+    const gateways = scopedGateways()
+    const asked: string[] = []
+    const list = host.requestProfile as (...args: any[]) => Promise<any>
+    host.requestProfile = async (route: { connectionId: string }, ...rest: unknown[]) => (asked.push(route.connectionId), list(route, ...rest))
+    host.state = { ...host.state as object, connectionId: { get: () => 'team', listen: () => () => undefined } }
+    expect(Object.keys(gateways).sort()).toEqual(['mine', 'team'])
+    // The Webapp tab popped out onto saved gateway `team`, served from the hub (`mine`).
+    vi.stubGlobal('document', { documentElement: { dataset: { hermesDesktopHost: 'browser' } } })
+    vi.stubGlobal('window', { location: { search: '?win=secondary&connectionId=team&profile=default' } })
+
+    try {
+      // Every gateway's roster is the opener tab's to read: the pop-out holds only its own.
+      expect(await room.chat.dropForeignGroupChats()).toBe(false)
+      await room.chat.pullGroupChatServerState()
+      expect([...new Set(asked)]).toEqual(['team'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('a remembered disband re-tombstones a mirror that still projects the room (#105275)', async () => {

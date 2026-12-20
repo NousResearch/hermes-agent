@@ -10,12 +10,14 @@ import json
 import time
 from functools import partial
 
-from persistence.authority.runtime import COMPACTED_TARGET_DETAIL, ClaimHistory, SessionGone, mutation_receipt_key, parse_mutation
+from persistence.authority.runtime import (
+    COMPACTED_TARGET_DETAIL, ClaimHistory, SessionGone, mutation_receipt_key, parse_mutation, parse_project_membership,
+)
 from persistence.core.errors import AuthorityRefusal
 from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
 
-from .._schema import TITLE_SOURCE_USER
+from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER, next_title_in_lineage
 from ._runtime import _epoch, _json, _sqlite_text, _text, replay_mutation_receipt
 
 
@@ -33,7 +35,7 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
                            request_id: str, expected_revision: int,
                            operation: str, payload: dict, expected_generation: int | None = None,
                            live_guard=None, history=None, prepare_only=False, prepared=None, media_root=None,
-                           owner=None):
+                           owner=None, profile_dir=None):
     """Commit a closed metadata edit and its retry receipt in the same transaction.
 
     Returns ``(result, gone, replayed)``: the receipt result, the session-gone event the commit owes its caller
@@ -41,7 +43,8 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
     run and the result is ``{'snapshot': ...}``, the local snapshot a prepared commit is derived from. Only a delete
     reads ``media_root``: the folder whose hosted documents the retirement of the deleted sessions' admissions records.
     ``owner`` is the owner rule the history write, an import's parent check and the delete walk compare stored
-    owners by.
+    owners by. ``profile_dir`` is the profile whose ``projects.db`` an import's project filings are checked against;
+    without one (a bare store handle) an import keeps no filing.
     """
     for value in (principal_id, session_id, request_id):
         _text(value)
@@ -56,6 +59,13 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
     payload = json.loads(_json(payload))
     key, digest = mutation_receipt_key(principal_id, session_id, request_id, operation=operation, payload=payload,
                                        expected_revision=expected_revision, expected_generation=expected_generation)
+    from ..conversation._store.core import _IMPORT_MAX_SESSIONS
+    from ..housekeeping._portability import _import_memberships
+    memberships = {}
+    # An over-limit import is refused in the transaction; looking its rows up first would cost one
+    # projects.db open per row of a payload only the body size bounds.
+    if operation == 'import' and profile_dir is not None and len(payload['sessions']) <= _IMPORT_MAX_SESSIONS:
+        memberships = _import_memberships(payload['sessions'], profile_dir)
 
     def write(conn):
         _epoch(conn, epoch)
@@ -80,14 +90,14 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
             authorize_write(conn, history, session_id, owner)
         if prepare_only:
             from ._runtime_picks import local_snapshot
-            snapshot = local_snapshot(holder, conn, session_id)
+            snapshot = local_snapshot(holder, conn, session_id, require_advanceable=operation != 'branch')
             if operation == 'branch':
-                # The branch commit's own idle rule (queued input too), before the owner starts servers.
-                from ._runtime_guards import require_idle
-                require_idle(holder, conn, list({session_id, snapshot['target']}))
+                # The branch commit's own fence, before the owner starts servers.
+                from ._runtime_guards import require_branchable
+                require_branchable(holder, conn, list({session_id, snapshot['target']}))
             return {'snapshot': snapshot}, None, False
         affected, projection = apply_action(holder, conn, session_id, operation, payload, prepared=prepared,
-                                            media_root=media_root, owner=owner)
+                                            media_root=media_root, owner=owner, memberships=memberships)
         gone = None
         if operation == 'delete':
             gone = SessionGone(tuple(projection.get('deleted_ids') or (session_id,)), 'delete')
@@ -105,7 +115,8 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
     return holder._execute_write(write)
 
 
-def apply_action(holder, conn, session_id, operation, payload, *, prepared=None, media_root=None, owner=None):
+def apply_action(holder, conn, session_id, operation, payload, *, prepared=None, media_root=None, owner=None,
+                 memberships=None):
     if operation == 'compress':
         from ._mutation_publish import compress_in_transaction
         return compress_in_transaction(holder, conn, session_id, payload, prepared)
@@ -116,7 +127,8 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
         from ._mutation_publish import branch_in_transaction
         return branch_in_transaction(holder, conn, session_id, payload, prepared)
     from ._mutation_publish import reset_in_transaction
-    handlers = {'delete': partial(_delete, media_root=media_root, owner=owner), 'import': partial(_import, owner=owner), 'rewind': _rewind,
+    handlers = {'delete': partial(_delete, media_root=media_root, owner=owner),
+                'import': partial(_import, owner=owner, memberships=memberships or {}), 'rewind': _rewind,
                 'reset': reset_in_transaction}
     if operation in handlers:
         return handlers[operation](holder, conn, session_id, payload)
@@ -126,13 +138,16 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
     affected = set()
     result = {}
     for key, value in payload.items():
-        if key == 'title':
+        if key == 'voice_chat':
+            affected.update(_mark_voice_chat(conn, _compression_tip_on(holder, conn, session_id)))
+        elif key == 'title':
             # The listing shows a compressed conversation under its live tip's title, so a rename
             # addressed to an ended segment (a stale tab/row) lands there. Every segment can rename
             # that tip, so a committed rename advances the whole lineage's revision, as the
             # lineage-wide flags below do: a client holding any segment's older copy refuses.
             tip = _compression_tip_on(holder, conn, session_id)
-            written = _set_session_title_in_transaction(holder, conn, tip, value, source=TITLE_SOURCE_USER)
+            written = (_title_voice_chat(holder, conn, tip, value) if payload.get('voice_chat')
+                       else _set_session_title_in_transaction(holder, conn, tip, value, source=TITLE_SOURCE_USER))
             # A row the uniqueness rule freed the name from (an empty chat, a retired Bot Chat) changed too.
             affected.update(written)
             if written:
@@ -146,6 +161,12 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
                         affected.update(_set_session_title_in_transaction(
                             holder, conn, sid, value, source=TITLE_SOURCE_USER))
             result[key] = conn.execute('SELECT title FROM sessions WHERE id=?', (tip,)).fetchone()[0]
+        elif key == 'project_membership':
+            membership = parse_project_membership(value)
+            stored = membership.stored_value()
+            affected.update(_set_lineage_column_in_transaction(holder, conn, 'project_id', session_id, stored))
+            result['project_membership'] = membership.to_wire()
+            result['project_id'] = stored
         else:
             column = 'last_read_at' if key == 'unread' else key
             stored = (0.0 if value else time.time()) if key == 'unread' else int(value)
@@ -233,7 +254,7 @@ def _carrier_live_view(holder, conn, session_id, message_id):
     return live if handoff is not None else None
 
 
-def _import(holder, conn, session_id, payload, *, owner):
+def _import(holder, conn, session_id, payload, *, owner, memberships):
     from ..conversation._store.core import _IMPORT_MAX_SESSIONS
     from ..housekeeping._portability import _attach_import_parents, _import_session_row, _validate_import_payload
     rows = payload['sessions']
@@ -254,7 +275,7 @@ def _import(holder, conn, session_id, payload, *, owner):
         if conn.execute('SELECT 1 FROM sessions WHERE id=?', (sid,)).fetchone():
             skipped.append(sid)
             continue
-        _import_session_row(holder, conn, raw, item['messages'], sid)
+        _import_session_row(holder, conn, raw, item['messages'], sid, project_id=memberships.get(sid))
         if raw.get('parent_session_id'):
             parents.append((sid, raw['parent_session_id']))
         imported.append(sid)
@@ -272,3 +293,22 @@ def _import(holder, conn, session_id, payload, *, owner):
     detached = _attach_import_parents(conn, parents) + len(foreign)
     return set(imported), {'ok': True, 'imported': len(imported), 'skipped': len(skipped),
         'imported_ids': imported, 'skipped_ids': skipped, 'detached': detached, 'errors': []}
+
+
+def _mark_voice_chat(conn, session_id):
+    """Mark a voice-only chat (``_voice_chat`` in ``model_config``): the listing admits it with no message."""
+    changed = conn.execute(
+        "UPDATE sessions SET model_config = json_set(CASE WHEN json_valid(model_config) THEN model_config ELSE '{}' END,"
+        " '$._voice_chat', json('true')) WHERE id = ?", (session_id,)).rowcount
+    return [session_id] if changed else []
+
+
+def _title_voice_chat(holder, conn, session_id, title):
+    """A voice-only chat's name at ``derived`` authority, through the same title rules as a rename: a later
+    turn's auto-title still replaces it, and a name another chat holds takes the lineage's next ``#N``."""
+    from ..conversation._store.titles import _set_session_title_in_transaction
+    try:
+        return _set_session_title_in_transaction(holder, conn, session_id, title, source=TITLE_SOURCE_DERIVED)
+    except ValueError:
+        return _set_session_title_in_transaction(
+            holder, conn, session_id, next_title_in_lineage(conn, title), source=TITLE_SOURCE_DERIVED)

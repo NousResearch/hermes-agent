@@ -8,7 +8,7 @@ import pytest
 
 from tests.ci.desktop_release_roles import (
     CANARY_TAG as TAG, NATIVE_TARGETS, SHA, linux_builds, native_builds, needs_of, phase_result, selection_gates,
-    smoke_callers, stage_step, termux_builder, universal_assembler,
+    smoke_callers, stage_step, termux_builder, universal_assembler, workflow_jobs,
 )
 from tests.ci.test_commit_build_staging import ROOT, shell_step
 from tests.ci.test_desktop_release_tag_admission import _workflow
@@ -65,9 +65,8 @@ def test_public_smoke_fetches_the_receipt_bound_native_format(tmp_path, r2_serve
     payload = b'transport fixture only: not a deployable package'
     (release / filename).write_bytes(payload)
     (release / ('Store-' + filename)).write_bytes(b'not eligible')
-    universal = fmt == 'msixbundle'
     jobs = _workflow()['jobs']
-    producer = universal_assembler(jobs) if universal else native_builds(jobs)[(f'{platform}-{arch}', 'commit')]
+    producer = universal_assembler(jobs) if fmt == 'msixbundle' else native_builds(jobs)[(f'{platform}-{arch}', 'commit')]
     if platform == 'darwin':
         # The producer stages all of its formats together; smoke selects one.
         for ext in ('dmg', 'zip', 'zip.blockmap'):
@@ -102,7 +101,7 @@ def test_public_smoke_fetches_the_receipt_bound_linux_appimage(tmp_path, r2_serv
     payload = b'AppImage transport fixture only'
     (release / filename).write_bytes(payload)
     (release / ('canary-linux.yml' if arch == 'x64' else 'canary-linux-arm64.yml')).write_bytes(b'version: fixture\n')
-    jobs = _workflow()['jobs']
+    jobs = workflow_jobs('desktop-release-linux.yml')
     (stage,) = [step for step in jobs[linux_builds(jobs)[target]]['steps']
                 if 'scripts.releases.handoff stage' in step.get('run', '')]
     staged = shell_step(tmp_path, r2_server, '', '', {**env, 'HERMES_ARCHIVE_TAG': TAG, 'TARGET': target},
@@ -110,7 +109,8 @@ def test_public_smoke_fetches_the_receipt_bound_linux_appimage(tmp_path, r2_serv
     assert staged.returncode == 0, staged.stdout + staged.stderr
 
     # Public smoke must validate and fetch the exact arch-pinned AppImage without R2 credentials.
-    validate_step = smoke_workflow()['jobs']['validate']['steps'][0]['run']
+    validate_step = next(step['run'] for step in smoke_workflow()['jobs']['smoke']['steps']
+                         if step.get('id') == 'validate-target')
     for bad in ('linux/x64/zip', 'linux/arm64/dmg', 'linux/riscv64/appimage'):
         assert shell_step(tmp_path, r2_server, '', '', {'TARGET': bad}, script=validate_step).returncode != 0
     assert shell_step(tmp_path, r2_server, '', '', {'TARGET': f'linux/{arch}/appimage'}, script=validate_step).returncode == 0
@@ -155,18 +155,24 @@ def test_stable_phase_result_requires_smoke_but_preserves_other_phases(tmp_path,
     jobs = _workflow()['jobs']
     gates, smokes = selection_gates(jobs), smoke_callers(jobs)
     group_jobs = {target: [gates[target], smokes[target]] for target in NATIVE_TARGETS}
-    group_jobs['win32-bundle'] = [universal_assembler(jobs)]
+    group_jobs['win32-bundle'] = ['assemble-win32-bundle']
     group_jobs['termux'] = [termux_builder(jobs)]
     verdict = phase_result(jobs)
-    members = {member for group in group_jobs.values() for member in group}
-    # Beyond admission and the build groups, the verdict needs the file publication
-    # and the Store submission; both run off validate, and only the Store is advisory.
-    publication = [name for name in needs_of(jobs[verdict]) if name not in members | {'validate'}
-                   and not set(needs_of(jobs[name])) - {'validate'}]
-    (store,) = [name for name in publication if jobs[name].get('continue-on-error') is True]
-    (publish,) = [name for name in publication if name != store]
+
+    publish_jobs = workflow_jobs('desktop-release-publish.yml')
+    publish_verdict = phase_result(publish_jobs)
+    (store,) = [name for name in needs_of(publish_jobs[publish_verdict])
+                if publish_jobs[name].get('continue-on-error') is True]
+    (publish,) = [name for name in needs_of(publish_jobs[publish_verdict]) if name not in {'validate', store}]
 
     def run_phase(phase, selected, failed=None, skip_tests=False, skip_signed=False):
+        if phase == 'publish':
+            needs = {name: {'result': 'success'} for name in needs_of(publish_jobs[publish_verdict])}
+            if failed:
+                needs[failed]['result'] = 'cancelled'
+            (step,) = [step for step in publish_jobs[publish_verdict]['steps']
+                       if 'RELEASE_NEEDS' in (step.get('env') or {})]
+            return shell_step(tmp_path, r2_server, '', '', {'RELEASE_NEEDS': json.dumps(needs)}, script=step['run'])
         needs = {name: {'result': 'success'} for name in needs_of(jobs[verdict])}
         needs['validate']['outputs'] = {group: ('true' if group in selected else 'false')
                                         for group in group_jobs}
@@ -204,7 +210,6 @@ def test_stable_phase_result_requires_smoke_but_preserves_other_phases(tmp_path,
         assert run_phase('candidate', every - {group}).returncode == 0, group
     for failed in (smokes['darwin-arm64'], gates['win32-x64'], termux_builder(jobs)):
         assert run_phase('candidate', every, failed=failed).returncode != 0, failed
-    assert run_phase('candidate', every, failed=publish).returncode == 0
     # A partial selection still judges the groups it selected.
     assert run_phase('candidate', {'darwin-arm64'}).returncode == 0
     assert run_phase('candidate', {'darwin-arm64'}, failed=smokes['darwin-arm64']).returncode != 0
@@ -212,4 +217,4 @@ def test_stable_phase_result_requires_smoke_but_preserves_other_phases(tmp_path,
     # (the job names the package for a manual upload), while stable-publish still gates it.
     assert run_phase('publish', set(), failed=store).returncode == 0
     assert run_phase('publish', set(), failed=publish).returncode != 0
-    assert jobs[store].get('continue-on-error') is True
+    assert publish_jobs[store].get('continue-on-error') is True

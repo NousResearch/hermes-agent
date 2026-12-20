@@ -13,7 +13,7 @@ import sqlite3
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Generator, Iterator, Optional
 
 from persistence.core.admin import SessionRecoveryError, SessionRecoverySafetyError, SessionRecoverySourceError
 
@@ -213,7 +213,7 @@ def _connect(path: Path) -> sqlite3.Connection:
 
 
 @contextmanager
-def _immediate_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+def _immediate_transaction(conn: sqlite3.Connection) -> Generator[None, None, None]:
     """``BEGIN IMMEDIATE`` ... ``COMMIT``, rolling back on any exception."""
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -368,11 +368,16 @@ def _copy_table(
     progress_cb: Optional[ProgressCallback], source_rows: Optional[int],
 ) -> dict[str, Any]:
     """Copy one canonical table: straight chunked copy, or rowid-range salvage when ``salvage``."""
-    copy_kwargs = dict(chunk_size=chunk_size, progress_cb=progress_cb, source_rows=source_rows)
     if table == "state_meta":
-        return _copy_state_meta(source, destination, salvage=salvage, **copy_kwargs)
+        return _copy_state_meta(
+            source, destination, salvage=salvage, chunk_size=chunk_size,
+            progress_cb=progress_cb, source_rows=source_rows,
+        )
     if salvage:
-        return _copy_table_salvage(source, destination, table, **copy_kwargs)
+        return _copy_table_salvage(
+            source, destination, table, chunk_size=chunk_size,
+            progress_cb=progress_cb, source_rows=source_rows,
+        )
     result: dict[str, Any] = {"source_rows": source_rows, "copied_rows": 0}
     columns = _compatible_columns(source, destination, table, result)
     if columns is None:

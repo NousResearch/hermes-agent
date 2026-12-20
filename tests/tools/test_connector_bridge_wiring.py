@@ -1,8 +1,7 @@
 """Behavior tests for the connector leg of the tool_search bridge.
 
 DI-callable idiom (test_managed_tool_gateway.py precedent): remote legs are
-injected as plain callables; no module mocks, no network. Local-only behavior
-is pinned byte-identical when the remote leg fails (D32).
+injected as plain callables; no module mocks, no network. A failed remote search preserves local matches and reports the outage.
 """
 
 import json
@@ -136,6 +135,24 @@ def test_normalize_parses_string_envelope_single_dict():
     assert entries == [{"name": "session_search", "arguments": {"query": "x"}}]
 
 
+@pytest.mark.parametrize("parse_site", ["calls_envelope", "entry_arguments"])
+def test_normalize_accepts_literal_newlines_inside_string_values(parse_site):
+    """#119640: models leave raw newlines inside long values of a stringified envelope or
+    per-entry arguments string; strict JSON rejects them as control characters."""
+    arguments = {"title": "Notes", "content": "line one\nline two\nline three"}
+    if parse_site == "calls_envelope":
+        raw = json.dumps([{"name": "add_doc", "arguments": arguments}]).replace("\\n", "\n")
+        payload = {"calls": raw}
+    else:
+        raw = json.dumps(arguments).replace("\\n", "\n")
+        payload = {"calls": [{"name": "add_doc", "arguments": raw}]}
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(raw)
+    entries, err = normalize_tool_call_entries(payload)
+    assert err is None
+    assert entries == [{"name": "add_doc", "arguments": arguments}]
+
+
 @pytest.mark.parametrize(
     "bad,expected_fragment",
     [
@@ -181,7 +198,7 @@ def _fake_connector_search(queries):
 
 
 def _registered_local_defs():
-    """Deferrable local tools the registry knows, so they enter the BM25 catalog: an issue
+    """Deferrable local tools the registry knows, so they enter the catalog: an issue
     tracker whose descriptions mention email notifications, and an unrelated tool."""
     from tools.registry import registry
 
@@ -201,8 +218,7 @@ def _registered_local_defs():
 
 def test_connector_intent_is_not_starved_by_local_tools_sharing_one_word():
     """The reported bug: with a large local catalog, tools that merely shared 'email' filled
-    every slot and the gmail connector tool never appeared. Ranked as one corpus with the
-    rarest-token gate ('gmail' is in one document), the connector tool is the only result."""
+    every slot and the gmail connector tool never appeared."""
     from tools.registry import registry
 
     defs, names = _registered_local_defs()
@@ -224,7 +240,7 @@ def test_connector_intent_is_not_starved_by_local_tools_sharing_one_word():
 
 def test_both_sources_answer_within_one_limit():
     """When a local MCP server and a connector both serve the same service, both surface,
-    ranked by the same BM25 pass, and `limit` caps the group as a whole."""
+    and `limit` caps the group as a whole."""
     from tools.registry import registry
 
     defs, names = _registered_local_defs()
@@ -343,9 +359,7 @@ def test_search_limit_caps_the_group_across_both_legs_and_counts_total():
     matches = out["results"][0]["matches"]
     assert len(matches) == 3  # limit is the per-query cap across BOTH legs
     assert all(m.startswith("connectors__") for m in matches)
-    # total_available counts returned remote tools on top of the local catalog, which holds
-    # manage_connections (deferred by default); the fake MCP def is not registry-backed here.
-    assert out["total_available"] == len(matches) + 1
+    assert out["total_available"] == len(matches)
 
 
 def test_search_drops_remote_group_with_mismatched_use_case_echo():
@@ -371,19 +385,20 @@ def test_search_keeps_local_results_and_names_the_hosted_failure():
     def exploding_search(queries):
         raise RuntimeError("gateway exploded")
 
-    local_only = json.loads(dispatch_tool_search(
-        {"queries": ["send an email"]},
-        current_tool_defs=_local_defs(),
-        connector_search=lambda queries: ConnectorLeg(),
-    ))
-    with_failure = json.loads(dispatch_tool_search(
-        {"queries": ["send an email"]},
-        current_tool_defs=_local_defs(),
-        connector_search=exploding_search,
-    ))
+    defs = _local_defs() + [{"function": {"name": "session_search"}}]
+    args = {"queries": ["unrelated vocabulary", "session_search"]}
+    local_only = json.loads(dispatch_tool_search(args, current_tool_defs=defs,
+                                                 connector_search=lambda queries: ConnectorLeg()))
+    with_failure = json.loads(dispatch_tool_search(args, current_tool_defs=defs, connector_search=exploding_search))
     assert "connectors" not in local_only
     connectors = with_failure.pop("connectors")
-    assert local_only == with_failure
+    local, hit = local_only["results"]
+    failed, retained = with_failure["results"]
+    assert hit["matches"] == retained["matches"] == ["session_search"]
+    assert local["outcome"] == "none" and "degraded" not in local
+    assert failed["outcome"] == "partial" and failed["degraded"] == ["connectors"]
+    assert local["matches"] == failed["matches"]
+    assert local_only["tools"] == with_failure["tools"]
     assert connectors["status"] == "unavailable" and connectors["reason"] == "unreachable"
 
 

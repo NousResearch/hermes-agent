@@ -1,5 +1,7 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, render, waitFor } from '@testing-library/react'
+import { useState } from 'react'
+import type * as StickToBottom from 'use-stick-to-bottom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneLifecycleContext, PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
@@ -16,10 +18,43 @@ import {
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
+import { THREAD_JUMP_SMOOTH_SCROLL } from './jump-scroll'
 import { SESSION_SWITCHING_ATTRIBUTE } from './session-switching'
 import { TranscriptWindowProvider, type TranscriptWindowValue } from './transcript-window'
 
 import { Thread } from '.'
+
+const { scrollToBottomCalls } = vi.hoisted(() => ({
+  scrollToBottomCalls: [] as unknown[]
+}))
+
+// Record the animation the transcript asks its scroll owner for, while still
+// running the real library — the point is which animation the app requests,
+// not a reimplementation of the spring.
+vi.mock('use-stick-to-bottom', async importOriginal => {
+  const actual = await importOriginal<typeof StickToBottom>()
+  const wrappers = new WeakMap<StickToBottom.ScrollToBottom, StickToBottom.ScrollToBottom>()
+
+  return {
+    ...actual,
+    useStickToBottom: (options?: StickToBottom.StickToBottomOptions) => {
+      const instance = actual.useStickToBottom(options)
+      const original = instance.scrollToBottom
+      let wrapped = wrappers.get(original)
+
+      if (!wrapped) {
+        wrapped = (...args) => {
+          scrollToBottomCalls.push(args[0])
+
+          return original(...args)
+        }
+        wrappers.set(original, wrapped)
+      }
+
+      return { ...instance, scrollToBottom: wrapped }
+    }
+  }
+})
 
 stubThreadEnvironment()
 stubThreadViewportSize()
@@ -46,6 +81,7 @@ beforeEach(() => {
   window.localStorage.clear()
   setActiveProfile('default')
   rescopeConnectionScopedStores(null)
+  scrollToBottomCalls.length = 0
 })
 
 const VIEWPORT_SLOT = 'aui_thread-viewport'
@@ -65,7 +101,142 @@ async function settleScroll(ticks = 3) {
   })
 }
 
+/** The animation a recorded `scrollToBottom(...)` call asked for. */
+function requestedAnimation(call: unknown): unknown {
+  if (typeof call === 'string') {
+    return call
+  }
+
+  if (call && typeof call === 'object' && 'animation' in call) {
+    return call.animation
+  }
+
+  return undefined
+}
+
+/** jsdom has no TouchEvent constructor; the edge-paging listener reads `touches`. */
+function dispatchTouchStart(target: HTMLElement) {
+  const event = new Event('touchstart', { bubbles: true })
+  Object.defineProperty(event, 'touches', { value: [] })
+  target.dispatchEvent(event)
+}
+
+/**
+ * Drive use-stick-to-bottom's per-frame spring deterministically: fake the
+ * clock at 60fps and run queued animation frames to completion. Without this a
+ * real-time rAF stub advances the spring by a millisecond per tick, which is
+ * too slow to assert landing in a unit test.
+ */
+function installAnimationClock() {
+  const originalRaf = globalThis.requestAnimationFrame
+  const originalCancel = globalThis.cancelAnimationFrame
+  const frames: FrameRequestCallback[] = []
+  let now = performance.now()
+  const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => now)
+
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.push(callback)
+
+    return frames.length
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+
+  return {
+    restore() {
+      nowSpy.mockRestore()
+      vi.stubGlobal('requestAnimationFrame', originalRaf)
+      vi.stubGlobal('cancelAnimationFrame', originalCancel)
+    },
+    async step(count: number) {
+      await act(async () => {
+        for (let index = 0; index < count; index += 1) {
+          now += 1000 / 60
+          const batch = frames.splice(0)
+
+          for (const callback of batch) {
+            callback(now)
+          }
+
+          // The library chains each frame through a promise; let it queue the
+          // next one before the next step.
+          const tick = Promise.withResolvers<void>()
+          window.setTimeout(tick.resolve, 0)
+          await tick.promise
+        }
+      })
+    }
+  }
+}
+
 const createdAt = new Date('2026-08-01T00:00:00.000Z')
+
+interface RecordedResizeObserver {
+  callback: ResizeObserverCallback
+  disconnected: number
+  targets: Set<Element>
+}
+
+/** ResizeObserver stub that can deliver content growth and count disconnects. */
+function installRecordingResizeObserver() {
+  const previous = globalThis.ResizeObserver
+  const observers = new Set<RecordedResizeObserver>()
+
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      callback: ResizeObserverCallback
+      disconnected = 0
+      targets = new Set<Element>()
+
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback
+        observers.add(this)
+      }
+
+      disconnect() {
+        this.disconnected += 1
+        this.targets.clear()
+      }
+
+      observe(target: Element) {
+        this.targets.add(target)
+      }
+
+      unobserve(target: Element) {
+        this.targets.delete(target)
+      }
+    }
+  )
+
+  return {
+    deliverContentResize() {
+      for (const observer of observers) {
+        const targets = [...observer.targets].filter(el => el.getAttribute('data-slot') === 'aui_thread-content')
+
+        if (targets.length === 0) {
+          continue
+        }
+
+        observer.callback(
+          targets.map(target => ({ target, contentRect: { height: scrollHeightValue } })) as ResizeObserverEntry[],
+          observer as unknown as ResizeObserver
+        )
+      }
+    },
+    disconnects() {
+      let total = 0
+
+      for (const observer of observers) {
+        total += observer.disconnected
+      }
+
+      return total
+    },
+    restore() {
+      vi.stubGlobal('ResizeObserver', previous)
+    }
+  }
+}
 
 function sessionMessages(key: string, turns = 1): ThreadMessage[] {
   return Array.from({ length: turns }, (_, index) => [
@@ -127,6 +298,31 @@ function ScrollHarness({
   )
 }
 
+function HistoricalJumpHarness({ onReturnToLatest }: { onReturnToLatest: () => void }) {
+  const [historical, setHistorical] = useState(true)
+  const messages = useState(() => sessionMessages('historical-jump'))[0]
+
+  return (
+    <>
+      <button data-testid="history-live" onClick={() => setHistorical(false)} type="button">
+        live
+      </button>
+      <ScrollHarness
+        messages={messages}
+        sessionKey="historical-jump"
+        window={{
+          expandWindow: () => {},
+          isHistorical: historical,
+          olderAvailable: false,
+          returnToLatest: () => {
+            onReturnToLatest()
+          }
+        }}
+      />
+    </>
+  )
+}
+
 describe('list session-scroll restore', () => {
   it('marks the chat surface data-session-switching while a switched transcript settles, then clears it', async () => {
     // The documented theme hook for chat-switch transitions: present from the
@@ -144,9 +340,39 @@ describe('list session-scroll restore', () => {
     expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBeNull()
 
     rerender(surface('b'))
+    const switchedViewport = viewportEl(container)
+    // The restore layout effect runs in the switch's own commit: the transcript
+    // is already parked at the bottom before the frame can paint, under the
+    // masking marker. No intermediate top-of-thread frame exists to see.
+    expect(switchedViewport.scrollTop).toBe(SCROLL_H - CLIENT_H)
     expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBe('true')
 
     await settleScroll(10)
+    expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBeNull()
+    expect(switchedViewport.scrollTop).toBe(SCROLL_H - CLIENT_H)
+  })
+
+  it('clears the switch mask promptly when the incoming chat is already streaming', async () => {
+    // A running bottom target never reports a stable height: streamed tokens
+    // grow scrollHeight every frame, so the restore's 16-frame cap used to hold
+    // the paint mask for ~270–500 ms over a visibly streaming chat (HADESK-620).
+    const surface = (key: string) => (
+      <div data-chat-surface="">
+        <ScrollHarness isRunning messages={sessionMessages(key, 3)} sessionKey={key} />
+      </div>
+    )
+
+    const { container, rerender } = render(surface('a'))
+    const root = container.querySelector<HTMLElement>('[data-chat-surface]')!
+
+    await settleScroll(10)
+    rerender(surface('b'))
+
+    for (let frame = 0; frame < 2; frame += 1) {
+      scrollHeightValue += 120
+      await settleScroll(1)
+    }
+
     expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBeNull()
   })
 
@@ -250,9 +476,10 @@ describe('list session-scroll restore', () => {
     }
   })
 
-  it('does not follow a composer-only resize while a turn is running (#118482)', async () => {
-    // Typing in the composer grows the clearance spacer, not the transcript.
-    // The follow is keyed on transcript height, so it must not pull the reader.
+  it('re-pins a following view when the composer grows while a turn is running (#118482, #171390)', async () => {
+    // Typing in the composer grows the clearance spacer, not the transcript. That is
+    // layout: a following view (no reader input moved it up) re-pins so the newest
+    // rows stay above the composer. A reader who scrolled up is never moved.
     const previousObserver = globalThis.ResizeObserver
     const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
 
@@ -317,7 +544,10 @@ describe('list session-scroll restore', () => {
         }
       })
 
-      expect(vp.scrollTop).toBe(atBottom)
+      await settleScroll(5)
+      // #171390 (maintainer rule): while following, composer growth is layout and re-pins to the
+      // bottom instead of letting the draft push the newest rows under the composer.
+      expect(vp.scrollTop).toBe(atBottom + 168)
     } finally {
       Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
         configurable: true,
@@ -330,7 +560,7 @@ describe('list session-scroll restore', () => {
     }
   })
 
-  it('lets a reader escape bottom-follow when a running transcript grows during the scroll gesture', async () => {
+  it.each([5, 900])('keeps a reader %i px up in place as a running transcript grows', async distance => {
     // #116273: a pending clarify keeps the turn running while the transcript
     // can still resize. If that resize lands in the same frame as scroll-up,
     // the reader's intent must win over bottom-follow.
@@ -380,10 +610,10 @@ describe('list session-scroll restore', () => {
       await settleScroll(3)
       expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
 
-      const readingTop = scrollHeightValue - CLIENT_H - 900
+      const readingTop = scrollHeightValue - CLIENT_H - distance
 
       act(() => {
-        vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -160 }))
+        vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -distance }))
         vp.scrollTop = readingTop
         vp.dispatchEvent(new Event('scroll'))
         scrollHeightValue += 120
@@ -392,8 +622,103 @@ describe('list session-scroll restore', () => {
 
       await settleScroll(10)
 
-      expect(vp.scrollTop).toBeLessThan(scrollHeightValue - CLIENT_H - 100)
-      expect(vp.scrollTop).toBeGreaterThanOrEqual(readingTop - 1)
+      expect(Math.abs(vp.scrollTop - readingTop)).toBeLessThanOrEqual(1)
+
+      // A tool collapses above the tail, clamping the reader to the end.
+      act(() => {
+        scrollHeightValue = readingTop + CLIENT_H - 50
+        vp.scrollTop = scrollHeightValue - CLIENT_H
+        deliverContentResize(scrollHeightValue)
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll(4)
+      act(() => {
+        if (distance === 5) {
+          requestThreadPageScroll(1, 'pending')
+        } else {
+          vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 50 }))
+        }
+      })
+      await settleScroll(6)
+      act(() => {
+        scrollHeightValue += 120
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(8)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+    } finally {
+      unmount()
+      vi.stubGlobal('ResizeObserver', previousObserver)
+    }
+  })
+
+  it('keeps following when a growth frame rounds the pinned scrollTop down by a pixel', async () => {
+    // A long chat's settled turn grows the rows while the browser quantizes the
+    // pinned scrollTop one pixel lower in the same scroll event. That is layout,
+    // not a reader leaving the end: follow must survive it and keep pinning.
+    const previousObserver = globalThis.ResizeObserver
+    const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        targets = new Set<Element>()
+        constructor(public callback: ResizeObserverCallback) {
+          observers.add(this)
+        }
+        observe(target: Element) {
+          this.targets.add(target)
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target)
+        }
+        disconnect() {
+          this.targets.clear()
+        }
+      }
+    )
+
+    const { container, unmount } = render(
+      <ScrollHarness isRunning messages={sessionMessages('round')} sessionKey="round" />
+    )
+
+    try {
+      const vp = viewportEl(container)
+      await settleScroll(10)
+
+      const deliverContentResize = (height: number) => {
+        for (const observer of observers) {
+          const targets = [...observer.targets].filter(el => el.getAttribute('data-slot') === 'aui_thread-content')
+
+          if (targets.length) {
+            observer.callback(
+              targets.map(target => ({ target, contentRect: { height } })) as ResizeObserverEntry[],
+              observer as unknown as ResizeObserver
+            )
+          }
+        }
+      }
+
+      act(() => deliverContentResize(scrollHeightValue))
+      await settleScroll(3)
+      const pinnedTop = vp.scrollTop
+      expect(pinnedTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+      act(() => {
+        scrollHeightValue += 42
+        vp.scrollTop = pinnedTop - 1
+        vp.dispatchEvent(new Event('scroll'))
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(6)
+
+      act(() => {
+        scrollHeightValue += 400
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(8)
+
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
     } finally {
       unmount()
       vi.stubGlobal('ResizeObserver', previousObserver)
@@ -428,6 +753,177 @@ describe('list session-scroll restore', () => {
     act(() => vp.dispatchEvent(new Event('scroll')))
     await settleScroll()
     expect(vp.dataset.following).toBe('true')
+  })
+
+  it('preserves a five-pixel scroll up across a session switch', async () => {
+    const chat = (key: string) => <ScrollHarness messages={sessionMessages(key)} sessionKey={key} />
+    const { container, rerender } = render(chat('a'))
+    await settleScroll()
+    const vp = viewportEl(container)
+    act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -40 })) // the reader's own scroll (#171390)
+      vp.scrollTop = SCROLL_H - CLIENT_H - 5
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll()
+    rerender(chat('b'))
+    await settleScroll()
+    rerender(chat('a'))
+    await settleScroll()
+    expect(viewportEl(container).scrollTop).toBe(SCROLL_H - CLIENT_H - 5)
+  })
+
+  it.each([false, true])('updates the departing anchor after reflow without a scroll (replacement: %s)', async replacement => {
+    const observer = installRecordingResizeObserver()
+    const messages = sessionMessages('a', 2)
+    Object.assign(messages[1]!.metadata.custom, { rowId: 41 })
+    Object.assign(messages[3]!.metadata.custom, { rowId: 42 })
+    const chat = () => <ScrollHarness messages={messages} sessionKey="a" />
+    const { container, rerender } = render(chat())
+    const vp = viewportEl(container)
+    let growth = 0
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.replyRowId) {
+        const top = this.dataset.replyRowId === '42' ? 3700 : replacement ? 3000 : 2200
+
+        return new DOMRect(0, top + growth - vp.scrollTop, 500, 400)
+      }
+
+      return new DOMRect(0, 0, 500, CLIENT_H)
+    })
+    try {
+      await settleScroll(10)
+      act(() => {
+        vp.dispatchEvent(new WheelEvent('wheel', { deltaY: -800 }))
+        vp.scrollTop = 3600
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      growth = 700
+      scrollHeightValue += growth
+      act(() => observer.deliverContentResize())
+      expect(vp.scrollTop).toBe(3600)
+      rerender(<ScrollHarness messages={sessionMessages('b')} sessionKey="b" />)
+      await settleScroll()
+      expect(getThreadScrollPosition('a')).toEqual({
+        anchor: replacement ? { rowId: 41, y: 100 } : undefined,
+        fromBottom: 1500,
+        kind: 'offset'
+      })
+      rerender(chat())
+      await settleScroll(10)
+      expect(vp.scrollTop).toBe(3600)
+    } finally {
+      rect.mockRestore()
+      observer.restore()
+    }
+  })
+
+  it('keeps the saved reply across a programmatic scroll before settle', async () => {
+    const saved = { anchor: { rowId: 42, y: 100 }, fromBottom: 800, kind: 'offset' } as const
+    saveThreadScrollPosition('a', saved)
+    const messages = sessionMessages('a')
+    Object.assign(messages[1]!.metadata.custom, { rowId: 42 })
+    const chat = () => <ScrollHarness messages={messages} sessionKey="a" />
+    const { container, rerender } = render(chat())
+    const vp = viewportEl(container)
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.replyRowId === '42'
+        ? new DOMRect(0, 3700 - vp.scrollTop, 500, 400)
+        : new DOMRect(0, 0, 500, CLIENT_H)
+    })
+    try {
+      // jsdom doesn't dispatch the browser scroll caused by applyTarget.
+      act(() => {
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll(15)
+      rerender(<ScrollHarness messages={sessionMessages('b')} sessionKey="b" />)
+      await settleScroll()
+      expect(getThreadScrollPosition('a')).toEqual(saved)
+      scrollHeightValue += 300
+      rerender(chat())
+      await settleScroll()
+      expect(vp.scrollTop).toBe(3600)
+    } finally {
+      rect.mockRestore()
+    }
+  })
+
+  it.each([0, 4400])('keeps restoring when a saved reply target clamps at %i', async edge => {
+    const observer = installRecordingResizeObserver()
+    const messages = sessionMessages('a')
+    Object.assign(messages[1]!.metadata.custom, { rowId: 42 })
+    let rowTop = edge === 0 ? 0 : 4700
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.replyRowId === '42'
+        ? new DOMRect(0, rowTop - (this.closest<HTMLElement>('[data-slot="aui_thread-viewport"]')?.scrollTop ?? 0), 500, 400)
+        : new DOMRect(0, 0, 500, CLIENT_H)
+    })
+    try {
+      saveThreadScrollPosition('a', { anchor: { rowId: 42, y: 100 }, fromBottom: 800, kind: 'offset' })
+      const { container } = render(<ScrollHarness messages={messages} sessionKey="a" />)
+      const vp = viewportEl(container)
+      await settleScroll(15)
+      expect(vp.scrollTop).toBe(edge)
+      act(() => {
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      rowTop = edge === 0 ? 300 : 4700
+      scrollHeightValue += 500
+      act(() => observer.deliverContentResize())
+      expect(vp.scrollTop).toBe(rowTop - 100)
+    } finally {
+      rect.mockRestore()
+      observer.restore()
+    }
+  })
+
+  it('drops the abandoned reply on a clamped wheel takeover without a scroll event', async () => {
+    saveThreadScrollPosition('a', { anchor: { rowId: 42, y: 100 }, fromBottom: 1500, kind: 'offset' })
+    scrollHeightValue = 1000
+    const pending = { olderAvailable: true, expandWindow: () => new Promise<boolean>(() => {}) }
+    const { container, rerender } = render(<ScrollHarness messages={sessionMessages('a')} sessionKey="a" window={pending} />)
+    const vp = viewportEl(container)
+    await settleScroll(15)
+    expect(vp.scrollTop).toBe(0)
+    act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }))
+    })
+    rerender(<ScrollHarness messages={sessionMessages('b')} sessionKey="b" />)
+    await settleScroll()
+    expect(getThreadScrollPosition('a')).toEqual({ fromBottom: 400, kind: 'offset' })
+  })
+
+  it('returns to the same stored reply when tools added height below it while away', async () => {
+    const messages = sessionMessages('a', 2)
+    Object.assign(messages[1]!.metadata.custom, { rowId: 42 })
+    const chat = () => <ScrollHarness messages={messages} sessionKey="a" />
+    const { container, rerender } = render(chat())
+    const vp = viewportEl(container)
+    await settleScroll()
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.replyRowId === '42'
+        ? new DOMRect(0, 3700 - vp.scrollTop, 500, 400)
+        : new DOMRect(0, 0, 500, CLIENT_H)
+    })
+    try {
+      act(() => {
+        vp.dispatchEvent(new WheelEvent('wheel', { deltaY: -800 }))
+        vp.scrollTop = 3600
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll()
+      const replyY = () => container.querySelector('[data-reply-row-id="42"]')!.getBoundingClientRect().top
+      expect(replyY()).toBe(100)
+      rerender(<ScrollHarness messages={sessionMessages('b')} sessionKey="b" />)
+      await settleScroll()
+      scrollHeightValue += 300
+      rerender(chat())
+      await settleScroll()
+      expect(replyY()).toBe(100)
+    } finally {
+      rect.mockRestore()
+    }
   })
 
   it('restores a reading offset on return after switching away', async () => {
@@ -588,9 +1084,16 @@ describe('list session-scroll restore', () => {
       expect(vp.scrollTop).toBe(readingTop)
       // Returning to the latest message must replace the old reading target,
       // including late resizes after the jump cancelled offset restoration.
-      act(() => requestScrollToBottom(runtimeId))
-      await settleScroll(10)
-      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+      // This test is about the restore target, not the jump animation, so pin
+      // the reduced-motion fallback to keep the assertion frame-exact.
+      try {
+        window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+        act(() => requestScrollToBottom(runtimeId))
+        await settleScroll(10)
+        expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+      } finally {
+        window.document.documentElement.removeAttribute('data-renderer-animations-paused')
+      }
       act(() => vp.dispatchEvent(new Event('scroll')))
 
       for (let round = 0; round < 3; round++) {
@@ -734,6 +1237,61 @@ describe('list session-scroll restore', () => {
     rerender(<ScrollHarness messages={messages} sessionId="runtime-a" sessionKey="a" />)
     await settleScroll(10)
     expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+  })
+
+  it.each([false, true])('restores a running chat through delayed backfill unless the reader takes over (%s)', async takeover => {
+    const observer = installRecordingResizeObserver()
+    let rowTop = 400
+    const messages = sessionMessages('busy', 12)
+    Object.assign(messages[1]!.metadata.custom, { rowId: 42 })
+    const pending = { olderAvailable: true, expandWindow: () => new Promise<boolean>(() => {}) }
+    saveThreadScrollPosition('busy', { anchor: { rowId: 42, y: 100 }, fromBottom: 1500, kind: 'offset' })
+    scrollHeightValue = 1000
+    const chat = (rows: ThreadMessage[]) => <ScrollHarness isRunning messages={rows} sessionKey="busy" window={pending} />
+    const { container, rerender } = render(chat(messages.slice(-16)))
+    const vp = viewportEl(container)
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.replyRowId === '42'
+        ? new DOMRect(0, rowTop - vp.scrollTop, 500, 400)
+        : new DOMRect(0, 0, 500, CLIENT_H)
+    })
+    try {
+      await settleScroll(20)
+      expect(container.querySelector('[data-reply-row-id="42"]')).toBeNull()
+      if (takeover) {
+        act(() => {
+          vp.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 }))
+          vp.scrollTop = 120
+          vp.dispatchEvent(new Event('scroll'))
+        })
+      }
+      // Deliver the first landing's scroll before another commit can reapply the target.
+      let top = vp.scrollTop
+      Object.defineProperty(vp, 'scrollTop', {
+        configurable: true,
+        get: () => top,
+        set(value: number) {
+          top = value
+          queueMicrotask(() => vp.dispatchEvent(new Event('scroll')))
+        }
+      })
+      scrollHeightValue = 2600
+      rerender(chat(messages))
+      await waitFor(() => expect(container.querySelector('[data-reply-row-id="42"]')).not.toBeNull())
+      await settleScroll(10)
+      // An intervening wheel gesture instead keeps its position on the old
+      // page, moved down by the 1600px of prepended content.
+      expect(vp.scrollTop).toBe(takeover ? 1720 : 300)
+      // Deferred growth above the reply should still be covered by restore
+      // unless the reader took over.
+      rowTop += 200
+      scrollHeightValue += 200
+      act(() => observer.deliverContentResize())
+      expect(vp.scrollTop).toBe(takeover ? 1720 : 500)
+    } finally {
+      observer.restore()
+      rect.mockRestore()
+    }
   })
 
   it('keeps a clamped cold offset parked until the transcript is tall enough', async () => {
@@ -981,5 +1539,384 @@ describe('list session-scroll restore', () => {
 
     expect(ctlGroups).toBeGreaterThan(0)
     expect(deepGroups).toBeGreaterThan(ctlGroups)
+  })
+
+  describe('jump to latest animation', () => {
+    it('smooth-scrolls an armed restore to the newest message and lands in under a second', async () => {
+      saveThreadScrollPosition('smooth-armed', { fromBottom: 900, kind: 'offset' })
+      const { container } = render(
+        <ScrollHarness messages={sessionMessages('smooth-armed')} sessionKey="smooth-armed" />
+      )
+      await settleScroll(10)
+
+      const vp = viewportEl(container)
+      const readingTop = SCROLL_H - CLIENT_H - 900
+      expect(vp.scrollTop).toBe(readingTop)
+      scrollToBottomCalls.length = 0
+
+      const clock = installAnimationClock()
+
+      try {
+        act(() => requestScrollToBottom())
+
+        expect(requestedAnimation(scrollToBottomCalls.at(-1))).toBe(THREAD_JUMP_SMOOTH_SCROLL)
+        // The armed path must not pre-write the target into scrollTop.
+        expect(vp.scrollTop).toBe(readingTop)
+
+        // 60 frames at 60fps = one second.
+        await clock.step(60)
+
+        expect(vp.scrollTop).toBeGreaterThanOrEqual(SCROLL_H - CLIENT_H - 2)
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('smooth-scrolls the plain click path with the same spring', async () => {
+      saveThreadScrollPosition('smooth-plain', { fromBottom: 900, kind: 'offset' })
+      const messages = sessionMessages('smooth-plain')
+      const pane = (visible: boolean) => (
+        <PaneVisibleContext.Provider value={visible}>
+          <PaneLifecycleContext.Provider value={visible ? 'visible' : 'hot-hidden'}>
+            <ScrollHarness messages={messages} sessionKey="smooth-plain" />
+          </PaneLifecycleContext.Provider>
+        </PaneVisibleContext.Provider>
+      )
+
+      const { container, rerender } = render(pane(true))
+      await settleScroll(10)
+
+      const vp = viewportEl(container)
+
+      // Re-run the restore effect with no pending restore so the click falls
+      // through to the plain path instead of the armed jump.
+      rerender(pane(false))
+      await settleScroll(3)
+
+      const readingTop = vp.scrollTop
+      scrollToBottomCalls.length = 0
+
+      const clock = installAnimationClock()
+
+      try {
+        act(() => requestScrollToBottom())
+
+        expect(requestedAnimation(scrollToBottomCalls.at(-1))).toBe(THREAD_JUMP_SMOOTH_SCROLL)
+        expect(vp.scrollTop).toBe(readingTop)
+
+        await clock.step(60)
+
+        expect(vp.scrollTop).toBeGreaterThanOrEqual(SCROLL_H - CLIENT_H - 2)
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('keeps the instant jump while renderer animations are paused', async () => {
+      saveThreadScrollPosition('paused-jump', { fromBottom: 900, kind: 'offset' })
+      const { container } = render(<ScrollHarness messages={sessionMessages('paused-jump')} sessionKey="paused-jump" />)
+      await settleScroll(10)
+
+      const vp = viewportEl(container)
+      window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+      scrollToBottomCalls.length = 0
+
+      try {
+        act(() => requestScrollToBottom())
+
+        expect(requestedAnimation(scrollToBottomCalls.at(-1))).toBe('instant')
+        expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+      } finally {
+        window.document.documentElement.removeAttribute('data-renderer-animations-paused')
+      }
+    })
+
+    it('does not start a jump while transcript text is selected', async () => {
+      saveThreadScrollPosition('selected-jump', { fromBottom: 900, kind: 'offset' })
+      const { container } = render(
+        <ScrollHarness messages={sessionMessages('selected-jump')} sessionKey="selected-jump" />
+      )
+      await settleScroll(10)
+
+      const vp = viewportEl(container)
+      const selection = window.getSelection()!
+      const range = window.document.createRange()
+      range.selectNodeContents(vp)
+      selection.removeAllRanges()
+      selection.addRange(range)
+
+      const readingTop = vp.scrollTop
+      scrollToBottomCalls.length = 0
+
+      try {
+        act(() => requestScrollToBottom())
+
+        expect(scrollToBottomCalls).toHaveLength(0)
+        expect(vp.scrollTop).toBe(readingTop)
+      } finally {
+        selection.removeAllRanges()
+      }
+    })
+
+    it('keeps initial-load, session-switch, and foreground-wake snaps instant', async () => {
+      const { container, rerender } = render(<ScrollHarness messages={sessionMessages('auto-a')} sessionKey="auto-a" />)
+      const vp = viewportEl(container)
+
+      // Initial load pins in the commit, not through an animation.
+      expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+      await settleScroll(10)
+      expect(scrollToBottomCalls.length).toBeGreaterThan(0)
+      expect(scrollToBottomCalls.map(requestedAnimation)).toEqual(scrollToBottomCalls.map(() => 'instant'))
+
+      scrollToBottomCalls.length = 0
+      rerender(<ScrollHarness messages={sessionMessages('auto-b')} sessionKey="auto-b" />)
+      expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+      await settleScroll(10)
+      expect(scrollToBottomCalls.map(requestedAnimation)).toEqual(scrollToBottomCalls.map(() => 'instant'))
+
+      // Foreground wake after content grew while hidden: one frame, no spring.
+      scrollToBottomCalls.length = 0
+      scrollHeightValue += 300
+      void act(() => window.dispatchEvent(new Event('focus')))
+      await settleScroll(3)
+
+      expect(requestedAnimation(scrollToBottomCalls.at(-1))).toBe('instant')
+      expect(vp.scrollTop).toBe(SCROLL_H + 300 - CLIENT_H)
+    })
+
+    it('keeps the run-start snap instant when already near the bottom', async () => {
+      const messages = sessionMessages('run-start')
+      const pane = (isRunning: boolean) => (
+        <ScrollHarness isRunning={isRunning} messages={messages} sessionKey="run-start" />
+      )
+
+      const { container, rerender } = render(pane(false))
+      const vp = viewportEl(container)
+      await settleScroll(10)
+      expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+
+      scrollToBottomCalls.length = 0
+      rerender(pane(true))
+      await settleScroll(3)
+
+      expect(requestedAnimation(scrollToBottomCalls.at(-1))).toBe('instant')
+    })
+
+    it('does not snap when a resize observer reports growth during a smooth jump', async () => {
+      const resize = installRecordingResizeObserver()
+
+      try {
+        saveThreadScrollPosition('resize-during-jump', { fromBottom: 900, kind: 'offset' })
+        const { container } = render(
+          <ScrollHarness messages={sessionMessages('resize-during-jump')} sessionKey="resize-during-jump" />
+        )
+        await settleScroll(10)
+        const vp = viewportEl(container)
+        const readingTop = vp.scrollTop
+
+        scrollToBottomCalls.length = 0
+        act(() => requestScrollToBottom())
+        // Real-time frames keep the spring in flight for this assertion.
+        await settleScroll(6)
+
+        const midJump = vp.scrollTop
+        expect(midJump).toBeGreaterThan(readingTop)
+        expect(midJump).toBeLessThan(SCROLL_H - CLIENT_H - 100)
+
+        scrollHeightValue += 1000
+        act(() => resize.deliverContentResize())
+
+        // The restore observer must not pin past the spring.
+        expect(vp.scrollTop).toBe(midJump)
+      } finally {
+        resize.restore()
+      }
+    })
+
+    it('defers a historical jump until the live tail has committed', async () => {
+      const onReturnToLatest = vi.fn()
+      const clock = installAnimationClock()
+
+      try {
+        const { container } = render(<HistoricalJumpHarness onReturnToLatest={onReturnToLatest} />)
+        await settleScroll(10)
+        const vp = viewportEl(container)
+
+        act(() => {
+          vp.scrollTop = SCROLL_H - CLIENT_H - 1200
+          vp.dispatchEvent(new Event('scroll'))
+        })
+        const readingTop = vp.scrollTop
+        scrollToBottomCalls.length = 0
+
+        act(() => requestScrollToBottom())
+
+        expect(onReturnToLatest).toHaveBeenCalledTimes(1)
+        // The history page is still mounted in this tick; starting the spring
+        // here would measure scrollTop itself and abort as an instant jump.
+        expect(scrollToBottomCalls).toHaveLength(0)
+        expect(vp.scrollTop).toBe(readingTop)
+
+        act(() => {
+          container.querySelector<HTMLButtonElement>('[data-testid="history-live"]')?.click()
+        })
+        await settleScroll(3)
+
+        expect(requestedAnimation(scrollToBottomCalls.at(-1))).toBe(THREAD_JUMP_SMOOTH_SCROLL)
+
+        await clock.step(60)
+        expect(vp.scrollTop).toBeGreaterThanOrEqual(SCROLL_H - CLIENT_H - 2)
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('does not cancel restore on the spring’s own scroll frames', async () => {
+      const resize = installRecordingResizeObserver()
+
+      try {
+        saveThreadScrollPosition('scroll-frames', { fromBottom: 900, kind: 'offset' })
+        const { container } = render(
+          <ScrollHarness messages={sessionMessages('scroll-frames')} sessionKey="scroll-frames" />
+        )
+        await settleScroll(10)
+        const vp = viewportEl(container)
+        const readingTop = vp.scrollTop
+
+        scrollToBottomCalls.length = 0
+        act(() => requestScrollToBottom())
+
+        // The jump itself disconnects and re-observes once; further disconnects
+        // during the spring would mean a frame was mistaken for user input.
+        const baselineDisconnects = resize.disconnects()
+
+        for (let frame = 0; frame < 8; frame += 1) {
+          await settleScroll(2)
+          await act(async () => {
+            vp.dispatchEvent(new Event('scroll'))
+          })
+        }
+
+        expect(vp.scrollTop).toBeGreaterThan(readingTop)
+        expect(resize.disconnects()).toBe(baselineDisconnects)
+      } finally {
+        resize.restore()
+      }
+    })
+
+    it.each([
+      { dispatch: (vp: HTMLElement) => vp.dispatchEvent(new Event('pointerdown')), name: 'pointerdown' },
+      { dispatch: (vp: HTMLElement) => dispatchTouchStart(vp), name: 'touchstart' },
+      {
+        dispatch: (vp: HTMLElement) =>
+          vp.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowUp' })),
+        name: 'ArrowUp'
+      }
+    ])('stops an active smooth jump on $name', async ({ dispatch, name }) => {
+      const sessionKey = `takeover-${name}`
+      saveThreadScrollPosition(sessionKey, { fromBottom: 900, kind: 'offset' })
+
+      const { container } = render(<ScrollHarness messages={sessionMessages(sessionKey)} sessionKey={sessionKey} />)
+      await settleScroll(10)
+      const vp = viewportEl(container)
+      const readingTop = vp.scrollTop
+
+      scrollToBottomCalls.length = 0
+      act(() => requestScrollToBottom())
+      await settleScroll(6)
+
+      const midJump = vp.scrollTop
+      expect(midJump).toBeGreaterThan(readingTop)
+
+      act(() => dispatch(vp))
+      await settleScroll(10)
+
+      expect(vp.scrollTop).toBe(midJump)
+    })
+
+    it('keeps sticky follow when the same inputs land with no jump running', async () => {
+      const resize = installRecordingResizeObserver()
+
+      try {
+        const { container } = render(
+          <ScrollHarness messages={sessionMessages('parked-follow')} sessionKey="parked-follow" />
+        )
+        const vp = viewportEl(container)
+        await settleScroll(10)
+        expect(vp.scrollTop).toBeGreaterThanOrEqual(SCROLL_H - CLIENT_H - 1)
+
+        act(() => {
+          vp.dispatchEvent(new Event('pointerdown'))
+          dispatchTouchStart(vp)
+          vp.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowUp' }))
+        })
+
+        scrollHeightValue += 1000
+        act(() => resize.deliverContentResize())
+        await settleScroll(6)
+
+        expect(vp.scrollTop).toBeGreaterThanOrEqual(SCROLL_H + 1000 - CLIENT_H - 1)
+      } finally {
+        resize.restore()
+      }
+    })
+
+    it('smoothly animates a historical EOF jump instead of instantly following the live tail', async () => {
+      const resize = installRecordingResizeObserver()
+
+      try {
+        const { container } = render(<HistoricalJumpHarness onReturnToLatest={vi.fn()} />)
+        await settleScroll(10)
+        const vp = viewportEl(container)
+        // Downward-scrolled historical page: the library still considers itself
+        // bottom-locked until the jump clears that lock.
+        expect(vp.scrollTop).toBeGreaterThanOrEqual(SCROLL_H - CLIENT_H - 1)
+
+        scrollToBottomCalls.length = 0
+        act(() => requestScrollToBottom())
+        expect(scrollToBottomCalls).toHaveLength(0)
+
+        scrollHeightValue += 1000
+        act(() => {
+          container.querySelector<HTMLButtonElement>('[data-testid="history-live"]')?.click()
+        })
+
+        // The live tail's ResizeObserver fires in the commit window.
+        act(() => resize.deliverContentResize())
+        await settleScroll(3)
+
+        expect(requestedAnimation(scrollToBottomCalls.at(-1))).toBe(THREAD_JUMP_SMOOTH_SCROLL)
+        // An instant resize follow would already be pinned at the new bottom.
+        expect(vp.scrollTop).toBeLessThan(SCROLL_H + 1000 - CLIENT_H - 100)
+      } finally {
+        resize.restore()
+      }
+    })
+
+    it('does not start a second spring when a mid-jump commit changes the transcript', async () => {
+      const sessionKey = 'duplicate-spring'
+      saveThreadScrollPosition(sessionKey, { fromBottom: 900, kind: 'offset' })
+      const { container, rerender } = render(
+        <ScrollHarness messages={sessionMessages(sessionKey)} sessionKey={sessionKey} />
+      )
+      await settleScroll(10)
+      const vp = viewportEl(container)
+
+      scrollToBottomCalls.length = 0
+      act(() => requestScrollToBottom())
+      await settleScroll(6)
+
+      expect(vp.scrollTop).toBeGreaterThan(SCROLL_H - CLIENT_H - 900)
+      expect(vp.scrollTop).toBeLessThan(SCROLL_H - CLIENT_H - 100)
+      expect(scrollToBottomCalls).toHaveLength(1)
+      expect(requestedAnimation(scrollToBottomCalls[0])).toBe(THREAD_JUMP_SMOOTH_SCROLL)
+
+      // Growing the transcript changes structuralSignature/renderBudget while
+      // the first spring is still in flight; the commit must not spawn another.
+      rerender(<ScrollHarness messages={sessionMessages(sessionKey, 2)} sessionKey={sessionKey} />)
+      await settleScroll(3)
+
+      expect(scrollToBottomCalls).toHaveLength(1)
+    })
   })
 })

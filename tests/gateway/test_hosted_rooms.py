@@ -225,7 +225,6 @@ def test_first_database_open_does_not_retry_other_journal_errors(
 
 
 def test_authority_claim_fences_stale_gateway_events(tmp_path, handle):
-    db = tmp_path / "state.db"
     _create(handle)
 
     first = _append(
@@ -239,7 +238,7 @@ def test_authority_claim_fences_stale_gateway_events(tmp_path, handle):
         payload={"member": "ops"},
     )
     claimed = rooms.claim_authority(
-        db,
+        handle, placement="profile",
         room_id="room-1",
         expected_gateway_id="gateway-a",
         expected_epoch=1,
@@ -248,7 +247,7 @@ def test_authority_claim_fences_stale_gateway_events(tmp_path, handle):
         now=30,
     )
     retried = rooms.claim_authority(
-        db,
+        handle, placement="profile",
         room_id="room-1",
         expected_gateway_id="gateway-a",
         expected_epoch=1,
@@ -339,13 +338,12 @@ def test_authority_claim_fences_stale_gateway_events(tmp_path, handle):
 
 
 def test_concurrent_authority_claim_has_one_winner(tmp_path, handle):
-    db = tmp_path / "state.db"
     _create(handle)
 
     def claim(gateway_id):
         try:
             return rooms.claim_authority(
-                db,
+                handle, placement="profile",
                 room_id="room-1",
                 expected_gateway_id="gateway-a",
                 expected_epoch=1,
@@ -368,10 +366,9 @@ def test_concurrent_authority_claim_has_one_winner(tmp_path, handle):
 
 
 def test_retry_of_successful_but_superseded_claim_is_distinct(tmp_path, handle):
-    db = tmp_path / "state.db"
     _create(handle)
     rooms.claim_authority(
-        db,
+        handle, placement="profile",
         room_id="room-1",
         expected_gateway_id="gateway-a",
         expected_epoch=1,
@@ -379,7 +376,7 @@ def test_retry_of_successful_but_superseded_claim_is_distinct(tmp_path, handle):
         event_id="claim-b",
     )
     rooms.claim_authority(
-        db,
+        handle, placement="profile",
         room_id="room-1",
         expected_gateway_id="gateway-b",
         expected_epoch=2,
@@ -389,7 +386,7 @@ def test_retry_of_successful_but_superseded_claim_is_distinct(tmp_path, handle):
 
     with pytest.raises(AuthoritySupersededError, match="later superseded"):
         rooms.claim_authority(
-            db,
+            handle, placement="profile",
             room_id="room-1",
             expected_gateway_id="gateway-a",
             expected_epoch=1,
@@ -703,10 +700,9 @@ def test_disband_is_idempotent_and_room_id_cannot_be_reused(tmp_path, handle):
 
 
 def test_disband_rejects_stale_authority(tmp_path, handle):
-    db = tmp_path / "state.db"
     _create(handle)
     rooms.claim_authority(
-        db,
+        handle, placement="profile",
         room_id="room-1",
         expected_gateway_id="gateway-a",
         expected_epoch=1,
@@ -990,7 +986,6 @@ def test_tombstone_pruning_owns_only_room_log_driver_and_policy_tables(tmp_path,
 
 
 def test_peer_reservation_rejects_stale_or_conflicting_authority(tmp_path, handle):
-    db = tmp_path / "state.db"
     current = {
         "room_id": "room-peer",
         "member_id": "member-peer",
@@ -1018,8 +1013,8 @@ def test_peer_reservation_rejects_stale_or_conflicting_authority(tmp_path, handl
             expires_at=300,
             now=100,
         )
-    assert rooms.peer_room_is_reserved(
-        db,
+    assert rooms.probe_peer_room_reservation(
+        handle, placement="profile",
         room_id="room-peer",
         target_profile="reviewer",
         now=200,
@@ -1208,7 +1203,9 @@ def test_legacy_remote_run_receipt_migrates_without_current_lineage_access(
         "execution_generation": 1,
     }
     assert rooms.remote_run_receipt(handle, placement="profile", record=current) is None
-    legacy = rooms.list_remote_run_receipts(db)
+    with sqlite3.connect(db) as conn:
+        conn.row_factory = sqlite3.Row
+        legacy = [dict(row) for row in conn.execute("SELECT * FROM hosted_room_remote_runs").fetchall()]
     assert legacy[0]["home_install_id"] == "legacy"
     assert legacy[0]["authority_gateway_id"] == "legacy"
 

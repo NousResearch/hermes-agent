@@ -28,6 +28,19 @@ import {
 } from './routing'
 import type { ProfileRoute, RosterRow } from './types'
 
+describe('scoped alias refresh', () => {
+  it.each(['source-b', 'source-a::child'])('preserves alias on %s and clears only the refreshed owner', other => {
+    indexAliasRoutes([
+      { connectionId: 'source-a', mode: 'remote', profile: 'alias-a', targetProfile: 'default' },
+      { connectionId: other, mode: 'remote', profile: 'alias-b', targetProfile: 'default' }
+    ])
+    indexAliasRoutes([], beginAliasRouteIndex(), 'source-a')
+
+    expect(aliasIdentityFor({ connectionId: 'source-a', name: 'default', sourceScoped: true })).toBeNull()
+    expect(aliasIdentityFor({ connectionId: other, name: 'default', sourceScoped: true })?.name).toBe('alias-b')
+  })
+})
+
 const { hostMock } = vi.hoisted(() => ({
   hostMock: {
     request: vi.fn(),
@@ -120,8 +133,8 @@ describe('alias identity survives the hosted handoff (#89131)', () => {
     ])
 
     expect(aliasIdentityFor(hostedRow)).toBeNull()
-    // Ambiguous: fall back to the source label, not a guessed alias.
-    expect(displayName(hostedRow, null)).toBe('cloud.example.com')
+    // Ambiguous: drop the alias; the dotted hostname label falls back to Hermes.
+    expect(displayName(hostedRow, null)).toBe('Hermes')
   })
 
   it('never lets the alias row claim its own alias entry', () => {
@@ -148,7 +161,7 @@ describe('alias identity survives the hosted handoff (#89131)', () => {
     indexAliasRoutes([{ connectionId: 'local', mode: 'local', profile: 'rune', targetProfile: 'rune' }])
 
     expect(aliasIdentityFor(hostedRow)).toBeNull()
-    expect(displayName(hostedRow, null)).toBe('cloud.example.com')
+    expect(displayName(hostedRow, null)).toBe('Hermes')
   })
 })
 

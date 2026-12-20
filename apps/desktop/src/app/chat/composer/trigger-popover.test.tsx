@@ -202,4 +202,49 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
     expect(drawer.parentElement).toBe(hud)
     expect(drawer.parentElement).not.toBe(root)
   })
+
+  it('positions and keyboard-scrolls in layout CSS pixels under Webapp UI scale', () => {
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+
+    try {
+      const view = render(<div data-testid="clip">{popover(0)}</div>)
+      const clip = view.getByTestId('clip')
+      const drawer = window.document.querySelector('[data-slot="composer-completion-drawer"]') as HTMLElement
+      const anchor = clip.querySelector('span[aria-hidden]') as HTMLElement
+
+      Object.defineProperty(clip, 'currentCSSZoom', { configurable: true, value: 1.25 })
+      Object.defineProperty(drawer, 'currentCSSZoom', { configurable: true, value: 1.25 })
+      Object.defineProperty(anchor, 'offsetParent', { configurable: true, value: clip })
+      vi.spyOn(clip, 'getBoundingClientRect').mockReturnValue({
+        ...rect(500, 550),
+        left: 100,
+        right: 500,
+        width: 400,
+        x: 100
+      })
+      Object.defineProperty(drawer, 'scrollHeight', { configurable: true, value: 160 })
+      Object.defineProperty(window.document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+      Object.defineProperty(window.document.documentElement, 'clientHeight', { configurable: true, value: 800 })
+
+      view.rerender(<div data-testid="clip">{popover(0)}</div>)
+
+      // Layout anchor left=80 (+8px inset -> 88px), top=400 (-4px gap - 160px height -> 236px).
+      expect(drawer.style.left).toBe('88px')
+      expect(drawer.style.top).toBe('236px')
+
+      // Keyboard scroll-into-view compares zoomed rects in layout space against layout clientHeight/scrollTop.
+      const secondRow = screen.getAllByRole('button')[1]
+      Object.defineProperty(secondRow, 'currentCSSZoom', { configurable: true, value: 1.25 })
+      Object.defineProperty(drawer, 'clientHeight', { configurable: true, value: 200 })
+      Object.defineProperty(drawer, 'clientTop', { configurable: true, value: 1 })
+      vi.spyOn(drawer, 'getBoundingClientRect').mockReturnValue(rect(125, 377.5))
+      vi.spyOn(secondRow, 'getBoundingClientRect').mockReturnValue(rect(362.5, 412.5))
+      drawer.scrollTop = 96
+
+      view.rerender(<div data-testid="clip">{popover(1)}</div>)
+      expect(drawer.scrollTop).toBe(125)
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+    }
+  })
 })

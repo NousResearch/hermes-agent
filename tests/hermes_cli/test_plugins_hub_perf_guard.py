@@ -175,7 +175,7 @@ def test_plugin_install_endpoint_invalidates_hub_cache(monkeypatch):
     assert calls["discover"] == 2
 
 
-@pytest.mark.platforms("windows")
+@pytest.mark.platforms("any")
 def test_plugins_hub_skips_filesystem_probes_for_entrypoint_plugins(monkeypatch, tmp_path):
     """Entry-point plugins store ``module:attr`` rather than a path; on Windows
     passing that colon-bearing value to manifest or Path probes raises WinError 123 (#170767)."""
@@ -204,7 +204,10 @@ def test_plugins_hub_skips_filesystem_probes_for_entrypoint_plugins(monkeypatch,
     monkeypatch.setattr(plugins_cmd, "_get_enabled_set", lambda: {"ep-enabled", "fs-demo"})
     monkeypatch.setattr(plugins_cmd, "_read_manifest", real_reader)
 
-    payload = _web_server_dashboard._merged_plugins_hub(force_refresh=True)
+    try:
+        payload = _web_server_dashboard._merged_plugins_hub(force_refresh=True)
+    finally:
+        _web_server_dashboard._invalidate_plugins_hub_cache()
     by_name = {p["name"]: p for p in payload["plugins"]}
 
     assert by_name["ep-enabled"]["source"] == "entrypoint"

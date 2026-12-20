@@ -780,7 +780,7 @@ def _refuse_recalled_entry(entry: Optional[tuple]) -> None:
     ``obs/x`` beside a top-level ``x``)."""
     if entry is not None and entry[3] != "bundled":
         from hermes_cli.plugins_cmd_catalog import refuse_if_installed_removed
-        refuse_if_installed_removed(entry[0], entry[4])
+        refuse_if_installed_removed(entry[0], None if entry[3] == "entrypoint" else entry[4])
 
 
 def _apply_activation(enabled: set, disabled: set, key: str, aliases, *, enable: bool) -> None:

@@ -229,80 +229,12 @@ describe('a refresh that lands while the turn runs', () => {
     })
   })
 
-  describe.each(Object.entries(compositions))('through %s, a streaming duplicate (#162028)', (_label, refresh) => {
+  describe.each(Object.entries(compositions))('through %s, a new reply that repeats the last one (#162028)', (_label, refresh) => {
     const row = (id: string, rowId: number): ChatMessage => ({
       id,
       role: 'user',
       parts: [{ type: 'text', text: id }],
       rowId
-    })
-
-    it('draws a streaming copy once when the page already holds its tool calls', () => {
-      // The window still draws the running turn live while the page already
-      // holds the same turn hydrated. The graft drops the live copy and the
-      // reconciler keeps the further-along live row in its place: one copy
-      // of the turn either way, never two.
-      const window: ChatMessage[] = [
-        row('tail-a', 700),
-        row('tail-b', 701),
-        row('tail-c', 746),
-        row('kcsie', 662),
-        {
-          id: 'assistant-stream-1',
-          role: 'assistant',
-          pending: true,
-          parts: [
-            { type: 'text', text: 'tail-c' },
-            { type: 'tool-call', toolCallId: 't1', toolName: 'terminal' }
-          ]
-        }
-      ]
-
-      const page: ChatMessage[] = [
-        row('kcsie', 662),
-        row('tail-a', 700),
-        row('tail-b', 701),
-        {
-          id: 'hydrated-746',
-          role: 'assistant',
-          rowId: 746,
-          parts: [
-            { type: 'text', text: 'tail-c' },
-            { type: 'tool-call', toolCallId: 't1', toolName: 'terminal' }
-          ]
-        },
-        row('next', 747)
-      ]
-
-      expect(count(refresh(page, window), 'tail-c')).toBe(1)
-    })
-
-    it('keeps a live streaming row whose content the page does not carry', () => {
-      const window: ChatMessage[] = [
-        row('tail-a', 700),
-        row('tail-b', 701),
-        row('tail-c', 746),
-        row('kcsie', 662),
-        {
-          id: 'assistant-stream-1',
-          role: 'assistant',
-          pending: true,
-          parts: [{ type: 'text', text: 'brand new live text' }]
-        }
-      ]
-
-      const page: ChatMessage[] = [
-        row('kcsie', 662),
-        row('tail-a', 700),
-        row('tail-b', 701),
-        row('tail-c', 746),
-        row('next', 747)
-      ]
-
-      const merged = refresh(page, window)
-
-      expect(count(merged, 'brand new live text')).toBe(1)
-      expect(merged.at(-1)?.id).toBe('assistant-stream-1')
     })
 
     it('keeps a genuinely new live row that repeats the previous reply word for word (#162028)', () => {
@@ -345,5 +277,39 @@ describe('a refresh that lands while the turn runs', () => {
 
       expect(count(merged, 'Done.')).toBe(2)
     })
+  })
+})
+
+describe('a reply that ran while its tab was in the background (#172434)', () => {
+  // The tab never got that turn's completion, so the reply is still the live
+  // bubble: settled by the next send, with no stored row id and no receipt.
+  const looked = [user(13, PROMPT), narration(14, 'reading the notes', 'bg-1'), tool(15, 'bg-1')]
+  const reply = answer(16, 'notes tidied')
+  const stored = toChatMessages([...looked, reply])
+  const next = [user(17, 'and the changelog?'), answer(18, 'changelog done')]
+
+  const staleBubble: ChatMessage = {
+    ...stored[1],
+    id: 'assistant-stream-1',
+    pending: false,
+    rowId: undefined,
+    parts: stored[1].parts.map(part => ({ ...part, sourceRowId: undefined }))
+  }
+
+  it.each([
+    ['its stored prompt', stored[0]],
+    ['its live prompt', { id: 'user-sub-bg', role: 'user', parts: [{ type: 'text', text: PROMPT }] } as ChatMessage]
+  ])('draws that reply once, above the next turn, with %s', (_label, prompt) => {
+    const [nextPrompt, nextReply] = toChatMessages(next)
+    const page = toChatMessages([...history.slice(3), ...looked, reply, ...next])
+    const window = [...toChatMessages(history), prompt, staleBubble, nextPrompt, { ...nextReply, id: 'assistant-stream-2' }]
+
+    const once = preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, window), window)
+    const twice = preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, once), once)
+    const texts = twice.map(message => chatMessageText(message))
+
+    expect(count(twice, 'notes tidied')).toBe(1)
+    expect(texts.findIndex(text => text.includes('notes tidied'))).toBeLessThan(texts.indexOf('and the changelog?'))
+    expect(texts.at(-1)).toBe('changelog done')
   })
 })

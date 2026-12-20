@@ -8,6 +8,8 @@ import threading
 import time
 import types
 
+import pytest
+
 from tui_gateway import server
 
 
@@ -184,13 +186,18 @@ class TestPendingSwitchPreservesReasoningEffort:
 
 
 class TestPendingSwitchAppliesAtTurnSettle:
-    def _run_turn_with_mid_turn_switch(self, monkeypatch, *, outcome: str):
+    def _run_turn_with_mid_turn_switch(self, monkeypatch, *, outcome: str, fail_drop_notice=False):
         agent = _make_agent(model="openai/gpt-5.2", provider="openai", reasoning_config={"enabled": True, "effort": "medium"})
         session = _make_session(agent=agent)
         server._sessions["sid-turn"] = session
 
         emitted: list[tuple] = []
         persisted_snapshots: list[tuple[str, str, dict | None]] = []
+
+        def _emit(*event):
+            emitted.append(event)
+            if fail_drop_notice and event[0] == "notification.show" and event[2].get("key") == "model_switch.dropped":
+                raise RuntimeError("drop notice failed")
 
         def _fake_persist(sess):
             ag = sess.get("agent")
@@ -247,7 +254,7 @@ class TestPendingSwitchAppliesAtTurnSettle:
         monkeypatch.setattr(server, "_adopt_out_of_band_turns", lambda *_a: None)
         monkeypatch.setattr(server, "_get_usage", lambda _a: {})
         monkeypatch.setattr(server, "render_message", lambda *_a: "")
-        monkeypatch.setattr(server, "_emit", lambda *a: emitted.append(a))
+        monkeypatch.setattr(server, "_emit", _emit)
         monkeypatch.setattr(server, "_persist_live_session_runtime", _fake_persist)
         monkeypatch.setattr(server, "_persist_live_session_system_prompt", lambda _s: None)
         monkeypatch.setattr(server, "_append_model_switch_marker", lambda *_a, **_k: None)
@@ -296,6 +303,63 @@ class TestPendingSwitchAppliesAtTurnSettle:
         assert settled["provider"] == "anthropic"
         assert settled["reasoning_effort"] == "xhigh"
         assert settled["reasoning_effort_wire"] == "xhigh"
+
+    def test_post_commit_info_failure_still_settles(self, monkeypatch):
+        emit_info = server._emit_session_info
+        failed = []
+
+        def fail_after_commit(sid, session):
+            agent = session["agent"]
+            if agent.switched and agent.reasoning_config.get("effort") == "xhigh":
+                failed.append(sid)
+                raise RuntimeError("post-commit session.info failed")
+            emit_info(sid, session)
+
+        monkeypatch.setattr(server, "_emit_session_info", fail_after_commit)
+        session, agent, emitted, _ = self._run_turn_with_mid_turn_switch(monkeypatch, outcome="complete")
+
+        assert failed
+        assert agent.model == "claude-opus-4-6"
+        assert "pending_model_switch" not in session
+        assert session["running"] is False
+        assert not any(e[0] == "notification.show" and e[2].get("key") == "model_switch.dropped" for e in emitted)
+        settled = [e[2] for e in emitted if e[0] == "session.info" and e[2].get("running") is False]
+        assert [(i["model"], i["provider"], i["reasoning_effort"]) for i in settled] == [
+            ("claude-opus-4-6", "anthropic", "xhigh"),
+        ]
+
+    @pytest.mark.parametrize("fail_drop_notice", [False, True], ids=["warn", "notice-fails"])
+    def test_failed_switch_resyncs_and_settles_on_old_model(self, monkeypatch, fail_drop_notice):
+        def fail_switch(*args, **kwargs):
+            raise ValueError("model unavailable")
+
+        monkeypatch.setattr(server, "_apply_model_switch", fail_switch)
+        session, agent, emitted, _ = self._run_turn_with_mid_turn_switch(
+            monkeypatch, outcome="complete", fail_drop_notice=fail_drop_notice,
+        )
+
+        assert "pending_model_switch" not in session
+        assert agent.model == "openai/gpt-5.2"
+        assert session["running"] is False
+        notice = next(e for e in emitted if e[0] == "notification.show" and e[2].get("key") == "model_switch.dropped")
+        assert notice[2]["level"] == "warn"
+        # Even a failed notice must leave the pre-settle resync and the final idle event intact.
+        infos = [e[2] for e in emitted[emitted.index(notice) + 1:] if e[0] == "session.info"]
+        assert [(i["running"], i["model"], i["provider"], i["reasoning_effort"]) for i in infos] == [
+            (True, "openai/gpt-5.2", "openai", "medium"),
+            (False, "openai/gpt-5.2", "openai", "medium"),
+        ]
+
+    def test_unexpected_pending_apply_error_does_not_skip_settle(self, monkeypatch):
+        def fail_pending(sid, session):
+            if session.get("pending_model_switch"):
+                raise RuntimeError("unexpected apply failure")
+
+        monkeypatch.setattr(server, "_apply_pending_model_switch", fail_pending)
+        session, _, emitted, _ = self._run_turn_with_mid_turn_switch(monkeypatch, outcome="complete")
+
+        assert session["running"] is False
+        assert any(e[0] == "session.info" and e[2].get("running") is False for e in emitted)
 
     def test_interrupted_turn_applies_pending_switch_before_settled_session_info(self, monkeypatch):
         session, agent, emitted, persisted = self._run_turn_with_mid_turn_switch(monkeypatch, outcome="interrupted")

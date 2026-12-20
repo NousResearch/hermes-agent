@@ -24,15 +24,15 @@ def _script(code: int) -> str:
             "echo \"rc=$?\"\n")
 
 
-def _on_terminal(tmp_path: Path, code: int) -> tuple[str, str]:
-    """Run under a pseudo-terminal; return the transcript as the screen shows it."""
+def _terminal_output(tmp_path: Path, script: str, *, acknowledge: bytes = b"") -> str:
+    """Capture redraws, optionally acknowledging a live update on the terminal."""
     import pty  # POSIX-only (needs termios); a module-level import breaks collection on Windows
 
     controller, terminal = pty.openpty()
-    proc = subprocess.Popen(["bash", "-c", _script(code)], stdin=terminal, stdout=terminal, stderr=terminal,
+    proc = subprocess.Popen(["bash", "-c", script], stdin=terminal, stdout=terminal, stderr=terminal,
                             env=_env(tmp_path), close_fds=True, umask=0o022)
     os.close(terminal)
-    chunks = []
+    transcript = bytearray()
     while True:
         try:
             chunk = os.read(controller, 4096)
@@ -40,13 +40,54 @@ def _on_terminal(tmp_path: Path, code: int) -> tuple[str, str]:
             break
         if not chunk:
             break
-        chunks.append(chunk)
+        transcript.extend(chunk)
+        if acknowledge and acknowledge in transcript:
+            os.write(controller, b"ok\n")
+            acknowledge = b""
     os.close(controller)
-    assert proc.wait(timeout=30) == 0
-    raw = b"".join(chunks).decode("utf-8", "replace").replace("\r\n", "\n")
+    assert proc.wait(timeout=30) == 0, transcript
+    return transcript.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def _on_terminal(tmp_path: Path, code: int) -> tuple[str, str]:
+    raw = _terminal_output(tmp_path, _script(code))
     # A carriage return redraws its line: the screen keeps what follows the last one.
     screen = "\n".join(re.sub(r"\x1b\[K", "", line).rsplit("\r", 1)[-1] for line in raw.split("\n"))
     return screen, (tmp_path / "home" / "logs" / "install.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_clone_progress_reaches_terminal_before_newline(tmp_path, verbose):
+    # Like Git, emit progress only when requested through a pipe. Hold the
+    # final newline until the terminal has seen the intermediate percentage.
+    flags = "--verbose" if verbose else ""
+    destination = tmp_path / ("checkout-" + "x" * 60)
+    script = (f"source {shlex.quote(INSTALL_SH.as_posix())} --manifest --channel main "
+              f"{flags} --dir {shlex.quote(destination.as_posix())}\n")
+    script += r"""
+        tput() { echo 80; }
+        exec 4<&0
+        git() {
+            [ "$1" = clone ] || return 0
+            mkdir -p "${!#}/.git"
+            case " $* " in
+                *" --progress "*)
+                    printf 'Receiving objects: 42%%\r' >&2
+                    if read -r -t 5 <&4 && [ "$REPLY" = ok ]; then
+                        printf 'Receiving objects: 100%%\r\n' >&2
+                    fi ;;
+            esac
+        }
+        stage_repository
+    """
+    raw = _terminal_output(tmp_path, script, acknowledge=b"Receiving objects: 42%")
+    assert "Receiving objects: 100%" in raw, raw
+    log = tmp_path / "home/logs/install.log"
+    if verbose:
+        assert not log.exists()
+    else:
+        text = log.read_text(encoding="utf-8")
+        assert text.endswith("Receiving objects: 42%\nReceiving objects: 100%\n")
 
 
 def test_terminal_run_keeps_output_in_the_log_and_shows_it_only_on_failure(tmp_path):

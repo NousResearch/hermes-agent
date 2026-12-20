@@ -210,20 +210,24 @@ print_banner() {
     printf '%s\n' "$C_NC"
 }
 
+terminal_output() {
+    [ -t 1 ] && [ -z "${CI:-}" ] && [ -z "${GITHUB_ACTIONS:-}" ]
+}
+
 # Interactive runs collapse child-process output (git, uv, pm, the builds)
 # into one status line. CI, --verbose and a non-terminal stdout -- the
 # Hermes-Setup --json driver, E2E transcripts -- keep the full stream those
 # readers parse.
 quiet_output() {
-    [ "$VERBOSE" = true ] && return 1
-    if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ] || [ -n "${HERMES_INSTALL_VERBOSE:-}" ]; then
-        return 1
-    fi
-    [ -t 1 ]
+    terminal_output && [ "$VERBOSE" != true ] && [ -z "${HERMES_INSTALL_VERBOSE:-}" ]
 }
 
 status_line() {
-    local text="  $1" width=$(( $2 - 1 ))
+    local text="  $1" width=$(( $2 - 1 )) label="${3:-}"
+    # Keep the live detail visible even with a long checkout path.
+    if [ -n "$label" ] && (( ${#label} + 2 + ${#text} <= width )); then
+        text="  $label: $1"
+    fi
     [ "${#text}" -le "$width" ] || text="${text:0:width}"
     printf '\r\033[K%s%s%s' "$C_DIM" "$text" "$C_NC"
 }
@@ -258,7 +262,11 @@ run_logged() {
         rm -f "$err"
         return "$rc"
     fi
-    local start cols rc line shown
+    local start cols rc line
+    # Git redraws on bare CR. Split before read waits for a newline.
+    # macOS tr buffers pipe output unless given -u.
+    local redraw=(tr)
+    if [ "$(uname -s)" = Darwin ]; then redraw=(/usr/bin/tr -u); fi
     start=$(( $(wc -l < "$INSTALL_LOG") + 1 ))
     cols="$(tput cols 2>/dev/null)" || cols=80
     [ "${cols:-0}" -gt 20 ] 2>/dev/null || cols=80
@@ -266,16 +274,14 @@ run_logged() {
     status_line "$label" "$cols"
     # stdin closed: under `curl | bash` it is the script itself, and nothing
     # run here may prompt behind a status line.
-    "$@" </dev/null 2>&1 | {
+    # Log before translation so CRLF diagnostics still count as one line.
+    "$@" </dev/null 2>&1 | tee -a "$INSTALL_LOG" | LC_ALL=C "${redraw[@]}" '\r' '\n' |
         while IFS= read -r line || [ -n "$line" ]; do
-            line="${line%$'\r'}"
-            printf '%s\n' "$line" >&3
-            # git and uv redraw progress with bare CRs; show the newest.
-            shown="${line##*$'\r'}"
-            [ -z "$shown" ] || status_line "$label: $shown" "$cols"
+            [ -z "$line" ] || status_line "$line" "$cols" "$label"
         done
-    } 3>>"$INSTALL_LOG"
     rc=${PIPESTATUS[0]}
+    # Keep an unterminated final diagnostic separate from the next header.
+    [ -z "$(tail -c 1 "$INSTALL_LOG")" ] || printf '\n' >> "$INSTALL_LOG"
     printf '\r\033[K'
     [ "$rc" -eq 0 ] || RUN_LOGGED_ERROR="$(tail -n +"$(( start + 1 ))" "$INSTALL_LOG" | error_line)"
     if [ "$rc" -ne 0 ] && [ "$may_fail" = false ]; then
@@ -958,9 +964,11 @@ stage_repository() {
         [ "$release" != - ] || stable_unreachable "could not look up the latest stable release"
         [ -z "$INSTALL_COMMIT$release" ] || no_checkout=--no-checkout
         [ -z "$release" ] || log "Installing the latest stable release ($release); --channel main follows every commit"
-        # Phase lines ("Receiving objects: 42%") feed the status line; git
-        # prints none to a pipe unless asked.
-        if quiet_output; then progress=(--progress); fi
+        # Both display modes pipe Git's stderr. Request progress explicitly
+        # for the status line or an interactive verbose stream.
+        if quiet_output || { terminal_output && [ -t 2 ]; }; then
+            progress=(--progress)
+        fi
         staged="$(mktemp -d "$(dirname "$INSTALL_DIR")/.hermes-clone-XXXXXX")" || fail "cannot stage clone" filesystem_error
         for attempt in 1 2 3; do
             # Blobless: every commit, tree and release tag (runtime identity is

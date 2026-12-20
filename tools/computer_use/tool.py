@@ -26,10 +26,10 @@ from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from approval import preapproved
-from tools.computer_use import program
+from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
-from tools.computer_use.notebook import Notebook
+from tools.computer_use.notebook import Notebook, binding, lookup
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +127,37 @@ def _step_shape_error(step: dict[str, Any]) -> Optional[str]:
         return "needs from/to_element or from/to_coordinate"
     return None
 
+def _gesture_error(step, foreground):
+    if step["action"] == "wait":
+        delay = step.get("seconds")
+        if set(step) == {"action", "seconds"} and type(delay) in (int, float) and 0 <= delay <= 1.5:
+            return None
+        return "wait expects 0–1.5 seconds"
+    if not foreground:
+        return "pointer gestures require explicit foreground delivery"
+    if step["action"] == "move":
+        if set(step) == {"action", "coordinate"} and _is_point(step["coordinate"]):
+            return None
+        return "move needs a coordinate"
+    path = step.get("path")
+    if (step["action"] == "drag" and set(step) == {"action", "path"} and isinstance(path, list)
+            and 2 <= len(path) <= 2048 and all(_is_point(p) for p in path)):
+        return None
+    return "drag path needs 2–2048 points"
+
+
+def _batch_step_error(step, foreground):
+    if not isinstance(step, dict) or not isinstance(step.get("action"), str):
+        return "expected an input object with an action"
+    if step["action"] in ("move", "wait") or "path" in step:
+        return _gesture_error(step, foreground)
+    if step["action"] not in _INPUT_ACTIONS:
+        return f"expected an input action, not {step['action']!r}"
+    if extra := sorted(set(step) - _STEP_KEYS):
+        return f"unsupported keys {extra}; delivery_mode and targeting belong to the whole batch"
+    return _step_shape_error(step)
+
+
 def _batch_steps(args: dict[str, Any]) -> list[dict[str, Any]] | str:
     """Validated steps merged with the batch's delivery/target keys, or a JSON refusal."""
     def refuse(msg: str) -> str:
@@ -138,12 +169,8 @@ def _batch_steps(args: dict[str, Any]) -> list[dict[str, Any]] | str:
         return refuse(f"run_steps needs `steps`: a list of 1-{_MAX_BATCH_STEPS} input actions.")
     merged = []
     for i, step in enumerate(steps, 1):
-        if not isinstance(step, dict) or not isinstance(step.get("action"), str) or step["action"] not in _INPUT_ACTIONS:
-            return refuse(f"step {i}: `action` must be one of {sorted(_INPUT_ACTIONS)}.")
-        if extra := sorted(set(step) - _STEP_KEYS):
-            return refuse(f"step {i}: unsupported keys {extra}; delivery_mode and targeting are set once on run_steps.")
-        if bad := _step_shape_error(step):
-            return refuse(f"step {i} ({step['action']}): {bad}")
+        if bad := _batch_step_error(step, args.get("delivery_mode") == "foreground"):
+            return refuse(f"step {i}: {bad}")
         merged.append({**step, **{k: args[k] for k in _BATCH_SHARED_KEYS if args.get(k) is not None}})
     return merged
 
@@ -505,7 +532,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
     epoch = admitted.epoch if admitted is not None else None
     snapshot = None
-    if action in ("run_steps", "program"):
+    if action == "run_steps" or (action == "program" and not _initial_observation(args)):
         snapshot = _admit_sequence(session_id, device_task, epoch, action, args)
         if isinstance(snapshot, str):
             return snapshot
@@ -586,7 +613,7 @@ def _preflight(action: str, args: dict[str, Any]) -> Optional[str]:
     scopes = ([(action, args)] if action in _ACTIONS and _ACTIONS[action].destructive else []) + (
         [("bring_to_front", args)] if args.get("bring_to_front") or (action == "focus_app" and args.get("raise_window")) else [])
     if action == "run_steps" and isinstance(steps := _batch_steps(args), list):
-        scopes = [(step["action"], step) for step in steps]  # each step's own scope, all before the first runs
+        scopes = [(step["action"], step) for step in steps if step["action"] != "wait"]  # each step's own scope, all before the first runs
     for scope, scope_args in scopes:
         if (err := _request_approval(scope, scope_args)) is not None:
             return err
@@ -619,6 +646,11 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
 
 def _summarize_action(action: str, args: dict[str, Any]) -> str:
     fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""
+    if action == "drag" and args.get("path"):
+        path = args["path"]
+        return f"drag along {len(path)} points: {path[0]} → {path[-1]}{fg}"
+    if action == "move":
+        return f"move pointer to {args.get('coordinate')}{fg}"
     return _ACTIONS.get(action, _ActionSpec(None)).summarize(action, args, fg)
 
 # --- handlers: (backend, action, args, **delivery) -> ActionResult (_dispatch applies the follow-up capture) or a
@@ -666,13 +698,24 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
     _remember_capture(backend, cap)
     return _capture_response(cap, session_id=session_id)
 
+def _program_element(e: UIElement) -> dict[str, Any]:
+    row = _element_to_dict(e)
+    frame = e.attributes.get("screenshot_frame")
+    if not isinstance(frame, dict):
+        return row
+    with contextlib.suppress(KeyError, TypeError, ValueError, OverflowError):
+        # click(x,y) uses screenshot coordinates, unlike native bounds on HiDPI or absolute X11 frames.
+        row["center"] = [round(frame["x"] + frame["w"] / 2), round(frame["y"] + frame["h"] / 2)]
+    return row
+
+
 def _remember_capture(backend, cap: CaptureResult) -> None:
     """Keep the same redacted, bounded control descriptions and indices the model saw, never image bytes."""
     book = getattr(backend, "notebook", None)
     target = getattr(backend, "_last_target", None)
     if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
         return
-    book.elements = [_element_to_dict(e) for e in cap.elements[:2000]]
+    book.elements = [_program_element(e) for e in cap.elements[:2000]]
     book.target = dict(target)
 
 
@@ -710,60 +753,125 @@ def _program_batch(backend, args, target, steps):
     return {**batch, **target}
 
 
-def _program_readback(backend, args, target, fence, session_id, output):
-    report = {"ok": True, "action": "program", "output": output, "completed": 0}
-    if not args.get("capture_after"):
+def _initial_observation(args):
+    # Only these literal, no-input calls may bootstrap a notebook without a previous capture.
+    code = args.get("code")
+    return isinstance(code, str) and code.strip().rstrip(";") in ("shot()", "refresh()") and not any(
+        args.get(k) is not None for k in ("app", "pid", "window_id", "steps"))
+
+
+def _observe(backend, args, target, fence, session_id, report, verify_pattern=None):
+    """Take one fresh frame, preserving the input receipt if the window has closed."""
+    book = backend.notebook
+    if target and args.get("capture_after") is False and not verify_pattern:
         return json.dumps(report)
-    result = _do_capture(backend, "capture", {**target, "mode": _capture_after_mode()}, fence, session_id)
-    if isinstance(result, dict):
-        result["content"][0]["text"] = result["text_summary"] = json.dumps(report) + "\n\n" + result["text_summary"]
-        return result
-    return json.dumps({**json.loads(result), **report})
+    fence()
+    try:
+        windows = observation.inventory(backend)
+        fence()
+        window = lookup(windows, target)
+        options = {**(target or {}), "mode": _capture_after_mode()}
+        if window:
+            options["app"] = window.get("app")
+        response = _do_capture(backend, "capture", options, fence, session_id)
+        fence()
+        book.windows = windows
+        return observation.format_response(response, windows=windows, target=binding(backend), report=report,
+                                           elements=book.elements, verify_pattern=verify_pattern)
+    except Exception as exc:  # health: allow BLE001 -- never mask already dispatched input on a lost follow-up
+        fence()  # a takeover must discard both the observation and receipt
+        book.invalidate()
+        return json.dumps({**report, "observation_error": type(exc).__name__,
+                           "hint": "Capture the window again. Do not repeat delivered input."})
+
+
+def _bind_window(backend, args, step, fence, session_id, state, output):
+    """Bind by a previously observed native pair, never by a fuzzy application match."""
+    book = backend.notebook
+    if set(step) != {"action", "pid", "window_id"} or not all(
+            _is_int(step[k]) and step[k] > 0 for k in ("pid", "window_id")):
+        return json.dumps({"error": "bind requires one listed pid and window_id"})
+    window = lookup(book.windows, step)
+    if not window:
+        return json.dumps({"error": "Unknown window. Use shot() to refresh windows first."})
+    old = book.target
+    target = {k: step[k] for k in ("pid", "window_id")}
+    raise_window = args.get("delivery_mode") == "foreground"
+    focus = {**target, "app": window.get("app") or window.get("title") or str(target),
+             "raise_window": raise_window, "delivery_mode": args.get("delivery_mode")}
+    if refusal := _preflight("focus_app", focus):
+        return refusal
+    fence()
+    fresh = lookup(observation.inventory(backend), target)
+    fence()
+    if not _still_bound(backend, old) or fresh != window:
+        return json.dumps({"error": "Window changed during bind. Use shot() first.", "completed": 0})
+    if raise_window:
+        res = backend.bring_to_front(**target)
+        fence()
+        if not res.ok:
+            return _text_response(res)
+    book.state = state
+    return _observe(backend, {**args, "capture_after": True}, target, fence, session_id,
+                    {"action": "program", "completed": 1, "output": output, "bound": target})
+
+
+def _execute_plan(backend, args, target, steps, state, output, fence, session_id):
+    book = backend.notebook
+    if len(steps) == 1 and steps[0].get("action") == "bind":
+        return _bind_window(backend, args, steps[0], fence, session_id, state, output)
+    batch = _program_batch(backend, args, target, steps)
+    if isinstance(batch, str):
+        book.reset_worker()
+        return batch
+    fence()
+    if not _still_bound(backend, target):
+        book.reset_worker()
+        return json.dumps({"error": "Capture changed during planning. Capture again.", "completed": 0})
+    verify = book.runtime.verify_pattern
+    report: dict[str, Any] = {"ok": True, "completed": 0}
+    if steps:
+        batch["capture_after"] = False  # one observation below, including after partial delivery
+        report = json.loads(_do_run_steps(backend, batch, fence, session_id, expected_target=target,
+                                          anchor=lookup(book.windows, target)))
+    fence()
+    if report.get("completed") == len(steps) and report.get("ok", True):
+        book.state = state
+        report["output"] = output
+    else:
+        book.reset_worker()
+        report["runtime_reset"] = True
+    report["action"] = "program"
+    return _observe(backend, args, target, fence, session_id, report, verify)
 
 
 def _do_program(backend, action, args, fence, session_id):
-    """Plan under the backend call lock. Only the ordinary ordered executor can send input."""
-
+    """Run persistent, session-local planning while the backend call lock is held."""
     book = getattr(backend, "notebook", None)
     if not isinstance(book, Notebook) or not program.available():
         return json.dumps({"error": "program unavailable here; use run_steps or individual actions"})
     if not isinstance(args.get("code"), str) or not args["code"].strip():
         return json.dumps({"error": "program needs non-empty JavaScript code"})
-    if not session_id or not book.target or book.target != getattr(backend, "_last_target", None):
-        return json.dumps({"error": "program needs a fresh window capture in this session"})
+    if args.get("steps") is not None or args.get("bring_to_front") or args.get("raise_window"):
+        return json.dumps({"error": "program takes code, not steps or focus flags"})
+    if session_id and _initial_observation(args):
+        return _observe(backend, {**args, "capture_after": True}, book.target, fence, session_id,
+                        {"ok": True, "action": "program", "completed": 0})
+    if not session_id or not book.target or not _still_bound(backend, book.target):
+        return json.dumps({"error": "program needs a fresh window capture; call shot()"})
     target = book.target
     if error := _sequence_target_error(backend, args, target):
         return error
     try:
-        steps, state, output = program.evaluate(args.get("code"), book.elements, book.state)
+        steps, state, output = book.runtime.evaluate(args["code"], book.elements, book.state,
+                                                     windows=book.windows, target=binding(backend))
     except ValueError as exc:
-        return json.dumps({"error": str(exc), "completed": 0})
+        book.reset_worker()
+        return _observe(backend, args, target, fence, session_id,
+                        {"ok": False, "action": action, "error": str(exc), "completed": 0, "runtime_reset": True})
     fence()
-    batch = _program_batch(backend, args, target, steps)
-    if isinstance(batch, str):
-        return batch
-    fence()
-    if not _still_bound(backend, target):
-        return json.dumps({"error": "Capture changed during planning. Capture again.", "completed": 0})
-    if not steps:
-        result = _program_readback(backend, args, target, fence, session_id, output)
-        fence()
-        book.state = state
-        return result
-    result = _do_run_steps(backend, batch, fence, session_id, expected_target=target)
-    fence()
-    text = result["text_summary"] if isinstance(result, dict) else result
-    first, separator, rest = text.partition("\n\n")
-    report = json.loads(first)
-    if report.get("completed") == len(steps) and report.get("ok", True):
-        book.state = state
-        report["output"] = output
-    report["action"] = action
-    summary = json.dumps(report) + separator + rest
-    if isinstance(result, dict):
-        result["content"][0]["text"] = result["text_summary"] = summary
-        return result
-    return summary
+    return _execute_plan(backend, args, target, steps, state, output, fence, session_id)
+
 
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
@@ -776,7 +884,25 @@ def _step_stops(payload: dict[str, Any]) -> bool:
     return (payload.get("ok") is not True or "error" in payload or payload.get("effect") == "suspected_noop"
             or verdict.get("decision") == "escalate")
 
-def _do_run_steps(backend, args, fence, session_id, expected_target=None):
+def _send_step(backend, step, fence, session_id, capture_after):
+    if step["action"] == "move" or "path" in step:
+        target = backend._last_target
+
+        def gesture_fence():
+            fence()
+            if not target or not backend.gesture_focused(target):
+                raise RuntimeError("Cannot confirm focus on this window; stop the gesture and inspect it.")
+
+        gesture_fence()
+        backend.notebook.invalidate()
+        res = (backend.move_cursor(*step["coordinate"]) if step["action"] == "move"
+               else backend.drag_path(step["path"], gesture_fence))
+        return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id)
+    return _dispatch(backend, step["action"], {**step, "capture_after": capture_after},
+                     fence=fence, session_id=session_id)
+
+
+def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor=None):
     """Run the batch's steps in order through the single-action dispatch; stop at the first step that does not
     land. ``fence`` runs before EVERY step, so a Bot Desktop takeover between inputs raises ``HumanHasControl``
     (handled by the caller) and no later step is sent. Only the last step may take the batch's ``capture_after``."""
@@ -794,8 +920,12 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None):
         if expected_target is not None and expected_target != getattr(backend, "_last_target", None):
             return stopped_at(i, error="Target changed. Capture again before continuing.")
         try:
-            res = _dispatch(backend, step["action"], {**step, "capture_after": last and bool(args.get("capture_after"))},
-                            fence=fence, session_id=session_id)
+            if anchor and step["action"] != "wait":
+                current = lookup(observation.inventory(backend), expected_target)
+                fence()
+                if current != anchor:
+                    return stopped_at(i, error="Window changed; inspect the new capture before continuing.")
+            res = _send_step(backend, step, fence, session_id, last and bool(args.get("capture_after")))
         except _HumanHasControl:
             raise
         except Exception as e:  # health: allow BLE001 -- retain progress across backend errors without logging screen data

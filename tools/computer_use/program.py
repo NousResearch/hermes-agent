@@ -1,13 +1,14 @@
-"""Build an untrusted run_steps plan, never execute it. Only JSON crosses calls.
+"""Build untrusted input plans in a per-notebook QuickJS process.
 
-A disposable interpreter contains native engine failures and enforces a wall
-clock deadline. It is not an OS sandbox. No host bindings enter the JS context.
+Only JSON crosses the process boundary. The worker has no host bindings;
+process isolation contains engine failures but is not an OS sandbox.
 """
 
 import json
 import os
 import subprocess
 import sys
+import threading
 from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
@@ -37,78 +38,6 @@ def available() -> bool:
     return engine is not None and _can_start(engine)
 
 
-# Indirect eval runs as a global script, outside the closure holding the queue.
-_PLAN = r"""
-(({code, elements, state}) => {
-    const steps = [], output = [], stringify = JSON.stringify;
-    delete globalThis.request;
-    const finite = Number.isFinite;
-    const step = value => { steps.push(value); };
-    const jsonOnly = (_, value) => {
-        if (typeof value === 'number' && !finite(value) ||
-            typeof value === 'undefined' || typeof value === 'function' ||
-            typeof value === 'symbol' || typeof value?.then === 'function')
-            throw Error('expected JSON values');
-        return value;
-    };
-    Object.assign(globalThis, {
-        elements, state, step,
-        find: text => elements.filter(e =>
-            `${e.role} ${e.label}`.toLowerCase().includes(text.toLowerCase())),
-        emit: value => { output.push(value); },
-        click: (x,y) => step({action:'click', coordinate:[x,y]}),
-        press: element => step({action:'click', element}),
-        key: keys => step({action:'key', keys}),
-        type: text => step({action:'type', text}),
-        drag: (x,y,x2,y2) => step({action:'drag', from_coordinate:[x,y], to_coordinate:[x2,y2]}),
-        scroll: (direction, amount=1) => step({action:'scroll', direction, amount}),
-    });
-    // A discarded rejection need not enqueue a job. Ask the parser to
-    // reject the reserved token (but allow it in comments and literals)
-    // using an invalid token in a compile-only copy. Block generated code.
-    if (/\basync\b/.test(code)) {
-        try { new Function(code.replace(/\basync\b/g, '@')); }
-        catch { throw Error('async programs are not supported'); }
-    }
-    const run = eval;
-    delete globalThis.eval;
-    delete Function.prototype.constructor;
-    delete (function*(){}).constructor.prototype.constructor;
-    delete globalThis.Function;
-    delete globalThis.Promise;
-    delete globalThis.AsyncDisposableStack;
-    delete Array.fromAsync;
-    const result = run(code);
-    if (typeof result?.then === 'function') throw Error('async programs are not supported');
-    return stringify([steps, globalThis.state, output], jsonOnly);
-})(request)
-"""
-
-
-def _worker() -> None:
-    # -I -S excludes site hooks, PYTHONPATH and the working directory. Allow
-    # only the optional engine's install directory alongside the stdlib.
-    sys.path.append(sys.argv[1])
-    import quickjs  # health: allow PLC0415 -- only the disposable worker loads the optional native engine
-
-    ctx = quickjs.Context()
-    ctx.set_memory_limit(16 << 20)
-    ctx.set_max_stack_size(512 << 10)
-    ctx.set_time_limit(0.5)
-    try:
-        ctx.set("request", ctx.parse_json(sys.stdin.buffer.read().decode("utf-8")))
-        result = ctx.eval(_PLAN)
-        if ctx.execute_pending_job():
-            raise ValueError("async programs are not supported")
-        raw = result.encode("utf-8")
-        if len(raw) > _RESULT_BYTES:
-            raise ValueError("program result exceeds 64 KiB")
-        sys.stdout.buffer.write(raw)
-    except (quickjs.JSException, ValueError) as exc:
-        sys.stdout.buffer.write(str(exc)[:512].encode("utf-8", "replace"))
-        sys.exit(1)
-
-
 def _json(value: object, limit: int, name: str) -> str:
     try:
         text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -119,7 +48,7 @@ def _json(value: object, limit: int, name: str) -> str:
         raise ValueError(f"{name} must be valid JSON") from exc
 
 
-def _request(code: str, elements: list[dict], state: dict) -> bytes:
+def _request(code: str, elements: list[dict], state: dict, windows: list[dict], target: dict | None) -> bytes:
     if not isinstance(code, str) or not code.strip() or len(code.encode()) > 32 * 1024:
         raise ValueError("expected non-empty JavaScript up to 32 KiB")
     if not isinstance(state, dict):
@@ -127,52 +56,121 @@ def _request(code: str, elements: list[dict], state: dict) -> bytes:
     _json(state, _STATE_BYTES, "state")
     if not isinstance(elements, list) or not all(isinstance(row, dict) for row in elements):
         raise ValueError("expected a list of elements")
-    rows = [{k: row.get(k) for k in ("index", "role", "label")} for row in elements]
-    return _json(dict(code=code, elements=rows, state=state), 1 << 20, "request").encode()
+    if not isinstance(windows, list) or not all(isinstance(row, dict) for row in windows):
+        raise ValueError("expected a list of windows")
+    if target is not None and not isinstance(target, dict):
+        raise ValueError("expected a window target or null")
+    fields = ("index", "role", "label", "bounds", "center", "description", "value")
+    rows = [{k: row[k] for k in fields if k in row} for row in elements]
+    payload = dict(code=code, elements=rows, state=state, windows=windows, target=target)
+    return _json(payload, 1 << 20, "request").encode() + b"\n"
 
 
-def _decode(raw: bytes) -> tuple[list[dict], dict, list]:
+def _decode(raw: bytes) -> tuple[list[dict], dict, list, tuple[str, str] | None]:
     try:
         result = json.loads(raw)
     except RecursionError as exc:
         raise ValueError("program result nested too deeply") from exc
-    if not isinstance(result, list) or len(result) != 3:
+    if isinstance(result, str):
+        raise ValueError(result)
+    if not isinstance(result, list) or len(result) != 4:
         raise ValueError("invalid program result")
-    steps, state, output = result
+    steps, state, output, verify = result
     if not isinstance(steps, list) or len(steps) > 16 or not all(isinstance(x, dict) for x in steps):
         raise ValueError("expected at most 16 input objects")
     if not isinstance(state, dict) or not isinstance(output, list):
         raise ValueError("expected a JSON state object and output list")
+    if verify is not None and not (
+        isinstance(verify, list) and len(verify) == 2 and all(isinstance(v, str) for v in verify)
+    ):
+        raise ValueError("expected a verification pattern and flags")
     _json(state, _STATE_BYTES, "state")
     _json(result, _RESULT_BYTES, "program result")
-    return steps, state, output
+    return steps, state, output, (verify[0], verify[1]) if verify else None
 
 
-def evaluate(code: str, elements: list[dict], state: dict) -> tuple[list[dict], dict, list]:
-    """Return steps, next state and emitted values. Caller must validate steps."""
+def _start() -> subprocess.Popen:
     engine = _engine_dir()
     if not engine:
         raise ValueError("computer use programs require quickjs-ng")
-    request = _request(code, elements, state)
+    worker = Path(__file__).with_name("program_worker.py")
+    return subprocess.Popen(
+        [sys.executable, "-I", "-S", "-B", str(worker), str(engine)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env={k: os.environ[k] for k in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR")
+             if sys.platform == "win32" and k in os.environ},
+    )
+
+
+def _exchange(child: subprocess.Popen, request: bytes) -> bytes:
+    # Cover blocked pipe writes and native code as well as JS execution.
+    # Join before reusing the process so a late timer cannot kill the next cell.
+    if child.stdin is None or child.stdout is None:
+        raise ValueError("JavaScript worker pipes unavailable")
+    timer = threading.Timer(2, child.kill)
+    timer.start()
     try:
-        child = subprocess.run(
-            [sys.executable, "-I", "-S", "-B", __file__, str(engine)],
-            input=request,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env={k: os.environ[k] for k in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR")
-                 if sys.platform == "win32" and k in os.environ},
-            check=False,
-            timeout=2,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError("JavaScript program timed out") from exc
-    except OSError as exc:
-        raise ValueError("could not launch JavaScript worker") from exc
-    if child.returncode:
-        raise ValueError(child.stdout.decode("utf-8", "replace") or "JavaScript worker failed")
-    return _decode(child.stdout)
+        child.stdin.write(request)
+        child.stdin.flush()
+        line = child.stdout.readline(_RESULT_BYTES + 1)
+        if not line.endswith(b"\n"):
+            raise ValueError("JavaScript worker failed or timed out")
+        return line
+    finally:
+        timer.cancel()
+        timer.join()
 
 
-if __name__ == "__main__":
-    _worker()
+class Runtime:
+    """One synchronous notebook. Errors/close reset JS locals, never replay code.
+
+    Each call starts from the host's committed state, not the last proposed
+    state. The host must validate all steps and perform any verification.
+    """
+
+    def __init__(self) -> None:
+        self._child: subprocess.Popen | None = None
+        self._lock = threading.RLock()
+        self.verify_pattern: tuple[str, str] | None = None
+
+    def close(self) -> None:
+        with self._lock:
+            self.verify_pattern = None
+            if self._child is not None:
+                child, self._child = self._child, None
+                try:
+                    with child:
+                        child.kill()
+                except BrokenPipeError:
+                    # A dead worker may still have buffered stdin to flush.
+                    pass
+
+    def evaluate(
+        self, code: str, elements: list[dict], state: dict, *, windows: list[dict], target: dict | None,
+    ) -> tuple[list[dict], dict, list]:
+        with self._lock:
+            self.verify_pattern = None
+            request = _request(code, elements, state, windows, target)
+            try:
+                if self._child is None:
+                    self._child = _start()
+                steps, state, output, self.verify_pattern = _decode(_exchange(self._child, request))
+                return steps, state, output
+            except (OSError, ValueError) as exc:
+                self.close()
+                raise ValueError(f"{exc} (JavaScript notebook reset)") from exc
+            except BaseException:
+                # Cancellation must not leave a reply for a subsequent cell.
+                self.close()
+                raise
+
+
+def evaluate(code: str, elements: list[dict], state: dict) -> tuple[list[dict], dict, list]:
+    """One-shot compatibility API: only the supplied JSON state survives."""
+    runtime = Runtime()
+    try:
+        return runtime.evaluate(code, elements, state, windows=[], target=None)
+    finally:
+        runtime.close()

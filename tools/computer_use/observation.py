@@ -1,0 +1,90 @@
+"""Read-only evidence for desktop programs, independent of input delivery."""
+
+import json
+
+from tools.computer_use import program
+from tools.computer_use.backend import ComputerUseBackend
+from tools.computer_use.cua_backend_parse import _positive_int
+
+_MAX_WINDOWS = 32
+
+
+def inventory(backend: ComputerUseBackend) -> list[dict]:
+    """Keep the driver's front-to-back order and exact binding IDs."""
+    windows = []
+    for row in backend.list_windows():
+        pid, wid = _positive_int(row.get("pid")), _positive_int(row.get("window_id"))
+        if pid is None or wid is None:
+            continue
+        windows.append({
+            "pid": pid, "window_id": wid,
+            "app": (row.get("app_name") or row.get("app") or "")[:80],
+            "title": (row.get("title") or "")[:160],
+        })
+        if len(windows) == _MAX_WINDOWS:
+            break
+    return windows
+
+
+# The pattern travels as data, never as source. Match in a fresh worker with
+# the same memory and wall-time limits as planning, not on the driver thread.
+_VERIFY = """
+const re = new RegExp(state.pattern, state.flags);
+const hits = [];
+elements.forEach((row, i) => {
+    if (`${row.role} ${row.label}`.search(re) >= 0) hits.push(i);
+});
+emit(hits);
+"""
+
+
+def _match(row: dict) -> list:
+    x, y = row.get("center") or (None, None)
+    return [row["index"], row["role"][:32], row["label"][:120], x, y]
+
+
+def _verify(elements: list[dict], pattern: tuple[str, str]) -> dict:
+    if not elements:
+        return {"error": "No fresh AX rows"}
+    # Match the notebook's find() fields; only indices come back from JS.
+    rows = [{"role": e["role"], "label": " ".join(str(e.get(k) or "") for k in ("label", "description", "value"))}
+            for e in elements]
+    try:
+        _, _, output = program.evaluate(_VERIFY, rows, {"pattern": pattern[0], "flags": pattern[1]})
+    except ValueError as exc:
+        return {"error": str(exc)[:256]}
+    hits = output[0]
+    return {"count": len(hits), "matches": [_match(elements[i]) for i in hits[:20]]}
+
+
+def format_response(response: str | dict, *, windows: list[dict], target: dict | None,
+                    report: dict, elements: list[dict],
+                    verify_pattern: tuple[str, str] | None = None) -> str | dict:
+    """Attach post-action evidence without changing the delivery verdict."""
+    capture = json.loads(response) if isinstance(response, str) else response
+    if "error" in capture:
+        elements = []  # Never verify a previous frame after a failed capture.
+    observation = {"windows": windows, "target": target,
+                   "ax_note": f"{len(elements)} AX rows; partial, may include hidden controls"}
+    if len(windows) == _MAX_WINDOWS:
+        observation["windows_note"] = f"Showing first {_MAX_WINDOWS} windows"
+    if verify_pattern is not None:
+        observation["verification"] = _verify(elements, verify_pattern)
+    if not capture.get("_multimodal"):
+        payload = dict(capture)
+        if "error" in payload:
+            payload["capture_error"] = payload.pop("error")
+        return json.dumps({**payload, **observation, **report})
+
+    # The capture summary places scale, spill, screenshot and walk-limit notes
+    # before the indexed AX dump. Keep those notes; pixels carry the detail.
+    header = capture["text_summary"].partition("\n  #")[0]
+    path = capture["meta"].get("screenshot_path")
+    if path and path not in header:
+        observation["screenshot_path"] = path
+    observation["ax_preview"] = [
+        [e["index"], e["role"][:32], e["label"][:60]] for e in elements[:8]
+    ]
+    text = json.dumps(report) + "\n\n" + json.dumps(observation, ensure_ascii=False) + "\n" + header
+    return {**capture, "action_result": report, "text_summary": text,
+            "content": [{"type": "text", "text": text}, *capture["content"][1:]]}

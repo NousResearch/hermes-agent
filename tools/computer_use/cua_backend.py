@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_platform.host.runtime import is_wsl
 from tools.computer_use.backend import ActionResult, ComputerUseBackend
-from tools.computer_use.cua_backend_capture import _CaptureMixin
+from tools.computer_use.cua_backend_capture import _CaptureMixin, _linux_x11_active_window_id
 from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
 from tools.computer_use.cua_backend_driver import (
     _CUA_DRIVER_CMD_ENV, cua_driver_binary_available, cua_driver_runtime_contract_status,
@@ -285,7 +285,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def _handle_transport_reset(self) -> None:
         """Invalidate every capability minted by the replaced transport."""
-        self.notebook = Notebook()
+        if hasattr(self, "notebook"):
+            self.notebook.close()
         self._clear_active_target()
 
     def start(self) -> None:
@@ -348,6 +349,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
                                   self.set_agent_cursor_enabled, False, cursor_id=self._session_id)
 
     def stop(self) -> None:
+        if hasattr(self, "notebook"):
+            self.notebook.close()
         # Best-effort end_session so the driver cleans per-session state (cursor overlay, recording ownership,
         # config overrides); the connection drop below releases daemon-side state regardless.
         if self._session._started:
@@ -389,6 +392,11 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._active_window_id = target["window_id"]
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
+
+    def gesture_focused(self, target: dict[str, int]) -> bool:
+        # Never consult this machine's focus for a device or a sandbox's display.
+        return (type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None
+                and target == self._last_target and _linux_x11_active_window_id() == target["window_id"])
 
     def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult:
         """Activate a window so subsequent foreground-dispatched input lands on it."""

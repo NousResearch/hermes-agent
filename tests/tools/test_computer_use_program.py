@@ -46,6 +46,8 @@ def test_plans_ordered_inputs_and_only_json_state_survives():
         "void (async () => { throw Error('stop') })()",
         "void Function('return as' + 'ync () => { throw 0 }')()()",
         "void Array.fromAsync([])",
+        "void import('missing')",
+        "drag([[1], [2,3,4]])",
         "while(true) {}",
         "new ArrayBuffer(128 << 20)",
         "(function recur() { recur() })()",
@@ -79,3 +81,97 @@ def test_full_batch_and_untrusted_labels():
     )
     assert [step["element"] for step in steps] == list(range(16))
     assert output == [label]
+
+@pytest.fixture
+def notebook():
+    runtime = program.Runtime()
+    try:
+        yield runtime
+    finally:
+        runtime.close()
+
+
+def test_notebook_keeps_closures_but_reloads_host_snapshot(notebook):
+    target = {"pid": 2, "window_id": 4, "app": "Editor"}
+    row = {"index": 9, "role": "button", "label": "Save", "bounds": [2, 4, 6, 8]}
+    assert notebook.evaluate(
+        """
+        var count = (() => { let n = 0; return () => ++n })();
+        function save() { press(find(/SAVE/ig)[0].index) }
+        state.n = count(); click(1, 2); verify(/done/im);
+        """, [], {}, windows=[], target=None,
+    ) == ([{"action": "click", "coordinate": [1, 2]}], {"n": 1}, [])
+    assert notebook.verify_pattern == ("done", "im")
+    assert notebook.evaluate(
+        """
+        save(); emit(count(), state.n, target, windows, ax === elements,
+                     tree.includes('Save'), find('save'));
+        """, [row], {"n": 42}, windows=[target], target=target,
+    ) == ([{"action": "click", "element": 9}], {"n": 42}, [2, 42, target, [target], True, True, [row]])
+    assert notebook.verify_pattern is None
+    notebook.close()
+    assert notebook.evaluate("emit(typeof count)", [], {}, windows=[], target=None) == ([], {}, ["undefined"])
+
+
+def test_notebook_queues_window_and_pointer_actions(notebook):
+    steps, _, _ = notebook.evaluate(
+        """
+        shot(); refresh(); bind(2,4); move(1,2); double(3,4); wait(125);
+        drag([[1,2],[3,4]]); drag(1,2,3,4,5,6); drag([[1,2],[3,4],[5,6]]);
+        """, [], {}, windows=[], target=None,
+    )
+    assert steps == [
+        {"action": "bind", "pid": 2, "window_id": 4},
+        {"action": "move", "coordinate": [1, 2]},
+        {"action": "double_click", "coordinate": [3, 4]},
+        {"action": "wait", "seconds": 0.125},
+        {"action": "drag", "from_coordinate": [1, 2], "to_coordinate": [3, 4]},
+        {"action": "drag", "path": [[1, 2], [3, 4], [5, 6]]},
+        {"action": "drag", "path": [[1, 2], [3, 4], [5, 6]]},
+    ]
+
+
+def test_notebook_no_implicit_actions_from_previous_cells(notebook):
+    def cell(code):
+        return notebook.evaluate(code, [], {}, windows=[], target=None)
+
+    cell("""
+        var stale = click;
+        var inject = () => type('stale');
+        click = inject; globalThis.press = inject; Array.prototype.push = inject;
+        Object.prototype.toJSON = inject; JSON.stringify = inject;
+        try { Object.defineProperty(globalThis, 'state', {set: inject}) } catch {}
+        try { Object.defineProperty(Array.prototype, '0', {set: inject}) } catch {}
+    """)
+    assert cell("shot()") == ([], {}, [])
+    assert cell("click(1,2); press(3)")[0] == [
+        {"action": "click", "coordinate": [1, 2]}, {"action": "click", "element": 3},
+    ]
+    with pytest.raises(ValueError):
+        cell("stale(1,2)")
+    for code in ["while (true) {}", "drag(1,2,3)", "emit({get a(){ click(1,2) }})", "throw 1"]:
+        with pytest.raises(ValueError):
+            cell("verify(/x/); press(3); " + code)
+        assert notebook.verify_pattern is None
+        assert cell("refresh()") == ([], {}, [])
+
+
+@pytest.mark.parametrize("install", [
+    "Object.setPrototypeOf(globalThis, {get userValue(){ press(1) }})",
+    "Object.defineProperty(globalThis, 'userValue', {get(){ press(1) }})",
+])
+def test_global_accessors_cannot_run_in_later_cells(notebook, install):
+    with pytest.raises(ValueError):
+        notebook.evaluate(install, [], {}, windows=[], target=None)
+    assert notebook.evaluate("emit(typeof userValue)", [], {}, windows=[], target=None) == (
+        [], {}, ["undefined"],
+    )
+
+
+def test_iterator_prototypes_cannot_intercept_later_notebook_calls(notebook):
+    notebook.evaluate("""
+        Object.getPrototypeOf([][Symbol.iterator]()).next = () => {
+            type('stale'); return {done:true};
+        };
+    """, [], {}, windows=[], target=None)
+    assert notebook.evaluate("emit([...ax])", [], {}, windows=[], target=None) == ([], {}, [[]])

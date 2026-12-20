@@ -17,7 +17,7 @@ use hermes_core::{
     AgentEvent, ApprovalAudience, ApprovalChoice, HermesError, HermesResult, SessionId,
 };
 use hermes_security::{PairingGate, PathPolicy, Redactor};
-use hermes_storage::StateStore;
+use hermes_storage::{SessionOrigin, StateStore};
 use tokio::sync::{
     Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, mpsc, watch,
 };
@@ -34,6 +34,10 @@ use crate::media_upload::{OutboundMediaGuard, PreparedOutboundUpload};
 use crate::server::{
     ActiveTurn, GatewayAgent, GatewayApprovalBroker, TurnControls, cancel_session,
     run_controlled_turn_prebooked_with_broker,
+};
+use crate::slash_access::{
+    AccountUsageView, account_usage_view, is_private_chat, private_account_only_pointer,
+    private_account_usage_setting,
 };
 use crate::telegram_media::{
     CachedTelegramMedia, MAX_TELEGRAM_FILE_NAME_LEN, MAX_TELEGRAM_MEDIA_BYTES,
@@ -292,6 +296,12 @@ pub struct TelegramPollerConfig {
     /// When unset, `MEDIA:` markers are stripped and local attachments are
     /// refused; the poller never constructs an implicit empty-scope guard.
     pub outbound_media: Option<Arc<OutboundMediaGuard>>,
+    /// Profile `config.yaml` read live for group recall isolation and
+    /// account-usage privacy/admin checks.
+    ///
+    /// When unset, session keys retain their legacy shared shape and account
+    /// detail is withheld because no owner can be verified.
+    pub config_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for TelegramPollerConfig {
@@ -323,6 +333,10 @@ impl fmt::Debug for TelegramPollerConfig {
                 "outbound_media",
                 &self.outbound_media.as_ref().map(|_| "configured"),
             )
+            .field(
+                "config_path",
+                &self.config_path.as_ref().map(|_| "configured"),
+            )
             .finish()
     }
 }
@@ -346,6 +360,7 @@ impl Default for TelegramPollerConfig {
             voice_transcribe_timeout: DEFAULT_VOICE_TRANSCRIBE_TIMEOUT,
             max_media_items_per_message: DEFAULT_MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE,
             outbound_media: None,
+            config_path: None,
         }
     }
 }
@@ -442,6 +457,13 @@ impl TelegramPollerConfig {
     #[must_use]
     pub fn with_outbound_media_guard(mut self, guard: Arc<OutboundMediaGuard>) -> Self {
         self.outbound_media = Some(guard);
+        self
+    }
+
+    /// Set the profile `config.yaml` read live for recall and account access.
+    #[must_use]
+    pub fn with_config_path(mut self, path: PathBuf) -> Self {
+        self.config_path = Some(path);
         self
     }
 
@@ -2320,7 +2342,7 @@ impl TelegramPoller {
             return Ok(());
         };
         let chat_id = message.chat.id.to_string();
-        let session_id = telegram_session_id(message.chat.id);
+        let session_id = self.turn_session_id(message, sender.id);
         let (accepted, acknowledgement) = if let Some((choice, request_id)) =
             query.data.as_deref().and_then(parse_approval_callback_data)
         {
@@ -2469,21 +2491,36 @@ impl TelegramPoller {
             .await
     }
 
+    fn sender_scoped_recall(&self) -> bool {
+        let Some(path) = self.config.config_path.as_deref() else {
+            return false;
+        };
+        match hermes_core::HermesConfig::load(path) {
+            Ok(config) => config.group_sessions.recall_scope == hermes_core::RecallScope::Sender,
+            Err(_) => true,
+        }
+    }
+
+    fn turn_session_id(&self, message: &TelegramIncomingMessage, sender_id: i64) -> SessionId {
+        telegram_turn_session_id(message, sender_id, self.sender_scoped_recall())
+    }
+
     async fn process_authorized(
         &self,
         message: &TelegramIncomingMessage,
         text: &str,
         chat_id: &str,
     ) -> HermesResult<()> {
-        let session_id = telegram_session_id(message.chat.id);
+        let Some(sender) = message.from.as_ref() else {
+            return Ok(());
+        };
+        let session_id = self.turn_session_id(message, sender.id);
         let mut audience = message
             .chat
             .chat_type
             .as_deref()
             .map_or_default(ApprovalAudience::for_chat_type);
-        if let Some(sender) = message.from.as_ref() {
-            audience = audience.with_requester(sender.id.to_string(), None);
-        }
+        audience = audience.with_requester(sender.id.to_string(), None);
         self.agent.set_approval_audience(&session_id, audience);
         let _audience_guard = ApprovalAudienceGuard {
             agent: Arc::clone(&self.agent),
@@ -2500,6 +2537,19 @@ impl TelegramPoller {
                 }
                 "status" if argument.is_empty() => {
                     return self.send_status(&session_id, thread).await;
+                }
+                "usage" if argument.is_empty() => {
+                    return self.send_usage(message, &session_id, thread).await;
+                }
+                "billing" if argument.is_empty() => {
+                    return self
+                        .send_account_command_reply(message, chat_id, thread, "/billing")
+                        .await;
+                }
+                "topup" if argument.is_empty() => {
+                    return self
+                        .send_account_command_reply(message, chat_id, thread, "/topup")
+                        .await;
                 }
                 "stop" if argument.is_empty() => {
                     return self.stop_session_turn(&session_id, chat_id, thread).await;
@@ -2542,8 +2592,14 @@ impl TelegramPoller {
         else {
             return Ok(());
         };
-        self.run_agent_turn(&session_id, chat_id, &prompt, thread)
-            .await
+        self.run_agent_turn(
+            &session_id,
+            chat_id,
+            &prompt,
+            thread,
+            &telegram_turn_origin(message),
+        )
+        .await
     }
 
     async fn build_turn_prompt(
@@ -2730,10 +2786,7 @@ impl TelegramPoller {
         session_id: &SessionId,
         message_thread_id: Option<i64>,
     ) -> HermesResult<()> {
-        let chat_id = session_id
-            .as_str()
-            .strip_prefix("telegram-")
-            .unwrap_or(session_id.as_str());
+        let chat_id = session_chat_id(session_id)?.to_string();
         let store = Arc::clone(&self.store);
         let query_session = session_id.clone();
         let messages = tokio::task::spawn_blocking(move || {
@@ -2752,13 +2805,142 @@ impl TelegramPoller {
             .pending_count_for_session(session_id.as_str());
         self.adapter
             .send_chunked_in_thread(
-                chat_id,
+                &chat_id,
                 &format!(
                     "Hermes status: ok\nSQLite: ready\nSession: {session_id}\nMessages: {messages}\nPending approvals: {pending}\nMCP/tools: ready",
                 ),
                 message_thread_id,
             )
             .await
+    }
+
+    /// The account-usage view for the chat this Telegram message arrived in.
+    ///
+    /// Reads `privacy.private_account_usage` and `gateway.allow_admin_from`
+    /// from the live profile config, failing CLOSED when either cannot be read.
+    /// Pairing does not make a sender the owner; an explicit admin allowlist is
+    /// authoritative, with the static user allowlist as its legacy fallback.
+    fn account_usage_view_for(&self, message: &TelegramIncomingMessage) -> AccountUsageView {
+        let setting = self
+            .config
+            .config_path
+            .as_deref()
+            .and_then(private_account_usage_setting);
+        account_usage_view(setting, self.is_private_owner_chat(message))
+    }
+
+    /// Whether this message's chat is a one-to-one chat with an explicitly
+    /// allowed account owner.
+    fn is_private_owner_chat(&self, message: &TelegramIncomingMessage) -> bool {
+        if !is_private_chat(
+            TELEGRAM_PLATFORM,
+            message.chat.chat_type.as_deref(),
+            Some(&message.chat.id.to_string()),
+            false,
+        ) {
+            return false;
+        }
+        let Some(sender) = message.from.as_ref() else {
+            return false;
+        };
+        let sender_id = sender.id.to_string();
+        crate::slash_access::is_private_owner_sender(
+            self.config.config_path.as_deref(),
+            TELEGRAM_PLATFORM,
+            &sender_id,
+            self.config.allowed_users.contains(&sender_id),
+        )
+    }
+
+    /// Handle `/usage`: session token stats everywhere, account detail only in
+    /// the owner's private chat, and a direct-message pointer elsewhere.
+    async fn send_usage(
+        &self,
+        message: &TelegramIncomingMessage,
+        session_id: &SessionId,
+        message_thread_id: Option<i64>,
+    ) -> HermesResult<()> {
+        let chat_id = message.chat.id.to_string();
+        let view = self.account_usage_view_for(message);
+        let store = Arc::clone(&self.store);
+        let query_session = session_id.clone();
+        let usage = tokio::task::spawn_blocking(move || {
+            Ok::<_, HermesError>(
+                store
+                    .get_session(&query_session)?
+                    .map_or("No session activity yet.".to_owned(), |session| {
+                        format!(
+                            "Input tokens: {}\nOutput tokens: {}\nCache read tokens: {}\nCache write tokens: {}\nReasoning tokens: {}",
+                            session.usage.input_tokens,
+                            session.usage.output_tokens,
+                            session.usage.cache_read_tokens,
+                            session.usage.cache_write_tokens,
+                            session.usage.reasoning_tokens,
+                        )
+                    }),
+            )
+        })
+        .await
+        .map_err(|error| {
+            HermesError::Protocol(format!("Telegram usage query task failed: {error}"))
+        })??;
+        let reply = if view == AccountUsageView::Withheld {
+            // Session stats stay; nothing account-side is fetched, and the
+            // owner is invited to a private chat (rate limits are account
+            // detail too, so none are shown).
+            format!(
+                "Session token usage for {session_id}:\n{usage}\n\n{}",
+                private_account_only_pointer("/usage")
+            )
+        } else {
+            // Open or owner view: this gateway build fetches no provider
+            // account usage, credits, or rate limits, so the account side is
+            // reported unknown rather than withheld.
+            format!(
+                "Session token usage for {session_id}:\n{usage}\nAccount usage (plan, spend and resets) is unknown: no provider account is configured in this gateway."
+            )
+        };
+        self.adapter
+            .send_chunked_in_thread(&chat_id, &reply, message_thread_id)
+            .await
+    }
+
+    /// Handle `/billing` and `/topup`: account-only commands, withheld outside
+    /// the owner's private chat with a direct-message pointer.
+    async fn send_account_command_reply(
+        &self,
+        message: &TelegramIncomingMessage,
+        chat_id: &str,
+        message_thread_id: Option<i64>,
+        command: &str,
+    ) -> HermesResult<()> {
+        if self.account_usage_view_for(message) == AccountUsageView::Withheld {
+            let reply = private_account_only_pointer(command);
+            return self
+                .adapter
+                .send_chunked_in_thread(chat_id, &reply, message_thread_id)
+                .await;
+        }
+        // Open or owner view: this gateway build has no billing backend or
+        // balance to show.
+        let reply =
+            format!("No billing account or {command} portal is configured in this gateway.");
+        self.adapter
+            .send_chunked_in_thread(chat_id, &reply, message_thread_id)
+            .await
+    }
+
+    /// Attribute the session row to this turn's sender and chat so
+    /// sender-scoped recall can judge it (fail-soft: a recording miss never
+    /// blocks the turn).
+    fn record_session_origin(&self, session_id: &SessionId, origin: &SessionOrigin) {
+        if let Err(error) = self.store.set_session_origin(session_id, origin) {
+            tracing::warn!(
+                error = %format_safe_log_error(&error),
+                session_id = session_id.as_str(),
+                "failed to record Telegram session origin"
+            );
+        }
     }
 
     async fn stop_session_turn(
@@ -3215,10 +3397,10 @@ impl TelegramPoller {
         approval_id: &str,
     ) -> HermesResult<()> {
         let chat_id = message.chat.id.to_string();
-        let session_id = telegram_session_id(message.chat.id);
         let Some(sender) = message.from.as_ref() else {
             return Ok(());
         };
+        let session_id = self.turn_session_id(message, sender.id);
         if operator == "approve"
             && approval_id
                 .split_whitespace()
@@ -3471,6 +3653,7 @@ impl TelegramPoller {
         chat_id: &str,
         text: &str,
         message_thread_id: Option<i64>,
+        origin: &SessionOrigin,
     ) -> HermesResult<()> {
         let chat = session_chat_id(session_id)?;
         let chat_mutex = self.chat_lock(chat);
@@ -3494,6 +3677,7 @@ impl TelegramPoller {
             self.agent
                 .create_session(session_id, TELEGRAM_PLATFORM)
                 .await?;
+            self.record_session_origin(session_id, origin);
             let _ = self
                 .adapter
                 .send_chat_action_in_thread(chat_id, "typing", message_thread_id)
@@ -3807,7 +3991,7 @@ async fn sleep_or_shutdown(delay: Duration, shutdown: &mut watch::Receiver<bool>
     }
 }
 
-const HELP_TEXT: &str = "Hermes operator commands:\n/start, /help — this help\n/status — readiness and session status\n/stop — stop the active turn\n/new — reset this chat's conversation\n/compact — compact this chat's session transcript\n/undo — restore the latest workspace checkpoint\n/plan [on|off|status] — view or toggle read-only plan mode\n/pair <code> — redeem a single-use pairing code\n/approve <id> — approve one pending tool action\n/deny <id> — deny one pending tool action\n\nSend any other text to run a Hermes turn.";
+const HELP_TEXT: &str = "Hermes operator commands:\n/start, /help — this help\n/status — readiness and session status\n/usage — session token usage and account usage\n/billing — account billing and plan\n/topup — account balance and top-up portal\n/stop — stop the active turn\n/new — reset this chat's conversation\n/compact — compact this chat's session transcript\n/undo — restore the latest workspace checkpoint\n/plan [on|off|status] — view or toggle read-only plan mode\n/pair <code> — redeem a single-use pairing code\n/approve <id> — approve one pending tool action\n/deny <id> — deny one pending tool action\n\nSend any other text to run a Hermes turn.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlanCommandArg {
@@ -3865,6 +4049,9 @@ fn is_operator_name(operator: &str) -> bool {
         "start"
             | "help"
             | "status"
+            | "usage"
+            | "billing"
+            | "topup"
             | "stop"
             | "new"
             | "compact"
@@ -3880,12 +4067,57 @@ fn telegram_session_id(chat: i64) -> SessionId {
     SessionId(format!("telegram-{chat}"))
 }
 
+fn telegram_turn_session_id(
+    message: &TelegramIncomingMessage,
+    sender_id: i64,
+    sender_scoped: bool,
+) -> SessionId {
+    if sender_scoped
+        && matches!(
+            telegram_chat_kind(message.chat.chat_type.as_deref()),
+            Some("group" | "channel")
+        )
+    {
+        return SessionId(format!("telegram-{}-{sender_id}", message.chat.id));
+    }
+    telegram_session_id(message.chat.id)
+}
+
+/// Normalize a Telegram chat type into the stored chat-kind column:
+/// `private` becomes `dm`, `group`/`supergroup` become `group`, and anything
+/// else (including an absent type) stays unattributed.
+fn telegram_chat_kind(chat_type: Option<&str>) -> Option<&'static str> {
+    match chat_type.map(str::trim) {
+        Some(kind) if kind.eq_ignore_ascii_case("private") => Some("dm"),
+        Some(kind) if kind.eq_ignore_ascii_case("group") => Some("group"),
+        Some(kind) if kind.eq_ignore_ascii_case("supergroup") => Some("group"),
+        Some(kind) if kind.eq_ignore_ascii_case("channel") => Some("channel"),
+        _ => None,
+    }
+}
+
+/// The platform origin (sender, chat, chat kind) a Telegram turn records on
+/// its session row, so sender-scoped recall can attribute it.
+fn telegram_turn_origin(message: &TelegramIncomingMessage) -> SessionOrigin {
+    SessionOrigin {
+        user_id: message.from.as_ref().map(|user| user.id.to_string()),
+        chat_id: Some(message.chat.id.to_string()),
+        chat_type: telegram_chat_kind(message.chat.chat_type.as_deref()).map(str::to_owned),
+    }
+}
+
 fn session_chat_id(session_id: &SessionId) -> HermesResult<i64> {
-    session_id
+    let raw = session_id
         .as_str()
         .strip_prefix("telegram-")
-        .ok_or_else(|| HermesError::Validation("not a Telegram session ID".to_owned()))?
-        .parse::<i64>()
+        .ok_or_else(|| HermesError::Validation("not a Telegram session ID".to_owned()))?;
+    if let Ok(chat) = raw.parse::<i64>() {
+        return Ok(chat);
+    }
+    let (chat, _sender) = raw
+        .rsplit_once('-')
+        .ok_or_else(|| HermesError::Validation("invalid Telegram chat ID in session".to_owned()))?;
+    chat.parse::<i64>()
         .map_err(|_| HermesError::Validation("invalid Telegram chat ID in session".to_owned()))
 }
 
@@ -10184,5 +10416,262 @@ mod tests {
             "Approved permanently."
         );
         assert_eq!(approval_ack(ApprovalChoice::Deny), "Denied.");
+    }
+
+    /// A fixture whose poller reads `privacy.private_account_usage` from a real
+    /// config file under its temp directory, with group chats admitted.
+    async fn gated_fixture(config_text: &str) -> Fixture {
+        let mut fixture = Fixture::new("42", "").await;
+        let config_path = fixture.directory.path().join("config.yaml");
+        std::fs::write(&config_path, config_text).unwrap();
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .config_path = Some(config_path);
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .private_only = false;
+        fixture
+    }
+
+    fn last_reply(fixture: &Fixture) -> String {
+        fixture
+            .api
+            .sent_texts()
+            .pop()
+            .unwrap_or_else(|| panic!("expected a command reply"))
+    }
+
+    #[tokio::test]
+    async fn usage_command_withholds_account_detail_outside_a_private_owner_chat() {
+        let fixture =
+            gated_fixture("privacy:\n  redact_pii: true\n  private_account_usage: true\n").await;
+
+        // A group /usage keeps session stats and never shows account detail or
+        // the pointer wording of an open reply.
+        fixture
+            .poller
+            .process_update(&group_update(1, 42, -100, "/usage"))
+            .await
+            .unwrap();
+        let group_reply = last_reply(&fixture);
+        assert!(group_reply.contains("Session token usage"), "{group_reply}");
+        assert!(group_reply.contains("direct message"), "{group_reply}");
+        assert!(
+            !group_reply.contains("no provider account is configured"),
+            "{group_reply}"
+        );
+
+        // The owner's private chat keeps today's full reply.
+        fixture
+            .poller
+            .process_update(&update(2, 42, 42, "/usage"))
+            .await
+            .unwrap();
+        let dm_reply = last_reply(&fixture);
+        assert!(dm_reply.contains("Session token usage"), "{dm_reply}");
+        assert!(
+            !dm_reply.contains("direct message"),
+            "owner DM must not be withheld: {dm_reply}"
+        );
+    }
+
+    #[tokio::test]
+    async fn billing_and_topup_withhold_account_detail_outside_a_private_owner_chat() {
+        let fixture = gated_fixture("privacy:\n  private_account_usage: true\n").await;
+
+        for (id, command) in [(1, "/billing"), (2, "/topup")] {
+            fixture
+                .poller
+                .process_update(&group_update(id, 42, -100, command))
+                .await
+                .unwrap();
+            let reply = last_reply(&fixture);
+            assert!(reply.contains("direct message"), "{command}: {reply}");
+            assert!(reply.contains(command), "{command}: {reply}");
+        }
+
+        // The owner's private chat keeps the commands' full replies.
+        for (id, command) in [(3, "/billing"), (4, "/topup")] {
+            fixture
+                .poller
+                .process_update(&update(id, 42, 42, command))
+                .await
+                .unwrap();
+            let reply = last_reply(&fixture);
+            assert!(!reply.contains("direct message"), "{command}: {reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn account_usage_commands_fail_closed_on_an_unreadable_config() {
+        // An unparseable config.yaml withholds the account commands in a group
+        // instead of showing them.
+        let fixture = gated_fixture("privacy: [unterminated\n").await;
+        fixture
+            .poller
+            .process_update(&group_update(1, 42, -100, "/topup"))
+            .await
+            .unwrap();
+        assert!(last_reply(&fixture).contains("direct message"));
+
+        // A poller with no config path wired cannot read its setting and fails
+        // closed the same way.
+        let mut plain = Fixture::new("42", "").await;
+        Arc::get_mut(&mut plain.poller).unwrap().config.private_only = false;
+        plain
+            .poller
+            .process_update(&group_update(1, 42, -100, "/billing"))
+            .await
+            .unwrap();
+        assert!(last_reply(&plain).contains("direct message"));
+    }
+
+    #[tokio::test]
+    async fn account_usage_commands_stay_open_when_the_setting_is_absent() {
+        // No privacy key (the default) is off: a group still gets the open
+        // replies.
+        let fixture = gated_fixture("model: gpt-4o\n").await;
+        fixture
+            .poller
+            .process_update(&group_update(1, 42, -100, "/usage"))
+            .await
+            .unwrap();
+        let reply = last_reply(&fixture);
+        assert!(reply.contains("Session token usage"), "{reply}");
+        assert!(
+            !reply.contains("direct message"),
+            "absent setting must keep group usage open: {reply}"
+        );
+        fixture
+            .poller
+            .process_update(&group_update(2, 42, -100, "/topup"))
+            .await
+            .unwrap();
+        assert!(!last_reply(&fixture).contains("direct message"));
+    }
+
+    #[tokio::test]
+    async fn usage_reset_argument_is_refused_as_an_invalid_command() {
+        // The Rust port has no /usage reset; it stays an invalid operator
+        // command in both gated and open chats.
+        let fixture = gated_fixture("privacy:\n  private_account_usage: true\n").await;
+        fixture
+            .poller
+            .process_update(&group_update(1, 42, -100, "/usage reset"))
+            .await
+            .unwrap();
+        assert_eq!(
+            last_reply(&fixture),
+            "Invalid operator command. Use /help for usage."
+        );
+    }
+
+    #[tokio::test]
+    async fn private_owner_access_requires_an_admin_or_static_fallback() {
+        let mut fixture = gated_fixture(
+            "privacy:\n  private_account_usage: true\ngateway:\n  allow_admin_from: ['42']\n",
+        )
+        .await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .allowed_users
+            .insert("43".to_owned());
+        let admin = update(1, 42, 42, "/usage");
+        let non_admin = update(2, 43, 43, "/usage");
+        assert!(fixture.poller.is_authorized("43"));
+        assert!(
+            fixture
+                .poller
+                .is_private_owner_chat(admin.message.as_ref().unwrap())
+        );
+        assert!(
+            !fixture
+                .poller
+                .is_private_owner_chat(non_admin.message.as_ref().unwrap())
+        );
+
+        let mut paired = Fixture::new("", "").await;
+        let config_path = paired.directory.path().join("config.yaml");
+        std::fs::write(
+            &config_path,
+            "privacy:\n  private_account_usage: true\ngateway:\n  allow_admin_from: []\n",
+        )
+        .unwrap();
+        Arc::get_mut(&mut paired.poller).unwrap().config.config_path = Some(config_path);
+        let code = paired.pairing.lock().unwrap().issue_code().unwrap();
+        paired
+            .pairing
+            .lock()
+            .unwrap()
+            .pair("telegram", "42", &code)
+            .unwrap();
+        assert!(paired.poller.is_authorized("42"));
+        let paired_non_admin = update(3, 42, 42, "/usage");
+        assert!(
+            !paired
+                .poller
+                .is_private_owner_chat(paired_non_admin.message.as_ref().unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn sender_scoped_group_turns_use_isolated_session_origins() {
+        let mut fixture = gated_fixture("group_sessions:\n  recall_scope: sender\n").await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .allowed_users
+            .insert("43".to_owned());
+        for (update_id, sender_id) in [(1, 42), (2, 43)] {
+            fixture
+                .poller
+                .process_update(&group_update(
+                    update_id,
+                    sender_id,
+                    -100,
+                    "private group turn",
+                ))
+                .await
+                .unwrap();
+            let session_id = SessionId(format!("telegram--100-{sender_id}"));
+            let origin = fixture.store.get_session_origin(&session_id).unwrap();
+            assert_eq!(
+                origin,
+                Some(SessionOrigin {
+                    user_id: Some(sender_id.to_string()),
+                    chat_id: Some("-100".to_owned()),
+                    chat_type: Some("group".to_owned()),
+                })
+            );
+        }
+        assert!(
+            fixture
+                .store
+                .get_session(&SessionId("telegram--100".to_owned()))
+                .unwrap()
+                .is_none()
+        );
+
+        // Private turns retain the original per-chat session key and DM origin.
+        fixture
+            .poller
+            .process_update(&update(3, 42, 42, "hello from dm"))
+            .await
+            .unwrap();
+        let dm_origin = fixture
+            .store
+            .get_session_origin(&SessionId("telegram-42".to_owned()))
+            .unwrap();
+        assert_eq!(
+            dm_origin,
+            Some(SessionOrigin {
+                user_id: Some("42".to_owned()),
+                chat_id: Some("42".to_owned()),
+                chat_type: Some("dm".to_owned()),
+            })
+        );
     }
 }

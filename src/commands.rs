@@ -3170,6 +3170,7 @@ async fn build_gateway_telegram_poller(
         environment.secrets.as_ref(),
     )?
     .with_offset_path(environment.home.root().join("telegram_offset"))
+    .with_config_path(environment.home.config_file())
     .with_media_cache(build_gateway_telegram_media_cache(environment)?);
     poller_config = match build_gateway_telegram_voice_transcriber(environment.secrets.as_ref())? {
         Some(transcriber) => poller_config.with_voice_transcriber(transcriber),

@@ -17,6 +17,7 @@ pub mod protocol;
 pub(crate) mod responses_api;
 pub mod server;
 pub mod slack_socket;
+pub mod slash_access;
 pub mod stream;
 pub mod telegram_media;
 pub mod telegram_poller;
@@ -48,6 +49,10 @@ pub use slack_socket::{
     SlackInteractiveEvent, SlackSocketAck, SlackSocketDispatcher, SlackSocketEnvelope,
     SlackSocketRunner, SlackSocketStopReason, build_slack_socket_ack,
     parse_slack_interactive_event, parse_slack_socket_envelope, validate_slack_socket_url,
+};
+pub use slash_access::{
+    AccountUsageView, BROADCAST_DM_PLATFORMS, account_usage_view, is_private_chat,
+    private_account_only_pointer, private_account_usage_setting,
 };
 pub use stream::*;
 #[cfg(feature = "media-stt")]

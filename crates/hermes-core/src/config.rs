@@ -83,6 +83,10 @@ pub struct HermesConfig {
     pub gateway: GatewayConfig,
     /// Enabled and disabled toolset overrides.
     pub toolsets: ToolsetsConfig,
+    /// Privacy controls over gateway account-facing output.
+    pub privacy: PrivacyConfig,
+    /// Shared group-session recall scope controls.
+    pub group_sessions: GroupSessionsConfig,
     /// Auxiliary side-LLM route overrides (`compression`, `title`, `session_search`, `curator`).
     pub auxiliary: BTreeMap<String, AuxiliaryRouteConfig>,
     /// Configured MCP servers keyed by logical server name.
@@ -160,6 +164,8 @@ struct HermesConfigSeed {
     memory: Option<MemoryConfig>,
     gateway: Option<GatewayConfig>,
     toolsets: Option<ToolsetsConfig>,
+    privacy: Option<PrivacyConfig>,
+    group_sessions: Option<GroupSessionsConfig>,
     auxiliary: Option<BTreeMap<String, AuxiliaryRouteConfig>>,
     mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
 }
@@ -176,11 +182,13 @@ const TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "display",
     "fallbacks",
     "gateway",
+    "group_sessions",
     "max_iterations",
     "mcp_servers",
     "memory",
     "model",
     "personality",
+    "privacy",
     "provider",
     "save_trajectories",
     "security",
@@ -270,6 +278,8 @@ impl Default for HermesConfig {
             memory: MemoryConfig::default(),
             gateway: GatewayConfig::default(),
             toolsets: ToolsetsConfig::default(),
+            privacy: PrivacyConfig::default(),
+            group_sessions: GroupSessionsConfig::default(),
             auxiliary: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
         }
@@ -363,6 +373,12 @@ impl Default for ApprovalConfig {
 
 /// Maximum permitted value for `terminal.max_output_bytes` (16 MiB).
 pub const MAX_TERMINAL_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum number of `group_sessions.recall_operators` entries.
+pub const MAX_RECALL_OPERATORS: usize = 256;
+
+/// Maximum UTF-8 byte length of one `group_sessions.recall_operators` entry.
+pub const MAX_RECALL_OPERATOR_BYTES: usize = 256;
 
 /// Terminal backend configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -568,6 +584,102 @@ impl ToolsetsConfig {
                 .enabled
                 .iter()
                 .any(|entry| entry.eq_ignore_ascii_case(name))
+    }
+}
+
+/// Privacy controls over what the gateway reveals about the operator's account.
+///
+/// Mirrors the upstream `privacy:` config section. `redact_pii` hashes user IDs
+/// and strips phone numbers from LLM context; `private_account_usage` keeps
+/// account plan, spend, credits, and rate limits out of shared chats.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    /// Hash user IDs and strip phone numbers from LLM context.
+    pub redact_pii: bool,
+    /// Show account plan, spend, credits, and rate limits only in the owner's
+    /// private chat; anywhere else the gateway replies with a direct-message
+    /// invite. Off by default: an absent key keeps today's shared output.
+    pub private_account_usage: bool,
+}
+
+/// Recall scope applied to shared group chats' `session_search` recall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallScope {
+    /// Group members recall the whole shared history (upstream default).
+    #[default]
+    Shared,
+    /// Group members recall only their own sessions on that platform.
+    Sender,
+}
+
+impl RecallScope {
+    /// Parse the upstream setting leniently: only `sender` (case-insensitive,
+    /// surrounding whitespace ignored) selects [`RecallScope::Sender`]; every
+    /// other value keeps today's shared recall, mirroring upstream
+    /// `recall_scope == "sender"`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("sender") {
+            Self::Sender
+        } else {
+            Self::Shared
+        }
+    }
+
+    /// Canonical lowercase YAML representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Sender => "sender",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RecallScope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::parse(&raw))
+    }
+}
+
+/// Shared group-session recall controls (`group_sessions:` config section).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroupSessionsConfig {
+    /// Whether group recall is limited to each member's own sessions.
+    pub recall_scope: RecallScope,
+    /// Senders (`<platform>:<user id>`) whose group recall also includes their
+    /// own direct-message sessions on that platform.
+    pub recall_operators: Vec<String>,
+}
+
+impl Default for GroupSessionsConfig {
+    fn default() -> Self {
+        Self {
+            recall_scope: RecallScope::Shared,
+            recall_operators: Vec::new(),
+        }
+    }
+}
+
+impl GroupSessionsConfig {
+    /// Whether a sender listed as `<platform>:<user id>` also recalls their own
+    /// direct-message sessions on that platform.
+    #[must_use]
+    pub fn is_recall_operator(&self, platform: &str, user_id: &str) -> bool {
+        if user_id.is_empty() {
+            return false;
+        }
+        let entry = format!("{platform}:{user_id}");
+        self.recall_operators
+            .iter()
+            .any(|operator| operator.trim() == entry)
     }
 }
 
@@ -1087,6 +1199,8 @@ impl HermesConfig {
             memory,
             gateway,
             toolsets,
+            privacy,
+            group_sessions,
             auxiliary,
             mcp_servers,
         } = seed;
@@ -1113,6 +1227,8 @@ impl HermesConfig {
             memory: memory.unwrap_or(defaults.memory),
             gateway: gateway.unwrap_or(defaults.gateway),
             toolsets: toolsets.unwrap_or(defaults.toolsets),
+            privacy: privacy.unwrap_or(defaults.privacy),
+            group_sessions: group_sessions.unwrap_or(defaults.group_sessions),
             auxiliary: auxiliary.unwrap_or(defaults.auxiliary),
             mcp_servers: mcp_servers.unwrap_or(defaults.mcp_servers),
         })
@@ -1170,6 +1286,18 @@ impl HermesConfig {
             return Err(HermesError::Config(
                 "gateway.port must be non-zero".to_owned(),
             ));
+        }
+        if self.group_sessions.recall_operators.len() > MAX_RECALL_OPERATORS {
+            return Err(HermesError::Config(format!(
+                "group_sessions.recall_operators must not exceed {MAX_RECALL_OPERATORS} entries"
+            )));
+        }
+        for operator in &self.group_sessions.recall_operators {
+            if operator.len() > MAX_RECALL_OPERATOR_BYTES {
+                return Err(HermesError::Config(format!(
+                    "group_sessions.recall_operators entries must not exceed {MAX_RECALL_OPERATOR_BYTES} bytes"
+                )));
+            }
         }
         validate_fallbacks(&self.fallbacks)?;
         for (name, route) in &self.auxiliary {
@@ -1620,5 +1748,103 @@ mod tests {
                 "expected fallback provider '{bogus}' to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn privacy_section_defaults_off_and_parses_private_account_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+
+        // Default and absent-file forms keep both privacy settings off.
+        assert_eq!(HermesConfig::default().privacy, PrivacyConfig::default());
+        assert!(!HermesConfig::default().privacy.private_account_usage);
+        assert!(!HermesConfig::default().privacy.redact_pii);
+        std::fs::write(&path, "model: gpt-4o\n").unwrap();
+        let loaded = HermesConfig::load(&path).unwrap();
+        assert_eq!(loaded.privacy, PrivacyConfig::default());
+
+        std::fs::write(
+            &path,
+            "privacy:\n  redact_pii: true\n  private_account_usage: true\n",
+        )
+        .unwrap();
+        let loaded = HermesConfig::load(&path).unwrap();
+        assert!(loaded.privacy.redact_pii);
+        assert!(loaded.privacy.private_account_usage);
+        assert!(loaded.validate().is_ok());
+
+        // privacy and group_sessions are consumed keys, not ignored ones.
+        assert_eq!(
+            ignored_top_level_keys("privacy:\n  redact_pii: true\n").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            ignored_top_level_keys("group_sessions:\n  recall_scope: sender\n").unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn group_sessions_recall_scope_parses_leniently_and_operators_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+
+        std::fs::write(
+            &path,
+            "group_sessions:\n  recall_scope: sender\n  recall_operators: ['telegram:222', 'slack:u9']\n",
+        )
+        .unwrap();
+        let loaded = HermesConfig::load(&path).unwrap();
+        assert_eq!(loaded.group_sessions.recall_scope, RecallScope::Sender);
+        assert_eq!(
+            loaded.group_sessions.recall_operators,
+            vec!["telegram:222".to_owned(), "slack:u9".to_owned()]
+        );
+        assert!(loaded.group_sessions.is_recall_operator("telegram", "222"));
+        assert!(loaded.group_sessions.is_recall_operator("slack", "u9"));
+        assert!(!loaded.group_sessions.is_recall_operator("telegram", "111"));
+        // A blank sender id is never an operator.
+        assert!(!loaded.group_sessions.is_recall_operator("telegram", ""));
+        assert!(loaded.validate().is_ok());
+
+        // Upstream-identical leniency: anything but `sender` (modulo case and
+        // surrounding whitespace) keeps shared recall.
+        for (raw, expected) in [
+            ("shared", RecallScope::Shared),
+            ("", RecallScope::Shared),
+            ("bogus", RecallScope::Shared),
+            ("sender", RecallScope::Sender),
+            ("Sender", RecallScope::Sender),
+            ("  SENDER  ", RecallScope::Sender),
+        ] {
+            assert_eq!(RecallScope::parse(raw), expected, "{raw}");
+        }
+
+        // Defaults.
+        let defaults = GroupSessionsConfig::default();
+        assert_eq!(defaults.recall_scope, RecallScope::Shared);
+        assert_eq!(defaults.recall_operators, Vec::<String>::new());
+
+        // Operator lists are bounded fail-closed.
+        let mut cfg = HermesConfig::default();
+        cfg.group_sessions.recall_operators = vec!["x:y".to_owned(); MAX_RECALL_OPERATORS + 1];
+        assert!(matches!(cfg.validate(), Err(HermesError::Config(_))));
+        let mut cfg = HermesConfig::default();
+        cfg.group_sessions.recall_operators = vec!["x".repeat(MAX_RECALL_OPERATOR_BYTES + 1)];
+        assert!(matches!(cfg.validate(), Err(HermesError::Config(_))));
+
+        // The scope round-trips through the dot-path getter and YAML.
+        let mut cfg = HermesConfig::default();
+        cfg.set_dot_path("group_sessions.recall_scope", "sender")
+            .unwrap();
+        assert_eq!(cfg.group_sessions.recall_scope, RecallScope::Sender);
+        assert_eq!(
+            cfg.get_dot_path("group_sessions.recall_scope").unwrap(),
+            serde_json::json!("sender")
+        );
+        let mut cfg = HermesConfig::default();
+        cfg.set_dot_path("privacy.private_account_usage", "true")
+            .unwrap();
+        assert!(cfg.privacy.private_account_usage);
     }
 }

@@ -31,7 +31,7 @@ use hermes_core::{
 };
 use hermes_cron::CronScheduler;
 use hermes_security::{PairingGate, Redactor};
-use hermes_storage::{StateStore, WebhookEventClaim, WebhookEventStatus};
+use hermes_storage::{SessionOrigin, StateStore, WebhookEventClaim, WebhookEventStatus};
 use hmac::{Hmac, Mac};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -5498,7 +5498,7 @@ async fn whatsapp_webhook_post(
         &state,
         "whatsapp",
         WebhookMessage {
-            sender_id: webhook_sender("whatsapp", &payload),
+            origin: webhook_origin("whatsapp", &payload),
             event_id,
             text: webhook_text(&payload).unwrap_or_default(),
             chat_type: webhook_chat_type("whatsapp", &payload),
@@ -5638,7 +5638,7 @@ async fn msgraph_webhook(
         &state,
         "msgraph",
         WebhookMessage {
-            sender_id: webhook_sender("msgraph", &payload),
+            origin: webhook_origin("msgraph", &payload),
             event_id,
             text: webhook_text(&payload).unwrap_or_default(),
             chat_type: webhook_chat_type("msgraph", &payload),
@@ -5815,7 +5815,7 @@ async fn webhook_inner(
         &state,
         platform,
         WebhookMessage {
-            sender_id: webhook_sender(platform, &payload),
+            origin: webhook_origin(platform, &payload),
             event_id,
             text: webhook_text(&payload).unwrap_or_default(),
             chat_type: webhook_chat_type(platform, &payload),
@@ -5825,7 +5825,7 @@ async fn webhook_inner(
 }
 
 struct WebhookMessage {
-    sender_id: Option<String>,
+    origin: SessionOrigin,
     event_id: Option<String>,
     text: String,
     /// Chat kind reported by the platform payload, when it exposes one.
@@ -5988,7 +5988,7 @@ async fn dispatch_webhook_message(
     platform: &str,
     message: &WebhookMessage,
 ) -> Result<(StatusCode, Value), Response> {
-    let Some(sender_id) = message.sender_id.as_deref() else {
+    let Some(sender_id) = message.origin.user_id.as_deref() else {
         return Err(error_response(
             StatusCode::BAD_REQUEST,
             "Webhook sender id is required",
@@ -6089,7 +6089,12 @@ async fn dispatch_webhook_message(
         return Ok((StatusCode::OK, json!({ "duplicate": true })));
     }
     let mut claim_guard = WebhookClaimGuard::new(Arc::clone(&state.store), platform, event_id);
-    let session_id = webhook_session(platform, sender_id);
+    let session_id = webhook_session(
+        platform,
+        sender_id,
+        message.origin.chat_id.as_deref(),
+        message.origin.chat_type.as_deref(),
+    );
     match control_action(text) {
         ControlAction::Stop => {
             let outcome = cancel_session_blocking(
@@ -6194,6 +6199,7 @@ async fn dispatch_webhook_message(
         )
         .await);
     }
+    record_webhook_session_origin(state, &session_id, &message.origin).await;
     let prebooked = match state.controls.begin(session_id.clone()) {
         Ok(pair) => pair,
         Err(error) => {
@@ -6260,6 +6266,26 @@ async fn dispatch_webhook_message(
             json!({ "response": output.content, "usage": output.usage }),
         )),
         Err(error) => Err(hermes_error(&error, state.secrets())),
+    }
+}
+
+async fn record_webhook_session_origin(
+    state: &Arc<RuntimeState>,
+    session_id: &SessionId,
+    origin: &SessionOrigin,
+) {
+    let store = Arc::clone(&state.store);
+    let session_id = session_id.clone();
+    let origin = origin.clone();
+    if let Err(error) = run_blocking_storage(&state.storage_permits, move || {
+        store.set_session_origin(&session_id, &origin).map(|_| ())
+    })
+    .await
+    {
+        tracing::warn!(
+            error = %sanitize_hermes_error_message(&error),
+            "failed to record webhook session origin"
+        );
     }
 }
 
@@ -6486,7 +6512,11 @@ fn extract_whatsapp_cloud_messages(
                     continue;
                 };
                 messages.push(WebhookMessage {
-                    sender_id: valid_webhook_sender_value(item.get("from")),
+                    origin: SessionOrigin {
+                        user_id: valid_webhook_sender_value(item.get("from")),
+                        chat_id: valid_webhook_sender_value(item.get("from")),
+                        chat_type: Some("dm".to_owned()),
+                    },
                     event_id: webhook_event_id_value(
                         item.get("id").or_else(|| item.get("event_id")),
                     ),
@@ -6524,13 +6554,28 @@ fn extract_msgraph_messages(
             continue;
         };
         messages.push(WebhookMessage {
-            sender_id: valid_webhook_sender_value(
-                resource
-                    .pointer("/from/user/id")
-                    .or_else(|| resource.pointer("/from/id"))
-                    .or_else(|| resource.get("senderId"))
-                    .or_else(|| item.get("sender_id")),
-            ),
+            origin: SessionOrigin {
+                user_id: valid_webhook_sender_value(
+                    resource
+                        .pointer("/from/user/id")
+                        .or_else(|| resource.pointer("/from/id"))
+                        .or_else(|| resource.get("senderId"))
+                        .or_else(|| item.get("sender_id")),
+                ),
+                chat_id: valid_webhook_sender_value(
+                    resource
+                        .get("chatId")
+                        .or_else(|| resource.get("conversationId"))
+                        .or_else(|| item.get("chat_id")),
+                ),
+                chat_type: resource
+                    .get("chatType")
+                    .or_else(|| resource.get("chat_type"))
+                    .or_else(|| item.get("chatType"))
+                    .and_then(Value::as_str)
+                    .and_then(|kind| webhook_chat_kind(Some(kind)))
+                    .map(str::to_owned),
+            },
             event_id: webhook_event_id_value(
                 resource
                     .get("id")
@@ -6701,6 +6746,84 @@ fn webhook_chat_type(platform: &str, payload: &Value) -> Option<String> {
     normalized_webhook_chat_type(raw)
 }
 
+fn webhook_chat_kind(raw: Option<&str>) -> Option<&'static str> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "dm" | "private" | "im" | "direct" | "oneonone" => Some("dm"),
+        "group" | "supergroup" | "channel" | "mpim" | "guild" | "meeting" => Some("group"),
+        _ => None,
+    }
+}
+
+fn webhook_origin(platform: &str, payload: &Value) -> SessionOrigin {
+    let user_id = webhook_sender(platform, payload);
+    let chat_value = match platform {
+        "telegram" => payload.pointer("/message/chat/id"),
+        "discord" => payload.get("channel_id"),
+        "slack" => payload.pointer("/event/channel").or_else(|| {
+            payload
+                .get("channel_id")
+                .or_else(|| payload.get("channel"))
+                .or_else(|| payload.get("chat_id"))
+        }),
+        "whatsapp" => payload
+            .pointer("/entry/0/changes/0/value/messages/0/from")
+            .or_else(|| payload.get("sender_id")),
+        "msgraph" => payload
+            .pointer("/value/0/resourceData/chatId")
+            .or_else(|| payload.pointer("/resourceData/chatId"))
+            .or_else(|| payload.get("chat_id")),
+        _ => payload
+            .get("chat_id")
+            .or_else(|| payload.get("channel_id"))
+            .or_else(|| payload.get("channel")),
+    };
+    let chat_id = valid_webhook_sender_value(chat_value).or_else(|| {
+        if platform == "whatsapp" {
+            user_id.clone()
+        } else {
+            None
+        }
+    });
+    let chat_type_value = match platform {
+        "telegram" => payload.pointer("/message/chat/type"),
+        "slack" => payload
+            .pointer("/event/channel_type")
+            .or_else(|| payload.pointer("/event/chat_type"))
+            .or_else(|| payload.get("channel_type"))
+            .or_else(|| payload.get("chat_type")),
+        "msgraph" => payload
+            .pointer("/value/0/resourceData/chatType")
+            .or_else(|| payload.pointer("/resourceData/chatType"))
+            .or_else(|| payload.get("chatType"))
+            .or_else(|| payload.get("chat_type")),
+        _ => payload
+            .get("chat_type")
+            .or_else(|| payload.get("channel_type")),
+    };
+    let chat_type = match chat_type_value {
+        Some(value) => value
+            .as_str()
+            .and_then(|kind| webhook_chat_kind(Some(kind)))
+            .map(str::to_owned),
+        None if platform == "whatsapp" && chat_id.is_some() => Some("dm".to_owned()),
+        None if platform == "slack" => chat_id.as_deref().and_then(|channel| {
+            if channel.starts_with('D') {
+                Some("dm".to_owned())
+            } else if channel.starts_with('C') || channel.starts_with('G') {
+                Some("group".to_owned())
+            } else {
+                None
+            }
+        }),
+        None => None,
+    };
+    SessionOrigin {
+        user_id,
+        chat_id,
+        chat_type,
+    }
+}
+
 fn webhook_text(payload: &Value) -> Option<String> {
     payload
         .get("text")
@@ -6713,8 +6836,24 @@ fn webhook_text(payload: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn webhook_session(platform: &str, sender_id: &str) -> SessionId {
-    let digest = Sha256::digest(format!("{platform}:{sender_id}").as_bytes());
+fn webhook_session(
+    platform: &str,
+    sender_id: &str,
+    chat_id: Option<&str>,
+    chat_type: Option<&str>,
+) -> SessionId {
+    // Direct messages keep their historical per-sender ID. Every shared
+    // non-DM chat (including a chat whose kind was not supplied) is isolated
+    // per `(platform, chat_id, sender_id)` so one sender's DM and group turns
+    // can never share a stored origin row.
+    let shared_chat_id = chat_id.map(str::trim).filter(|id| !id.is_empty());
+    let is_dm = chat_type.is_some_and(|kind| kind.trim().eq_ignore_ascii_case("dm"));
+    let digest = match shared_chat_id {
+        Some(chat_id) if !is_dm => {
+            Sha256::digest(format!("{platform}:{chat_id}:{sender_id}").as_bytes())
+        }
+        _ => Sha256::digest(format!("{platform}:{sender_id}").as_bytes()),
+    };
     SessionId(format!("webhook-{}", hex::encode(digest)[..32].to_owned()))
 }
 
@@ -8574,6 +8713,139 @@ mod security_hardening_tests {
         server.abort();
     }
 
+    #[test]
+    fn slack_origin_normalizes_group_dm_and_missing_metadata() {
+        let group = webhook_origin(
+            "slack",
+            &json!({"event": {"user": "U1", "channel": "C123", "channel_type": "channel"}}),
+        );
+        assert_eq!(group.chat_id.as_deref(), Some("C123"));
+        assert_eq!(group.chat_type.as_deref(), Some("group"));
+        let dm = webhook_origin(
+            "slack",
+            &json!({"event": {"user": "U1", "channel": "D123"}}),
+        );
+        assert_eq!(dm.chat_type.as_deref(), Some("dm"));
+        let missing = webhook_origin("slack", &json!({"event": {"user": "U1"}}));
+        assert_eq!(missing.user_id.as_deref(), Some("U1"));
+        assert_eq!(missing.chat_id, None);
+        assert_eq!(missing.chat_type, None);
+    }
+
+    #[tokio::test]
+    async fn slack_turn_records_its_session_origin_before_running() {
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"origin-pairing").unwrap()));
+        let code = pairing.lock().unwrap().issue_code().unwrap();
+        pairing.lock().unwrap().pair("slack", "U1", &code).unwrap();
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            pairing,
+            TestRouterOptions {
+                store: Some(Arc::clone(&store)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let payload = json!({
+            "event": {"user": "U1", "channel": "C123", "channel_type": "channel", "text": "hello"},
+            "event_id": "origin-1"
+        });
+        let message = WebhookMessage {
+            origin: webhook_origin("slack", &payload),
+            chat_type: webhook_chat_type("slack", &payload),
+            event_id: Some("origin-1".to_owned()),
+            text: "hello".to_owned(),
+        };
+
+        let (status, _) = dispatch_webhook_message(&runtime, "slack", &message)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            store
+                .get_session_origin(&webhook_session("slack", "U1", Some("C123"), Some("group"),))
+                .unwrap(),
+            Some(SessionOrigin {
+                user_id: Some("U1".to_owned()),
+                chat_id: Some("C123".to_owned()),
+                chat_type: Some("group".to_owned()),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn slack_dm_and_group_turns_use_distinct_sessions_and_origins() {
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"origin-pairing").unwrap()));
+        let code = pairing.lock().unwrap().issue_code().unwrap();
+        pairing.lock().unwrap().pair("slack", "U1", &code).unwrap();
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            pairing,
+            TestRouterOptions {
+                store: Some(Arc::clone(&store)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+
+        let dm_payload = json!({
+            "event": {"user": "U1", "channel": "D123", "text": "dm turn"},
+            "event_id": "origin-dm"
+        });
+        let group_payload = json!({
+            "event": {"user": "U1", "channel": "C123", "channel_type": "channel", "text": "group turn"},
+            "event_id": "origin-group"
+        });
+        let dm = WebhookMessage {
+            origin: webhook_origin("slack", &dm_payload),
+            chat_type: webhook_chat_type("slack", &dm_payload),
+            event_id: Some("origin-dm".to_owned()),
+            text: "dm turn".to_owned(),
+        };
+        let group = WebhookMessage {
+            origin: webhook_origin("slack", &group_payload),
+            chat_type: webhook_chat_type("slack", &group_payload),
+            event_id: Some("origin-group".to_owned()),
+            text: "group turn".to_owned(),
+        };
+
+        let (status, _) = dispatch_webhook_message(&runtime, "slack", &dm)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = dispatch_webhook_message(&runtime, "slack", &group)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+
+        let dm_session = webhook_session("slack", "U1", Some("D123"), Some("dm"));
+        let group_session = webhook_session("slack", "U1", Some("C123"), Some("group"));
+        assert_eq!(
+            dm_session,
+            webhook_session("slack", "U1", None, None),
+            "DM session IDs must remain backward-compatible"
+        );
+        assert_ne!(dm_session, group_session);
+        assert_eq!(
+            store.get_session_origin(&dm_session).unwrap(),
+            Some(SessionOrigin {
+                user_id: Some("U1".to_owned()),
+                chat_id: Some("D123".to_owned()),
+                chat_type: Some("dm".to_owned()),
+            })
+        );
+        assert_eq!(
+            store.get_session_origin(&group_session).unwrap(),
+            Some(SessionOrigin {
+                user_id: Some("U1".to_owned()),
+                chat_id: Some("C123".to_owned()),
+                chat_type: Some("group".to_owned()),
+            })
+        );
+    }
+
     #[tokio::test]
     async fn hs04_webhook_filters_whatsapp_phone_and_msgraph_tenant() {
         let (addr, calls, server) = spawn_hs04_router().await;
@@ -8792,7 +9064,11 @@ mod security_hardening_tests {
             let runtime = Arc::clone(&runtime);
             async move {
                 let msg = WebhookMessage {
-                    sender_id: Some("alice".to_owned()),
+                    origin: SessionOrigin {
+                        user_id: Some("alice".to_owned()),
+                        chat_id: None,
+                        chat_type: None,
+                    },
                     event_id: Some("abort-evt-1".to_owned()),
                     text: "slow".to_owned(),
                     chat_type: Some("group".to_owned()),

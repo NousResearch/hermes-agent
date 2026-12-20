@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::models::{
     CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, MessagePage,
-    SearchHit, SessionStop, StoredResponse,
+    SearchHit, SenderScope, SessionOrigin, SessionStop, StoredResponse,
 };
 use crate::schema;
 
@@ -717,6 +717,15 @@ impl StateStore {
             updated_at: now,
         };
         insert_session_row(&transaction, &forked, false)?;
+        // The fork keeps the source's platform origin (sender, chat, chat kind)
+        // so sender-scoped recall still attributes it to the same sender.
+        transaction
+            .execute(
+                "UPDATE sessions SET (user_id, chat_id, chat_type) = \
+                 (SELECT user_id, chat_id, chat_type FROM sessions WHERE id = ?2) WHERE id = ?1",
+                params![forked.id.as_str(), source_id.as_str()],
+            )
+            .storage()?;
         if let Some(history) = history {
             for message in history {
                 let _ = insert_message_in_tx(&transaction, &forked.id, message)?;
@@ -784,6 +793,121 @@ impl StateStore {
             .query_map(params![limit, offset], session_from_row)
             .storage()?;
         rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// List root sessions in most-recently-updated order, keeping only sessions
+    /// `scope` admits (judged on their stored platform, sender, and chat origin
+    /// columns).
+    ///
+    /// `None` keeps every root session; a blank scope `user_id` lists nothing
+    /// (fail closed rather than widening to the whole history).
+    pub fn list_sessions_scoped(
+        &self,
+        limit: usize,
+        offset: usize,
+        scope: Option<&SenderScope>,
+    ) -> HermesResult<Vec<SessionMetadata>> {
+        let limit = usize_to_i64(limit)?;
+        let offset = usize_to_i64(offset)?;
+        let (scope_sql, scope_params) = sender_scope_predicate(scope, "sessions", 3);
+        let connection = self.lock()?;
+        let query = format!(
+            "SELECT {SESSION_COLUMNS} FROM sessions \
+             WHERE +parent_session_id IS NULL AND {scope_sql} \
+             ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2"
+        );
+        let mut statement = connection.prepare(&query).storage()?;
+        let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&limit, &offset];
+        bound.extend(scope_params.iter().map(|p| p as &dyn rusqlite::ToSql));
+        let rows = statement
+            .query_map(bound.as_slice(), session_from_row)
+            .storage()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Record the platform origin (sender, chat, chat kind) stored for one
+    /// session row, so sender-scoped recall can attribute it.
+    ///
+    /// Values are trimmed before comparison; a fresh row stores a blank value
+    /// as unattributed (`NULL`). Once an origin column conflicts or a legacy
+    /// unattributed row already has non-seed messages, that column becomes the
+    /// sticky `''` sentinel and is never overwritten by a later turn. This
+    /// keeps a third sender from reclaiming a transcript after a two-sender
+    /// conflict. The seed system prompt alone remains claimable so a freshly
+    /// created gateway session can record its first turn. Returns `false` when
+    /// the session row does not exist.
+    pub fn set_session_origin(&self, id: &SessionId, origin: &SessionOrigin) -> HermesResult<bool> {
+        let user_id = normalized_origin_value(origin.user_id.as_deref());
+        let chat_id = normalized_origin_value(origin.chat_id.as_deref());
+        let chat_type = normalized_origin_value(origin.chat_type.as_deref());
+        let connection = self.lock()?;
+        let changed = connection
+            .execute(
+                "UPDATE sessions
+                 SET user_id = CASE
+                     WHEN user_id = '' THEN ''
+                     WHEN NULLIF(TRIM(user_id), '') IS NOT NULL
+                      AND NULLIF(TRIM(user_id), '') IS NOT NULLIF(TRIM(?2), '')
+                     THEN ''
+                     WHEN NULLIF(TRIM(user_id), '') IS NULL
+                      AND EXISTS (
+                          SELECT 1 FROM messages
+                          WHERE session_id = sessions.id AND role <> 'system'
+                      )
+                     THEN ''
+                     ELSE ?2
+                 END,
+                 chat_id = CASE
+                     WHEN chat_id = '' THEN ''
+                     WHEN NULLIF(TRIM(chat_id), '') IS NOT NULL
+                      AND NULLIF(TRIM(chat_id), '') IS NOT NULLIF(TRIM(?3), '')
+                     THEN ''
+                     WHEN NULLIF(TRIM(chat_id), '') IS NULL
+                      AND EXISTS (
+                          SELECT 1 FROM messages
+                          WHERE session_id = sessions.id AND role <> 'system'
+                      )
+                     THEN ''
+                     ELSE ?3
+                 END,
+                 chat_type = CASE
+                     WHEN chat_type = '' THEN ''
+                     WHEN NULLIF(TRIM(chat_type), '') IS NOT NULL
+                      AND NULLIF(TRIM(chat_type), '') IS NOT NULLIF(TRIM(?4), '')
+                     THEN ''
+                     WHEN NULLIF(TRIM(chat_type), '') IS NULL
+                      AND EXISTS (
+                          SELECT 1 FROM messages
+                          WHERE session_id = sessions.id AND role <> 'system'
+                      )
+                     THEN ''
+                     ELSE ?4
+                 END
+                 WHERE id = ?1",
+                params![id.as_str(), user_id, chat_id, chat_type],
+            )
+            .storage()?;
+        Ok(changed > 0)
+    }
+
+    /// Return the platform origin (sender, chat, chat kind) stored for one
+    /// session row, or `None` when the session does not exist.
+    pub fn get_session_origin(&self, id: &SessionId) -> HermesResult<Option<SessionOrigin>> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT user_id, chat_id, chat_type FROM sessions WHERE id = ?1",
+                params![id.as_str()],
+                |row| {
+                    Ok(SessionOrigin {
+                        user_id: row.get(0)?,
+                        chat_id: row.get(1)?,
+                        chat_type: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .storage()
     }
 
     /// Count every persisted session, including delegated child sessions.
@@ -1483,7 +1607,23 @@ impl StateStore {
     /// a malformed MATCH expression. If no tokens remain, a literal LIKE lookup
     /// is used instead.
     pub fn search_sessions(&self, query: &str, limit: usize) -> HermesResult<Vec<SearchHit>> {
-        self.search_sessions_inner(None, query, limit)
+        self.search_sessions_inner(None, query, limit, None)
+    }
+
+    /// Search root-session message content, keeping only sessions `scope`
+    /// admits (judged on their stored platform, sender, and chat origin
+    /// columns).
+    ///
+    /// The predicate is applied inside SQL before `LIMIT`, so an out-of-scope
+    /// session's matches are neither exposed nor able to crowd out the
+    /// caller's own results. `None` keeps every root session.
+    pub fn search_sessions_scoped(
+        &self,
+        query: &str,
+        limit: usize,
+        scope: Option<&SenderScope>,
+    ) -> HermesResult<Vec<SearchHit>> {
+        self.search_sessions_inner(None, query, limit, scope)
     }
 
     /// Search a single session's transcript using SQLite FTS5, falling back to a
@@ -1491,13 +1631,17 @@ impl StateStore {
     ///
     /// Filtering occurs inside SQL prior to `LIMIT` so matches in other sessions
     /// are neither exposed nor able to crowd out the caller's own results.
+    ///
+    /// This lookup does not apply a sender scope. Callers serving user-facing
+    /// requests must enforce `SenderScope` themselves or use
+    /// [`StateStore::search_sessions_scoped`].
     pub fn search_session(
         &self,
         session_id: &SessionId,
         query: &str,
         limit: usize,
     ) -> HermesResult<Vec<SearchHit>> {
-        self.search_sessions_inner(Some(session_id), query, limit)
+        self.search_sessions_inner(Some(session_id), query, limit, None)
     }
 
     fn search_sessions_inner(
@@ -1505,6 +1649,7 @@ impl StateStore {
         session_filter: Option<&SessionId>,
         query: &str,
         limit: usize,
+        scope: Option<&SenderScope>,
     ) -> HermesResult<Vec<SearchHit>> {
         let query = query.trim();
         if query.is_empty() || limit == 0 {
@@ -1512,10 +1657,11 @@ impl StateStore {
         }
         let limit = usize_to_i64(limit)?;
         let scoped_id = session_filter.map(SessionId::as_str);
+        let (scope_sql, scope_params) = sender_scope_predicate(scope, "s", 4);
         if let Some(fts_query) = sanitize_fts_query(query) {
             let connection = self.lock()?;
             let mut statement = connection
-                .prepare(
+                .prepare(&format!(
                     "SELECT m.session_id, s.title,
                             snippet(messages_fts, 1, '', '', '...', 16),
                             bm25(messages_fts)
@@ -1524,12 +1670,15 @@ impl StateStore {
                      JOIN sessions s ON s.id = m.session_id
                      WHERE messages_fts MATCH ?1
                        AND ((?2 IS NULL AND s.parent_session_id IS NULL) OR m.session_id = ?2)
+                       AND {scope_sql}
                      ORDER BY bm25(messages_fts), m.id
                      LIMIT ?3",
-                )
+                ))
                 .storage()?;
+            let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&fts_query, &scoped_id, &limit];
+            bound.extend(scope_params.iter().map(|p| p as &dyn rusqlite::ToSql));
             let rows = statement
-                .query_map(params![fts_query, scoped_id, limit], search_hit_from_row)
+                .query_map(bound.as_slice(), search_hit_from_row)
                 .storage()?;
             return rows.collect::<rusqlite::Result<Vec<_>>>().storage();
         }
@@ -1541,23 +1690,24 @@ impl StateStore {
         let escaped = escape_like(query);
         let pattern = format!("%{escaped}%");
         let probe_len = usize_to_i64(MAX_LIKE_SNIPPET_CHARS.saturating_add(1))?;
+        let (scope_sql, scope_params) = sender_scope_predicate(scope, "s", 5);
         let connection = self.lock()?;
         let mut statement = connection
-            .prepare(
+            .prepare(&format!(
                 "SELECT m.session_id, s.title, substr(m.content, 1, ?4), 0.0
                  FROM messages m
                  JOIN sessions s ON s.id = m.session_id
                  WHERE m.content LIKE ?1 ESCAPE '\\'
                    AND ((?2 IS NULL AND s.parent_session_id IS NULL) OR m.session_id = ?2)
+                   AND {scope_sql}
                  ORDER BY m.id DESC
                  LIMIT ?3",
-            )
+            ))
             .storage()?;
+        let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&pattern, &scoped_id, &limit, &probe_len];
+        bound.extend(scope_params.iter().map(|p| p as &dyn rusqlite::ToSql));
         let rows = statement
-            .query_map(
-                params![pattern, scoped_id, limit, probe_len],
-                search_hit_from_row,
-            )
+            .query_map(bound.as_slice(), search_hit_from_row)
             .storage()?;
         let mut hits = rows.collect::<rusqlite::Result<Vec<_>>>().storage()?;
         for hit in &mut hits {
@@ -2710,6 +2860,53 @@ fn escape_like(raw: &str) -> String {
         escaped.push(character);
     }
     escaped
+}
+
+/// Build the SQL predicate (and its bound parameters, in order) that keeps
+/// only sessions `scope` admits, judged on the sessions row aliased `alias`
+/// (same rule as [`SenderScope::admits`]).
+///
+/// `None` matches every row. A blank scope `user_id` matches nothing, and a row
+/// with no stored `user_id` never equals one. The predicate binds exactly three
+/// parameters (`start`, `start + 1`, `start + 2`), numbered to follow the
+/// caller's own bindings.
+fn sender_scope_predicate(
+    scope: Option<&SenderScope>,
+    alias: &str,
+    start: usize,
+) -> (String, Vec<String>) {
+    let Some(scope) = scope else {
+        return ("1=1".to_owned(), Vec::new());
+    };
+    if scope.user_id.is_empty() {
+        return ("1=0".to_owned(), Vec::new());
+    }
+    let dm_clause = if scope.include_dms {
+        format!(" OR {alias}.chat_type = 'dm'")
+    } else {
+        String::new()
+    };
+    (
+        format!(
+            "({alias}.platform = ?{start} AND {alias}.user_id = ?{next} \
+             AND ({alias}.chat_id = ?{after}{dm_clause}))",
+            next = start + 1,
+            after = start + 2,
+        ),
+        vec![
+            scope.source.clone(),
+            scope.user_id.clone(),
+            scope.chat_id.clone(),
+        ],
+    )
+}
+
+/// Normalize one origin column value: trimmed, empty becomes SQL `NULL`.
+fn normalized_origin_value(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 fn insert_session_row(
@@ -4798,5 +4995,548 @@ mod detached_result_tests {
 
         assert_eq!(store.prune_detached_results_before(201).unwrap(), 1);
         assert_eq!(store.load_messages(&session).unwrap().len(), 2);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod sender_scope_tests {
+    use super::*;
+
+    fn seeded_session(id: &str, platform: &str) -> SessionMetadata {
+        let now = OffsetDateTime::now_utc();
+        SessionMetadata {
+            id: SessionId(id.to_owned()),
+            title: format!("Session {id}"),
+            platform: platform.to_owned(),
+            provider: "test".to_owned(),
+            model: "test-model".to_owned(),
+            cwd: "/".to_owned(),
+            parent_session_id: None,
+            usage: TokenUsage::default(),
+            message_count: 0,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn seeded_store() -> StateStore {
+        let store = StateStore::open_in_memory().unwrap();
+        // Alice and Bob each have a per-user session in one Telegram group,
+        // plus DMs; one group row has no sender.
+        for (sid, user, chat_id, chat_type) in [
+            ("alice_group", Some("111"), Some("-100"), Some("group")),
+            ("bob_group", Some("222"), Some("-100"), Some("group")),
+            ("anon_group", None, Some("-100"), Some("group")),
+            ("alice_dm", Some("111"), Some("111"), Some("dm")),
+            ("bob_dm", Some("222"), Some("222"), Some("dm")),
+        ] {
+            store
+                .create_session(&seeded_session(sid, "telegram"))
+                .unwrap();
+            store
+                .set_session_origin(
+                    &SessionId(sid.to_owned()),
+                    &SessionOrigin {
+                        user_id: user.map(str::to_owned),
+                        chat_id: chat_id.map(str::to_owned),
+                        chat_type: chat_type.map(str::to_owned),
+                    },
+                )
+                .unwrap();
+            store
+                .append_message(
+                    &SessionId(sid.to_owned()),
+                    &Message::user(format!("{sid} private budget figure")),
+                )
+                .unwrap();
+        }
+        store
+    }
+
+    fn bob_group_scope(include_dms: bool) -> SenderScope {
+        SenderScope {
+            source: "telegram".to_owned(),
+            user_id: "222".to_owned(),
+            chat_id: "-100".to_owned(),
+            include_dms,
+        }
+    }
+
+    fn origin(
+        user_id: Option<&str>,
+        chat_id: Option<&str>,
+        chat_type: Option<&str>,
+    ) -> SessionOrigin {
+        SessionOrigin {
+            user_id: user_id.map(str::to_owned),
+            chat_id: chat_id.map(str::to_owned),
+            chat_type: chat_type.map(str::to_owned),
+        }
+    }
+
+    fn hit_ids(hits: &[SearchHit]) -> Vec<String> {
+        hits.iter()
+            .map(|hit| hit.session_id.as_str().to_owned())
+            .collect()
+    }
+
+    fn listed_ids(sessions: &[SessionMetadata]) -> Vec<String> {
+        sessions
+            .iter()
+            .map(|session| session.id.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn sender_scope_admits_judges_stored_origin_columns() {
+        let scope = SenderScope {
+            source: "telegram".to_owned(),
+            user_id: "222".to_owned(),
+            chat_id: "-100".to_owned(),
+            include_dms: false,
+        };
+        // Matching sender and chat.
+        assert!(scope.admits(Some("telegram"), Some("222"), Some("-100"), Some("group")));
+        // Wrong platform, sender, or chat.
+        assert!(!scope.admits(Some("slack"), Some("222"), Some("-100"), Some("group")));
+        assert!(!scope.admits(Some("telegram"), Some("111"), Some("-100"), Some("group")));
+        assert!(!scope.admits(Some("telegram"), Some("222"), Some("-200"), Some("group")));
+        // An unattributed row is never in anyone's scope, whether its sentinel
+        // is stored as SQL `NULL` or as the sticky empty string.
+        assert!(!scope.admits(Some("telegram"), None, Some("-100"), Some("group")));
+        assert!(!scope.admits(Some("telegram"), Some(""), Some("-100"), Some("group")));
+        // A blank scope user id admits nothing.
+        let blank = SenderScope {
+            user_id: String::new(),
+            ..scope.clone()
+        };
+        assert!(!blank.admits(Some("telegram"), Some("222"), Some("-100"), Some("group")));
+        // include_dms admits the sender's own DM sessions only.
+        assert!(!scope.admits(Some("telegram"), Some("222"), Some("222"), Some("dm")));
+        let operator = SenderScope {
+            include_dms: true,
+            ..scope.clone()
+        };
+        assert!(operator.admits(Some("telegram"), Some("222"), Some("222"), Some("dm")));
+        assert!(!operator.admits(Some("telegram"), Some("111"), Some("111"), Some("dm")));
+    }
+
+    #[test]
+    fn session_origin_round_trips_and_normalizes_blank_values() {
+        let store = StateStore::open_in_memory().unwrap();
+        store
+            .create_session(&seeded_session("origin", "telegram"))
+            .unwrap();
+        assert_eq!(
+            store
+                .get_session_origin(&SessionId("origin".to_owned()))
+                .unwrap(),
+            Some(SessionOrigin::default())
+        );
+        assert!(
+            store
+                .set_session_origin(
+                    &SessionId("origin".to_owned()),
+                    &SessionOrigin {
+                        user_id: Some(" 222 ".to_owned()),
+                        chat_id: Some("-100".to_owned()),
+                        chat_type: Some("group".to_owned()),
+                    },
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .get_session_origin(&SessionId("origin".to_owned()))
+                .unwrap(),
+            Some(SessionOrigin {
+                user_id: Some("222".to_owned()),
+                chat_id: Some("-100".to_owned()),
+                chat_type: Some("group".to_owned()),
+            })
+        );
+        // A blank overwrite of attributed columns is a conflict, so each
+        // column becomes the sticky unattributed sentinel.
+        assert!(
+            store
+                .set_session_origin(
+                    &SessionId("origin".to_owned()),
+                    &SessionOrigin {
+                        user_id: Some("   ".to_owned()),
+                        chat_id: None,
+                        chat_type: Some(String::new()),
+                    },
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .get_session_origin(&SessionId("origin".to_owned()))
+                .unwrap(),
+            Some(SessionOrigin {
+                user_id: Some(String::new()),
+                chat_id: Some(String::new()),
+                chat_type: Some(String::new()),
+            })
+        );
+        // A missing session row reads and writes as absent.
+        let missing = SessionId("missing".to_owned());
+        assert_eq!(store.get_session_origin(&missing).unwrap(), None);
+        assert!(
+            !store
+                .set_session_origin(&missing, &SessionOrigin::default())
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn changing_a_shared_session_sender_clears_mixed_history_attribution() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = SessionId("mixed-group".to_owned());
+        store
+            .create_session(&seeded_session("mixed-group", "telegram"))
+            .unwrap();
+        for user_id in ["111", "111"] {
+            store
+                .set_session_origin(
+                    &session,
+                    &SessionOrigin {
+                        user_id: Some(user_id.to_owned()),
+                        chat_id: Some("-100".to_owned()),
+                        chat_type: Some("group".to_owned()),
+                    },
+                )
+                .unwrap();
+        }
+        store
+            .append_message(&session, &Message::user("sender one's private history"))
+            .unwrap();
+
+        store
+            .set_session_origin(
+                &session,
+                &SessionOrigin {
+                    user_id: Some("222".to_owned()),
+                    chat_id: Some("-100".to_owned()),
+                    chat_type: Some("group".to_owned()),
+                },
+            )
+            .unwrap();
+
+        let origin = store.get_session_origin(&session).unwrap();
+        assert_eq!(
+            origin,
+            Some(SessionOrigin {
+                user_id: Some(String::new()),
+                chat_id: Some("-100".to_owned()),
+                chat_type: Some("group".to_owned()),
+            })
+        );
+        let Some(origin) = origin else {
+            panic!("mixed group origin must remain stored");
+        };
+        assert!(!bob_group_scope(false).admits(
+            Some("telegram"),
+            origin.user_id.as_deref(),
+            origin.chat_id.as_deref(),
+            origin.chat_type.as_deref(),
+        ));
+    }
+
+    #[test]
+    fn conflicted_sender_sentinel_stays_sticky_across_later_senders() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = SessionId("three-senders".to_owned());
+        store
+            .create_session(&seeded_session("three-senders", "telegram"))
+            .unwrap();
+        store
+            .set_session_origin(&session, &origin(Some("111"), Some("-100"), Some("group")))
+            .unwrap();
+        store
+            .append_message(&session, &Message::user("sender one's private history"))
+            .unwrap();
+
+        // The second sender conflicts with the first and leaves a sticky
+        // unattributed sentinel.
+        store
+            .set_session_origin(&session, &origin(Some("222"), Some("-100"), Some("group")))
+            .unwrap();
+        assert_eq!(
+            store.get_session_origin(&session).unwrap(),
+            Some(origin(Some(""), Some("-100"), Some("group")))
+        );
+
+        // A third sender cannot reclaim the transcript from that sentinel.
+        store
+            .set_session_origin(&session, &origin(Some("333"), Some("-100"), Some("group")))
+            .unwrap();
+        assert_eq!(
+            store.get_session_origin(&session).unwrap(),
+            Some(origin(Some(""), Some("-100"), Some("group")))
+        );
+        let third_sender_scope = SenderScope {
+            source: "telegram".to_owned(),
+            user_id: "333".to_owned(),
+            chat_id: "-100".to_owned(),
+            include_dms: false,
+        };
+        assert_eq!(
+            store
+                .search_sessions_scoped("private", 10, Some(&third_sender_scope))
+                .unwrap(),
+            [] as [SearchHit; 0]
+        );
+    }
+
+    #[test]
+    fn fresh_session_with_only_its_seed_prompt_can_record_origin() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = SessionId("fresh-seed".to_owned());
+        store
+            .create_session(&seeded_session("fresh-seed", "telegram"))
+            .unwrap();
+        store
+            .append_message(&session, &Message::system("You are a helpful assistant."))
+            .unwrap();
+
+        store
+            .set_session_origin(&session, &origin(Some("111"), Some("-100"), Some("group")))
+            .unwrap();
+        assert_eq!(
+            store.get_session_origin(&session).unwrap(),
+            Some(origin(Some("111"), Some("-100"), Some("group")))
+        );
+    }
+
+    #[test]
+    fn legacy_unattributed_session_with_history_cannot_be_claimed() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = SessionId("legacy-history".to_owned());
+        store
+            .create_session(&seeded_session("legacy-history", "telegram"))
+            .unwrap();
+        store
+            .append_message(&session, &Message::user("legacy private history"))
+            .unwrap();
+        assert_eq!(
+            store.get_session_origin(&session).unwrap(),
+            Some(SessionOrigin::default())
+        );
+
+        store
+            .set_session_origin(&session, &origin(Some("333"), Some("-100"), Some("group")))
+            .unwrap();
+        assert_eq!(
+            store.get_session_origin(&session).unwrap(),
+            Some(origin(Some(""), Some(""), Some("")))
+        );
+        let claimant_scope = SenderScope {
+            source: "telegram".to_owned(),
+            user_id: "333".to_owned(),
+            chat_id: "-100".to_owned(),
+            include_dms: false,
+        };
+        assert_eq!(
+            store
+                .search_sessions_scoped("legacy", 10, Some(&claimant_scope))
+                .unwrap(),
+            [] as [SearchHit; 0]
+        );
+    }
+
+    #[test]
+    fn chat_changes_after_history_become_sticky_unattributed_sentinels() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = SessionId("multi-chat".to_owned());
+        store
+            .create_session(&seeded_session("multi-chat", "telegram"))
+            .unwrap();
+        store
+            .set_session_origin(&session, &origin(Some("111"), Some("-100"), Some("group")))
+            .unwrap();
+        store
+            .append_message(&session, &Message::user("group private history"))
+            .unwrap();
+
+        // The same sender moving this session to another chat must not rewrite
+        // its chat identity after history exists.
+        store
+            .set_session_origin(&session, &origin(Some("111"), Some("-200"), Some("dm")))
+            .unwrap();
+        assert_eq!(
+            store.get_session_origin(&session).unwrap(),
+            Some(origin(Some("111"), Some(""), Some("")))
+        );
+        store
+            .set_session_origin(&session, &origin(Some("111"), Some("-300"), Some("group")))
+            .unwrap();
+        assert_eq!(
+            store.get_session_origin(&session).unwrap(),
+            Some(origin(Some("111"), Some(""), Some("")))
+        );
+
+        let sender_scope = SenderScope {
+            source: "telegram".to_owned(),
+            user_id: "111".to_owned(),
+            chat_id: "-200".to_owned(),
+            include_dms: true,
+        };
+        assert_eq!(
+            store
+                .search_sessions_scoped("private", 10, Some(&sender_scope))
+                .unwrap(),
+            [] as [SearchHit; 0]
+        );
+    }
+
+    #[test]
+    fn scoped_search_keeps_only_sessions_the_scope_admits() {
+        let store = seeded_store();
+
+        // Without a scope every seeded root session matches.
+        let mut expected_all = hit_ids(&store.search_sessions("budget", 10).unwrap());
+        expected_all.sort();
+        assert_eq!(
+            expected_all,
+            vec![
+                "alice_dm".to_owned(),
+                "alice_group".to_owned(),
+                "anon_group".to_owned(),
+                "bob_dm".to_owned(),
+                "bob_group".to_owned(),
+            ]
+        );
+
+        // Bob's group scope keeps only his own group session.
+        let scope = bob_group_scope(false);
+        assert_eq!(
+            hit_ids(
+                &store
+                    .search_sessions_scoped("budget", 10, Some(&scope))
+                    .unwrap()
+            ),
+            vec!["bob_group".to_owned()]
+        );
+        // A listed operator also recalls their own DMs.
+        let operator = bob_group_scope(true);
+        let mut operator_hits = hit_ids(
+            &store
+                .search_sessions_scoped("budget", 10, Some(&operator))
+                .unwrap(),
+        );
+        operator_hits.sort();
+        assert_eq!(
+            operator_hits,
+            vec!["bob_dm".to_owned(), "bob_group".to_owned()]
+        );
+        // A blank sender id admits nothing (fail closed).
+        let blank = SenderScope {
+            user_id: String::new(),
+            ..bob_group_scope(false)
+        };
+        assert_eq!(
+            store
+                .search_sessions_scoped("budget", 10, Some(&blank))
+                .unwrap()
+                .len(),
+            0
+        );
+        // The LIKE fallback route applies the same predicate.
+        assert_eq!(
+            hit_ids(
+                &store
+                    .search_sessions_scoped("!!!", 10, Some(&scope))
+                    .unwrap()
+            ),
+            Vec::<String>::new()
+        );
+        store
+            .append_message(
+                &SessionId("bob_group".to_owned()),
+                &Message::user("budget !!! marker"),
+            )
+            .unwrap();
+        assert_eq!(
+            hit_ids(
+                &store
+                    .search_sessions_scoped("!!!", 10, Some(&scope))
+                    .unwrap()
+            ),
+            vec!["bob_group".to_owned()]
+        );
+        // The current-session search keeps its own isolation.
+        assert_eq!(
+            hit_ids(
+                &store
+                    .search_session(&SessionId("alice_group".to_owned()), "budget", 10)
+                    .unwrap()
+            ),
+            vec!["alice_group".to_owned()]
+        );
+    }
+
+    #[test]
+    fn scoped_listing_keeps_only_sessions_the_scope_admits() {
+        let store = seeded_store();
+
+        let mut expected_all = listed_ids(&store.list_sessions(10, 0).unwrap());
+        expected_all.sort();
+        assert_eq!(expected_all.len(), 5);
+
+        let scope = bob_group_scope(false);
+        assert_eq!(
+            listed_ids(&store.list_sessions_scoped(10, 0, Some(&scope)).unwrap()),
+            vec!["bob_group".to_owned()]
+        );
+        let operator = bob_group_scope(true);
+        let mut operator_listed =
+            listed_ids(&store.list_sessions_scoped(10, 0, Some(&operator)).unwrap());
+        operator_listed.sort();
+        assert_eq!(
+            operator_listed,
+            vec!["bob_dm".to_owned(), "bob_group".to_owned()]
+        );
+        let blank = SenderScope {
+            user_id: String::new(),
+            ..bob_group_scope(false)
+        };
+        assert_eq!(
+            store
+                .list_sessions_scoped(10, 0, Some(&blank))
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(store.list_sessions_scoped(0, 0, None).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn fork_copies_the_source_session_origin() {
+        let store = seeded_store();
+        let forked = store
+            .fork_session(&SessionId("alice_group".to_owned()), None)
+            .unwrap();
+        assert_eq!(
+            store.get_session_origin(&forked.id).unwrap(),
+            store
+                .get_session_origin(&SessionId("alice_group".to_owned()))
+                .unwrap()
+        );
+        // The fork is searchable under Alice's scope but not Bob's.
+        let alice = SenderScope {
+            source: "telegram".to_owned(),
+            user_id: "111".to_owned(),
+            chat_id: "-100".to_owned(),
+            include_dms: false,
+        };
+        assert_eq!(
+            store
+                .search_sessions_scoped("budget", 10, Some(&alice))
+                .unwrap()
+                .len(),
+            2
+        );
     }
 }

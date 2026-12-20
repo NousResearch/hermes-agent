@@ -18,8 +18,9 @@ pub mod yaml;
 
 pub use config::{
     A2AConfig, ApprovalConfig, ApprovalMode, AuxiliaryRouteConfig, CompressionConfig,
-    DisplayConfig, GatewayConfig, HermesConfig, McpServerConfig, MemoryConfig, SecurityConfig,
-    TerminalBackendKind, TerminalConfig, ToolsetsConfig,
+    DisplayConfig, GatewayConfig, GroupSessionsConfig, HermesConfig, McpServerConfig, MemoryConfig,
+    PrivacyConfig, RecallScope, SecurityConfig, TerminalBackendKind, TerminalConfig,
+    ToolsetsConfig,
 };
 pub use context::{
     DEFAULT_CONTEXT_MAX_CHARS, LoadedContext, load_startup_context, load_subdirectory_hint,

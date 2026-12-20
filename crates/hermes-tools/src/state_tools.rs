@@ -11,7 +11,9 @@ use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult, SessionId, validate_subagent_schema_definition};
 use hermes_security::Redactor;
 use hermes_skills::SkillFrontmatter;
-use hermes_storage::{CronJobRecord, CronRunRecord, MemoryScope, StateStore};
+use hermes_storage::{
+    CronJobRecord, CronRunRecord, MemoryScope, SenderScope, SessionOrigin, StateStore,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
@@ -24,6 +26,7 @@ use crate::trait_def::{Tool, ToolContext, ToolResult};
 const DEFAULT_SEARCH_LIMIT: usize = 20;
 const MAX_SEARCH_LIMIT: usize = 100;
 const MAX_SEARCH_QUERY_BYTES: usize = 512;
+const MAX_SESSION_ID_ARG_BYTES: usize = 256;
 const DEFAULT_MEMORY_LIST_LIMIT: usize = 50;
 const MAX_MEMORY_LIST_LIMIT: usize = 100;
 const MAX_MEMORY_KEY_BYTES: usize = 128;
@@ -383,6 +386,223 @@ impl SessionSearchTool {
     }
 }
 
+/// How much recall the caller keeps under `group_sessions.recall_scope`.
+///
+/// A config that cannot be read fails closed: it reads as the sender scope
+/// with no operators, so a broken config never reopens shared group recall.
+enum RecallConfig {
+    /// `group_sessions.recall_scope: shared` (default): unlimited recall.
+    Shared,
+    /// `group_sessions.recall_scope: sender`, with its operator list.
+    Sender { operators: Vec<String> },
+}
+
+enum CallerTurnOrigin {
+    Found {
+        platform: String,
+        origin: SessionOrigin,
+    },
+    UnattributedLocal,
+    FailClosed,
+}
+
+const fn deny_all_sender_scope() -> SenderScope {
+    SenderScope {
+        source: String::new(),
+        user_id: String::new(),
+        chat_id: String::new(),
+        include_dms: false,
+    }
+}
+
+/// The recall limit for this caller, or `None` only for an unattributed local
+/// session. Messaging callers are always constrained to their stored sender and
+/// platform, including direct messages and every failure case.
+fn sender_recall_scope(ctx: &ToolContext, operators: &[String]) -> Option<SenderScope> {
+    match caller_turn_origin(ctx) {
+        CallerTurnOrigin::UnattributedLocal => None,
+        CallerTurnOrigin::FailClosed => Some(deny_all_sender_scope()),
+        CallerTurnOrigin::Found { platform, origin } => {
+            let Some(chat_type) = origin
+                .chat_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                return Some(deny_all_sender_scope());
+            };
+            let Some(user_id) = origin
+                .user_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned)
+            else {
+                return Some(deny_all_sender_scope());
+            };
+            let is_dm = chat_type.eq_ignore_ascii_case("dm");
+            let include_dms = is_dm
+                || operators
+                    .iter()
+                    .any(|operator| operator.trim() == format!("{platform}:{user_id}"));
+            Some(SenderScope {
+                source: platform,
+                user_id,
+                chat_id: origin.chat_id.unwrap_or_default(),
+                include_dms,
+            })
+        }
+    }
+}
+
+/// Resolve the live turn's chat origin without converting incomplete or broken
+/// lineage into unlimited recall.
+fn caller_turn_origin(ctx: &ToolContext) -> CallerTurnOrigin {
+    let mut current = ctx.session_id.clone();
+    let mut visited = HashSet::new();
+    visited.insert(current.as_str().to_owned());
+    for _ in 0..MAX_PARENT_WALK_HOPS {
+        let Ok(Some(meta)) = ctx.store.get_session(&current) else {
+            return CallerTurnOrigin::FailClosed;
+        };
+        let Ok(Some(origin)) = ctx.store.get_session_origin(&current) else {
+            return CallerTurnOrigin::FailClosed;
+        };
+        if origin
+            .chat_type
+            .as_deref()
+            .is_some_and(|chat_type| !chat_type.trim().is_empty())
+        {
+            let attributed = origin
+                .user_id
+                .as_deref()
+                .is_some_and(|user_id| !user_id.trim().is_empty());
+            return if attributed && !meta.platform.trim().is_empty() {
+                CallerTurnOrigin::Found {
+                    platform: meta.platform,
+                    origin,
+                }
+            } else {
+                CallerTurnOrigin::FailClosed
+            };
+        }
+        let Some(parent) = meta.parent_session_id else {
+            return if is_local_recall_platform(&meta.platform) {
+                CallerTurnOrigin::UnattributedLocal
+            } else {
+                CallerTurnOrigin::FailClosed
+            };
+        };
+        if !visited.insert(parent.as_str().to_owned()) {
+            return CallerTurnOrigin::FailClosed;
+        }
+        current = parent;
+    }
+    CallerTurnOrigin::FailClosed
+}
+
+fn is_local_recall_platform(platform: &str) -> bool {
+    matches!(platform.trim(), "cli" | "tui" | "desktop" | "test")
+}
+
+/// Load the effective recall config from the caller's profile home.
+///
+/// An absent config file is the default (shared recall). An unreadable or
+/// unparseable one must not silently drop an established
+/// `recall_scope: sender`: it reads as the sender scope with no operators.
+fn recall_config(ctx: &ToolContext) -> RecallConfig {
+    match hermes_core::HermesConfig::load(&ctx.hermes_home.config_file()) {
+        Ok(config) => {
+            let operators = &config.group_sessions.recall_operators;
+            if operators.len() > hermes_core::config::MAX_RECALL_OPERATORS
+                || operators
+                    .iter()
+                    .any(|operator| operator.len() > hermes_core::config::MAX_RECALL_OPERATOR_BYTES)
+            {
+                tracing::warn!(
+                    "session_search: recall operator limits exceeded; scoping recall to the sender"
+                );
+                return RecallConfig::Sender {
+                    operators: Vec::new(),
+                };
+            }
+            if config.group_sessions.recall_scope == hermes_core::RecallScope::Sender {
+                RecallConfig::Sender {
+                    operators: config.group_sessions.recall_operators,
+                }
+            } else {
+                RecallConfig::Shared
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "session_search: config.yaml unreadable; scoping group recall to the sender"
+            );
+            RecallConfig::Sender {
+                operators: Vec::new(),
+            }
+        }
+    }
+}
+
+/// The stored `(platform, origin)` pair for one session row, when it exists.
+fn session_row_origin(ctx: &ToolContext, session_id: &str) -> Option<(String, SessionOrigin)> {
+    let id = SessionId(session_id.to_owned());
+    let meta = ctx.store.get_session(&id).ok()??;
+    let origin = ctx.store.get_session_origin(&id).ok()??;
+    Some((meta.platform, origin))
+}
+
+/// Whether `session_id`'s stored row is inside `scope` (`None` = always true).
+fn session_in_scope(ctx: &ToolContext, scope: Option<&SenderScope>, session_id: &str) -> bool {
+    let Some(scope) = scope else {
+        return true;
+    };
+    session_row_origin(ctx, session_id).is_some_and(|(platform, origin)| {
+        scope.admits(
+            Some(platform.as_str()),
+            origin.user_id.as_deref(),
+            origin.chat_id.as_deref(),
+            origin.chat_type.as_deref(),
+        )
+    })
+}
+
+/// The validated optional `session_id` argument (present and non-blank, or absent).
+fn optional_session_id(args: &Value) -> HermesResult<Option<String>> {
+    let Some(raw) = args.get("session_id").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let raw = raw
+        .as_str()
+        .ok_or_else(|| HermesError::Validation("'session_id' must be a string".to_owned()))?;
+    validate_inline_text(
+        "session_search",
+        "session_id",
+        raw,
+        MAX_SESSION_ID_ARG_BYTES,
+    )?;
+    Ok(Some(raw.trim().to_owned()))
+}
+
+/// The validated optional `query` argument: absent means browse, present must
+/// be non-blank and bounded like a required one.
+fn optional_search_query(args: &Value) -> HermesResult<Option<String>> {
+    if args.get("query").is_none_or(Value::is_null) {
+        return Ok(None);
+    }
+    validated_search_query(args).map(|query| Some(query.to_owned()))
+}
+
+fn session_not_found(session_id: &str) -> ToolResult {
+    ToolResult {
+        output: format!("session_id not found: {session_id}"),
+        is_error: true,
+        metadata: json!({"error": "session_not_found", "session_id": session_id}),
+    }
+}
+
 #[async_trait]
 impl Tool for SessionSearchTool {
     fn name(&self) -> &str {
@@ -390,7 +610,8 @@ impl Tool for SessionSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the current session transcript with SQLite FTS5 and return ranked excerpts."
+        "Search the current session transcript with SQLite FTS5, search another \
+         session by id, or list recent sessions for recall."
     }
 
     fn toolset(&self) -> &str {
@@ -402,18 +623,77 @@ impl Tool for SessionSearchTool {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "maxLength": MAX_SEARCH_QUERY_BYTES},
+                "session_id": {"type": "string", "maxLength": MAX_SESSION_ID_ARG_BYTES},
                 "limit": {"type": "integer", "minimum": 0, "maximum": MAX_SEARCH_LIMIT}
             },
-            "required": ["query"],
             "additionalProperties": false
         })
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
-        let query = validated_search_query(&args)?;
+        let query = optional_search_query(&args)?;
+        let session_id = optional_session_id(&args)?;
         let limit = search_limit(&args)?;
-        let hits = ctx.store.search_session(&ctx.session_id, query, limit)?;
-        json_output(json!({"query": query, "hits": hits, "count": hits.len()}))
+        let scope = match recall_config(ctx) {
+            RecallConfig::Shared => None,
+            RecallConfig::Sender { operators } => sender_recall_scope(ctx, &operators),
+        };
+        if let Some(session_id) = session_id.as_deref() {
+            // An out-of-scope session reads as a miss, not a refusal.
+            if !session_in_scope(ctx, scope.as_ref(), session_id) {
+                return Ok(session_not_found(session_id));
+            }
+            if let Some(query) = query.as_deref() {
+                let hits =
+                    ctx.store
+                        .search_session(&SessionId(session_id.to_owned()), query, limit)?;
+                return json_output(json!({
+                    "query": query,
+                    "session_id": session_id,
+                    "hits": hits,
+                    "count": hits.len()
+                }));
+            }
+            // Read shape: the session's stored summary.
+            let Some(session) = ctx.store.get_session(&SessionId(session_id.to_owned()))? else {
+                return Ok(session_not_found(session_id));
+            };
+            return json_output(json!({
+                "action": "get",
+                "session": {
+                    "session_id": session.id,
+                    "title": session.title,
+                    "platform": session.platform,
+                    "message_count": session.message_count,
+                    "updated_at": session.updated_at
+                }
+            }));
+        }
+        if let Some(query) = query.as_deref() {
+            if scope.is_some() && !session_in_scope(ctx, scope.as_ref(), ctx.session_id.as_str()) {
+                return json_output(json!({"query": query, "hits": [], "count": 0}));
+            }
+            let hits = ctx.store.search_session(&ctx.session_id, query, limit)?;
+            return json_output(json!({"query": query, "hits": hits, "count": hits.len()}));
+        }
+        // Browse shape: recent sessions the caller may recall. The current
+        // session's lineage root is already in the caller's live context, so it
+        // never occupies a browse row (upstream skips current roots too).
+        let sessions =
+            ctx.store
+                .list_sessions_scoped(limit.saturating_add(1), 0, scope.as_ref())?;
+        let current_root = resolve_root_session_id(&ctx.store, &ctx.session_id).ok();
+        let mut sessions: Vec<_> = sessions
+            .into_iter()
+            .filter(|session| Some(&session.id) != current_root.as_ref())
+            .collect();
+        sessions.truncate(limit);
+        let count = sessions.len();
+        json_output(json!({
+            "action": "list",
+            "sessions": sessions,
+            "count": count
+        }))
     }
 }
 

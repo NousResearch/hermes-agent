@@ -48,6 +48,62 @@ pub struct SearchHit {
     pub rank: f64,
 }
 
+/// Recall limited to one sender's sessions, judged by each session's stored
+/// origin columns.
+///
+/// A session is in scope when its stored platform (`source`) equals `source`,
+/// its stored `user_id` equals `user_id`, and either its stored `chat_id`
+/// equals `chat_id` or (`include_dms`) its stored chat type is `dm`. A blank
+/// `user_id` admits nothing, and so does a session with no stored `user_id`:
+/// an unattributed row is never in anyone's scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SenderScope {
+    /// Owning platform label (`telegram`, `slack`, ...) the session must store.
+    pub source: String,
+    /// Sender the session must be attributed to.
+    pub user_id: String,
+    /// Chat the session must belong to (unless `include_dms` admits a DM).
+    pub chat_id: String,
+    /// Whether the sender's own direct-message sessions are also in scope.
+    pub include_dms: bool,
+}
+
+impl SenderScope {
+    /// Whether a session with these stored columns is in scope; the predicate
+    /// the store applies on every search and listing route.
+    #[must_use]
+    pub fn admits(
+        &self,
+        source: Option<&str>,
+        user_id: Option<&str>,
+        chat_id: Option<&str>,
+        chat_type: Option<&str>,
+    ) -> bool {
+        let Some(user_id) = user_id else {
+            return false;
+        };
+        if self.user_id.is_empty()
+            || user_id != self.user_id
+            || source != Some(self.source.as_str())
+        {
+            return false;
+        }
+        chat_id == Some(self.chat_id.as_str()) || (self.include_dms && chat_type == Some("dm"))
+    }
+}
+
+/// Stored platform origin of one session row: who started it, in which chat,
+/// and what kind of chat that was.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionOrigin {
+    /// Sender the session is attributed to; `None` when unattributed.
+    pub user_id: Option<String>,
+    /// Chat the session belongs to; `None` for origin-less sessions.
+    pub chat_id: Option<String>,
+    /// Platform chat kind (`dm`, `group`, `channel`); `None` when unknown.
+    pub chat_type: Option<String>,
+}
+
 /// Visibility scope for a persisted memory entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

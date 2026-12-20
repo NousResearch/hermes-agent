@@ -13,7 +13,7 @@ pub mod store;
 
 pub use models::{
     CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, MessagePage,
-    SearchHit, SessionStop, StoredResponse,
+    SearchHit, SenderScope, SessionOrigin, SessionStop, StoredResponse,
 };
 pub use schema::SCHEMA_VERSION;
 pub use store::{DetachedStoreOutcome, StateStore, WebhookEventClaim, WebhookEventStatus};
@@ -1180,7 +1180,10 @@ mod tests {
             .execute("UPDATE messages SET message_uid = NULL", [])
             .unwrap();
         connection
-            .execute("DELETE FROM schema_version WHERE version IN (10, 11)", [])
+            .execute(
+                "DELETE FROM schema_version WHERE version IN (10, 11, 12)",
+                [],
+            )
             .unwrap();
         drop(connection);
 
@@ -1210,7 +1213,7 @@ mod tests {
 
     #[test]
     fn schema_v11_adds_display_kind_and_round_trips_message_classification() {
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 12);
         let directory = tempdir().unwrap();
         let database = directory.path().join("v10-to-v11.db");
         let connection = Connection::open(&database).unwrap();
@@ -1285,7 +1288,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let display_kind_columns: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'display_kind'",
@@ -1294,6 +1297,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(display_kind_columns, 1);
+        let origin_columns: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('sessions')
+                 WHERE name IN ('user_id', 'chat_id', 'chat_type')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(origin_columns, 3);
         drop(connection);
 
         let store = StateStore::open(&database).unwrap();
@@ -2098,7 +2110,7 @@ mod tests {
 
     #[test]
     fn schema_v8_through_v11_upgrade_v7_databases() {
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 12);
         let directory = tempdir().unwrap();
         let database = directory.path().join("state.db");
         {
@@ -2119,7 +2131,7 @@ mod tests {
             .execute_batch(
                 "DROP TABLE responses;
                  DROP TABLE detached_results;
-                 DELETE FROM schema_version WHERE version IN (8, 9, 10, 11);",
+                 DELETE FROM schema_version WHERE version IN (8, 9, 10, 11, 12);",
             )
             .unwrap();
         drop(connection);
@@ -2146,7 +2158,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let display_kind_columns: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'display_kind'",
@@ -2155,6 +2167,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(display_kind_columns, 1);
+        let origin_columns: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('sessions')
+                 WHERE name IN ('user_id', 'chat_id', 'chat_type')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(origin_columns, 3);
         let detached_results_table: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master

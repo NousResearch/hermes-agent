@@ -8,7 +8,7 @@ use hermes_core::{HermesError, HermesResult};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 /// Current on-disk SQLite schema version.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 const PRAGMAS: &str = "
 PRAGMA busy_timeout = 5000;
@@ -217,6 +217,21 @@ const MIGRATION_V11_COLUMN: &str = "
 ALTER TABLE messages ADD COLUMN display_kind TEXT NULL;
 ";
 
+const MIGRATION_V12_COLUMNS: [(&str, &str); 3] = [
+    (
+        "user_id",
+        "ALTER TABLE sessions ADD COLUMN user_id TEXT NULL;",
+    ),
+    (
+        "chat_id",
+        "ALTER TABLE sessions ADD COLUMN chat_id TEXT NULL;",
+    ),
+    (
+        "chat_type",
+        "ALTER TABLE sessions ADD COLUMN chat_type TEXT NULL;",
+    ),
+];
+
 /// Configure connection-local pragmas and apply pending schema migrations.
 ///
 /// The schema-version check is repeated inside an immediate transaction so two
@@ -365,16 +380,47 @@ pub(crate) fn initialize(conn: &mut Connection) -> HermesResult<()> {
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     }
 
+    if current < 12 {
+        migrate_v12(&tx)?;
+    }
+
     tx.commit()
         .map_err(|error| HermesError::Storage(error.to_string()))
 }
 
+fn migrate_v12(tx: &rusqlite::Transaction<'_>) -> HermesResult<()> {
+    // A database stamped below v12 can contain any subset of these columns;
+    // add only the missing ones (or skip everything when sessions is absent).
+    if sessions_table_exists(tx)? {
+        for (column, migration) in MIGRATION_V12_COLUMNS {
+            if !table_has_column(tx, "sessions", column)? {
+                tx.execute_batch(migration)
+                    .map_err(|error| HermesError::Storage(error.to_string()))?;
+            }
+        }
+    }
+    tx.execute(
+        "INSERT INTO schema_version(version) VALUES (?1)",
+        params![12],
+    )
+    .map_err(|error| HermesError::Storage(error.to_string()))?;
+    Ok(())
+}
+
 fn messages_table_exists(tx: &rusqlite::Transaction<'_>) -> HermesResult<bool> {
+    sessions_table_named_exists(tx, "messages")
+}
+
+fn sessions_table_exists(tx: &rusqlite::Transaction<'_>) -> HermesResult<bool> {
+    sessions_table_named_exists(tx, "sessions")
+}
+
+fn sessions_table_named_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> HermesResult<bool> {
     tx.query_row(
         "SELECT EXISTS(
-            SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'
+            SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1
          )",
-        [],
+        params![table],
         |row| row.get(0),
     )
     .map_err(|error| HermesError::Storage(error.to_string()))
@@ -396,16 +442,80 @@ fn messages_table_has_uid(tx: &rusqlite::Transaction<'_>) -> HermesResult<bool> 
 }
 
 fn messages_table_has_display_kind(tx: &rusqlite::Transaction<'_>) -> HermesResult<bool> {
+    table_has_column(tx, "messages", "display_kind")
+}
+
+fn table_has_column(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    column: &str,
+) -> HermesResult<bool> {
     let mut statement = tx
-        .prepare("PRAGMA table_info(messages)")
+        .prepare(&format!("PRAGMA table_info({table})"))
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     let columns = statement
         .query_map([], |row| row.get::<_, String>(1))
         .map_err(|error| HermesError::Storage(error.to_string()))?;
-    for column in columns {
-        if column.map_err(|error| HermesError::Storage(error.to_string()))? == "display_kind" {
+    for name in columns {
+        if name.map_err(|error| HermesError::Storage(error.to_string()))? == column {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v12_adds_each_missing_origin_column_independently() {
+        let cases: &[&[&str]] = &[&["user_id"], &["chat_id", "chat_type"]];
+        for existing in cases {
+            let mut connection = Connection::open_in_memory().unwrap();
+            let extra_columns = existing.iter().fold(String::new(), |mut acc, column| {
+                acc.push_str(", ");
+                acc.push_str(column);
+                acc.push_str(" TEXT NULL");
+                acc
+            });
+            connection
+                .execute_batch(&format!(
+                    "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+                     INSERT INTO schema_version(version) VALUES (11);
+                     CREATE TABLE sessions (id TEXT PRIMARY KEY{extra_columns});
+                     INSERT INTO sessions(id) VALUES ('kept');"
+                ))
+                .unwrap();
+
+            initialize(&mut connection).unwrap();
+            initialize(&mut connection).unwrap();
+
+            for column in ["user_id", "chat_id", "chat_type"] {
+                let count: i64 = connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = ?1",
+                        params![column],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, 1, "existing columns: {existing:?}");
+            }
+            let retained: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sessions WHERE id = 'kept'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(retained, 1);
+            let version: i64 = connection
+                .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+    }
 }

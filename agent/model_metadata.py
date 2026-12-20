@@ -921,8 +921,10 @@ def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any
                 _model_metadata_cache = disk_cache
                 _model_metadata_cache_time = time.time() - disk_age
                 return _model_metadata_cache
-        if _model_metadata_retry_after:  # serve what is held until the back-off ends; then one caller takes the retry
-            if time.monotonic() < _model_metadata_retry_after:
+        if _model_metadata_retry_after:  # serve what is held until the back-off ends; then the next caller retries
+            if time.monotonic() < _model_metadata_retry_after:  # nothing held: serve a stale disk catalog, marked expired
+                if not _model_metadata_cache and (held := _load_model_metadata_disk_cache()):
+                    _model_metadata_cache, _model_metadata_cache_time = held, 0
                 return _model_metadata_cache
             _model_metadata_retry_after = time.monotonic() + _MODEL_METADATA_RETRY_DELAY
     try:
@@ -942,16 +944,14 @@ def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any
             for alias in ((model_id, canonical) if canonical and canonical != model_id else (model_id,)):
                 _add_model_aliases(cache, alias, entry)
         _model_metadata_cache = cache
-        _model_metadata_cache_time = time.time()
-        _model_metadata_retry_after = 0
+        _model_metadata_cache_time, _model_metadata_retry_after = time.time(), 0
         _save_model_metadata_disk_cache(cache)
         logger.debug("Fetched metadata for %s models from OpenRouter", len(cache))
         return cache
     except Exception as e:
         _model_metadata_retry_after = time.monotonic() + _MODEL_METADATA_RETRY_DELAY
         logger.warning("Failed to fetch model metadata from OpenRouter: %s", e)
-        _model_metadata_cache = _model_metadata_cache or _load_model_metadata_disk_cache()
-        return _model_metadata_cache
+        return fetch_model_metadata()  # the back-off just recorded serves what is held
 
 
 def _endpoint_model_entry(model: dict[str, Any], model_id: str, context_length: Optional[int]) -> dict[str, Any]:

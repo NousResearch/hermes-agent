@@ -137,3 +137,68 @@ def test_a_wall_clock_step_back_does_not_stretch_the_back_off(clock, monkeypatch
     get.side_effect, get.return_value = None, _live_response()
     assert "live/model" in mm.fetch_model_metadata()
     assert get.call_count == 2
+
+
+def _write_stale_disk_cache(clock):
+    path = mm._get_model_metadata_cache_path()
+    path.write_text(json.dumps(STALE), encoding="utf-8")
+    old = clock.wall - mm._MODEL_CACHE_TTL - 60
+    os.utime(path, (old, old))
+
+
+def test_a_caller_during_the_fallback_read_gets_the_stale_catalog(clock, monkeypatch):
+    """A gateway thread that arrives while the failed fetch still reads the stale disk catalog is
+    served that catalog (as on main), not the empty cache the back-off would otherwise hold."""
+    _write_stale_disk_cache(clock)
+    _unreachable(monkeypatch)
+    load = mm._load_model_metadata_disk_cache
+    seen_by_other_caller = []
+
+    def load_while_another_caller_arrives():
+        if not seen_by_other_caller:
+            seen_by_other_caller.append(None)
+            seen_by_other_caller[0] = mm.fetch_model_metadata()
+        return load()
+
+    monkeypatch.setattr(mm, "_load_model_metadata_disk_cache", load_while_another_caller_arrives)
+    assert mm.fetch_model_metadata() == STALE
+    assert seen_by_other_caller == [STALE]
+
+
+def test_a_stale_catalog_saved_during_the_back_off_is_served(clock, monkeypatch):
+    """A failure with nothing held, then a sibling process saves a catalog that is already past
+    its TTL: the back-off serves it from disk instead of ``{}``, still without a request."""
+    get = _unreachable(monkeypatch)
+    assert mm.fetch_model_metadata() == {}
+
+    _write_stale_disk_cache(clock)
+    assert mm.fetch_model_metadata() == STALE
+    assert get.call_count == 1
+
+
+def test_a_fresh_fetch_during_the_fallback_read_is_not_masked(clock, monkeypatch):
+    """A caller in the back-off reads the stale disk catalog while another caller's refresh
+    succeeds. Whichever catalog lands in memory, the stale one is marked expired, so the next
+    call serves the fresh catalog the refresh saved instead of the stale one for an hour."""
+    _write_stale_disk_cache(clock)
+    get = _unreachable(monkeypatch)
+    assert mm.fetch_model_metadata() == STALE
+    mm._model_metadata_cache, mm._model_metadata_cache_time = {}, 0  # memory lost, back-off still on
+
+    load = mm._load_model_metadata_disk_cache
+    refreshed = []
+
+    def load_while_a_refresh_succeeds():
+        held = load()
+        if not refreshed:
+            refreshed.append(True)
+            get.side_effect, get.return_value = None, _live_response()
+            assert "live/model" in mm.fetch_model_metadata(force_refresh=True)
+        return held
+
+    monkeypatch.setattr(mm, "_load_model_metadata_disk_cache", load_while_a_refresh_succeeds)
+    mm.fetch_model_metadata()
+    monkeypatch.setattr(mm, "_load_model_metadata_disk_cache", load)
+    clock.advance(1)  # the refresh stamped its disk file with the real clock
+    assert "live/model" in mm.fetch_model_metadata()
+    assert get.call_count == 2

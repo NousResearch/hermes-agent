@@ -27,6 +27,7 @@ from hermes_constants import get_hermes_home_override, hermes_home_key
 from hermes_cli import config as _hermes_config
 from hermes_cli.config import _load_config_cache_sig, get_config_path
 from hermes_cli.config_effective import _effective
+from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context
@@ -779,7 +780,8 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
                                "" if require_written else "; the approval lasts until this process exits")
                 return False
             merged = on_disk | grants
-            prior = deepcopy((live if live is not None else config).get("command_allowlist", _ABSENT))
+            raw_prior = (live if live is not None else config).get("command_allowlist", _ABSENT)
+            prior = deepcopy(raw_prior) if raw_prior is not _ABSENT else _ABSENT  # a copied sentinel reads as a value
             config["command_allowlist"] = sorted(merged)
             # Tell a frozen worker's save that this edit was made against the LIVE list, so a grant the
             # operator withdrew after the snapshot was taken can be granted (and written) again.
@@ -799,12 +801,18 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
                     _permanent_baseline_by_home[key] = merged
             try:
                 after = _worker_live_config()
-                written = allowlist_of(after if after is not None else _hermes_config.load_config())
+                loaded = after if after is not None else _hermes_config.load_config()
             except Exception:
                 # Unverified is unsaved: a rule reported ``not_saved`` must not activate on the next check.
                 if require_written:
                     roll_back_allowlist(config, live, prior, sorted(merged))
                 raise
+            # A fail-open fallback (last-known-good) is not the file: it cannot verify the write.
+            if require_written and isinstance(loaded, FailedConfigRead):
+                logger.warning("Allowlist not saved: config.yaml could not be re-read: %s", loaded.read_error)
+                roll_back_allowlist(config, live, prior, sorted(merged))
+                return False
+            written = allowlist_of(loaded)
             with _lock:
                 # A require_written grant governs only once the re-read holds every key; until then (and when
                 # the re-read raises) memory is left as it was.
@@ -1324,7 +1332,7 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
 
 def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
                             *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
-                            smart_denied: bool, why: str, boundary: dict | None = None) -> dict:
+                            smart_denied: bool, why: str | None = None, boundary: dict | None = None) -> dict:
     """Build display fields from already-redacted command and description."""
     # Smart DENY overrides are one-operation decisions, so the UI must not offer a
     # permanent or session scope.

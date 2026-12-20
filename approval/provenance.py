@@ -100,8 +100,9 @@ def nearest_saved_rule(command: str, entries) -> str | None:
     same = [rule for rule in rules if _program(rule) == program and _displayable_rule(rule)]
     if not same:
         return None
+    head = command[:512]  # SequenceMatcher is quadratic: a 200 KB command took ~0.9 s per rule
     return min(same, key=lambda rule: (-_shared_lead(command, rule),
-                                       -SequenceMatcher(None, command, rule).ratio(), rule))
+                                       -SequenceMatcher(None, head, rule).ratio(), rule))
 
 
 def prompt_reason(layer: str, *, pending: str, covered: list[tuple[str, str]] | None = None,

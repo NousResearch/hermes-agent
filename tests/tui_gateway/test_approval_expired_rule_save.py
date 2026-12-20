@@ -411,6 +411,58 @@ def test_write_whose_read_back_fails_activates_nothing(gateway_session, monkeypa
     assert "recursive delete" in prompt["pattern_keys"]
 
 
+def test_rollback_of_a_config_without_the_key_removes_it(gateway_session, monkeypatch):
+    """No ``command_allowlist`` before the save: the rollback deletes the key rather than writing a
+    copied absent-marker back as if it were the prior list."""
+    from hermes_cli import config
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    _record(SESSION_KEY, "absent")
+    real_load, real_save, calls, saved = config.load_config, config.save_config, [], []
+
+    def load_config(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise OSError("config unreadable")
+        loaded = real_load(*args, **kwargs)
+        loaded.pop("command_allowlist", None)
+        return loaded
+
+    def save_config(cfg, *args, **kwargs):
+        saved.append(dict(cfg))
+        return real_save(cfg, *args, **kwargs)
+    monkeypatch.setattr(config, "load_config", load_config)
+    monkeypatch.setattr(config, "save_config", save_config)
+    assert expired_rules.save_rule(SESSION_KEY, "absent") == {"status": "not_saved"}
+    assert len(saved) == 2  # the write, then its rollback
+    assert "command_allowlist" not in saved[1]
+    monkeypatch.setattr(config, "load_config", real_load)
+    assert not _keys_active(["recursive delete"]) and "recursive delete" not in _saved_rules()
+
+
+def test_fallback_read_back_is_not_a_verified_write(gateway_session, monkeypatch):
+    """The read-back serves a last-known-good fallback (``FailedConfigRead``) that holds the grant:
+    that is not the file, so nothing is reported saved and the write is rolled back."""
+    from hermes_cli import config
+    from hermes_cli.config_read_errors import FailedConfigRead
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    _record(SESSION_KEY, "fallback")
+    real_load, calls = config.load_config, []
+
+    def load_config(*args, **kwargs):
+        calls.append(1)
+        loaded = real_load(*args, **kwargs)
+        if len(calls) > 1:
+            return FailedConfigRead({**loaded, "command_allowlist": ["recursive delete"]},
+                                    error=OSError("config unreadable"))
+        return loaded
+    monkeypatch.setattr(config, "load_config", load_config)
+    assert expired_rules.save_rule(SESSION_KEY, "fallback") == {"status": "not_saved"}
+    monkeypatch.setattr(config, "load_config", real_load)
+    assert not _keys_active(["recursive delete"])
+    assert "recursive delete" not in _saved_rules()
+    assert expired_rules._expired[SESSION_KEY]["fallback"]["state"] == "expired"  # retryable
+
+
 def test_second_save_is_not_blocked_by_a_stalled_write(gateway_session, monkeypatch):
     """A first save stuck inside save_config holds no approval-state lock: the second save of the
     same request returns ``not_saved`` within its wait budget."""

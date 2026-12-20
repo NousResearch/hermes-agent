@@ -93,8 +93,10 @@ Keep a window reference with `var editor = bindApp()`. In a later cell,
 window. Use `parent_index` and `depth` when supplied to understand groups.
 Do not keep numeric indices across reads, even if nothing appears to change.
 
-On Linux X11 a directly owned dialog can become the next observation. When
-it closes and focus returns to the verified parent, the notebook observes
+On Linux X11 and supported local Windows installations, a directly owned
+dialog can become the next observation. Windows requires the original window
+to be disabled and its modal dialog active on the same application thread.
+When it closes and focus returns to the verified parent, the notebook observes
 that parent again without discarding committed variables. Queued input is
 never redirected into a new window. Inspect the new observation before acting.
 

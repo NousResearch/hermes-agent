@@ -33,6 +33,21 @@ from tools.computer_use.cua_backend_session import _AsyncBridge, _CuaDriverSessi
 
 from tools.computer_use.notebook import Notebook
 
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        import win32con
+        import win32gui
+        import win32process
+    except ImportError:  # Older Python installs may not include pywin32.
+        _HAS_WIN32 = False
+    else:
+        _HAS_WIN32 = True
+else:
+    _HAS_WIN32 = False
+
 logger = logging.getLogger(__name__)
 # cua-driver's anonymous PostHog telemetry gate ("0" disables; absent => ON upstream).
 _CUA_TELEMETRY_ENV_VAR = "CUA_DRIVER_RS_TELEMETRY_ENABLED"
@@ -257,6 +272,37 @@ def _empty_discovery_reason() -> str:
     return "window discovery returned no windows; run `hermes computer-use doctor` (display reachability, AX capability)"
 
 
+def _win_active(target: dict[str, int]) -> int | None:
+    """Active window on the target UI thread, not the user's foreground desktop."""
+    class ThreadInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD), ("active", wintypes.HWND),
+                    ("other", wintypes.HWND * 5), ("caret", wintypes.RECT)]
+
+    try:
+        thread, pid = win32process.GetWindowThreadProcessId(target["window_id"])
+        info = ThreadInfo(ctypes.sizeof(ThreadInfo))
+        if thread and pid == target["pid"] and ctypes.windll.user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
+            return info.active
+    except win32gui.error:
+        pass
+    return None
+
+
+def _win_dialog(parent: dict[str, int]) -> dict[str, int] | None:
+    hwnd = parent["window_id"]
+    try:
+        if win32gui.IsWindowEnabled(hwnd):
+            return None
+        child = _win_active(parent)
+        if (child and child != hwnd and win32gui.IsWindowEnabled(child) and win32gui.IsWindowVisible(child)
+                and win32gui.GetWindow(child, win32con.GW_OWNER) == hwnd
+                and win32process.GetWindowThreadProcessId(child)[1] == parent["pid"]):
+            return {"pid": parent["pid"], "window_id": child}
+    except win32gui.error:
+        pass
+    return None
+
+
 def _x11_probe(*args: str) -> str:
     # Xlib falls back to $HOME/.Xauthority when XAUTHORITY is unset.
     env = {key: os.environ[key] for key in ("PATH", "DISPLAY", "XAUTHORITY", "HOME") if key in os.environ}
@@ -418,7 +464,12 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
                 and os.environ.get("XDG_SESSION_TYPE", "x11") == "x11"
                 and type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None)
 
+    def _local_windows(self) -> bool:
+        return _HAS_WIN32 and type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None
+
     def sequence_blocked(self, target: dict[str, int], *, foreground: bool) -> bool:
+        if self._local_windows():
+            return not win32gui.IsWindowEnabled(target["window_id"])
         # Foreground keys can land in a different window even within the same PID.
         if foreground:
             return self._local_x11() and _linux_x11_active_window_id() != target["window_id"]
@@ -426,6 +477,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def dialog_returned(self, child: dict[str, int], parent: dict[str, int]) -> bool:
         """A missing inventory row alone is not proof: the visible list is bounded."""
+        if self._local_windows():
+            return (child["pid"] == parent["pid"] and not win32gui.IsWindow(child["window_id"])
+                    and win32gui.IsWindowEnabled(parent["window_id"]) and win32gui.IsWindowVisible(parent["window_id"])
+                    and _win_active(parent) == parent["window_id"])
         if (not self._local_x11() or child["pid"] != parent["pid"]
                 or _linux_x11_active_window_id() != parent["window_id"]):
             return False
@@ -439,6 +494,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def focused_dialog(self, target: dict[str, int]) -> Optional[dict[str, int]]:
         """Return only a local, keyboard-focused direct transient of this exact window."""
+        if self._local_windows():
+            return _win_dialog(target)
         if not self._local_x11():
             return None
         child = _linux_x11_active_window_id()

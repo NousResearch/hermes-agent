@@ -1,5 +1,6 @@
 """Negotiate Cua 0.35's structured window view (Refs #47072, Surface 2)."""
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -74,8 +75,12 @@ def test_elements_only_capture_keeps_title_frames_and_driver_tokens(monkeypatch,
 
 
 @pytest.mark.parametrize("mode", ["ax", "som", "vision"])
-def test_mcp_and_cli_refetch_choose_the_same_view(monkeypatch, mode):
+@pytest.mark.parametrize("maximum", [None, 2000, 4000])
+def test_mcp_and_cli_refetch_choose_the_same_view(monkeypatch, mode, maximum):
     backend = _backend(monkeypatch)
+    if maximum is not None:
+        props = backend._session._tool_schemas["get_window_state"]["properties"]
+        props["timeout_ms"] = {"type": "integer", "maximum": maximum}
     backend._session._embedded_daemon = None
     requests, shot_files = [], []
     # An elements-mode reply may retain the driver's explanatory text even when the payload is lost.
@@ -99,6 +104,8 @@ def test_mcp_and_cli_refetch_choose_the_same_view(monkeypatch, mode):
     expected = dict(_LEGACY)
     if mode != "vision":
         expected["tree_format"] = "elements"
+        if sys.platform == "win32" and maximum == 4000:
+            expected["timeout_ms"] = 4000
         assert cap.elements[1].element_token == _BUTTON["element_token"]
     else:
         assert cap.elements == [] and backend._snapshot_tokens == {}

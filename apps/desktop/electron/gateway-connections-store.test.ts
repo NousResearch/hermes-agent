@@ -959,7 +959,38 @@ test('rebase does not transfer a concurrent probe verdict onto an old target', (
   assert.equal(saved?.agentToolsOnly, true)
 })
 
-test('rebase drops the annotation when an intentional retarget races another probe', () => {
+test('rebase keeps live keyPath and remoteProfile when a label edit races a retarget', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const mover = storeFor(root, userData)
+  reader.write(
+    normalizeRegistry({ version: 2, connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'old.test', user: 'me' }] })
+  )
+  const snapshot = reader.read()
+  mover.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row =>
+      row.id === 'hand'
+        ? { ...row, host: 'new.test', keyPath: '/keys/new', remoteProfile: 'ops', agentToolsOnly: true }
+        : row
+    )
+  }))
+  reader.write(
+    normalizeRegistry({
+      ...snapshot,
+      connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, label: 'Renamed' } : row))
+    })
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.label, 'Renamed')
+  assert.equal(saved?.host, 'new.test')
+  assert.equal(saved?.keyPath, '/keys/new')
+  assert.equal(saved?.remoteProfile, 'ops')
+  assert.equal(saved?.agentToolsOnly, true)
+})
+
+test('rebase rejects conflicting SSH-route edits rather than composing a mixed route', () => {
   const { root, userData } = scratch()
   const reader = storeFor(root, userData)
   const mover = storeFor(root, userData)
@@ -973,16 +1004,52 @@ test('rebase drops the annotation when an intentional retarget races another pro
       row.id === 'hand' ? { ...row, host: 'other.test', agentToolsOnly: true } : row
     )
   }))
-  reader.write(
-    normalizeRegistry({
-      ...snapshot,
-      connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, host: 'third.test' } : row))
-    })
+  assert.throws(
+    () =>
+      reader.write(
+        normalizeRegistry({
+          ...snapshot,
+          connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, host: 'third.test' } : row))
+        })
+      ),
+    /changed while it was being saved/
   )
 
   const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
-  assert.equal(saved?.host, 'third.test')
-  assert.equal(saved?.agentToolsOnly, undefined)
+  assert.equal(saved?.host, 'other.test')
+  assert.equal(saved?.agentToolsOnly, true)
+})
+
+test('rebase rejects a keyPath edit that conflicts with a concurrent SSH retarget', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const mover = storeFor(root, userData)
+  reader.write(
+    normalizeRegistry({ version: 2, connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'old.test', user: 'me' }] })
+  )
+  const snapshot = reader.read()
+  mover.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row =>
+      row.id === 'hand' ? { ...row, host: 'new.test', keyPath: '/keys/new' } : row
+    )
+  }))
+  assert.throws(
+    () =>
+      reader.write(
+        normalizeRegistry({
+          ...snapshot,
+          connections: snapshot.connections.map(row =>
+            row.id === 'hand' ? { ...row, keyPath: '/keys/old' } : row
+          )
+        })
+      ),
+    /changed while it was being saved/
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.host, 'new.test')
+  assert.equal(saved?.keyPath, '/keys/new')
 })
 
 test('normalizeRegistry drops primary and last-used ids that point at a tool-only row', () => {

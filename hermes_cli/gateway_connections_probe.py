@@ -86,7 +86,9 @@ async def probe_connection(connection_id: str, actor_token: str = "") -> dict[st
                 and discovery.get("os") in ("Linux", "Darwin")
                 and status in ("found", "absent")
             ):
-                updated, matched = store.set_agent_tools_only(connection_id, status == "absent", expected=current)
+                updated, matched = await run_in_threadpool(
+                    store.set_agent_tools_only, connection_id, status == "absent", expected=current
+                )
                 if matched:
                     current = updated or store.find_connection(connection_id) or current
 

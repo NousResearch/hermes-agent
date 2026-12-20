@@ -43,7 +43,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { cloudMachineLink, type CloudMachineLink, normalizeDisconnectedCloudMachines } from './cloud-machines-types'
-import { normalizeRemoteBaseUrl } from './connection-config'
+import { normalizeRemoteBaseUrl, normalizeSshConfig } from './connection-config'
 import {
   connectionIdForLabel,
   type ConnectionRegistry,
@@ -491,10 +491,40 @@ function rebaseOwnerTokens(
   return Object.keys(ownerTokens).length > 0 ? { ...rest, ownerTokens } : rest
 }
 
+const SSH_DIAL_FIELDS = ['host', 'user', 'port', 'keyPath', 'remoteHermesPath', 'remoteProfile'] as const
+
+function sshFullRouteKey(row: any): null | string {
+  const normalized = normalizeSshConfig({
+    mode: 'ssh',
+    host: row?.host,
+    user: row?.user,
+    port: row?.port,
+    keyPath: row?.keyPath,
+    remoteHermesPath: row?.remoteHermesPath,
+    remoteProfile: row?.remoteProfile
+  })
+
+  return normalized
+    ? JSON.stringify([
+        normalized.host || '',
+        normalized.user || '',
+        normalized.port ?? 22,
+        normalized.keyPath || '',
+        normalized.remoteHermesPath || '',
+        normalized.remoteProfile || ''
+      ])
+    : null
+}
+
 /**
- * Probe-owned annotation: normal saves must not overwrite a live verdict for
- * the same discovery target, and a move to another target drops it. New rows
- * likewise cannot arrive pre-annotated through a save payload.
+ * Rebase a changed SSH row over its live disk row.
+ *
+ * - A caller label-only edit racing another writer's SSH-route change starts
+ *   from the live row and applies only the caller's non-SSH fields, so a new
+ *   keyPath/remoteProfile is never paired with the old host (or vice versa).
+ * - Two conflicting SSH-route edits reject instead of composing a mixed route.
+ * - The probe-owned annotation is preserved only when the final target matches
+ *   the live disk row; new rows can never arrive pre-annotated.
  */
 function rebaseToolOnlyAnnotation(
   base: RegistryConnection | undefined,
@@ -505,37 +535,62 @@ function rebaseToolOnlyAnnotation(
     return next
   }
 
-  if (!base) {
+  if (!base || base.kind !== 'ssh' || !disk || disk.kind !== 'ssh') {
     const out = { ...next }
     delete out.agentToolsOnly
     return out
   }
 
-  let out: RegistryConnection = { ...next }
-  const callerKeptTarget = base.kind === 'ssh' && sameSshTarget(base, next)
+  const callerSshChanged = sshFullRouteKey(base) !== sshFullRouteKey(next)
+  const diskSshChanged = sshFullRouteKey(base) !== sshFullRouteKey(disk)
 
-  // Label-only edits rebase onto a concurrent retarget instead of moving the
-  // row back to the host it named. The caller never chose a target move.
-  if (
-    callerKeptTarget &&
-    base.kind === 'ssh' &&
-    disk &&
-    disk.kind === 'ssh' &&
-    !sameSshTarget(base, disk)
-  ) {
-    out = {
-      ...out,
-      host: disk.host,
-      user: disk.user,
-      port: disk.port,
-      remoteHermesPath: disk.remoteHermesPath
+  if (diskSshChanged) {
+    const nextKey = sshFullRouteKey(next)
+    const diskKey = sshFullRouteKey(disk)
+
+    if (callerSshChanged && !sameJson(nextKey, diskKey)) {
+      throw new Error('This connection changed while it was being saved; reload and edit it again.')
+    }
+
+    if (!callerSshChanged) {
+      const out: RegistryConnection = { ...disk }
+      const protectedFields = new Set<string>(['id', 'kind', 'agentToolsOnly', 'ownerTokens', ...SSH_DIAL_FIELDS])
+      const keys = new Set([...Object.keys(base), ...Object.keys(next)])
+      const baseRecord = base as unknown as Record<string, unknown>
+      const nextRecord = next as unknown as Record<string, unknown>
+      const outRecord = out as unknown as Record<string, unknown>
+
+      for (const key of keys) {
+        if (protectedFields.has(key)) {
+          continue
+        }
+
+        const nextValue = nextRecord[key]
+
+        if (!sameJson(baseRecord[key], nextValue)) {
+          if (nextValue === undefined) {
+            delete outRecord[key]
+          } else {
+            outRecord[key] = nextValue
+          }
+        }
+      }
+
+      if (!sameJson(next.ownerTokens, disk.ownerTokens)) {
+        if (next.ownerTokens === undefined) {
+          delete out.ownerTokens
+        } else {
+          out.ownerTokens = next.ownerTokens
+        }
+      }
+
+      return out
     }
   }
 
-  const finalMatchesDiskTarget =
-    Boolean(disk && disk.kind === 'ssh') && sameSshTarget(out, disk as RegistryConnection)
+  const out: RegistryConnection = { ...next }
 
-  if (finalMatchesDiskTarget && disk?.agentToolsOnly === true) {
+  if (sameSshTarget(out, disk) && disk.agentToolsOnly === true) {
     out.agentToolsOnly = true
   } else {
     delete out.agentToolsOnly

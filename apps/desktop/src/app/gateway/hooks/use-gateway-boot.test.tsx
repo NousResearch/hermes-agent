@@ -2825,6 +2825,83 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
   })
 })
 
+describe('retired primary routing', () => {
+  it('drops a tool-only registry primary and reconnects through the fallback main publishes', async () => {
+    type Listener = (payload: {
+      connectionId: string
+      reason: 'removed' | 'saved' | 'tool-only' | 'updated'
+    }) => void
+    const listeners = new Set<Listener>()
+    const sshPrimary = {
+      ...remotePrimaryConn,
+      connectionId: 'ssh-box',
+      registryScoped: true,
+      wsUrl: 'wss://ssh.example.com/api/ws?token=s'
+    }
+    const fallback = {
+      ...coderConn,
+      connectionId: 'local',
+      mode: 'remote' as const,
+      profile: 'default',
+      registryScoped: true,
+      wsUrl: 'ws://127.0.0.1:9191/api/ws?token=f'
+    }
+    let retired = false
+    const desktop = {
+      ...fakeDesktop(),
+      getConnection: vi.fn(async () => (retired ? fallback : sshPrimary)),
+      getConnectionFor: vi.fn(async () => fallback),
+      getGatewayWsUrl: vi.fn(async (arg?: unknown) => {
+        if (arg && typeof arg === 'object' && 'wsUrl' in arg) {
+          return (arg as { wsUrl: string }).wsUrl
+        }
+
+        return retired ? fallback.wsUrl : sshPrimary.wsUrl
+      }),
+      getGatewayWsUrlFor: vi.fn(async () => (retired ? fallback.wsUrl : sshPrimary.wsUrl)),
+      connections: {
+        list: vi.fn(async () => ({
+          version: 2,
+          primary: retired ? 'local' : 'ssh-box',
+          connections: [
+            { id: 'ssh-box', kind: 'ssh', label: 'Box', ...(retired ? { agentToolsOnly: true } : {}) },
+            { id: 'local', kind: 'local', label: 'This device' }
+          ]
+        })),
+        setLastUsed: vi.fn(async () => ({ ok: true, registry: { version: 2, connections: [] } })),
+        onChanged: (callback: Listener) => {
+          listeners.add(callback)
+
+          return () => listeners.delete(callback)
+        }
+      }
+    }
+
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+    expect(FakeWebSocket.instances[0]?.url).toBe(sshPrimary.wsUrl)
+    expect($connection.get()?.connectionId).toBe('ssh-box')
+
+    retired = true
+    await act(async () => {
+      for (const callback of listeners) {
+        callback({ connectionId: 'ssh-box', reason: 'tool-only' })
+      }
+    })
+    await flushAsync()
+
+    if (FakeWebSocket.instances.at(-1)?.url !== fallback.wsUrl) {
+      await advanceBackoff()
+    }
+
+    expect(desktop.getConnection).toHaveBeenLastCalledWith(undefined, undefined)
+    expect(desktop.getConnectionFor).not.toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-box' }))
+    expect(FakeWebSocket.instances.at(-1)?.url).toBe(fallback.wsUrl)
+    expect($connection.get()?.connectionId).toBe('local')
+  })
+})
+
 describe('window-state IPC before the first connection publishes (#108641)', () => {
   it('a fullscreen toggle that lands while getConnection is still pending reaches the published connection', async () => {
     // Main snapshots chrome state into the descriptor at mint time; a toggle

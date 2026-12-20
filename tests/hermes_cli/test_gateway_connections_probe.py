@@ -88,8 +88,11 @@ def test_a_tool_only_ssh_machine_is_refused_as_a_gateway(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     saved = store.save_connection({
-        "kind": "ssh", "label": "Tools box", "host": "tools.example", "agentExec": True, "agentToolsOnly": True,
+        "kind": "ssh", "label": "Tools box", "host": "tools.example", "agentExec": True,
     })[0]
+    annotated, matched = store.set_agent_tools_only(saved["id"], True, expected=saved)
+    assert matched and annotated is not None
+    saved = annotated
 
     with pytest.raises(store.ConnectionStoreError, match="agent tools only"):
         reach.resolve_target(saved["id"])
@@ -102,8 +105,11 @@ async def test_webapp_test_probes_a_tool_only_ssh_host_without_a_gateway_tunnel(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     saved = store.save_connection({
-        "kind": "ssh", "label": "Tools box", "host": "tools.example", "agentExec": True, "agentToolsOnly": True,
+        "kind": "ssh", "label": "Tools box", "host": "tools.example", "agentExec": True,
     })[0]
+    annotated, matched = store.set_agent_tools_only(saved["id"], True, expected=saved)
+    assert matched and annotated is not None
+    saved = annotated
 
     async def inline(fn, *args, **kwargs):
         return fn(*args, **kwargs)
@@ -143,14 +149,62 @@ async def test_webapp_test_does_not_persist_or_trust_indeterminate_discovery(mon
         "os": "Linux", "arch": "x86_64", "hostname": "unknown", "hermes_installed": False,
         "hermes_path": None, "hermes_status": "indeterminate",
     })
-    monkeypatch.setattr(ssh, "ensure_tunnel", lambda entry: (_ for _ in ()).throw(
-        ssh.SshReachError("unreachable", "gateway tunnel probe failed")))
+    tunnel_calls = []
 
-    with pytest.raises(ssh.SshReachError):
+    def ensure_tunnel(entry):
+        tunnel_calls.append(entry["id"])
+        raise ssh.SshReachError("unreachable", "gateway tunnel probe failed")
+
+    monkeypatch.setattr(ssh, "ensure_tunnel", ensure_tunnel)
+
+    with pytest.raises(store.ConnectionStoreError if pre_annotated else ssh.SshReachError):
         await probe.probe_connection(saved["id"])
     row = store.find_connection(saved["id"])
     assert row is not None
-    assert row.get("agentToolsOnly") is pre_annotated
+    assert row.get("agentToolsOnly") is (True if pre_annotated else None)
+    assert tunnel_calls == ([] if pre_annotated else [saved["id"]])
+
+
+@pytest.mark.asyncio
+async def test_webapp_probe_runs_annotation_write_off_the_event_loop(monkeypatch, tmp_path):
+    import asyncio
+    import threading
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    saved = store.save_connection({
+        "kind": "ssh", "label": "Offload box", "host": "offload.example", "agentExec": True,
+    })[0]
+    monkeypatch.setattr("hermes_cli.machines_cmd.probe_ssh_machine", lambda entry: {
+        "id": entry["id"], "label": entry["label"], "target": "ssh://offload.example", "ok": True,
+        "os": "Linux", "arch": "x86_64", "hostname": "offload", "hermes_installed": False,
+        "hermes_path": None, "hermes_status": "absent",
+    })
+    started = threading.Event()
+    release = threading.Event()
+    original = store.set_agent_tools_only
+
+    def blocking_setter(*args, **kwargs):
+        started.set()
+        assert release.wait(2)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "set_agent_tools_only", blocking_setter)
+    task = asyncio.create_task(probe.probe_connection(saved["id"]))
+    for _ in range(200):
+        if started.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert started.is_set()
+    # The event loop keeps running while the annotation writer is held.
+    ticks = 0
+    for _ in range(3):
+        await asyncio.sleep(0)
+        ticks += 1
+    assert ticks == 3
+    release.set()
+    result = await asyncio.wait_for(task, 2)
+    assert result["ok"] is True and result["baseUrl"] is None
 
 
 @pytest.mark.parametrize("failure", ["auth-failed", "unreachable", "host-key-changed", "credential"])

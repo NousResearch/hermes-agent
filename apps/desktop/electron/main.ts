@@ -395,6 +395,7 @@ import {
   assertManagedUpdatePreflightClear,
   executeManagedRemoteUpdate,
   fenceManagedSshBootstrapPublication,
+  isManagedSshSourceObsoleteError,
   joinManagedUpdatesForApply,
   ManagedConnectionUpdateGate,
   managedSshDrainBlocker,
@@ -8228,17 +8229,23 @@ function assertManagedSshSourceCurrent(source: any): void {
   const label = source?.label || source?.id || 'connection'
 
   if (!current) {
-    throw new Error(`Connection "${label}" was removed during the managed update.`)
+    throw managedSshSourceObsoleteError(`Connection "${label}" was removed during the managed update.`)
   }
 
   if (isAgentToolsOnlyConnection(current)) {
-    throw new Error(
+    const error: any = managedSshSourceObsoleteError(
       `"${current.label || label}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
     )
+
+    error.kind = 'tool-only'
+    throw error
   }
 
-  if (!sameSshTarget(current, source)) {
-    throw new Error(`Connection "${current.label || label}" changed during the managed update; try again.`)
+  const expected = sshBootstrapRouteKey(source)
+  const actual = sshBootstrapRouteKey(current)
+
+  if (!expected || !actual || expected !== actual) {
+    throw managedSshSourceObsoleteError(`Connection "${current.label || label}" changed during the managed update; try again.`)
   }
 }
 
@@ -8892,6 +8899,35 @@ function sshDiscoveryTarget(config: any) {
     : null
 }
 
+function managedSshSourceObsoleteError(message: string): Error {
+  const error: any = new Error(message)
+  error.code = 'managed-ssh-source-obsolete'
+  return error
+}
+
+function sshBootstrapRouteKey(config: any): null | string {
+  const normalized = normalizeSshConfig({
+    mode: 'ssh',
+    host: config?.host,
+    user: config?.user,
+    port: config?.port,
+    keyPath: config?.keyPath,
+    remoteHermesPath: config?.remoteHermesPath,
+    remoteProfile: config?.remoteProfile
+  })
+
+  return normalized
+    ? JSON.stringify([
+        normalized.host || '',
+        normalized.user || '',
+        normalized.port ?? 22,
+        normalized.keyPath || '',
+        normalized.remoteHermesPath || '',
+        normalized.remoteProfile || ''
+      ])
+    : null
+}
+
 function assertSshDiscoveryEligible(target: any): void {
   if (!target) {
     return
@@ -8913,7 +8949,44 @@ function assertSshDiscoveryEligible(target: any): void {
   )
 
   error.kind = 'tool-only'
+  error.code = 'managed-ssh-source-obsolete'
   throw error
+}
+
+function assertSshBootstrapTargetEligible(metadata: any, sshConfig: any, discoveryTarget: any): void {
+  const registryId = String(metadata?.registryConnectionId || '').trim()
+
+  if (!registryId) {
+    assertSshDiscoveryEligible(discoveryTarget)
+    return
+  }
+
+  const current = readDesktopConnectionsRegistry().connections.find(connection => connection.id === registryId)
+
+  if (!current || current.kind !== 'ssh') {
+    throw managedSshSourceObsoleteError(`Connection "${registryId}" was removed or changed while connecting.`)
+  }
+
+  if (isAgentToolsOnlyConnection(current)) {
+    const error: any = new Error(
+      `"${current.label || current.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+    )
+
+    error.kind = 'tool-only'
+    error.code = 'managed-ssh-source-obsolete'
+    throw error
+  }
+
+  const expected = sshBootstrapRouteKey(sshConfig)
+  const actual = sshBootstrapRouteKey(current)
+
+  if (!expected || !actual || expected !== actual) {
+    throw managedSshSourceObsoleteError(
+      `Connection "${current.label || registryId}" changed while connecting; refusing to use the stale target.`
+    )
+  }
+
+  assertSshDiscoveryEligible(discoveryTarget)
 }
 
 async function bootstrapSshConnection(
@@ -8937,7 +9010,7 @@ async function bootstrapSshConnection(
   const scope = sshScopeKey(profile)
   const reuseToken = decryptDesktopSecret(sshReuseTokenEnvelope(reuseSource, sshOwnershipKey(profile)))
   const effectiveConfigFingerprint = resolvedEffectiveFingerprint || (await effectiveSshConfigFingerprint(sshConfig))
-  assertSshDiscoveryEligible(discoveryTarget)
+  assertSshBootstrapTargetEligible(enrichedMetadata, sshConfig, discoveryTarget)
   const resolvedConfig = { ...sshConfig, effectiveConfigFingerprint }
   const fingerprint = sshConfigFingerprint(scope, resolvedConfig)
 
@@ -9113,7 +9186,7 @@ async function sshBootstrapConnection(result, source, hostLabel) {
 
 async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, source, metadata, fingerprint, lease) {
   const discoveryTarget = metadata.discoveryTarget || sshDiscoveryTarget(sshConfig)
-  assertSshDiscoveryEligible(discoveryTarget)
+  assertSshBootstrapTargetEligible(metadata, sshConfig, discoveryTarget)
   const scope = sshScopeKey(profile)
   const hostLabel = sshConfig.user ? `${sshConfig.user}@${sshConfig.host}` : sshConfig.host
   const existing = sshConnections.get(scope)
@@ -9195,7 +9268,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
 
   await fenceManagedSshBootstrapPublication({
     assertCanPublish: () => {
-      assertSshDiscoveryEligible(discoveryTarget)
+      assertSshBootstrapTargetEligible(metadata, sshConfig, discoveryTarget)
       if (metadata.registryConnectionId) {
         managedConnectionUpdateGate.assertCanDial(
           metadata.registryConnectionId,
@@ -9204,6 +9277,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
       }
     },
     publish: () => {
+      assertSshBootstrapTargetEligible(metadata, sshConfig, discoveryTarget)
       // An attached gateway hands out no reusable token: tickets are minted per request.
       if (!result.gateway) {
         persistSshConnectionToken(profile, source, result.token, metadata.registryConnectionId)
@@ -9769,12 +9843,21 @@ function broadcastConnectionsChanged(payload: { connectionId: string; reason: 'r
   const savedDefault = desktopProfilePreferences.getDefault()
   const exposedDefault = usableDefaultProfileRoute(savedDefault)
 
-  sendToEveryWindow(
-    BrowserWindow.getAllWindows(),
-    'hermes:profile:default:changed',
-    exposedDefault,
-    exposedDefault ? 'renamed' : 'removed'
-  )
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) {
+      continue
+    }
+
+    const { webContents } = win
+
+    if (webContents && !webContents.isDestroyed()) {
+      webContents.send(
+        'hermes:profile:default:changed',
+        exposedDefault,
+        exposedDefault ? 'renamed' : 'removed'
+      )
+    }
+  }
 }
 
 // The profile the primary (window) backend was actually LAUNCHED as. Pinned by
@@ -10666,12 +10749,8 @@ async function updateManagedSshConnection(source, correlationId) {
         await ephemeral.close()
       }
     },
-    restoreScope: scope => {
-      if (connectionIsToolOnlyNow(source.id)) {
-        throw new Error(
-          `"${source.label || source.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
-        )
-      }
+    restoreScope: async scope => {
+      assertManagedSshSourceCurrent(sourceSnapshot)
 
       if (scope.unsafeDrainFailure) {
         if (!scope.forwardRestored) {
@@ -10684,14 +10763,16 @@ async function updateManagedSshConnection(source, correlationId) {
       const scopedSource = scope.reuseToken
         ? { ...sourceSnapshot, ownerTokens: undefined, token: encryptDesktopSecret(scope.reuseToken) }
         : sourceSnapshot
+      const restored = scope.primary
+        ? await restoreManagedPrimarySshBackend(scopedSource, scope.profile, correlationId)
+        : scope.registryScoped
+          ? await ensureManagedSshBackend(scopedSource, scope.profile, correlationId)
+          : await ensureManagedSshBackendAtKey(scopedSource, scope.profile, scope.key, correlationId, 'profile')
+      // The row may be removed/retargeted while the restore dial was awaiting;
+      // never treat that stale restore as the current route.
+      assertManagedSshSourceCurrent(sourceSnapshot)
 
-      if (scope.primary) {
-        return restoreManagedPrimarySshBackend(scopedSource, scope.profile, correlationId)
-      }
-
-      return scope.registryScoped
-        ? ensureManagedSshBackend(scopedSource, scope.profile, correlationId)
-        : ensureManagedSshBackendAtKey(scopedSource, scope.profile, scope.key, correlationId, 'profile')
+      return restored
     },
     prepareRecovery: async () => persistManagedSshRecovery(sourceSnapshot, correlationId, scopes),
     completeRecovery: async () => clearManagedSshRecovery(source.id, correlationId),
@@ -10737,20 +10818,27 @@ async function recoverManagedSshUpdate(record) {
           await transport!.close()
           transport = null
         },
-        restoreScope: scope => {
+        restoreScope: async scope => {
           assertManagedSshSourceCurrent(record.source)
-          return scope.kind === 'primary'
-            ? restoreManagedPrimarySshBackend(record.source, scope.profile, recoveryCorrelation)
+          const restored = scope.kind === 'primary'
+            ? await restoreManagedPrimarySshBackend(record.source, scope.profile, recoveryCorrelation)
             : scope.kind === 'legacy'
-              ? ensureManagedSshBackendAtKey(record.source, scope.profile, scope.key, recoveryCorrelation, 'profile')
-              : ensureManagedSshBackend(record.source, scope.profile, recoveryCorrelation)
+              ? await ensureManagedSshBackendAtKey(record.source, scope.profile, scope.key, recoveryCorrelation, 'profile')
+              : await ensureManagedSshBackend(record.source, scope.profile, recoveryCorrelation)
+          assertManagedSshSourceCurrent(record.source)
+
+          return restored
         },
         completeRecovery: async () => clearManagedSshRecovery(connectionId, record.correlationId),
         recordFailedAttempt: async next => recordManagedSshRecoveryAttempt(connectionId, record.correlationId, next)
       })
 
       const unrestored = record.scopes
-        .filter((_scope, index) => results[index]?.status === 'rejected')
+        .filter((_scope, index) => {
+          const result = results[index]
+
+          return result?.status === 'rejected' && !isManagedSshSourceObsoleteError(result.reason)
+        })
         .map(scope => scope.profile)
 
       if (disposition === 'complete') {
@@ -10770,9 +10858,16 @@ async function recoverManagedSshUpdate(record) {
         )
       }
     } catch (error: any) {
-      sshRememberLog(
-        `[ssh-update] durable recovery for ${connectionId} remains pending: ${String(error?.message || error)}`
-      )
+      if (isManagedSshSourceObsoleteError(error)) {
+        clearManagedSshRecovery(connectionId, record.correlationId)
+        sshRememberLog(
+          `[ssh-update] cleared obsolete recovery for ${connectionId}: ${String(error?.message || error)}`
+        )
+      } else {
+        sshRememberLog(
+          `[ssh-update] durable recovery for ${connectionId} remains pending: ${String(error?.message || error)}`
+        )
+      }
     } finally {
       if (transport) {
         await transport.close().catch(() => undefined)
@@ -10856,18 +10951,7 @@ async function stopRegistryConnectionBackends(connectionId) {
         (entry.metadata?.primaryBackendRole === true || entry.metadata?.primaryRegistryScope === true)
     )
 
-  await Promise.all(
-    [...sshScopes].map(scope => sshBootstrapCoordinator.cancelAndWait(scope, () => teardownSshConnection(scope)))
-  )
-
-  const registry = readDesktopConnectionsRegistry()
-  const source = registry.connections.find(connection => connection.id === connectionId)
-
-  if (hadPrimary) {
-    backendConnectionState.invalidate()
-  }
-
-  if (!source || isAgentToolsOnlyConnection(source)) {
+  const movePinnedWindows = (registry: any) => {
     // A window pinned to a removed/tool-only row must re-dial an eligible route
     // on its next request, never keep asking for the undialable connection id.
     for (const [webContentsId, route] of windowConnectionRoutes.entries()) {
@@ -10883,6 +10967,28 @@ async function stopRegistryConnectionBackends(connectionId) {
       })
       void resetPreviewReach(webContentsId)
     }
+  }
+
+  // Republish the fallback route BEFORE awaiting teardown, so a renderer
+  // reacting immediately to the tool-only event never asks main for the
+  // retired id through its now-stale window route.
+  if (!beforeSource || isAgentToolsOnlyConnection(beforeSource)) {
+    movePinnedWindows(beforeRegistry)
+  }
+
+  await Promise.all(
+    [...sshScopes].map(scope => sshBootstrapCoordinator.cancelAndWait(scope, () => teardownSshConnection(scope)))
+  )
+
+  const registry = readDesktopConnectionsRegistry()
+  const source = registry.connections.find(connection => connection.id === connectionId)
+
+  if (hadPrimary) {
+    backendConnectionState.invalidate()
+  }
+
+  if (!source || isAgentToolsOnlyConnection(source)) {
+    movePinnedWindows(registry)
   }
 }
 

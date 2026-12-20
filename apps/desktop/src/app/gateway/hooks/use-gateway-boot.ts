@@ -1535,6 +1535,32 @@ export function useGatewayBoot({
 
       disposeSecondariesForConnection(payload.connectionId, { redial: payload.reason === 'updated' })
 
+      const retiredPrimary =
+        (payload.reason === 'tool-only' || payload.reason === 'removed') &&
+        primaryConnection?.registryScoped === true &&
+        primaryConnection.connectionId === payload.connectionId
+
+      if (retiredPrimary) {
+        // The primary socket's registry row is gone/tool-only: drop the
+        // renderer-captured route and any in-flight reconnect answer, close
+        // the socket, and re-resolve the eligible fallback main now publishes
+        // for this window instead of re-asking getConnectionFor for the
+        // retired id forever.
+        primaryConnection = null
+        setPrimaryGatewayConnection(null)
+        primaryRouteRevision += 1
+        wakeRecovery.noteRouteChange()
+        primaryReauth.clear()
+        ownCloseReason = 'manual'
+        gateway.close()
+        clearReconnectTimer()
+        resetReconnectBackoff()
+
+        if (!wakeRecovery.isReconnecting()) {
+          void attemptReconnect(undefined, 'request')
+        }
+      }
+
       if (payload.reason !== 'updated') {
         // Nothing can dial the removed source again: drop the persisted exact
         // owner hints naming it so its sessions are not pinned (fail-closed)

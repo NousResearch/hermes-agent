@@ -114,9 +114,11 @@ def test_saves_keep_electrons_rules(home):
 
 def test_tool_only_annotation_survives_same_host_edits_and_drops_on_a_new_host(home):
     connection, _ = store.save_connection({
-        "kind": "ssh", "label": "Hass", "host": "alice@box.lan", "port": 2222,
-        "agentExec": True, "agentToolsOnly": True,
+        "kind": "ssh", "label": "Hass", "host": "alice@box.lan", "port": 2222, "agentExec": True,
     })
+    annotated, matched = store.set_agent_tools_only(connection["id"], True, expected=connection)
+    assert matched and annotated is not None
+    connection = annotated
     assert connection["agentToolsOnly"] is True
 
     # Renaming or spelling the same normalized target differently keeps the annotation.
@@ -141,9 +143,12 @@ def test_tool_only_annotation_survives_same_host_edits_and_drops_on_a_new_host(h
     assert store.find_connection(connection["id"]).get("agentToolsOnly") is None
 
     # A tool-only row cannot be promoted to the primary/last-used gateway.
-    tools = store.save_connection({
-        "kind": "ssh", "label": "Tools", "host": "tools.lan", "agentExec": True, "agentToolsOnly": True,
-    })[0]
+    tools, _ = store.save_connection({
+        "kind": "ssh", "label": "Tools", "host": "tools.lan", "agentExec": True,
+    })
+    annotated_tools, matched = store.set_agent_tools_only(tools["id"], True, expected=tools)
+    assert matched and annotated_tools is not None
+    tools = annotated_tools
     with pytest.raises(store.ConnectionStoreError, match="agent tools only"):
         store.set_primary(tools["id"])
     with pytest.raises(store.ConnectionStoreError, match="agent tools only"):

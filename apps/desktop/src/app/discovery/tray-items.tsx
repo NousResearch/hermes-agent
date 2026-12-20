@@ -58,6 +58,7 @@ import { useBillingApi } from '../settings/billing/api'
 
 import { useDiscoveryCopy } from './discovery-copy'
 import { useFirstTimeCopy } from './first-time-copy'
+import { MOBILE_APP_DOWNLOAD_URL, type TrayCardQr, TrayQrAttachment } from './tray-qr'
 import { useUsageStatsCopy } from './usage-stats-copy'
 
 export interface TrayCardProps {
@@ -107,6 +108,8 @@ export interface TrayCardData {
   sourceLabel?: string
   publishedAt?: string
   badge?: { label: string; tone: FreeTierNoticeTone }
+  /** Optional scannable QR code attached to the card (reusable across native and editorial cards). */
+  qr?: TrayCardQr
   cta?: { label: string; run: () => void; emphasis?: TrayCtaEmphasis; external?: boolean }
   /** Optional second action beside the primary CTA (e.g. Hermes Cloud transfer on mobile promo). */
   secondaryCta?: { label: string; run: () => void; emphasis?: TrayCtaEmphasis; external?: boolean }
@@ -240,6 +243,7 @@ export function TrayCard({ data, onRead, unseen }: { data: TrayCardData; onRead?
       <div className="discovery-tray-card-content">
         <TrayCardHeading badge={data.badge} headline={data.headline} unseen={unseen} />
         <TrayCardLines sourceLabel={data.sourceLabel} summary={data.summary} />
+        {data.qr && <TrayQrAttachment qr={data.qr} />}
         <TrayCardFoot
           cta={data.cta}
           emphasis={ctaEmphasis(data, unseen)}
@@ -731,6 +735,11 @@ function MobileAppCard({ close, unseen }: TrayCardProps) {
           }
         },
         headline: copy.title,
+        qr: {
+          caption: copy.qrCaption,
+          label: copy.qrLabel,
+          url: MOBILE_APP_DOWNLOAD_URL
+        },
         secondaryCta: offerCloud
           ? {
               emphasis: 'secondary',

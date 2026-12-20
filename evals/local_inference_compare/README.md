@@ -84,7 +84,9 @@ trailer after the answer has finished: a `{"choices": [], "usage": {...}}` (or
 Without `restart_argv`, only each server's first request is labelled `cold`
 (`cold_kind: first_request`); the rest of that pass is `warmup` and counts
 toward neither median, and `runs.cold` must be 1. Restart the servers yourself
-first for a true cold start. With `restart_argv`, the harness runs it before
+first for a true cold start. If you supply a PID or PID file, the initial process
+identity must remain unchanged across all requests and context checks.
+With `restart_argv`, the harness runs it before
 every cold request and waits until `server_pid_file` names a new live process,
 the previous process is gone, `/models` answers, and that new process itself
 owns the loopback listener serving `base_url`, proven as for peak memory

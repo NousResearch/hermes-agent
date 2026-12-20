@@ -40,6 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,7 @@ import psutil
 
 from hermes_platform.host import facts as host_facts
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 CASE_KINDS = ("text", "vision", "tool")
 # Keys every backend must agree on for the comparison to be "matched".
 MATCHED_KEYS = ("hardware", "model", "settings")
@@ -403,6 +404,17 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
     return ttft, "".join(text), calls
 
 
+def _same_argument(a: Any, b: Any) -> bool:
+    """JSON numbers compare by value, but true and false are not 1 and 0."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same_argument(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_argument(a[k], b[k]) for k in a)
+    return a == b
+
+
 def score(case: Case, text: str, calls: dict) -> tuple[bool, str]:
     if case.kind != "tool":
         hit = any(word.lower() in text.lower() for word in case.expect_any)
@@ -418,7 +430,7 @@ def score(case: Case, text: str, calls: dict) -> tuple[bool, str]:
         return False, "tool arguments were not valid JSON"
     if not isinstance(args, dict):
         return False, f"tool arguments were {type(args).__name__}, expected an object"
-    wrong = {k for k, v in case.expect_args.items() if k not in args or args[k] != v}
+    wrong = {k for k, v in case.expect_args.items() if k not in args or not _same_argument(args[k], v)}
     return (not wrong), "" if not wrong else f"argument mismatch: {sorted(wrong)}"
 
 
@@ -544,7 +556,7 @@ def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], pha
         row["error"] = f"{type(exc).__name__}: {exc}"
         return row
     if not _bound_instance_ok(backend):  # fail closed: never time a server the restart did not certify
-        row["error"] = "server instance not the certified restarted instance"
+        row["error"] = "server instance does not match the certified instance"
         return row
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     owner = _owned_pid(backend)  # RSS of a process not proven to serve base_url is not evidence
@@ -703,10 +715,14 @@ def run(spec: dict, spec_dir: Path, timeout: float = 120.0) -> dict:
     restarts = bool(spec["backends"][0].get("restart_argv"))
     rows: list[dict] = []
     context: dict[str, list[int | None]] = {}
-    instances: dict[str, dict] = {}  # restarted backends, bound to their last certified instance
+    instances: dict[str, dict] = {}  # retain one instance across context checks and warm rounds
     for backend in spec["backends"]:
         readings = context[backend["name"]] = []
         if not restarts:
+            if backend.get("server_pid_file") or backend.get("server_pid") is not None:
+                initial: dict = {**backend, _INSTANCE: _identity(_current_pid(backend))}
+                instances[backend["name"]] = initial
+                backend = initial
             # Only the very first request to a server that has not been hit yet is cold;
             # the rest of that pass is warm-up and counts towards neither median.
             rows.extend(measure(spec, backend, case, images, "cold" if i == 0 else "warmup", timeout)
@@ -887,7 +903,8 @@ def verdict(results: dict, summary: dict) -> dict:
             notes.append(f"{name}: a request failed or lacks a positive timing on one side; insufficient evidence")
             continue
         gain = 1 - cand["warm_ttft_median_s"] / base["warm_ttft_median_s"]
-        if gain < MIN_SPEEDUP:
+        cutoff = Decimal(str(base["warm_ttft_median_s"])) * (1 - Decimal(str(MIN_SPEEDUP)))
+        if Decimal(str(cand["warm_ttft_median_s"])) > cutoff:
             notes.append(f"{name}: warm first-token gain {gain:.0%} is below the {MIN_SPEEDUP:.0%} bar")
             continue
         if not all(_positive(side["peak_rss_mb"]) for side in (base, cand)):

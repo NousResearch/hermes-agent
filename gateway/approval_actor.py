@@ -83,9 +83,8 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
         # ``_refusal`` returns a refusal name, not a bool: None means allowed.
         if commands == ("deny",) and admitted:
             return None if actor else _NO_REQUESTER
-        if actor and "*" not in approvers and (
-            actor in approvers or actor in policy.admin_user_ids
-        ):
+        # Explicit admins still qualify under a wildcard (the documented contract).
+        if actor and (actor in policy.admin_user_ids or ("*" not in approvers and actor in approvers)):
             return None
         return _NO_REQUESTER
     if "*" in approvers:

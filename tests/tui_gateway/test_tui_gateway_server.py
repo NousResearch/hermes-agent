@@ -2228,7 +2228,7 @@ def test_wake_toggle_persists_enabled_flag_only_on_explicit_gesture(monkeypatch)
     def fake_persist(enabled):
         persisted.append(enabled)
         config["enabled"] = enabled
-        return True
+        return ""  # no error
 
     monkeypatch.setattr(server, "_persist_wake_enabled", fake_persist)
     monkeypatch.setattr(wake_word, "load_wake_word_config", lambda: dict(config))
@@ -6088,7 +6088,7 @@ def test_ws_orphan_activity_gate_unreadable_summary_stays_eligible(monkeypatch):
     assert server._ws_orphan_turn_activity_is_fresh({"agent": agent2}) is False
 
 
-def test_init_session_fires_reset_hook(monkeypatch):
+def test_init_session_does_not_fire_reset_hook(monkeypatch):
     hooks = []
 
     class _FakeWorker:
@@ -6121,7 +6121,7 @@ def test_init_session_fires_reset_hook(monkeypatch):
             history=[],
             cols=80,
         )
-        assert ("on_session_reset", "session-key") in hooks
+        assert hooks == []
     finally:
         server._sessions.pop(sid, None)
 
@@ -7925,9 +7925,9 @@ def test_run_prompt_submit_requeues_all_unstarted_notifications_with_real_thread
         }
         for index in range(1, 4)
     ]
-    # Consecutive completions share one turn (#104671); a watch_match is a turn
-    # barrier, so it is the in-flight turn behind which batch_2/batch_3 must survive.
-    events[0].update(type="watch_match", pattern="owned-1")
+    # Ready results share one turn; a heartbeat tick keeps its own, so it is the
+    # in-flight turn behind which batch_2/batch_3 must survive.
+    events[0].update(type="heartbeat", seq=1, elapsed=5, interval=30)
     isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
     for event in events:
         isolated_queue.put(event)

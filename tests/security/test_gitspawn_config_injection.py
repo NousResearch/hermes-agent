@@ -791,29 +791,41 @@ def test_workspace_env_is_refused_for_git_that_ignores_config_env(tmp_path, monk
     assert noninteractive_repo_git_env(repo) is None
 
 
-def _git_reporting(tmp_path: Path, version: str) -> str:
-    """A PATH whose first ``git`` reports *version* and otherwise runs the real git."""
-    bindir = tmp_path / f"git-{version}"
+def _honouring_git() -> bool:
+    """The real git honours GIT_NO_LAZY_FETCH, so a stand-in can play both kinds of git."""
+    from hermes_cli._subprocess_compat import _probe_no_lazy_fetch
+    git = shutil.which("git")
+    return bool(git) and _probe_no_lazy_fetch(git, dict(_CLEAN_GIT_ENV))
+
+
+def _git_reporting(tmp_path: Path, version: str, honours: bool = False) -> str:
+    """A PATH whose first ``git`` reports *version* and otherwise runs the real git, which ignores
+    GIT_NO_LAZY_FETCH unless *honours* (a distribution backport keeps the old version string)."""
+    bindir = tmp_path / f"git-{version}-{honours}"
     bindir.mkdir()
     stand_in = bindir / "git"
+    strip = "" if honours else "unset GIT_NO_LAZY_FETCH\n"
     stand_in.write_text(f'#!/bin/sh\n[ "$1" = --version ] && {{ echo "git version {version}"; exit 0; }}\n'
-                        f'exec \'{shutil.which("git")}\' "$@"\n')
+                        f'{strip}exec \'{shutil.which("git")}\' "$@"\n')
     stand_in.chmod(0o755)
     return f"{bindir}{os.pathsep}{os.environ['PATH']}"
 
 
 @pytest.mark.platforms("posix")  # the stand-in git is a shebang script
-@pytest.mark.parametrize("version, partial_allowed", [
-    ("2.45.0", False), ("2.44.0", False), ("2.39.3", False),
-    ("2.44.1", True), ("2.39.4", True), ("2.45.1", True), ("2.46.0", True),
+@pytest.mark.parametrize("version, honours, partial_allowed", [
+    ("2.45.0", False, False), ("2.43.0", False, False), ("2.39.3", False, False),
+    ("2.43.0", True, True), ("2.44.1", False, True), ("2.45.1", False, True),
 ])
-def test_partial_clones_are_refused_on_git_without_no_lazy_fetch(tmp_path, version, partial_allowed):
+def test_partial_clones_are_refused_on_git_without_no_lazy_fetch(tmp_path, version, honours, partial_allowed):
     """GIT_NO_LAZY_FETCH, which keeps automatic reads in a partial clone from fetching through the
-    repository's unpinned uploadpack, is honoured from 2.45.1 and the listed maintenance releases.
-    On other git only partial clones are refused; a full clone keeps working."""
+    repository's unpinned uploadpack, is trusted from 2.45.1 and the listed maintenance releases and
+    measured on any other git: Ubuntu's 2.43.0 carries the backport under its old version string.
+    On a git that ignores it only partial clones are refused; a full clone keeps working."""
+    if honours and not _honouring_git():
+        pytest.skip("the real git ignores GIT_NO_LAZY_FETCH, so no stand-in can honour it")
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
-    base = {**_CLEAN_GIT_ENV, "PATH": _git_reporting(tmp_path, version)}
+    base = {**_CLEAN_GIT_ENV, "PATH": _git_reporting(tmp_path, version, honours)}
     assert noninteractive_repo_git_env(repo, base) is not None
     subprocess.run(["git", "-C", str(repo), "config", "remote.origin.promisor", "true"], check=True,
                    env=_CLEAN_GIT_ENV)

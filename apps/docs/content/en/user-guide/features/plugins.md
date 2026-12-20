@@ -482,9 +482,16 @@ it prints the list and updates nothing unless you pass `--yes`; with `--yes`,
 consent prompts fail closed as in any non-interactive update (new
 capabilities stay ungranted, a widened catalog pin is not applied).
 
-By default, plugins only update when you run `hermes plugins update`. Turning
-on auto-update (`plugins.auto_apply: true`) lets the gateway's scheduled check
-apply the same catalog re-pins and tracked Git pulls on its own. Both routes
+Auto-update is on by default (`plugins.auto_apply: true`): the gateway's
+scheduled check applies the same catalog re-pins and tracked Git pulls on its
+own. To turn it off, run `hermes plugins auto-update off` (or use the
+**Auto-update** switch on the Desktop Plugins tab, or set
+`plugins.auto_apply: false`); plugins then only update when you run
+`hermes plugins update`. A value you set explicitly is kept. The next chat
+you open, in any app, starts with a one-time notice naming each plugin that
+was updated (old → new commit), and each one that needs your review with the
+command to run. In Desktop, expand **Details** to see why the update paused and copy the command,
+or choose **Open the Plugins tab** to view that agent’s plugins. Neither action installs the update. Both routes
 use the update security scan, and an unattended update never accepts a widened
 catalog pin or Git update (new tools, hooks, capabilities), new capabilities or a caution scan verdict on a Git update: those
 wait for you to run the update yourself. (A catalog re-pin accepts a caution
@@ -494,7 +501,18 @@ nor a catalog plugin you installed with `--ref` at a commit other than its
 catalog pin: that stays on the commit you chose until you name it
 (`hermes plugins update <name>`); every Update all, `hermes plugins update`
 with no name included, skips it. A `--ref` equal to the catalog pin is recorded
-as an ordinary catalog install, so auto-update moves it with the catalog. It runs on the gateway's housekeeping thread, so it
+as an ordinary catalog install, so auto-update moves it with the catalog.
+Auto-update never moves a catalog plugin to an older commit: when the live
+catalog cannot be downloaded (offline, or slower than its 60-second download
+budget) and the catalog shipped with your Hermes is older than the install, the
+update is reported as unknown and nothing changes. New Python dependencies
+are never installed unattended either: that update waits for
+`hermes plugins update <name>` in a terminal. The same goes for an update that
+turns on a plugin you have not enabled (its new version declares
+`kind: model-provider`, which loads without a `plugins.enabled` entry): in a
+terminal the update asks first, and unattended it is not applied. While `hermes update` has
+replaced the code under a running gateway, the gateway waits for its restart
+before applying plugin updates. It runs on the gateway's housekeeping thread, so it
 never delays starting a session, and an offline check costs one warning.
 Code the scheduled check updates loads in new sessions; a running session keeps
 the code it already imported. The setting is per agent.
@@ -520,7 +538,7 @@ changes nothing.
 `hermes update` can move catalog pins. Installed catalog plugins stay on their
 old pin until updated, so the update names them for every agent and asks
 that agent's gateway to check again on its next tick (which applies them
-when auto-update is on).
+unless auto-update is off).
 
 If a manifest changes or introduces `update_url`, Hermes refuses the new address
 until you approve it with `hermes plugins trust-update-url NAME`. This is a
@@ -1005,15 +1023,16 @@ context:
 
 ### Enabled vs. disabled vs. neither
 
-Plugins occupy one of three states:
+The CLI reports these states:
 
 | State | Meaning | In `plugins.enabled`? | In `plugins.disabled`? |
 |---|---|---|---|
 | `enabled` | Loaded on next session | Yes | No |
+| `invalid manifest` | Enabled, but `plugin.yaml` cannot be parsed. `list --enabled` keeps this row; `--plain` and `--json` send the reason to stderr. | Yes | No |
 | `disabled` | Explicitly off — won't load even if also in `enabled` | (irrelevant) | Yes |
 | `not enabled` | Discovered but never opted in | No | No |
 
-The default for a newly-installed or bundled plugin is `not enabled`. `hermes plugins list` shows all three distinct states so you can tell what's been explicitly turned off vs. what's just waiting to be enabled.
+The default for a newly-installed or bundled plugin is `not enabled`. `hermes plugins list` shows these states so you can tell what's been explicitly turned off vs. what's just waiting to be enabled.
 
 In a running session, `/plugins` shows which plugins are currently loaded.
 

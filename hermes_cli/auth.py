@@ -31,9 +31,10 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Opti
 from urllib.parse import urlparse
 
 from agent.auxiliary_unavailable import no_provider_message_for_profile
+from hermes_cli._subprocess_compat import pid_exists_stdlib
 from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
-from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
+from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, same_dir, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
@@ -59,7 +60,8 @@ from hermes_cli.auth_nous import (
     _compute_nous_auth_status, _format_nous_entitlement_auth_error, _healed_nous_inference_url,
     _login_nous, _merge_shared_nous_oauth_state, _migrate_stale_nous_portal_url,
     _nous_device_code_login, _nous_inference_env_override, _nous_invoke_jwt_is_usable,
-    _nous_invoke_jwt_status, _nous_portal_base_url, _nous_portal_env_override, _nous_shared_store_lock,
+    _nous_http_client, _nous_invoke_jwt_status, _nous_portal_base_url, _nous_portal_env_override,
+    _nous_shared_store_lock,
     _nous_shared_store_path, _pool_first_oauth_status, _quarantine_nous_oauth_state,
     _quarantine_nous_pool_entries, _read_shared_nous_state, _refresh_access_token,
     _refresh_nous_or_quarantine, _select_nous_invoke_jwt, _sync_nous_pool_from_auth_store,
@@ -94,7 +96,7 @@ from hermes_cli.auth_qwen import (
     _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status,
     resolve_qwen_runtime_credentials)
 from hermes_cli.auth_constants import (
-    _decode_jwt_claims, AUTH_STORE_VERSION, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
+    _decode_jwt_claims, jwt_expiring, AUTH_STORE_VERSION, CLI_LOGIN_REFUSAL_CODES, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_CLIENT_ID, NOUS_BILLING_MANAGE_SCOPE,
     DEFAULT_NOUS_SCOPE, NOUS_DEVICE_CODE_SOURCE, NOUS_AUTH_PATH_INVOKE_JWT,
     ACCESS_TOKEN_REFRESH_SKEW_SECONDS, NOUS_INVOKE_JWT_MIN_TTL_SECONDS, DEFAULT_CODEX_BASE_URL,
@@ -453,8 +455,8 @@ _ENTITLEMENT_ERROR_CODES = frozenset(_GENERIC_ENTITLEMENT_MESSAGES) | {
 
 def format_auth_error(error: Exception) -> str:
     """Map auth failures to concise user-facing guidance."""
-    if not isinstance(error, AuthError) or is_rate_limited_auth_error(error):
-        # Rate-limit / quota errors are not credential problems: never append "re-authenticate".
+    if not isinstance(error, AuthError) or is_rate_limited_auth_error(error) or error.code in CLI_LOGIN_REFUSAL_CODES:
+        # Quota is not a credential problem, and a CLI provider's refusal names its own fix: no "re-authenticate".
         return str(error)
     if error.relogin_required:
         # Profile-aware: a bare `hermes model` from a named profile re-signs the ROOT store (#114012).
@@ -500,7 +502,7 @@ def _global_auth_file_path() -> Optional[Path]:
         global_root = get_default_hermes_root()
     except Exception:
         return None
-    return None if _same_path(get_hermes_home(), global_root) else global_root / "auth.json"
+    return None if same_dir(get_hermes_home(), global_root) else global_root / "auth.json"
 
 
 def _load_global_auth_store() -> dict[str, Any]:
@@ -605,13 +607,8 @@ def _lock_holder_hint(lock_path: Path) -> str:
         return ""
     if pid <= 0 or pid == os.getpid():
         return ""
-    if os.name == "posix":
-        try:
-            os.kill(pid, 0)  # windows-footgun: ok — inside `if os.name == "posix"` gate
-        except ProcessLookupError:
-            return ""
-        except OSError:
-            pass  # exists but is not signalable (e.g. EPERM): still a live holder
+    if not pid_exists_stdlib(pid):
+        return ""
     # No example holder: many stores use this lock; the caller's timeout_message names which one.
     return f"another hermes process (pid {pid}) probably still holds it"
 
@@ -639,7 +636,7 @@ def _clear_stamped_lock_holder_pid(lock_file: Any) -> None:
 @contextmanager
 def _file_lock(
     lock_path: Path, holder: threading.local, timeout_seconds: float, timeout_message: str):
-    """Cross-process advisory flock helper, reentrant per-thread via ``holder.depth``.
+    """Yield the locked file (or None), reentrant per-thread via ``holder.depth``.
 
     Falls back to a depth-only guard when neither ``fcntl`` nor ``msvcrt`` is available. Callers
     supply their own ``threading.local`` so independent locks (profile store vs global root vs the
@@ -647,7 +644,7 @@ def _file_lock(
     if getattr(holder, "depth", 0) > 0:
         holder.depth += 1
         try:
-            yield
+            yield holder.lock_file
         finally:
             holder.depth -= 1
         return
@@ -682,13 +679,13 @@ def _file_lock(
                         raise TimeoutError(f"{timeout_message}; {hint}" if hint else timeout_message)
                     time.sleep(0.05)
 
-        holder.depth = 1
+        holder.depth, holder.lock_file = 1, lock_file
         try:
             if lock_file is not None:
                 _stamp_lock_holder_pid(lock_file)
-            yield
+            yield lock_file
         finally:
-            holder.depth = 0
+            holder.depth, holder.lock_file = 0, None
             if lock_file is not None:
                 _clear_stamped_lock_holder_pid(lock_file)
                 try:
@@ -1762,46 +1759,36 @@ def _optional_base_url(value: Any) -> Optional[str]:
 _NOUS_PORTAL_ALLOWED_HOSTS: frozenset[str] = frozenset({
     "portal.nousresearch.com", "localhost", "127.0.0.1"})
 
-# Per-process memo for resolve_nous_access_token: startup runs one check_fn per managed tool and
-# each would trigger its own ~15s blocking refresh of an expired token; a short-TTL memo collapses
-# the burst into one round-trip. Callers needing freshness use force_fresh/refresh_nous_oauth_pure.
-# Keyed by hermes_home_key(): the resolution itself is profile-scoped (_auth_file_path reads the
-# per-turn HERMES_HOME override a multiplex gateway sets), so a single slot would hand profile A's
-# Portal bearer to profile B for up to the TTL.
+# Collapse managed-tool startup checks into one locked resolution per profile. Requests bound
+# to a Portal origin must instead check the current sign-in, even inside the startup burst.
 _RESOLVE_TOKEN_CACHE_LOCK = threading.Lock()
 _RESOLVE_TOKEN_CACHE: dict[str, tuple[float, str]] = {}
 _RESOLVE_TOKEN_CACHE_TTL_S = 5.0
 
 
 def resolve_nous_access_token(
-    *,
-    timeout_seconds: float = 15.0,
-    insecure: Optional[bool] = None,
-    ca_bundle: Optional[str] = None,
-    refresh_skew_seconds: int = ACCESS_TOKEN_REFRESH_SKEW_SECONDS) -> str:
+    *, timeout_seconds: float = 15.0, insecure: Optional[bool] = None, ca_bundle: Optional[str] = None,
+    expected_portal_origin: tuple[str, str, int | None] | None = None,
+    refresh_skew_seconds: int = ACCESS_TOKEN_REFRESH_SKEW_SECONDS, stale_access_token: Optional[str] = None) -> str:
     """Refresh-aware Nous Portal token for managed tool gateways, connectors and account reads, never
-    the free model: a guest gets a live held token, else a connectors-only mint NAS never challenges.
-    Only a NAS from before hermes-portal#1516 challenges that mint; it is worked here as before."""
+    the free model: a guest gets a live held token, else a connectors-only mint NAS never challenges
+    (a NAS from before hermes-portal#1516 does; worked here). Never ``stale_access_token`` or a dead JWT."""
     from hermes_cli.anon_challenge import run_with_challenge
     return run_with_challenge(lambda: _resolve_nous_access_token(
-        timeout_seconds=timeout_seconds, insecure=insecure, ca_bundle=ca_bundle,
-        refresh_skew_seconds=refresh_skew_seconds))
+        timeout_seconds=timeout_seconds, insecure=insecure, ca_bundle=ca_bundle, stale_access_token=stale_access_token,
+        refresh_skew_seconds=refresh_skew_seconds, expected_portal_origin=expected_portal_origin))
 
 
 def _resolve_nous_access_token(
-    *,
-    timeout_seconds: float,
-    insecure: Optional[bool],
-    ca_bundle: Optional[str],
-    refresh_skew_seconds: int) -> str:
-    # Only a default-TLS resolution is memoised; error paths never populate the memo.
-    memoable = not insecure and ca_bundle is None
+    *, timeout_seconds: float, insecure: Optional[bool], ca_bundle: Optional[str], stale_access_token: Optional[str],
+    refresh_skew_seconds: int, expected_portal_origin: tuple[str, str, int | None] | None) -> str:
+    memoable = expected_portal_origin is None and not insecure and ca_bundle is None
     cache_key = hermes_home_key()
-    if memoable:
-        with _RESOLVE_TOKEN_CACHE_LOCK:
-            cached = _RESOLVE_TOKEN_CACHE.get(cache_key)
-        if cached is not None and (time.monotonic() - cached[0]) < _RESOLVE_TOKEN_CACHE_TTL_S:
-            return cached[1]
+    spent = lambda token: token == stale_access_token or jwt_expiring(token, refresh_skew_seconds)
+    with _RESOLVE_TOKEN_CACHE_LOCK:
+        cached = _RESOLVE_TOKEN_CACHE.get(cache_key) if memoable else None
+    if cached is not None and (time.monotonic() - cached[0]) < _RESOLVE_TOKEN_CACHE_TTL_S and not spent(cached[1]):
+        return cached[1]
 
     def _memo(token: str) -> str:
         if memoable:
@@ -1812,39 +1799,41 @@ def _resolve_nous_access_token(
     with _provider_state_transaction("nous") as (auth_store, state, state_source_path):
         if not state:
             raise _nous_err("Hermes is not logged into Nous Portal.", "nous_auth_missing", relogin=True)
-        portal_base_url = _nous_portal_base_url(state)
-        client_id = str(state.get("client_id") or DEFAULT_NOUS_CLIENT_ID)
-        verify = _resolve_verify(insecure=insecure, ca_bundle=ca_bundle, auth_state=state)
-        persist = lambda: _save_provider_state_to_source(
-            auth_store, "nous", state, state_source_path)
+        persist = lambda: _save_provider_state_to_source(auth_store, "nous", state, state_source_path)
 
         lock_timeout = max(timeout_seconds + 5.0, AUTH_LOCK_TIMEOUT_SECONDS)
         with _nous_shared_store_lock(timeout_seconds=lock_timeout):
             from hermes_cli.anon_auth import held_connectors_token, is_guest_state, refresh_guest_state
-            if is_guest_state(state):
+            guest = is_guest_state(state)
+            merged_shared = not guest and _merge_shared_nous_oauth_state(state)
+            portal_base_url = _nous_portal_base_url(state)
+            if expected_portal_origin is not None:
+                from hermes_cli.urllib_security import url_origin
+                # Check the actual issuer after shared-store adoption, before any refresh or mint.
+                stored = _optional_base_url(state.get("portal_base_url")) or portal_base_url
+                if not url_origin(stored) == url_origin(portal_base_url) == expected_portal_origin:
+                    raise _nous_err("Nous Portal sign-in changed.", "nous_portal_mismatch", relogin=True)
+            verify = _resolve_verify(insecure=insecure, ca_bundle=ca_bundle, auth_state=state)
+            if guest:
                 # A live held token serves (an inference one is a superset); else mint connectors-only.
-                if access_token := held_connectors_token(state, skew_seconds=refresh_skew_seconds):
+                if access_token := held_connectors_token(state, skew_seconds=refresh_skew_seconds, dead=spent):
                     return _memo(access_token)
-                with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 15.0),
-                                  headers={"Accept": "application/json"}, verify=verify) as client:
-                    minted = refresh_guest_state(state, client, purpose="connectors")
+                with _nous_http_client(timeout_seconds or 15.0, verify) as client:
+                    minted = refresh_guest_state(state, client, purpose="connectors", portal_base_url=portal_base_url)
                 persist()
                 _write_shared_nous_state(state, renewal=True)
                 return _memo(minted)
 
-            merged_shared = _merge_shared_nous_oauth_state(state)
+            client_id = str(state.get("client_id") or DEFAULT_NOUS_CLIENT_ID)
             access_token = state.get("access_token")
             refresh_token = state.get("refresh_token")
             if not isinstance(access_token, str) or not access_token:
                 raise _nous_err(
                     "No access token found for Nous Portal login.", "nous_auth_missing_access_token", relogin=True)
 
-            if not _is_expiring(state.get("expires_at"), refresh_skew_seconds):
+            if not _is_expiring(state.get("expires_at"), refresh_skew_seconds) and not spent(access_token):
                 if merged_shared:
                     persist()
-                # Memoise the valid-token fast path too: each check_fn otherwise pays two
-                # cross-process file locks to get here. The token has >= refresh_skew_seconds (>=
-                # 120s) of life, so a 5s memo can never serve an expired token.
                 return _memo(access_token)
 
             if not isinstance(refresh_token, str) or not refresh_token:
@@ -1852,8 +1841,7 @@ def _resolve_nous_access_token(
                     "Session expired and no refresh token is available.", "nous_auth_missing_refresh_token",
                     relogin=True)
 
-            with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 15.0),
-                              headers={"Accept": "application/json"}, verify=verify) as client:
+            with _nous_http_client(timeout_seconds or 15.0, verify) as client:
                 refreshed = _refresh_nous_or_quarantine(
                     client=client, auth_store=auth_store, state=state, portal_base_url=portal_base_url,
                     client_id=client_id, refresh_token=refresh_token,
@@ -2038,7 +2026,7 @@ def get_api_key_provider_status(provider_id: str, pconfig: Optional[ProviderConf
         "base_url": base_url, "logged_in": configured}
 
 
-def _external_process_auth_evidence(provider_id: str, resolved_command: Optional[str]) -> tuple[bool, Optional[str]]:
+def _external_process_auth_evidence(provider_id: str, resolved_command: Optional[str], base_url: str = "") -> tuple[bool, Optional[str]]:
     """Best-effort POSITIVE evidence ``(verified, source)`` that an external-process CLI is authed.
 
     False means "not verifiable from here", NOT "signed out". Subprocess-free (spawning the CLI from
@@ -2046,12 +2034,13 @@ def _external_process_auth_evidence(provider_id: str, resolved_command: Optional
     for any external-process profile is its binary resolving: the subprocess owns real auth and Hermes
     has nothing else to inspect, so out-of-tree ACP rows pass credential-gated surfaces (Desktop
     ``explicit_only`` picker); a profile whose CLI exposes readable token stores answers
-    ``external_auth_evidence()`` instead."""
+    ``external_auth_evidence()`` instead. An ``acp+tcp://`` endpoint is the same evidence (no local binary)."""
     evidence = _credential_profile(provider_id)
     evidence = evidence.external_auth_evidence() if evidence else None
     if evidence is not None:
         return evidence
-    return (True, f"command: {resolved_command}") if resolved_command else (False, None)
+    return (True, f"command: {resolved_command}") if resolved_command else (
+        (True, f"endpoint: {base_url}") if base_url.startswith("acp+tcp://") else (False, None))
 
 
 def _external_process_spec(
@@ -2068,11 +2057,11 @@ def _external_process_spec(
         profile = None
     command_env_vars = tuple(getattr(profile, "process_command_env_vars", ()) or ())
     args_env_var = str(getattr(profile, "process_args_env_var", "") or "")
-    from hermes_cli.auth_external_process import external_process_command, resolve_external_process_command
-    command = external_process_command(profile)
+    from hermes_cli.auth_external_process import external_process_command_and_path
+    command, resolved_command = external_process_command_and_path(profile)
     raw_args = os.getenv(args_env_var, "").strip() if args_env_var else ""
     args = shlex.split(raw_args) if raw_args else list(getattr(profile, "process_args", ()) or [])
-    return command, args, base_url, resolve_external_process_command(command), command_env_vars
+    return command, args, base_url, resolved_command, command_env_vars
 
 
 def get_external_process_provider_status(provider_id: str) -> dict[str, Any]:
@@ -2085,7 +2074,7 @@ def get_external_process_provider_status(provider_id: str) -> dict[str, Any]:
         return {"configured": False}
     command, args, base_url, resolved_command, _ = _external_process_spec(pconfig)
     available = bool(resolved_command or base_url.startswith("acp+tcp://"))
-    auth_verified, auth_source = _external_process_auth_evidence(provider_id, resolved_command)
+    auth_verified, auth_source = _external_process_auth_evidence(provider_id, resolved_command, base_url)
     return {
         "configured": available, "provider": provider_id, "name": pconfig.name, "command": command,
         "args": args, "resolved_command": resolved_command, "base_url": base_url,
@@ -2221,12 +2210,11 @@ def resolve_external_process_provider_credentials(provider_id: str, *, login: Li
             f"Provider '{provider_id}' is not an external-process provider.",
             provider=provider_id, code="invalid_provider")
 
-    command, args, base_url, resolved_command, command_env_vars = _external_process_spec(pconfig)
+    command, args, base_url, resolved_command, _ = _external_process_spec(pconfig)
     if not resolved_command and not base_url.startswith("acp+tcp://"):
-        _hint = " or set " + "/".join(command_env_vars) if command_env_vars else ""
-        raise AuthError(
-            f"Could not find the '{provider_id}' CLI command "
-            f"'{command or '(none configured)'}'. Install it{_hint}.", provider=provider_id, code="missing_external_process_cli")
+        from hermes_cli.auth_external_process import missing_command_message
+        raise AuthError(missing_command_message(_credential_profile(provider_id), provider_id),
+                        provider=provider_id, code="missing_external_process_cli")
     # api_key names the pooled login (`hermes auth add <provider>`), else it is a placeholder keyed on the provider id.
     from agent.credential_pool_plugin import external_process_login
     pooled = external_process_login(provider_id, mode=login)  # raises when every pooled login is out

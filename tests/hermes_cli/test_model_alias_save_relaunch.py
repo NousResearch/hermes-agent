@@ -30,7 +30,7 @@ from hermes_cli.env_loader import load_hermes_dotenv
 load_hermes_dotenv()
 from hermes_cli.runtime_provider import resolve_runtime_provider
 rt = resolve_runtime_provider()
-print(json.dumps({"base_url": rt.get("base_url"), "api_key": rt.get("api_key")}))
+print(json.dumps({"base_url": rt.get("base_url"), "api_key": rt.get("api_key")}, default=repr))  # key_cmd: a token source
 """
 
 
@@ -118,6 +118,79 @@ class TestDashboardSaveThenRelaunch:
 
 
 class TestGlobalPickThenRelaunch:
+    @pytest.mark.parametrize("entry_url", [ALIAS_HOST, OTHER_HOST])
+    @pytest.mark.parametrize("credential", ["key_env: THETA_API_KEY", "api_key: ${THETA_API_KEY}"])
+    def test_alias_naming_a_configured_provider_keeps_its_own_key(self, monkeypatch, entry_url, credential):
+        import hermes_cli.model_switch as ms
+
+        home = _write_profile(
+            f"model:\n  default: other-1\n  provider: custom\n  base_url: {OTHER_HOST}\n"
+            f"providers:\n  acct-b:\n    base_url: {entry_url}\n    key_env: RIVAL_KEY\n"
+            "model_aliases:\n  theta:\n    model: theta-1\n    provider: acct-b\n"
+            f"    base_url: {ALIAS_HOST}\n    {credential}\n")
+        result = _live_alias_pick(monkeypatch)
+        ms.persist_model_selection(result)
+        assert _relaunch(home) == (result.base_url, result.api_key)
+        assert ALIAS_SECRET not in (home / "config.yaml").read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("credential", ["key_env: THETA_API_KEY", "api_key: ${THETA_API_KEY}"])
+    def test_matching_named_route_stays_selected_beside_custom(self, monkeypatch, credential):
+        import hermes_cli.model_switch as ms
+        from hermes_cli.config import read_user_config_raw
+
+        monkeypatch.setenv("ENTRY_URL", ALIAS_HOST)
+        home = _write_profile(
+            f"model:\n  default: other-1\n  provider: custom\n  base_url: {OTHER_HOST}\n"
+            f"providers:\n  custom:\n    base_url: {OTHER_HOST}\n    key_env: RIVAL_KEY\n"
+            f"  acct-b:\n    base_url: ${{ENTRY_URL}}/\n    {credential}\n"
+            "model_aliases:\n  theta:\n    model: theta-1\n    provider: acct-b\n"
+            f"    base_url: {ALIAS_HOST}\n    {credential}\n")
+        ms.persist_model_selection(_live_alias_pick(monkeypatch))
+        assert _relaunch(home) == (ALIAS_HOST, ALIAS_SECRET)
+        saved = read_user_config_raw(home / "config.yaml")["model"]
+        assert saved["provider"] == "acct-b"
+        assert not {"key_env", "api_key"}.intersection(saved)
+
+    def test_named_entry_with_a_key_command_does_not_take_the_alias(self, monkeypatch, tmp_path):
+        import hermes_cli.model_switch as ms
+
+        helper = tmp_path / "mint_key.py"
+        helper.write_text(f"print({RIVAL_SECRET!r})\n", encoding="utf-8")
+        home = _write_profile(
+            f"model:\n  default: other-1\n  provider: custom\n  base_url: {OTHER_HOST}\n"
+            f"providers:\n  acct-b:\n    base_url: {ALIAS_HOST}\n    key_env: THETA_API_KEY\n"
+            f"    key_cmd: '\"{sys.executable}\" \"{helper}\"'\n"
+            "model_aliases:\n  theta:\n    model: theta-1\n    provider: acct-b\n"
+            f"    base_url: {ALIAS_HOST}\n    key_env: THETA_API_KEY\n")
+        ms.persist_model_selection(_live_alias_pick(monkeypatch))
+        assert _relaunch(home) == (ALIAS_HOST, ALIAS_SECRET)
+
+    @pytest.mark.parametrize("legacy", [False, True])
+    @pytest.mark.parametrize("address, key_env", [("baseUrl", "THETA_API_KEY"), ("base_url", " THETA_API_KEY ")])
+    def test_equivalent_named_entry_keeps_its_route_beside_custom(self, monkeypatch, legacy, address, key_env):
+        import hermes_cli.model_switch as ms
+
+        entry = "custom_providers:\n  - name: acct-b" if legacy else "  acct-b:"
+        home = _write_profile(
+            f"model:\n  default: other-1\n  provider: custom\n  base_url: {OTHER_HOST}\n"
+            f"providers:\n  custom:\n    base_url: {OTHER_HOST}\n    key_env: RIVAL_KEY\n"
+            f"{entry}\n    {address}: {ALIAS_HOST}\n    key_env: '{key_env}'\n"
+            "model_aliases:\n  theta:\n    model: theta-1\n    provider: acct-b\n"
+            f"    base_url: {ALIAS_HOST}\n    key_env: THETA_API_KEY\n")
+        ms.persist_model_selection(_live_alias_pick(monkeypatch))
+        assert _relaunch(home) == (ALIAS_HOST, ALIAS_SECRET)
+
+    def test_legacy_entry_with_same_key_but_another_url_does_not_take_the_alias(self, monkeypatch):
+        import hermes_cli.model_switch as ms
+
+        home = _write_profile(
+            f"model:\n  default: other-1\n  provider: custom\n  base_url: {OTHER_HOST}\n"
+            f"custom_providers:\n  - name: acct-b\n    base_url: {OTHER_HOST}\n    key_env: THETA_API_KEY\n"
+            "model_aliases:\n  theta:\n    model: theta-1\n    provider: acct-b\n"
+            f"    base_url: {ALIAS_HOST}\n    key_env: THETA_API_KEY\n")
+        ms.persist_model_selection(_live_alias_pick(monkeypatch))
+        assert _relaunch(home) == (ALIAS_HOST, ALIAS_SECRET)
+
     def test_cli_alias_pick_beside_a_same_endpoint_entry(self, monkeypatch):
         import hermes_cli.model_switch as ms
 

@@ -759,6 +759,8 @@ class CLIAgentSetupMixin:
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
             # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.
             self.agent.usage_update_callback = lambda: (app := getattr(self, "_app", None)) and app.invalidate()
+            # The suggestion lands while the prompt already shows: its placeholder repaints from the loop thread.
+            self.agent.prompt_suggestion_callback = self.agent.usage_update_callback
             # Seed the agent's once-per-lifecycle auto_load cache with the bytes the preload
             # thread rendered, so the shared prompt path never re-reads config or skill files.
             _auto_result = getattr(self, "_auto_load_skills_result", None)

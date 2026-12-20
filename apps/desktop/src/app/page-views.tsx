@@ -38,7 +38,9 @@ const RAIL_PAGE_PRELOADS: Record<string, (() => Promise<unknown>)[]> = {
     CapabilitiesView.preload,
     async () => (await import('./capabilities/prefetch')).prefetchCapabilitiesInventory()
   ],
-  artifacts: [ArtifactsView.preload, async () => (await import('@/store/item-index')).refreshItemIndex()],
+  // Only the chunk: the item index reads chat transcripts, which waits until Library opens (it paints
+  // the kept index at once and refreshes it from there).
+  artifacts: [ArtifactsView.preload],
   cron: [
     CronView.preload,
     // A delete a closed or crashed window was holding (Routines' Undo) is finished on the next launch.
@@ -92,8 +94,8 @@ export function preloadRailPagesWhenIdle(): () => void {
 }
 
 /** Warms the rail destinations while this window renders the redesign, whose global rail they are.
- *  Classic has no rail and loads each page (and its reads, e.g. the artifact index's transcripts)
- *  only when it opens, as on main. Returns a canceller. */
+ *  Classic has no rail and loads each page (and its reads) only when it opens, as on main. Returns
+ *  a canceller. */
 export function preloadRailPagesInRedesign(): () => void {
   let cancel: (() => void) | undefined
 

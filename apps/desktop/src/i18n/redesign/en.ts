@@ -108,8 +108,6 @@ export const enRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      'Another Hermes installation is using this agent. Both installations share its settings and data, so changes can conflict. You can continue, or close the other installation before making changes.',
     errors: {
       gatewayAuthFailed:
         'This Hermes no longer accepts your saved sign-in. Open Machines and sign in again (or paste a new access token), then retry.'
@@ -225,13 +223,18 @@ export const enRedesign: RedesignOverlay = {
       }
     },
     backup: {
+      pitchPoints: [
+        'Always on: your agents keep working, answering and running routines when this computer is asleep or off.',
+        'Seamless on the mobile app: chat with the same agents, history included, from your phone.',
+        'Same agents everywhere: Desktop, web and mobile all talk to one place.',
+        "Your computer stays as it is: this copies your agents, it doesn't move them away."
+      ],
+      botNote: agent =>
+        `Messaging bots (Telegram, Discord…) arrive switched off on ${agent} and routines arrive paused, so this computer keeps answering. Sign-ins stay here: sign in again there.`,
       backupHelp:
         'One file with everything: every agent, settings, memory, skills, routines, chat history and keys. Keep it private.',
-      replaces: ['Memory', 'Persona', 'Skills', 'Conversations', 'Routines', 'Settings', 'API keys and logins'],
-      gatewayDown: agent =>
-        `The files arrived, but ${agent} did not start again, so its bots and routines are not running. Restart it from the Hermes Cloud portal, or run \`hermes gateway start\` on it.`,
       routinesPaused: (count, agent) =>
-        `${count} ${count === 1 ? 'routine' : 'routines'} came over paused on ${agent}, so each still runs only here. When you're ready, move them on the Routines page: pause here, resume there.`
+        `${count} ${count === 1 ? 'routine' : 'routines'} arrived paused on ${agent}, so each still runs only here. When you're ready, move them on the Routines page: pause here, resume there.`
     },
     vault: {
       otpHint:
@@ -694,6 +697,8 @@ export const enRedesign: RedesignOverlay = {
       grouping: 'Machine & agent',
       aliasHint: 'Display name only; machine and agent names stay unchanged.'
     },
+    hidePinnedDetails: 'Hide agent and machine',
+    showPinnedDetails: 'Show agent and machine',
     profileRail: 'Agent rail',
     nav: {
       cron: 'Routines',
@@ -747,6 +752,9 @@ export const enRedesign: RedesignOverlay = {
     ],
     voiceEngineChained: 'Speech-to-text + agent voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to the agent)',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to the agent)',
+    voiceEngineGrokLive: 'Grok Voice (full-duplex, delegates to the agent)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (full-duplex, delegates to the agent)',
     commandDescs: {
       '/export': 'Export an agent (settings, skills, theme) to a shareable archive',
       '/import': 'Import an agent archive as a new agent',
@@ -836,7 +844,11 @@ export const enRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: 'Removed machine',
     terminalGatewayRemovedBody: "The machine this terminal ran on was removed, so it can't reopen. Close this tab.",
-    terminalGatewayNoShellBody: "This machine has no shell access, so this terminal can't reopen. Close this tab."
+    terminalGatewayNoShellBody: "This machine has no shell access, so this terminal can't reopen. Close this tab.",
+    terminalGatewayTooOldBody:
+      "This machine's Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.",
+    terminalGatewayUnresolvedBody:
+      "Desktop couldn't load its saved machines, so this terminal can't open yet. It opens once they load."
   },
   preview: {
     saveScopeChanged: 'Switch back to the original connection and agent to save this draft.',
@@ -961,7 +973,8 @@ export const enRedesign: RedesignOverlay = {
     cwdStagedMessage: 'Restart the desktop backend to apply cwd changes to this active chat.',
     sessionExported: 'Chat exported',
     sessionExportFailed: 'Could not export chat',
-    sessionOpenFailed: "Couldn't open this chat"
+    sessionOpenFailed: "Couldn't open this chat",
+    sessionReconnectFailed: "Couldn't reconnect to this chat"
   },
   tips: {
     items: {

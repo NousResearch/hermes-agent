@@ -458,16 +458,16 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
         log: () => undefined
       })
 
-    // Inject EACCES only for namedUnit writes on the first two attempts (works identically under root or non-root runners).
+    // Fail publication of this unit only, independent of runner permissions.
     let failUnitWrite = true
-    const origWriteFile = fs.promises.writeFile.bind(fs.promises)
-    const writeSpy = vi.spyOn(fs.promises, 'writeFile').mockImplementation(((file, data, options) => {
-      if (failUnitWrite && String(file) === namedUnit) {
+    const rename = fs.promises.rename.bind(fs.promises)
+    const writeSpy = vi.spyOn(fs.promises, 'rename').mockImplementation((from, to) => {
+      if (failUnitWrite && String(to) === namedUnit) {
         return Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
       }
 
-      return origWriteFile(file, data, options)
-    }) as typeof fs.promises.writeFile)
+      return rename(from, to)
+    })
 
     try {
       // Attempt 1: deletes old versioned AppImage, then real gateway unit rewrite fails BEFORE marker activation!

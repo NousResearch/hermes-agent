@@ -144,11 +144,13 @@ test('Portal Redesign About page shows backend update track across tracks and th
           currentPayload = next
         },
         'Check for updates',
+        // The redesign lists the host as one machine row (version · status); its track is the
+        // Advanced channel row, so each check is read back from the version it reports.
         {
-          ahead: 'v0.23.6+5 · The backend is ahead of the latest release (Stable v0.23.6)',
-          main: 'v0.23.6+5 · The backend is running the latest version (main)',
-          canary: 'v0.24.0 · The backend is running the latest version (Canary v0.24.0)',
-          legacy: 'v0.21.0 · The backend is running the latest version · Last checked'
+          ahead: 'v0.23.6+5 · Up to date',
+          main: 'v0.23.6+5 · Up to date',
+          canary: 'v0.24.0 · Up to date',
+          legacy: 'v0.21.0 · Up to date'
         },
         'portal'
       )
@@ -231,7 +233,7 @@ test('Webapp About page switches remote backend between Every commit, Canary, an
       })
 
       await openAboutPage(page, webappLaunchLink(sandbox))
-      await expect(page.getByText('Update channel')).toBeVisible({ timeout: 60_000 })
+      await expect(page.getByText('Update channel', { exact: true })).toBeVisible({ timeout: 60_000 })
       await expect(page.getByRole('button', { name: 'Every commit' })).toHaveAttribute('aria-pressed', 'true')
 
       // Switch to Canary — applies directly with no confirmation modal.
@@ -239,18 +241,19 @@ test('Webapp About page switches remote backend between Every commit, Canary, an
       await expect(page.getByRole('button', { name: 'Canary' })).toHaveAttribute('aria-pressed', 'true', {
         timeout: 30_000
       })
-      await expect(page.getByText('Canary v0.24.0', { exact: false })).toBeVisible({ timeout: 30_000 })
+      // The host's row follows the version its backend reports on the new channel.
+      await expect(page.getByText('v0.24.0 · Up to date', { exact: false })).toBeVisible({ timeout: 30_000 })
       expect(postedChannels).toEqual(['canary'])
       await maybeShot(page, 'channel-switch-canary-dark')
 
-      // Switch to Stable releases — confirms first, then persists and updates the track line.
+      // Switch to Stable releases — confirms first, then persists and updates the row.
       await page.getByRole('button', { name: 'Stable releases' }).click()
       await expect(page.getByRole('button', { name: 'Switch to stable' })).toBeVisible({ timeout: 15_000 })
       await page.getByRole('button', { name: 'Switch to stable' }).click()
       await expect(page.getByRole('button', { name: 'Stable releases' })).toHaveAttribute('aria-pressed', 'true', {
         timeout: 30_000
       })
-      await expect(page.getByText('Stable v0.23.6', { exact: false })).toBeVisible({ timeout: 30_000 })
+      await expect(page.getByText('v0.23.6+5 · Up to date', { exact: false })).toBeVisible({ timeout: 30_000 })
       expect(postedChannels).toEqual(['canary', 'stable'])
     } finally {
       await context.close()

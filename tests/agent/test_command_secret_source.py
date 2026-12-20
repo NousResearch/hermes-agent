@@ -160,6 +160,8 @@ def test_parse_dotenv_map_delegates_to_dotenv_parser_without_var_expansion(caplo
         "GOOD": "ok",
         "AFTER": "kept",
     }
+    # A quoted name can carry a trailing newline; that is not an env name.
+    assert _parse_dotenv_map("'NAME\n'=value\nB=1\n") == {"B": "1"}
 
 
 # ---------------------------------------------------------------------------

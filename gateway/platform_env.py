@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from gateway.config import GatewayConfig, HomeChannel, Platform, PlatformConfig, _getenv_str
-from utils.env import is_truthy_value
 
 # Logger name parity with the origin module: records stay under "gateway.config".
 logger = logging.getLogger("gateway.config")
@@ -49,10 +48,6 @@ def strip_slash(value: str) -> str:
 
 def strip_lower(value: str) -> str:
     return value.strip().lower()
-
-
-def truthy_token(value: str) -> bool:
-    return is_truthy_value(value)
 
 
 def mention_patterns(value: str) -> Any:

@@ -11,11 +11,11 @@ import { renderComposerQueueSlot } from './queue-slot'
 
 afterEach(() => { cleanup(); $queuedPromptsBySession.set({}); localStorage.clear() })
 
-function renderSlot(
+function makeInputs(
   request = vi.fn(async () => ({})),
   overrides: Partial<Parameters<typeof renderComposerQueueSlot>[0]> = {}
 ) {
-  const inputs = {
+  return {
     activeQueueSessionKey: 'stored',
     beginQueuedEdit: vi.fn(),
     busy: true,
@@ -31,14 +31,25 @@ function renderSlot(
     t: en,
     ...overrides
   }
+}
 
-  render(
+function renderSlot(
+  request = vi.fn(async () => ({})),
+  overrides: Partial<Parameters<typeof renderComposerQueueSlot>[0]> = {}
+) {
+  const inputs = makeInputs(request, overrides)
+  const wrap = (next: Parameters<typeof renderComposerQueueSlot>[0]) => (
     <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
-      {renderComposerQueueSlot(inputs)}
+      {renderComposerQueueSlot(next)}
     </I18nProvider>
   )
+  const view = render(wrap(inputs))
 
-  return inputs
+  return {
+    ...inputs,
+    rerender: (next: Partial<Parameters<typeof renderComposerQueueSlot>[0]> = {}) =>
+      view.rerender(wrap({ ...inputs, queuedPrompts: getQueuedPrompts('stored'), ...next }))
+  }
 }
 
 async function expand() {
@@ -60,6 +71,168 @@ const labels = (row: ReturnType<typeof within>) =>
     .queryAllByRole('button')
     .map((button: HTMLElement) => button.getAttribute('aria-label'))
     .filter(Boolean)
+
+const EXPIRED_HOLD = { first_detected_at: 10, check_deadline_at: 40, remaining_s: 0 }
+
+it('keeps queued follow-ups cancellable without exposing the detached batch', async () => {
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'head', status: 'unknown', user: 'running', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'sibling', status: 'unknown', user: 'also running', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'later', status: 'queued', user: 'follow-up', controls: ['steer', 'replace'] }
+  ])
+  const request = vi.fn(async () => ({ status: 'unverified' }))
+  const inputs = renderSlot(request)
+
+  expect(screen.getAllByRole('button', { name: en.composer.workerCheckAgain })).toHaveLength(1)
+  expect(screen.getByRole('button', { name: en.composer.queued(1) })).toBeTruthy()
+  expect(screen.queryByText(en.composer.queueLostNote)).toBeNull()
+  expect(screen.queryByText(en.composer.queueLostDiscard)).toBeNull()
+  expect(screen.queryByText('running')).toBeNull()
+  expect(screen.queryByText('also running')).toBeNull()
+
+  await expand()
+  expect(screen.getByText('follow-up')).toBeTruthy()
+  expect(screen.queryByText('running')).toBeNull()
+  expect(screen.queryByText('also running')).toBeNull()
+  expect(screen.queryByText(en.composer.queueLostNote)).toBeNull()
+  expect(screen.queryByRole('button', { name: en.composer.queueLostDiscard })).toBeNull()
+  expect(screen.queryByRole('button', { name: en.composer.queueResume })).toBeNull()
+
+  const deleteButtons = screen.getAllByRole('button', { name: en.composer.queueDelete })
+  expect(deleteButtons).toHaveLength(1)
+
+  fireEvent.click(screen.getByRole('button', { name: en.composer.queueEdit }))
+  expect(inputs.beginQueuedEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 'later', serverStatus: 'queued' }))
+
+  fireEvent.click(deleteButtons[0]!)
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenCalledWith('prompt.cancel', { session_id: 'runtime-1', admission_id: 'later' })
+  )
+  expect(request).not.toHaveBeenCalledWith('prompt.resolve_unknown', expect.anything())
+
+  fireEvent.click(screen.getByRole('button', { name: en.composer.workerCheckAgain }))
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenCalledWith('prompt.recheck_detached_hold', {
+      session_id: 'runtime-1',
+      admission_id: 'head'
+    })
+  )
+})
+
+it('guards held-only, empty, missing-key, reordered, unheld-lost, local, and loading slots', async () => {
+  expect(renderComposerQueueSlot(makeInputs())).toBeNull()
+
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'head', status: 'unknown', user: 'running', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'sibling', status: 'unknown', user: 'also running', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'pre-later', status: 'queued', user: 'pre-follow-up' }
+  ])
+  expect(renderComposerQueueSlot(makeInputs(undefined, { activeQueueSessionKey: null }))).toBeNull()
+
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'head', status: 'unknown', user: 'running', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'sibling', status: 'unknown', user: 'also running', detached_hold: EXPIRED_HOLD }
+  ])
+
+  const heldOnly = renderSlot()
+  expect(screen.getByRole('button', { name: en.composer.workerCheckAgain })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /queued/i })).toBeNull()
+  expect(screen.queryByRole('button', { name: en.composer.queueLostDiscard })).toBeNull()
+
+  // Follow-up before a held batch, plus parked state: held entries stay out of the count and Resume leaves them alone.
+  const request = vi.fn(async () => ({}))
+  const drainNextQueued = vi.fn(async () => undefined)
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'later', status: 'queued', user: 'follow-up' },
+    { admission_id: 'head', status: 'unknown', user: 'running', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'sibling', status: 'unknown', user: 'also running', detached_hold: EXPIRED_HOLD }
+  ])
+  heldOnly.rerender({ busy: false, drainNextQueued, gateway: { request } as unknown as HermesGateway, queueParked: true })
+  expect(screen.getByRole('button', { name: en.composer.workerCheckAgain })).toBeTruthy()
+  expect(screen.getByRole('button', { name: en.composer.queuedPaused(1) })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: en.composer.queueResume }))
+  await vi.waitFor(() => expect(drainNextQueued).toHaveBeenCalledTimes(1))
+  expect(request).not.toHaveBeenCalledWith('prompt.resolve_unknown', expect.anything())
+
+  // An unheld unknown row remains discardable without exposing the held row.
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'head', status: 'unknown', user: 'running', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'lost', status: 'unknown', user: 'actually lost' }
+  ])
+  heldOnly.rerender({ gateway: { request } as unknown as HermesGateway, queueParked: false })
+  expect(screen.getByRole('button', { name: en.composer.queuedPaused(1) })).toBeTruthy()
+  expect(screen.getByText('actually lost')).toBeTruthy()
+  expect(screen.queryByText('running')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: en.composer.queueLostDiscard }))
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenCalledWith('prompt.resolve_unknown', { session_id: 'runtime-1', admission_id: 'lost' })
+  )
+
+  // Deleting a local row removes only that local row and keeps held server entries intact.
+  cleanup()
+  request.mockClear()
+  $queuedPromptsBySession.set({})
+  localStorage.clear()
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'head', status: 'unknown', user: 'running', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'later', status: 'queued', user: 'follow-up' }
+  ])
+  enqueueQueuedPrompt('stored', { text: 'local note', attachments: [] })
+  renderSlot(request, { sessionLoading: true })
+  expect((screen.getByRole('button', { name: en.composer.workerCheckAgain }) as HTMLButtonElement).disabled).toBe(true)
+  await expand()
+  fireEvent.click(rowButtons('follow-up').getByRole('button', { name: en.composer.queueDelete }))
+  expect(request).not.toHaveBeenCalled()
+  fireEvent.click(rowButtons('local note').getByRole('button', { name: en.composer.queueDelete }))
+  expect(getQueuedPrompts('stored').map(entry => entry.id)).toEqual(['head', 'later'])
+})
+
+it('preserves pause and queue panel state when the sibling appears or clears', async () => {
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'head', status: 'unknown', user: 'running', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'later', status: 'queued', user: 'follow-up' }
+  ])
+  const slot = renderSlot()
+
+  fireEvent.click(screen.getByRole('button', { name: en.composer.workerLeavePaused }))
+  expect(screen.getByRole('button', { name: /Chat paused.*Expand/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: en.composer.workerCheckAgain })).toBeNull()
+  await expand()
+  expect(screen.getByText('follow-up')).toBeTruthy()
+
+  // Removing and re-adding a follow-up keeps the pause row mounted while resetting
+  // the emptied queue panel back to collapsed.
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'head', status: 'unknown', user: 'running', detached_hold: EXPIRED_HOLD }
+  ])
+  slot.rerender()
+  expect(screen.getByRole('button', { name: /Chat paused.*Expand/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /queued/i })).toBeNull()
+
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'head', status: 'unknown', user: 'running', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'later-2', status: 'queued', user: 'second follow-up' }
+  ])
+  slot.rerender()
+  expect(screen.getByRole('button', { name: /Chat paused.*Expand/ })).toBeTruthy()
+  expect(screen.queryByText('second follow-up')).toBeNull()
+
+  // Lifting and re-applying a hold must not remount the expanded queue panel.
+  await expand()
+  expect(screen.getByText('second follow-up')).toBeTruthy()
+  reconcilePendingSubmissions('stored', [{ admission_id: 'later-2', status: 'queued', user: 'second follow-up' }])
+  slot.rerender()
+  expect(screen.queryByRole('button', { name: /Chat paused.*Expand/ })).toBeNull()
+  expect(screen.getByText('second follow-up')).toBeTruthy()
+
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'head-2', status: 'unknown', user: 'running again', detached_hold: EXPIRED_HOLD },
+    { admission_id: 'later-2', status: 'queued', user: 'second follow-up' }
+  ])
+  slot.rerender()
+  expect(screen.getByRole('button', { name: en.composer.workerCheckAgain })).toBeTruthy()
+  expect(screen.getByText('second follow-up')).toBeTruthy()
+})
 
 it('Delete on a server-queued card cancels its admission at the authority', async () => {
   reconcilePendingSubmissions('stored', [{ admission_id: 'adm-1', status: 'queued', user: 'later please' }])

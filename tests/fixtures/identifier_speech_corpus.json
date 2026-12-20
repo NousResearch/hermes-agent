@@ -15,6 +15,8 @@
     ["Email me at user@example.com.", [], ["user@example.com"]],
     ["COVID-19 and well-known facts stay.", [], ["COVID-19", "well-known"]],
     ["Due 2026/06/02 and status N/A here.", [], ["2026/06/02", "N/A"]],
-    ["The final score was 3:2.", [], ["3:2"]]
+    ["The final score was 3:2.", [], ["3:2"]],
+    ["Call 941-555-8319 or 1-800-555-3135.", [], ["941-555-8319", "1-800-555-3135"]],
+    ["Call 941.555.8319.", [], ["941.555.8319"]]
   ]
 }

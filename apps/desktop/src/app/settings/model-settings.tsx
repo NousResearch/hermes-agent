@@ -35,8 +35,14 @@ import type {
 import { useI18n } from '@/i18n'
 import { isCodeSkewRestartRequired } from '@/lib/code-skew-error'
 import { AlertTriangle, Cpu, Loader2 } from '@/lib/icons'
-import { catalogProviderMatches, connectableInProviders, findCatalogProvider } from '@/lib/model-options'
+import {
+  catalogProviderMatches,
+  connectableInProviders,
+  findCatalogProvider,
+  persistentReasoningOffered
+} from '@/lib/model-options'
 import { composerServiceTier } from '@/lib/model-status-label'
+import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 import { setMainModelAssignment } from '@/store/model-assignment'
@@ -441,6 +447,14 @@ interface MainModelDefaultsProps {
   unifiedLayout?: boolean
 }
 
+function mainEffortSelection(raw: string, persistentOffered: boolean) {
+  if (raw === 'persistent' && !persistentOffered) {
+    return ''
+  }
+
+  return raw === 'false' || raw === 'disabled' ? 'none' : raw || DEFAULT_REASONING_EFFORT
+}
+
 function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, unifiedLayout }: MainModelDefaultsProps) {
   const { t } = useI18n()
   const m = t.settings.model
@@ -454,6 +468,11 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
     return row?.capabilities?.[mainModel.model]
   }, [providers, mainModel])
 
+  const mainPersistent = persistentReasoningOffered(
+    findCatalogProvider(providers, mainModel.provider)?.capabilities,
+    mainModel.model
+  )
+
   const reasoningSupported = mainCaps?.reasoning ?? true
   const fastSupported = mainCaps?.fast ?? false
   const ultrafastSupported = mainCaps?.ultrafast ?? false
@@ -464,7 +483,7 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
     .trim()
     .toLowerCase()
 
-  const effortValue = rawEffort === 'false' || rawEffort === 'disabled' ? 'none' : rawEffort || DEFAULT_REASONING_EFFORT
+  const effortValue = mainEffortSelection(rawEffort, mainPersistent)
 
   // One profile-default speed: Standard, Fast (Priority) or Ultrafast. Ultrafast
   // only shows as a choice on models that offer it.
@@ -483,10 +502,10 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
           action={
             <Select onValueChange={value => void onChange('agent.reasoning_effort', value)} value={effortValue}>
               <SelectTrigger aria-label={m.reasoning} className={cn('min-w-28', CONTROL_TEXT)}>
-                <SelectValue />
+                <SelectValue placeholder={t.shell.modelOptions.persistent} />
               </SelectTrigger>
               <SelectContent>
-                {REASONING_EFFORT_VALUES.map(value => (
+                {offeredEfforts(REASONING_EFFORT_VALUES, mainPersistent).map(value => (
                   <SelectItem key={value} value={value}>
                     {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
                   </SelectItem>
@@ -722,7 +741,7 @@ function AuxiliaryModelsSection({
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value="__inherit__">{m.inheritMainEffort}</SelectItem>
-                              {REASONING_EFFORT_VALUES.map(value => (
+                              {offeredEfforts(REASONING_EFFORT_VALUES, false).map(value => (
                                 <SelectItem key={value} value={value}>
                                   {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
                                 </SelectItem>
@@ -730,16 +749,16 @@ function AuxiliaryModelsSection({
                             </SelectContent>
                           </Select>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <Button onClick={() => onSetEditing(null)} size="sm" variant="ghost">
+                            {t.common.cancel}
+                          </Button>
                           <Button
                             disabled={!auxDraft.provider || !auxDraft.model || applying}
                             onClick={() => onApplyDraft(meta.key)}
                             size="sm"
                           >
                             {applying ? m.applying : t.common.apply}
-                          </Button>
-                          <Button onClick={() => onSetEditing(null)} size="sm" variant="ghost">
-                            {t.common.cancel}
                           </Button>
                         </div>
                       </div>
@@ -1404,7 +1423,7 @@ export function ModelSettings({
         current?.provider && current.provider !== 'auto' ? current.provider : (mainModel?.provider ?? '')
 
       const initialModel = current?.model || mainModel?.model || ''
-      const initialReasoningEffort = current?.reasoning_effort ?? '__inherit__'
+      const initialReasoningEffort = current?.reasoning_effort === 'persistent' ? '__inherit__' : (current?.reasoning_effort ?? '__inherit__')
       setAuxDraft({ provider: initialProvider, model: initialModel, reasoningEffort: initialReasoningEffort })
       setEditingAuxTask(task)
     },

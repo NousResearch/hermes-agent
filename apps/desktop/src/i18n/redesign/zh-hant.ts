@@ -48,8 +48,6 @@ export const zhHantRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      '另一個 Hermes 安裝實例正在使用此智慧體。兩個實例共用此智慧體的設定和資料，因此變更可能發生衝突。你可以繼續使用，也可以在變更前關閉另一個實例。',
     errors: {
       gatewayAuthFailed:
         '此 Hermes 不再接受你儲存的登入資訊。請開啟「機器」並重新登入（或貼上新的存取權杖），然後重試。'
@@ -360,7 +358,7 @@ export const zhHantRedesign: RedesignOverlay = {
       'delegation.maxConcurrentChildren': '平行子智慧體',
       'delegation.childTimeoutSeconds': '子智慧體逾時',
       'delegation.reasoningEffort': '子智慧體推理強度',
-      'voice.voiceChatMode': '語音對話模式'
+      'voice.voiceChatMode': '通話類型'
     },
     fieldDescriptions: {
       'browser.useRealProfile':
@@ -600,6 +598,8 @@ export const zhHantRedesign: RedesignOverlay = {
       grouping: '機器與智慧體',
       aliasHint: '僅變更顯示名稱；機器和智慧體名稱維持不變。'
     },
+    hidePinnedDetails: '隱藏智慧體與機器',
+    showPinnedDetails: '顯示智慧體與機器',
     profileRail: '智慧體列',
     nav: {
       cron: '例行任務',
@@ -749,6 +749,9 @@ export const zhHantRedesign: RedesignOverlay = {
     terminalGatewayRemoved: '已移除的機器',
     terminalGatewayRemovedBody: '此終端機所在的機器已被移除，無法重新開啟。請關閉此分頁。',
     terminalGatewayNoShellBody: '此機器不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
+    terminalGatewayTooOldBody:
+      '此機器上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
+    terminalGatewayUnresolvedBody: 'Desktop 無法載入已儲存的機器，此終端機暫時無法開啟。載入完成後會自動開啟。',
     addToChat: '新增至對話'
   },
   preview: {
@@ -906,7 +909,8 @@ export const zhHantRedesign: RedesignOverlay = {
     cwdStagedMessage: '重新啟動桌面後端後，工作目錄變更才會套用至此作用中對話。',
     sessionExported: '對話已匯出',
     sessionExportFailed: '無法匯出對話',
-    sessionOpenFailed: '無法開啟此對話'
+    sessionOpenFailed: '無法開啟此對話',
+    sessionReconnectFailed: '無法重新連線至此對話'
   },
   tips: {
     items: {

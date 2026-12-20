@@ -37,6 +37,13 @@ it leaks as literal `?[K` under prompt_toolkit's `patch_stdout`; space-pad inste
 `f"\r{line}{' ' * pad}"`. Wrapper CLIs extend via the protected hooks in `cli_tui_mixin.py`
 (`apps/docs/content/en/developer-guide/extending-the-cli.md`), not by overriding `run()`.
 
+## Webapp startup and Cloud sign-in
+
+**Warm-pool claims bypass interactive sign-in and do not rerun `web_server_app.http_lifespan`.**
+When adding owner-dependent work to either path, share it with `gateway/pool_claim/apply.py`.
+Verify the effect before opening a page that could trigger it (e.g. Machines). See
+`gateway/AGENTS.md` § Gateway lifecycle and `tests/gateway/test_pool_claim_lifecycle.py`.
+
 ## Slash command registry (`hermes_cli/commands.py`)
 
 `COMMAND_REGISTRY` (list of `CommandDef`) is the single source; everything derives from it: CLI

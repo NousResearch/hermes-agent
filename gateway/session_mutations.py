@@ -9,6 +9,7 @@ import logging
 from contextlib import nullcontext
 from functools import partial
 
+from gateway.session_messaging_compress import is_chat_compress
 from gateway.session_messaging_picks import CHAT_PICKS, is_chat_pick
 from gateway.session_persistence import authority_persistence, owner_rule
 from gateway.user_device_bridge import release_session_devices
@@ -100,15 +101,16 @@ def _owner_ref(authority, ref, params):
     Gating only ``delete`` answered rename/archive of a compressed conversation with
     ``storage_unavailable`` (#134889 LC-22, as LC-12 on resume).
 
-    A transcript- or policy-changing operation (rewind, reset, compress, a policy pick) keeps the
-    listed id: its busy gate, generation fence and eviction are keyed by the session it writes, so
-    authorizing it on the owner while writing the segment would bypass the owner's FIFO. A segment
-    of a live owner therefore stays a named refusal for those, as on main. A delete of a messaging
-    conversation's later compression segment, or a model/reasoning pick on it, resolves to its
-    lineage root, where its lane's session lives (``messaging_owner_ref``, as resume does)."""
-    if params.get('operation') in CHAT_PICKS:
-        # A messaging chat's picks are its lane's (route-keyed) overrides: a compression segment names
-        # the lineage root its lane is mounted on. Any other row keeps its id.
+    A transcript- or policy-changing operation on a LOCAL session (rewind, reset, compress, a
+    policy pick) keeps the listed id: its busy gate, generation fence and eviction are keyed by
+    the session it writes, so authorizing it on the owner while writing the segment would bypass
+    the owner's FIFO. A segment of a live local owner therefore stays a named refusal for those,
+    as on main. A delete of a messaging conversation's later compression segment, or a viewer
+    model/reasoning pick or ``/compress`` on it, resolves to its lineage root, where its lane's
+    session lives (``messaging_owner_ref``, as resume does)."""
+    if params.get('operation') in CHAT_PICKS or params.get('operation') == 'compress':
+        # A messaging chat's picks and /compress target its lane's mount (its lineage root): a
+        # compression segment names that root. Any other row (e.g. LOCAL) keeps its id.
         from gateway.session_route_recovery import messaging_owner_ref
         return messaging_owner_ref(authority, ref)
     if params.get('operation') not in _OWNER_AUTHORIZED:
@@ -126,8 +128,84 @@ async def mutate_session(authority, actor, ref, params):
     authority._require_admission_open()
     # A request socket can disappear while its writer is inside to_thread. The owner task keeps
     # the session gate until commit AND publication finish, and retirement joins that same task.
-    task = track_mutation(authority, _owned_mutation(authority, actor, ref, params))
+    task = track_mutation(authority, _owned_mutation_and_rehome(authority, actor, ref, params))
     return await asyncio.shield(task)
+
+
+async def _owned_mutation_and_rehome(authority, actor, ref, params):
+    # One tracked, shielded task: a cancelled request cannot commit the assignment and skip the move.
+    if not _assigns_project(params):
+        return await _owned_mutation(authority, actor, ref, params)
+    owner = _owner_ref(authority, ref, params)
+    live = authority.sessions.get(owner.session_id)
+    if live is None:
+        result = await _owned_mutation(authority, actor, ref, params)
+        # The membership write's read gate may have mounted the row; repair under its lock then.
+        live = authority.sessions.get(owner.session_id)
+        async with live.mutation_lock if live is not None else nullcontext():
+            repaired = await _rehome_gone_workspace(authority, actor, ref, owner, params, result)
+    else:
+        # The membership write and its repair share the session's mutation lock: no other write
+        # lands between them, and the repair reads the membership that write left behind.
+        async with live.mutation_lock:
+            result = await _mutate_session(authority, actor, ref, params, owner=owner)
+            repaired = await _rehome_gone_workspace(authority, actor, ref, owner, params, result)
+    if repaired is not result and live is not None:
+        authority._schedule(owner)  # the workspace move published a new frozen policy
+    return repaired
+
+
+def _assigns_project(params):
+    payload = params.get('payload')
+    return (params.get('operation') == 'sidebar' and isinstance(payload, dict)
+            and 'project_membership' in payload)
+
+
+async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
+    """Filing a chat whose working folder is gone in a project also moves it into that project's
+    folder. Such a chat refuses every turn, and its refusal names Move to project as the way out,
+    but a project assignment is membership metadata only, so the chat stayed bricked after the move
+    (a project folder renamed outside Hermes). A chat whose folder still exists keeps it.
+
+    The folder is the chat's CURRENT project's, read from the same row snapshot as the revision the
+    move is fenced on, never the request's target: an exact retry of an older assignment (A, after a
+    later move to B) replays its stored receipt and must not move the chat into A's folder while the
+    sidebar shows B. The caller holds the owner's mutation lock (when the session is live); the
+    revision fence still refuses the move if any write landed after that snapshot. Returns *result*,
+    or *result* with the post-repair revision when the move committed.
+    """
+    from gateway.session_policy import restore_policy, workspace_ready
+    from hermes_cli.projects_db import active_project_primary_path
+    store = authority_persistence(authority)
+    row = await asyncio.to_thread(store.sessions.get, owner.session_id)
+    project_id = getattr(row, 'project_id', None)
+    if not project_id:
+        return result  # the chat is in no project now (a later removal won): nothing to re-home into
+    try:
+        receipt = await asyncio.to_thread(store.bindings.receipt, owner.session_id)
+    except AuthorityRefusal:
+        return result  # no frozen policy (a messaging chat): nothing to re-home
+    if workspace_ready(restore_policy(receipt.policy)):
+        return result
+    folder = await asyncio.to_thread(active_project_primary_path, store.scope.profile_dir, project_id)
+    if folder is None:
+        return result
+    move = {'session_id': owner.session_id,
+            'request_id': f"{params['request_id']}:workspace:{row.runtime_revision}",
+            'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
+            'operation': 'workspace', 'payload': {'cwd': folder}}
+    try:
+        await _mutate_session(authority, actor, owner, move, owner=owner)
+    except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
+        # The assignment stands; the chat keeps its refusal, which still names the way out.
+        logger.warning('Moving session %s into project folder %s refused: %s', owner.session_id, folder,
+                       getattr(exc, 'reason', exc))
+        return result
+    # The client fences its next write on the revision it is answered with: the post-repair one.
+    current = await asyncio.to_thread(store.sessions.get, ref.session_id)
+    if current is None or not isinstance(result, dict):
+        return result
+    return {**result, 'revision': current.runtime_revision, 'execution_generation': current.runtime_generation}
 
 
 async def _owned_mutation(authority, actor, ref, params):
@@ -141,9 +219,10 @@ async def _owned_mutation(authority, actor, ref, params):
     # Prepared policy/route publication is inseparable from its durable commit
     # for admission and claim: neither may observe a half-published policy.
     if params.get('operation') == 'compress':
-        # The summarization (an LLM call) runs outside the session gate, so a submit or metadata
-        # edit is not parked behind it; the commit is revision/generation-fenced against anything
-        # that lands meanwhile. Claims wait on ``claim_gate``, so no turn runs under it.
+        # LOCAL summarization (an LLM call) runs outside the session gate, so a submit or metadata
+        # edit is not parked behind it; the commit is revision/generation-fenced under ``commit_lock``.
+        # Messaging /compress holds ``commit_lock`` across its write because its transcript rewrite
+        # cannot be rolled back before ``commit_chat_pick``. Claims wait on ``claim_gate`` either way.
         async with live.claim_gate:
             result = await _mutate_session(authority, actor, ref, params, commit_lock=live.mutation_lock, owner=owner)
     else:
@@ -158,7 +237,9 @@ async def _owned_mutation(authority, actor, ref, params):
                 from gateway.session_deferred_pick import defer_pick
                 # Its own BEGIN IMMEDIATE: off the loop, like the receipt commit.
                 return await asyncio.to_thread(defer_pick, authority, actor, ref, params)
-    if params.get('operation') in {*_POLICY, 'compress', 'reset'} and not is_chat_pick(live, params['operation']):
+    if (params.get('operation') in {*_POLICY, 'compress', 'reset'}
+            and not is_chat_pick(live, params['operation'])
+            and not is_chat_compress(live, params['operation'])):
         authority._schedule(ref)
     return result
 
@@ -198,6 +279,11 @@ async def _mutate_session(authority, actor, ref, params, *, commit_lock=None, ow
         # No frozen policy to commit into: the chat's own /model and /reasoning override (#141152).
         from gateway.session_messaging_picks import apply_chat_pick
         return await apply_chat_pick(authority, ref, owner or ref, live, params, principal_id=actor.subject)
+    if is_chat_compress(live, operation):
+        # No frozen policy to prepare against: run the chat's own /compress on its lane (#144422).
+        from gateway.session_messaging_compress import apply_chat_compress
+        return await apply_chat_compress(
+            authority, ref, owner or ref, live, params, principal_id=actor.subject, commit_lock=commit_lock)
 
     history = None
     if cold_history or operation == 'import':
@@ -267,7 +353,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
     prepared = None
     if operation == 'branch':
         from gateway.session_local_mcp import prepare_branch_editor
-        # Discovery launches the child's servers: the fences (receipt, revision, generation, idle) answer first.
+        # Discovery launches the child's servers: the fences (receipt, revision, generation, no
+        # unknown turn, no compression) answer first.
         prepared, editor_servers = await prepare_branch_editor(authority, ref, editor_servers, prepare_only)
     if operation in {*_POLICY, 'compress'}:
         prepared = await prepare_only()
@@ -313,7 +400,10 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 from gateway.session_onboarding import ending_run_on_delete
                 commit = partial(ending_run_on_delete, store, ref.session_id, commit, persistence=store)
             try:
-                outcome = await asyncio.to_thread(commit)
+                from gateway.session_policy import protect_branch_secrets
+                # Branch publication below is synchronous from the moment the commit returns.
+                with protect_branch_secrets(authority, ref.session_id) if operation == 'branch' else nullcontext():
+                    outcome = await asyncio.to_thread(commit)
                 result, applied = outcome.result, not outcome.replayed
             finally:
                 if operation == 'compress':
@@ -410,9 +500,19 @@ def _project_committed(authority, ref, operation, result):
     if operation in {'reset', 'compress'}:
         from gateway.session_local_recovery import restore_local_session
         restore_local_session(authority, ref.session_id)
+        route = authority.sessions[ref.session_id].route
+        if operation == 'reset':
+            # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
+            from agent.prepared_compaction import forget_for_agent, forget_saved
+            from gateway.run import _cached_agent_for_hygiene
+            forget_for_agent(_cached_agent_for_hygiene(authority.runner, route))
+            # A summary an evicted agent already saved goes too. Agents save on the transcript row they ran
+            # on, the reset's previous target, not on the logical session id.
+            for saved_on in dict.fromkeys((result.get('previous_target_session_id'), ref.session_id)):
+                forget_saved(authority_persistence(authority), saved_on)
         # A session boundary, not a resource evict: memory providers get on_session_end first.
         evict = getattr(authority.runner, '_evict_cached_agent_at_boundary', None) or authority.runner._evict_cached_agent
-        evict(authority.sessions[ref.session_id].route)
+        evict(route)
         # Publish the prepared entry, not just its target ID, so fresh-reset and
         # per-session counters match cold recovery in this process too.
         from gateway.session import SessionEntry

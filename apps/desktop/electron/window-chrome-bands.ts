@@ -32,7 +32,11 @@ interface WindowChromeBandsOptions<W> {
   relayout: (win: W) => void
 }
 
-export function createWindowChromeBands<W extends BandWindow>({ isMac, portal, relayout }: WindowChromeBandsOptions<W>) {
+export function createWindowChromeBands<W extends BandWindow>({
+  isMac,
+  portal,
+  relayout
+}: WindowChromeBandsOptions<W>) {
   let portalShell = portal
   const bandWindows = new Set<W>()
   const classicChromeWindows = new WeakSet<object>()

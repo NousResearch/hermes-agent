@@ -22,13 +22,31 @@ type InterruptReply = 'drain' | 'gone' | 'hang' | 'ok' | 'stale'
 
 const INTERRUPT_REPLIES: Record<InterruptReply, (socket: FixtureSocket, frame: FixtureFrame) => void> = {
   drain: (socket, frame) =>
-    socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: { code: 4009, message: 'draining', data: { reason: 'runtime_draining' } } })),
+    socket.send(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: frame.id,
+        error: { code: 4009, message: 'draining', data: { reason: 'runtime_draining' } }
+      })
+    ),
   gone: (socket, frame) =>
-    socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: { code: 4001, message: 'session not found', data: { reason: 'not_found' } } })),
+    socket.send(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: frame.id,
+        error: { code: 4001, message: 'session not found', data: { reason: 'not_found' } }
+      })
+    ),
   hang: () => undefined,
   ok: (socket, frame) => reply(socket, frame, { ok: true }),
   stale: (socket, frame) =>
-    socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: { code: 4009, message: 'stale', data: { reason: 'stale_generation' } } }))
+    socket.send(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: frame.id,
+        error: { code: 4009, message: 'stale', data: { reason: 'stale_generation' } }
+      })
+    )
 }
 
 async function owner() {
@@ -48,18 +66,22 @@ async function owner() {
         return INTERRUPT_REPLIES[state.interrupt](socket, frame)
       }
 
-      reply(socket, frame, frame.method === 'session.resume'
-        ? {
-            session_id: frame.params.session_id,
-            stored_session_id: frame.params.session_id,
-            revision: 1,
-            execution_generation: state.generation,
-            running: state.running,
-            messages: [],
-            prompts: [],
-            ...(state.profileName ? { info: { profile_name: state.profileName } } : {})
-          }
-        : {})
+      reply(
+        socket,
+        frame,
+        frame.method === 'session.resume'
+          ? {
+              session_id: frame.params.session_id,
+              stored_session_id: frame.params.session_id,
+              revision: 1,
+              execution_generation: state.generation,
+              running: state.running,
+              messages: [],
+              prompts: [],
+              ...(state.profileName ? { info: { profile_name: state.profileName } } : {})
+            }
+          : {}
+      )
     })
     socket.send(readyFrame())
   })
@@ -74,11 +96,19 @@ async function owner() {
     publicUrl: publicUrl(server),
     // An owner event on the live socket, e.g. the `session.info` that reports a turn ended.
     emit(type: string, payload: Record<string, unknown>) {
-      sockets.at(-1)!.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type, session_id: 's', payload } }))
+      sockets
+        .at(-1)!
+        .send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type, session_id: 's', payload } }))
     },
     // Drops the client's socket from the owner side, as a lost connection does.
     async drop(client: HermesGateway) {
-      const closed = new Promise<void>(resolve => client.onState(next => { if (next === 'closed') { resolve() } }))
+      const closed = new Promise<void>(resolve =>
+        client.onState(next => {
+          if (next === 'closed') {
+            resolve()
+          }
+        })
+      )
       sockets.at(-1)!.terminate()
       await closed
     }
@@ -304,7 +334,7 @@ test.each(['', 'work'])(
   }
 )
 
-test('an interrupt that is not a person\'s Stop (a delete, a rewind, /stop, a bot round) is never resent', async () => {
+test("an interrupt that is not a person's Stop (a delete, a rewind, /stop, a bot round) is never resent", async () => {
   const fixture = await owner()
   const client = new HermesGateway()
 
@@ -476,36 +506,39 @@ test.each([
   { info: { execution_generation: 4, running: true }, sent: false },
   { info: { execution_generation: 2, running: false }, sent: true },
   { info: { execution_generation: 3, running: true }, sent: true }
-])("the app's transport retry of a Stop after the reconnect's attach respects the owner's later report %j", async ({ info, sent }) => {
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-  const fixture = await owner()
-  const client = new HermesGateway()
-  client.onAny(() => undefined)
+])(
+  "the app's transport retry of a Stop after the reconnect's attach respects the owner's later report %j",
+  async ({ info, sent }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const fixture = await owner()
+    const client = new HermesGateway()
+    client.onAny(() => undefined)
 
-  try {
-    await client.connect(fixture.nativeUrl)
-    await client.request('session.resume', { session_id: 's' })
-    await fixture.drop(client)
+    try {
+      await client.connect(fixture.nativeUrl)
+      await client.request('session.resume', { session_id: 's' })
+      await fixture.drop(client)
 
-    const params = userStop({ session_id: 's', hold_queue: true })
-    await expect(client.request('session.interrupt', params)).rejects.toThrow()
+      const params = userStop({ session_id: 's', hold_queue: true })
+      await expect(client.request('session.interrupt', params)).rejects.toThrow()
 
-    // The attach finds the clicked run running and resends the buffered Stop: the one valid frame.
-    await client.connect(fixture.nativeUrl)
-    await client.request('session.resume', { session_id: 's' })
-    fixture.emit('session.info', info)
-    await barrier(client)
+      // The attach finds the clicked run running and resends the buffered Stop: the one valid frame.
+      await client.connect(fixture.nativeUrl)
+      await client.request('session.resume', { session_id: 's' })
+      fixture.emit('session.info', info)
+      await barrier(client)
 
-    const retry = client.request('session.interrupt', params)
-    await (sent ? retry : expect(retry).rejects.toThrow('no longer running'))
-    await barrier(client)
+      const retry = client.request('session.interrupt', params)
+      await (sent ? retry : expect(retry).rejects.toThrow('no longer running'))
+      await barrier(client)
 
-    expect(fixture.interrupts()).toHaveLength(sent ? 2 : 1)
-    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('generation 3): accepted')))
-  } finally {
-    await shut(client, fixture.server)
+      expect(fixture.interrupts()).toHaveLength(sent ? 2 : 1)
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('generation 3): accepted')))
+    } finally {
+      await shut(client, fixture.server)
+    }
   }
-})
+)
 
 test('a queue Resume releases the hold of a tile Stop still awaiting its route; a Stop clicked after it holds', async () => {
   const fixture = await owner()
@@ -520,7 +553,10 @@ test('a queue Resume releases the hold of a tile Stop still awaiting its route; 
     const pinned = client.pinRoutedStop(userStop({ session_id: 's', hold_queue: true }), 'research')
     await client.request('prompt.resume_queue', route)
     await client.request('session.interrupt', { ...pinned })
-    await client.request('session.interrupt', client.pinRoutedStop(userStop({ session_id: 's', hold_queue: true }), 'research'))
+    await client.request(
+      'session.interrupt',
+      client.pinRoutedStop(userStop({ session_id: 's', hold_queue: true }), 'research')
+    )
 
     expect(fixture.interrupts()).toEqual([
       { ...route, execution_generation: 3, hold_queue: false },

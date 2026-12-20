@@ -724,23 +724,40 @@ def test_ten_message_bound(store):
     assert decision.reason == "max_messages"
 
 
+@pytest.mark.parametrize("extra", [0, 1, 6])
 def test_prompt_delta_is_bounded_to_max_delta_lines(
-    room_db: tuple[Persistence, dict],
+    room_db: tuple[Persistence, dict], extra: int,
 ):
     db, room = room_db
-    for index in range(30):
+    limit = discussion.MAX_DISCUSSION_DELTA_LINES
+    for index in range(limit + extra):
         _append_user(
             db,
             event_id=f"user-{index}",
             text=f"Message {index}.",
         )
 
-    task = _next_task(room, db)
-    limit = discussion.MAX_DISCUSSION_DELTA_LINES
-    assert task.payload["prompt"].count("User (user):") == limit
-    assert f"Message {29 - limit}." not in task.payload["prompt"]
-    assert f"Message {30 - limit}." in task.payload["prompt"]
-    assert "Message 29." in task.payload["prompt"]
+    prompt = _next_task(room, db).payload["prompt"]
+    assert prompt.count("User (user):") == limit
+    assert prompt.count("Earlier content omitted") == int(extra > 0)
+    assert f"Message {extra}." in prompt
+    assert f"Message {limit + extra - 1}." in prompt
+    if extra:
+        assert "Message 0." not in prompt
+        assert prompt.index("Earlier content omitted") < prompt.index(f"Message {extra}.")
+
+
+def test_prompt_marks_combined_line_and_byte_omissions_once(room_db):
+    db, room = room_db
+    for index in range(discussion.MAX_DISCUSSION_DELTA_LINES - 1):
+        _append_user(db, event_id=f"short-{index}", text="Earlier message")
+    for index in range(2):
+        _append_user(db, event_id=f"long-{index}", text="é" * (discussion.MAX_USER_TEXT_BYTES // 2))
+
+    prompt = _next_task(room, db).payload["prompt"]
+    assert prompt.count("Earlier content omitted") == 1
+    assert prompt.count("User (user):") == 1
+    assert len(prompt.encode("utf-8")) <= driver.MAX_PROMPT_BYTES
 
 
 def test_incomplete_attachment_metadata_is_rejected():

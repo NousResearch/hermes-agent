@@ -1477,6 +1477,7 @@ mod cli_tests {
                 &[
                     "update",
                     "check",
+                    "--allow-unsigned",
                     "--manifest-file",
                     newer.to_str().unwrap(),
                 ],
@@ -1503,6 +1504,7 @@ mod cli_tests {
                 &[
                     "update",
                     "check",
+                    "--allow-unsigned",
                     "--manifest-file",
                     older.to_str().unwrap(),
                 ],
@@ -1516,6 +1518,7 @@ mod cli_tests {
             &[
                 "update",
                 "check",
+                "--allow-unsigned",
                 "--manifest-url",
                 "http://127.0.0.1:9/manifest.json",
             ],
@@ -1578,6 +1581,18 @@ mod cli_tests {
         };
         assert_eq!(signing_key.as_deref(), Some(TEST_SIGNING_KEY));
         assert!(require_signature);
+        assert!(
+            Cli::try_parse_from([
+                "hermes",
+                "update",
+                "check",
+                "--manifest-url",
+                "https://releases.example.invalid/release.json",
+                "--require-signature",
+                "--allow-unsigned",
+            ])
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1586,11 +1601,41 @@ mod cli_tests {
         let path = write_update_manifest(&home, "unsigned.json", &unsigned_update_manifest());
         let path = path.to_str().unwrap();
 
-        let report = decoded(&invoke(&home, &["update", "check", "--manifest-file", path]).await);
+        let rejected = invoke_result(&home, &["update", "check", "--manifest-file", path])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(rejected, hermes_core::HermesError::Config(_)),
+            "{rejected}"
+        );
+
+        let report = decoded(
+            &invoke(
+                &home,
+                &[
+                    "update",
+                    "check",
+                    "--allow-unsigned",
+                    "--manifest-file",
+                    path,
+                ],
+            )
+            .await,
+        );
         assert_eq!(report["signature_status"], "unsigned");
         assert_eq!(report["decision"]["status"], "available");
 
-        let human = invoke_human(&home, &["update", "check", "--manifest-file", path]).await;
+        let human = invoke_human(
+            &home,
+            &[
+                "update",
+                "check",
+                "--allow-unsigned",
+                "--manifest-file",
+                path,
+            ],
+        )
+        .await;
         assert!(human.contains(
             "Warning: release manifest is unsigned; pass --signing-key <hex> to verify Ed25519 signatures."
         ));

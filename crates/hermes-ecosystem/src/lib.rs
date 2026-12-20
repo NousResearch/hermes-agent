@@ -1478,7 +1478,8 @@ mod tests {
     #[tokio::test]
     async fn updater_ssrf_blocks_private_manifest_url_by_default() {
         let checker =
-            UpdateChecker::new(SemVer::new(0, 1, 0), "http://127.0.0.1:9999/release.json");
+            UpdateChecker::new(SemVer::new(0, 1, 0), "http://127.0.0.1:9999/release.json")
+                .with_require_signature(false);
         let err = checker.check().await.unwrap_err();
         assert!(matches!(err, HermesError::Security(_)), "{err:?}");
     }
@@ -1500,7 +1501,8 @@ mod tests {
         .await;
         let checker = UpdateChecker::new(SemVer::new(0, 1, 0), format!("{base}/release.json"))
             .with_allow_private(true)
-            .with_require_https_downloads(true);
+            .with_require_https_downloads(true)
+            .with_require_signature(false);
         let error = checker.check().await.unwrap_err();
         assert!(matches!(error, HermesError::Security(_)), "{error}");
         assert!(error.to_string().contains("refusing non-https url"));
@@ -1509,7 +1511,8 @@ mod tests {
     #[tokio::test]
     async fn require_https_downloads_rejects_plain_remote_http_but_allows_loopback() {
         let checker = UpdateChecker::new(SemVer::new(0, 1, 0), "http://192.0.2.10/release.json")
-            .with_require_https_downloads(true);
+            .with_require_https_downloads(true)
+            .with_require_signature(false);
         let error = checker.check().await.unwrap_err();
         assert!(matches!(error, HermesError::Security(_)), "{error}");
         assert!(
@@ -1541,6 +1544,7 @@ mod tests {
             UpdateChecker::new(SemVer::new(0, 1, 0), format!("{base}/release.json"))
                 .with_allow_private(true)
                 .with_require_https_downloads(true)
+                .with_require_signature(false)
                 .check()
                 .await
                 .unwrap();
@@ -1577,6 +1581,7 @@ mod tests {
         let url = format!("{base}/release.json");
         let upgrade_decision = UpdateChecker::new(SemVer::new(0, 1, 0), &url)
             .with_allow_private(true)
+            .with_require_signature(false)
             .check()
             .await
             .unwrap();
@@ -1584,6 +1589,7 @@ mod tests {
 
         let same_decision = UpdateChecker::new(SemVer::new(0, 2, 0), &url)
             .with_allow_private(true)
+            .with_require_signature(false)
             .check()
             .await
             .unwrap();
@@ -1591,6 +1597,7 @@ mod tests {
 
         let blocked = UpdateChecker::new(SemVer::new(0, 3, 0), &url)
             .with_allow_private(true)
+            .with_require_signature(false)
             .check()
             .await
             .unwrap();
@@ -1605,6 +1612,7 @@ mod tests {
         let allowed_downgrade = UpdateChecker::new(SemVer::new(0, 3, 0), &url)
             .with_allow_private(true)
             .with_allow_downgrade(true)
+            .with_require_signature(false)
             .check()
             .await
             .unwrap();
@@ -1628,7 +1636,8 @@ mod tests {
         let base = serve(app).await;
 
         let checker = UpdateChecker::new(SemVer::new(0, 1, 0), format!("{base}/release.json"))
-            .with_allow_private(true);
+            .with_allow_private(true)
+            .with_require_signature(false);
         let dir = tempdir().unwrap();
 
         // Good SHA-256 stages atomically.
@@ -1677,7 +1686,8 @@ mod tests {
         );
         let base = serve(app).await;
         let checker = UpdateChecker::new(SemVer::new(0, 1, 0), format!("{base}/release.json"))
-            .with_allow_private(true);
+            .with_allow_private(true)
+            .with_require_signature(false);
         let manifest = ReleaseManifest {
             version: SemVer::new(0, 2, 0),
             sha256: "a".repeat(64),

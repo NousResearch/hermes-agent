@@ -822,9 +822,12 @@ pub(crate) enum UpdateCommand {
         /// Trusted 64-character hex Ed25519 public key for release manifest signatures.
         #[arg(long, value_name = "HEX")]
         signing_key: Option<String>,
-        /// Require a valid Ed25519 release manifest signature.
-        #[arg(long, action = ArgAction::SetTrue)]
+        /// Require a valid Ed25519 release manifest signature (the default).
+        #[arg(long, action = ArgAction::SetTrue, conflicts_with = "allow_unsigned")]
         require_signature: bool,
+        /// Explicitly allow unsigned release manifests without a trusted signing key.
+        #[arg(long, action = ArgAction::SetTrue)]
+        allow_unsigned: bool,
     },
 }
 

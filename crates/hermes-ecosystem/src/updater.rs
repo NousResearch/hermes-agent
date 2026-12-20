@@ -313,7 +313,8 @@ impl UpdateChecker {
     /// Construct an update checker anchored at `current_version` and `manifest_url`.
     ///
     /// Defaults to `allow_downgrade = false`, `require_https_downloads = true`,
-    /// and strict public-only SSRF validation.
+    /// `require_signature = true`, and strict public-only SSRF validation. Callers must
+    /// explicitly use [`Self::with_require_signature`] with `false` to accept unsigned manifests.
     pub fn new(current_version: SemVer, manifest_url: impl Into<String>) -> Self {
         Self {
             current_version,
@@ -325,7 +326,7 @@ impl UpdateChecker {
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
             timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
             trusted_public_key: None,
-            require_signature: false,
+            require_signature: true,
         }
     }
 
@@ -340,6 +341,9 @@ impl UpdateChecker {
     }
 
     /// Explicitly require or permit unsigned manifests when no trusted key is configured.
+    ///
+    /// Signatures are required by default; pass `false` to deliberately accept unsigned manifests.
+    /// A configured trusted key still requires a valid signature when this is `false`.
     pub const fn with_require_signature(mut self, require: bool) -> Self {
         self.require_signature = require;
         self
@@ -402,9 +406,9 @@ impl UpdateChecker {
 
     /// Apply the configured trust policy to `manifest`.
     ///
-    /// A configured trusted key always verifies `manifest.signature_ed25519`, even when
-    /// [`Self::with_require_signature`] was not enabled. Without a configured key, a manifest is
-    /// accepted as [`SignatureStatus::Unsigned`] only when signatures are not required.
+    /// A configured trusted key always verifies `manifest.signature_ed25519`, even after
+    /// [`Self::with_require_signature`] is called with `false`. Without a configured key, a manifest
+    /// is accepted as [`SignatureStatus::Unsigned`] only when signatures are not required.
     pub fn verify_manifest(&self, manifest: &ReleaseManifest) -> HermesResult<SignatureStatus> {
         self.ensure_signature_configuration()?;
         if let Some(public_key) = self.trusted_public_key.as_ref() {
@@ -597,7 +601,8 @@ mod tests {
 
     #[tokio::test]
     async fn updater_requires_https_by_default_and_allows_opt_out() {
-        let checker = UpdateChecker::new(SemVer::new(1, 0, 0), "http://192.0.2.10/release.json");
+        let checker = UpdateChecker::new(SemVer::new(1, 0, 0), "http://192.0.2.10/release.json")
+            .with_require_signature(false);
         assert!(checker.require_https_downloads);
         let err = checker.check().await.unwrap_err();
         assert!(
@@ -746,7 +751,8 @@ mod tests {
             SemVer::new(1, 0, 0),
             "https://releases.example.invalid/release.json",
         )
-        .with_trusted_public_key(public_key);
+        .with_trusted_public_key(public_key)
+        .with_require_signature(false);
         let mut manifest = sample_manifest("https://releases.example.invalid/hermes-9.9.9");
 
         let missing_error = checker.verify_manifest(&manifest).unwrap_err();
@@ -777,12 +783,11 @@ mod tests {
     }
 
     #[test]
-    fn require_signature_without_key_is_a_config_error() {
+    fn new_refuses_unsigned_manifest_by_default_without_key() {
         let checker = UpdateChecker::new(
             SemVer::new(1, 0, 0),
             "https://releases.example.invalid/release.json",
-        )
-        .with_require_signature(true);
+        );
         assert!(checker.require_signature());
         assert!(!checker.has_trusted_public_key());
 
@@ -862,7 +867,8 @@ mod tests {
 
         let checker = UpdateChecker::new(SemVer::new(1, 0, 0), format!("{base}/release.json"))
             .with_allow_private(true)
-            .with_trusted_public_key(public_key);
+            .with_trusted_public_key(public_key)
+            .with_require_signature(false);
 
         let decision = checker.check().await.unwrap();
         assert!(matches!(&decision, UpdateDecision::Available { .. }));
@@ -935,7 +941,8 @@ mod tests {
 
         let checker = UpdateChecker::new(SemVer::new(1, 0, 0), format!("{base}/tampered.json"))
             .with_allow_private(true)
-            .with_trusted_public_key(public_key);
+            .with_trusted_public_key(public_key)
+            .with_require_signature(false);
         let check_error = checker.check().await.unwrap_err();
         assert!(
             matches!(check_error, HermesError::Security(_)),
@@ -995,7 +1002,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unsigned_manifest_remains_backward_compatible_without_configured_key() {
+    async fn unsigned_manifest_is_allowed_with_explicit_opt_out_without_configured_key() {
         let artifact_bytes = b"unsigned-release-binary-9.9.9".to_vec();
         let downloads = Arc::new(AtomicUsize::new(0));
         let base = serve_counting_artifact(Arc::clone(&downloads), artifact_bytes.clone()).await;
@@ -1010,7 +1017,9 @@ mod tests {
             SemVer::new(1, 0, 0),
             "https://releases.example.invalid/release.json",
         )
-        .with_allow_private(true);
+        .with_allow_private(true)
+        .with_require_signature(false);
+        assert!(!checker.require_signature());
         assert_eq!(
             checker.verify_manifest(&manifest).unwrap(),
             SignatureStatus::Unsigned

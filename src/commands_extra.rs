@@ -603,7 +603,8 @@ pub(crate) async fn run_update(
             manifest_file,
             allow_downgrade,
             signing_key,
-            require_signature,
+            require_signature: _,
+            allow_unsigned,
         } => {
             let require_https = Environment::load(cli)?
                 .effective_config(cli)?
@@ -616,11 +617,12 @@ pub(crate) async fn run_update(
                 ));
             }
             let current = SemVer::parse(env!("CARGO_PKG_VERSION"))?;
+            let require_sig = !*allow_unsigned;
             let url = manifest_url.clone().unwrap_or_default();
             let mut checker = UpdateChecker::new(current, url)
                 .with_allow_downgrade(*allow_downgrade)
                 .with_require_https_downloads(require_https)
-                .with_require_signature(*require_signature);
+                .with_require_signature(require_sig);
             if let Some(raw_key) = signing_key {
                 checker = checker.with_trusted_public_key(parse_ed25519_public_key_hex(raw_key)?);
             }

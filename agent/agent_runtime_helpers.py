@@ -2589,6 +2589,47 @@ def _realign_tool_result_names(messages: list[dict[str, Any]]) -> list[dict[str,
     return aligned
 
 
+def _hoist_displaced_tool_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Move tool results back next to their call when out-of-band rows (cron/webhook mirror,
+    async notices) were appended while the call was still open (e.g. a blocking clarify).
+    Without this the positional pairing pass stubs the call and drops the real result, so the
+    model never sees the user's answer. Works on the per-call copy only."""
+    out = list(messages)
+    moved = 0
+    i = 0
+    while i < len(out):
+        msg = out[i]
+        if not (isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")):
+            i += 1
+            continue
+        declared = set()
+        for tc in msg.get("tool_calls") or []:
+            declared |= tool_call_id_variants(tc)
+        j = i + 1
+        while j < len(out) and isinstance(out[j], dict) and out[j].get("role") == "tool":
+            declared -= tool_result_id_variants(out[j].get("tool_call_id"))
+            j += 1
+        insert_at = j
+        k = j
+        while declared and k < len(out):
+            row = out[k]
+            role = row.get("role") if isinstance(row, dict) else None
+            if role == "assistant":
+                break
+            if role == "tool":
+                v = tool_result_id_variants(row.get("tool_call_id"))
+                if v & declared:
+                    out.insert(insert_at, out.pop(k))
+                    declared -= v
+                    insert_at += 1
+                    moved += 1
+            k += 1
+        i += 1
+    if moved:
+        _ra().logger.info("Pre-call sanitizer: hoisted %d displaced tool result(s) next to their call", moved)
+    return out
+
+
 def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fix orphaned tool_call / tool_result pairs before every LLM call; runs unconditionally (not
     gated on the compressor). Order matters: empty non-final messages are healed first so the
@@ -2598,6 +2639,7 @@ def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     messages = _drop_empty_tool_calls_arrays(messages)
     _repair_invalid_tool_call_names(messages)
     messages = _drop_results_without_ids(messages)
+    messages = _hoist_displaced_tool_results(messages)
     messages = _pair_tool_calls_positionally(messages)
     messages = _dedupe_tool_call_ids(messages)
     return _realign_tool_result_names(messages)

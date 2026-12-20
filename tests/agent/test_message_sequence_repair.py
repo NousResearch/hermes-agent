@@ -1242,9 +1242,39 @@ def test_repair_keeps_calls_answered_within_following_run():
 
 def test_sanitize_stubs_call_unanswered_positionally_even_if_result_exists_elsewhere():
     """sanitize_api_messages must inject a stub right after the declaring
-    assistant message when no result follows it, EVEN IF a (displaced)
-    result exists later in the transcript — the global-set check missed
-    this exact shape (production 400, session 4d8727cbcf04)."""
+    assistant message when no result follows it, EVEN IF a result for that id
+    exists later in the transcript — the global-set check missed this exact
+    shape (production 400, session 4d8727cbcf04). A result that only appears
+    after the next assistant turn is not pulled back: it stays a positional
+    orphan and is dropped."""
+    from agent.agent_runtime_helpers import sanitize_api_messages
+
+    messages = [
+        {"role": "user", "content": "do it"},
+        _assistant_with_call("call_A", content=""),
+        {"role": "user", "content": "meanwhile"},
+        _assistant_with_call("call_B", content=""),
+        _tool_result("call_B", content="b result"),
+        _tool_result("call_A", content="late result"),
+    ]
+
+    out = sanitize_api_messages(list(messages))
+
+    roles = [m["role"] for m in out]
+    assert roles == ["user", "assistant", "tool", "user", "assistant", "tool"]
+    stub = out[2]
+    assert stub["tool_call_id"] == "call_A"
+    assert "Result unavailable" in stub["content"]
+    # The late result past the next assistant turn is dropped (positional orphan).
+    assert "late result" not in [m.get("content", "") for m in out]
+
+
+def test_sanitize_moves_displaced_result_back_to_its_call():
+    """An out-of-band row (cron/webhook delivery mirrored into the session) persisted
+    while a call was still open sits between the call and its result. The real result
+    is moved back right after the declaring assistant message, which is just as valid
+    for strict providers as a stub, and keeps the result (e.g. the user's clarify
+    answer) visible to the model."""
     from agent.agent_runtime_helpers import sanitize_api_messages
 
     messages = [
@@ -1258,11 +1288,9 @@ def test_sanitize_stubs_call_unanswered_positionally_even_if_result_exists_elsew
 
     roles = [m["role"] for m in out]
     assert roles == ["user", "assistant", "tool", "user"]
-    stub = out[2]
-    assert stub["tool_call_id"] == "call_A"
-    assert "Result unavailable" in stub["content"]
-    # The displaced late result is dropped (positional orphan).
-    assert "late result" not in [m.get("content", "") for m in out]
+    assert out[2]["tool_call_id"] == "call_A"
+    assert out[2]["content"] == "late result"
+    assert out[3]["content"] == "meanwhile"
 
 
 def test_sanitize_drops_result_appearing_before_its_call():

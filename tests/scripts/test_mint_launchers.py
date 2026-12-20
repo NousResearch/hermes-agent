@@ -165,3 +165,16 @@ def test_mint_rejects_a_non_launcher_dir_shebang(tmp_path):
     proc = subprocess.run([sys.executable, str(_MINT)], capture_output=True, text=True, env=env, check=False)
     assert proc.returncode != 0
     assert "launcher_dir" in proc.stderr
+
+
+def test_mint_gui_launcher_uses_windows_gui_subsystem_and_pythonw(payload_tree, tmp_path):
+    import struct
+
+    wrapper = _render_wrapper(tmp_path)
+    _mint(payload_tree["bin"], wrapper, [{"name": "hermes-gateway", "module": "hermes_cli.main", "func": "main", "gui": True}])
+    blob = (payload_tree["bin"] / "hermes-gateway.exe").read_bytes()
+    pe_offset = struct.unpack_from("<I", blob, 0x3C)[0]
+    subsystem = struct.unpack_from("<H", blob, pe_offset + 24 + 68)[0]
+    assert subsystem == 2, f"expected IMAGE_SUBSYSTEM_WINDOWS_GUI (2), got {subsystem}"
+    shebang = blob[blob.rfind(b"#!"):]
+    assert shebang.startswith(b"#!<launcher_dir>\\..\\tools\\py-1\\pythonw.exe\n"), shebang[:60]

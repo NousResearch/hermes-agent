@@ -122,14 +122,11 @@ export function isFallbackCommit(commit) {
  * PATH (pm.environments.activate_dependencies) and runs bare `hermes`, while
  * only the qualified names are published (MSIX aliases, ~/.local/bin links).
  */
-export function stageDesktopLaunchers(root, identity = productIdentity) {
-  const file = join(root, 'manifest.json')
-  const manifest = JSON.parse(readFileSync(file, 'utf8'))
-  const windows = manifest.target.startsWith('win32')
+function qualifyLaunchers(root, rawCommands, cliName, windows) {
   const commands = {}
   const launchers = []
-  for (const [name, source] of Object.entries(manifest.runtime.commands)) {
-    const alias = name.replace(/^hermes(?=-|$)/, identity.cliName)
+  for (const [name, source] of Object.entries(rawCommands)) {
+    const alias = name.replace(/^hermes(?=-|$)/, cliName)
     const destination = posix.join(posix.dirname(source), `${alias}${windows ? '.exe' : ''}`)
     if (source !== destination && existsSync(join(root, source))) {
       copyFileSync(join(root, source), join(root, destination))
@@ -138,8 +135,21 @@ export function stageDesktopLaunchers(root, identity = productIdentity) {
     commands[name] = destination
     launchers.push(alias)
   }
-  manifest.runtime.commands = commands
-  manifest.launchers = launchers
+  return { commands, launchers }
+}
+
+export function stageDesktopLaunchers(root, identity = productIdentity) {
+  const file = join(root, 'manifest.json')
+  const manifest = JSON.parse(readFileSync(file, 'utf8'))
+  const windows = manifest.target.startsWith('win32')
+  const cli = qualifyLaunchers(root, manifest.runtime.commands, identity.cliName, windows)
+  manifest.runtime.commands = cli.commands
+  manifest.launchers = cli.launchers
+  if (manifest.runtime.guiCommands && Object.keys(manifest.runtime.guiCommands).length > 0) {
+    const gui = qualifyLaunchers(root, manifest.runtime.guiCommands, identity.cliName, windows)
+    manifest.runtime.guiCommands = gui.commands
+    manifest.guiLaunchers = gui.launchers
+  }
   writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n')
   return manifest
 }

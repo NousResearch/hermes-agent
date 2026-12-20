@@ -15,6 +15,10 @@ RESOURCE_ENV = {
     "locales": "HERMES_BUNDLED_LOCALES",
 }
 
+WINDOWS_GUI_ENTRIES = {
+    "hermes-gateway": "hermes_cli.gateway_windows_launcher:main",
+}
+
 
 def dependency_site(environment: Path, python_version: str, target: str) -> Path:
     """Providers know the target pin; the builder's interpreter is irrelevant."""

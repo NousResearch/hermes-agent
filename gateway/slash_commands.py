@@ -1186,8 +1186,10 @@ class GatewaySlashCommandsMixin(
         launch policy), so a check made between turns sees the bypass that turn will run under."""
         from approval.yolo import restore_gateway_yolo
         from gateway.session_policy import policy_for_source
-        entry = (await self.async_session_store.lookup_by_session_key(session_key)
-                 if self.session_store is not None else None)
+        # async_session_store wraps session_store, so the store is what is checked: a facade over None
+        # would only fail on the call.
+        store = self.session_store
+        entry = None if store is None else await self.async_session_store.lookup_by_session_key(session_key)
         policy = policy_for_source(self, event.source)
         restore_gateway_yolo(session_key, getattr(entry, "yolo", None), launch=bool(policy is not None and policy.yolo))
 

@@ -96,6 +96,21 @@ def test_approvals_preapproved_is_per_chat_and_manual_lists_what_was_skipped(mon
         preapproved.disable(SESSION_KEY)
 
 
+
+def test_approvals_mode_off_refuses_preapproved(monkeypatch):
+    """``approvals.mode: off`` never prompts, so the mode could refuse nothing: it is refused, not claimed."""
+    writes = []
+    monkeypatch.setattr(hermes_config, "set_config_value", lambda key, value: writes.append((key, value)))
+    monkeypatch.setattr(mod, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "off"})
+    try:
+        refused = approval_mode.run_approval_mode_command("preapproved", session_key=SESSION_KEY)
+        assert not refused.ok and not refused.changed and refused.mode == "off"
+        assert "approvals.mode: off" in refused.message
+        assert not preapproved.is_active(SESSION_KEY) and writes == []
+    finally:
+        preapproved.disable(SESSION_KEY)
+
 # A GitHub token that starts just before the 200-character cut, so cutting alone would keep part of it.
 _TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 

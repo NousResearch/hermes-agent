@@ -131,6 +131,7 @@ _END_REASON = re.compile(r'[a-z][a-z_]{0,31}')
 # Verbs whose param sets are closed and never carried a ``profile`` key.
 _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.resume', 'session.detach',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
+                               'prompt.recheck_detached_hold',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
@@ -776,10 +777,19 @@ class AuthorityConnection:
             root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
             # Count the segment a resume serves: after a /new reset, the receipt's fresh child, not the ended row.
             sid = found.session_id
-            served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
+            if params['title'] == 'Bot Chat':
+                from bots.live_delivery import bot_chat_target
+                head = bot_chat_target(store, sid)
+                session_id, resolved = head.owner, head.tip
+                served = store.sessions.get(head.tip) or row
+            else:
+                session_id = root.session_id if root else sid
+                resolved = sid
+                served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
             return {'sessions': [{'session_id': found.session_id,
-                                  'id': (root.session_id if root is not None else None) or found.session_id,
-                                  'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
+                                  'id': session_id,
+                                  'resolved_id': resolved,
+                                  'title': (row.title if row is not None else None) or '',
                                   'root_title': (root.title if root is not None else None) or '',
                                   'source': row.source if row is not None else None,
                                   'started_at': row.started_at if row is not None else None,
@@ -1097,7 +1107,7 @@ class AuthorityConnection:
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
                                    'display_kind', 'title_preview', 'reply_to',
-                                   'turn_author', 'api_text', 'model_override', 'clarify_batch'}
+                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch'}
         if forbidden:
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')

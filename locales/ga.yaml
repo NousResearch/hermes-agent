@@ -591,6 +591,8 @@ gateway:
     no_data: "Níl aon sonraí úsáide ar fáil don seisiún seo."
     unknown_subcommand: "Fo-ordú /usage anaithnid: `{args}`. Bain triail as `/usage` nó `/usage reset [--force]`."
     reset_wrong_provider: "Níl athshocruithe teorann bainc ar fáil ach ar an soláthraí openai-codex. Athraigh le `/model` ar dtús."
+    private_only: "🔒 Ní thaispeántar úsáid an chuntais (plean, caiteachas agus athshocruithe) ach don úinéir i gcomhrá príobháideach. Seol {command} chugam i dteachtaireacht dhíreach chun é a fheiceáil."
+    account_unknown: "📈 Úsáid an chuntais: anaithnid (níor thuairiscigh {provider} plean, caiteachas ná amanna athshocraithe)."
   credits:
     not_logged_in: "Níl tú logáilte isteach i Nous Portal. Logáil isteach chun d'iarmhéid creidmheasa a fheiceáil agus breis a chur leis."
   verbose:
@@ -666,6 +668,9 @@ gateway:
     deadline: "Mura bhfreagraíonn tú laistigh de {window}, NÍ rithfear é."
     not_requester: "Ní féidir ach le {requester} an cead seo a fhreagairt."
     not_requester_admins_only: "Ní féidir ach le riarthóir nó le ceadaitheoir liostaithe an cead seo a fhreagairt."
+    audience_requester: "Cé atá in ann freagairt: {requester}, ceadaitheoir liostaithe nó riarthóir."
+    audience_listed: "Cé atá in ann freagairt: ceadaitheoir liostaithe nó riarthóir."
+    audience_reviewer: "Cé atá in ann ceadú: ceadaitheoir liostaithe nó riarthóir. Is féidir le duine ar bith anseo diúltú."
     text_choice_once: "Freagair `{prefix}approve` chun é a rith uair amháin"
     text_choice_session: "`{prefix}approve session` chun an patrún seo a cheadú don chuid eile den seisiún seo"
     text_choice_always: "`{prefix}approve always` chun é a cheadú go buan"

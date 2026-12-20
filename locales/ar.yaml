@@ -591,6 +591,8 @@ gateway:
     no_data: "لا تتوفّر بيانات استخدام لهذه الجلسة."
     unknown_subcommand: "أمر فرعي غير معروف لـ /usage: `{args}`. جرّب `/usage` أو `/usage reset [--force]`."
     reset_wrong_provider: "إعادة تعيين الاستخدام المُدّخر متاحة فقط على مزوّد openai-codex. بدّل عبر `/model` أولًا."
+    private_only: "🔒 يُعرض استخدام الحساب (الخطة والإنفاق ومواعيد إعادة التعيين) للمالك فقط في محادثة خاصة. أرسل {command} إليّ في رسالة مباشرة لرؤيته."
+    account_unknown: "📈 استخدام الحساب: غير معروف (لم يُبلغ {provider} عن الخطة أو الإنفاق أو مواعيد إعادة التعيين)."
   credits:
     not_logged_in: "لم تُسجّل الدخول إلى Nous Portal. سجّل الدخول لرؤية رصيد أرصدتك وإعادة الشحن."
   verbose:
@@ -666,6 +668,9 @@ gateway:
     deadline: "إن لم تردّ خلال {window} فلن يُنفَّذ."
     not_requester: "فقط {requester} يمكنه الرد على طلب الموافقة هذا."
     not_requester_admins_only: "لا يمكن الرد على طلب الموافقة هذا إلا لمسؤول أو لموافق مدرج."
+    audience_requester: "من يمكنه الرد: {requester} أو موافق مدرج أو مسؤول."
+    audience_listed: "من يمكنه الرد: موافق مدرج أو مسؤول."
+    audience_reviewer: "من يمكنه الموافقة: موافق مدرج أو مسؤول. يمكن لأي شخص هنا الرفض."
     text_choice_once: "أرسل `{prefix}approve` لتشغيله مرة واحدة"
     text_choice_session: "`{prefix}approve session` للسماح بهذا النمط لبقية هذه الجلسة"
     text_choice_always: "`{prefix}approve always` للسماح به دائمًا"

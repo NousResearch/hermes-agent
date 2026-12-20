@@ -814,6 +814,14 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
     return plugins
 
 
+def _warn_if_override(plugin: dict[str, Any]) -> None:
+    """A user copy of a bundled dashboard plugin whose API failed: one extra line with its path and the remedy
+    (#125437 R), after the warning above. Hermes never switches copies; nothing is stored."""
+    from hermes_cli.plugins_overrides import warn_if_dashboard_override
+
+    warn_if_dashboard_override(plugin)
+
+
 def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in p.items() if not k.startswith("_")}
 
@@ -1508,6 +1516,7 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return False
     if not api_path.exists():
         _log.warning("Plugin %s declares api=%s but file not found", plugin["name"], api_file_name)
+        _warn_if_override(plugin)
         return False
     try:
         from hermes_cli.plugin_isolation import import_user_code
@@ -1517,6 +1526,7 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         # string annotations (``from __future__ import annotations``) by module name.
         mod = import_user_code(api_path, f"hermes_dashboard_plugin_{plugin['name']}")
         if mod is None:
+            _warn_if_override(plugin)
             return False
         from hermes_cli.plugin_events import dashboard_router
         router = dashboard_router(mod, plugin["name"])
@@ -1529,4 +1539,5 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return True
     except Exception as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server
         _log.warning("Failed to load plugin %s API routes: %s", plugin["name"], exc, exc_info=True)
+        _warn_if_override(plugin)
         return False

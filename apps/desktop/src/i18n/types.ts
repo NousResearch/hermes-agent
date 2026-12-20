@@ -3292,6 +3292,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueSteer: string
     queueDelete: string
     queueLostNote: string
+    workerChecking: string
+    workerPaused: string
+    workerStillPaused: string
+    workerCheckAgain: string
+    workerInspect: string
+    workerLeavePaused: string
+    workerCheckFailed: string
+    workerNoProgress: string
+    workerReadFailed: string
     restoreImageDraft: string
     queueCancelFailed: string
     queueLostDiscard: string
@@ -3360,6 +3369,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       goalDoneTurns: (turns: number) => string
       goalTurn: (turn: number) => string
       goalActions: string
+      copyGoal: string
+      editGoal: string
+      stopGoal: string
       viewDetails: string
       addCriterion: string
       addCriterionDialogTitle: string
@@ -4682,6 +4694,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readOnlyTranscriptBody: string
     readOnlyTranscriptSendBlocked: string
     machineUnreachable: (machine: string) => string
+    chatUpdatesPaused: string
     sessionReconnectFailed: string
     resumeStrandedTitle: string
     resumeStrandedBody: string

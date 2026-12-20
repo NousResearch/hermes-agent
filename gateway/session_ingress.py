@@ -106,7 +106,7 @@ async def admit_message(authority, event):
             del authority.waiters[receipt.admission_id]
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
-        return None if status == 'terminal' else pause_notice(authority, receipt.ref, 'unknown_execution')
+        return None if status == 'terminal' else await _redelivered_unknown(authority, admissions, receipt, row)
     if accepted is not None and not accepted.done():
         accepted.set_result(None)
     try:
@@ -279,6 +279,21 @@ async def _release_turn_marker(authority, event):
 # on their own and stay once per episode.
 _PAUSE_RENOTIFY_INTERVAL_SECONDS = 900.0
 _TRANSIENT_PAUSE_REASONS = frozenset({'runtime_draining', 'session_busy'})
+
+
+async def _redelivered_unknown(authority, admissions, receipt, row):
+    """A redelivered message whose own turn was lost (e.g. before startup recovery reached it): a chat
+    message settles here, exactly once, and the settlement tells the chat. Only a turn that keeps the
+    pause (held, or batched with a Desktop/TUI/API row) is answered with the pause, after re-reading
+    the exact admission and generation: a concurrent drain or recovery may have settled it since (and
+    told the chat itself), so it pauses only while it is still that same unknown execution."""
+    from gateway.session_unattended_unknown import settle_unattended_unknown
+    if await settle_unattended_unknown(authority, receipt.ref):
+        return None
+    now = admissions.get(admission_id=receipt.admission_id)
+    if now is None or now.status != 'unknown' or now.generation != row.generation:
+        return None
+    return pause_notice(authority, receipt.ref, 'unknown_execution')
 
 
 def pause_notice(authority, ref, reason):

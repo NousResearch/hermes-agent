@@ -1,16 +1,20 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection, setSessionOwnerResolver } from '@/api/client'
 import * as sessionsApi from '@/api/sessions'
 import type * as Hermes from '@/hermes'
 import type { SessionInfo } from '@/types/hermes'
 
+const remotePinWrite = vi.hoisted(() => vi.fn(() => Promise.resolve({ ok: true })))
+
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof Hermes>()),
-  setSessionPinnedRemote: () => Promise.resolve({ ok: true })
+  setSessionPinnedRemote: () => remotePinWrite()
 }))
 
 import { $pinnedSessionIds } from '@/store/layout'
+import { readPinIntents, updatePinIntent } from '@/store/pinned-sessions'
 import { $sessions, setConnection } from '@/store/session'
 import { $unconfirmedPinWrites, resetSessionPinMirror, watchSessionPins } from '@/store/session-pin-sync'
 
@@ -41,6 +45,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $simplifiedPinnedRows.set(new Map())
+  remotePinWrite.mockReset()
+  remotePinWrite.mockResolvedValue({ ok: true })
   vi.restoreAllMocks()
 })
 
@@ -72,6 +78,129 @@ it('lets a pin made in the app while a sidebar unpin is out win over it', async 
   expect($pinnedSessionIds.get()).toEqual(['older'])
   expect(result.current.value(chat)).toBeUndefined()
   expect(result.current.pending(chat)).toBe(false)
+})
+
+it('does not settle over a newer offline re-pin from another window', async () => {
+  const chat = row('tip', true, { _lineage_root_id: 'root', profile: 'work' })
+  $sessions.set([chat])
+  const ack = deferWrites()
+  const { result } = renderHook(() => useSimplifiedPinWrites(null, vi.fn()))
+  let request!: Promise<void>
+  act(() => {
+    request = result.current.setPinned(chat, false)
+  })
+
+  // The second window sees the committed unpin before this window receives its response.
+  const newer = { connectionId: null, pinned: true, profile: 'work', rev: 42 }
+  updatePinIntent('root', newer)
+  try {
+    await act(async () => {
+      ack()
+      await request
+    })
+    expect(readPinIntents().root).toEqual(newer)
+    expect(result.current.value(chat)).toBeUndefined()
+  } finally {
+    updatePinIntent('root', null)
+  }
+})
+
+it('does not overwrite a newer offline re-pin under an aliased owner targetProfile', async () => {
+  remotePinWrite.mockRejectedValue(new Error('offline'))
+  const chat = row('tip', true, { _lineage_root_id: 'root', profile: 'default' })
+  $sessions.set([chat])
+  setApiRequestConnection(null)
+  setSessionOwnerResolver(id =>
+    id === 'tip' ? { connectionId: 'remote-box', profile: 'default', targetProfile: 'remote-work' } : null
+  )
+  const ack = deferWrites()
+  const { result } = renderHook(() => useSimplifiedPinWrites(null, vi.fn()))
+  const older = {
+    connectionId: 'remote-box',
+    pinned: true,
+    profile: 'remote-work',
+    rev: 10,
+    routeLocked: true as const
+  }
+  const newer = {
+    connectionId: 'remote-box',
+    pinned: true,
+    profile: 'remote-work',
+    rev: 42,
+    routeLocked: true as const
+  }
+  updatePinIntent('root', older)
+  let request!: Promise<void>
+  act(() => {
+    request = result.current.setPinned(chat, false)
+  })
+
+  setSessionOwnerResolver(null)
+  updatePinIntent('root', newer)
+  try {
+    await act(async () => {
+      ack()
+      await request
+    })
+    expect(result.current.value(chat)).toBeUndefined()
+    expect($unconfirmedPinWrites.get().has('root')).toBe(false)
+    expect(readPinIntents().root).toEqual(newer)
+  } finally {
+    setSessionOwnerResolver(null)
+    updatePinIntent('root', null)
+  }
+})
+
+it('clears an older aliased-owner journal entry after a sidebar unpin even if the hint disappears, without clearing a local primary entry', async () => {
+  remotePinWrite.mockRejectedValue(new Error('offline'))
+  const chat = row('tip', true, { _lineage_root_id: 'root', profile: 'default' })
+  $sessions.set([chat])
+  setApiRequestConnection(null)
+  setSessionOwnerResolver(id =>
+    id === 'tip' ? { connectionId: 'remote-box', profile: 'default', targetProfile: 'remote-work' } : null
+  )
+  const older = {
+    connectionId: 'remote-box',
+    pinned: true,
+    profile: 'remote-work',
+    rev: 10,
+    routeLocked: true as const
+  }
+  updatePinIntent('root', older)
+  const ack = deferWrites()
+  const { result } = renderHook(() => useSimplifiedPinWrites(null, vi.fn()))
+  let request!: Promise<void>
+  act(() => {
+    request = result.current.setPinned(chat, false)
+  })
+
+  setSessionOwnerResolver(null)
+  try {
+    await act(async () => {
+      ack()
+      await request
+    })
+    expect(readPinIntents().root).toBeUndefined()
+
+    setSessionOwnerResolver(id =>
+      id === 'tip' ? { connectionId: 'remote-box', profile: 'default', targetProfile: 'remote-work' } : null
+    )
+    const localPrimary = { connectionId: null, pinned: true, profile: 'default', rev: 11, routeLocked: true as const }
+    updatePinIntent('root', localPrimary)
+    const ack2 = deferWrites()
+    let request2!: Promise<void>
+    act(() => {
+      request2 = result.current.setPinned(chat, false)
+    })
+    await act(async () => {
+      ack2()
+      await request2
+    })
+    expect(readPinIntents().root).toEqual(localPrimary)
+  } finally {
+    setSessionOwnerResolver(null)
+    updatePinIntent('root', null)
+  }
 })
 
 it('still settles a sidebar unpin when a page, not the user, dropped the pin meanwhile', async () => {

@@ -1482,13 +1482,16 @@ class GatewaySlashCommandsMixin(
             return stale
         choices = {_APPROVE_CHOICE_BY_ARG[a] for a in args if a in _APPROVE_CHOICE_BY_ARG}
         choice = "always" if "always" in choices else "session" if "session" in choices else "once"
-        # Exactly the approvals the sender was checked against, never "the oldest" again.
-        count = approve_gateway_text_requests(session_key, choice, request_ids)
-        if count is None:
+        # Exactly the approvals the sender was checked against, never "the oldest" again. Each settles
+        # at its own widest offered tier, so one request without Always never downgrades the batch.
+        settled = approve_gateway_text_requests(session_key, choice, request_ids)
+        if settled is None:
             notice = t("gateway.exec_approval.text_prompt_deny_only")
             return f"⛔ (0/{len(request_ids)}) — {notice}" if len(request_ids) > 1 else notice
-        if not count:
+        if not settled:
             return t("gateway.approve.no_pending")
+        count = len(settled)
+        choice = next(c for c in ("always", "session", "once") if c in settled)  # the widest grant made
         confirmation_text = t(f"gateway.approve.{choice}_{'plural' if count > 1 else 'singular'}", count=count)
         logger.info("User approved %d dangerous command(s) via /approve (%s)", count, choice)
         return await self._deliver_approval_confirmation(event, confirmation_text, "approve")

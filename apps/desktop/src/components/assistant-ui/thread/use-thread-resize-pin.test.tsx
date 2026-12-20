@@ -101,6 +101,7 @@ function mountResizePin(isRunning: boolean) {
     resizeDifference: 0
   } as unknown as StickToBottomState
 
+  const scrollToBottom = vi.fn()
   const hook = renderHook(() =>
     useThreadResizePin({
       clearanceRef,
@@ -114,13 +115,13 @@ function mountResizePin(isRunning: boolean) {
       stick: {
         contentRef: Object.assign(() => undefined, { current: content }),
         scrollRef: Object.assign(() => undefined, { current: viewport.el }),
-        scrollToBottom: vi.fn(),
+        scrollToBottom,
         state: stickState
       }
     })
   )
 
-  return { ...viewport, hook, content }
+  return { ...viewport, hook, content, hold, liveScrollStateRef, scrollToBottom }
 }
 
 afterEach(() => {
@@ -128,6 +129,107 @@ afterEach(() => {
 })
 
 describe('useThreadResizePin layout reads', () => {
+  it('compensates a sidebar width change above a held reply, but never fights a pending scroll', () => {
+    TestResizeObserver.all = []
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const { el, hold, liveScrollStateRef } = mountResizePin(false)
+    const observer = TestResizeObserver.all.find(entry => entry.targets.has(el))!
+    const reply = el.ownerDocument.createElement('div')
+    reply.dataset.role = 'assistant'
+    reply.dataset.replyRowId = '42'
+    el.append(reply)
+    hold.set(true)
+    el.scrollTop = 3000
+    el.dispatchEvent(new Event('scroll'))
+    liveScrollStateRef.current = { anchor: { rowId: 42, y: 50 }, fromBottom: 1400, kind: 'offset' }
+    let width = 900
+    Object.defineProperty(el, 'clientWidth', { get: () => width })
+    let rowTop = 3050
+    reply.getBoundingClientRect = () => new DOMRect(0, rowTop - el.scrollTop, 400, 200)
+    act(() => observer.fire())
+    width = 520
+    rowTop += 130
+    act(() => observer.fire())
+    expect(el.scrollTop).toBe(3130)
+    el.scrollTop = 2950
+    width = 900
+    rowTop -= 130
+    act(() => observer.fire())
+    expect(el.scrollTop).toBe(2950)
+  })
+
+  it.each(['scroll-first', 'resize-first', 'wheel'])('handles a sidebar closing past a held offset (%s)', order => {
+    TestResizeObserver.all = []
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const { el, hold, liveScrollStateRef, setScrollHeight, content } = mountResizePin(false)
+    const observer = TestResizeObserver.all.find(entry => entry.targets.has(el))!
+    let width = 876
+    let rowTop = 3401
+    Object.defineProperty(el, 'clientWidth', { get: () => width })
+    el.getBoundingClientRect = () => new DOMRect(0, 0, width, CLIENT_HEIGHT)
+    const group = el.ownerDocument.createElement('div')
+    group.dataset.slot = 'aui_message-group'
+    const reply = el.ownerDocument.createElement('div')
+    reply.dataset.role = 'assistant'
+    reply.dataset.replyRowId = '42'
+    group.getBoundingClientRect = reply.getBoundingClientRect = () => new DOMRect(0, rowTop - el.scrollTop, width, 1500)
+    el.append(content)
+    content.append(group)
+    group.append(reply)
+    act(() => observer.fire())
+    hold.set(true)
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -500 }))
+    el.scrollTop = 3900
+    el.dispatchEvent(new Event('scroll'))
+    width = 496
+    rowTop += 1280
+    setScrollHeight(6280)
+    act(() => observer.fire())
+    expect(el.scrollTop).toBe(5180)
+    el.dispatchEvent(new Event('scroll'))
+    width = 876
+    rowTop -= 1280
+    setScrollHeight(5000)
+    if (order === 'wheel') {
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+    }
+    el.scrollTop = 4400 // The old top no longer fits: Chrome clamps it to the new maximum.
+    if (order === 'scroll-first') {
+      el.dispatchEvent(new Event('scroll'))
+    }
+    act(() => observer.fire())
+    el.dispatchEvent(new Event('scroll'))
+    expect(el.scrollTop).toBe(order === 'wheel' ? 4400 : 3900)
+    if (order !== 'wheel') {
+      expect(liveScrollStateRef.current).toEqual({ anchor: { rowId: 42, y: -499 }, fromBottom: 500, kind: 'offset' })
+    }
+  })
+
+  it('keeps the hold when a width correction lands at the end just after a wheel down', () => {
+    TestResizeObserver.all = []
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const { el, hold, liveScrollStateRef, scrollToBottom } = mountResizePin(false)
+    const observer = TestResizeObserver.all.find(entry => entry.targets.has(el))!
+    const reply = el.ownerDocument.createElement('div')
+    reply.dataset.role = 'assistant'
+    reply.dataset.replyRowId = '42'
+    el.append(reply)
+    hold.set(true)
+    el.scrollTop = 3900
+    el.dispatchEvent(new Event('scroll'))
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
+    el.scrollTop = 4000
+    el.dispatchEvent(new Event('scroll'))
+    liveScrollStateRef.current = { anchor: { rowId: 42, y: 50 }, fromBottom: 400, kind: 'offset' }
+    Object.defineProperty(el, 'clientWidth', { value: 496 })
+    reply.getBoundingClientRect = () => new DOMRect(0, 4450 - el.scrollTop, 400, 200)
+    act(() => observer.fire())
+    expect(el.scrollTop).toBe(4400)
+    el.dispatchEvent(new Event('scroll'))
+    expect(hold.active).toBe(true)
+    expect(scrollToBottom).not.toHaveBeenCalled()
+  })
+
   it('classifies a scroll tick from the metrics it already read, not a second layout', () => {
     TestResizeObserver.all = []
     vi.stubGlobal('ResizeObserver', TestResizeObserver)
@@ -159,5 +261,26 @@ describe('useThreadResizePin layout reads', () => {
     expect(viewport.getScrollTop()).toBe(BOTTOM_SCROLL_HEIGHT + 600 - CLIENT_HEIGHT)
     expect(viewport.reads.clientHeight).toBe(1)
     expect(viewport.reads.scrollHeight).toBe(1)
+  })
+})
+
+describe('work fold reader ownership', () => {
+  it('excludes follow, pending input, a timeline jump and an open editor', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const { el, hook } = mountResizePin(true)
+    const reader = hook.result.current.current
+    expect(reader()).toBeNull()
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+    el.scrollTop -= 100
+    el.dispatchEvent(new Event('scroll'))
+    expect(reader()).toBe(el)
+    el.dataset.timelineJumping = ''
+    expect(reader()).toBeNull()
+    delete el.dataset.timelineJumping
+    el.dataset.editing = ''
+    expect(reader()).toBeNull()
+    delete el.dataset.editing
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: 30 }))
+    expect(reader()).toBeNull()
   })
 })

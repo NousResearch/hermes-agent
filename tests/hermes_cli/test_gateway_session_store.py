@@ -314,18 +314,23 @@ def test_cli_startup_notices_render_from_the_snapshot(store, monkeypatch):
     assert "[yellow]⚠ terminal off[/]" in printed and "LOCAL-WARN" not in printed
 
 
-def test_gateway_banner_shows_the_sessions_mcp_servers_without_local_plugin_discovery(store, monkeypatch):
+@pytest.mark.parametrize("servers", [
+    [{"name": "zeta", "transport": "stdio", "tools": 2, "connected": True,
+      "disabled": False, "status": "connected", "needs_auth": False}],
+    [],
+], ids=["one-server", "no-servers"])
+def test_gateway_banner_shows_the_sessions_mcp_servers_without_local_plugin_discovery(store, monkeypatch, servers):
     """On a gateway session the banner's MCP section is the snapshot's ``mcp_servers`` (#134889 CLI-22):
     the gateway connects those servers and this process never does. Probing them locally ran plugin
-    discovery on the main thread before the first prompt and could only show them as configured."""
+    discovery on the main thread before the first prompt and could only show them as configured. An
+    empty inventory is an answer too: no section, and still no local probe."""
     from rich.console import Console
 
     from hermes_cli import banner, plugins
     from hermes_cli.cli_info_mixin import CLIInfoMixin
     db, _ = store
     db.open_session(cli("local-old", resumed=True))
-    db.current["info"]["mcp_servers"] = [{"name": "zeta", "transport": "stdio", "tools": 2, "connected": True,
-                                          "disabled": False, "status": "connected", "needs_auth": False}]
+    db.current["info"]["mcp_servers"] = servers
     local = []
 
     def refused(name):
@@ -351,8 +356,11 @@ def test_gateway_banner_shows_the_sessions_mcp_servers_without_local_plugin_disc
 
     assert local == []
     text = console.export_text()
-    assert "zeta (stdio) — 2 tool(s)" in text, text
-    assert "1 MCP servers" in text, text
+    if servers:
+        assert "zeta (stdio) — 2 tool(s)" in text, text
+        assert "1 MCP servers" in text, text
+    else:
+        assert "MCP Servers" not in text and "MCP servers" not in text, text
 
 
 def test_rename_refusal_prints_mains_title_in_use_text(store, tmp_path, monkeypatch):

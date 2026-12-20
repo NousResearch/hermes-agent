@@ -1,0 +1,14 @@
+# Minimal subset of upstream `locales/zh-hant.tui.yaml` at
+# db233300833e0a3db4927e59171af5df15e2b3fd: only the catalog keys read by the
+# cases of tests/parity/i18n_panel_localization_contract.json. Do not add
+# keys the cases do not read.
+help.commonCommands: "常用指令"
+help.hotkeys: "快速鍵"
+help.quickHelp: "? 快速說明"
+hubs.agentControls.transcriptTitle: "即時對話記錄"
+pickers.session.title: "工作階段"
+prompt.approval.always: "一律允許"
+prompt.approval.deny: "拒絕"
+prompt.approval.once: "允許一次"
+prompt.approval.session: "本工作階段允許"
+prompt.approval.title: "⚠ 需要批准"

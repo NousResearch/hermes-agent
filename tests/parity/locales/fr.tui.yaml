@@ -1,0 +1,14 @@
+# Minimal subset of upstream `locales/fr.tui.yaml` at
+# db233300833e0a3db4927e59171af5df15e2b3fd: only the catalog keys read by the
+# cases of tests/parity/i18n_panel_localization_contract.json. Do not add
+# keys the cases do not read.
+help.commonCommands: "Commandes courantes"
+help.hotkeys: "Raccourcis"
+help.quickHelp: "? aide rapide"
+hubs.agentControls.transcriptTitle: "Transcription en direct"
+pickers.session.title: "Sessions"
+prompt.approval.always: "Toujours autoriser"
+prompt.approval.deny: "Refuser"
+prompt.approval.once: "Autoriser une fois"
+prompt.approval.session: "Autoriser pour cette session"
+prompt.approval.title: "⚠ approbation requise"

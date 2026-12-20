@@ -106,7 +106,7 @@ fn load_json<T: DeserializeOwned>(file_name: &str) -> T {
 }
 
 fn bundled_locales_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/parity/locales")
 }
 
 fn build_state(spec: &StateSpec) -> AppState {

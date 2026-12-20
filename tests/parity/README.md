@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 28 checked-in fixture families are:
+The 26 checked-in fixture families are:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -22,8 +22,6 @@ The 28 checked-in fixture families are:
 | `gateway_files_and_upload_transport_contract.json` | `crates/hermes-gateway/tests/parity_golden_files_upload.rs` | Pure-Rust RFC 7578 multipart framing and header sanitization, fail-closed media classification, strict Ogg page-0 BOS voice-header identification, case-insensitive remote URL handling, and workspace file confinement contracts. |
 | `i18n_panel_localization_contract.json` | `crates/hermes-tui/tests/parity_golden_i18n_panels.rs` | Optional `load_with_tui_overlay` panel and modal chrome localization, `zh-hant` script-subtag normalization, profile overlay precedence, missing-key fallback, and ANSI/OSC/bidi/control stripping. |
 | `i18n_runtime_hints_contract.json` | `crates/hermes-tui/tests/parity_golden_i18n_hints.rs` | Optional catalog keybinding-hint translation, missing-key fallback, and single-line control and bidirectional-text stripping. |
-| `locale_catalog_keys.json` | `crates/hermes-core/tests/parity_golden.rs` | Sorted top-level and flattened translation keys for each base locale catalog, including required shared keys. |
-| `locale_tui_overlay_keys.json` | `crates/hermes-core/tests/parity_golden.rs` | Sorted top-level and flattened key sets for the 16 TUI locale overlay catalogs. |
 | `mask_response_size_phrases.json` | `crates/hermes-providers/tests/parity_golden.rs` | Exact response-only size-phrase masking boundaries. |
 | `media_endpoint_contract.json` | `crates/hermes-media/tests/parity_golden_media_endpoint.rs` | Fail-closed media endpoint scheme, loopback, credential, and private-literal URL validation without DNS, plus fixed audio container magic-byte sniffing. |
 | `outbound_safety_contract.json` | `crates/hermes-security/tests/parity_golden_outbound_safety.rs` | Fail-closed outbound path validation for broad roots, home credential locations, Hermes stores, invalid device forms, and benign absolute files. |
@@ -42,7 +40,9 @@ The 28 checked-in fixture families are:
 | `turn_policy_retry_guidance_contract.json` | `crates/hermes-agent/tests/parity_golden_turn_policy.rs` | Failed-turn suffix boundaries and exact retry or verify-effects guidance. |
 | `updater_semver_contract.json` | `crates/hermes-ecosystem/tests/parity_golden_updater_semver.rs` | Strict SemVer parsing, single lowercase `v` tag prefix stripping, and numeric component ordering. |
 
-Masking cases contain `input` and `expected` strings. Continuation cases contain `expected` wire strings in contract order. Locale cases contain `top_level_key_count`, `top_level_keys`, `flattened_key_count`, `flattened_keys`, and `required_shared_keys`. Locale key arrays are sorted and duplicate-free; each count equals the corresponding array length.
+Masking cases contain `input` and `expected` strings. Continuation cases contain `expected` wire strings in contract order.
+
+No test takes expected values from `skills/`, `optional-skills/` or `locales/`. The `i18n_panel_localization_contract.json` cases that exercise bundled catalogs read them from the minimal checked-in subset under `tests/parity/locales/`, copied from the pinned upstream revision recorded by that fixture.
 
 Run the golden tests for the packages named by the table's test paths.
 

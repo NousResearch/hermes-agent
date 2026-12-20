@@ -1030,7 +1030,9 @@ describe('mid-turn redirect corrections', () => {
     expect(result.messages.map(chatMessageText)).toEqual(['Look', 'hurry up', expected])
     expect(result.streamId).toBe('live')
     expect(result.messages.at(-1)).toMatchObject({
-      id: 'live', pending: true, parts: [...saved.parts.slice(0, 2), { type: 'text', text: expected }]
+      id: 'live',
+      pending: true,
+      parts: [...saved.parts.slice(0, 2), { type: 'text', text: expected }]
     })
   })
 
@@ -1049,7 +1051,9 @@ describe('mid-turn redirect corrections', () => {
       const storedB = { ...user('dbB', 'B'), submissionId: choose() ? 'second' : undefined }
       const run = corrected ? [user('a', 'A'), { ...storedB, id: 'b' }, user('c', 'C')] : []
       const stored = corrected ? [storedB, user('dbC', 'C')] : []
-      const live = assistantWithTool('assistant-stream-runtime', rewrite ? 'Updated reply' : 'New image', { pending: true })
+      const live = assistantWithTool('assistant-stream-runtime', rewrite ? 'Updated reply' : 'New image', {
+        pending: true
+      })
       const saved = assistantWithTool(sameId ? live.id : 'saved', 'New image analysis')
       const checking = { type: 'reasoning' as const, text: 'Checking' }
       saved.parts[0] = { type: 'tool-call', toolName: 'terminal', toolCallId: 'tc-1', args: {} }
@@ -1111,13 +1115,21 @@ describe('mid-turn redirect corrections', () => {
   })
 
   it('anchors repeated corrections on the latest stored occurrence on REST fallback', async () => {
-    const { recoverFallbackInFlightTurn } = await import('@/app/session/hooks/use-session-actions/fallback-journal-recovery')
+    const { recoverFallbackInFlightTurn } =
+      await import('@/app/session/hooks/use-session-actions/fallback-journal-recovery')
     const prompt = user('user-00000000-0000-0000-0000-000000000001', 'Look')
     const messages = [prompt, user('a', 'A'), user('b', 'B'), user('a2', 'A'), assistant('assistant-stream-1', 'reply')]
     persistInFlightTurnState(journalState({ messages }))
     vi.advanceTimersByTime(400)
     const base = [prompt, user('dbA', 'A'), user('dbB', 'B')]
-    const result = await recoverFallbackInFlightTurn('stored-1', null, { messages: [] }, base, () => true, () => base)
+    const result = await recoverFallbackInFlightTurn(
+      'stored-1',
+      null,
+      { messages: [] },
+      base,
+      () => true,
+      () => base
+    )
     expect(result.messages.map(chatMessageText)).toEqual(['Look', 'A', 'B', 'A', 'reply'])
   })
 
@@ -1141,7 +1153,8 @@ describe('mid-turn redirect corrections', () => {
     live.parts.unshift({ type: 'reasoning', text: 'Checking' })
     live.parts.push({ type: 'tool-call', toolCallId: 'tc-2', toolName: 'search', args: {} })
     const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
-      sameActiveTurn: true, keepPending: true
+      sameActiveTurn: true,
+      keepPending: true
     })
     expect(result.messages.at(-1)?.parts).toEqual(live.parts)
   })
@@ -1176,7 +1189,8 @@ describe('mid-turn redirect corrections', () => {
     saved.parts.unshift(...reasoning)
     live.parts.unshift(...appendReasoningPart(reasoning, ' the image'))
     const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
-      sameActiveTurn: true, keepPending: true
+      sameActiveTurn: true,
+      keepPending: true
     })
     expect(result.messages.at(-1)?.parts).toEqual(live.parts)
   })
@@ -1195,9 +1209,11 @@ describe('mid-turn redirect corrections', () => {
     const first = { ...user('first', 'A'), submissionId: 'one' }
     const second = { ...user('second', 'B'), submissionId: 'two' }
     const batch = { ...user('batch', 'A B'), submissionId: 'one', submissionIds: ['one', 'two'] }
-    const resume = (users: ChatMessage[]) => mergeInFlightMessages(
-      [batch, assistant('live', 'Updated', { pending: true })], [...users, assistant('saved', 'Original analysis')]
-    )
+    const resume = (users: ChatMessage[]) =>
+      mergeInFlightMessages(
+        [batch, assistant('live', 'Updated', { pending: true })],
+        [...users, assistant('saved', 'Original analysis')]
+      )
     expect(resume([first, second])).toEqual(resume([batch]))
   })
 
@@ -1208,7 +1224,8 @@ describe('mid-turn redirect corrections', () => {
     saved.parts.unshift({ type: 'reasoning', text: 'Checking', parentId: 'A' })
     live.parts.unshift({ type: 'reasoning', text: 'Checking', parentId: 'B' })
     const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
-      sameActiveTurn: true, keepPending: true
+      sameActiveTurn: true,
+      keepPending: true
     })
     expect(result.messages.at(-1)?.parts).toEqual([saved.parts[0], ...live.parts])
   })

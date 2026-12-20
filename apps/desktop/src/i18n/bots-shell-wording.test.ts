@@ -68,18 +68,27 @@ describe('Bot Mode wording per shell', () => {
     'zh-hant': /解散/
   }
 
-  it.each(Object.entries(disbandVerb))('says Delete group chat, never Disband, in the redesign (%s)', (locale, verb) => {
-    register()
-    const english = BOTS_LOCALES.en as Record<string, Record<string, unknown>>
+  it.each(Object.entries(disbandVerb))(
+    'says Delete group chat, never Disband, in the redesign (%s)',
+    (locale, verb) => {
+      register()
+      const english = BOTS_LOCALES.en as Record<string, Record<string, unknown>>
 
-    for (const namespace of ['group', 'canonical']) {
-      for (const [key, value] of Object.entries(english[namespace])) {
-        const text = translatePlugin(ID, locale, `${namespace}.${key}`, typeof value === 'function' ? ['Launch crew', 3] : [], 'redesign')
+      for (const namespace of ['group', 'canonical']) {
+        for (const [key, value] of Object.entries(english[namespace])) {
+          const text = translatePlugin(
+            ID,
+            locale,
+            `${namespace}.${key}`,
+            typeof value === 'function' ? ['Launch crew', 3] : [],
+            'redesign'
+          )
 
-        expect(text, `${namespace}.${key}`).not.toMatch(verb)
+          expect(text, `${namespace}.${key}`).not.toMatch(verb)
+        }
       }
-    }
 
-    expect(translatePlugin(ID, 'en', 'group.disbandAction', [], 'classic')).toBe('Disband')
-  })
+      expect(translatePlugin(ID, 'en', 'group.disbandAction', [], 'classic')).toBe('Disband')
+    }
+  )
 })

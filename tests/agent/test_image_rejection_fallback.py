@@ -25,7 +25,9 @@ def test_corrupt_retry_keeps_decodable_siblings_and_remote_images():
     remote = {"type": "input_image", "image_url": "https://example.org/image.png"}
     bad = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "YmFk"}}
     text = {"type": "text", "text": "What color?"}
-    messages = [{"role": "user", "content": [text, good, bad, remote]}]
+    empty = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}
+    malformed = {"type": "input_image", "image_url": url.replace(",", ",!")}
+    messages = [{"role": "user", "content": [text, good, bad, empty, malformed, remote]}]
     assert _looks_like_corrupt_image_rejection("input_image image_url unsupported image format: unknown")
     assert _strip_images_from_messages(messages, corrupt_only=True)
     assert messages[0]["content"] == [text, good, remote]

@@ -5,6 +5,8 @@
 //!
 //! - [`approval`]: mode-driven command and tool gating with a built-in threat table
 //!   and explicit user allow/deny patterns;
+//! - [`boundary`]: approval-card facts about a command's host, availability,
+//!   container-side mounts, and network reach, labelled by how they are known;
 //! - [`outbound_safety`]: fail-closed path validation for outbound media and uploads,
 //!   workspace file-safety read/write guards, and outbound upload content scanning;
 //! - [`path`]: workspace path confinement for reads and writes, refusing symlink
@@ -20,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 pub mod approval;
+pub mod boundary;
 pub mod environment;
 pub mod outbound_safety;
 pub mod pairing;
@@ -36,6 +39,10 @@ use thiserror::Error;
 pub use approval::{
     ApprovalAllowlist, ApprovalDecision, ApprovalEngine, ApprovalMode, RiskLevel,
     is_sensitive_home_credential_path, validate_pattern,
+};
+pub use boundary::{
+    BoundaryFacts, DockerBoundaryConfig, Knowledge, MAX_DISPLAY_MOUNTS, MountInfo, NetworkPolicy,
+    derive_boundary_facts, format_boundary_summary,
 };
 pub use environment::{is_dangerous_env_key, validate_env_entry, validate_env_key};
 pub use outbound_safety::{

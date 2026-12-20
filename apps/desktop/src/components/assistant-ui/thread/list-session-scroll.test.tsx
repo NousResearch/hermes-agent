@@ -771,13 +771,26 @@ describe('list session-scroll restore', () => {
       })
     }
 
-    scrollUp(36)
+    scrollUp(18)
+    scrollHeightValue += 100
+    scrollUp(18)
     const held = vp.scrollTop
-    scrollHeightValue += 520
+    scrollHeightValue += 420
     rerender(pane(false))
     await settleScroll()
     expect(vp.scrollTop).toBe(held)
     act(() => requestScrollToBottom('live', 'submit'))
+    await settleScroll()
+    expect(vp.scrollTop).toBe(scrollHeightValue - CLIENT_H)
+    void act(() => vp.dispatchEvent(new Event('scroll')))
+
+    act(() => {
+      vp.dispatchEvent(new Event('pointerdown'))
+      vp.scrollTop -= 36
+      vp.dispatchEvent(new Event('scroll'))
+      vp.ownerDocument.dispatchEvent(new Event('pointerup'))
+      requestScrollToBottom('live', 'submit')
+    })
     await settleScroll()
     expect(vp.scrollTop).toBe(scrollHeightValue - CLIENT_H)
     void act(() => vp.dispatchEvent(new Event('scroll')))

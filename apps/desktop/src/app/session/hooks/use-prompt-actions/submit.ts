@@ -959,15 +959,24 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       // Idempotent optimistic insert — re-running with the resolved sessionId
       // after createBackendSessionForSend just overwrites with the same id.
-      const seedOptimistic = (sid: string, initial = false) => {
+      const seedOptimistic = (sid: string | null, initial = false) => {
+        // Once at the user's send, including server queue admission. A pane
+        // awaiting resume registers its surface id instead of a live runtime.
+        const scrollId = options?.composerScrollSurface ?? sid
+        if (initial && scrollId && !options?.fromQueue && options?.displayKind !== 'hidden' && targetIsCurrentView()) {
+          requestScrollToBottom(scrollId, 'submit')
+        }
+
         if (queueAdmission) {
           return
         }
 
-        // Only the initial send in the proven live pane, never a drain or
-        // a later re-seed after the user may have moved on.
-        if (initial && !options?.fromQueue && options?.displayKind !== 'hidden' && targetIsCurrentView()) {
-          requestScrollToBottom(sid, 'submit')
+        if (!sid) {
+          if (targetIsCurrentView()) {
+            scope.setMessages(current => [...current, buildUserMessage()])
+            setTurnStartedAt(enteredAt)
+          }
+          return
         }
 
         // Recents jump on send — not stream start, not turn resolve.
@@ -1080,12 +1089,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         sessionId = null
       }
 
-      if (sessionId) {
-        seedOptimistic(sessionId, true)
-      } else if (!queueAdmission && targetIsCurrentView()) {
-        scope.setMessages(current => [...current, buildUserMessage()])
-        setTurnStartedAt(enteredAt)
-      }
+      seedOptimistic(sessionId, true)
 
       // The URL still names a durable conversation, but a profile
       // swap/reconnect left its volatile session binding incomplete or

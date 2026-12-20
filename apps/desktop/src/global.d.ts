@@ -1304,7 +1304,7 @@ export interface HermesTitleBarTheme {
 export interface HermesActiveWork {
   count: number
   titles: string[]
-  /** Speech output still consumes the frame-published transcript while streaming. */
+  /** A live voice conversation in this window: main keeps the window unthrottled until it ends. */
   voiceActive?: boolean
 }
 

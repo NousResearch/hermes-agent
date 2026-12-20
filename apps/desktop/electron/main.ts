@@ -15580,7 +15580,7 @@ function hasOtherChatWindows(window: BrowserWindow): boolean {
 
 // The same merged picture drives background throttling: visible chat windows
 // run unthrottled while any turn is in flight; hidden windows require a native
-// activity hold to stay awake. Idle uses default throttling. See stream-throttle.ts.
+// activity hold or a live voice call to stay awake. Idle uses default throttling. See stream-throttle.ts.
 const streamThrottle = createStreamThrottle(undefined, undefined, {
   // #94865 is specific to native Wayland fullscreen surfaces. Reuse the same
   // Ozone resolver as the rest of Desktop so XWayland/macOS/Windows retain the

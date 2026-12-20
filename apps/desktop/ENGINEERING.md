@@ -286,12 +286,15 @@ reopens the gesture-less forced-navigation class the advisory closed.
 - Root geometry variables are not theme changes. Authored custom CSS can depend
   on those variables, so it must retain full repaint notifications.
 - Streaming keeps visible native windows painting even while blurred or occluded.
-  Hidden/minimized windows retain default throttling; show/restore reapplies the
-  current stream policy. Do not use focus as visibility or stop background data
+  Hidden/minimized windows retain default throttling unless they own a live voice
+  call or a native activity lease; show/restore reapplies the current stream
+  policy. Do not use focus as visibility or stop background data
   delivery. Native activity leases can wake a hidden owner without restoring it.
   Only window-local live voice conversations retain streaming paint: their speech
   output still consumes frame-published text, even though microphone detection
-  follows the audio clock. The shared read-aloud preference is not ownership.
+  follows the audio clock. The call's window also stays unthrottled between turns,
+  because its listening and reply loops run on renderer timers; ending the call
+  restores idle throttling. The shared read-aloud preference is not ownership.
   Completed interim replies publish without waiting for a frame so read-aloud
   can speak tool-progress narration while hidden; partial text stays coalesced.
   Live voice owners also bypass the hidden-window delta batching floor.

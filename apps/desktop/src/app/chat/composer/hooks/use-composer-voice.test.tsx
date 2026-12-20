@@ -2,11 +2,14 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import type * as Nanostores from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $voiceStreamPaintOwners } from '@/store/voice-stream-paint'
+
 import { useComposerVoice } from './use-composer-voice'
 
 const mocks = vi.hoisted(() => ({
   cancelDictation: vi.fn(),
   clearDraft: vi.fn(),
+  conversationFatals: [] as Array<undefined | (() => void)>,
   conversationSubmits: [] as Array<(text: string) => Promise<void>>,
   endConversation: vi.fn(async () => undefined),
   finishDictation: vi.fn(async (): Promise<void> => undefined),
@@ -112,7 +115,14 @@ vi.mock('./use-auto-speak-replies', () => ({
 }))
 
 vi.mock('./use-voice-conversation', () => ({
-  useVoiceConversation: ({ onSubmit }: { onSubmit: (text: string) => Promise<void> }) => {
+  useVoiceConversation: ({
+    onFatalError,
+    onSubmit
+  }: {
+    onFatalError?: () => void
+    onSubmit: (text: string) => Promise<void>
+  }) => {
+    mocks.conversationFatals.push(onFatalError)
     mocks.conversationSubmits.push(onSubmit)
 
     return {
@@ -169,6 +179,7 @@ describe('useComposerVoice voice submission', () => {
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
+    mocks.conversationFatals.length = 0
     mocks.conversationSubmits.length = 0
     mocks.liveAsides.length = 0
     mocks.liveSteers.length = 0
@@ -243,6 +254,48 @@ describe('useComposerVoice voice submission', () => {
     expect(mocks.endConversation).toHaveBeenCalledTimes(1)
     expect(hook.result.current.voiceConversationActive).toBe(false)
   })
+
+  // The lease keeps a hidden window unthrottled (electron/stream-throttle.ts): one that outlives
+  // its call would keep that window awake for good.
+  it.each(['end', 'failure', 'switch', 'unmount'])(
+    'holds the window awake for exactly as long as the call: released on %s',
+    async how => {
+      const hook = renderHook(
+        (sessionKey: string) =>
+          useComposerVoice({
+            busy: false,
+            clearDraft: mocks.clearDraft,
+            disabled: false,
+            focusInput: vi.fn(),
+            insertText: vi.fn(),
+            onSubmit: mocks.onSubmit,
+            onTranscribeAudio: vi.fn(async () => ''),
+            sessionId: sessionKey,
+            sessionKey,
+            target: 'tile:test'
+          }),
+        { initialProps: 'session-a' }
+      )
+
+      expect($voiceStreamPaintOwners.get()).toBe(0)
+      await act(async () => hook.result.current.startConversation())
+      expect($voiceStreamPaintOwners.get()).toBe(1)
+
+      if (how === 'end') {
+        act(() => hook.result.current.endConversation())
+      } else if (how === 'failure') {
+        // A dropped connection or dead microphone: the engine reports it, nobody pressed End.
+        act(() => mocks.conversationFatals.at(-1)?.())
+      } else if (how === 'switch') {
+        hook.rerender('session-b')
+        await act(async () => {})
+      } else {
+        hook.unmount()
+      }
+
+      expect($voiceStreamPaintOwners.get()).toBe(0)
+    }
+  )
 
   it.each(['switch', 'cancel', 'end'])('drops a pending Talk hand-off on %s', async action => {
     mocks.voiceStatus = 'recording'

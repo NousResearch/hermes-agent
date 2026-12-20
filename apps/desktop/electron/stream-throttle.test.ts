@@ -68,7 +68,7 @@ function makeWindow() {
   return win
 }
 
-test('voice preserves only its hidden owner while streaming, not idle or sibling windows', () => {
+test('voice keeps only its hidden owner awake, while streaming and while a live call is idle', () => {
   const timers = makeTimers()
   const throttle = createStreamThrottle(timers)
   const voice = makeWindow()
@@ -78,23 +78,63 @@ test('voice preserves only its hidden owner while streaming, not idle or sibling
     win.setVisibility('minimize')
   }
 
+  // Started while hidden with no turn in flight: awake at once, without a timer.
   throttle.setVoiceActive(voice, true)
-  assert.equal(voice.calls.at(-1), true)
+  assert.equal(timers.pendingCount, 0)
+  assert.equal(voice.calls.at(-1), false)
+  assert.equal(mirror.calls.at(-1), true)
+
   throttle.update(true)
   assert.equal(voice.calls.at(-1), false)
   assert.equal(mirror.calls.at(-1), true)
 
+  throttle.update(false)
+  timers.fire()
+  assert.equal(throttle.isUnthrottled(), false)
+  assert.equal(voice.calls.at(-1), false)
+  assert.equal(mirror.calls.at(-1), true)
+
+  // Native visibility transitions reapply the policy without dropping the call.
+  for (const event of ['restore', 'hide', 'show', 'minimize'] as const) {
+    voice.setVisibility(event)
+    assert.equal(voice.calls.at(-1), false)
+  }
+})
+
+test('ending a call while hidden restores idle throttling', () => {
+  const timers = makeTimers()
+  const throttle = createStreamThrottle(timers)
+  const voice = makeWindow()
+  throttle.register(voice)
+  voice.setVisibility('minimize')
+
+  // Between turns: throttled as soon as the call ends.
+  throttle.setVoiceActive(voice, true)
+  throttle.setVoiceActive(voice, false)
+  assert.equal(voice.calls.at(-1), true)
+
+  // Mid-turn: the turn alone does not keep a hidden window awake, and the trailing timer does not wake it.
+  throttle.setVoiceActive(voice, true)
+  throttle.update(true)
+  throttle.setVoiceActive(voice, false)
+  assert.equal(voice.calls.at(-1), true)
+  throttle.update(false)
+  timers.fire()
+  assert.equal(voice.calls.at(-1), true)
+})
+
+test('ending a call does not release native work still holding its window', () => {
+  const throttle = createStreamThrottle(makeTimers())
+  const voice = makeWindow()
+  throttle.register(voice)
+  voice.setVisibility('minimize')
+
+  throttle.setVoiceActive(voice, true)
   const releasePreview = throttle.holdWindow(voice)
   throttle.setVoiceActive(voice, false)
   assert.equal(voice.calls.at(-1), false)
   releasePreview()
   assert.equal(voice.calls.at(-1), true)
-
-  throttle.setVoiceActive(voice, true)
-  throttle.update(false)
-  timers.fire()
-  assert.equal(voice.calls.at(-1), true)
-  assert.equal(mirror.calls.at(-1), true)
 })
 
 test('registering a window applies the current throttle state immediately', () => {

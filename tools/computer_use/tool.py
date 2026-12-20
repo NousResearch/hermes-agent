@@ -1126,7 +1126,9 @@ def _step_stops(payload: dict[str, Any]) -> bool:
     verdict = payload.get("verdict")
     verdict = verdict if isinstance(verdict, dict) else {}
     return (payload.get("ok") is not True or "error" in payload or payload.get("effect") == "suspected_noop"
-            or verdict.get("decision") == "escalate")
+            or verdict.get("decision") == "escalate"
+            or (verdict.get("decision") == "verify_fresh_state"
+                and payload.get("code") in ("timeout_outcome_unknown", "transport_outcome_unknown")))
 
 def _send_step(backend, step, fence, session_id, capture_after):
     if step["action"] == "move" or "path" in step:

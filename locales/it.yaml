@@ -29,6 +29,7 @@ approval:
     notify_failed: "Impossibile recapitare la richiesta di approvazione — nessuna esecuzione per {noun}."
     cancelled: "La richiesta di approvazione è stata ritirata o non ti ha mai raggiunto — nessuna esecuzione per {noun}."
     blocked: "In una sessione non presidiata non è possibile autorizzare {noun} — nessuna esecuzione."
+    preapproved: "Questa chat esegue solo azioni preapprovate: {noun} è stato saltato."
     default: "Nessuna esecuzione per {noun}."
   noun:
     command: "il comando"

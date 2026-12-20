@@ -47,6 +47,7 @@ from approval.floors import (
     _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
+from approval import preapproved
 from approval.provenance import allowlisted_result, preapproved_result
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -405,6 +406,7 @@ def clear_session(session_key: str) -> None:
                 _session_approved.pop(key, None)
         _session_yolo.discard(session_key)
         _launch_yolo_applied.discard(session_key)
+        preapproved.disable(session_key)
         from approval.notify_lease import revoke_session_locked
         revoke_session_locked(session_key)
         for entry in _gateway_queues.pop(session_key, []):
@@ -434,6 +436,16 @@ def is_session_yolo_enabled(session_key: str) -> bool:
 def is_current_session_yolo_enabled() -> bool:
     """Return True when the active approval session has YOLO bypass enabled."""
     return is_session_yolo_enabled(get_current_session_key(default=""))
+
+
+def _bypass_honoured(approval_mode: str) -> bool:
+    """yolo or ``approvals.mode: off`` approves without asking, except in a preapproved-only chat: a bypass
+    turned on after it (``/yolo``, a restored ``--yolo`` launch, ``off`` written from another chat) must not
+    silently lift a restriction the chat still reports as on."""
+    # Same key the gate below asks under (and the CLI's ``default`` chat enables under).
+    if preapproved.is_active(get_current_session_key()):
+        return False
+    return _yolo_active() or approval_mode == "off"
 
 
 def _yolo_active() -> bool:
@@ -751,7 +763,9 @@ def is_approval_bypass_active_for_session(session_key: str) -> bool:
     """Canonical three-source bypass check: process ``--yolo`` (frozen at import), the
     session-scoped gateway ``/yolo`` toggle, ``approvals.mode: off``. Pure bypass
     sub-expression only — hardline blocklist / permanent allowlist are the caller's job."""
-    return (_YOLO_MODE_FROZEN or is_session_yolo_enabled(session_key) or approval_context._get_approval_mode() == "off")
+    # A preapproved-only chat outranks every bypass source (see ``_bypass_honoured``).
+    return not preapproved.is_active(session_key) and (
+        _YOLO_MODE_FROZEN or is_session_yolo_enabled(session_key) or approval_context._get_approval_mode() == "off")
 
 
 def is_approval_bypass_active() -> bool:
@@ -769,7 +783,7 @@ def _approved() -> dict:
 # ``approval.summary.<outcome>`` (``approval.summary.default`` for unknown outcomes). ``message`` is
 # addressed to the model ("Do NOT retry ..."); surfaces render ``user_summary`` first and fold the
 # model text away, so a Reject click does not read like an error the user caused.
-_USER_SUMMARY_OUTCOMES = frozenset({"denied", "timeout", "notify_failed", "cancelled", "blocked"})
+_USER_SUMMARY_OUTCOMES = frozenset({"denied", "timeout", "notify_failed", "cancelled", "blocked", "preapproved"})
 # ``_GateSpec.noun`` values (identifiers) -> ``approval.noun.<noun>`` for the human sentence.
 _USER_SUMMARY_NOUNS = frozenset({"command", "code", "action"})
 
@@ -1219,6 +1233,11 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
         logger.warning("approval: %s denied in detached fork %s (pattern: %s)", spec.noun, fork, pattern_key)
         return _denied(_FORK_DENIED.format(description=description), pattern_key=pattern_key,
                        description=description, outcome="blocked", noun=spec.noun)
+    # A chat in preapproved-only mode never asks: anything not already granted is skipped and listed.
+    target = ask["command"] if spec.noun == "command" else description
+    if refusal := preapproved.refuse(ask["session_key"], kind=spec.noun, target=target):
+        return _denied(refusal, pattern_key=pattern_key, description=description, outcome="preapproved",
+                       noun=spec.noun)
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
 
 
@@ -1447,7 +1466,7 @@ def _run_approval_gate(
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
     # guards honour it, so every action routed through this gate (computer_use, plugin rules, SSH-config writes,
     # dangerous-pattern prompts) must too, or "off" still prompts on those surfaces.
-    if _yolo_active() or approval_context._get_approval_mode() == "off":
+    if _bypass_honoured(approval_context._get_approval_mode()):
         return _approved()
     session_key = get_current_session_key()
     if is_approved(session_key, pattern_key):
@@ -1650,7 +1669,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     # A command the hardline scan could not finish is human-only: no bypass, allowlist glob,
     # unattended approve-mode or guardian LLM approves it (see _human_decision).
     unread = hardline_scan_incomplete(command)
-    if _yolo_active() or approval_mode == "off":
+    if _bypass_honoured(approval_mode):
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
     if not unread and _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
@@ -1744,7 +1763,7 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     if _should_skip_container_guards(env_type, has_host_access=has_host_access):
         return _approved()
     approval_mode = approval_context._get_approval_mode()
-    if _yolo_active() or approval_mode == "off":
+    if _bypass_honoured(approval_mode):
         return _approved()
 
     # (-q clears the presence flags, but its unattended context resolves first anyway.)

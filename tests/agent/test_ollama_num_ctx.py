@@ -126,7 +126,7 @@ class TestQueryOllamaSupportsVision:
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def _build_agent(cfg, probed_ctx, base_url="http://localhost:11434/v1"):
+def _build_agent(cfg, probed_ctx, base_url="http://localhost:11434/v1", provider=None):
     import agent.context_compressor as cc_mod
     with (
         patch("tools.schemas.get_tool_definitions", return_value=[]),
@@ -147,58 +147,91 @@ def _build_agent(cfg, probed_ctx, base_url="http://localhost:11434/v1"):
             model="gemma3:27b",
             api_key="ollama",
             base_url=base_url,
+            provider=provider,
             quiet_mode=True,
             skip_context_files=True,
             skip_memory=True,
         )
 
 
-class TestCompressorClampsToNumCtx:
-    """A config setting ONLY model.ollama_num_ctx (no model.context_length)
-    must not leave the compressor targeting the probed model window while
-    requests run at the smaller served num_ctx."""
-
-    @pytest.mark.parametrize("server_type", ["llamacpp", "lm-studio", "vllm", None])
-    def test_local_provider_pin_wins_over_stale_num_ctx(self, server_type):
-        url = "http://127.0.0.1:8080/v1"
+class TestNumCtxPrecedence:
+    @pytest.mark.parametrize(
+        "server_type, expected_num_ctx",
+        [("llamacpp", None), ("lm-studio", None), ("vllm", None), ("ollama", 65536), (None, 65536)],
+    )
+    def test_local_pin_controls_both_request_and_compressor(self, server_type, expected_num_ctx):
+        url = "http://localhost:8080/v1"
         cfg = {
             "agent": {},
             "model": {"ollama_num_ctx": 65536},
             "providers": {"local-test": {"base_url": url, "context_length": 1048576}},
         }
-        with patch("agent.model_metadata.detect_local_server_type", return_value=server_type):
-            agent = _build_agent(cfg, probed_ctx=1048576, base_url=url)
+        with (
+            patch("agent.model_metadata.detect_local_server_type", return_value=server_type),
+            patch("hermes_cli.models_local.ollama_model_supports_thinking", return_value=False),
+        ):
+            agent = _build_agent(cfg, probed_ctx=1048576, base_url=url, provider="custom")
+            request = agent._build_api_kwargs([{"role": "user", "content": "Hi"}], [])
+
         assert agent._config_context_length == 1048576
-        assert agent.context_compressor.context_length == 1048576
-        assert agent.context_compressor.threshold_tokens > 65536
-        assert agent._ollama_num_ctx is None
+        options = request.get("extra_body", {}).get("options", {})
+        if expected_num_ctx is None:
+            assert "num_ctx" not in options
+        else:
+            assert options["num_ctx"] == expected_num_ctx
+        assert agent.context_compressor.context_length == (expected_num_ctx or 1048576)
 
-    def test_hosted_route_ignores_stale_num_ctx(self):
-        agent = _build_agent(
-            {"agent": {}, "model": {"ollama_num_ctx": 65536}},
-            probed_ctx=262144, base_url="https://openrouter.ai/api/v1",
-        )
-        assert agent.context_compressor.context_length == 262144
-        assert agent._ollama_num_ctx is None
-
-    def test_confirmed_ollama_still_clamps_a_pinned_window(self):
-        cfg = {"agent": {}, "model": {"context_length": 262144, "ollama_num_ctx": 65536}}
-        with patch("agent.model_metadata.detect_local_server_type", return_value="ollama"):
-            agent = _build_agent(cfg, probed_ctx=262144)
-        assert agent._config_context_length == 262144
-        assert agent.context_compressor.context_length == 65536
-        assert agent._ollama_num_ctx == 65536
-
-    def test_pinned_server_probe_does_not_invoke_a_token_provider(self):
+    def test_probe_timeout_preserves_explicit_limit_without_requesting_a_token(self):
         from types import SimpleNamespace
+
         from agent.agent_init_ollama import _configure_ollama_num_ctx
 
         token = MagicMock()
-        agent = SimpleNamespace(base_url="http://localhost:8080/v1", provider="custom", api_key=token)
-        with patch("agent.model_metadata.detect_local_server_type", return_value="llamacpp") as detect:
-            _configure_ollama_num_ctx(agent, {"ollama_num_ctx": 65536}, 1048576)
+        agent = SimpleNamespace(
+            base_url="http://localhost:11434/v1", provider="custom", api_key=token, quiet_mode=True,
+        )
+        with patch("agent.model_metadata.detect_local_server_type", side_effect=TimeoutError) as detect:
+            _configure_ollama_num_ctx(agent, {"ollama_num_ctx": 65536}, 262144)
+        assert agent._ollama_num_ctx == 65536
         detect.assert_called_once_with(agent.base_url, api_key="")
         token.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "provider, override, expected_num_ctx",
+        [
+            (None, 65536, None),
+            ("openrouter", 65536, None),
+            ("custom", 65536, 65536),
+            ("custom:remote", 65536, 65536),
+            ("custom", None, None),
+            ("custom", "invalid", None),
+        ],
+    )
+    def test_remote_num_ctx_requires_a_custom_profile_and_an_override(self, provider, override, expected_num_ctx):
+        cfg = {"agent": {}, "model": {"ollama_num_ctx": override}}
+        url = "https://openrouter.ai/api/v1" if provider in (None, "openrouter") else "https://inference.example.com/v1"
+        with (
+            patch("agent.agent_init_ollama.query_ollama_num_ctx") as query,
+            patch("agent.model_metadata.detect_local_server_type") as detect,
+        ):
+            agent = _build_agent(cfg, probed_ctx=262144, base_url=url, provider=provider)
+        query.assert_not_called()
+        detect.assert_not_called()
+        assert agent._ollama_num_ctx == expected_num_ctx
+        assert agent.context_compressor.context_length == (expected_num_ctx or 262144)
+
+    @pytest.mark.parametrize("override", ["invalid", float("inf")])
+    def test_invalid_override_cannot_bypass_auto_detection_cap(self, override):
+        cfg = {"agent": {}, "model": {"context_length": 131072, "ollama_num_ctx": override}}
+        with patch("agent.agent_init_ollama.query_ollama_num_ctx", return_value=262144):
+            agent = _build_agent(cfg, probed_ctx=131072)
+        assert agent._ollama_num_ctx == 131072
+
+
+class TestCompressorClampsToNumCtx:
+    """A config setting ONLY model.ollama_num_ctx (no model.context_length)
+    must not leave the compressor targeting the probed model window while
+    requests run at the smaller served num_ctx."""
 
     def test_num_ctx_only_config_clamps_compressor_window(self):
         agent = _build_agent(

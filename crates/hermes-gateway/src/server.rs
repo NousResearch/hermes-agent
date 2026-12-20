@@ -56,8 +56,19 @@ type HmacSha256 = Hmac<Sha256>;
 type SharedSender = mpsc::Sender<WsMessage>;
 pub(crate) type EventSender = mpsc::Sender<AgentEvent>;
 
-/// Strict Content-Security-Policy applied to React 19 dashboard responses.
-pub const DASHBOARD_CSP: &str = "default-src 'self'; connect-src 'self' ws: wss:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/// Strict Content-Security-Policy applied to every React 19 dashboard response.
+///
+/// `connect-src 'self'` authorizes both the REST fetches and the same-origin
+/// `/ws` upgrade: CSP Level 3 matches `ws:`/`wss:` URLs against `'self'` when
+/// host and port match the protecting document, so no wildcard WebSocket
+/// schemes are needed. `style-src 'self'` is sufficient because the dashboard
+/// ships one bundled stylesheet and only mutates `documentElement.style`
+/// through CSSOM, which CSP does not police. Dashboards rendered by a
+/// CSP Level 2-only engine (or an older WebKit build that never implemented
+/// scheme matching for `'self'`) load and refresh normally, but the browser
+/// blocks their `/ws` upgrade, so those clients must switch to the `sse` or
+/// `http` chat transport.
+pub const DASHBOARD_CSP: &str = "default-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 /// Default first-frame authentication timeout for browser WebSocket connections.
 pub const WS_AUTH_TIMEOUT: Duration = Duration::from_secs(5);

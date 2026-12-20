@@ -2009,6 +2009,20 @@ mod tests {
     #[tokio::test]
     async fn dashboard_serves_static_assets_spa_fallback_security_headers_and_preserves_api_precedence()
      {
+        /// Every dashboard response (root, static asset, SPA fallback) MUST carry
+        /// the single hardened policy, with no inline-style or WebSocket wildcards.
+        fn assert_dashboard_csp(header: Option<&str>) {
+            let Some(csp) = header else {
+                panic!("dashboard responses must carry a Content-Security-Policy");
+            };
+            assert_eq!(csp, DASHBOARD_CSP);
+            assert!(csp.contains("connect-src 'self'"), "{csp}");
+            assert!(csp.contains("style-src 'self'"), "{csp}");
+            assert!(!csp.contains("unsafe-inline"), "{csp}");
+            assert!(!csp.contains(" ws:"), "{csp}");
+            assert!(!csp.contains(" wss:"), "{csp}");
+        }
+
         let dist = tempdir().unwrap();
         let assets = dist.path().join("assets");
         fs::create_dir_all(&assets).unwrap();
@@ -2039,7 +2053,7 @@ mod tests {
         assert_eq!(root.header("x-content-type-options"), Some("nosniff"));
         assert_eq!(root.header("x-frame-options"), Some("DENY"));
         assert_eq!(root.header("referrer-policy"), Some("no-referrer"));
-        assert_eq!(root.header("content-security-policy"), Some(DASHBOARD_CSP));
+        assert_dashboard_csp(root.header("content-security-policy"));
 
         let asset = request(router.clone(), "GET", "/assets/app.js", "", &[]).await;
         assert_eq!(asset.status, 200);
@@ -2047,7 +2061,7 @@ mod tests {
         assert_eq!(asset.header("x-content-type-options"), Some("nosniff"));
         assert_eq!(asset.header("x-frame-options"), Some("DENY"));
         assert_eq!(asset.header("referrer-policy"), Some("no-referrer"));
-        assert_eq!(asset.header("content-security-policy"), Some(DASHBOARD_CSP));
+        assert_dashboard_csp(asset.header("content-security-policy"));
 
         let spa = request(
             router.clone(),
@@ -2062,7 +2076,7 @@ mod tests {
         assert_eq!(spa.header("x-content-type-options"), Some("nosniff"));
         assert_eq!(spa.header("x-frame-options"), Some("DENY"));
         assert_eq!(spa.header("referrer-policy"), Some("no-referrer"));
-        assert_eq!(spa.header("content-security-policy"), Some(DASHBOARD_CSP));
+        assert_dashboard_csp(spa.header("content-security-policy"));
 
         // API routes MUST take precedence over SPA fallback.
         let health = request(router.clone(), "GET", "/healthz", "", &[]).await;
@@ -2337,12 +2351,25 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_csp_enforces_base_uri_none_and_form_action_self() {
-        assert!(DASHBOARD_CSP.contains("default-src 'self'"));
-        assert!(DASHBOARD_CSP.contains("object-src 'none'"));
-        assert!(DASHBOARD_CSP.contains("frame-ancestors 'none'"));
-        assert!(DASHBOARD_CSP.contains("base-uri 'none'"));
-        assert!(DASHBOARD_CSP.contains("form-action 'self'"));
+    fn dashboard_csp_is_strictly_same_origin_without_inline_styles_or_ws_wildcards() {
+        let csp = DASHBOARD_CSP;
+        assert!(csp.contains("default-src 'self'"), "{csp}");
+        // CSP3 matches the same-origin `/ws` upgrade against `'self'`, so no
+        // `ws:`/`wss:` schemes are permitted in `connect-src`.
+        assert!(csp.contains("connect-src 'self'"), "{csp}");
+        assert!(csp.contains("style-src 'self'"), "{csp}");
+        assert!(csp.contains("img-src 'self' data: blob:"), "{csp}");
+        assert!(csp.contains("object-src 'none'"), "{csp}");
+        assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+        assert!(csp.contains("base-uri 'none'"), "{csp}");
+        assert!(csp.contains("form-action 'self'"), "{csp}");
+        // Wildcard WebSocket schemes and inline-style allowances MUST NOT return.
+        assert!(!csp.contains("unsafe-inline"), "{csp}");
+        assert!(!csp.contains(" ws:"), "{csp}");
+        assert!(!csp.contains(" wss:"), "{csp}");
+        // Exactly one directive each, so a second permissive copy cannot hide.
+        assert_eq!(csp.matches("connect-src").count(), 1, "{csp}");
+        assert_eq!(csp.matches("style-src").count(), 1, "{csp}");
     }
 
     #[tokio::test]

@@ -77,7 +77,7 @@ def _is_cua_driver_self_window(w: dict[str, Any]) -> bool:
 
 
 def _select_capture_target(windows: list[dict[str, Any]], *, app_requested: bool,
-                           exact_target: bool = False) -> dict[str, Any]:
+                           exact_target: bool = False, active_window: Callable[[], Optional[int]] | None = None) -> dict[str, Any]:
     """Best window from z-sorted (frontmost-first) list_windows output. Unqualified default captures on
     Linux (no app filter, no exact target) skip desktop/shell helper windows first — targetable but capture
     as empty — and when every remaining candidate shares one ``z_index`` (the common X11 case)
@@ -98,7 +98,7 @@ def _select_capture_target(windows: list[dict[str, Any]], *, app_requested: bool
     if not exact_target and not app_requested and sys.platform == "linux":
         pool = [w for w in pool if _is_real_app_window(w)] or pool
         if pool and _z_index_uninformative(pool):
-            active_id = _linux_x11_active_window_id()
+            active_id = (active_window or _linux_x11_active_window_id)()
             if active_id is not None and (hit := [w for w in pool if w.get("window_id") == active_id]):
                 return hit[0]
     return pool[0] if pool else windows[0]
@@ -137,6 +137,9 @@ def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WIND
 
 class _CaptureMixin:
     """capture()/list_windows()/list_apps()/focus_app() and their window-discovery helpers."""
+
+    def _capture_active_window(self) -> Optional[int]:
+        return None  # Only a backend with a verified local display can break a tie.
 
     def _local_mac(self) -> bool:
         if sys.platform != "darwin":
@@ -408,7 +411,9 @@ class _CaptureMixin:
         windows = self._resolve_capture_windows(mode, app, pid, window_id)
         if isinstance(windows, CaptureResult):
             return windows
-        self._set_active_target(target := _select_capture_target(windows, app_requested=bool(app), exact_target=exact_target))
+        target = _select_capture_target(windows, app_requested=bool(app), exact_target=exact_target,
+                                        active_window=self._capture_active_window)
+        self._set_active_target(target)
         app_name = target["app_name"]
         # Record the resolved app so capture_after= follow-ups re-target the same app rather than falling back
         # to the frontmost window.

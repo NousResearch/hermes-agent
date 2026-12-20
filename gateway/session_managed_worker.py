@@ -15,6 +15,7 @@ import sys
 import time
 
 from agent.managed_worker import ACTIVITY_FRAME, accept_result, activity_interval, encode_frame, read_frame
+from approval import preapproved
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
 
@@ -84,6 +85,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         **({'automation_kind': automation_kind} if automation else {}),
         'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
+        # The chat's /approvals preapproved lives in this process: the child refuses as the owner would.
+        **({'preapproved': True} if preapproved.is_active(live.route) else {}),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
         **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
@@ -152,9 +155,10 @@ def worker_turn_scope(frame):
     if (isinstance(turn, dict) and 'automation_kind' in turn
             and (not isinstance(turn['automation_kind'], str) or turn['automation_kind'] not in MACHINERY_DISPLAY_KINDS)):
         raise ValueError('invalid_managed_worker_bootstrap')
-    if (flags is None or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched'}
+    if (flags is None
+            or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched', 'preapproved'}
             or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])
-            or flags.get('hermes_launched') is False):
+            or flags.get('hermes_launched') is False or flags.get('preapproved') is False):
         raise ValueError('invalid_managed_worker_bootstrap')
     try:
         surface = restore_surface(turn['surface_v1']) if 'surface_v1' in turn else None
@@ -164,6 +168,8 @@ def worker_turn_scope(frame):
     if turn['yolo']:
         from approval.gate import enable_session_yolo
         enable_session_yolo(frame['route'])
+    if turn.get('preapproved'):
+        preapproved.enable(frame['route'])
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
             surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):
@@ -776,6 +782,8 @@ async def execute_managed(authority, ref, row, policy):
                     accepted, usage = accept_result(frame['result'])
                 except ValueError as exc:
                     raise AuthorityRefusal('invalid_worker_result') from exc
+                # What the child skipped joins this chat's report, which /approvals reads here.
+                preapproved.absorb(bootstrap['route'], accepted.pop('preapproved_skipped', None))
                 authority.sessions[ref.session_id].controls.snapshot(ref.session_id, None)
                 await asyncio.to_thread(worker.send, {'type': 'finish'})
                 continue

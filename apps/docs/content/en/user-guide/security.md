@@ -71,7 +71,9 @@ Setting `approvals.mode: off` disables all safety prompts. Use only in trusted e
 
 Things that run without a prompt keep running: ordinary reads, commands that match your allowlist, and patterns you approved earlier for this session or always. Every stricter rule (hardline blocklist, `approvals.deny`, unattended deny modes) still applies first, so the mode can only turn a prompt into a refusal.
 
-`/approvals` shows how many items were skipped so far. `/approvals manual` (or any other mode) turns it off, lists every skipped item, and prompts return for the next action. Ending the chat clears it. It cannot be turned on while approvals are bypassed (`--yolo`, `/yolo` or `approvals.mode: off`); turn the bypass off first. It is available from the classic CLI and messaging chats.
+`/approvals` shows how many items were skipped so far; repeating `/approvals preapproved` keeps the list. Choosing a mode turns it off, lists the skipped items (secrets in them are masked; past the latest 50 the reply says how many more were skipped), and prompts return for the next action. Choosing the mode the profile already has (for example `/approvals smart` on a Smart profile) ends it without changing `config.yaml`, so it works on a managed or read-only profile too; choosing a different mode also saves that mode as usual. Ending the chat clears it; a compression or `/branch` continuation keeps it.
+
+It cannot be turned on while approvals are bypassed (`--yolo`, `/yolo` or `approvals.mode: off`); turn the bypass off first. A bypass turned on afterwards does not lift it: the chat keeps refusing until you end preapproved-only. It is available from the classic CLI and messaging chats (including turns a managed worker runs, whose skipped items join the chat's list); the TUI and Desktop approval picker refuse it.
 
 ### YOLO Mode
 

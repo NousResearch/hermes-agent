@@ -7,7 +7,8 @@ prefix.
 
 ``preapproved`` is the one per-chat value: it never writes the profile. It turns on preapproved-only mode for
 the chat's approval key (``approval.preapproved``); choosing any profile mode afterwards ends it and lists what
-it skipped.
+it skipped. Choosing the mode the profile already has ends it without a write, so a managed or read-only
+profile (or a Smart one) can always leave it without changing profile policy.
 """
 
 from __future__ import annotations
@@ -36,12 +37,12 @@ def _effective_mode() -> str:
     return _get_approval_mode()
 
 
-def _chat_status(session_key: str) -> str:
+def _chat_status(session_key: str, current: str) -> str:
     from approval import preapproved
     if not preapproved.is_active(session_key):
         return ""
-    count = len(preapproved.skipped(session_key))
-    return f"\nThis chat: preapproved-only ({count} skipped so far). /approvals manual restores prompts."
+    count = preapproved.skipped(session_key).total
+    return f"\nThis chat: preapproved-only ({count} skipped so far). /approvals {current} ends it."
 
 
 def _enable_preapproved(session_key: str, current: str) -> ApprovalModeResult:
@@ -54,10 +55,21 @@ def _enable_preapproved(session_key: str, current: str) -> ApprovalModeResult:
         return ApprovalModeResult(False, current, False, (
             "Approvals are bypassed for this chat (--yolo, /yolo or approvals.mode: off), so preapproved-only "
             "cannot take effect. Turn the bypass off first."))
-    preapproved.enable(session_key)
+    if not preapproved.enable(session_key):
+        count = preapproved.skipped(session_key).total
+        return ApprovalModeResult(True, CHAT_APPROVAL_MODE, False, (
+            f"This chat already runs only preapproved actions ({count} skipped so far). "
+            f"/approvals {current} ends it."))
     return ApprovalModeResult(True, CHAT_APPROVAL_MODE, True, (
         "This chat now runs only preapproved actions: anything that would ask you is refused at once and "
-        f"listed as skipped. Profile setting unchanged ({current}). /approvals manual restores prompts."))
+        f"listed as skipped. Profile setting unchanged ({current}). /approvals {current} ends it."))
+
+
+def _end_preapproved(session_key: str, result: ApprovalModeResult) -> ApprovalModeResult:
+    from approval import preapproved
+    report = preapproved.format_skipped(preapproved.disable(session_key))
+    return ApprovalModeResult(True, result.mode, True,
+                              f"{result.message}\nPreapproved-only is off for this chat.\n{report}")
 
 
 def run_approval_mode_command(requested_mode: Optional[str], session_key: str = "") -> ApprovalModeResult:
@@ -66,19 +78,21 @@ def run_approval_mode_command(requested_mode: Optional[str], session_key: str = 
     requested = (requested_mode or "").strip().lower()
 
     if not requested:
-        return ApprovalModeResult(True, current, False,
-                                  f"Approval mode: {current} (persistent profile setting).{_chat_status(session_key)}")
+        return ApprovalModeResult(True, current, False, f"Approval mode: {current} (persistent profile setting)."
+                                                        f"{_chat_status(session_key, current)}")
     if requested == CHAT_APPROVAL_MODE:
         return _enable_preapproved(session_key, current)
     if requested not in VALID_APPROVAL_MODES:
         return ApprovalModeResult(False, current, False, _USAGE)
-    result = _persist_mode(requested, current)
     from approval import preapproved
-    if result.ok and session_key and preapproved.is_active(session_key):
-        skipped = preapproved.format_skipped(preapproved.disable(session_key))
-        result = ApprovalModeResult(True, result.mode, True,
-                                    f"{result.message}\nPreapproved-only is off for this chat.\n{skipped}")
-    return result
+    chat_local = bool(session_key) and preapproved.is_active(session_key)
+    if chat_local and requested == current:
+        # Leaving the chat-local mode for the profile's own mode is not a profile change: no write, so a
+        # managed / read-only profile can still leave it and a Smart profile is not rewritten to manual.
+        unchanged = ApprovalModeResult(True, current, False, f"Approval mode: {current} (persistent profile setting).")
+        return _end_preapproved(session_key, unchanged)
+    result = _persist_mode(requested, current)
+    return _end_preapproved(session_key, result) if result.ok and chat_local else result
 
 
 def _persist_mode(requested: str, current: str) -> ApprovalModeResult:

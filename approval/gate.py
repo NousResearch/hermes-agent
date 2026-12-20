@@ -419,6 +419,15 @@ def is_current_session_yolo_enabled() -> bool:
     return is_session_yolo_enabled(get_current_session_key(default=""))
 
 
+def _bypass_honoured(approval_mode: str) -> bool:
+    """yolo or ``approvals.mode: off`` approves without asking, except in a preapproved-only chat: a bypass
+    turned on after it (``/yolo``, a restored ``--yolo`` launch, ``off`` written from another chat) must not
+    silently lift a restriction the chat still reports as on."""
+    if preapproved.is_active(get_current_session_key(default="")):
+        return False
+    return _yolo_active() or approval_mode == "off"
+
+
 def _yolo_active() -> bool:
     """CLI ``--yolo`` (process-scoped, frozen at import) or gateway ``/yolo``
     (session-scoped). Hardline / deny-rule floors run BEFORE this everywhere."""
@@ -634,7 +643,9 @@ def is_approval_bypass_active_for_session(session_key: str) -> bool:
     """Canonical three-source bypass check: process ``--yolo`` (frozen at import), the
     session-scoped gateway ``/yolo`` toggle, ``approvals.mode: off``. Pure bypass
     sub-expression only — hardline blocklist / permanent allowlist are the caller's job."""
-    return (_YOLO_MODE_FROZEN or is_session_yolo_enabled(session_key) or approval_context._get_approval_mode() == "off")
+    # A preapproved-only chat outranks every bypass source (see ``_bypass_honoured``).
+    return not preapproved.is_active(session_key) and (
+        _YOLO_MODE_FROZEN or is_session_yolo_enabled(session_key) or approval_context._get_approval_mode() == "off")
 
 
 def is_approval_bypass_active() -> bool:
@@ -1324,7 +1335,7 @@ def _run_approval_gate(
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
     # guards honour it, so every action routed through this gate (computer_use, plugin rules, SSH-config writes,
     # dangerous-pattern prompts) must too, or "off" still prompts on those surfaces.
-    if _yolo_active() or approval_context._get_approval_mode() == "off":
+    if _bypass_honoured(approval_context._get_approval_mode()):
         return _approved()
     session_key = get_current_session_key()
     if is_approved(session_key, pattern_key):
@@ -1527,7 +1538,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     # A command the hardline scan could not finish is human-only: no bypass, allowlist glob,
     # unattended approve-mode or guardian LLM approves it (see _human_decision).
     unread = hardline_scan_incomplete(command)
-    if _yolo_active() or approval_mode == "off":
+    if _bypass_honoured(approval_mode):
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
     if not unread and _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
@@ -1606,7 +1617,7 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
     if _should_skip_container_guards(env_type, has_host_access=has_host_access):
         return _approved()
     approval_mode = approval_context._get_approval_mode()
-    if _yolo_active() or approval_mode == "off":
+    if _bypass_honoured(approval_mode):
         return _approved()
 
     # (-q clears the presence flags, but its unattended context resolves first anyway.)

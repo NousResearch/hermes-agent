@@ -1150,7 +1150,19 @@ class GatewaySlashCommandsMixin(
         # Approval checks load config dynamically; do not evict the cached agent or alter its
         # system prompt/tool schema (prompt-cache prefix is sacred).
         session_key = self._session_key_for_source(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if (requested or "").strip().lower() == "preapproved":
+            await self._restore_route_yolo(event, session_key)
         return run_approval_mode_command(requested, session_key=session_key).message
+
+    async def _restore_route_yolo(self, event: MessageEvent, session_key: str) -> None:
+        """Arm the route's bypass as its next turn would (the persisted ``/yolo``, else the ``--yolo``
+        launch policy), so a check made between turns sees the bypass that turn will run under."""
+        from approval.yolo import restore_gateway_yolo
+        from gateway.session_policy import policy_for_source
+        entry = (await self.async_session_store.lookup_by_session_key(session_key)
+                 if self.session_store is not None else None)
+        policy = policy_for_source(self, event.source)
+        restore_gateway_yolo(session_key, getattr(entry, "yolo", None), launch=bool(policy is not None and policy.yolo))
 
     async def _handle_yolo_command(self, event: MessageEvent) -> str | EphemeralReply:
         """Handle /yolo — toggle dangerous command approval bypass for this session only. The flag is

@@ -18,9 +18,9 @@ from fastapi.responses import HTMLResponse
 from hermes_cli.oauth_callback_page import CALLBACK_SECURITY_HEADERS, render_oauth_callback_page
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_mcp import _mcp_oauth_flows, _mcp_server_summary, normalize_mcp_server_create
-from hermes_cli.web_models import MCPEnabledToggle, MCPServerCreate, MCPServersReplace, MCPServerToolsUpdate
+from hermes_cli.web_models import MCPEnabledToggle, MCPServerCreate, MCPServerDraft, MCPServersReplace, MCPServerToolsUpdate
 from hermes_cli.web_routers._common import (
-    _profile_scope, config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
+    _profile_scope, config_write_allowed_or_409, config_write_scope, destructive_profile, env_write_allowed_or_409,
     log as _log,
 )
 
@@ -192,6 +192,54 @@ async def remove_mcp_server(name: str, profile: Optional[str] = None):
     if not await asyncio.to_thread(_run):
         raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
     return {"ok": True}
+
+
+def _test_draft(body: MCPServerDraft):
+    from hermes_cli.config_backend import ConfigWriteError, refuse_ignored_write
+    from hermes_cli.config_store import check_key_write_locks
+    from hermes_cli.mcp_config import _env_key_for_server, _strip_bearer_prefix, probe_failure_class
+    from hermes_constants import get_hermes_home
+    from tools.mcp.connection import MCPServerTask
+
+    config_write_allowed_or_409("test a new MCP server")
+    try:
+        name, config, bearer = normalize_mcp_server_create(body)
+        refuse_ignored_write()
+        check_key_write_locks(get_hermes_home(), sets=("mcp_servers", f"mcp_servers.{name}"))
+        if config.get("auth") or (body.headers and "url" not in config) or (body.cwd and "command" not in config):
+            raise ValueError("Incompatible transport or authentication")
+    except (ValueError, ConfigWriteError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid MCP draft") from exc
+
+    if body.cwd:
+        config["cwd"] = body.cwd
+    if body.headers:
+        config["headers"] = dict(body.headers)
+    if bearer is not None:
+        env_write_allowed_or_409(_env_key_for_server(name), "set")
+        headers = {k: v for k, v in body.headers.items() if k.lower() != "authorization"}
+        config["headers"] = {**headers, "Authorization": f"Bearer {_strip_bearer_prefix(bearer)}"}
+    try:
+        count = asyncio.run(asyncio.wait_for(MCPServerTask.probe_draft(config), timeout=30))
+    except Exception as exc:  # health: allow BLE001 -- never return server text, URLs or credentials
+        return {"ok": False, "reason": probe_failure_class(exc)}
+    return {"ok": True, "tool_count": count}
+
+
+@router.post("/api/mcp/servers/test-draft")
+async def test_mcp_draft(request: Request, profile: Optional[str] = None):
+    """Explicit connection test only. Never echo invalid input in a validation response."""
+    _require_token(request)
+    try:
+        if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+            raise ValueError("Expected JSON")
+        body = MCPServerDraft.model_validate(await request.json())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid MCP draft") from exc
+    if body.profile and profile and body.profile != profile:
+        raise HTTPException(status_code=400, detail="Conflicting MCP draft profiles")
+    target = destructive_profile(profile or body.profile, "Test MCP draft")
+    return await asyncio.to_thread(_secret_scoped(target, lambda: _test_draft(body)))
 
 
 @router.post("/api/mcp/servers/{name}/test")

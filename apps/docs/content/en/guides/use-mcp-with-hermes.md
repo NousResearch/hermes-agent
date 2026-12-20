@@ -14,6 +14,14 @@ This guide shows how to actually use MCP with Hermes Agent in day-to-day workflo
 
 If the feature page explains what MCP is, this guide is about how to get value from it quickly and safely.
 
+## Check a server before saving it
+
+In Desktop, open **Connections → Add MCP server**, fill in the form, then select **Test connection**.
+Hermes starts the command on the selected gateway or contacts the HTTP endpoint and counts the tools it advertises.
+Only test commands and endpoints you trust: the server can run code or receive the credentials you enter.
+Testing doesn't add the server or save the bearer token. Edit a field to clear the result, or choose **Save** to keep the server.
+For OAuth, save first and then authenticate. The raw JSON editor still uses the saved-server test.
+
 ## When should you use MCP?
 
 Use MCP when:

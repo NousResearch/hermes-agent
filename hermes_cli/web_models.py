@@ -436,6 +436,11 @@ class MCPServerCreate(BaseModel):
     bearer_token: Optional[SecretStr] = None
     profile: Optional[str] = None
 
+class MCPServerDraft(MCPServerCreate):
+    model_config = ConfigDict(extra="forbid")
+    headers: dict[str, str] = {}
+    cwd: Optional[str] = None
+
 class MCPServersReplace(BaseModel):
     # Whole-map replace (name → raw config) for the GUI mcp.json editor.
     servers: dict[str, dict[str, Any]] = {}

@@ -900,6 +900,9 @@ def _run_bound_press(backend, args, target, step, fence, session_id):
         fence()
         return {**result, "error": f"Fresh AX capture failed: {type(exc).__name__}"}
     fence()
+    # A valid zero-row query leaves the backend disarmed; it is not evidence of a window change.
+    if not cap.elements:
+        return {**result, "matches": 0, "error": "No matching control returned. Inspect the window before retrying."}
     # _do_run_steps checks the original inventory entry again just before dispatch.
     if (backend._last_target != target or len(cap.elements) >= cap.ax_max_elements > 0
             or (cap.window_title and anchor["title"] and cap.window_title[:160] != anchor["title"])):

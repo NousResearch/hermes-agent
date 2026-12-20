@@ -286,13 +286,15 @@ class _CaptureMixin:
 
     def capture_for_press(self, *, pid: int, window_id: int, app: str, label: str) -> CaptureResult:
         """Resolve a bound press on a new projection, never a cached or differential read."""
-        if (len(label) > 512 or not self._session.supports_input_value("get_window_state", "tree_format", "elements")
+        # A full Mac read neither sends the label nor requires query support. Never
+        # drop its count and token checks just because the label exceeds the query limit.
+        local_mac = self._local_mac()
+        if not local_mac and (len(label) > 512
+                or not self._session.supports_input_value("get_window_state", "tree_format", "elements")
                 or not all(self._session.supports_input_property("get_window_state", key)
                            for key in ("query", "include_screenshot"))):
             return self.capture(mode="ax", app=app, pid=pid, window_id=window_id)
-        # macOS 0.76.3 cannot certify filtered results. Request the full window once
-        # so the parser can check the returned count against the unfiltered total.
-        result = self.read_ax(pid=pid, window_id=window_id, query=None if self._local_mac() else label)
+        result = self.read_ax(pid=pid, window_id=window_id, query=None if local_mac else label)
         if result.capture is None:
             raise ValueError("No fresh AX projection")
         return result.capture

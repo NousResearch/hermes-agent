@@ -5942,8 +5942,8 @@ def _define_discord_view_classes() -> None:
             self._add_button(_t_discord("platform.discord.picker.back", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.grey, "model_back", self._on_back)
             self._add_button(_t_discord("platform.discord.picker.cancel", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.red, "model_cancel2", self._on_cancel)
             if total_pages > 1:
-                self._add_button(_t_discord("platform.discord.picker.prev_page", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.grey, "model_page_prev", self._on_prev_page, disabled=page == 0)
-                self._add_button(_t_discord("platform.discord.picker.next_page", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.grey, "model_page_next", self._on_next_page, disabled=page == total_pages - 1)
+                self._add_button(_t_discord("platform.discord.picker.prev_page", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.grey, "model_page_prev", self._on_prev_page, disabled=page == 0)  # ty: ignore[missing-attribute]
+                self._add_button(_t_discord("platform.discord.picker.next_page", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.grey, "model_page_next", self._on_next_page, disabled=page == total_pages - 1)  # ty: ignore[missing-attribute]
 
         def _model_select_text(self, provider) -> str:
             """Embed description for the model step — the page window when the list spans pages."""
@@ -5965,17 +5965,17 @@ def _define_discord_view_classes() -> None:
             return plan_line + t("platform.discord.picker.select_model",
                                  provider=provider.get("name", self._selected_provider), extra=extra)
 
-        async def _flip_model_page(self, interaction: discord.Interaction, delta: int):
+        async def _flip_model_page(self, interaction: discord.Interaction, delta: int):  # ty: ignore[missing-attribute]
             if not await self._gate(interaction, resolved_msg=None, unauth_msg=_unauthorized()):
                 return
             provider = next((p for p in self.providers if p["slug"] == self._selected_provider), None)
             self._build_model_select(self._selected_provider, self._model_page + delta)
             await self._edit(interaction, self._model_select_text(provider))
 
-        async def _on_prev_page(self, interaction: discord.Interaction):
+        async def _on_prev_page(self, interaction: discord.Interaction):  # ty: ignore[missing-attribute]
             await self._flip_model_page(interaction, -1)
 
-        async def _on_next_page(self, interaction: discord.Interaction):
+        async def _on_next_page(self, interaction: discord.Interaction):  # ty: ignore[missing-attribute]
             await self._flip_model_page(interaction, 1)
 
         def _build_expensive_confirm(self, model_id: str):

@@ -544,6 +544,8 @@ def test_prompt_submit_snapshots_history_after_pending_model_switch(monkeypatch)
             self._target()
 
     def _apply_pending(_sid, session):
+        if session.pop("pending_model_switch", None) is None:
+            return
         with session["history_lock"]:
             session["history"].append(marker)
             session["history_version"] += 1

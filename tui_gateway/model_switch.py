@@ -273,6 +273,8 @@ def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: 
             logger.warning("In-place model switch failed for TUI agent: %s", exc)
             raise ValueError(f"Model switch to {result.new_model} failed ({exc}); "
                              f"staying on {getattr(agent, 'model', current_model)}.") from exc
+        # Clear any stale mid-turn switch before emitting session.info so the settled event reflects this commit.
+        session.pop("pending_model_switch", None)
         _restart_slash_worker(sid, session)
         _persist_live_session_runtime(session)
         _persist_live_session_system_prompt(session)
@@ -348,6 +350,8 @@ def _apply_model_switch(
             else:
                 session.pop("composer_override_profile", None)
         raise
+    if isinstance(session, dict):
+        session.pop("pending_model_switch", None)
     # PER-SESSION override so a rebuild of THIS session (/new, resume) re-derives the model.
     # Deliberately NOT written to process-global env (HERMES_MODEL & co.): the desktop hosts
     # every same-profile session in one process, so os.environ would leak the switch to all.
@@ -383,6 +387,7 @@ def _reset_session_model_override(sid: str, session: dict) -> dict:
     with _transcript_claim(session):
         had_override = bool(session.get("model_override"))
         session.pop("model_override", None)
+        session.pop("pending_model_switch", None)
         session.pop("one_turn_model_restore", None)
         session.pop("config_model_seen", None)  # the pinned sync recorded the target without adopting it
         if "composer_override_profile" in session:

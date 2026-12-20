@@ -9,6 +9,7 @@ post-turn follow-ups (queued prompt, goal continuation, notifications).
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 from typing import Any
 
@@ -1258,6 +1259,27 @@ def _release_turn_scopes(sid: str, session: dict, st: _TurnRun) -> None:
     _clear_session_context(scopes.session_tokens)
 
 
+def _apply_pending_switch_at_settle(sid: str, session: dict, *, profile_bound: bool = True) -> None:
+    """Apply a mid-turn queued model switch before the turn settles to idle.
+
+    Runs while ``session["running"]`` is still True (outside ``history_lock``) so no concurrent
+    ``prompt.submit`` or idle ``config.set`` can race ``agent.switch_model()``, and so any
+    intermediate ``session.info`` emitted mid-commit still carries ``running=True`` until
+    ``_emit_settled_session_info`` publishes the authoritative settled tuple. Compute-host sessions
+    keep their stash so the next turn frame crosses into the child process.
+    """
+    if (session.get("_compute_host_active") or session.get("_closing")
+            or session.get("_finalized") or not session.get("pending_model_switch")
+            or session.get("agent") is None):
+        return
+    scope = (
+        contextlib.nullcontext()
+        if profile_bound or not session.get("profile_home")
+        else _session_profile_runtime_scope(session))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    with scope:
+        _apply_pending_model_switch(sid, session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+
 def _post_turn_housekeeping(sid: str, session: dict, st: _TurnRun) -> None:
     """Best-effort tail AFTER the turn settled: a slow trim must not hold the bookend (#131740)."""
     try:  # while the session's profile scope is still bound (its own config, secrets and policy)
@@ -1399,6 +1421,7 @@ def _run_prompt_submit(
                 reset_transport(transport_token)
                 # A stale interim closure must not fire during a later turn.
                 st.agent.interim_assistant_callback = None
+                _apply_pending_switch_at_settle(sid, session, profile_bound=st.scopes.profile is not None)
                 with session["history_lock"]:
                     session["running"] = False
                     session["last_active"] = time.time()
@@ -1429,7 +1452,7 @@ def _run_prompt_submit(
                             session.pop("_active_turn_marker_key", None)
                         session.pop("_hosted_room_task", None)
                 session.pop("_auto_continue_scheduled", None)
-                _emit_settled_session_info(sid, session, st.agent)
+                _emit_settled_session_info(sid, session, session.get("agent") or st.agent)
             finally:
                 _post_turn_housekeeping(sid, session, st)
         return st.result, goal_followup

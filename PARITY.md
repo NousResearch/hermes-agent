@@ -4,8 +4,8 @@
 
 The table below tracks subsystems, not upstream items; item-level coverage is in the inventory section at the end of this file. It is a bootstrap inventory, not a claim of complete behavioral equivalence. `verified` means the implementation and in-tree regression coverage are backed by the recorded gate run described under **Recorded Rust evidence**; `ported` means the implementation or shared assets exist without a specific passing record cited for that row; `diverged` marks an intentional contract difference; `todo` marks remaining work.
 
-- **Status counts (51 rows):** 43 `verified`, 2 `ported`, 3 `diverged`, 3 `todo`.
-- **Recorded Rust evidence:** the full workspace gate run at commit `1e9d4562d5d` covered `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` (0 warnings across 17 crates), `cargo test --workspace --locked` (`2744` passed, `0` failed, `1` ignored across `70` suites), `parity_provenance` (`14/14`, including `parity_counts_match_tree`), `cargo audit` (0 vulnerabilities, 1 allowed unmaintained warning: `unsafe-libyaml 0.2.11`), `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`), and secret and public-content scans (`gitleaks` clean). "PR Rust tests" below refers to that baseline plus recorded row-level suites.
+- **Status counts (53 rows):** 45 `verified`, 2 `ported`, 3 `diverged`, 3 `todo`.
+- **Recorded Rust evidence:** the full workspace gate run at commit `434d216410d` under Rust `1.100.1` covered `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` (0 warnings across 17 crates), `cargo test --workspace --locked` (`2893` passed, `0` failed, `1` ignored across `71` suites), `parity_provenance` (`14/14`, including `parity_counts_match_tree`), `cargo audit` (0 vulnerabilities, 1 allowed unmaintained warning: `unsafe-libyaml 0.2.11`), `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`), and secret and public-content scans (`gitleaks` clean). "PR Rust tests" below refers to that baseline plus recorded row-level suites.
 
 | Upstream feature | Rust location | Status | Test / evidence |
 |---|---|---|---|
@@ -60,6 +60,8 @@ The table below tracks subsystems, not upstream items; item-level coverage is in
 | Computer-use typed `run_steps` batch executor | `crates/hermes-browser/src/{run_steps.rs,tools.rs,lib.rs}`; `crates/hermes-browser/tests/tools_integration.rs` | verified | Implements the typed `run_steps` batch executor (`527aee4e6c8`) with `SessionLeaseFence`, single-check lease fencing so `StepAbort` is preserved distinct from cancellation, `DesktopBackend::take_last_verdict` cleared across single-action/error/override paths so stale verdicts cannot leak, normalized `prepare_approval` preflight aligned with execution semantics for `type`/`key`, expanded `steps` JSON schema (`minLength: 1`), and `hermes-browser` `139/139` passing tests. |
 | Connector approval effects and fail-closed post-approval enforcement | `crates/hermes-security/src/connector_effects.rs`; `crates/hermes-agent/src/engine.rs` | verified | Authoritative recipient/account/attachment extraction, explicit authenticated account binding, bounded selector digests, Unicode `Cf`/RFC 5322 hardening, and fail-closed one-shot enforcement for attachments, selectors, and unknown connector mutations; verified by `connector_effects::tests` and `engine::tests`. |
 | Expired-approval permanent rule saving and nearest-rule prompts | `crates/hermes-security/src/expired_rules.rs` | verified | Transactional `AllowlistFileStore` with canonical path locking, atomic `0600` writes, read-back verification, and rollback preserving prior `Absent` versus `Present` state; private sanitized and double-redacted `ApprovalWhy`; whitespace-wildcard and bidi rejection; verified by `expired_rules::tests`. |
+| Extended chat platform adapters: Signal, Google Chat, LINE, BlueBubbles | `crates/hermes-platforms/src/{signal.rs,google_chat.rs,line.rs,bluebubbles.rs,lib.rs}` | verified | Pure-Rust `PlatformAdapter` implementations with zero new Cargo dependencies: signal-cli REST JSON-RPC, Google Chat v1 bearer/webhook, LINE Messaging v2 HMAC-SHA256 (`X-Line-Signature`), and BlueBubbles REST with validated GUIDs, DNS-pinned redirect-disabled HTTP clients, `Zeroizing` credentials, constant-time auth, and `PairingGate` enforcement (`hermes-platforms` `188/188` unit + golden media-markers tests). |
+| Extended chat platform adapters: SMS, Email, IRC, SimpleX | `crates/hermes-platforms/src/{sms.rs,email.rs,irc.rs,simplex.rs,lib.rs}` | verified | Pure-Rust `PlatformAdapter` implementations bringing total verified chat platforms to 17 (13 in `hermes-platforms` plus 4 in `hermes-gateway`): Twilio SMS with RFC 3174 HMAC-SHA1 `X-Twilio-Signature` and `AccountSid`/E.164 validation, RFC 5322 header-safe HTTP email gateway, RFC 1459/IRCv3 parser/formatter and relay with CRLF/NUL defenses, and SimpleX bridge with command-smuggling defenses (`hermes-platforms` `188/188` unit tests). |
 
 ## Script-derived upstream inventory
 
@@ -87,7 +89,7 @@ These are the exact `rust_string_mentions_by_category` counts:
 | `cli_commands` | 49 |
 | `config_keys` | 92 |
 | `gateway_methods` | 122 |
-| `web_routes` | 165 |
+| `web_routes` | 166 |
 | `prompt_modules` | 1 |
 | `error_modules` | 0 |
 | `contract_modules` | 4 |

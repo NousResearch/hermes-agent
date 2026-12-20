@@ -8,6 +8,7 @@ from copy import deepcopy
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
 from approval.gate import list_gateway_approvals, resolve_gateway_approval
+from tools.connectors.effects import redact_effect
 
 
 class PendingControls:
@@ -30,6 +31,8 @@ class PendingControls:
                       'command': _redact_approval_command(data.get('command', '')),
                       'description': _redact_approval_command(data.get('description', '')),
                       'choices': choices}
+            if (effect := redact_effect(data.get('effect'))) is not None:
+                prompt['effect'] = effect
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
                 prompt['choices'] = ['once', 'deny']

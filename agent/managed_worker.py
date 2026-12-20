@@ -170,6 +170,10 @@ class WorkerChannel:
 # wedged turn. The owner picks the interval from that timeout (``activity_interval``).
 ACTIVITY_FRAME_SECONDS = 30
 ACTIVITY_FRAME = {'type': 'activity'}
+# The approval keys a worker sends and the owner accepts: one set, so neither side drops a field
+# the other relays (``effect``, the connector summary, included).
+APPROVAL_FRAME_FIELDS = frozenset(
+    {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit', 'effect'})
 
 
 def activity_interval(wedge_timeout):
@@ -308,8 +312,7 @@ class WorkerControls:
 
     def approval(self, data):
         from approval.gate import ack_gateway_approval
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit', 'effect'}
-        self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
+        self.channel.send('approval', data={k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS})
         ack_gateway_approval(self.route, data['request_id'])
 
     def clarify(self, questions):

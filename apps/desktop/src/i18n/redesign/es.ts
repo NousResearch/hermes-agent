@@ -650,6 +650,8 @@ export const esRedesign: RedesignOverlay = {
       grouping: 'Máquina y agente',
       aliasHint: 'Solo el nombre visible; los nombres de la máquina y del agente no cambian.'
     },
+    hidePinnedDetails: 'Ocultar agente y máquina',
+    showPinnedDetails: 'Mostrar agente y máquina',
     profileRail: 'Barra de agentes',
     nav: {
       cron: 'Rutinas',
@@ -913,7 +915,8 @@ export const esRedesign: RedesignOverlay = {
     sessionExported: 'Chat exportado',
     sessionExportFailed: 'No se pudo exportar el chat',
     yoloSystem: active => `YOLO ${active ? 'activado' : 'desactivado'} para este chat`,
-    sessionOpenFailed: 'No se pudo abrir este chat'
+    sessionOpenFailed: 'No se pudo abrir este chat',
+    sessionReconnectFailed: 'No se pudo reconectar este chat'
   },
   tips: {
     items: {

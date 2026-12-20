@@ -10,19 +10,21 @@ session, their JSON schemas can consume a substantial fraction of the
 context window on every turn — even when only a few of them are relevant
 to what the user actually asked for.
 
-**Tool Search** is Hermes' opt-in progressive-disclosure layer for that
-problem. When activated, MCP and plugin tools are replaced in the
-model-visible tools array by three bridge tools, and the model loads each
-specific tool's schema on demand.
+**Tool Search** is Hermes' progressive-disclosure layer for that
+problem. It is on by default (`tools.tool_search.enabled: auto`) and takes
+effect whenever a session has at least one deferred tool: those tools are
+replaced in the model-visible tools array by three bridge tools, and the
+model loads each specific tool's schema on demand.
 
 :::info[Built-in tools and explicit deferral]
 Hermes keeps its working-set core tools (`terminal`, `read_file`, `write_file`,
-`patch`, `search_files`, `todo`, `memory`, `browser_*`, `web_search`,
-`web_extract`, `clarify`, `execute_code`, `delegate_task`, and the rest of
-`_HERMES_CORE_TOOLS`) loaded directly by default. Cold, event-triggered built-ins
-may be deferred when they are named in `tools.tool_search.defer`; the shipped
-curated list covers tools such as `computer_use`, `session_search`, and selected
-desktop helpers. MCP and non-core plugin tools remain eligible automatically.
+`patch`, `search_files`, `memory`, `browser_exec`, `web_search`,
+`web_extract`, `clarify`, `execute_code`, `delegate_task` and the like) loaded
+directly by default. Cold, event-triggered built-ins are deferred when they are
+named in `tools.tool_search.defer`; the shipped curated list defers
+`computer_use`, `session_search`, `image_generate`, `todo_list`,
+`process_manage`, `cronjob_manage`, `browser_vault`, `text_to_speech`,
+`manage_catalog` and the desktop-app helpers. MCP and non-core plugin tools remain eligible automatically.
 An explicit `defer` list replaces the curated list, and `defer: []` keeps every
 tool eager.
 :::

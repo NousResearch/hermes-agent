@@ -774,6 +774,17 @@ class TestContextAwareCorrectness:
         assert count == 1, f"err={err}"
         assert "beta TWO" in result
 
+    def test_long_anchor_among_short_lines(self):
+        """Reject impossible lengths cheaply without losing a match exactly at 80%."""
+        import time
+        from tools.builtin.files.fuzzy import _strategy_context_aware
+
+        prefix = "x\n" * 12000
+        pattern = "a" * 6000
+        start = time.perf_counter()
+        assert _strategy_context_aware(prefix + "a" * 4000, pattern) == [(len(prefix), len(prefix) + 4000)]
+        assert time.perf_counter() - start < 2.0
+
     def test_no_match_on_large_file_is_fast(self):
         """The anchor pre-filter keeps a no-match scan from being O(file×pattern)."""
         import time

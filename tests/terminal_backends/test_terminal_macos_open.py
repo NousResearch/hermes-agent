@@ -15,6 +15,10 @@ transforming on Darwin), ``test_bare_open_file_is_transformed_on_darwin`` and
 ``test_open_dash_a_file_is_transformed_on_darwin`` FAIL.
 """
 
+import shlex
+
+import pytest
+
 from terminal_backends import macos_open
 
 # Markers that must appear in a transformed command.
@@ -161,3 +165,100 @@ def test_ladder_is_valid_shell_syntax_for_quoting_edge_cases():
             check=False,
         )
         assert result.returncode == 0, (command, result.stderr)
+
+
+# --- The application name reaches AppleScript as data -----------------------
+
+_FRONT_NAME_QUERY = "name of first application process whose frontmost is true"
+
+
+def _run_ladder_with_stub_tools(tmp_path, command, front_name):
+    """Run the rewritten command under bash with stand-ins for the macOS tools.
+
+    The ``osascript`` stand-in records each invocation's argv, answers the
+    frontmost-name query with ``front_name`` and reports "not frontmost" to
+    every other script, so every rung of the ladder runs.
+    """
+    import os
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    calls_dir = tmp_path / "calls"
+    bin_dir.mkdir()
+    calls_dir.mkdir()
+    (bin_dir / "osascript").write_text(
+        "#!/usr/bin/env bash\n"
+        'n=$(ls "$CALLS_DIR" | wc -l)\n'
+        "printf '%s\\0' \"$@\" > \"$CALLS_DIR/$n\"\n"
+        'case "$*" in *"' + _FRONT_NAME_QUERY + '"*) printf "%s\\n" "$FRONT_NAME"; exit 0;; esac\n'
+        "exit 1\n"
+    )
+    for name in ("open", "lsappinfo", "sleep"):
+        (bin_dir / name).write_text("#!/usr/bin/env bash\nexit 0\n")
+    for stub in bin_dir.iterdir():
+        stub.chmod(0o755)
+
+    transformed = macos_open._transform_macos_open_command(command, system="Darwin")
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+               CALLS_DIR=str(calls_dir), FRONT_NAME=front_name)
+    subprocess.run(["bash", "-c", transformed], env=env, check=True,
+                   capture_output=True, text=True, timeout=60)
+    return [
+        (calls_dir / entry).read_bytes().decode().split("\0")[:-1]
+        for entry in sorted(os.listdir(calls_dir), key=int)
+    ]
+
+
+def _script_and_arguments(argv):
+    """Split osascript argv the way its getopt option parsing does."""
+    scripts, rest = [], list(argv)
+    while rest and rest[0].startswith("-") and rest[0] != "-":
+        option = rest.pop(0)
+        if option == "--":
+            break
+        if option.startswith("-e"):
+            scripts.append(option[2:] or rest.pop(0))
+    return scripts, rest
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("app_name", ['Odd "Quoted" App', '-eOdd "Quoted" App'])
+@pytest.mark.parametrize("typed", [True, False], ids=["open-a", "bare-open"])
+def test_app_name_is_passed_to_osascript_as_an_argument(tmp_path, app_name, typed):
+    # The name is either typed in the command or read back from the
+    # frontmost process.
+    command = (
+        f"open -a {shlex.quote(app_name)} /tmp/file.txt" if typed else "open /tmp/file.txt"
+    )
+    calls = _run_ladder_with_stub_tools(tmp_path, command, front_name=app_name)
+
+    named = {"activate": 0, "get frontmost of": 0}
+    for argv in calls:
+        scripts, arguments = _script_and_arguments(argv)
+        assert scripts, argv
+        # Neither a quote nor a leading option letter in the name may reach
+        # the AppleScript program text.
+        assert not any("Quoted" in script for script in scripts), argv
+        for rung in named:
+            if any(rung in script for script in scripts):
+                assert arguments == [app_name], argv
+                named[rung] += 1
+    assert all(named.values()), (named, calls)
+
+
+@pytest.mark.platforms("macos")
+def test_ladder_applescript_compiles_for_a_quoted_app_name(tmp_path):
+    import subprocess
+
+    calls = _run_ladder_with_stub_tools(
+        tmp_path, "open -a 'Odd \"Quoted\" App' /tmp/file.txt",
+        front_name='Odd "Quoted" App',
+    )
+    for index, argv in enumerate(calls):
+        scripts, _ = _script_and_arguments(argv)
+        compiled = subprocess.run(
+            ["osacompile", "-o", str(tmp_path / f"rung{index}.scpt"),
+             *[arg for script in scripts for arg in ("-e", script)]],
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        assert compiled.returncode == 0, (scripts, compiled.stderr)

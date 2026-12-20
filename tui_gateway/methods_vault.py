@@ -19,7 +19,7 @@ JSON-RPC channel every other Settings surface uses. Contracts:
 - ``vault.preview.fill`` → the Browser bar's key button: fill a saved login (identifier + password) into
   the in-app browser tab the renderer pinned. The secret is resolved here and written through
   ``preview.act`` server requests on the calling socket; the result carries counts and the origin only.
-- ``vault.unlock`` / ``vault.lock`` → per-session unlock of a manager from Settings; the master
+- ``vault.unlock`` / ``vault.lock`` → profile-scoped unlock of a manager from Settings; the master
   password is consumed by the manager CLI through its non-interactive channel and never stored
   or logged.
 
@@ -51,13 +51,18 @@ def _(rid, params: dict) -> dict:
     """Metadata-only listing across every enabled backend (local + unlocked password managers).
     Each item carries ``backend``; locked managers contribute nothing (see vault.sources)."""
     try:
-        from agent.vault_backends import enabled_backends
+        from agent.vault_backends import UnlockRequired, enabled_backends
 
         items = []
         for backend in enabled_backends():
             if backend.needs_unlock and not backend.is_unlocked():
                 continue
-            items.extend({**meta.to_dict(), "backend": backend.name} for meta in backend.list_items())
+            try:
+                metadata = backend.list_items()
+            except UnlockRequired:
+                # A manager can reject an expired session during the read. Keep other sources visible.
+                continue
+            items.extend({**meta.to_dict(), "backend": backend.name} for meta in metadata)
         return _ok(rid, {"items": items})
     except Exception as e:
         return _err(rid, 5095, str(e))
@@ -178,10 +183,10 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     """Edit a local vault item. ``secret`` is partial: a field left out keeps its stored value.
 
-    Params: ``id``, ``label?``, ``origin?``, ``secret?`` (dict). ``kind`` is fixed at creation.
+    Params: ``id``, ``expected_revision?``, ``label?``, ``origin?``, ``secret?`` (dict). ``kind`` is fixed at creation.
     Result: ``{id}`` — metadata only. Exception text is scrubbed of secret values.
     """
-    from agent.vault_store import VaultError, get_vault_store, scrub_secret_from_text
+    from agent.vault_store import VaultError, VaultRevisionConflict, get_vault_store, scrub_secret_from_text
 
     item_id = str(params.get("id") or "")
     if not item_id:
@@ -193,11 +198,14 @@ def _(rid, params: dict) -> dict:
     try:
         meta = get_vault_store().update_item(
             item_id,
+            expected_revision=params.get("expected_revision"),
             label=(str(params["label"]) if params.get("label") is not None else None),
             origin=(str(params["origin"]) if params.get("origin") is not None else None),
             secret=secret,
         )
         return _ok(rid, {"id": meta.id})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    except VaultRevisionConflict as e:
+        return _err(rid, 5195, str(e))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     except VaultError as e:
         # VaultError messages are metadata-safe by contract, but scrub anyway (as vault.add does).
         return _err(rid, 5095, scrub_secret_from_text(str(e), secret))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals

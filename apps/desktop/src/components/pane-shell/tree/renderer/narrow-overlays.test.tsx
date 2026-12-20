@@ -5,6 +5,7 @@ import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
+import { setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $connection } from '@/store/session'
 import { _resetUserSessionOpenForTests, noteUserSessionOpen } from '@/store/session-open-intent'
@@ -14,7 +15,7 @@ import { stubResizeObserver } from '@/test/jsdom'
 import { group, split } from '../model'
 import { $hiddenTreePanes, $layoutTree, $narrowViewport, declareDefaultTree } from '../store'
 
-import { NarrowOverlays, narrowOverlayWidth } from './narrow-overlays'
+import { NarrowOverlays, narrowOverlayWidth, revealsOnHover } from './narrow-overlays'
 
 // Ground truth for "the Bots tab is still visible when the sessions sidebar
 // collapses on a narrow window". A collapsible pane DOCKED into the sessions
@@ -42,6 +43,7 @@ const registerPane = (id: string, title: string, data: Record<string, unknown>, 
 
 beforeEach(() => {
   window.localStorage.clear()
+  setEdgeHoverReveal(true)
   $hiddenTreePanes.set(new Set())
 
   registerPane(
@@ -59,6 +61,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setEdgeHoverReveal(true)
   $narrowViewport.set(false)
   $layoutTree.set(null)
   $connection.set(null)
@@ -131,6 +134,53 @@ describe('narrow overlay in native Desktop', () => {
       window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'bots', mode: 'close' } }))
     )
     expect(queryByTestId('bots-body')).toBeNull()
+  })
+})
+
+describe('edge hover reveal setting', () => {
+  const edgeStrip = (side: 'left' | 'right') =>
+    globalThis.document.querySelector<HTMLElement>(`[data-narrow-overlay-edge="${side}"]`)
+  const overlay = (paneId: string) =>
+    globalThis.document.querySelector<HTMLElement>(`[data-narrow-overlay="${paneId}"]`)
+
+  const renderWithBothEdges = () => {
+    registerPane('files', 'files', { collapsible: true, placement: 'right', width: '260px' }, 'files')
+    $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['files'])]))
+    render(<NarrowOverlays />)
+  }
+
+  it('keeps the edge-hover reveal on by default for both sidebars', () => {
+    renderWithBothEdges()
+
+    expect(edgeStrip('left')).not.toBeNull()
+    expect(edgeStrip('right')).not.toBeNull()
+
+    fireEvent.mouseEnter(edgeStrip('left')!)
+    expect(overlay('sessions')).not.toBeNull()
+
+    fireEvent.mouseEnter(edgeStrip('right')!)
+    expect(overlay('files')).not.toBeNull()
+  })
+
+  it('suppresses both edge strips when the setting is off and still honors explicit reveals', () => {
+    setEdgeHoverReveal(false)
+    renderWithBothEdges()
+
+    expect(edgeStrip('left')).toBeNull()
+    expect(edgeStrip('right')).toBeNull()
+    expect(overlay('sessions')).toBeNull()
+
+    revealPane('sessions')
+    expect(overlay('sessions')).not.toBeNull()
+    revealPane('files')
+    expect(overlay('files')).not.toBeNull()
+  })
+
+  it('offers no edge reveal on a touchscreen in the redesign regardless of the setting', () => {
+    expect(revealsOnHover(true, true, true)).toBe(false)
+    expect(revealsOnHover(true, true, false)).toBe(false)
+    expect(revealsOnHover(false, true, true)).toBe(true)
+    expect(revealsOnHover(true, false, false)).toBe(false)
   })
 })
 

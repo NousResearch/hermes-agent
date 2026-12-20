@@ -912,3 +912,29 @@ def test_cli_survives_default_plugin_background_install_and_sidecar_timestamp_re
     assert data["counts"]["modified"] == 0
     assert data["counts"]["tolerated_modified"] == 1
     assert "tolerated" in r_ver.stdout
+
+def test_bytecode_temp_that_vanishes_mid_walk_is_not_recorded(home, monkeypatch):
+    """CPython writes ``<mod>.pyc.<id>`` then renames it over the ``.pyc``; a plugin imported
+    while the snapshot walks can remove that temp between listing and hashing (Windows
+    install-E2E: WinError 2). The temp is skipped; the real ``.pyc`` and look-alike user files
+    are still recorded."""
+    cache = home / "profiles" / "e2e-second" / "plugins" / "connector" / "push" / "__pycache__"
+    cache.mkdir(parents=True)
+    temp = cache / "privacy.cpython-314.pyc.2236826384656"
+    temp.write_bytes(b"partial")
+    (cache / "privacy.cpython-314.pyc").write_bytes(b"compiled")
+    (cache.parent / "notes.pyc.123").write_bytes(b"user file outside __pycache__")
+
+    original = vpp._entry_record
+
+    def vanishing(abs_path, *args, **kwargs):
+        if abs_path == str(temp):
+            temp.unlink()  # the interpreter's rename lands between listing and hashing
+        return original(abs_path, *args, **kwargs)
+
+    monkeypatch.setattr(vpp, "_entry_record", vanishing)
+    entries = vpp.snapshot_home(str(home))["entries"]
+    keys = set(entries)
+    assert "profiles/e2e-second/plugins/connector/push/__pycache__/privacy.cpython-314.pyc" in keys
+    assert "profiles/e2e-second/plugins/connector/push/notes.pyc.123" in keys
+    assert not any(k.endswith(".pyc.2236826384656") for k in keys)

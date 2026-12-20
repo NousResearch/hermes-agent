@@ -88,6 +88,17 @@ def _seed_hermes_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[
 
 
 
+def _record_source_python(home: Path) -> Path:
+    from hermes_cli import _launchers
+
+    store = home / "tools"
+    python = store / "managed" / ("python.exe" if _launchers._is_windows() else "bin/python3")
+    python.parent.mkdir(parents=True)
+    python.touch()
+    (store / "facts.json").write_text(json.dumps({"packages": {"python": {"entry": "managed"}}}), encoding="utf-8")
+    return python
+
+
 def _fake_bundle_root(tmp_path: Path) -> Path:
     bundle = tmp_path / "Applications" / "Hermes Agent.app" / "Contents" / "Resources" / "agent-payload" / "hermes-agent"
     bundle.mkdir(parents=True)

@@ -1102,8 +1102,11 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 if path not in media_urls:
                     media_urls.append(path)
                     media_types.append(mime)
+        message_type = _MESSAGE_TYPE_BY_KIND.get(msg_type_str, MessageType.TEXT)
+        if msg_type_str == "audio" and (raw_message.get("audio") or {}).get("voice") is False:
+            message_type = MessageType.AUDIO  # an attached audio file, not a recorded voice message
         return MessageEvent(
-            text=body, message_type=_MESSAGE_TYPE_BY_KIND.get(msg_type_str, MessageType.TEXT),
+            text=body, message_type=message_type,
             source=self.build_source(
                 chat_id=chat_id, chat_name=sender_name or chat_id, chat_type="dm",
                 user_id=sender_id, user_name=sender_name or None,

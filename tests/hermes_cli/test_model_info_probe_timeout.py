@@ -101,3 +101,12 @@ def test_model_info_bounds_the_endpoint_key_lookup_behind_a_held_auth_lock(monke
         holder.join(5)
     assert info["auto_context_length"] == 0
     assert elapsed < 1.0
+
+
+def test_model_info_backend_budget_stays_below_the_desktop_request_deadline():
+    """The Desktop app waits 10 s for /api/model/info (apps/desktop/src/api/models.ts,
+    MODEL_INFO_REQUEST_TIMEOUT_MS). The backend's probe budget must stay strictly
+    below it so the backend's fallback answer always arrives before the client gives up."""
+    from hermes_cli.web_routers import models as router
+
+    assert 0 < router._MODEL_INFO_PROBE_BUDGET_S < 10.0

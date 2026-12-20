@@ -11,19 +11,23 @@ anything and never changes Hermes defaults.
 
 Per request, per backend, for cold and warm runs:
 
-- **First token** (`ttft_s`): time to the first streamed text or tool-call delta.
+- **First token** (`ttft_s`): time from sending the already-built request to
+  the first streamed text or tool-call delta.
 - **Total time** (`total_s`).
 - **Peak memory** (`peak_rss_mb`): the server process's peak resident memory,
-  sampled with `ps` every 50 ms, if you give its `server_pid` (or a
-  `server_pid_file` the harness re-reads, required with `restart_argv`). On Apple silicon,
+  sampled in-process with `psutil` every 50 ms, if you give its `server_pid`
+  (or a `server_pid_file` the harness re-reads, required with `restart_argv`).
+  Any failed sample voids that request's peak. On Apple silicon,
   Metal buffers may not all show up in RSS, so read this as a lower bound and
   compare it with Activity Monitor's memory footprint when the gap matters.
 - **Correctness**: vision and text cases pass when the answer contains one of
-  `expect_any`; tool cases pass only on exactly one call to `expect_tool` with
-  the listed `expect_args`.
+  `expect_any`; tool cases pass only on exactly one call to `expect_tool` whose
+  arguments are a serialized JSON object containing every `expect_args` key
+  with its value (an expected `null` must be present, not absent).
 
 Every failed request stays in the results file with its reason, including
-malformed replies (tool arguments that are not an object, odd stream chunks)
+malformed replies (tool arguments that are not an object, non-string content
+or tool-call fields, odd stream chunks)
 and streams that close before `finish_reason` or `[DONE]`: those are failed
 rows, never a pass and never a lost run.
 
@@ -36,33 +40,46 @@ rows, never a pass and never a lost run.
   `max_tokens`, `seed`, `top_p`, `top_k`, `min_p` (all sent with every request)
   and `context_tokens` are accepted; any other setting is refused rather than
   silently ignored. Cases are parsed strictly: `expect_any` must be a non-empty
-  list of non-empty keywords and `expect_args` an object. At least one cold and
-  two warm repetitions are required.
+  list of non-empty keywords and `expect_args` an object, `baseline` must name a
+  backend, and every backend or none sets `restart_argv`. Vision images are read
+  once, must be PNG, JPEG, GIF or WebP, and are sent with their real MIME type;
+  the same bytes are fingerprinted. At least one cold and two warm repetitions
+  are required; warm rounds rotate which backend goes first.
 - **Loopback only.** Every `base_url` must be `127.0.0.1`, `::1` or `localhost`,
   so the harness cannot reach a paid or remote API. Requests ignore environment
   proxies and refuse every HTTP redirect.
-- **Results merge only when matched.** `report` refuses to combine result files
-  from different hosts (a `host_id` built from the hostname, OS, architecture,
-  CPU and RAM via `hermes_platform`), models, settings, backend definitions,
-  case sets (including each vision image's bytes) or baselines.
+- **Results are validated, then merged only when matched.** `report` checks
+  every file, even a single one: the schema version, required metadata, and that
+  each backend has exactly the (phase, case, repetition) samples its run
+  manifest promises. It refuses to combine files from different hosts (a
+  `host_id` built from the hostname, OS, architecture, CPU and RAM via
+  `hermes_platform`), models, settings, run manifests, case sets (including each
+  vision image's bytes), baselines or backend definitions. A backend definition
+  is a hash of its URL, model id, restart command and PID settings; the raw
+  command is never written to the results.
 - **Defaults stay.** The verdict always has `keep_defaults: true`. A candidate is
-  listed in `candidate_cleared_bar` only when the host is Apple silicon, it
-  matched the request count and passed at least as many requests as a baseline
-  with at least one success, its warm first-token median
-  is at least 10% faster, cold first-token times exist on both sides, peak
-  memory was measured for every request and is not higher, and every server
-  reported a context window equal to `context_tokens` (via llama.cpp `/props`
-  or `/models` metadata). Missing evidence is reported as insufficient, never as
-  a pass.
+  listed in `candidate_cleared_bar` only when the host is Apple silicon, every
+  request on both it and the baseline succeeded with positive first-token and
+  total times, its warm first-token median is at least 10% faster, peak memory
+  was measured for every request and is not higher, and every server reported a
+  context window equal to `context_tokens` for the selected model. Context is
+  read only from direct fields: llama.cpp `/props` `default_generation_settings.n_ctx`
+  when its `model_alias` or `model_path` file name equals `model_id`, or the
+  matching `/models` entry's `context_length` / `max_model_len`. Conflicting
+  reports count as unknown. Missing evidence is reported as insufficient, never
+  as a pass.
 
 ## Cold runs
 
 Without `restart_argv`, only each server's first request is labelled `cold`
 (`cold_kind: first_request`); the rest of that pass is `warmup` and counts
 toward neither median, and `runs.cold` must be 1. Restart the servers yourself
-first for a true cold start. With `restart_argv` (an argv list, for example a
-script that restarts your server), the harness runs it before every cold
-request and waits for `/models` to answer (`cold_kind: restarted`).
+first for a true cold start. With `restart_argv`, the harness runs it before
+every cold request and waits for `/models` to answer (`cold_kind: restarted`).
+`restart_argv` is a **short-lived restart command** (an argv list): it must
+relaunch the server in the background, write the new PID to
+`server_pid_file`, and exit. It must not run the server in the foreground. The
+command and the readiness wait share one `--timeout` budget.
 
 ## Usage
 

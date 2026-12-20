@@ -6,6 +6,7 @@ opt-in flag, and keeps every failed case in its results.
 """
 from __future__ import annotations
 
+import base64
 import copy
 import http.server
 import json
@@ -15,6 +16,9 @@ import time
 import pytest
 
 from evals.local_inference_compare import harness
+
+
+PNG = b"\x89PNG\r\n\x1a\n"
 
 
 def _sse(chunks):
@@ -31,7 +35,7 @@ def _server(delay: float, tool_name: str, *, args: str = '{"city": "Paris"}', tr
         def do_GET(self):  # /models readiness probe and llama.cpp-style /props context report
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b'{"default_generation_settings": {"n_ctx": 4096}}' if self.path == "/props"
+            self.wfile.write(b'{"model_alias": "m", "default_generation_settings": {"n_ctx": 4096}}' if self.path == "/props"
                              else b'{"data": []}')
 
         def do_POST(self):
@@ -65,7 +69,7 @@ def servers():
 
 
 def _spec(tmp_path, fast, slow):
-    (tmp_path / "red.png").write_bytes(b"\x89PNG fake")
+    (tmp_path / "red.png").write_bytes(PNG + b"fake")
     return {
         "hardware": {"chip": "synthetic", "memory_gb": 16},
         "model": {"family": "test-vl", "quantization": "4bit"},
@@ -128,6 +132,7 @@ def test_opt_in_run_keeps_failures_and_never_changes_defaults(tmp_path, servers,
         ("see", "cold"), ("tool", "warmup")]
     assert fast_hits[0]["seed"] == 1 and fast_hits[0]["max_tokens"] == 64
     assert {b["context_tokens_reported"] for b in results["backends"]} == {4096}
+    assert all(len(b["definition"]) == 16 and "restart_argv" not in b for b in results["backends"])
     assert fast_hits[0]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
 
     rep = harness.report([str(out)])
@@ -156,6 +161,8 @@ def test_opt_in_run_keeps_failures_and_never_changes_defaults(tmp_path, servers,
     (lambda s: s["settings"].__setitem__("top_q", 1), "unsupported settings"),
     (lambda s: s["runs"].__setitem__("cold", 2), "restart_argv"),
     (lambda s: s["backends"][0].update(restart_argv=["true"], server_pid=123), "server_pid_file"),
+    (lambda s: s["backends"][0].update(restart_argv=["true"]), "mixed cold protocols"),
+    (lambda s: s.__setitem__("baseline", "nope"), "baseline 'nope'"),
 ])
 def test_malformed_specs_are_refused(tmp_path, servers, mutate, reason):
     (fast, _), (slow, _) = servers
@@ -196,7 +203,7 @@ def test_redirects_off_loopback_are_refused(tmp_path):
         backend = {"name": "r", "base_url": f"http://127.0.0.1:{srv.server_port}/v1", "model_id": "m"}
         spec = _spec(tmp_path, srv, srv)
         case = harness.parse_case(spec["cases"][1], 1)
-        row = harness.measure(spec, backend, case, tmp_path, "warm", 5)
+        row = harness.measure(spec, backend, case, {}, "warm", 5)
     finally:
         srv.shutdown()
     assert row["ok"] is False and "redirect" in row["error"]
@@ -212,24 +219,34 @@ def test_environment_proxies_are_ignored(servers, monkeypatch):
         assert json.loads(resp.read())["default_generation_settings"]["n_ctx"] == 4096
 
 
-def test_image_bytes_change_the_case_fingerprint(tmp_path):
+def test_image_bytes_are_frozen_once_for_prompt_and_fingerprint(tmp_path):
     case = harness.Case(id="v", kind="vision", prompt="p", expect_any=("x",), image_path="i.png")
-    (tmp_path / "i.png").write_bytes(b"one")
-    before = harness.cases_fingerprint([case], tmp_path)
-    (tmp_path / "i.png").write_bytes(b"two")
-    assert harness.cases_fingerprint([case], tmp_path) != before
+    (tmp_path / "i.png").write_bytes(PNG + b"one")
+    images = harness.load_images([case], tmp_path)
+    before = harness.cases_fingerprint([case], images)
+    (tmp_path / "i.png").write_bytes(b"\xff\xd8\xff two")  # a later swap reaches neither prompt nor fingerprint
+    assert harness.cases_fingerprint([case], images) == before
+    url = harness._user_content(case, images)[1]["image_url"]["url"]
+    assert url == "data:image/png;base64," + base64.b64encode(PNG + b"one").decode()
+    swapped = harness.load_images([case], tmp_path)
+    assert harness.cases_fingerprint([case], swapped) != before
+    assert harness._user_content(case, swapped)[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    (tmp_path / "i.png").write_bytes(b"not an image")
+    with pytest.raises(harness.InvalidComparison, match="not PNG"):
+        harness.load_images([case], tmp_path)
 
 
 def _results(host, rss=(100.0, 90.0), context=4096):
     rows = []
     for name, ttft, mem in (("base", 1.0, rss[0]), ("cand", 0.5, rss[1])):
-        for phase in ("cold", "warm", "warm"):
-            rows.append({"backend": name, "case": "c", "kind": "text", "phase": phase, "ok": True,
+        for phase, rep in (("cold", 0), ("warm", 0), ("warm", 1)):
+            rows.append({"backend": name, "case": "c", "kind": "text", "phase": phase, "rep": rep, "ok": True,
                          "ttft_s": ttft, "total_s": ttft, "peak_rss_mb": mem, "error": None})
     return {"schema": harness.SCHEMA_VERSION, "host": host, "baseline": "base", "cases_fingerprint": "f",
+            "manifest": {"cases": ["c"], "runs": {"cold": 1, "warm": 2}},
             "matched": {"settings": {"context_tokens": 4096}}, "rows": rows,
-            "backends": [{"name": n, "model_id": "m", "cold_kind": "first_request", "context_tokens_reported": context}
-                         for n in ("base", "cand")]}
+            "backends": [{"name": n, "model_id": "m", "definition": n, "cold_kind": "first_request",
+                          "context_tokens_reported": context} for n in ("base", "cand")]}
 
 
 def _cleared(results):
@@ -245,27 +262,55 @@ def test_verdict_requires_full_evidence_on_apple_silicon():
     assert ctx["candidate_cleared_bar"] == [] and any("context window" in n for n in ctx["notes"])
 
 
-def test_missing_one_peak_or_failed_timings_cannot_win():
+@pytest.mark.parametrize("index, change", [
+    (-1, {"peak_rss_mb": None}),
+    (4, {"ok": False, "ttft_s": None}),  # one failed candidate sample, even when the baseline also failed one
+    (5, {"ttft_s": 0}),
+    (5, {"total_s": -1.0}),
+])
+def test_missing_one_peak_or_failed_timings_cannot_win(index, change):
     results = _results(_APPLE_HOST)
-    results["rows"][-1]["peak_rss_mb"] = None
+    results["rows"][1]["ok"] = False if index == 4 else True
+    results["rows"][index].update(change)
     assert not _cleared(results)["candidate_cleared_bar"]
+
+
+@pytest.mark.parametrize("mutate, reason", [
+    (lambda r: r.__setitem__("schema", 2), "schema"),
+    (lambda r: r.pop("manifest"), "metadata"),
+    (lambda r: r["backends"][1].pop("definition"), "definitions"),
+    (lambda r: r.__setitem__("rows", r["rows"][:-1]), "manifest"),  # one candidate sample missing
+    (lambda r: r["rows"][-1].__setitem__("rep", 0), "manifest"),  # duplicated repetition
+    (lambda r: r["rows"][-1].pop("rep"), "malformed"),
+])
+def test_report_validates_even_a_single_file(mutate, reason):
     results = _results(_APPLE_HOST)
-    for row in results["rows"]:
-        row["ok"] = False
-    assert not _cleared(results)["candidate_cleared_bar"]
+    mutate(results)
+    with pytest.raises(harness.InvalidComparison, match=reason):
+        harness.merge_results([results])
 
 
 def test_model_context_belongs_to_selected_model(monkeypatch):
     import io
 
+    replies = {}
+
     def reply(url, timeout):
-        data = [{"id": "other", "n_ctx": 1024}, {"id": "chosen", "n_ctx": 4096}]
-        return io.BytesIO(json.dumps({"data": data} if url.endswith("/models") else {}).encode())
+        return io.BytesIO(json.dumps(replies[url.rsplit("/", 1)[1]]).encode())
 
     monkeypatch.setattr(harness, "_open", reply)
     backend = {"base_url": "http://localhost/v1", "model_id": "chosen"}
-    assert harness.probe_context(backend, 5) == 4096
+    props = {"default_generation_settings": {"n_ctx": 4096}}
+    replies.update(props={**props, "model_path": "/m/other.gguf"},
+                   models={"data": [{"id": "other", "context_length": 1024}, {"id": "chosen", "context_length": 4096}]})
+    assert harness.probe_context(backend, 5) == 4096  # unrelated /props model ignored
     assert harness.probe_context({**backend, "model_id": "missing"}, 5) is None
+    replies.update(props={**props, "model_alias": "chosen"}, models={"data": [{"id": "chosen", "meta": {"n_ctx": 4096}}]})
+    assert harness.probe_context(backend, 5) == 4096  # /props names the model; nested meta is never searched
+    replies.update(models={"data": [{"id": "chosen", "max_model_len": 8192}]})
+    assert harness.probe_context(backend, 5) is None  # conflicting reports
+    replies.update(props={}, models={"data": [{"id": "chosen", "meta": {"n_ctx": 4096}}]})
+    assert harness.probe_context(backend, 5) is None
 
 
 @pytest.mark.parametrize("url", ["file://localhost/x", "ftp://localhost", "http://[", "http://localhost:bad"])
@@ -281,7 +326,47 @@ def test_merge_refuses_other_hosts_and_backend_definitions():
     b["backends"][1]["model_id"] = "other"
     with pytest.raises(harness.InvalidComparison, match="'backends'"):
         harness.merge_results([a, b])
+    c = _results(_APPLE_HOST)
+    c["backends"][0]["definition"] = "other-url-or-restart"
+    with pytest.raises(harness.InvalidComparison, match="'backends'"):
+        harness.merge_results([a, c])
     assert len(harness.merge_results([a, _results(_APPLE_HOST)])["rows"]) == 12
+
+
+def test_readiness_survives_http_protocol_errors(monkeypatch):
+    import http.client
+    import io
+
+    calls = []
+
+    def flaky(url, timeout):
+        calls.append(url)
+        if len(calls) == 1:
+            raise http.client.BadStatusLine("garbage")
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(harness, "_open", flaky)
+    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(harness.time, "sleep", lambda s: None)
+    backend = {"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["restart"]}
+    assert harness._restart(backend, 5) == "restarted" and len(calls) == 2
+
+
+@pytest.mark.parametrize("delta", [{"content": 5}, {"content": ["x"]},
+                                   {"tool_calls": [{"function": {"name": 1}}]},
+                                   {"tool_calls": [{"function": {"arguments": {"a": 1}}}]}])
+def test_malformed_deltas_fail_before_timing(delta):
+    lines = [f"data: {json.dumps({'choices': [{'delta': delta}]})}".encode(), b"data: [DONE]"]
+    with pytest.raises(ValueError, match="malformed"):
+        harness._read_stream(lines, time.perf_counter())
+
+
+def test_tool_args_must_be_a_serialized_object_with_expected_keys():
+    case = harness.Case(id="t", kind="tool", prompt="p", tool={"name": "f"}, expect_tool="f", expect_args={"k": None})
+    assert harness.score(case, "", {0: {"name": "f", "arguments": '{"k": null}'}})[0] is True
+    assert harness.score(case, "", {0: {"name": "f", "arguments": "{}"}})[0] is False  # key absent, not null
+    empty = harness.Case(id="t", kind="tool", prompt="p", tool={"name": "f"}, expect_tool="f", expect_args={})
+    assert harness.score(empty, "", {0: {"name": "f", "arguments": ""}}) == (False, "tool arguments were not valid JSON")
 
 
 def test_restart_follows_pid_file(tmp_path):
@@ -300,3 +385,56 @@ def test_host_info_uses_hermes_platform(monkeypatch):
     monkeypatch.setattr(harness.host_facts, "ram_total_bytes", lambda: 1 << 34)
     info = harness.host_info()
     assert info["apple_silicon"] is True and info["host_id"]
+
+
+def test_warm_rounds_rotate_backend_order(tmp_path, servers, monkeypatch):
+    (fast, _), (slow, _) = servers
+    order = []
+    monkeypatch.setattr(harness, "measure", lambda spec, b, case, images, phase, timeout, rep=0:
+                        order.append((phase, rep, b["name"])) or harness._row(b, case, phase, rep))
+    monkeypatch.setattr(harness, "probe_context", lambda b, t: None)
+    harness.run(_spec(tmp_path, fast, slow), tmp_path, timeout=5)
+    firsts = [next(n for p, r, n in order if p == "warm" and r == rep) for rep in (0, 1)]
+    assert firsts == ["llama-server", "mlx"]
+
+
+def test_ttft_clock_starts_after_request_construction(tmp_path, monkeypatch):
+    marks = []
+    real = harness.build_request
+    monkeypatch.setattr(harness, "build_request", lambda *a: marks.append("built") or real(*a))
+    monkeypatch.setattr(harness.time, "perf_counter", lambda: marks.append("clock") or 1.0)
+    backend = {"name": "b", "base_url": "http://127.0.0.1:9/v1", "model_id": "m"}
+    case = harness.Case(id="t", kind="text", prompt="p", expect_any=("x",))
+    harness.measure({"settings": {"temperature": 0, "max_tokens": 1}}, backend, case, {}, "warm", 0.5)
+    assert marks[:2] == ["built", "clock"]
+
+
+def test_restart_shares_one_timeout_budget(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(harness.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: now.__setitem__(0, now[0] + 4.5))
+    seen = []
+
+    def never_ready(url, timeout):
+        seen.append(timeout)
+        now[0] += timeout
+        raise OSError("down")
+
+    monkeypatch.setattr(harness, "_open", never_ready)
+    monkeypatch.setattr(harness.time, "sleep", lambda s: None)
+    with pytest.raises(TimeoutError):
+        harness._restart({"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["r"]}, 5)
+    assert seen == [0.5]  # only what the restart command left of the budget
+
+
+def test_peak_rss_is_sampled_in_process_and_fails_closed(monkeypatch):
+    import os
+
+    calls = []
+    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: calls.append(a))
+    with harness._PeakRss(os.getpid(), interval=0.01) as rss:
+        time.sleep(0.05)  # health: allow HX013 -- let the sampler thread take readings
+    assert rss.peak_mb and rss.peak_mb > 0 and calls == []
+    with harness._PeakRss(2 ** 22 + 12345) as gone:  # no such process
+        pass
+    assert gone.peak_mb is None

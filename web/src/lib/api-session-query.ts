@@ -24,6 +24,8 @@ export interface SessionQueryOptions {
   source?: string | null;
   sources?: string[];
   excludeSources?: string[];
+  /** One-shot, kanban and tool runs are left out of the list unless asked for. */
+  includeInternal?: boolean;
 }
 
 export function normalizeSessionQueryOptions(
@@ -49,6 +51,9 @@ export function appendSessionFilters(url: string, options: SessionQueryOptions):
   }
   if (options.excludeSources && options.excludeSources.length > 0) {
     next = appendQueryParam(next, "exclude_sources", options.excludeSources.join(","));
+  }
+  if (options.includeInternal) {
+    next = appendQueryParam(next, "include_internal", "1");
   }
   return appendProfileParam(next, options.profile);
 }

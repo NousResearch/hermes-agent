@@ -8,7 +8,9 @@ import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
   sessionRemovalIntersected,
-  tombstoneSessions
+  takeSessionRemovalOwners,
+  tombstoneSessions,
+  untombstoneSessions
 } from '@/store/session-removal'
 
 import { overlayLiveLanes, type SidebarProjectTree } from './projects/workspace-groups'
@@ -99,7 +101,16 @@ it('keeps an archived chat out while the entered project waits for its refreshed
         label: 'repo',
         path: '/p',
         sessionCount: ids.length,
-        groups: [{ id: 'lane', label: 'main', path: '/p', sessions: ids.map(id => ({ id, title: id }) as SessionInfo) }]
+        groups: [
+          {
+            id: 'lane',
+            label: 'main',
+            path: '/p',
+            sessions: ids.map(
+              id => ({ id, title: id, profile: 'alpha', connection_id: 'studio', project_id: 'p' }) as SessionInfo
+            )
+          }
+        ]
       }
     ]
   })
@@ -121,16 +132,21 @@ it('keeps an archived chat out while the entered project waits for its refreshed
   try {
     await waitFor(() => expect(visibleIds()).toEqual(['kept-chat', 'archived-chat']))
     const beforeArchive = captureSessionTombstoneGenerations()
-    act(() => tombstoneSessions(['archived-chat']))
-    expect(visibleIds()).toEqual(['kept-chat'])
+    const owner = { connectionId: 'studio', profile: 'alpha' }
+    act(() => tombstoneSessions(['kept-chat'], { ...owner, profile: 'beta' }))
+    act(() => tombstoneSessions(['archived-chat'], owner))
+    expect(visibleIds()).not.toContain('archived-chat')
 
     // The overview settles the archive before the separately fetched drill-in.
-    $removedSessionIds.set(new Set())
+    takeSessionRemovalOwners(['kept-chat', 'archived-chat'])
+    act(() => $removedSessionIds.set(new Set()))
     expect(sessionRemovalIntersected(beforeArchive, 'archived-chat')).toBe(true)
     rerender({ tree: [node('p', 1)] })
-    await waitFor(() => expect(visibleIds()).toEqual(['kept-chat']))
+    expect(visibleIds()).toEqual(['kept-chat'])
+    act(() => untombstoneSessions(['archived-chat']))
+    expect(visibleIds()).toEqual(['kept-chat', 'archived-chat'])
   } finally {
     await act(async () => refresh.resolve(hydrated(['kept-chat'])))
-    $removedSessionIds.set(new Set())
+    act(() => untombstoneSessions(['kept-chat', 'archived-chat']))
   }
 })

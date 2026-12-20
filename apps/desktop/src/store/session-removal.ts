@@ -25,8 +25,8 @@ export const $removedSessionIds = atom<Set<string>>(new Set())
 export type SessionTombstoneGenerationSnapshot = ReadonlyMap<string, number>
 let tombstoneGenerations: SessionTombstoneGenerationSnapshot = new Map()
 
-// Direction of the LAST lifecycle edge per id: true = tombstoned (added to the
-// removal set), false = released (untombstoned). Membership alone cannot serve
+// Direction of the LAST lifecycle edge per id: owner (or true for an unscoped
+// removal) = tombstoned, false = released. Membership alone cannot serve
 // the ingestion guard: `applyProjectTreePayload` prunes a tombstone once the
 // authoritative tree no longer lists the id — correct for the tree overlay,
 // but it strips the guard a stale in-flight sidebar page still needs. A page
@@ -34,7 +34,7 @@ let tombstoneGenerations: SessionTombstoneGenerationSnapshot = new Map()
 // row (#123685). The generation counter never resets, so "the removal
 // lifecycle moved toward removed after this fetch started" stays answerable
 // for the renderer's whole lifetime, prune or not.
-let lastRemovalEdge: ReadonlyMap<string, boolean> = new Map()
+let lastRemovalEdge: ReadonlyMap<string, boolean | SessionRemovalOwner> = new Map()
 
 function setRemovedSessionIds(next: Set<string>, explicitReleases: string[] = []): void {
   const current = $removedSessionIds.get()
@@ -55,7 +55,7 @@ function setRemovedSessionIds(next: Set<string>, explicitReleases: string[] = []
   // The tree may have already pruned an acknowledged archive. An explicit
   // unarchive must still record a release edge for the older hydrated cache.
   for (const id of explicitReleases) {
-    if (lastRemovalEdge.get(id) === true) {
+    if (lastRemovalEdge.get(id)) {
       changed.add(id)
     }
   }
@@ -76,7 +76,7 @@ function setRemovedSessionIds(next: Set<string>, explicitReleases: string[] = []
   const edges = new Map(lastRemovalEdge)
 
   for (const id of changed) {
-    edges.set(id, next.has(id))
+    edges.set(id, next.has(id) ? (removalOwners.get(id) ?? true) : false)
   }
 
   lastRemovalEdge = edges
@@ -120,7 +120,7 @@ export function sessionRemovalIntersected(
     return false
   }
 
-  return snapshot.get(target) !== tombstoneGenerations.get(target) && lastRemovalEdge.get(target) === true
+  return snapshot.get(target) !== tombstoneGenerations.get(target) && Boolean(lastRemovalEdge.get(target))
 }
 
 /** Every id the row answers to, for tombstone matching: the live id, the
@@ -138,11 +138,27 @@ export function tombstoneRowIds(session: {
 /** Shared by project fetches and the two independently cached sidebar views.
  *  The live set covers optimistic hides; the snapshot outlives tree pruning. */
 export function removedFromProjectSnapshot(
-  session: Parameters<typeof tombstoneRowIds>[0],
+  session: Parameters<typeof tombstoneRowIds>[0] & { connection_id?: null | string; profile?: null | string },
   snapshot: SessionTombstoneGenerationSnapshot,
   removed: ReadonlySet<string>
 ): boolean {
-  return tombstoneRowIds(session).some(id => removed.has(id) || sessionRemovalIntersected(snapshot, id))
+  return tombstoneRowIds(session).some(id => {
+    if (!removed.has(id) && !sessionRemovalIntersected(snapshot, id)) {
+      return false
+    }
+
+    // Pruning drains removalOwners for Portal eviction, but a held project
+    // still needs the original owner to distinguish same-id conversations.
+    const owner = lastRemovalEdge.get(id.trim())
+    if (!owner || owner === true) {
+      return true
+    }
+
+    return (
+      (owner.connectionId ?? 'local') === (session.connection_id?.trim() || 'local') &&
+      owner.profile === (session.profile?.trim() || 'default')
+    )
+  })
 }
 
 /** The agent whose chat a tombstone removed, read off the removed row's owner tags (the same

@@ -594,8 +594,10 @@ def _run_job_script_in_backend(script_path: str, workdir: Optional[str] = None,
         handle = redact_sensitive_text(str(session_id), force=True)
         return f"{reason}; cleanup unconfirmed (status: {status}); process session: {handle}."
     try:
+        # Cron launches a configured script, not an agent-authored terminal action.
+        # Skip interactive approval while retaining the terminal's mandatory safety floor.
         probe = json.loads(terminal_tool(command=f"test -f {shlex.quote(str(path))}",
-                                         workdir=workdir or str(path.parent), timeout=30))
+                                         workdir=workdir or str(path.parent), timeout=30, force=True))
         if probe.get("exit_code") != 0:
             return False, "Script not found or inaccessible in terminal backend."
         marker = "__HERMES_CRON_STDERR_" + uuid.uuid4().hex + "__"
@@ -606,7 +608,7 @@ def _run_job_script_in_backend(script_path: str, workdir: Optional[str] = None,
             f'if [ -s "$err_file" ]; then printf "\\n%s\\n" {shlex.quote(marker)}; cat "$err_file"; fi; exit "$rc"'
         )
         command = f"bash -c {shlex.quote(command)}"
-        result = json.loads(terminal_tool(command=command, background=True,
+        result = json.loads(terminal_tool(command=command, background=True, force=True,
                                           workdir=workdir or str(path.parent)))
         session_id = result.get("session_id")
         if not isinstance(session_id, str) or not session_id:

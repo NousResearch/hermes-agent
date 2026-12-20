@@ -1,6 +1,6 @@
 //! OpenAI-compatible HTTP, JSON-RPC WebSocket, and signed webhook servers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -130,6 +130,11 @@ const MAX_WS_CONNECTIONS_TOTAL: usize = 256;
 const MAX_WS_CONNECTIONS_PREAUTH: usize = 64;
 /// Maximum byte length accepted for a JSON-RPC string `id`.
 const MAX_JSON_RPC_ID_BYTES: usize = 256;
+/// Maximum sessions one live WebSocket connection may own.
+const MAX_OWNED_SESSIONS_PER_CONN: usize = 256;
+const WS_SESSION_OWNERSHIP_ERROR: &str = "session belongs to another connection";
+
+static NEXT_WS_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Explicit safety cap on simultaneous active-turn entries inside `TurnControls`.
 const MAX_ACTIVE_TURNS_TRACKED: usize = 256;
@@ -539,6 +544,100 @@ impl GatewayApprovalBroker {
             );
         }
         accepted
+    }
+
+    /// Deliver `choice` only when every matching pending session is allowed.
+    pub fn respond_if_allowed<F>(
+        &self,
+        approval_id: &str,
+        choice: ApprovalChoice,
+        mut allow_session: F,
+    ) -> Result<bool, (i64, String)>
+    where
+        F: FnMut(&str) -> bool,
+    {
+        let safe_approval = sanitize_audit_identifier(approval_id);
+        if approval_id.is_empty() || safe_approval == "[invalid]" {
+            let safe_session = "[invalid]";
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision rejected because its identifier is invalid"
+            );
+            return Ok(false);
+        }
+        let (entry, session_key, ambiguous) = {
+            let mut inner = match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            inner.prune_closed_pending();
+            let mut candidates = if approval_id.eq_ignore_ascii_case("current") {
+                if inner.pending.len() == 1 {
+                    inner.pending.keys().cloned().collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                let mut keys = inner.keys_for_approval(approval_id);
+                keys.extend(
+                    inner
+                        .alias_targets_for_call(approval_id)
+                        .into_iter()
+                        .filter(|target| inner.pending.contains_key(target)),
+                );
+                keys.sort();
+                keys.dedup();
+                keys
+            };
+            for key in &candidates {
+                if let Some(entry) = inner.pending.get(key)
+                    && !allow_session(&entry.session_id)
+                {
+                    return Err((-32001, WS_SESSION_OWNERSHIP_ERROR.to_owned()));
+                }
+            }
+            let ambiguous = candidates.len() > 1;
+            if candidates.len() == 1 {
+                let key = candidates.remove(0);
+                if let Some(entry) = inner.remove_entry(&key) {
+                    let session_id = entry.session_id.clone();
+                    (Some(entry), Some(session_id), false)
+                } else {
+                    (None, None, false)
+                }
+            } else {
+                (None, None, ambiguous)
+            }
+        };
+        let safe_session = session_key
+            .as_deref()
+            .map_or("[unknown]", sanitize_audit_identifier);
+        let accepted = entry.is_some_and(|entry| {
+            let settled = entry.settled(choice);
+            entry.sender.send(settled).is_ok()
+        });
+        if accepted {
+            tracing::info!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision accepted"
+            );
+        } else {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                ambiguous,
+                "Approval decision rejected because no unambiguous prompt is pending"
+            );
+        }
+        Ok(accepted)
     }
 
     /// Deliver `choice` only to the approval parked under `(session_id, approval_id)`.
@@ -1101,8 +1200,91 @@ pub(crate) struct RuntimeState {
     sse_output_capacity: usize,
     stream_send_timeout: Duration,
     strict_session_create: bool,
+    /// WebSocket-transport session ownership, bounded per connection by [`MAX_OWNED_SESSIONS_PER_CONN`].
+    /// Single-bearer HTTP/dashboard routes do not carry a WebSocket connection ID.
+    active_ws_session_owners: Arc<Mutex<HashMap<String, u64>>>,
     #[cfg(test)]
     ws_read_hook: Option<Arc<WsReadHook>>,
+}
+
+fn ensure_ws_session_access(
+    state: &RuntimeState,
+    conn_id: u64,
+    session_id: &str,
+) -> Result<(), (i64, String)> {
+    let owners = match state.active_ws_session_owners.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if owners
+        .get(session_id)
+        .is_some_and(|owner| *owner != conn_id)
+    {
+        Err((-32001, WS_SESSION_OWNERSHIP_ERROR.to_owned()))
+    } else {
+        Ok(())
+    }
+}
+
+struct WsConnectionState {
+    conn_id: u64,
+    owned_sessions: HashSet<String>,
+    owners: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+impl WsConnectionState {
+    fn new(state: &RuntimeState) -> Self {
+        Self {
+            conn_id: NEXT_WS_CONNECTION_ID.fetch_add(1, Ordering::Relaxed),
+            owned_sessions: HashSet::new(),
+            owners: Arc::clone(&state.active_ws_session_owners),
+        }
+    }
+
+    fn claim(&mut self, session_id: &SessionId) -> Result<bool, (i64, String)> {
+        let key = session_id.as_str();
+        if self.owned_sessions.contains(key) {
+            return Ok(false);
+        }
+        if self.owned_sessions.len() >= MAX_OWNED_SESSIONS_PER_CONN {
+            return Err((
+                -32001,
+                "per-connection session ownership limit reached".to_owned(),
+            ));
+        }
+        let mut owners = match self.owners.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if owners.get(key).is_some_and(|owner| *owner != self.conn_id) {
+            return Err((-32001, WS_SESSION_OWNERSHIP_ERROR.to_owned()));
+        }
+        self.owned_sessions.insert(key.to_owned());
+        owners.insert(key.to_owned(), self.conn_id);
+        Ok(true)
+    }
+
+    fn release_claim(&mut self, session_id: &SessionId) {
+        let key = session_id.as_str();
+        let mut owners = match self.owners.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if owners.get(key) == Some(&self.conn_id) {
+            owners.remove(key);
+        }
+        self.owned_sessions.remove(key);
+    }
+}
+
+impl Drop for WsConnectionState {
+    fn drop(&mut self) {
+        let mut owners = match self.owners.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        owners.retain(|_, owner| *owner != self.conn_id);
+    }
 }
 
 impl RuntimeState {
@@ -2399,6 +2581,7 @@ fn runtime_from_gateway(
         sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
         stream_send_timeout: STREAM_SEND_TIMEOUT,
         strict_session_create,
+        active_ws_session_owners: Arc::new(Mutex::new(HashMap::new())),
         #[cfg(test)]
         ws_read_hook: None,
     })
@@ -3344,6 +3527,7 @@ async fn serve_websocket(
     _conn_permit: tokio::sync::OwnedSemaphorePermit,
     mut preauth_permit: Option<tokio::sync::OwnedSemaphorePermit>,
 ) {
+    let mut connection = WsConnectionState::new(&state);
     let (mut writer, mut reader) = socket.split();
     let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<WsMessage>(state.ws_outgoing_capacity);
     let (writer_closed_tx, mut writer_closed_rx) = oneshot::channel::<()>();
@@ -3467,6 +3651,7 @@ async fn serve_websocket(
                             &read_admission,
                             &read_running,
                             &mut tasks,
+                            connection.conn_id,
                         ) {
                             continue;
                         }
@@ -3477,6 +3662,7 @@ async fn serve_websocket(
                             &conn_turn_permits,
                             &conn_control_permits,
                             &mut tasks,
+                            &mut connection,
                         )
                         .await
                             && outgoing_tx.try_send(ws_text(&response)).is_err()
@@ -3539,6 +3725,7 @@ fn dispatch_ws_read(
     admission: &Arc<tokio::sync::Semaphore>,
     running: &Arc<tokio::sync::Semaphore>,
     tasks: &mut JoinSet<()>,
+    conn_id: u64,
 ) -> bool {
     if !is_concurrent_ws_read(value) {
         return false;
@@ -3573,7 +3760,7 @@ fn dispatch_ws_read(
         match tokio::task::spawn_blocking(move || {
             let _running_permit = running_permit;
             let _global_read_permit = global_read_permit;
-            handle_ws_read_request(&value, &state)
+            handle_ws_read_request(&value, &state, conn_id)
         })
         .await
         {
@@ -3588,7 +3775,7 @@ fn dispatch_ws_read(
     true
 }
 
-fn handle_ws_read_request(value: &Value, state: &Arc<RuntimeState>) -> Option<Value> {
+fn handle_ws_read_request(value: &Value, state: &Arc<RuntimeState>, conn_id: u64) -> Option<Value> {
     if !is_concurrent_ws_read(value) {
         return None;
     }
@@ -3612,41 +3799,59 @@ fn handle_ws_read_request(value: &Value, state: &Arc<RuntimeState>) -> Option<Va
                 .map_or(50, |limit| limit.min(100) as usize);
             match parse_ws_offset(&params) {
                 Ok(offset) => match state.store.list_sessions(limit, offset) {
-                    Ok(sessions) => to_value(&sessions),
+                    Ok(sessions) => {
+                        let owners = match state.active_ws_session_owners.lock() {
+                            Ok(guard) => guard,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        let visible = sessions
+                            .into_iter()
+                            .filter(|session| {
+                                owners
+                                    .get(session.id.as_str())
+                                    .is_none_or(|owner| *owner == conn_id)
+                            })
+                            .collect::<Vec<_>>();
+                        to_value(&visible)
+                    }
                     Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
                 },
                 Err(error) => Err(error),
             }
         }
         "session.history" => match required_ws_session(&params) {
-            Ok(session_id) => match parse_ws_offset(&params) {
-                Ok(offset) => {
-                    let limit = params.get("limit").and_then(Value::as_u64).map_or(
-                        SESSION_HISTORY_DEFAULT_LIMIT,
-                        |value| {
-                            usize::try_from(value)
-                                .unwrap_or(SESSION_HISTORY_MAX_LIMIT)
-                                .min(SESSION_HISTORY_MAX_LIMIT)
-                        },
-                    );
-                    let after_seq = params.get("after_seq").and_then(Value::as_i64);
-                    let paginated = params.get("paginated").and_then(Value::as_bool) == Some(true)
-                        || params.get("limit").is_some()
-                        || params.get("after_seq").is_some()
-                        || params.get("offset").is_some();
-                    match state.store.load_messages_page_bounded(
-                        &session_id,
-                        after_seq,
-                        offset,
-                        limit,
-                        SESSION_HISTORY_MAX_BYTES,
-                    ) {
-                        Ok(page) if paginated => to_value(&page),
-                        Ok(page) => to_value(&page.messages),
-                        Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
-                    }
-                }
+            Ok(session_id) => match ensure_ws_session_access(state, conn_id, session_id.as_str()) {
                 Err(error) => Err(error),
+                Ok(()) => match parse_ws_offset(&params) {
+                    Ok(offset) => {
+                        let limit = params.get("limit").and_then(Value::as_u64).map_or(
+                            SESSION_HISTORY_DEFAULT_LIMIT,
+                            |value| {
+                                usize::try_from(value)
+                                    .unwrap_or(SESSION_HISTORY_MAX_LIMIT)
+                                    .min(SESSION_HISTORY_MAX_LIMIT)
+                            },
+                        );
+                        let after_seq = params.get("after_seq").and_then(Value::as_i64);
+                        let paginated = params.get("paginated").and_then(Value::as_bool)
+                            == Some(true)
+                            || params.get("limit").is_some()
+                            || params.get("after_seq").is_some()
+                            || params.get("offset").is_some();
+                        match state.store.load_messages_page_bounded(
+                            &session_id,
+                            after_seq,
+                            offset,
+                            limit,
+                            SESSION_HISTORY_MAX_BYTES,
+                        ) {
+                            Ok(page) if paginated => to_value(&page),
+                            Ok(page) => to_value(&page.messages),
+                            Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
+                        }
+                    }
+                    Err(error) => Err(error),
+                },
             },
             Err(error) => Err(error),
         },
@@ -3813,6 +4018,29 @@ async fn cancel_ws_turn(
     .map_err(|error| (-32603, sanitize_hermes_error_message(&error)))
 }
 
+fn ensure_ws_request_ownership(
+    method: &str,
+    params: &Value,
+    state: &RuntimeState,
+    conn_id: u64,
+) -> Result<(), (i64, String)> {
+    if matches!(
+        method,
+        "session.interrupt"
+            | "session.steer"
+            | "turn.send"
+            | "turn.steer"
+            | "turn.cancel"
+            | "prompt.submit"
+            | "approval.respond"
+            | "detached.deliver"
+    ) && let Some(session_id) = optional_session(params)
+    {
+        ensure_ws_session_access(state, conn_id, session_id.as_str())?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 async fn handle_ws_request(
     value: &Value,
@@ -3821,6 +4049,7 @@ async fn handle_ws_request(
     conn_turn_permits: &Arc<tokio::sync::Semaphore>,
     conn_control_permits: &Arc<tokio::sync::Semaphore>,
     tasks: &mut JoinSet<()>,
+    connection: &mut WsConnectionState,
 ) -> Option<Value> {
     let id = value.get("id").cloned();
     let response_id = id.clone().unwrap_or(Value::Null);
@@ -3848,6 +4077,37 @@ async fn handle_ws_request(
         });
     };
     let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
+    if let Err((code, message)) =
+        ensure_ws_request_ownership(method, &params, state, connection.conn_id)
+    {
+        return Some(ws_rpc_error(
+            response_id,
+            code,
+            &message,
+            None,
+            state.secrets(),
+        ));
+    }
+    if matches!(
+        method,
+        "session.interrupt"
+            | "session.steer"
+            | "turn.send"
+            | "turn.steer"
+            | "turn.cancel"
+            | "prompt.submit"
+            | "detached.deliver"
+    ) && let Some(session_id) = optional_session(&params)
+        && let Err((code, message)) = connection.claim(&session_id)
+    {
+        return Some(ws_rpc_error(
+            response_id,
+            code,
+            &message,
+            None,
+            state.secrets(),
+        ));
+    }
     let result = match method {
         "auth" => {
             if verify_ws_auth_token(&params, state) {
@@ -3882,9 +4142,26 @@ async fn handle_ws_request(
                     .filter(|model| !model.trim().is_empty())
                     .unwrap_or("hermes");
                 let session_id = request.session_id.unwrap_or_else(SessionId::generate);
+                let newly_claimed = match connection.claim(&session_id) {
+                    Ok(claimed) => claimed,
+                    Err((code, message)) => {
+                        return Some(ws_rpc_error(
+                            response_id.clone(),
+                            code,
+                            &message,
+                            None,
+                            state.secrets(),
+                        ));
+                    }
+                };
                 match ensure_session_for_agent(state, &session_id, &request.source, model).await {
                     Ok(metadata) => to_value(&metadata),
-                    Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
+                    Err(error) => {
+                        if newly_claimed {
+                            connection.release_claim(&session_id);
+                        }
+                        Err((-32603, sanitize_hermes_error_message(&error)))
+                    }
                 }
             }
         }
@@ -4020,7 +4297,7 @@ async fn handle_ws_request(
             },
             Err(error) => Err(error),
         },
-        "approval.respond" => handle_ws_approval_respond(&params, state),
+        "approval.respond" => handle_ws_approval_respond(&params, state, connection.conn_id),
         _ => Err((-32601, "Method not found".to_owned())),
     };
     let response = match result {
@@ -4093,6 +4370,7 @@ fn parse_detached_delivery_params(
 fn handle_ws_approval_respond(
     params: &Value,
     state: &RuntimeState,
+    conn_id: u64,
 ) -> Result<Value, (i64, String)> {
     let has_session_param = params
         .get("session_id")
@@ -4128,6 +4406,12 @@ fn handle_ws_approval_respond(
         return Err((-32602, "approval_id must not be empty".to_owned()));
     }
     let is_current = raw_approval_id.is_none_or(|id| id.eq_ignore_ascii_case("current"));
+    if session_id.is_none()
+        && !is_current
+        && let Some(approval_id) = raw_approval_id
+    {
+        ensure_ws_session_access(state, conn_id, approval_id)?;
+    }
     if is_current {
         let Some(session) = session_id else {
             let message = if raw_approval_id.is_some() {
@@ -4152,11 +4436,13 @@ fn handle_ws_approval_respond(
             }) || (approval_id == session.as_str()
                 && state.agent.respond_approval(session.as_str(), choice))
         } else {
-            state
-                .approval_broker
-                .as_ref()
-                .is_some_and(|broker| broker.respond(approval_id, choice))
-                || state.agent.respond_approval(approval_id, choice)
+            (if let Some(broker) = state.approval_broker.as_ref() {
+                broker.respond_if_allowed(approval_id, choice, |sid| {
+                    ensure_ws_session_access(state, conn_id, sid).is_ok()
+                })?
+            } else {
+                false
+            }) || state.agent.respond_approval(approval_id, choice)
         };
     Ok(json!({ "approval_id": approval_id, "accepted": accepted }))
 }
@@ -7572,6 +7858,7 @@ fn build_runtime_for_test_with_options(
         sse_output_capacity: options.sse_output_capacity,
         stream_send_timeout: options.stream_send_timeout,
         strict_session_create: options.strict_session_create,
+        active_ws_session_owners: Arc::new(Mutex::new(HashMap::new())),
         ws_read_hook: options.ws_read_hook,
     }))
 }
@@ -7626,6 +7913,7 @@ pub(crate) async fn serve_for_test(
         sse_output_capacity: SSE_OUTPUT_CHANNEL_CAPACITY,
         stream_send_timeout: STREAM_SEND_TIMEOUT,
         strict_session_create: false,
+        active_ws_session_owners: Arc::new(Mutex::new(HashMap::new())),
         ws_read_hook: None,
     });
     serve_runtime(listener, runtime, shutdown, None).await
@@ -9412,6 +9700,322 @@ mod security_hardening_tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn websocket_created_session_is_private_until_creator_disconnects() {
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions::default(),
+        )
+        .unwrap();
+        let (addr, server) = spawn_runtime_router(Arc::clone(&runtime)).await;
+        let (mut first, first_head, mut first_pending) =
+            ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(first_head.starts_with("HTTP/1.1 101"), "{first_head}");
+        let created = ws_rpc_call(
+            &mut first,
+            &mut first_pending,
+            1,
+            "session.create",
+            json!({"session_id": "owned-live"}),
+        )
+        .await;
+        assert_eq!(created["result"]["id"], "owned-live");
+        runtime
+            .store
+            .append_message(
+                &SessionId("owned-live".to_owned()),
+                &Message::user("private-history-marker"),
+            )
+            .unwrap();
+
+        let (mut second, second_head, mut second_pending) =
+            ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(second_head.starts_with("HTTP/1.1 101"), "{second_head}");
+        let attempts = [
+            ("session.history", json!({"session_id": "owned-live"})),
+            ("session.interrupt", json!({"session_id": "owned-live"})),
+            (
+                "session.steer",
+                json!({"session_id": "owned-live", "text": "foreign steer"}),
+            ),
+            (
+                "turn.send",
+                json!({"session_id": "owned-live", "prompt": "foreign turn"}),
+            ),
+            (
+                "prompt.submit",
+                json!({"session_id": "owned-live", "text": "foreign submit"}),
+            ),
+            (
+                "approval.respond",
+                json!({
+                    "session_id": "owned-live",
+                    "approval_id": "current",
+                    "choice": "approve_once"
+                }),
+            ),
+            (
+                "approval.respond",
+                json!({"approval_id": "owned-live", "choice": "approve_once"}),
+            ),
+            ("session.create", json!({"session_id": "owned-live"})),
+            (
+                "turn.steer",
+                json!({"session_id": "owned-live", "text": "foreign alias"}),
+            ),
+            ("turn.cancel", json!({"session_id": "owned-live"})),
+            (
+                "detached.deliver",
+                json!({
+                    "result_key": "foreign-detached-key",
+                    "session_id": "owned-live",
+                    "display_kind": "hidden",
+                    "content": "foreign detached result"
+                }),
+            ),
+        ];
+        for (id, (method, params)) in (10_i64..).zip(attempts) {
+            let response = ws_rpc_call(&mut second, &mut second_pending, id, method, params).await;
+            assert_eq!(response["error"]["code"], -32001, "{method}: {response}");
+            assert_eq!(
+                response["error"]["message"], WS_SESSION_OWNERSHIP_ERROR,
+                "{method}: {response}"
+            );
+            assert!(response.get("result").is_none(), "{method}: {response}");
+            assert!(!response.to_string().contains("private-history-marker"));
+        }
+        assert!(
+            !runtime
+                .store
+                .has_detached_result("foreign-detached-key")
+                .unwrap()
+        );
+
+        let listed = ws_rpc_call(
+            &mut second,
+            &mut second_pending,
+            100,
+            "session.list",
+            json!({}),
+        )
+        .await;
+        assert!(
+            listed["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|session| session["id"] != "owned-live"),
+            "{listed}"
+        );
+        let first_health =
+            ws_rpc_call(&mut first, &mut first_pending, 2, "health", json!({})).await;
+        assert_eq!(first_health["result"]["status"], "ok");
+        drop(first);
+
+        let mut resumed = None;
+        for id in 200_i64..700 {
+            let response = ws_rpc_call(
+                &mut second,
+                &mut second_pending,
+                id,
+                "session.history",
+                json!({"session_id": "owned-live"}),
+            )
+            .await;
+            if response.get("error").is_none() {
+                resumed = Some(response);
+                break;
+            }
+            assert_eq!(response["error"]["code"], -32001, "{response}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let resumed = resumed.unwrap();
+        assert!(resumed.to_string().contains("private-history-marker"));
+        let interrupted = ws_rpc_call(
+            &mut second,
+            &mut second_pending,
+            1000,
+            "session.interrupt",
+            json!({"session_id": "owned-live"}),
+        )
+        .await;
+        assert_eq!(interrupted["result"]["status"], "not_interrupted");
+        drop(second);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn unscoped_call_alias_response_is_atomic_with_ownership() {
+        let broker = Arc::new(GatewayApprovalBroker::new());
+        let mut pending =
+            broker.register_scoped("alias-request", "alias-owner", true, true, String::new());
+        broker.associate_call_id("alias-owner", "shared-call-alias");
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions {
+                approval_broker: Some(Arc::clone(&broker)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let (addr, server) = spawn_runtime_router(runtime).await;
+        let (mut first, first_head, mut first_pending) =
+            ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(first_head.starts_with("HTTP/1.1 101"), "{first_head}");
+        let created = ws_rpc_call(
+            &mut first,
+            &mut first_pending,
+            1,
+            "session.create",
+            json!({"session_id": "alias-owner"}),
+        )
+        .await;
+        assert_eq!(created["result"]["id"], "alias-owner");
+
+        let (mut second, second_head, mut second_pending) =
+            ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(second_head.starts_with("HTTP/1.1 101"), "{second_head}");
+        let rejected = ws_rpc_call(
+            &mut second,
+            &mut second_pending,
+            2,
+            "approval.respond",
+            json!({"approval_id": "shared-call-alias", "choice": "approve_once"}),
+        )
+        .await;
+        assert_eq!(rejected["error"]["code"], -32001, "{rejected}");
+        assert_eq!(rejected["error"]["message"], WS_SESSION_OWNERSHIP_ERROR);
+        assert!(matches!(
+            pending.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(broker.pending_count(), 1);
+
+        let approved = ws_rpc_call(
+            &mut first,
+            &mut first_pending,
+            3,
+            "approval.respond",
+            json!({"approval_id": "shared-call-alias", "choice": "approve_once"}),
+        )
+        .await;
+        assert_eq!(approved["result"]["accepted"], true, "{approved}");
+        assert_eq!(pending.try_recv().unwrap(), ApprovalChoice::ApproveOnce);
+        drop(second);
+        drop(first);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn mutating_ws_operation_claims_unclaimed_session_until_disconnect() {
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions::default(),
+        )
+        .unwrap();
+        seed_detached_session(&runtime.store, "implicit-claim");
+        let (addr, server) = spawn_runtime_router(runtime).await;
+        let (mut first, first_head, mut first_pending) =
+            ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(first_head.starts_with("HTTP/1.1 101"), "{first_head}");
+        let cancelled = ws_rpc_call(
+            &mut first,
+            &mut first_pending,
+            1,
+            "turn.cancel",
+            json!({"session_id": "implicit-claim"}),
+        )
+        .await;
+        assert!(cancelled.get("error").is_none(), "{cancelled}");
+        assert!(cancelled.get("result").is_some(), "{cancelled}");
+
+        let (mut second, second_head, mut second_pending) =
+            ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(second_head.starts_with("HTTP/1.1 101"), "{second_head}");
+        for (id, method) in [(2, "session.create"), (3, "session.history")] {
+            let rejected = ws_rpc_call(
+                &mut second,
+                &mut second_pending,
+                id,
+                method,
+                json!({"session_id": "implicit-claim"}),
+            )
+            .await;
+            assert_eq!(rejected["error"]["code"], -32001, "{method}: {rejected}");
+            assert_eq!(rejected["error"]["message"], WS_SESSION_OWNERSHIP_ERROR);
+        }
+        drop(first);
+
+        let mut resumed = None;
+        for id in 10_i64..110 {
+            let response = ws_rpc_call(
+                &mut second,
+                &mut second_pending,
+                id,
+                "session.history",
+                json!({"session_id": "implicit-claim"}),
+            )
+            .await;
+            if response.get("error").is_none() {
+                resumed = Some(response);
+                break;
+            }
+            assert_eq!(response["error"]["code"], -32001, "{response}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(resumed.unwrap().get("result").is_some());
+        drop(second);
+        server.abort();
+    }
+
+    #[test]
+    fn websocket_session_ownership_cap_fails_closed_and_drop_releases_claims() {
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions::default(),
+        )
+        .unwrap();
+        let mut connection = WsConnectionState::new(&runtime);
+        for index in 0..MAX_OWNED_SESSIONS_PER_CONN {
+            assert!(
+                connection
+                    .claim(&SessionId(format!("cap-{index}")))
+                    .unwrap()
+            );
+        }
+        assert_eq!(connection.owned_sessions.len(), MAX_OWNED_SESSIONS_PER_CONN);
+        assert_eq!(
+            runtime.active_ws_session_owners.lock().unwrap().len(),
+            MAX_OWNED_SESSIONS_PER_CONN
+        );
+
+        let error = connection
+            .claim(&SessionId("cap-overflow".to_owned()))
+            .unwrap_err();
+        assert_eq!(error.0, -32001);
+        assert_eq!(connection.owned_sessions.len(), MAX_OWNED_SESSIONS_PER_CONN);
+        assert_eq!(
+            runtime.active_ws_session_owners.lock().unwrap().len(),
+            MAX_OWNED_SESSIONS_PER_CONN
+        );
+        assert!(
+            !runtime
+                .active_ws_session_owners
+                .lock()
+                .unwrap()
+                .contains_key("cap-overflow")
+        );
+        assert!(!connection.claim(&SessionId("cap-0".to_owned())).unwrap());
+
+        drop(connection);
+        assert!(runtime.active_ws_session_owners.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn detached_http_delivery_auth_and_outcomes() {
         let bearer = "detached-http-token";
         let home = tempfile::tempdir().unwrap();
@@ -10302,6 +10906,7 @@ mod hs16_35_tests {
         let p1 = Arc::new(tokio::sync::Semaphore::new(1));
         let p2 = Arc::new(tokio::sync::Semaphore::new(1));
         let mut tasks = JoinSet::new();
+        let mut connection = WsConnectionState::new(&runtime);
         let ws_bad_model = handle_ws_request(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "session.create", "params": {"model": "x".repeat(257)}}),
             &runtime,
@@ -10309,6 +10914,7 @@ mod hs16_35_tests {
             &p1,
             &p2,
             &mut tasks,
+            &mut connection,
         )
         .await
         .unwrap();
@@ -10319,6 +10925,7 @@ mod hs16_35_tests {
             let list_err = handle_ws_read_request(
                 &json!({"jsonrpc": "2.0", "id": 2, "method": "session.list", "params": {"offset": bad_offset}}),
                 &runtime,
+                connection.conn_id,
             )
             .unwrap();
             assert_eq!(list_err["error"]["code"], json!(-32602));
@@ -10326,6 +10933,7 @@ mod hs16_35_tests {
             let hist_err = handle_ws_read_request(
                 &json!({"jsonrpc": "2.0", "id": 3, "method": "session.history", "params": {"session_id": "s1", "offset": bad_offset}}),
                 &runtime,
+                connection.conn_id,
             )
             .unwrap();
             assert_eq!(hist_err["error"]["code"], json!(-32602));
@@ -10357,6 +10965,7 @@ mod hs16_35_tests {
         let turn_permits = Arc::new(tokio::sync::Semaphore::new(1));
         let control_permits = Arc::new(tokio::sync::Semaphore::new(1));
         let mut tasks = JoinSet::new();
+        let mut connection = WsConnectionState::new(runtime);
         handle_ws_request(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "session.create", "params": params}),
             runtime,
@@ -10364,6 +10973,7 @@ mod hs16_35_tests {
             &turn_permits,
             &control_permits,
             &mut tasks,
+            &mut connection,
         )
         .await
         .unwrap()

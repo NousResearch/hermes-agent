@@ -531,9 +531,10 @@ class GatewaySlashCommandsMixin(
         pre_keys = [initial_key, initial_run_key]
         deferred_fallback_ids: dict[str, str] = {}
         pre_fallback = self._chat_scoped_run_keys(source, self._same_chat_runs(source, initial_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        # Snapshot answerable confirmation IDs and live fallback run identities before the first
-        # auth await so a replacement confirmation or run installed during the wait is never hit.
+        # Snapshot answerable confirmation IDs, pre-existing idle resume targets, and live fallback
+        # run identities before the first await so a later replacement or shutdown mark is never hit.
         pre_confirm_ids = self._snapshot_slash_confirm_ids(event, *pre_keys, *pre_fallback)
+        pre_idle_targets = self._snapshot_stop_durable_targets(*pre_keys)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         initial_fallback_runs = {
             k: (ag, getattr(ag, "session_id", None))
             for k in pre_fallback
@@ -614,6 +615,11 @@ class GatewaySlashCommandsMixin(
                             reason, session_key, len(stopped_keys), ", ".join(stopped_keys))
                 return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
 
+        # Idle /stop clears only pre-await armed resume_pending targets on this route (never an
+        # active_turn_token that may still protect an undelivered reply handed off to delivery).
+        idle_targets = [t for t in pre_idle_targets if t.session_key in {session_key, run_key}]
+        if idle_targets:
+            await self._clear_stop_durable_targets(idle_targets)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         from agent.subagents.background import interrupt_for_session
         interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
                                             parent_session_id=str(getattr(session_entry, "session_id", "") or ""))

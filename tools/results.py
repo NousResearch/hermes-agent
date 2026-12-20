@@ -820,9 +820,7 @@ def _quotes_mcp_boundary(text: str) -> bool:
     lines = text.splitlines()
     # Wrapping can introduce a blank line before a quoted opener. Match
     # the terminal block even in that case, before the view is wrapped.
-    return (lines[-1] == _ENVELOPE_METADATA_CLOSING_TAG
-            and _ENVELOPE_METADATA_TAG in lines
-            and not text.endswith(_ENVELOPE_METADATA_CLOSING_TAG))
+    return lines[-1] == _ENVELOPE_METADATA_CLOSING_TAG and _ENVELOPE_METADATA_TAG in lines
 
 
 def _pageable_text(content: str) -> _Pageable:

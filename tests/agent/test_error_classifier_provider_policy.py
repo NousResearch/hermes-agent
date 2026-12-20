@@ -35,6 +35,18 @@ def test_404_portal_provider_policy_fails_over_without_retry():
     _assert_policy_blocked(classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra"))
 
 
+def test_404_portal_policy_phrase_without_code():
+    e = _APIError(_PORTAL_POLICY_404["message"], 404)
+    _assert_policy_blocked(classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra"))
+
+
+def test_404_unrelated_code_stays_retryable_unknown():
+    e = _APIError("Not Found", 404, {"code": "route_not_found", "message": "Not Found"})
+    result = classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra")
+    assert result.reason == FailoverReason.unknown
+    assert (result.retryable, result.should_fallback) == (True, False)
+
+
 def test_404_portal_policy_code_survives_rewording():
     body = {**_PORTAL_POLICY_404, "message": "No route satisfies the requested options."}
     _assert_policy_blocked(classify_api_error(_APIError("Not Found", 404, body), provider="nous",

@@ -29,11 +29,8 @@ import type { IconComponent } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { openCommandPalettePage } from '@/store/command-palette'
-import { $activeConnectionId } from '@/store/connections'
-import { $activeGatewayProfile } from '@/store/profile'
 
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
-import { agentSettingsHref } from '../agent-settings/settings-routes'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 import { PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
@@ -134,8 +131,6 @@ export function SettingsHome() {
   const labels = redesignSettingsLabels(t, redesignNavigationCopy(locale))
   const editorCopy = useAgentSettingsEditorCopy()
   const dismissed = useStore($settingsHomeBannerDismissed)
-  const activeConnectionId = useStore($activeConnectionId)
-  const activeProfile = useStore($activeGatewayProfile)
   const pluginEntries = usePluginSettingsEntries()
   const navigate = useNavigate()
   // A Webapp Hermes Cloud serves is backup only: that tab IS a cloud agent (settings/index.tsx).
@@ -143,16 +138,6 @@ export function SettingsHome() {
   const backupLabel = cloudServed ? t.settings.nav.backupOnly : t.settings.nav.backup
 
   const openTab = (tab: string) => void navigate(`${SETTINGS_ROUTE}?tab=${tab}`)
-  const openProviders = () =>
-    void navigate(
-      agentSettingsHref(
-        {
-          connectionId: activeConnectionId,
-          profile: activeProfile || 'default'
-        },
-        'providers'
-      )
-    )
 
   const sections: HomeSection[] = [
     {
@@ -207,7 +192,7 @@ export function SettingsHome() {
           label: editorCopy.providers,
           description: copy.rows.providers,
           icon: Zap,
-          onSelect: openProviders
+          onSelect: () => openTab('providers')
         }
       ]
     },

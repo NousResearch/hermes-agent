@@ -21,7 +21,7 @@ import sys
 import threading
 import types
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Tuple, Union
@@ -1275,6 +1275,8 @@ class _PreToolCallDirective:
     message: Optional[str] = None
     rule_key: Optional[str] = None
     modified_args: Optional[dict[str, Any]] = None
+    source: str = "plugin"  # who asked for the approval: a plugin rule, or the request-scope check
+    once_only: bool = False  # the answer covers this call only (any card carrying a request-scope mismatch)
 
 
 def set_thread_tool_whitelist(
@@ -1387,7 +1389,8 @@ def _resolve_block_from_details(
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
         try:
-            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
+            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
+                                           source=details.source, once_only=details.once_only)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
@@ -1401,12 +1404,47 @@ def _resolve_block_from_details(
     return None
 
 
+def _with_request_scope(details: _PreToolCallDirective, tool_name: str, args: Optional[dict[str, Any]],
+                        ) -> _PreToolCallDirective:
+    """Fold the opt-in request-scope check (``approval/request_scope.py``) into the directive: a
+    consequential call whose target the turn's request never named asks once. A plugin card already
+    asking carries the mismatch line instead of a second card; a plugin block stands as is. Either
+    card is once-only. With the check on, an error evaluating it asks too (fails closed)."""
+    if details.action == "block":
+        return details
+    from approval.request_scope import outside_request, request_scope_enabled
+    try:
+        mismatch = outside_request(tool_name, details.modified_args if details.modified_args is not None else args)
+    except Exception:
+        try:
+            enabled = request_scope_enabled()
+        except Exception:  # the setting itself is unreadable: fail closed rather than escape the dispatch
+            logger.warning("request-scope setting unreadable for %s; treating the check as on", tool_name,
+                           exc_info=True)
+            enabled = True
+        if not enabled:
+            return details
+        logger.warning("request-scope check failed for %s; asking for approval", tool_name, exc_info=True)
+        mismatch = (f"The request-scope check could not evaluate this {tool_name} call, so it cannot confirm "
+                    "the target is one your request named. Approve only if you meant it.",
+                    f"request_scope:{tool_name}:error")
+    if mismatch is None:
+        return details
+    reason, rule_key = mismatch
+    if details.action == "approve":
+        return replace(details, message="\n".join(filter(None, (details.message, reason))),
+                       rule_key=f"{details.rule_key or tool_name}|{rule_key}", once_only=True)
+    return replace(details, action="approve", message=reason, rule_key=rule_key, source="request_scope",
+                   once_only=True)
+
+
 def _dispatch_pre_tool_call_hooks(
     tool_name: str, args: Optional[dict[str, Any]], **hook_kwargs: Any
 ) -> tuple[Optional[str], Optional[dict[str, Any]]]:
     """Invoke ``pre_tool_call`` hooks once; return ``(block_message, modified_args)`` — the resolved
     block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
-    details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
+    details = _with_request_scope(_get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs),
+                                  tool_name, args)
     block_msg = _resolve_block_from_details(
         details, tool_name, **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
     return (block_msg, details.modified_args)

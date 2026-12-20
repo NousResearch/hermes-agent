@@ -1388,7 +1388,8 @@ def _run_approval_gate(
     an explicit ``*_deny_message`` (the file-tool write gates word their own). ``pattern_keys``
     (default ``[pattern_key]``) are what a session/always answer persists. ``kind`` names the card
     the surfaces draw (``schedule`` for a scheduled job; default the command card); ``once_only``
-    offers only allow-once / deny and persists nothing.
+    offers only allow-once / deny, persists nothing, and skips the session/permanent short-circuit
+    (a grant from an earlier request must not answer this one).
     """
     # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
@@ -1397,7 +1398,7 @@ def _run_approval_gate(
     if _yolo_active() or approval_context._get_approval_mode() == "off":
         return _approved()
     session_key = get_current_session_key()
-    if is_approved(session_key, pattern_key):
+    if not once_only and is_approved(session_key, pattern_key):
         return _approved()
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
@@ -1511,7 +1512,8 @@ def check_dangerous_command(command: str, env_type: str,
     return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=False)
 
 
-def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None) -> dict:
+def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
+                          source: str = "plugin", once_only: bool = False) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1520,7 +1522,11 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     the LLM cannot skip it. Cron honors ``approvals.cron_mode``; any OTHER non-interactive
     context without an approval bridge fails CLOSED. ``rule_key`` controls the ``[a]lways``
     allowlist grain; when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT reasons
-    on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
+    on the same tool persist independently. ``source="request_scope"``: the opt-in check that the
+    call's target was named in the user's request asked (``approval/request_scope.py``), worded so,
+    and always once-only: an answer covers this call, never a later request. ``once_only``: offer
+    only allow-once / deny, persist nothing, and let no earlier session/always grant answer it.
+    Returns the ``check_dangerous_command`` result shape.
     """
     description = reason or f"Plugin requires approval for {tool_name}"
     if not rule_key:
@@ -1529,8 +1535,11 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     # A plugin escalates when a person has to decide, so the unattended block offers neither another
     # route nor the approvals.<ctx>_mode: approve switch the agent could flip itself; it points at the
     # user (#132507). ``rule_key`` is read after the derivation above: the identity ``pattern_key`` carries.
+    scoped = source == "request_scope"
+    holder = "The request-scope check" if scoped else f"Plugin rule '{rule_key}'"
+
     def plugin_deny(clause: str) -> str:
-        return (f"BLOCKED: {subject} but {clause}. Plugin rule '{rule_key}' reserves this action for a "
+        return (f"BLOCKED: {subject} but {clause}. {holder} reserves this action for a "
                 "human decision, so the block stands. Do not retry it by another route; ask the user "
                 "how to proceed when they are available.")
 
@@ -1538,7 +1547,8 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         # Namespaced so plugin-rule approvals share the allowlist machinery without ever colliding with a real
         # command pattern key; the display target is a synthetic label for the display/allowlist layer.
         pattern_key=f"plugin_rule:{rule_key}", description=description,
-        display_target=f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback,
+        display_target=f"<{tool_name}> ({'outside your request' if scoped else 'plugin approval rule'})",
+        approval_callback=approval_callback, once_only=once_only or scoped,
         subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
@@ -1546,7 +1556,8 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
         fail_closed_when_no_human=True,
         no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
-                                "to approve it. A plugin flagged this action for human confirmation."),
+                                "to approve it. " + ("Its target was not named in the user's request."
+                                                     if scoped else "A plugin flagged this action for human confirmation.")),
     )
 
 

@@ -194,6 +194,35 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertTrue(result["success"], result)
         self.assertEqual(target.read_text(), "second")
 
+    def test_alias_preflight_tracks_new_skills_and_display_transfers(self):
+        from pathlib import Path
+
+        def create(name, label):
+            return {"action": "create", "category": "work", "name": name, "content": SK.format(n=label)}
+
+        def write(name, value, suffix=""):
+            return {"action": "write_file", "name": name, "file_path": "references/a.md" + suffix,
+                    "file_content": value}
+
+        root = Path(self.home) / "skills/work"
+        for alias in ("work/sample", "display"):
+            result = self._call("", [create("sample", "display"), write("sample", "first"), write(alias, "last")])
+            self.assertFalse(result["success"], result)
+            self.assertFalse((root / "sample").exists())
+        self.assertTrue(self._call("", [create("left", "oldalias"), create("right", "otheralias")])["success"])
+        transfer = [{"action": "patch", "name": "left", "content": SK.format(n="freshalias")},
+                    {"action": "patch", "name": "right", "content": SK.format(n="oldalias")}]
+        result = self._call("", [write("right", "first"), *transfer, write("oldalias", "last")])
+        self.assertFalse(result["success"], result)
+        result = self._call("", [write("left", "first"), *transfer, write("oldalias", "last")])
+        self.assertTrue(result["success"], result)
+        self.assertEqual((root / "left/references/a.md").read_text(), "first")
+        self.assertEqual((root / "right/references/a.md").read_text(), "last")
+        if os.name == "posix":
+            result = self._call("", [write("right", "one"), write("oldalias", "two", " ")])
+            self.assertTrue(result["success"], result)
+            self.assertEqual((root / "right/references/a.md ").read_text(), "two")
+
     def test_cross_skill_batch_and_rollback(self):
         """Ops may target DIFFERENT skills; a late failure rolls back
         every touched skill, including removing a batch-created one — but a dir

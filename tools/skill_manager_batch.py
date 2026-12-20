@@ -11,6 +11,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.skill_manager_guards import _is_path_redirect
 from utils import atomic_write_bytes
 
@@ -87,7 +88,39 @@ def _op_shape_error(action: str, args: dict):
     return None
 
 
-def _validate_batch_ops(operations, default_name, tool_error, find_skill):
+def _batch_file_key(smt, name, target, op, planned, has_next):
+    """Use the same lookup precedence as dispatch, with planned SKILL.md revisions."""
+    if op["action"] == "create":
+        folder = smt._resolve_skill_dir(name, op.get("category"))
+    else:
+        found = smt._find_skill(name, planned=planned)
+        if not found:
+            return name, target  # unresolved: let the handler explain the missing skill
+        folder = found["path"]
+    if has_next and target == "SKILL.md":
+        planned[folder] = _planned_root(folder, op, planned)
+    return os.path.normcase(os.path.realpath(folder)), target
+
+
+def _planned_root(folder, op, planned):
+    if op["action"] == "remove_file":
+        return None
+    if op["action"] == "write_file":
+        return op.get("file_content")
+    if op.get("content"):
+        return op["content"]
+    try:
+        text = planned[folder] if folder in planned else (folder / "SKILL.md").read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return None
+    if not isinstance(text, str):
+        return None
+    edited, _, _, error = fuzzy_find_and_replace(
+        text, op["old_string"], op["new_string"], op.get("replace_all", False))
+    return None if error else edited
+
+
+def _validate_batch_ops(operations, default_name, tool_error, smt):
     """Shape checks with no side effects. Returns (names, None) or (None, error_json)."""
     from tools.skill_manager_guards import _background_review_preflight
     from tools.skill_manager_tool import _validate_category
@@ -119,28 +152,17 @@ def _validate_batch_ops(operations, default_name, tool_error, find_skill):
             return None, json.dumps(preflight, ensure_ascii=False)
     # Clobber guard: a DESTRUCTIVE op (create/write_file/remove_file/full rewrite) on
     # a file an earlier op touched would SILENTLY discard its work — reject it.
-    # Additive patches are always legal. Paths and current skill aliases are normalized.
-    folders = {}
-
-    def folder(name):
-        # Bare, categorized and display spellings of one existing skill share a folder.
-        if name not in folders:
-            try:
-                found = find_skill(name)
-                folders[name] = os.path.normcase(os.path.realpath(found["path"])) if found else name
-            except (OSError, ValueError):
-                folders[name] = name
-        return folders[name]
-
+    # Additive patches are always legal. Resolve aliases against earlier operations.
+    multiple_names = len(set(names)) > 1
+    planned = {}
     touched_files = set()
     for i, op in enumerate(operations):
         act, nm = op["action"], names[i]
-        # create and full-rewrite patch (content) always hit SKILL.md.
         full_rewrite = act == "patch" and bool(op.get("content"))
-        fp = (op.get("file_path") or "").strip()
-        target = ("SKILL.md" if (act == "create" or full_rewrite or not fp)
-                  else posixpath.normpath(fp.lstrip("/")))
-        key = (folder(nm), target)
+        fp = op.get("file_path") or ""
+        target = "SKILL.md" if act == "create" or full_rewrite or not fp else posixpath.normpath(fp)
+        key = (_batch_file_key(smt, nm, target, op, planned, i + 1 < len(operations))
+               if multiple_names else (nm, target))
         if (act in ("create", "write_file", "remove_file") or full_rewrite) and key in touched_files:
             return fail(i, f": {act} on '{target}' of skill '{nm}' — an earlier op in this "
                            f"batch already touched that file, and this op would silently discard its work. "
@@ -293,7 +315,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             return tool_error("operations[0] (delete) needs a 'name'.", success=False)
         return _smt.skill_manage(action="delete", name=nm, task_id=task_id, session_id=session_id,
                                  absorbed_into=operations[0].get("absorbed_into"))
-    names, err = _validate_batch_ops(operations, default_name, tool_error, _smt._find_skill)
+    names, err = _validate_batch_ops(operations, default_name, tool_error, _smt)
     if err is not None:
         return err
     if not _smt._skill_gate_bypass.get():

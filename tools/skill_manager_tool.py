@@ -257,20 +257,34 @@ def _read_frontmatter_name(skill_md: Path) -> Optional[str]:
     same ``MAX_NAME_LENGTH`` budget skills_list applies when displaying it.
     """
     try:
-        from agent.skill_utils import parse_frontmatter
-
-        content = skill_md.read_text(encoding="utf-8-sig", errors="replace")[:4000]
-        frontmatter, _ = parse_frontmatter(content)
+        return _display_name(skill_md.read_text(encoding="utf-8-sig", errors="replace"))
     except OSError:
         logger.debug("frontmatter read failed for %s", skill_md, exc_info=True)
         return None
+
+
+def _display_name(content: str) -> Optional[str]:
+    if not isinstance(content, str):
+        return None
+    frontmatter, _ = _parse_frontmatter(content.removeprefix("\ufeff")[:4000])
     name = frontmatter.get("name")
     if isinstance(name, str):
         return name[:MAX_NAME_LENGTH]
     return None
 
 
-def _find_skill(name: str) -> Optional[dict[str, Any]]:
+def _batch_dirs(root, planned):
+    # Include pending creates even when the root itself has not been created.
+    if root.exists():
+        for directory in _iter_skill_dirs(root):
+            if directory not in planned or planned[directory] is not None:
+                yield directory
+    for directory, content in planned.items():
+        if content is not None and directory.is_relative_to(root) and not (directory / "SKILL.md").exists():
+            yield directory
+
+
+def _find_skill(name: str, *, planned=None) -> Optional[dict[str, Any]]:
     """Find a skill (local skills dir, then skills.external_dirs) -> ``{"path": Path}`` | None.
 
     Accepts the bare dir name (``axolotl``; matches category-nested skills too) and the
@@ -298,16 +312,15 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
             local_root = _skills_dir()
     display_matches: list[Path] = []
     seen_display: set = set()
+    planned = planned or {}
     for skills_dir in get_all_skills_dirs():
-        if not skills_dir.exists():
-            continue
         is_local = False
         if local_root is not None:
             try:
                 is_local = skills_dir.resolve() == local_root
             except OSError:
                 is_local = skills_dir == local_root
-        for skill_dir in _iter_skill_dirs(skills_dir):
+        for skill_dir in _batch_dirs(skills_dir, planned):
             if skill_dir.name == name:
                 return {"path": skill_dir}
             if local_root is not None and (
@@ -316,7 +329,9 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
                     and resolved.relative_to(local_root).as_posix() == name)  # POSIX form
             ):
                 return {"path": skill_dir}
-            if _read_frontmatter_name(skill_dir / "SKILL.md") == name:
+            label = (_display_name(planned[skill_dir]) if skill_dir in planned
+                     else _read_frontmatter_name(skill_dir / "SKILL.md"))
+            if label == name:
                 key = skill_dir / "SKILL.md"
                 with suppress(Exception):
                     key = key.resolve()

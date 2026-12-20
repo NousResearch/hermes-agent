@@ -190,6 +190,9 @@ def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool) -
     Single and batch patches both go through here, so they share one rule."""
     if (count := _span_occurrences(entry, old_text)) > 1:
         return None, _repeated_span_message(old_text, count), "ambiguous"
+    if not count:
+        return None, ("No exact match for old_text in the selected entry. Copy the exact span from the "
+                      "current entry, including spaces, line breaks and punctuation, then retry."), "no_match"
     patched = entry.replace(old_text, new_text, 1)
     if singleton:
         # Match _parse_entries at the entry boundary, never trim a literal

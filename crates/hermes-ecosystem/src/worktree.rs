@@ -758,51 +758,21 @@ fn valid_process_group_id(pgid: u32) -> Option<i32> {
 
 #[cfg(unix)]
 fn kill_process_group_sync(pgid: u32) {
-    let Some(pgid) = valid_process_group_id(pgid) else {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, Signal, kill_process_group};
+
+    let Some(pgid) = valid_process_group_id(pgid).and_then(Pid::from_raw) else {
         return;
     };
-    let target = format!("-{pgid}");
-    for bin in ["/bin/kill", "/usr/bin/kill"] {
-        match std::process::Command::new(bin)
-            .args(["-s", "KILL", "--", &target])
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Ok(_) | Err(_) => return,
-        }
+    if let Err(error) = kill_process_group(pgid, Signal::KILL)
+        && error != Errno::SRCH
+    {
+        tracing::debug!(%error, "failed to signal git process group");
     }
 }
 
 #[cfg(not(unix))]
 const fn kill_process_group_sync(_pgid: u32) {}
-
-#[cfg(unix)]
-async fn kill_process_group_async(pgid: u32) {
-    let Some(pgid) = valid_process_group_id(pgid) else {
-        return;
-    };
-    let target = format!("-{pgid}");
-    for bin in ["/bin/kill", "/usr/bin/kill"] {
-        let mut cmd = Command::new(bin);
-        cmd.args(["-s", "KILL", "--", &target])
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        match tokio::time::timeout(GIT_PIPE_DRAIN_TIMEOUT, cmd.status()).await {
-            Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Ok(Ok(_) | Err(_)) | Err(_) => return,
-        }
-    }
-}
-
-#[cfg(not(unix))]
-async fn kill_process_group_async(_pgid: u32) {}
 
 struct ProcessGroupGuard {
     pgid: Option<u32>,
@@ -814,10 +784,10 @@ impl ProcessGroupGuard {
         Self { pgid, armed: true }
     }
 
-    async fn kill_now(&mut self) {
+    fn kill_now(&mut self) {
         if self.armed {
             if let Some(pgid) = self.pgid {
-                kill_process_group_async(pgid).await;
+                kill_process_group_sync(pgid);
             }
             self.armed = false;
         }
@@ -909,7 +879,7 @@ pub(crate) async fn run_git_with_limits(
             status
         }
         Ok(Err(err)) => {
-            pg_guard.kill_now().await;
+            pg_guard.kill_now();
             let _ = child.kill().await;
             stdout_task.abort();
             stderr_task.abort();
@@ -919,7 +889,7 @@ pub(crate) async fn run_git_with_limits(
         }
         Err(_) => {
             // Signal the entire process group before reaping `child` so the PGID cannot be reused.
-            pg_guard.kill_now().await;
+            pg_guard.kill_now();
             let _ = child.kill().await;
             let _ = tokio::time::timeout(GIT_PIPE_DRAIN_TIMEOUT, child.wait()).await;
             stdout_task.abort();
@@ -1724,6 +1694,30 @@ mod ownership_tests {
             mgr.resolve_existing_worktree("poison").await,
             Err(hermes_core::HermesError::Security(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_process_group_sync_terminates_dedicated_child_group() {
+        use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(pid > 1);
+        assert!(child.try_wait().unwrap().is_none());
+
+        super::kill_process_group_sync(pid);
+
+        let status = child.wait().unwrap();
+        assert!(!status.success());
+        assert!(status.signal().is_some(), "child exited normally: {status}");
     }
 
     #[cfg(unix)]

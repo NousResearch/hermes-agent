@@ -61,25 +61,19 @@ impl<T> Drop for AbortOnDrop<T> {
 
 #[cfg(unix)]
 fn kill_process_group(pid: u32) {
-    // Absolute helpers provide process-group signals without libc or unsafe code.
-    let Ok(pid) = i32::try_from(pid) else {
-        return;
-    };
-    if pid <= 0 {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, Signal, kill_process_group};
+
+    if pid <= 1 {
         return;
     }
-    let group = format!("-{pid}");
-    for executable in ["/bin/kill", "/usr/bin/kill"] {
-        if let Ok(status) = std::process::Command::new(executable)
-            .args(["-KILL", "--", &group])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            && status.success()
-        {
-            return;
-        }
+    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return;
+    };
+    if let Err(error) = kill_process_group(pid, Signal::KILL)
+        && error != Errno::SRCH
+    {
+        tracing::debug!(%error, "failed to signal command process group");
     }
 }
 
@@ -623,6 +617,30 @@ mod tests {
         stat.rsplit_once(") ")
             .and_then(|(_, fields)| fields.chars().next())
             .is_some_and(|state| !matches!(state, 'Z' | 'X'))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_process_group_terminates_dedicated_child_group() {
+        use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(pid > 1);
+        assert!(child.try_wait().unwrap().is_none());
+
+        kill_process_group(pid);
+
+        let status = child.wait().unwrap();
+        assert!(!status.success());
+        assert!(status.signal().is_some(), "child exited normally: {status}");
     }
 
     #[cfg(unix)]

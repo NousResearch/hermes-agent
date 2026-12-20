@@ -56,6 +56,8 @@ _NEWAPI = "Internal server error. Please try again later. (request id: 202612011
     (403, _TOU, _err(_TOU, code=403, status="PERMISSION_DENIED")),  # Gemini: was auth
     (403, f"Upstream request failed: [403] {_TOU}", _err(f"Upstream request failed: [403] {_TOU}", type="server_error")),
     (400, _ZAI, _err(_ZAI, code="1301")),
+    (403, "Request refused", {"type": "content_policy_violation"}),
+    (403, "Request refused", _err("Request refused", code=403, type="content_policy_violation")),
     (400, _GOOGLE, _err(_GOOGLE, code="safety")),
     # NewAPI relays report their word filter as a 500 whose message reads like an outage (opencode#67585).
     (500, _NEWAPI, _err(_NEWAPI, type="api_error", param="", code="sensitive_words_detected")),

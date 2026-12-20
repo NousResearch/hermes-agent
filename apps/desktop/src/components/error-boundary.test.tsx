@@ -409,4 +409,49 @@ describe('RootErrorFallback classic recovery', () => {
     )
     expect(screen.getByRole(SWITCH.role, { name: SWITCH.name })).toBeTruthy()
   })
+
+  it('keeps self-drawn window controls reachable on crash when custom window controls are enabled', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
+    const originalDesktop = desktopWindow.hermesDesktop
+    const close = vi.fn()
+    const minimize = vi.fn()
+    const toggleMaximize = vi.fn()
+
+    try {
+      desktopWindow.hermesDesktop = {
+        windowControls: { close, custom: true, minimize, toggleMaximize }
+      } as unknown as Window['hermesDesktop']
+
+      const Bomb = makeBomb({ error: new Error('fatal render crash') })
+
+      const first = render(
+        <RootErrorBoundary>
+          <Bomb />
+        </RootErrorBoundary>
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close window' }))
+      expect(close).toHaveBeenCalledExactlyOnceWith()
+      first.unmount()
+
+      desktopWindow.hermesDesktop = {
+        windowControls: { close, custom: false, minimize, toggleMaximize }
+      } as unknown as Window['hermesDesktop']
+
+      render(
+        <RootErrorBoundary>
+          <Bomb />
+        </RootErrorBoundary>
+      )
+
+      expect(screen.queryByRole('button', { name: 'Close window' })).toBeNull()
+    } finally {
+      if (originalDesktop) {
+        desktopWindow.hermesDesktop = originalDesktop
+      } else {
+        delete desktopWindow.hermesDesktop
+      }
+    }
+  })
 })

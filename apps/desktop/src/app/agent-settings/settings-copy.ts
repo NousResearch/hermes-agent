@@ -1,4 +1,6 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { BUNDLED_LOCALES } from '@/i18n/catalog'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 import type { AgentSettingsSection } from './settings-routes'
@@ -55,7 +57,7 @@ const copy = {
     sttNotEntitled: 'Your Nous plan doesn’t include speech-to-text. Change your plan, or pick another provider.',
     sttViewPlans: 'View plans',
     voiceModeDescription:
-      'Chained turns your speech into text for the agent, then reads the reply aloud. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to the agent. GPT-Live runs on your ChatGPT sign-in or on an OpenAI API key, which bills $0.05 per minute for the voice layer.',
+      'There are two kinds of voice call. Live voice (GPT-Live, Grok Voice, Gemini Live) talks with you in real time and hands real tasks to the agent; it needs a ChatGPT or xAI sign-in, or an API key from OpenAI, xAI or Gemini (an OpenAI API key bills $0.05 per minute for the voice layer). Voice Chat (not live) hears you, lets the agent answer, then reads the reply aloud, using the speech-to-text and text-to-speech settings below.',
     descriptions: {
       general: 'Name, color, and where this agent runs.',
       instructions: 'The system prompt and persona for this agent. Every new chat starts from it.',
@@ -101,7 +103,7 @@ const copy = {
       'Votre forfait Nous n’inclut pas la reconnaissance vocale. Changez de forfait ou choisissez un autre fournisseur.',
     sttViewPlans: 'Voir les forfaits',
     voiceModeDescription:
-      'Chained transcrit votre voix pour l’agent, puis lit la réponse à voix haute. GPT-Live, Grok Voice et Gemini Live parlent avec un modèle vocal en direct qui confie les vraies tâches à l’agent. GPT-Live nécessite une clé API OpenAI et la couche vocale est facturée 0,05 $ par minute.',
+      'Il existe deux types d’appel vocal. La voix en direct (GPT-Live, Grok Voice, Gemini Live) vous parle en temps réel et confie les vraies tâches à l’agent ; elle nécessite une connexion ChatGPT ou xAI, ou une clé API OpenAI, xAI ou Gemini (une clé OpenAI facture la couche vocale 0,05 $ par minute). Voice Chat (pas en direct) vous écoute, laisse l’agent répondre, puis lit la réponse à voix haute, avec les réglages de reconnaissance et de synthèse vocales ci-dessous.',
     descriptions: {
       general: 'Le nom, la couleur et l’emplacement d’exécution de cet agent.',
       instructions:
@@ -148,7 +150,7 @@ const copy = {
       'Ihr Nous-Tarif enthält kein Speech-to-Text. Wechseln Sie den Tarif oder wählen Sie einen anderen Anbieter.',
     sttViewPlans: 'Tarife ansehen',
     voiceModeDescription:
-      'Chained wandelt Ihre Sprache für den Agenten in Text um und liest die Antwort vor. GPT-Live, Grok Voice und Gemini Live sprechen über ein Live-Sprachmodell, das echte Aufgaben an den Agenten übergibt. GPT-Live erfordert einen OpenAI-API-Schlüssel; die Sprachschicht kostet 0,05 $ pro Minute.',
+      'Es gibt zwei Arten von Sprachanrufen. Die Live-Stimme (GPT-Live, Grok Voice, Gemini Live) spricht in Echtzeit mit dir und übergibt echte Aufgaben an den Agenten; sie braucht eine ChatGPT- oder xAI-Anmeldung oder einen OpenAI-, xAI- oder Gemini-API-Schlüssel (ein OpenAI-Schlüssel kostet 0,05 $ pro Minute für die Sprachebene). Voice Chat (nicht live) hört dir zu, lässt den Agenten antworten und liest die Antwort vor, mit den Einstellungen für Spracherkennung und Sprachausgabe unten.',
     descriptions: {
       general: 'Name, Farbe und Ausführungsort dieses Agenten.',
       instructions: 'Systemanweisungen und Persönlichkeit dieses Agenten. Jeder neue Chat beginnt damit.',
@@ -193,7 +195,7 @@ const copy = {
     sttNotEntitled: 'Tu plan de Nous no incluye voz a texto. Cambia de plan o elige otro proveedor.',
     sttViewPlans: 'Ver planes',
     voiceModeDescription:
-      'Chained convierte tu voz en texto para el agente y luego lee la respuesta en voz alta. GPT-Live, Grok Voice y Gemini Live hablan con un modelo de voz en directo que delega las tareas reales en el agente. GPT-Live requiere una clave API de OpenAI y la capa de voz cuesta 0,05 US$ por minuto.',
+      'Hay dos tipos de llamada de voz. La voz en vivo (GPT-Live, Grok Voice, Gemini Live) habla contigo en tiempo real y pasa las tareas reales al agente; necesita iniciar sesión con ChatGPT o xAI, o una clave API de OpenAI, xAI o Gemini (una clave de OpenAI cobra 0,05 $ por minuto por la capa de voz). Voice Chat (no en vivo) te escucha, deja que el agente responda y luego lee la respuesta en voz alta, con los ajustes de voz a texto y texto a voz de abajo.',
     descriptions: {
       general: 'El nombre, el color y dónde se ejecuta este agente.',
       instructions:
@@ -240,7 +242,7 @@ const copy = {
       'ご利用の Nous プランには音声認識が含まれていません。プランを変更するか、別のプロバイダーを選んでください。',
     sttViewPlans: 'プランを見る',
     voiceModeDescription:
-      'Chained は音声をテキストにしてエージェントに渡し、返答を読み上げます。GPT-Live、Grok Voice、Gemini Live はリアルタイム音声モデルと会話し、実際のタスクをエージェントに渡します。GPT-Live には OpenAI API キーが必要で、音声レイヤーは 1 分あたり $0.05 かかります。',
+      '音声通話には2種類あります。ライブ音声（GPT-Live、Grok Voice、Gemini Live）はリアルタイムで会話し、実際の作業はエージェントに渡します。ChatGPT または xAI へのサインイン、または OpenAI・xAI・Gemini の API キーが必要です（OpenAI キーでは音声レイヤーが1分あたり $0.05 課金されます）。Voice Chat（ライブではない）はあなたの声を聞き、エージェントが答え、その返答を読み上げます。下の音声認識と読み上げの設定を使います。',
     descriptions: {
       general: 'このエージェントの名前、色、実行場所。',
       instructions: 'このエージェントのシステムプロンプトとペルソナ。新しいチャットは毎回これを基に始まります。',
@@ -284,7 +286,7 @@ const copy = {
     sttNotEntitled: '你的 Nous 套餐不包含语音转文字。请更换套餐，或选择其他提供商。',
     sttViewPlans: '查看套餐',
     voiceModeDescription:
-      'Chained 将你的语音转成文字交给智能体，再朗读回复。GPT-Live、Grok Voice 和 Gemini Live 通过一个实时语音模型对话，并把实际任务交给智能体。GPT-Live 需要 OpenAI API 密钥，语音层按每分钟 $0.05 计费。',
+      '语音通话有两种。实时语音（GPT-Live、Grok Voice、Gemini Live）与你实时对话，并把实际任务交给智能体；它需要登录 ChatGPT 或 xAI，或 OpenAI、xAI、Gemini API 密钥（使用 OpenAI 密钥时语音层按每分钟 $0.05 计费）。Voice Chat（非实时）听你说话，让智能体回答，再朗读回复，使用下方的语音转文字和文字转语音设置。',
     descriptions: {
       general: '此智能体的名称、颜色和运行位置。',
       instructions: '此智能体的系统提示词与角色设定。每次新对话都会以此为基础。',
@@ -328,7 +330,7 @@ const copy = {
     sttNotEntitled: '你的 Nous 方案不包含語音轉文字。請更換方案，或選擇其他供應商。',
     sttViewPlans: '查看方案',
     voiceModeDescription:
-      'Chained 將你的語音轉成文字交給智慧體，再朗讀回覆。GPT-Live、Grok Voice 和 Gemini Live 透過一個即時語音模型對話，並把實際工作交給智慧體。GPT-Live 需要 OpenAI API 金鑰，語音層每分鐘收費 $0.05。',
+      '語音通話有兩種。即時語音（GPT-Live、Grok Voice、Gemini Live）與你即時對話，並把實際任務交給智慧體；它需要登入 ChatGPT 或 xAI，或 OpenAI、xAI、Gemini API 金鑰（使用 OpenAI 金鑰時語音層按每分鐘 $0.05 計費）。Voice Chat（非即時）聽你說話，讓智慧體回答，再朗讀回覆，使用下方的語音轉文字和文字轉語音設定。',
     descriptions: {
       general: '此智慧體的名稱、顏色與執行位置。',
       instructions: '此智慧體的系統提示詞與角色設定。每次新對話都會以此為基礎。',
@@ -373,7 +375,7 @@ const copy = {
     sttNotEntitled: 'Ваш тариф Nous не включает распознавание речи. Смените тариф или выберите другого провайдера.',
     sttViewPlans: 'Посмотреть тарифы',
     voiceModeDescription:
-      'Chained переводит вашу речь в текст для агента и зачитывает ответ. GPT-Live, Grok Voice и Gemini Live говорят через одну голосовую модель в реальном времени, которая передаёт настоящие задачи агенту. Для GPT-Live нужен ключ API OpenAI; голосовой слой стоит $0,05 в минуту.',
+      'Есть два вида голосовых звонков. Живой голос (GPT-Live, Grok Voice, Gemini Live) говорит с вами в реальном времени и передаёт настоящие задачи агенту; ему нужен вход через ChatGPT или xAI либо API-ключ OpenAI, xAI или Gemini (с ключом OpenAI голосовой слой стоит $0,05 в минуту). Voice Chat (не в реальном времени) слушает вас, даёт агенту ответить и зачитывает ответ вслух, используя настройки распознавания и синтеза речи ниже.',
     descriptions: {
       general: 'Имя, цвет и место запуска этого агента.',
       instructions: 'Системные инструкции и роль этого агента. Каждый новый чат начинается с них.',
@@ -417,7 +419,7 @@ const copy = {
     sttNotEntitled: 'خطة Nous الخاصة بك لا تتضمن تحويل الكلام إلى نص. غيّر خطتك أو اختر مزودًا آخر.',
     sttViewPlans: 'عرض الخطط',
     voiceModeDescription:
-      'يحوّل Chained كلامك إلى نص للوكيل، ثم يقرأ الرد بصوت عالٍ. يتحدث GPT-Live وGrok Voice وGemini Live عبر نموذج صوتي مباشر واحد يسلّم المهام الفعلية إلى الوكيل. يتطلب GPT-Live مفتاح API من OpenAI، وتبلغ تكلفة طبقة الصوت 0.05 دولار في الدقيقة.',
+      'هناك نوعان من المكالمات الصوتية. الصوت المباشر (GPT-Live وGrok Voice وGemini Live) يتحدث معك في الوقت الفعلي ويسلّم المهام الحقيقية إلى الوكيل؛ ويحتاج إلى تسجيل الدخول باستخدام ChatGPT أو xAI، أو مفتاح API من OpenAI أو xAI أو Gemini (مفتاح OpenAI يُحتسب 0.05 دولار في الدقيقة لطبقة الصوت). أما Voice Chat (غير مباشر) فيسمعك ويترك الوكيل يجيب ثم يقرأ الرد بصوت عالٍ، مستخدمًا إعدادات تحويل الكلام إلى نص والنص إلى كلام أدناه.',
     descriptions: {
       general: 'اسم هذا الوكيل ولونه ومكان تشغيله.',
       instructions: 'تعليمات النظام وشخصية هذا الوكيل. تبدأ كل محادثة جديدة بها.',
@@ -662,11 +664,19 @@ const general = {
   }
 } satisfies Record<BundledLocale, GeneralCopy>
 
-export const agentSettingsEditorCopy = (locale: string) => {
-  const bundled = isBundledLocale(locale) ? locale : 'en'
+const editorCopy = (locale: BundledLocale) => ({
+  ...copy[locale],
+  duplicate: duplicate[locale],
+  generalPage: general[locale]
+})
 
-  return { ...copy[bundled], duplicate: duplicate[bundled], generalPage: general[bundled] }
-}
+export const agentSettingsEditorCopy = redesignCopy(
+  'agentSettingsEditor',
+  Object.fromEntries(BUNDLED_LOCALES.map(locale => [locale, editorCopy(locale)])) as Record<
+    BundledLocale,
+    ReturnType<typeof editorCopy>
+  >
+)
 
 export function useAgentSettingsEditorCopy() {
   const { locale } = useI18n()

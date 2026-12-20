@@ -3,10 +3,20 @@ import { describe, expect, it } from 'vitest'
 
 import {
   isThinkingEnabled,
+  offeredEfforts,
   reasoningEffortClamp,
   reasoningEffortLabel,
   resolveReasoningEffort
 } from './reasoning-effort'
+
+describe('offeredEfforts', () => {
+  const all = ['none', 'high', 'max', 'ultra', 'persistent'] as const
+
+  it('drops persistent unless the route offers it', () => {
+    expect(offeredEfforts(all, false)).toEqual(['none', 'high', 'max', 'ultra'])
+    expect(offeredEfforts(all, true)).toEqual([...all])
+  })
+})
 
 describe('reasoning-effort', () => {
   it('labels every level it claims to support', () => {
@@ -22,6 +32,9 @@ describe('reasoning-effort', () => {
   it('labels a route clamp from the gateway wire level only, never by inference', () => {
     expect(reasoningEffortLabel('ultra', 'max')).toBe('Ultra→Max')
     expect(reasoningEffortClamp('ultra', 'max')).toEqual({ effort: 'ultra', wire: 'max' })
+    expect(reasoningEffortLabel('persistent', 'max')).toBe('Persistent→Max')
+    expect(reasoningEffortLabel('persistent', 'persistent')).toBe('Persistent')
+    expect(reasoningEffortClamp('persistent', 'persistent')).toBeNull()
     // Unknown ('' — not stamped yet / optimistic pick) or verbatim: plain label, no claim.
     expect(reasoningEffortLabel('ultra', '')).toBe('Ultra')
     expect(reasoningEffortLabel('ultra')).toBe('Ultra')

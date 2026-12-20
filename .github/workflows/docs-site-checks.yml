@@ -64,13 +64,17 @@ jobs:
         run: npm run test
         working-directory: apps/docs
 
-      - name: Build docs app (Next static export, both locales)
-        # The full bilingual build runs here on every PR — an English-only
-        # fast path would let a zh-Hans break land green (deploy-site.yml
-        # builds both locales at deploy time).
+      - name: Build the Next.js docs server
+        # The CI build never queries Algolia or deploys its client bundle.
+        env:
+          NEXT_PUBLIC_ALGOLIA_APP_ID: TESTAPP
+          NEXT_PUBLIC_ALGOLIA_SEARCH_KEY: fixture
         run: just docs-build
 
-      - name: Validate static export output
-        # Fails when required routes/assets/JSON contracts are missing from
-        # the export — a build that silently drops pages must not pass CI.
-        run: node apps/docs/scripts/validate-output.mjs
+      - name: Check that translated section links name real anchors
+        working-directory: apps/docs
+        run: node --import tsx scripts/check-fragments.mjs
+
+      - name: Check the bilingual search index without publishing
+        working-directory: apps/docs
+        run: npm run search:sync -- --dry-run

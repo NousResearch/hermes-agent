@@ -14,7 +14,7 @@ const BANNER = "__BANNER__", WING = "__WING__";
 const Q = new URLSearchParams(location.search);
 const BG = Q.has('bg'); const PAGE = Q.has('title') || BG;
 const TITLE = Q.get('title') || '', SECTION = Q.get('section') || '', DESC = Q.get('desc') || '';
-const SUB = 2795443749;                                   // subseed: Bayer phase + wing jitter
+const SUB = 2795443749;                                   // subseed: Bayer phase
 const W = 1200, H = 630, DPR = window.devicePixelRatio || 1;
 const NAVY = '#00002e', INK = '#f2f2f2', BLUE = '#0000f2';
 const RAMP = [...Array(8)].map((_, k) => { const f = k/7, c = v => Math.round(v); return `rgb(${c(242*f)},${c(242*f)},242)`; });
@@ -114,14 +114,12 @@ function wing(cx, cy, h, t){
   if (t < 0.25){ p = 1 - clamp((t - 0.06)/0.12); out = true; } else p = clamp((t - 0.56)/0.24);
   if (p <= 0) return;
   const e = out ? p : easeIO(p);
-  const jit = ((SUB >> 5) % 7 - 3) * 0.6;            // seeded tilt jitter (deg)
-  const ang = (64 + jit + (1 - e)*(out ? -10 : 28)) * Math.PI/180;
   const ww = h * 61.9875/124.537;
   wx.setTransform(DPR,0,0,DPR,0,0); wx.globalCompositeOperation = 'source-over';
   wx.clearRect(0,0,W,H);
   wx.save();
   wx.translate(cx + (1-e)*(out ? 40 : -70), cy + (1-e)*(out ? -10 : 36));
-  wx.rotate(ang);
+  wx.rotate(Math.PI / 4);
   wx.drawImage(wingImg, -ww/2, -h/2, ww, h);
   wx.restore();
   // soft wipe from base (left) to tips (right)

@@ -1,5 +1,6 @@
 import {
   type GatewayEvent,
+  type GatewayEventName,
   type ProjectsChangedPayload,
   registryBackendScopeKey,
   type SessionsChangedPayload
@@ -174,7 +175,33 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
   }
 }
 
+/** Change-watcher broadcasts (server._broadcast_watched_changes): the backend's on-disk signature
+ *  moved. Most route to the live-sync ticks the former pollers now subscribe to. */
+const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  'cron.changed': () => notifyCronChanged(),
+  'model_catalog.changed': ({ deps: { queryClient } }) => {
+    // TanStack reuses a pending first read on invalidation when the query has no data yet.
+    const filters = { queryKey: ['model-options'] }
+    void queryClient.cancelQueries(filters).then(() => queryClient.invalidateQueries(filters))
+  },
+  'pairing.changed': () => notifyPairingChanged(),
+  'pet.changed': ({ payload }) => notifyPetChanged(payload as PetChangeMeta | undefined),
+  'platforms.changed': () => notifyPlatformsChanged()
+}
+
 /** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
+function healReclaimedRuntime(runtimeId: string): void {
+  // Healing synchronously unbinds tiles, so capture the reader first.
+  const held = $sessionTiles.get().some(tile => tile.runtimeId === runtimeId)
+  markRuntimeGone(runtimeId)
+
+  if (held) {
+    return
+  }
+
+  dropSessionState(runtimeId)
+}
+
 export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, fromActiveSource } = ctx
 
@@ -212,27 +239,13 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
-  if (
-    event.type === 'pet.changed' ||
-    event.type === 'cron.changed' ||
-    event.type === 'platforms.changed' ||
-    event.type === 'pairing.changed'
-  ) {
-    // Change-watcher broadcasts (server._broadcast_watched_changes): the
-    // backend's on-disk signature moved. Route to the live-sync ticks the
-    // former pollers now subscribe to. Only the active source+profile's
-    // changes apply — background profile sockets (and other connections'
-    // gateways) watch their own homes.
+  const onChangeNotice = CHANGE_NOTICES[event.type]
+
+  if (onChangeNotice) {
+    // Only the active source+profile's changes apply — background profile
+    // sockets (and other connections' gateways) watch their own homes.
     if (fromActiveSource()) {
-      if (event.type === 'pet.changed') {
-        notifyPetChanged(payload as PetChangeMeta | undefined)
-      } else if (event.type === 'cron.changed') {
-        notifyCronChanged()
-      } else if (event.type === 'platforms.changed') {
-        notifyPlatformsChanged()
-      } else {
-        notifyPairingChanged()
-      }
+      onChangeNotice(ctx)
     }
 
     return true
@@ -279,10 +292,9 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     const reclaimedStoredId = String((payload as { stored_session_id?: string } | undefined)?.stored_session_id ?? '')
 
     if (reclaimedRuntimeId) {
-      // Heal while the cached stored-id mapping is still intact, then drop.
-      markRuntimeGone(reclaimedRuntimeId)
+      // Heal while the cached stored-id mapping is still intact, then drop if unheld.
+      healReclaimedRuntime(reclaimedRuntimeId)
       invalidateContextBreakdown(reclaimedStoredId || reclaimedRuntimeId)
-      dropSessionState(reclaimedRuntimeId)
       // A prompt keyed to the dead runtime must not outlive it. The runtime id
       // rotates on every resume (cold/lazy/eager all mint a fresh sid), so the
       // new runtime's turn-end clears can never remove an entry keyed to THIS

@@ -56,6 +56,7 @@ import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
+import { findSplitWeights, keptAsViewSplit } from './store-view-splits'
 import { followTabOpeners } from './tab-opener'
 
 export { $panesWithCloser, registerPaneCloser, registerPaneOpener }
@@ -918,7 +919,8 @@ export function rootRow(): SplitNode | null {
 
   return (
     (tree.children.find(child => child.type === 'split' && child.orientation === 'row' && hasMain(child)) as
-      SplitNode | undefined) ?? null
+      | SplitNode
+      | undefined) ?? null
   )
 }
 
@@ -1487,7 +1489,8 @@ export function adoptContributedPanes(): void {
 
   const dataOf = (paneId: string) =>
     panes.find(c => c.id === paneId)?.data as
-      { defaultCollapsed?: boolean; dock?: PaneDockHint; placement?: string } | undefined
+      | { defaultCollapsed?: boolean; dock?: PaneDockHint; placement?: string }
+      | undefined
 
   const placementOf = (paneId: string) => dataOf(paneId)?.placement
   const mainId = panes.find(c => placementOf(c.id) === 'main')?.id
@@ -2159,30 +2162,10 @@ export function toggleTargetZoneTabStrip(): TabStripMode | null {
 export function setTreeSplitWeights(splitId: string, weights: number[]) {
   const tree = $layoutTree.get()
 
-  if (tree) {
-    // Weight drags are high-frequency: update live, persist on the trailing edge.
+  // Weight drags are high-frequency: update live, persist on the trailing edge.
+  if (tree && !keptAsViewSplit(tree, splitId, weights)) {
     $layoutTree.set(setSplitWeightsOp(tree, splitId, weights))
   }
-}
-
-function findSplitWeights(node: LayoutNode, splitId: string): number[] | null {
-  if (node.type !== 'split') {
-    return null
-  }
-
-  if (node.id === splitId) {
-    return node.weights
-  }
-
-  for (const child of node.children) {
-    const hit = findSplitWeights(child, splitId)
-
-    if (hit) {
-      return hit
-    }
-  }
-
-  return null
 }
 
 /**

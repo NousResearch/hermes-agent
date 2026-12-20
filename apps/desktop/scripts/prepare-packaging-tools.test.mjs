@@ -68,7 +68,10 @@ test('Windows signing tools are required only for packaged formats or explicit s
   assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { AZURE_SIGN_ENDPOINT: 'https://test.invalid', AZURE_CLIENT_ID: 'client' }), true)
   assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { AZURE_SIGN_ENDPOINT: 'https://test.invalid', AZURE_SIGN_ACCOUNT: 'acct', AZURE_SIGN_PROFILE: 'prof' }), true)
   assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { CSC_LINK: 'cert.pfx' }), true)
-  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { WIN_CSC_LINK: 'cert.pfx', CSC_IDENTITY_AUTO_DISCOVERY: 'false' }), false)
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { WIN_CSC_LINK: 'cert.pfx' }), true)
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { WIN_CSC_LINK: 'cert.pfx', CSC_IDENTITY_AUTO_DISCOVERY: 'false' }), true)
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { CSC_LINK: 'cert.pfx', CSC_IDENTITY_AUTO_DISCOVERY: 'false' }), true)
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { WIN_CSC_LINK: '', CSC_LINK: 'cert.pfx' }), false)
 })
 
 test('syncDirectoryTool preserves an identical runtime tree and replaces changed, stale, or linked trees', () => {

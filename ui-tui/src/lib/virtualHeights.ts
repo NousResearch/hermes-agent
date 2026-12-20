@@ -74,11 +74,10 @@ const imageRows = (msg: Msg, inlineImages: boolean) =>
   inlineImages && msg.images?.length ? 1 + msg.images.length * INLINE_IMAGE_MAX_ROWS : 0
 
 // Rows whose height doesn't depend on wrapped text; null for the rest.
-const fixedKindHeight = (msg: Msg, leadGap: boolean, inlineImages: boolean): null | number => {
+const fixedKindHeight = (msg: Msg, leadGap: boolean, inlineImages: boolean, bannerImage: boolean): null | number => {
   if (msg.kind === 'intro') {
-    // Banner (~6) + hero art (chafa ~11) + model/cwd/session (~3) +
-    // collapsible sections (4 headers) + optimization indicators + summary + border
-    return msg.info?.version ? 30 : 5
+    // Image skins add a chafa hero (~11 rows) above the intro sections.
+    return msg.info?.version ? (bannerImage ? 30 : 9) : 5
   }
 
   if (msg.kind === 'panel') {
@@ -89,7 +88,9 @@ const fixedKindHeight = (msg: Msg, leadGap: boolean, inlineImages: boolean): nul
       h += 1 // section title or spacing
       h += s.rows?.length ?? 0 // key-value rows
       h += s.items?.length ?? 0 // item rows
-      if (s.text) h += 1 // plain text section
+      if (s.text) {
+        h += 1 // plain text section
+      }
     }
     // inter-section margins
     h += Math.max(0, sections.length - 1)
@@ -112,6 +113,7 @@ export const estimatedMsgHeight = (
   msg: Msg,
   cols: number,
   {
+    bannerImage = false,
     compact,
     details,
     inlineImages = true,
@@ -122,6 +124,7 @@ export const estimatedMsgHeight = (
     userPrompt = '',
     withSeparator = false
   }: {
+    bannerImage?: boolean
     compact: boolean
     details: boolean
     inlineImages?: boolean
@@ -133,7 +136,7 @@ export const estimatedMsgHeight = (
     withSeparator?: boolean
   }
 ) => {
-  const fixed = fixedKindHeight(msg, leadGap, inlineImages)
+  const fixed = fixedKindHeight(msg, leadGap, inlineImages, bannerImage)
 
   if (fixed !== null) {
     return fixed

@@ -84,6 +84,67 @@ const ruleIn = (label: string, w: number) => {
   return `${'─'.repeat(left)} ${f} ${'─'.repeat(slack - left)}`
 }
 
+const ANSI_ESC = String.fromCharCode(27)
+const CENTER_ANSI_RE = new RegExp(`${ANSI_ESC}\\[[0-9;?]*[a-zA-Z]`, 'g')
+
+const centerAnsiLines = (lines: [string, string][]): [string, string][] => {
+  const width = artWidth(lines) || CADUCEUS_WIDTH
+
+  return lines.map(([c, text]) => {
+    if (!text.includes(`${ANSI_ESC}[`)) {
+      return [c, text]
+    }
+
+    const visible = text.replace(CENTER_ANSI_RE, '').length
+
+    return [c, `${' '.repeat(Math.max(0, Math.floor((width - visible) / 2)))}${text}`]
+  })
+}
+
+const heroLayout = (t: Theme, cols: number) => {
+  const heroLines = caduceus(t.color, t.bannerHero || undefined)
+  const narrowHeroLines = t.bannerHeroSmall ? caduceus(t.color, t.bannerHeroSmall) : []
+  const leftW = Math.min((artWidth(heroLines) || CADUCEUS_WIDTH) + 4, Math.floor(cols * 0.4))
+
+  return { centeredHero: centerAnsiLines(heroLines), centeredNarrowHero: centerAnsiLines(narrowHeroLines), leftW }
+}
+
+function NarrowHero({ lines }: { lines: [string, string][] }) {
+  if (lines.length === 0) {
+    return null
+  }
+
+  return (
+    <Box flexDirection="column" marginBottom={1}>
+      <ArtLines lines={lines} />
+    </Box>
+  )
+}
+
+function OptimizationIndicators({ info, t }: { info: SessionInfo; t: Theme }) {
+  const visible =
+    info.skill_filter_active ||
+    (info.index_format && info.index_format !== 'full') ||
+    info.max_tokens ||
+    info.cost_awareness
+
+  if (!visible) {
+    return null
+  }
+
+  return (
+    <Text color={t.color.muted}>
+      <Text color={t.color.accent}>⚡ opt: </Text>
+      {info.skill_filter_active && <Text color={t.color.text}>filtered </Text>}
+      {info.index_format && info.index_format !== 'full' && (
+        <Text color={t.color.text}>{info.index_format} </Text>
+      )}
+      {info.max_tokens && <Text color={t.color.text}>cap={info.max_tokens} </Text>}
+      {info.cost_awareness && <Text color={t.color.text}>lean</Text>}
+    </Text>
+  )
+}
+
 function CompactBanner({ cols, t }: { cols: number; t: Theme }) {
   const T = useT().chatBits.branding
   // -4 keeps a margin so exact-edge rows don't trip terminal pending-wrap.
@@ -221,22 +282,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   const T = useT().chatBits.branding
   const term = useStdout().stdout?.columns ?? 100
   const cols = Math.max(20, Math.min(term, maxWidth ?? term))
-  const heroLines = caduceus(t.color, t.bannerHero || undefined)
-  const narrowHeroLines = t.bannerHeroSmall ? caduceus(t.color, t.bannerHeroSmall) : []
-  const leftW = Math.min((artWidth(heroLines) || CADUCEUS_WIDTH) + 4, Math.floor(cols * 0.4))
-  // Center ANSI art within its own width.
-  const ansiEscape = String.fromCharCode(27)
-  const ANSI_RE = new RegExp(`${ansiEscape}\\[[0-9;?]*[a-zA-Z]`, 'g')
-  const centerAnsi = (lines: [string, string][]) => {
-    const width = artWidth(lines) || CADUCEUS_WIDTH
-    return lines.map(([c, text]) => {
-      if (!text.includes(`${ansiEscape}[`)) return [c, text] as [string, string]
-      const visible = text.replace(ANSI_RE, '').length
-      return [c, ' '.repeat(Math.max(0, Math.floor((width - visible) / 2))) + text] as [string, string]
-    })
-  }
-  const centeredHero = centerAnsi(heroLines)
-  const centeredNarrowHero = centerAnsi(narrowHeroLines)
+  const { centeredHero, centeredNarrowHero, leftW } = heroLayout(t, cols)
   const wide = cols >= 90 && leftW + 40 < cols
   const w = Math.max(20, wide ? cols - leftW - 14 : cols - 12)
   const lineBudget = Math.max(12, w - 2)
@@ -420,11 +466,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
         // Narrow layout hides the hero column; surface model/cwd/session
         // here so they aren't lost.
         <Box flexDirection="column" marginBottom={1}>
-          {t.bannerHeroSmall && (
-            <Box flexDirection="column" marginBottom={1}>
-              <ArtLines lines={centeredNarrowHero} />
-            </Box>
-          )}
+          <NarrowHero lines={centeredNarrowHero} />
           <Text color={t.color.accent} wrap="truncate-end">
             {(info.model ?? '').split('/').pop()}
             <Text color={t.color.muted}> · Nous Research</Text>
@@ -512,17 +554,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
       </Text>
 
       {/* ── Optimization indicators ── */}
-      {(info.skill_filter_active || (info.index_format && info.index_format !== 'full') || info.max_tokens || info.cost_awareness) && (
-        <Text color={t.color.muted}>
-          <Text color={t.color.accent}>⚡ opt: </Text>
-          {info.skill_filter_active && <Text color={t.color.text}>filtered </Text>}
-          {info.index_format && info.index_format !== 'full' && (
-            <Text color={t.color.text}>{info.index_format} </Text>
-          )}
-          {info.max_tokens && <Text color={t.color.text}>cap={info.max_tokens} </Text>}
-          {info.cost_awareness && <Text color={t.color.text}>lean</Text>}
-        </Text>
-      )}
+      <OptimizationIndicators info={info} t={t} />
 
       {typeof info.update_behind === 'number' && info.update_behind > 0 && (
         <Text bold color={t.color.warn}>

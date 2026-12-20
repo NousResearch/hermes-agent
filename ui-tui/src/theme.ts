@@ -304,8 +304,6 @@ export interface ThemeSeeds {
   surface?: string
   text: string
   warn: string
-  /** Assistant role body text (derived from `text` when omitted). */
-  assistantText?: string
 }
 
 const DIFF_DARK = {
@@ -372,7 +370,7 @@ export function buildPalette(seeds: ThemeSeeds, isLight: boolean): ThemeColors {
 
     ...(isLight ? DIFF_LIGHT : DIFF_DARK),
     shellDollar: seeds.shellDollar,
-    assistantText: seeds.assistantText ?? seeds.text
+    assistantText: seeds.text
   }
 }
 
@@ -831,6 +829,8 @@ const authoredBackground = (raw: string | undefined): null | string => {
   return backgroundLuminance(v) === null ? null : v.startsWith('#') ? v : `#${v}`
 }
 
+const pickAssistantText = (colors: SkinColors, fallback: string) => colors['assistant_text'] ?? fallback
+
 /**
  * A skin that authors a background OWNS its polarity: the TUI paints the
  * terminal with it (applySkin → OSC-11), so contrast adaptation, the derived
@@ -879,7 +879,6 @@ export function fromSkin(
   const seeds: ThemeSeeds = {
     ...identityFills,
     accent: c('ui_accent') ?? c('banner_accent') ?? base.accent,
-    assistantText: c('assistant_text') ?? base.assistantText,
     bg,
     border: c('ui_border') ?? c('banner_border') ?? base.border,
     error: c('ui_error') ?? base.error,
@@ -941,7 +940,7 @@ export function fromSkin(
     syntaxNumber: c('syntax_number') ?? derived.syntaxNumber,
     syntaxKeyword: c('syntax_keyword') ?? derived.syntaxKeyword,
     syntaxComment: c('syntax_comment') ?? c('banner_dim') ?? derived.syntaxComment,
-    assistantText: c('assistant_text') ?? derived.assistantText
+    assistantText: pickAssistantText(colors, derived.assistantText)
   }
 
   // 4. Guard: contrast floors against the real background + fill polarity.

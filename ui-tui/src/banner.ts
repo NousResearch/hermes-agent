@@ -83,20 +83,28 @@ export const LOGO_WIDTH = Math.max(...LOGO_ART.map(line => line.length))
 export const CADUCEUS_WIDTH = Math.max(...CADUCEUS_ART.map(line => line.length))
 
 export const logo = (c: ThemeColors, customLogo?: string): Line[] => {
-  if (!customLogo) return colorize(LOGO_ART, LOGO_GRADIENT, c)
+  if (!customLogo) {
+    return colorize(LOGO_ART, LOGO_GRADIENT, c)
+  }
   // Raw ANSI content from chafa → pass through as-is (parseRichMarkup would mangle it)
-  if (customLogo.includes('\x1b[')) return customLogo.split('\n').map(line => ['', line.trimEnd() || ' '] as Line)
+  if (customLogo.includes('\x1b[')) {
+    return customLogo.split('\n').map(line => ['', line.trimEnd() || ' '] as Line)
+  }
   return parseRichMarkup(customLogo)
 }
 
 export const caduceus = (c: ThemeColors, customHero?: string): Line[] => {
-  if (!customHero) return colorize(CADUCEUS_ART, CADUC_GRADIENT, c)
+  if (!customHero) {
+    return colorize(CADUCEUS_ART, CADUC_GRADIENT, c)
+  }
   // Raw ANSI content from chafa → pass through as-is (parseRichMarkup would mangle it)
-  if (customHero.includes('\x1b[')) return customHero.split('\n').map(line => ['', line.trimEnd() || ' '] as Line)
+  if (customHero.includes('\x1b[')) {
+    return customHero.split('\n').map(line => ['', line.trimEnd() || ' '] as Line)
+  }
   return parseRichMarkup(customHero)
 }
 
-const ANSI_RE = /\x1b\[[0-9;?]*[a-zA-Z]/g
+const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[a-zA-Z]`, 'g')
 
 const stripAnsi = (s: string) => s.replace(ANSI_RE, '')
 

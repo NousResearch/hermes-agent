@@ -239,7 +239,7 @@ async def test_bluebubbles_group_voice_memo_wakes_on_the_spoken_wake_word(tmp_pa
     body = json.dumps({"type": "new-message", "data": {
         "guid": "m1", "text": "", "handle": {"address": "+15555550100"}, "isFromMe": False, "isGroup": True,
         "chats": [{"guid": "iMessage;+;group-chat"}], "attachments": [{"guid": "a1", "mimeType": "audio/ogg"}]}}).encode()
-    request = SimpleNamespace(query={"password": "secret"}, headers={}, read=AsyncMock(return_value=body))
+    request = SimpleNamespace(query={"password": adapter._webhook_secret}, headers={}, read=AsyncMock(return_value=body))
     transcribe, calls = _stt(spoken)
     with patch("speech.transcription.transcriber.transcribe_audio", side_effect=transcribe):
         await adapter._handle_webhook(request)
@@ -268,12 +268,13 @@ async def test_a_bluebubbles_memo_from_an_unauthorized_sender_is_never_fetched_o
     body = json.dumps({"type": "new-message", "data": {
         "guid": "m1", "text": "", "handle": {"address": "+155****0100"}, "isFromMe": False, "isGroup": True,
         "chats": [{"guid": "iMessage;+;group-chat"}], "attachments": [{"guid": "a1", "mimeType": "audio/ogg"}]}}).encode()
-    request = SimpleNamespace(query={"password": "secret"}, headers={}, read=AsyncMock(return_value=body))
+    request = SimpleNamespace(query={"password": adapter._webhook_secret}, headers={}, read=AsyncMock(return_value=body))
     transcribe, calls = _stt("hermes, what is on today")
     with patch("speech.transcription.transcriber.transcribe_audio", side_effect=transcribe):
         await adapter._handle_webhook(request)
         await asyncio.sleep(0)
 
+    request.read.assert_awaited_once()
     adapter._download_attachment.assert_not_awaited()
     assert calls == []
     assert adapter.handle_message.await_count == 0
@@ -778,7 +779,7 @@ async def test_a_bluebubbles_memo_beside_a_file_sends_only_its_audio_to_stt_and_
         "guid": "m1", "text": "", "handle": {"address": "+15555550100"}, "isFromMe": False, "isGroup": True,
         "chats": [{"guid": "iMessage;+;group-chat"}],
         "attachments": [{"guid": "a1", **memo}, {"guid": "d1", **other}]}}).encode()
-    request = SimpleNamespace(query={"password": "secret"}, headers={}, read=AsyncMock(return_value=body))
+    request = SimpleNamespace(query={"password": adapter._webhook_secret}, headers={}, read=AsyncMock(return_value=body))
     transcribe, calls = _stt("hermes, look at this")
     with patch("speech.transcription.transcriber.transcribe_audio", side_effect=transcribe):
         await adapter._handle_webhook(request)

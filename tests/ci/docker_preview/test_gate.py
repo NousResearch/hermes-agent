@@ -77,9 +77,6 @@ UNBOUND = {
     "41-hex": f"/preview {HEAD}0",
     "upper-sha": f"/preview {HEAD.upper()}",
     "mixed-case-sha": f"/preview {HEAD[:20]}{HEAD[20:].upper()}",
-    "trailing-newline": f"/preview {HEAD}\n",
-    "trailing-crlf": f"/preview {HEAD}\r\n",
-    "trailing-space-after-sha": f"/preview {HEAD} ",
     "two-spaces": f"/preview  {HEAD}",
     "tab-after-space": f"/preview \t{HEAD}",
     "extra-text": f"/preview {HEAD} please",
@@ -106,7 +103,47 @@ def test_a_command_in_any_other_form_binds_no_commit(tmp_path, case):
                       run_attempt="1").commit is None
 
 
-@pytest.mark.parametrize("case", ["upper-sha", "trailing-newline", "extra-text", "second-line", "short-sha"])
+# Trailing whitespace after the SHA, as GitHub stores a comment posted with Enter, still binds:
+# only " \t\r\n" at the end is trimmed, never before or inside the command.
+TRAILING = {
+    "trailing-newline": f"/preview {HEAD}\n",
+    "trailing-crlf": f"/preview {HEAD}\r\n",
+    "trailing-space-after-sha": f"/preview {HEAD} ",
+    "trailing-tab": f"/preview {HEAD}\t",
+    "trailing-mixed": f"/preview {HEAD} \r\n\t\n",
+}
+
+
+@pytest.mark.parametrize("case", sorted(TRAILING))
+def test_trailing_whitespace_after_the_sha_still_binds_its_commit(tmp_path, case):
+    event = edit(("comment", "body"), TRAILING[case])
+
+    code, outputs = run(tmp_path, event)
+
+    assert code == 0
+    assert outputs["commit"] == HEAD
+    assert gate.check(event_name="issue_comment", event=event, repository="NousResearch/hermes-agent",
+                      run_attempt="1").commit == HEAD
+
+
+# Not ASCII " \t\r\n": Unicode spaces and other controls after the SHA still bind nothing.
+NOT_TRIMMED = {
+    "trailing-nbsp": f"/preview {HEAD}\u00a0",
+    "trailing-vertical-tab": f"/preview {HEAD}\x0b",
+    "trailing-form-feed": f"/preview {HEAD}\x0c",
+    "trailing-zero-width-space": f"/preview {HEAD}\u200b",
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOT_TRIMMED))
+def test_other_trailing_characters_bind_no_commit(case):
+    event = edit(("comment", "body"), NOT_TRIMMED[case])
+
+    assert gate.check(event_name="issue_comment", event=event, repository="NousResearch/hermes-agent",
+                      run_attempt="1").commit is None
+
+
+@pytest.mark.parametrize("case", ["upper-sha", "extra-text", "second-line", "short-sha"])
 def test_the_comment_text_is_never_echoed(tmp_path, capsys, case):
     run(tmp_path, edit(("comment", "body"), UNBOUND[case]))
 

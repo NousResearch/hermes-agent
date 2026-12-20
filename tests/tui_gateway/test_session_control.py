@@ -263,6 +263,95 @@ class TestDispatcherBackedMutations:
         cleared = _call(server, "session.control", session_id=sid, action="goal.clear")
         assert cleared["result"]["control"]["goal"] is None
 
+    def test_local_resume_follows_only_the_same_goal_and_round(self, server, session):
+        from hermes_cli.goals import GoalManager
+
+        sid, key, entry = session
+        manager = GoalManager(key)
+        manager.set("before")
+        manager.pause()
+        reply = _call(server, "session.control", session_id=sid, action="goal.resume")["result"]
+        original, token = reply["dispatch"]["message"], reply["goal_resume"]
+        manager.refresh()
+        manager.edit("edited", expected_title="before")
+        assert server._resolved_resume_text(entry, original, token) == manager.next_continuation_prompt()
+        assert server._resolved_resume_text(entry, original + " mine", token) == original + " mine"
+        other = GoalManager("other")
+        other.set("unrelated")
+        assert server._resolved_resume_text({"session_key": "other"}, original, token) is None
+        assert server._resolved_resume_text({"session_key": "other"}, original, None) == original
+        manager.resume()
+        assert server._resolved_resume_text(entry, original, token) is None
+
+    @pytest.mark.parametrize("action", ["pause", "clear", "done", "resume"])
+    def test_stale_local_resume_settles_without_a_turn(self, server, session, action):
+        from hermes_cli.goals import GoalManager
+        from hermes_cli.goal_command import resume_token
+
+        sid, key, entry = session
+        manager = GoalManager(key)
+        manager.set("before")
+        manager.resume()
+        original = manager.next_continuation_prompt()
+        token = resume_token(manager.state, original)
+        if action == "done":
+            manager.mark_done("finished")
+        else:
+            getattr(manager, action)()
+        assert server._resolved_resume_text(entry, original + " mine", token) == original + " mine"
+        assert server._resolved_resume_text(entry, "mine " + original, token) == "mine " + original
+        assert server._resolved_resume_text(entry, "@file:notes\n\n" + original, token) == "@file:notes"
+        assert server._resolved_resume_text(entry, original, token, media=True) == "What's in this attachment?"
+        reply = _call(server, "prompt.submit", session_id=sid, text=original, goal_resume=token)
+        assert reply["result"] == {"status": "cancelled"}
+        assert not entry.get("running")
+
+    def test_edit_changes_only_goal_text_and_next_prompt(self, server, session):
+        from hermes_cli.goals import GoalManager
+
+        sid, key, _ = session
+        original = _save_goal(key, subgoals=["Keep this criterion"])
+        text = "Check the deployment\nReport any failures"
+        args = {"text": text, "expected_title": original.goal}
+        edited = _call(server, "session.control", session_id=sid, action="goal.edit", args=args)
+        assert edited["result"]["dispatch"]["type"] == "exec"
+        assert edited["result"]["control"]["goal"]["title"] == text
+        assert _error(_call(server, "session.control", session_id=sid, action="goal.edit", args=args))["code"] == 4004
+        manager = GoalManager(key)
+        from gateway.run_goals import goal_round_key
+        original.edited_round_key = goal_round_key(original)
+        original.goal = text
+        assert manager.state == original
+        assert text in manager.next_continuation_prompt()
+        manager.pause()
+        args = {"text": "Paused revision", "expected_title": text}
+        paused = _call(server, "session.control", session_id=sid, action="goal.edit", args=args)
+        assert paused["result"]["control"]["goal"]["status"] == "paused"
+        GoalManager(key).mark_done("finished")
+        args["expected_title"] = args["text"]
+        assert _error(_call(server, "session.control", session_id=sid, action="goal.edit", args=args))["code"] == 4004
+
+    @pytest.mark.platforms("posix")
+    def test_edit_during_gate_keeps_diagnostics_and_continues_once(self, server, session, tmp_path):
+        import shlex
+        import sys
+        from hermes_cli.goals import GoalManager
+
+        _, key, entry = session
+        manager = GoalManager(key)
+        manager.set("original")
+        # Another writer changes the objective while this real gate is running.
+        script = tmp_path / "concurrent_edit.py"
+        script.write_text(
+            f"import sys; sys.path[:0] = {sys.path!r}\n"
+            "from hermes_cli.goals import GoalManager\n"
+            f"GoalManager({key!r}).edit('revised', expected_title='original')\n"
+            "print('missing row')\nraise SystemExit(1)\n", encoding="utf-8")
+        manager.add_gate(shlex.join([sys.executable, str(script)]))
+        prompt = server._goal_followup_after_turn("edit", entry, {"completed": True}, "complete", "work")
+        assert prompt and "Goal: revised" in prompt and "missing row" in prompt
+        assert GoalManager(key).state.turns_used == 1
+
     def test_loop_pause_resume_stop_mutate_real_persisted_state(self, server, session):
         sid, key, _ = session
         _save_loop(key)

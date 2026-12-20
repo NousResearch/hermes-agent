@@ -738,6 +738,7 @@ def test_query_windows_pipe_with_status_classifies_absent_vs_timeout(home: Path,
         lambda *_a: (_ for _ in ()).throw(PermissionError("runtime control pipe inaccessible")),
     )
     assert control_socket._query_windows_pipe_with_status(home, b"{}\n", 0.5) == (None, False)
+    assert control_socket._query_windows_pipe_with_status(home, b"{}\n", 0.5, require_absent_pipe=True) == (None, True)
 
     monkeypatch.setattr(
         "gateway.runtime_bootstrap_windows.query_runtime_control",

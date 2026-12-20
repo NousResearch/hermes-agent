@@ -60,6 +60,7 @@ import { $showToolActivity } from '@/store/tool-activity'
 import { setToolDisclosureOpen } from '@/store/tool-view'
 
 import { isApprovalActivity } from './approval-activity'
+import { DeviceConsentStack } from './device-consent'
 import { toolEntryDisclosureId } from './fallback-model/targets'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 
@@ -96,6 +97,8 @@ export const PendingApprovalStack: FC = () => {
       {/* The run summary explains a command approval; a folder or site card is not about the turn's tools. */}
       <ApprovalActivity floating={placement === 'floating'} visible={requests.some(isCommandApproval)} />
       <ApprovalQueue floating={placement === 'floating'} requests={requests} total={total} />
+      {/* A remote agent reaching for this computer the first time waits in the same place. */}
+      <DeviceConsentStack />
     </motion.section>
   )
 }

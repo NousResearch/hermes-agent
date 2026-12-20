@@ -208,7 +208,8 @@ def test_apply_maps_the_contract_flags_and_refuses_unknown_or_blocked(home, spaw
     assert r.json()["ok"] is True and r.json()["old_address"] == "0.0.0.0:9119"
     # ``-p``: a sticky ``hermes profile use`` choice must not re-home the run away from this home.
     assert spawned[-1]["argv"] == ["-p", "default", "gateway", "migrate", "--backends", "--apply", "--yes", "--detach",
-                                   "--json", "--address", "0.0.0.0:9119", "--force-interrupt"]
+                                   "--json", "--expect", client.get("/api/gateway/migrate/backends/plan").json()["plan"]["expect_token"],
+                                   "--force-interrupt"]
     assert spawned[-1]["name"] == "gateway-migrate-backends"
     assert spawned[-1]["env"] == {"HERMES_HOME": str(home)}
 
@@ -538,7 +539,22 @@ def test_a_confirmed_move_never_moves_another_backend_than_the_one_shown(home, s
     same = client.post("/api/gateway/migrate/backends/apply", json={"address": address, "expect": token})
     assert same.status_code == 200, same.text
     # The background run checks the same token again under the run lock.
-    assert spawned[-1]["argv"][-4:] == ["--address", "0.0.0.0:9119", "--expect", token]
+    assert spawned[-1]["argv"][-2:] == ["--expect", token]
+    assert "--address" not in spawned[-1]["argv"]
+
+
+def test_legacy_fields_only_assert_the_single_destination(home, spawned, monkeypatch):
+    client = _client(home, monkeypatch)
+    base = "/api/gateway/migrate/backends/"
+    for send in (lambda data: client.get(base + "plan", params=data),
+                 lambda data: client.post(base + "apply", json=data)):
+        refusal = send({"keep_webapp_address": True})
+        assert refusal.status_code == 400 and "keep_webapp_address" in refusal.json()["detail"]
+        changed = send({"address": "0.0.0.0:9120"})
+        assert changed.status_code == 409 and changed.json()["error"] == "plan_changed"
+        assert changed.json()["plan"]["old_address"] == "0.0.0.0:9119"
+        assert send({"address": "bad"}).status_code == 400
+    assert not spawned
 
 
 def test_a_redacted_name_never_turns_a_confirmation_into_plan_changed(home, spawned, monkeypatch):

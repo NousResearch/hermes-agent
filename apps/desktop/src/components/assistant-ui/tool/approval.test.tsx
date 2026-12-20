@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render as renderUi, screen, waitFor } from '@t
 import type { ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { canonicalPromptParams } from '@/api/canonical-protocol'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import type { HermesGateway } from '@/hermes'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
@@ -109,6 +110,44 @@ describe('PendingApprovalStack', () => {
     expect(screen.getByText(/Plugin requires approval for terminal: run/)).toBeTruthy()
     expect(screen.getByText(/pwd/)).toBeTruthy()
     expect(screen.queryByText(/plugin approval rule/)).toBeNull()
+  })
+
+  it('says which machine a command runs on: your computer is never drawn like the agent’s sandbox', () => {
+    const card = (runs_on: unknown) => {
+      cleanup()
+      clearAllPrompts()
+      $activeSessionId.set('sess-1')
+      setApprovalRequest({
+        command: 'rm -rf ~/scratch',
+        description: 'dangerous command',
+        sessionId: 'sess-1',
+        // The canonical gateway's `approval.request` event, as the renderer turns it into request params.
+        ...approvalKindFields(
+          canonicalPromptParams('approval', 'sess-1', { command: 'rm -rf ~/scratch', prompt_id: 'p1', runs_on })
+        )
+      })
+      const { container } = render(<PendingApprovalStack />)
+
+      return container.querySelector('[data-slot="tool-approval-runs-on"]')
+    }
+
+    const onDevice = card('device')
+    expect(onDevice?.getAttribute('data-runs-on')).toBe('device')
+    expect(onDevice?.textContent).toContain('Runs on your computer')
+    expect(onDevice?.textContent).toContain('outside the computer or sandbox the agent runs in')
+
+    const onSsh = card('ssh')
+    expect(onSsh?.textContent).toContain('Runs on the agent’s SSH host')
+    expect(onSsh?.textContent).not.toContain('your computer ·')
+
+    // The agent's own machine, an older backend and a value that is not a backend name draw no line.
+    expect(card('docker')?.textContent).not.toContain('not on your computer')
+    for (const backend of ['__proto__', 'constructor']) {
+      expect(card(backend)?.textContent).toContain(backend)
+    }
+    expect(card('local')).toBeNull()
+    expect(card(undefined)).toBeNull()
+    expect(card('device\u202e · evil')).toBeNull()
   })
 
   it('keeps showing the real command for ordinary dangerous-command approvals', () => {

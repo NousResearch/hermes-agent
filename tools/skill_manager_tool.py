@@ -854,17 +854,14 @@ def _publish_success(action, name, result, *, file_path, absorbed_into, task_id,
         # A failed capture is not an empty folder: undoing such a row would delete untouched files.
         if action == "delete" or (before is not None and after is not None):
             skill_ledger.record_mutation(action, name, before=before or [], after=after, evidence=_evidence)
-    # The curator's end-of-run diff cannot see a deletion still awaiting
-    # approval. Forward its cron references only when replay actually succeeds.
-    if action == "delete" and _replaying_background_write.get() and isinstance(absorbed_into, str):
-        if destination := absorbed_into.strip():
-            try:
-                cron_jobs.rewrite_skill_refs(consolidated={name: destination})
-            except Exception:
-                # The delete already committed; don't offer to apply it again.
-                logger.warning("Could not forward cron references for approved skill %s", name, exc_info=True)
-                result["cron_warning"] = (f"Check scheduled jobs: could not update skill references "
-                                          f"from '{name}' to '{destination}'.")
+    # The curator's report ran before approval. A cron failure must not replay the committed delete.
+    destination = absorbed_into.strip() if isinstance(absorbed_into, str) else ""
+    if action == "delete" and destination and _replaying_background_write.get():
+        try:
+            cron_jobs.rewrite_skill_refs(consolidated={name: destination})
+        except Exception:
+            logger.warning("Could not forward cron references for approved skill %s", name, exc_info=True)
+            result["cron_warning"] = f"Check scheduled jobs: could not update skill references from '{name}' to '{destination}'."
     # Curator telemetry: only the background review fork marks a skill agent-created
     # (foreground creates belong to the user). A recoverable curator archive keeps its
     # record as STATE_ARCHIVED (`hermes curator status`/`restore`); only a hard delete forgets.

@@ -158,8 +158,11 @@ comparison harness in
 It sends the same vision, tool-call and text cases to each local server with
 matched model, quantization and sampling settings, and records first-token
 time for cold and warm runs, the server's peak memory, and every failed case.
-It refuses mismatched setups and non-local addresses, sends nothing until you
-pass `--run`, and never changes your Hermes settings. No Apple hardware
+It refuses mismatched setups, non-local addresses, proxies and redirects,
+sends nothing until you pass `--run`, and never changes your Hermes settings.
+A candidate is only reported as clearing the bar when memory, cold timings and
+the servers' context windows were all measured; missing evidence counts as
+insufficient, not as a pass. No Apple hardware
 results have been published from it yet.
 
 ## Configuration

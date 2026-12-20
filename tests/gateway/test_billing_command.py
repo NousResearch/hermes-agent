@@ -68,15 +68,17 @@ def test_billing_upgrade_gives_a_team_member_no_personal_plan_link():
     assert "Change your plan" in personal and "manage-subscription?org_id=org_me" in personal
 
 
-def _private_billing_stub(monkeypatch, chat_type, *, admin=True):
-    """Gateway stub with ``privacy.private_account_usage: true``; records every account fetch."""
+def _private_billing_stub(monkeypatch, tmp_path, chat_type, *, admin=True, shared=False,
+                          config_text="privacy:\n  private_account_usage: true\n"):
+    """Gateway stub whose profile config.yaml (a real file under *tmp_path*) holds *config_text*;
+    records every account fetch."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
     stub = _make_gateway_stub()
     stub._profile_scope_for_source = lambda source: nullcontext()
-    monkeypatch.setattr("gateway.run._load_gateway_config",
-                        lambda config_path=None: {"privacy": {"private_account_usage": True}})
+    (tmp_path / "config.yaml").write_text(config_text, encoding="utf-8")
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
     policy = SimpleNamespace(enabled=not admin, is_admin=lambda uid: admin)
     monkeypatch.setattr("gateway.slash_commands_status.policy_for_runner_source", lambda r, s: policy)
     fetched = []
@@ -86,7 +88,8 @@ def _private_billing_stub(monkeypatch, chat_type, *, admin=True):
                         lambda: fetched.append("plan") or SubscriptionState(
                             logged_in=True, org_id="org_me", role="OWNER", portal_url=_PORTAL))
     event = _Event
-    source = SimpleNamespace(platform="telegram", chat_type=chat_type, chat_id="-100", user_id="u1")
+    source = SimpleNamespace(platform="slack" if shared else "telegram", chat_type=chat_type, chat_id="-100",
+                             user_id="u1", shared_session=shared)
 
     def reply(handler, args=""):
         ev = event(args)
@@ -95,24 +98,31 @@ def _private_billing_stub(monkeypatch, chat_type, *, admin=True):
     return reply, fetched
 
 
-@pytest.mark.parametrize("handler,args", [
-    ("_handle_billing_command", ""), ("_handle_billing_command", "topup"),
-    ("_handle_billing_command", "upgrade"), ("_handle_topup_command", ""),
+@pytest.mark.parametrize("handler,args,command", [
+    ("_handle_billing_command", "", "/topup"), ("_handle_billing_command", "topup", "/topup"),
+    ("_handle_billing_command", "upgrade", "/billing upgrade"), ("_handle_topup_command", "", "/topup"),
 ], ids=["billing", "billing-topup", "billing-upgrade", "topup"])
-@pytest.mark.parametrize("chat_type,admin", [("group", True), ("dm", False)], ids=["group", "non-owner-dm"])
-def test_private_account_usage_withholds_billing_outside_a_private_owner_chat(monkeypatch, handler, args,
-                                                                              chat_type, admin):
-    """Opted in: each /billing form and /topup in a group (or a non-owner DM) fetches no account
-    data and points at a direct message instead of showing the Nous balance or plan."""
-    reply, fetched = _private_billing_stub(monkeypatch, chat_type, admin=admin)
+@pytest.mark.parametrize("chat_type,admin,shared", [("group", True, False), ("dm", False, False), ("dm", True, True)],
+                         ids=["group", "non-owner-dm", "slack-group-dm"])
+def test_private_account_usage_withholds_billing_outside_a_private_owner_chat(monkeypatch, tmp_path, handler, args,
+                                                                              command, chat_type, admin, shared):
+    """Opted in: each /billing form and /topup in a group, a Slack group DM or a non-owner DM fetches
+    no account data and points at the command to send in a direct message instead."""
+    reply, fetched = _private_billing_stub(monkeypatch, tmp_path, chat_type, admin=admin, shared=shared)
     text = reply(handler, args)
-    assert "direct message" in text and "/billing" in text
+    assert "direct message" in text and command in text
     assert "$12.34" not in text and "alice@" not in text and "org_me" not in text
     assert fetched == []
 
 
-def test_private_account_usage_shows_billing_to_the_owner_in_a_private_chat(monkeypatch):
-    reply, _ = _private_billing_stub(monkeypatch, "dm")
+def test_private_account_usage_shows_billing_to_the_owner_in_a_private_chat(monkeypatch, tmp_path):
+    reply, _ = _private_billing_stub(monkeypatch, tmp_path, "dm")
     assert "$12.34" in reply("_handle_billing_command") and "$12.34" in reply("_handle_topup_command")
     assert "manage-subscription?org_id=org_me" in reply("_handle_billing_command", "upgrade")
     assert "direct message" not in reply("_handle_billing_command", "topup")
+
+
+def test_private_account_usage_fails_closed_on_an_unreadable_config(monkeypatch, tmp_path):
+    """A config.yaml that cannot be read withholds the Nous balance in a group instead of showing it."""
+    reply, fetched = _private_billing_stub(monkeypatch, tmp_path, "group", config_text="privacy: [unterminated\n")
+    assert "direct message" in reply("_handle_topup_command") and fetched == []

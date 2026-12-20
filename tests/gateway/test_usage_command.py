@@ -365,16 +365,18 @@ async def test_policy_usage_is_fetched_and_rendered_inside_the_owning_profile_sc
     assert "Acme pooled allowance" not in await runner._handle_usage_command(MagicMock())
 
 
-def _private_usage_runner(monkeypatch, chat_type, *, admin=True, snapshot=True):
-    """Runner with ``privacy.private_account_usage: true`` and a Codex route; records every fetch."""
+def _private_usage_runner(monkeypatch, tmp_path, chat_type, *, admin=True, snapshot=True, shared=False,
+                          config_text="privacy:\n  private_account_usage: true\n"):
+    """Runner whose profile config.yaml (a real file under *tmp_path*) holds *config_text* and a Codex
+    route; records every fetch."""
     from contextlib import nullcontext
 
     runner = _make_runner(SK, cached_agent=_make_mock_agent(
         provider="openai-codex", base_url="https://chatgpt.com/backend-api/codex", api_key="tok"))
     runner._profile_scope_for_source = lambda source: nullcontext()
     monkeypatch.setattr("agent.rate_limit_tracker.format_rate_limit_compact", lambda state: "RPM: 50/60")
-    monkeypatch.setattr("gateway.run._load_gateway_config",
-                        lambda config_path=None: {"privacy": {"private_account_usage": True}})
+    (tmp_path / "config.yaml").write_text(config_text, encoding="utf-8")
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
     policy = SimpleNamespace(enabled=not admin, is_admin=lambda uid: admin)
     monkeypatch.setattr("gateway.slash_commands_status.policy_for_runner_source", lambda r, s: policy,
                         raising=False)
@@ -392,38 +394,82 @@ def _private_usage_runner(monkeypatch, chat_type, *, admin=True, snapshot=True):
     def event(args=""):
         ev = MagicMock()
         ev.get_command_args.return_value = args
-        ev.source = SimpleNamespace(platform="telegram", chat_type=chat_type, chat_id="-100", user_id="u1")
+        ev.source = SimpleNamespace(platform="slack" if shared else "telegram", chat_type=chat_type,
+                                    chat_id="-100", user_id="u1", shared_session=shared)
         return ev
     return runner, event, fetched, redeemed
 
 
 @pytest.mark.asyncio
-async def test_private_account_usage_withholds_account_detail_outside_a_private_owner_chat(monkeypatch):
-    """Opted in: a group /usage keeps session stats, never fetches account data and invites the
-    owner to a private chat; /usage reset is refused there without redeeming."""
-    runner, event, fetched, redeemed = _private_usage_runner(monkeypatch, "group")
+async def test_private_account_usage_withholds_account_detail_outside_a_private_owner_chat(monkeypatch, tmp_path):
+    """Opted in: a group /usage keeps session stats, never fetches account data, omits the cached
+    provider rate limits and invites the owner to a private chat; /usage reset is refused there."""
+    runner, event, fetched, redeemed = _private_usage_runner(monkeypatch, tmp_path, "group")
 
     result = await runner._handle_usage_command(event())
-    assert "50,000" in result  # session token stats stay
+    assert "50,000" in result and "Session Token Usage" in result  # session token stats stay
     assert fetched == [] and "Plan: Plus" not in result and "Nous credits" not in result
+    assert "RPM: 50/60" not in result  # cached account rate limits are account detail too
     assert "direct message" in result
 
     assert "direct message" in await runner._handle_usage_command(event("reset"))
     assert redeemed == []
 
     # A DM from a non-owner under an admin policy is withheld the same way.
-    runner, event, fetched, _ = _private_usage_runner(monkeypatch, "dm", admin=False)
+    runner, event, fetched, _ = _private_usage_runner(monkeypatch, tmp_path, "dm", admin=False)
     assert "direct message" in await runner._handle_usage_command(event())
     assert fetched == []
 
 
 @pytest.mark.asyncio
-async def test_private_account_usage_shows_owner_detail_and_marks_missing_data_unknown(monkeypatch):
-    runner, event, _, _ = _private_usage_runner(monkeypatch, "dm")
+async def test_private_account_usage_shows_owner_detail_and_marks_missing_data_unknown(monkeypatch, tmp_path):
+    runner, event, _, _ = _private_usage_runner(monkeypatch, tmp_path, "dm")
     result = await runner._handle_usage_command(event())
     assert "Plan: Plus (source: openai-codex)" in result and "Nous credits: $12.00" in result
-    assert "direct message" not in result
+    assert "RPM: 50/60" in result and "direct message" not in result
 
-    runner, event, _, _ = _private_usage_runner(monkeypatch, "dm", snapshot=False)
+    runner, event, _, _ = _private_usage_runner(monkeypatch, tmp_path, "dm", snapshot=False)
     result = await runner._handle_usage_command(event())
     assert "unknown" in result.lower() and "openai-codex" in result
+
+
+@pytest.mark.asyncio
+async def test_private_account_usage_treats_a_slack_group_dm_as_shared(monkeypatch, tmp_path):
+    """A Slack multi-person DM is keyed ``dm`` but marked ``shared_session``: the owner's account
+    detail stays out of it like any group."""
+    runner, event, fetched, _ = _private_usage_runner(monkeypatch, tmp_path, "dm", shared=True)
+    result = await runner._handle_usage_command(event())
+    assert "direct message" in result and "RPM: 50/60" not in result
+    assert fetched == [] and "Plan: Plus" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config_text", ["privacy: [unterminated\n", "- not a mapping\n"],
+                         ids=["broken-yaml", "non-mapping-root"])
+async def test_private_account_usage_fails_closed_on_an_unreadable_config(monkeypatch, tmp_path, config_text):
+    """A config.yaml that cannot be read withholds account detail in a group instead of exposing it."""
+    runner, event, fetched, _ = _private_usage_runner(monkeypatch, tmp_path, "group", config_text=config_text)
+    result = await runner._handle_usage_command(event())
+    assert "direct message" in result and fetched == [] and "RPM: 50/60" not in result
+
+
+@pytest.mark.asyncio
+async def test_private_account_usage_absent_from_config_keeps_group_usage_open(monkeypatch, tmp_path):
+    """No ``privacy`` key (the default) is off: a group still gets the account blocks."""
+    runner, event, fetched, _ = _private_usage_runner(monkeypatch, tmp_path, "group", config_text="model: x\n")
+    result = await runner._handle_usage_command(event())
+    assert "Plan: Plus" in result and "RPM: 50/60" in result and "direct message" not in result
+    assert fetched  # the account blocks were fetched
+
+
+@pytest.mark.parametrize("chat_type,shown", [("group", False), ("dm", True)], ids=["group", "owner-dm"])
+def test_private_account_usage_keeps_status_account_section_to_the_owner_chat(monkeypatch, tmp_path,
+                                                                             chat_type, shown):
+    """A provider's ``show_in_status`` account section is account detail: opted in, /status in a group
+    leaves it out without asking the provider, the owner's DM still gets it."""
+    runner, event, _, _ = _private_usage_runner(monkeypatch, tmp_path, chat_type)
+    asked = []
+    monkeypatch.setattr("hermes_cli.status_report.account_usage_status_lines",
+                        lambda provider: asked.append(provider) or ["", "acme pooled allowance"])
+    lines = runner._status_account_usage_lines(event().source, "acme")
+    assert ("acme pooled allowance" in lines) is shown and bool(asked) is shown

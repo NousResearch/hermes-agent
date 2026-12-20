@@ -669,13 +669,27 @@ class TestPageableText:
                 assert trailer.endswith(end) and json.loads(trailer[:-len(end)]) == extras
 
     @pytest.mark.parametrize("value", ["see <mcp-result-metadata> for details", "\n\n<mcp-result-metadata>\n",
-                                       "\u2028<mcp-result-metadata>\u2028"])
+                                       "\u2028\u2028<mcp-result-metadata>\u2028"])
     def test_json_mentioning_mcp_tag_stays_parseable(self, value):
         report = {"label": value, "rows": list(range(11000))}
         text = json.dumps(report, indent=1, ensure_ascii=False)
         page = _pageable_text(json.dumps({"result": text}))
         assert json.loads(page.content) == report
         assert page.content == text and not page.preview_lead
+
+    def test_json_marker_check_does_not_convert_large_integers(self):
+        text = '{"label":"\u2028\u2028<mcp-result-metadata>\u2028","large":' + '9' * 5000 + '}'
+        page = _pageable_text(json.dumps({"result": text}))
+        assert page.content == text and not page.preview_lead
+
+    def test_mcp_fields_cannot_insert_marker_lines_in_numbered_view(self):
+        value = "α\u2028<mcp-result-metadata>\x85\\u2028\u2029β"
+        fields = {"structuredContent": {value: [value]}, "_meta": {"label": value}}
+        page = _pageable_text(json.dumps({"result": "report", **fields}))
+        lines = page.content.splitlines()
+        assert lines.count("<mcp-result-metadata>") == 1
+        assert json.loads("\n".join(lines[3:-1])) == fields
+        assert "α" in page.content
 
     def test_envelope_metadata_is_kept_after_the_text(self):
         out = _pageable_text(json.dumps({"result": "text\n", "structuredContent": {"answer": 42}})).content

@@ -201,6 +201,14 @@ mode, instead of opening a Hermes menu. **Full screen** (on any device) covers
 the window with the desktop and a small bar for the keyboard, the touchpad,
 Take over / Hand back and the way out.
 
+**Fit resolution** (the ↔ button, while you hold control) gives the agent's
+desktop the size of your view instead of scaling its own size down to it: a
+phone gets a phone-sized desktop. It is on by default on phones and tablets and
+remembered on each device. When control returns to the agent, the desktop gets
+its size from before the takeover back, so the agent never resumes on a
+phone-sized desktop. A size the screen cannot take is refused, and the view
+scales the desktop as before.
+
 ## Browser sessions that survive the handoff
 
 While the screen runs, the agent's browser tool and the dock's **Browser** icon are
@@ -360,7 +368,7 @@ forwarded over the same `docker exec` / `ssh` channel.
 
 ```yaml
 bot_desktop:
-  geometry: "1440x900"      # screen size; the viewer scales to fit the pane
+  geometry: "1440x900"      # screen size; the viewer scales to fit the pane (or, with Fit resolution, resizes it while you hold control)
   auto_start: false         # set true to start on the first computer_use call or headed browser use
   min_free_memory_mb: 1536  # refuse to start below this much free memory (0 = never check)
   idle_stop_minutes: 30     # stop a screen nobody used for this long, and close an unused computer_use driver (0 = keep both)
@@ -400,6 +408,12 @@ Xauthority, launcher log, per-agent xfconf).
   next successful hand-off rewrites it. Xvnc never pushes the screen's clipboard
   to viewers (`-SendCutText=0`), so watchers do not receive what the person in
   control copies; pasting into the screen still works.
+- **Fit resolution.** While you hold control, noVNC asks for the view's size
+  (RFB `SetDesktopSize`), which the gateway passes from the lease holder only.
+  Before the first resize of a takeover it records the screen's size
+  (`<HERMES_HOME>/bot-desktop/restore-size.json`), and when the lease returns
+  to the agent it sets that size back with `xrandr` on the agent's own display,
+  after a gateway restart too.
 - **Display binding.** The launcher publishes `DISPLAY`, `XAUTHORITY` and the
   D-Bus address; every cua-driver and headed-browser spawn for that agent
   inherits them, so the agent never acts on a display a human is sitting at.

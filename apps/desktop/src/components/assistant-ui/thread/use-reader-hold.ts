@@ -16,10 +16,10 @@ export function useReaderHold(
   const hold = useMemo<ReaderHold>(
     () => ({
       active: false,
-      // Only the reader's own motion counts. A stream can grow by screens
-      // between a small scroll-up and the next send. Restores have no gesture.
-      set(value, readerGap) {
-        this.readerGap = readerGap
+      // Only a direct scroll can make a hold eligible for a near-tail send.
+      // Restored offsets, selections and timeline jumps stay put.
+      set(value, readerScroll = false) {
+        this.readerScroll = readerScroll
         if (this.active !== value) {
           this.active = value
           setReading(value)
@@ -66,6 +66,6 @@ export function useReaderHold(
 
 export interface ReaderHold {
   active: boolean
-  readerGap?: number
-  set(value: boolean, readerGap?: number): void
+  readerScroll?: boolean
+  set(value: boolean, readerScroll?: boolean): void
 }

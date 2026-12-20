@@ -92,6 +92,38 @@ async def test_resume_shows_the_turns_a_compression_archived(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_resume_paints_carried_rows_in_transcript_order_but_keeps_the_live_undo_order(tmp_path, monkeypatch):
+    """A carried turn keeps its original display position even when compact wrote a new prefix first."""
+    from gateway.session_controls import AuthorityConnection
+    from persistence.conversation.messages import ConversationRequest
+
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    db = authority.persistence
+    _append(db, physical, 'first', 'A', 'second', 'B', 'tail', 'C')
+    original = db.messages.read_conversation(physical, ConversationRequest(include_row_ids=True))
+    compacted = [
+        {'role': 'user', 'content': 'preserved first', 'timestamp': original[0].timestamp},
+        {'role': 'user', 'content': SUMMARY},
+        *(row.as_openai_message() for row in original[-2:]),
+    ]
+    db.messages.compact(physical, [NewMessage.from_live(row) for row in compacted], carried_tail_count=0)
+    _append(db, physical, 'new', 'D')
+
+    snapshot = await _resume(authority, actor, ref, display_projection=True)
+    conn = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+    conn.actor = actor
+    page = await conn.dispatch({'id': 1, 'method': 'session.transcript',
+                                'params': {'session_id': ref.session_id, 'order': 'latest'}})
+
+    def visible(rows):
+        return [(r['row_id'], r['role'], r['text']) for r in rows if r['role'] in ('user', 'assistant')]
+
+    live = [r for r in snapshot['messages'] if not r.get('archived')]
+    assert [r['content'] for r in live] == ['preserved first', SUMMARY, 'tail', 'C', 'new', 'D']
+    assert visible(snapshot['display_messages']) == visible(page['result']['rows'])
+
+
+@pytest.mark.asyncio
 async def test_cli_undo_prefix_keeps_the_summary_after_a_rotated_compression(tmp_path, monkeypatch):
     """``GatewaySessionStore.rewind_user_turn`` and ``/compress`` take the live rows as the CLI's history:
     the prefix before the newest user turn holds the summary the store keeps active (review of #140971)."""
@@ -202,6 +234,7 @@ async def test_a_row_appended_during_prepare_counts_against_the_archive_budget(t
     reply = await _resume(authority, actor, ref, display_projection=True)
     fresh = await _resume(authority, actor, ref, display_projection=True)
     assert raced and reply['messages'][-1]['content'].startswith('nnn')
+    assert reply['display_messages'][-1]['row_id'] == reply['messages'][-1]['row_id']
     assert reply['messages'][0].get('archived_truncated')
     assert len(json.dumps(reply['messages'])) <= len(json.dumps(fresh['messages']))
     assert len(json.dumps(reply)) < 8 * 1024 * 1024

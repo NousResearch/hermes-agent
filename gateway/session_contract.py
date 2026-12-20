@@ -100,6 +100,8 @@ class SubscriptionSnapshot:
     prompts: tuple[JsonObject, ...]
     # The physical transcript a history-less attach read with the rest of its snapshot (``history=False``).
     transcript_target: str | None = None
+    # Carried rows keep their first display position, independently of the live order in history.
+    display_row_ids: tuple[int, ...] = ()
 
 
 class SessionAuthority(Protocol):

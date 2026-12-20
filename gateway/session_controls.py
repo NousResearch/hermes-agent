@@ -931,9 +931,14 @@ class AuthorityConnection:
         from gateway.session_server_requests import open_requests
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
+            # Use the lineage's display order, then any live rows appended since the lineage read.
+            # The stored order in messages remains the undo/retry order.
+            remaining = {row['row_id']: row for row in history}
+            painted = [remaining.pop(row_id) for row_id in snapshot.display_row_ids]
+            painted.extend(remaining.values())
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
             display['display_messages'] = display_projection(
-                [row for row in history if not model_only(row)], self.authority.profile_id)
+                [row for row in painted if not model_only(row)], self.authority.profile_id)
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
                 **await _resume_transcript(self.authority, ref, snapshot, history, omit), **display,
                 'running': snapshot.handle.execution_state == 'running',

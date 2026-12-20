@@ -461,7 +461,12 @@ def _merge_live_in_stored_order(display, live):
 
 
 def local_history(authority, ref, prepared=None, *, target=None):
-    """Display history of logical *ref*: every stored row the user saw, in display order.
+    """Resume rows with the live transcript in stored order for undo, retry and replay."""
+    return local_history_views(authority, ref, prepared, target=target)[0]
+
+
+def local_history_views(authority, ref, prepared=None, *, target=None):
+    """Resume rows and the display order of the same snapshot, before the live rows are reordered.
 
     A row outside the current physical transcript's active set (summarized away by a compression)
     carries ``archived: true``: it is shown, never live, so no undo, retry or rewind may target it.
@@ -494,7 +499,7 @@ def local_history(authority, ref, prepared=None, *, target=None):
             for row in _merge_live_in_stored_order(display, live)]
     if truncated and rows:
         rows[0]['archived_truncated'] = True  # earlier archived history was left out (the byte budget)
-    return rows
+    return rows, tuple(row['_row_id'] for row in display)
 
 
 def reopen_local_session(authority, ref):

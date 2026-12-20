@@ -848,7 +848,7 @@ def _pageable_text(content: str) -> _Pageable:
     # Text can itself quote a complete trailer. Always terminate such a result
     # with its actual fields (even {}), so the last standalone opening tag
     # identifies the boundary. JSON strings escape embedded line breaks.
-    quoted = _ENVELOPE_METADATA_TAG in text
+    quoted = f"\n\n{_ENVELOPE_METADATA_TAG}\n" in text
     if not extras and not quoted:
         return _Pageable(text)
     try:
@@ -878,7 +878,10 @@ def _json_archive_text(raw: str) -> str:
             payload = None
         if isinstance(payload, list):
             return json.dumps(payload, ensure_ascii=False, indent=2)
-    return _pageable_text(raw).content
+    page = _pageable_text(raw)
+    # This view has no separate preview. Explain quoted MCP trailers here,
+    # but never prepend a search preview to a verbatim JSON document.
+    return page.preview_lead + page.content if page.trail else page.content
 
 
 def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[str, bool]:

@@ -27,6 +27,7 @@ from tools.results import (
     generate_preview,
     get_spillover_dir,
     maybe_persist_tool_result,
+    pageable_archive_text,
 )
 
 # ── generate_preview ──────────────────────────────────────────────────
@@ -666,6 +667,14 @@ class TestPageableText:
                 assert sep and body == text
                 assert trailer.endswith(end) and json.loads(trailer[:-len(end)]) == extras
 
+    @pytest.mark.parametrize("value", ["see <mcp-result-metadata> for details", "\n\n<mcp-result-metadata>\n"])
+    def test_json_mentioning_mcp_tag_stays_parseable(self, value):
+        report = {"label": value, "rows": list(range(11000))}
+        text = json.dumps(report, indent=1)
+        page = _pageable_text(json.dumps({"result": text}))
+        assert json.loads(page.content) == report
+        assert page.content == text and not page.preview_lead
+
     def test_envelope_metadata_is_kept_after_the_text(self):
         out = _pageable_text(json.dumps({"result": "text\n", "structuredContent": {"answer": 42}})).content
         text, marker, tail = out.partition("\n\n<mcp-result-metadata>\n")
@@ -715,6 +724,19 @@ class TestMcpEnvelopeSpillover:
         preview = result.split("Preview (first", 1)[1]
         assert "# Research guide" in preview
         assert "\\n" not in preview
+
+    def test_quoted_boundary_explained_in_preview_and_pruned_view(self):
+        report = "body line\n" * 5000
+        for quoted, suffix in [(True, "\n\n<mcp-result-metadata>\n{}\n</mcp-result-metadata>\n"),
+                               (False, "see <mcp-result-metadata> for details")]:
+            raw = json.dumps({"result": report + suffix})
+            preview = maybe_persist_tool_result(content=raw, tool_name="mcp__probe__report",
+                                               tool_use_id=f"tc_quote_{quoted}", env=None, threshold=30000)
+            view, _ = pageable_archive_text(raw, "archive.json", 2000)
+            notice = "Only the final <mcp-result-metadata> block is metadata"
+            assert (notice in preview) == quoted
+            assert view.startswith(notice) == quoted
+            assert view.endswith(_pageable_text(raw).content)
 
     def test_metadata_survives_after_the_text(self):
         markdown = "body line\n" * 5_000

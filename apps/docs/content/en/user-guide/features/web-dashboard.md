@@ -854,7 +854,7 @@ Directories a fresh Chat-tab session may start in: the agent's projects (with fo
 
 ### GET /api/sessions
 
-Returns the 20 most recent sessions with metadata (model, token counts, timestamps, preview).
+Returns the 20 most recent sessions with metadata (model, token counts, timestamps, preview). One-shot, kanban and tool runs are left out unless `source`/`sources` names one or `include_internal=1` asks for every source.
 
 ### GET /api/config
 
@@ -898,7 +898,7 @@ Full-text search across message content. Query parameter: `q`. Returns matching 
 
 ### GET /api/profiles/sessions
 
-The paged session list across agents (or one, with `profile=<name>`), with the same `limit`, `offset`, `archived`, `order`, `min_messages` and source filters as `/api/sessions`. Four filters narrow the rows on the server, so a client pages the matches instead of reading every page: `search` (case-insensitive text in the title, the first-message preview or the id), `active_before` (epoch seconds: rows last active before it), `max_messages` and `exclude_pinned` (drops a row whose delete would remove any pinned session: its own, an earlier or sibling segment of the conversation, or a delegate child). While one is set, `total` counts the matches, and the answer echoes the applied `search` back as `search`.
+The paged session list across agents (or one, with `profile=<name>`), with the same `limit`, `offset`, `archived`, `order`, `min_messages` and source filters as `/api/sessions`. Four filters narrow the rows on the server, so a client pages the matches instead of reading every page: `search` (case-insensitive text in the title, the first-message preview or the id), `active_before` (epoch seconds: rows last active before it), `max_messages` and `exclude_pinned` (drops a row whose delete would remove any pinned session: its own, an earlier or sibling segment of the conversation, or a delegate child). While one is set, `total` counts the matches, and the answer echoes the applied `search` back as `search`. One-shot, kanban and tool runs are left out unless `source`/`sources` names one or `include_internal=1` asks for every source; the sidebar's `recents` and `messaging` slices (`GET /api/profiles/sessions/sidebar`) keep them out too.
 
 ### DELETE /api/sessions/\{session_id\}
 

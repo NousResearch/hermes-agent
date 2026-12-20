@@ -9,6 +9,7 @@ import math
 import os
 import re
 import time
+import uuid
 
 from agent.completion_notices.ownership import CompletionOwner, owner_scope
 from agent.redact import redact_terminal_output
@@ -51,12 +52,13 @@ def admission_scope(authority, ref, row):
 def _reserve_process(scope, admission, process_id):
     """Spend a receipt before the subprocess can run or exit. Withdraw a refused launch."""
     pid = os.getpid()
+    registration_id = uuid.uuid4().hex
     with open_persistence(scope) as store:
         store.coordination.record_delegation_dispatch(
             delegation_id=process_id, origin_session='', origin_ui_session_id='',
             parent_session_id=admission.session_id, dispatched_at=time.time(),
             owner=OwnerStamp(pid=pid, started_at=get_process_start_time(pid)),
-            task={'kind': 'process'}, completion_owner=admission)
+            task={'kind': 'process', 'registration_id': registration_id}, completion_owner=admission)
     launched = False
     try:
         yield partial(_finish_process, scope, process_id)
@@ -64,7 +66,7 @@ def _reserve_process(scope, admission, process_id):
     finally:
         if not launched:
             with open_persistence(scope) as store:
-                store.coordination.delete_unscheduled_delegation(delegation_id=process_id)
+                store.coordination.delete_unscheduled_delegation(delegation_id=process_id, registration_id=registration_id)
 
 
 def _finish_process(scope, process_id, event):

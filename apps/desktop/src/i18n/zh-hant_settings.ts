@@ -223,7 +223,8 @@ export const zhHantSettings = {
         notInstalled: name => `未偵測到。安裝 ${name} 命令列工具並登入後，Hermes 會自動偵測。`,
         disabledDesc: '已偵測到，但已為 Hermes 關閉。',
         lockedDesc: '已偵測到。代理需要登入資訊時會請你解鎖，也可立即解鎖。',
-        unlockedDesc: '本工作階段已解鎖。閒置 30 分鐘或關閉 Hermes 後會自動鎖定。',
+        unlockedDesc:
+          '在你選擇「鎖定」或 Hermes 停止執行之前，密碼管理員會保持解鎖，排程工作和聊天可繼續存取。1Password 的互動式工作階段可能會提前到期。',
         statusLocked: '已鎖定',
         statusNotDetected: '未偵測到',
         statusOff: '已關閉',
@@ -306,7 +307,9 @@ export const zhHantSettings = {
       muteSoundsDesc: '關閉自動完成、喚醒詞和思考提示音、觸感回饋以及系統通知聲音。聲音預覽和語音回覆仍會播放。',
       completionSoundTitle: '完成提示音',
       completionSoundDesc: '代理回合結束時播放。可在此選擇預設並預覽。',
-      completionSoundPreview: '預覽'
+      completionSoundPreview: '預覽',
+      completionSoundVolumeTitle: '完成提示音音量',
+      completionSoundVolumeDesc: '調整代理回合結束時提示音的播放音量。'
     },
     sections: {
       model: '模型',
@@ -403,6 +406,10 @@ export const zhHantSettings = {
       },
       backdropTitle: '聊天背景',
       backdropDesc: '對話後方那張淡淡的雕像圖片。',
+      edgeHoverRevealTitle: '游標停在視窗邊緣時展開隱藏側邊欄',
+      edgeHoverRevealDesc: '將指標移到視窗邊緣時會滑出隱藏的側邊欄或檔案面板。關閉後，只有使用切換按鈕或快速鍵才會開啟。',
+      composerAutopredictTitle: '輸入框自動預測',
+      composerAutopredictDesc: '輸入時以內聯幽靈文字顯示來自歷史提示的補全與下一則訊息建議。',
       userBubbleTitle: '訊息氣泡',
       userBubbleDesc: '你自己的訊息有多透明。0 為不透明，100 時只保留邊框。',
       textDirectionTitle: '文字方向',
@@ -1186,7 +1193,8 @@ export const zhHantSettings = {
           '需要 Git for Windows 才能在此執行命令。請從 git-scm.com 安裝，然後重新啟動 Hermes。',
         computerUseOn: '電腦操控可用。',
         computerUseOff: '此電腦未安裝電腦操控。',
-        failed: '無法變更此設定'
+        failed: '無法變更此設定',
+        notAsked: '尚未詢問：該代理第一次想使用這台電腦時，Hermes 會先問你。'
       }
     },
     keys: {
@@ -1752,6 +1760,28 @@ export const zhHantSettings = {
       clearDirFailed: '無法清除預設目錄'
     },
     backup: {
+      sourceChanged: '來源位址已變更或無法驗證。請重新開始，在移轉前確認來源。',
+      allowAccessTitle: '允許存取你的 Hermes Cloud 機器',
+      allowAccessHelp: '你已登入 Nous Portal。允許此 Hermes 開啟你的 Hermes Cloud 機器一次，它們就會顯示在這裡。',
+      allowAccess: '允許存取你的 Hermes Cloud 機器',
+      machinesNotListed: '暫時無法列出你的雲端機器。',
+      newAgentTitle: '新的雲端機器',
+      pitchTitle: '為什麼移到 Hermes Cloud？',
+      pitchPoints: [
+        '永遠在線：即使這台電腦休眠或關機，你的代理也會繼續工作、回覆並執行例行工作。',
+        '行動 App 中無縫使用：在手機上與同樣的代理聊天，歷史紀錄一併保留。',
+        '到處都是同一批代理：桌面版、網頁和行動裝置都連到同一個地方。',
+        '你的電腦維持原樣：這只是複製你的代理，不會把它們移走。'
+      ],
+      agentsTitle: '要複製的代理',
+      collision: (cloud, name) => `${cloud} 上已有名為 ${name} 的代理。請為這個代理選一個新名稱。`,
+      invalidName: '請使用小寫字母、數字、- 和 _（不能是「default」）。',
+      duplicateName: '這裡的另一個代理已經使用這個名稱。',
+      renameLabel: agent => `${agent} 的新名稱`,
+      copyAgents: (count, cloud) => `將 ${count} 個代理複製到 ${cloud}`,
+      doneAgents: (count, cloud) => `${count} 個代理現已在 ${cloud} 上，與原有的代理並列。`,
+      signInsAgain: (providers, cloud) => `請在 ${cloud} 上重新登入 ${providers}：登入資訊絕不會離開這台電腦。`,
+      notAdded: (name, error) => `未新增：${name}。${error}`,
       unavailableHere:
         '此代理無法使用：它的設定儲存在遠端設定中，而不是其機器上的設定檔，而備份與轉移需要複製該檔案。'
     },

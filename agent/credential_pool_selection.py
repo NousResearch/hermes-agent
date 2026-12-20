@@ -293,7 +293,9 @@ class CredentialPoolSelectionMixin:
         return self._codex_quota_probe_eligible(entry) and _codex_probe_refresh_due(
             entry.access_token, entry.refresh_token)
 
-    def _codex_quota_restored_upstream(self, entry: PooledCredential) -> bool:
+    def _codex_quota_restored_upstream(
+        self, entry: PooledCredential, pending: Optional[list[PooledCredential]] = None,
+    ) -> bool:
         """Live-check whether an exhausted Codex entry's quota reset early.
 
         A Codex 429 persists a ``last_error_reset_at`` that can be days out (weekly windows), but the window can
@@ -302,13 +304,16 @@ class CredentialPoolSelectionMixin:
         ``_refresh_cooling_codex_grant`` first.
         """
         from hermes_cli import auth as auth_mod
-        from hermes_cli.auth_codex import _codex_pool_route_base_url
+        from hermes_cli.auth_codex import _codex_pool_route_base_url, _ProbeAuth
         if not self._codex_quota_probe_eligible(entry) or not entry.access_token:
             return False
         # The row keeps the canonical URL; a gateway key belongs to its route host (#121486). Both calls absorb
         # their own failures (an unreadable config, a network error) and answer "not restored".
-        return bool(auth_mod._probe_codex_quota_restored(
-            entry.access_token, base_url=_codex_pool_route_base_url(entry.base_url)))
+        outcome = auth_mod._probe_codex_quota_restored(
+            entry.access_token, base_url=_codex_pool_route_base_url(entry.base_url))
+        if outcome is _ProbeAuth.REJECTED and pending is not None and entry.refresh_token:
+            pending.append(entry)  # defer the single-use POST until outside the pool lock
+        return outcome is True
 
     def _refresh_cooling_codex_grant(self, entry: PooledCredential) -> None:
         """Rotate a quota-cooling Codex row's expired grant for the probe, keeping its cooldown.
@@ -320,10 +325,14 @@ class CredentialPoolSelectionMixin:
         """
         from agent.credential_pool import STATUS_EXHAUSTED
         from hermes_cli import auth as auth_mod
-        from hermes_cli.auth_codex import _codex_probe_refresh_due
+        from hermes_cli.auth_codex import _codex_probe_refresh_due, _mark_adopted_codex_retry
         try:
             with self._refresh_locked(self._single_use_refresh_lock_timeout()):
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
+                adopted = (synced.access_token, synced.refresh_token) != (entry.access_token, entry.refresh_token)
+                if adopted and synced.last_status == STATUS_EXHAUSTED:
+                    _mark_adopted_codex_retry(synced.access_token or "")
+                    return
                 if synced.last_status != STATUS_EXHAUSTED or not _codex_probe_refresh_due(
                         synced.access_token, synced.refresh_token):
                     return  # a peer rotated (or lifted) it, or the throttle holds

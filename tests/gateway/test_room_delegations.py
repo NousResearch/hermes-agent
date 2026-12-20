@@ -14,7 +14,7 @@ from agent.completion_notices.ownership import current_owner
 from agent.subagents import background
 from gateway import room_delegations
 from gateway.config import Platform
-from gateway.session_context import clear_session_vars, set_session_vars
+from gateway.session_context import clear_session_vars, scoped_current_session_id, set_session_vars
 from gateway.session_finite import execute_finite_admission
 from persistence.authority.completion_ownership import AdmissionCompletion
 from persistence.authority.coordination import OwnerStamp
@@ -243,6 +243,9 @@ async def test_notify_process_returns_only_to_the_exact_room_admission(monkeypat
             release.touch()
             assert await asyncio.to_thread(session._completion_event.wait, 5)
             assert not registry.pending_watchers and registry.completion_queue.empty()
+            with scoped_current_session_id(sid):
+                retained = process_module.ProcessRegistry().poll(session.id)
+            assert retained["status"] == "exited" and "completion_handoff" not in retained
         with open_persistence(scope) as reopened:
             assert room_delegations.describe(reopened, **origin) == {"ready": True, "delegation_ids": ids}
             assert room_delegations.describe(reopened, session_id=sid, admission_id=newer.admission_id) is None

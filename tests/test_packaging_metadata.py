@@ -59,9 +59,7 @@ CA_TRUST_PACKAGES = {"certifi"}
 # Pinning a fixed cutoff right after the reviewed upload-time (never `false`)
 # ensures uv rejects any newer release until the exemption is removed.
 # Remove each entry once its release is >= 3 days old.
-TEMPORARY_RELEASE_AGE_EXEMPTIONS: dict[str, tuple[str, str]] = {
-    "ty": ("1.1.0", "2026-12-03T12:00:00Z"),  # uploaded 2026-12-03; remove after 2026-12-06
-}
+TEMPORARY_RELEASE_AGE_EXEMPTIONS: dict[str, tuple[str, str]] = {}
 
 
 def test_every_dependency_is_held_to_one_three_day_release_age():

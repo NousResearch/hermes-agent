@@ -178,6 +178,16 @@ describe('desktop filesystem facade', () => {
     expect(gitRoot).not.toHaveBeenCalled()
   })
 
+  it('passes full read opt-in through both local IPC and remote REST (HADESK-884)', async () => {
+    $connection.set({ mode: 'local' } as never)
+    await readDesktopFileText('/work/big.html', undefined, { full: true })
+    expect(readFileText).toHaveBeenCalledWith('/work/big.html', { full: true })
+
+    $connection.set({ mode: 'remote' } as never)
+    await readDesktopFileText('/srv/big.html', undefined, { full: true })
+    expect(api).toHaveBeenCalledWith({ path: '/api/fs/read-text?path=%2Fsrv%2Fbig.html&full=1' })
+  })
+
   it('creates remote folders through the backend mkdir route for the active profile', async () => {
     $connection.set({ mode: 'remote', profile: 'team-remote' } as never)
 

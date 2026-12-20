@@ -1,21 +1,36 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { type ComponentType, createContext, use } from 'react'
+import { type ComponentType, createContext, use, useEffect } from 'react'
 import { useNavigate } from 'react-router'
 
+import { FreeTierNoticePill } from '@/components/free-tier/notice-pill'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { openExternalLink } from '@/lib/external-link'
 import { X } from '@/lib/icons'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $checkInReopenable, reopenCheckIn } from '@/store/check-in'
 import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
+import { $freeTierRoute } from '@/store/free-tier'
+import { $trayFreeTierNotice, dismissFreeTierNotice, sanitizePortalNoticeUrl } from '@/store/free-tier-notices'
+import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
+import {
+  $mobileAppPlan,
+  $mobileAppPlanEpoch,
+  $mobileAppRoute,
+  checkMobileAppPaidPlan,
+  cloudMoveApplies,
+  HERMES_MOBILE_URL,
+  mobileAppPaidHere
+} from '@/store/mobile-app-notice'
 import { $newVersionReady } from '@/store/new-version'
-import { createNotificationTray, type TrayItemSource } from '@/store/notification-tray'
+import { createNotificationTray, type TrayItemSource, type TrayItemState } from '@/store/notification-tray'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
+import { $connection, $gatewayState } from '@/store/session'
 import { $updateSignal } from '@/store/update-signal'
 import { $backendUpdateApply, $updateOverlayOpen, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
@@ -27,6 +42,8 @@ import { latestRoutineResult, routineTitle } from '../routines/routine-model'
 import { useAgentLabel } from '../routines/routine-parts'
 import { formatMoment } from '../routines/routine-schedule'
 import { refOf, selectRoutine } from '../routines/routines-store'
+import { TRANSFER_SETTINGS_HREF } from '../settings/backup-palette'
+import { useBillingApi } from '../settings/billing/api'
 
 import { useDiscoveryCopy } from './discovery-copy'
 import { useFirstTimeCopy } from './first-time-copy'
@@ -57,6 +74,8 @@ interface TrayCardViewProps {
   title: string
   description?: string
   action: { label: string; run: () => void }
+  /** A second way on, listed under the first in the same row language. */
+  secondaryAction?: { label: string; run: () => void }
   /** What the row's × does and says, for an item that has its own way out (it answers a question,
    *  say). Every other row's × clears it from the tray until it has news again. */
   clear?: { label: string; run: () => void }
@@ -66,10 +85,31 @@ interface TrayCardViewProps {
 /** The tray's one row shape (Figma E6 18677:29931): a glyph, the title and its line, the action at
  *  the end with its chevron, in the welcome card's row language. Items compose it so every entry
  *  reads alike; an item that needs a different shape renders its own. */
-export function TrayCard({ action, clear: ownClear, description, glyph, title, unseen }: TrayCardViewProps) {
+export function TrayCard({
+  action,
+  clear: ownClear,
+  description,
+  glyph,
+  secondaryAction,
+  title,
+  unseen
+}: TrayCardViewProps) {
   const copy = useDiscoveryCopy()
   const clearFromTray = use(TrayItemClearContext)
   const clear = ownClear ?? (clearFromTray && { label: copy.tray.dismiss, run: clearFromTray })
+
+  const actionButton = ({ label, run }: { label: string; run: () => void }) => (
+    <Button
+      className="discovery-check-in-action discovery-tray-card-action"
+      key={label}
+      onClick={run}
+      size="inline"
+      variant="text"
+    >
+      {label}
+      <Codicon aria-hidden className="discovery-check-in-chevron" name="chevron-right" />
+    </Button>
+  )
 
   return (
     <article className="discovery-tray-card" data-slot="tray-card" data-unseen={unseen || undefined}>
@@ -81,15 +121,14 @@ export function TrayCard({ action, clear: ownClear, description, glyph, title, u
         </h3>
         {description && <p className="discovery-welcome-place-line">{description}</p>}
       </div>
-      <Button
-        className="discovery-check-in-action discovery-tray-card-action"
-        onClick={action.run}
-        size="inline"
-        variant="text"
-      >
-        {action.label}
-        <Codicon aria-hidden className="discovery-check-in-chevron" name="chevron-right" />
-      </Button>
+      {secondaryAction ? (
+        <div className="discovery-tray-card-actions">
+          {actionButton(action)}
+          {actionButton(secondaryAction)}
+        </div>
+      ) : (
+        actionButton(action)
+      )}
       {clear && (
         <Tip label={clear.label}>
           <Button
@@ -309,6 +348,72 @@ function UsageStatsCard({ close, dismiss, unseen }: TrayCardProps) {
   )
 }
 
+/** An optional free-tier notice the backend attached to its status read (Figma 666:1406 §4.1,
+ *  4.2d, 4.4): the tray's own row shape — a glyph, the notice's title and line, an optional tone
+ *  pill and the solid "Upgrade plan" action (755:1789, 755:1899, 755:1810). The row is news while
+ *  the notice is active; its × records the notice as dismissed everywhere. */
+const $freeTierNoticeItem = computed($trayFreeTierNotice, notice => (notice ? { news: notice.id } : null))
+
+function FreePlanNoticeCard({ close, dismiss, unseen }: TrayCardProps) {
+  const notice = useStore($trayFreeTierNotice)
+  const copy = useDiscoveryCopy()
+  const { t } = useI18n()
+
+  if (!notice) {
+    return null
+  }
+
+  const tone = notice.tone ?? 'neutral'
+  const ctaUrl = sanitizePortalNoticeUrl(notice.ctaUrl)
+
+  return (
+    <article className="discovery-tray-notice" data-slot="tray-notice" data-tone={tone} data-unseen={unseen || undefined}>
+      <Codicon aria-hidden className="discovery-tray-notice-glyph" name="info" />
+      <div className="discovery-tray-notice-text">
+        {notice.badge && <FreeTierNoticePill tone={tone}>{notice.badge}</FreeTierNoticePill>}
+        <h3 className="discovery-tray-notice-title">
+          {notice.title}
+          {unseen && <Badge variant="default">{copy.tray.newBadge}</Badge>}
+        </h3>
+        {notice.body && <p className="discovery-tray-notice-line">{notice.body}</p>}
+        <button
+          className="discovery-tray-notice-action"
+          onClick={() => {
+            close()
+
+            if (ctaUrl) {
+              openExternalLink(ctaUrl)
+
+              return
+            }
+
+            openFreeTierSignIn()
+          }}
+          type="button"
+        >
+          {notice.ctaLabel ?? t.common.continue}
+        </button>
+      </div>
+      {notice.dismissible !== false && (
+        <Tip label={copy.tray.dismiss}>
+          <Button
+            aria-label={copy.tray.dismiss}
+            className="discovery-tray-notice-clear"
+            onClick={() => {
+              dismissFreeTierNotice(notice)
+              dismiss()
+            }}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <X />
+          </Button>
+        </Tip>
+      )}
+    </article>
+  )
+}
+
 /** The newest routine run with a result to show (routine-model.ts): silent ticks never reach it. */
 const $routineResult = computed($cronJobs, jobs => latestRoutineResult(jobs))
 
@@ -349,6 +454,61 @@ function RoutineResultCard({ close, unseen }: TrayCardProps) {
   )
 }
 
+/** Hermes Mobile is out (store/mobile-app-notice.ts): news once for every install that reaches this
+ *  version, listed while a backend whose agents the phone could reach is connected. Its × clears it
+ *  for good: the token never changes, and the tray keeps it while the item is away. */
+const $mobileAppItem = computed($gatewayState, (state): null | TrayItemState =>
+  state === 'open' ? { news: 'v1' } : null
+)
+
+/** The mobile app's download page, and for a person on a paid Nous Portal plan a way to move their
+ *  agents to Hermes Cloud, where they stay on for the app. The plan is read while the row shows,
+ *  again for each route or account the window moves to. */
+function MobileAppCard({ close, unseen }: TrayCardProps) {
+  const copy = useDiscoveryCopy().mobileApp
+  const api = useBillingApi()
+  const navigate = useNavigate()
+  const plan = useStore($mobileAppPlan)
+  const epoch = useStore($mobileAppPlanEpoch)
+  const connection = useStore($connection)
+  const freeTierRoute = useStore($freeTierRoute)
+  const route = useStore($mobileAppRoute)
+  // A boolean, not the descriptor: window state (fullscreen, maximize) rides on it too.
+  const cloudApplies = cloudMoveApplies(connection)
+  const offerCloud = mobileAppPaidHere(plan, route, connection)
+
+  useEffect(() => {
+    void checkMobileAppPaidPlan({ fetchSubscriptionState: api.fetchSubscriptionState })
+  }, [api, cloudApplies, epoch, freeTierRoute, route])
+
+  return (
+    <TrayCard
+      action={{
+        label: copy.action,
+        run: () => {
+          close()
+          openExternalLink(HERMES_MOBILE_URL)
+        }
+      }}
+      description={offerCloud ? copy.cloudDescription : copy.description}
+      glyph="device-mobile"
+      secondaryAction={
+        offerCloud
+          ? {
+              label: copy.cloudAction,
+              run: () => {
+                close()
+                void navigate(TRANSFER_SETTINGS_HREF)
+              }
+            }
+          : undefined
+      }
+      title={copy.title}
+      unseen={unseen}
+    />
+  )
+}
+
 /** The tray's items, in the order they list. */
 export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { id: 'sign-up', $state: $signUpItem, Card: SignUpCard },
@@ -356,6 +516,7 @@ export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { id: 'app-update', $state: $pendingUpdate, Card: AppUpdateCard },
   { id: 'backend-update-wait', $state: $backendUpdateWaitItem, Card: BackendUpdateWaitCard },
   { id: 'usage-stats', $state: $usageStatsItem, Card: UsageStatsCard },
+  { id: 'free-tier-notice', $state: $freeTierNoticeItem, Card: FreePlanNoticeCard },
   {
     id: 'new-version',
     $state: computed($newVersionReady, ready => (ready ? { news: 'ready' } : null)),
@@ -378,7 +539,8 @@ export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
     id: 'check-in',
     $state: computed($checkInReopenable, reopenable => (reopenable ? { news: 'v1' } : null)),
     Card: CheckInCard
-  }
+  },
+  { id: 'mobile-app', $state: $mobileAppItem, Card: MobileAppCard, keepWhileAbsent: true }
 ]
 
 export const notificationTray = createNotificationTray(TRAY_ITEMS)

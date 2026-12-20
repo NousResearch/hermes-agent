@@ -22,7 +22,6 @@ from persistence.authority.coordination import (
     DELEGATION_CLAIM_STALE_SECONDS,
     DELEGATION_FAILURE_WINDOW_SECONDS,
     DELEGATION_MAX_DELIVERY_ATTEMPTS,
-    DELEGATION_MAX_DURABLE_PENDING,
     DELEGATION_MAX_RETAINED_TERMINAL,
     DELEGATION_ORPHAN_STALE_SECONDS,
     DELEGATION_REPLAY_MAX_AGE_SECONDS,
@@ -41,13 +40,17 @@ from persistence.authority.coordination import (
 from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 
 from .._authority import authority_state
-from ..workers.delegations import _dispatch_row
+from ..workers.delegations import _claim_pending_delivery
+from ..workers.delegations import _dispatch_row, _reserve_report_slot
+from .coordination_subagents import _owed
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["DelegationLedger"]
 
 _IN_FLIGHT = ("running",)
+# The states whose owner may still be working (``list_active_delegation_owners``).
+_LIVE = ("running", "stalling", "finalizing")
 
 
 def _json_value(value: Any) -> Any:
@@ -84,6 +87,13 @@ def _too_old(row: dict[str, Any], now: float) -> bool:
     return bool(age_basis) and (now - age_basis) > DELEGATION_REPLAY_MAX_AGE_SECONDS
 
 
+def _startup_candidate(row: dict[str, Any], now: float) -> bool:
+    claimed_at = row["delivery_claimed_at"]
+    held = row["delivery_claim"] is not None and claimed_at is not None and claimed_at >= now - DELEGATION_CLAIM_STALE_SECONDS
+    return (row["state"] not in _IN_FLIGHT and row["delivery_state"] == DeliveryState.PENDING
+            and row["event"] is not None and not (held and _too_old(row, now)))
+
+
 def _orphan_candidate(row: dict[str, Any], now: float) -> bool:
     """An orphaned completion: not in flight, its event pending delivery, stale, and unclaimed or holding a stale claim."""
     claimed_at = row["delivery_claimed_at"]
@@ -111,48 +121,61 @@ class DelegationLedger:
         task = self._ledger().get(str(delegation_id), {}).get("task")
         return isinstance(task, dict) and task.get(OWNED_TASK_FIELD) is True
 
-    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '', completion_owner: AdmissionCompletion | None = None) -> None:
-        stored_task = _json_value(task_with_owner(task, completion_owner))
-        row = _dispatch_row(str(delegation_id), origin_session, origin_session_id, dispatched_at)
-        row.update(origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id,
-                   owner_pid=owner.pid, owner_birth=owner.started_at, task=stored_task, updated_at=time.time())
-        receipts = self._table("room_delegation_results")
-        if self._completion_owned(delegation_id) or completion_owner is not None and delegation_id in self._ledger():
-            raise AuthorityRefusal("admission_conflict", field="delegation_id")
+    def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '',
+                                   siblings: Sequence[tuple[DelegationId, JsonValue]] = (),
+                                   completion_owner: AdmissionCompletion | None = None) -> None:
+        ledger = self._ledger()
+        units = ((delegation_id, task), *siblings)
+        _reserve_report_slot(ledger, [str(did) for did, _ in units])
+        additions = {}
+        for did, payload in units:
+            if did in ledger or did in additions or self._completion_owned(did):
+                raise AuthorityRefusal("admission_conflict", field="delegation_id")
+            row = _dispatch_row(str(did), origin_session, origin_session_id, dispatched_at)
+            row.update(origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id,
+                       owner_pid=owner.pid, owner_birth=owner.started_at,
+                       task=_json_value(task_with_owner(payload, completion_owner)))
+            additions[str(did)] = row
         if completion_owner is not None:
-            admission_id = completion_owner.admission_id
-            parent = self._live_admission(admission_id)
-            if parent is None or (parent["target_session_id"], parent.get("generation"), parent["status"]) != (
-                    completion_owner.session_id, completion_owner.generation, "started"):
-                raise AuthorityRefusal("stale_generation")
-            if sum(ref["parent"] == admission_id for ref in receipts.values()) >= MAX_OWNED_COMPLETIONS:
-                raise AuthorityRefusal("queue_full", field="delegation_ids")
-            count = sum(len(r["children"]) for r in receipts.values() if r["parent"] == admission_id)
-            selected = () if isinstance(stored_task, dict) and stored_task.get("kind") == "process" else indexes(stored_task)
-            receipts[delegation_id] = {"parent": admission_id, "result": None, "dispatched": dispatched_at,
-                                       "children": {i: ["queued", None, None] for i in selected[:max(0, MAX_ROOM_CHILDREN - count)]}}
-        self._ledger()[str(delegation_id)] = row
+            self._enroll_owned_units(additions, completion_owner, dispatched_at)
+        ledger.update(additions)
 
-    def _units_owed_a_resume(self) -> set[str]:
-        """The ``unit_id`` of every ``resumable`` or ``expired`` subagent record still owed its report."""
+    def _enroll_owned_units(self, additions, owner, dispatched_at):
+        admission_id = owner.admission_id
+        parent = self._live_admission(admission_id)
+        if parent is None or (parent["target_session_id"], parent.get("generation"), parent["status"]) != (
+                owner.session_id, owner.generation, "started"):
+            raise AuthorityRefusal("stale_generation")
+        receipts = self._table("room_delegation_results")
+        existing = [ref for ref in receipts.values() if ref["parent"] == admission_id]
+        if len(existing) + len(additions) > MAX_OWNED_COMPLETIONS:
+            raise AuthorityRefusal("queue_full", field="delegation_ids")
+        remaining = max(0, MAX_ROOM_CHILDREN - sum(len(ref["children"]) for ref in existing))
+        cohort = {}
+        for did, row in additions.items():
+            task = row["task"]
+            selected = () if isinstance(task, dict) and task.get("kind") == "process" else indexes(task)[:remaining]
+            cohort[did] = {"parent": admission_id, "result": None, "dispatched": dispatched_at,
+                           "children": {i: ["queued", None, None] for i in selected}}
+            remaining -= len(selected)
+        receipts.update(cohort)
+
+    def _protected_resume_routes(self) -> set[str]:
         return {str(row["document"]["unit_id"]) for row in self._table("resumable_subagents").values()
-                if row["state"] in ("resumable", "expired") and row["document"].get("auto_promised")
-                and row["document"].get("auto_gave_up") is None and row["document"].get("unit_id") is not None}
+                if row["document"].get("unit_id") is not None
+                and (row["state"] == "claimed" or (row["state"] in ("resumable", "expired") and _owed(row)))}
 
     def prune_delegation_ledger(self) -> None:
-        ledger, keep = self._ledger(), self._units_owed_a_resume()
+        ledger, keep = self._ledger(), self._protected_resume_routes()
         cutoff = time.time() - DELEGATION_RETENTION_SECONDS
         for key in [key for key, row in ledger.items() if row["delivery_state"] == DeliveryState.DELIVERED and row["updated_at"] < cutoff and key not in keep]:
             del ledger[key]
-        terminal = [row for row in ledger.values() if row["state"] not in _IN_FLIGHT and row["delegation_id"] not in keep]
-        if len(terminal) > DELEGATION_MAX_RETAINED_TERMINAL:
-            terminal.sort(key=lambda row: (0 if row["delivery_state"] == DeliveryState.DELIVERED else 1, row["updated_at"]))
-            for row in terminal[:len(terminal) - DELEGATION_MAX_RETAINED_TERMINAL]:
-                del ledger[row["delegation_id"]]
-        pending = [row for row in ledger.values() if row["state"] not in _IN_FLIGHT and row["delivery_state"] == DeliveryState.PENDING]
-        if len(pending) > DELEGATION_MAX_DURABLE_PENDING:
-            pending.sort(key=lambda row: row["updated_at"])
-            for row in pending[:len(pending) - DELEGATION_MAX_DURABLE_PENDING]:
+        # A pending row is an outstanding report promise, bounded at dispatch: only settled rows are capped.
+        settled = [row for row in ledger.values() if row["state"] not in _IN_FLIGHT and row["delivery_state"] != DeliveryState.PENDING
+                   and row["delegation_id"] not in keep]
+        if len(settled) > DELEGATION_MAX_RETAINED_TERMINAL:
+            settled.sort(key=lambda row: (0 if row["delivery_state"] == DeliveryState.DELIVERED else 1, row["updated_at"]))
+            for row in settled[:len(settled) - DELEGATION_MAX_RETAINED_TERMINAL]:
                 del ledger[row["delegation_id"]]
 
     def room_child_rows(self, *, session_id, admission_id):
@@ -251,13 +274,12 @@ class DelegationLedger:
 
     def take_replayable_completions(self) -> tuple[PendingCompletion, ...]:
         now = time.time()
-        rows = sorted((row for row in self._ledger().values() if row["state"] != "running"
-                       and row["delivery_state"] == DeliveryState.PENDING and row["event"] is not None), key=_replay_order)
+        rows = sorted((row for row in self._ledger().values() if _startup_candidate(row, now)), key=_replay_order)
         return self._offer(rows, now)
 
     def has_replayable_completions(self) -> bool:
-        return any(row["state"] != "running" and row["delivery_state"] == DeliveryState.PENDING and row["event"] is not None
-                   for row in self._ledger().values())
+        now = time.time()
+        return any(_startup_candidate(row, now) for row in self._ledger().values())
 
     def _offer(self, rows: list[dict[str, Any]], now: float) -> tuple[PendingCompletion, ...]:
         """The pending replay without the queue: a row past the replay age is dropped, the rest returned."""
@@ -306,6 +328,10 @@ class DelegationLedger:
             task=copy.deepcopy(row["task"]), origin_session_id=row["origin_session_id"], result=copy.deepcopy(row["result"]),
             state=row["state"], updated_at=row["updated_at"]) for row in self._ledger().values() if row["state"] in _IN_FLIGHT)
 
+    def list_active_delegation_owners(self) -> Optional[tuple[RecordedOwner, ...]]:
+        # The reference store always has its ledger, so the answer is never None.
+        return tuple(_owner(row) for row in self._ledger().values() if row["state"] in _LIVE)
+
     # ── delivery claims ──────────────────────────────────────────────────
 
     def _claimed(self, delegation_id: DelegationId, claim_id: str) -> Optional[dict[str, Any]]:
@@ -321,12 +347,7 @@ class DelegationLedger:
         row = self._ledger().get(str(delegation_id))
         if row is None:
             return True
-        claimed_at = row["delivery_claimed_at"]
-        if row["delivery_state"] != DeliveryState.PENDING or not (
-                row["delivery_claim"] is None or (claimed_at is not None and claimed_at < now - DELEGATION_CLAIM_STALE_SECONDS)):
-            return False
-        row.update(delivery_claim=claim_id, delivery_claimed_at=now, delivery_attempts=row["delivery_attempts"] + 1, updated_at=now)
-        return True
+        return _claim_pending_delivery(row, claim_id, now)
 
     def release_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         row = self._claimed(delegation_id, claim_id)
@@ -398,11 +419,17 @@ class DelegationLedger:
             return None
         return _pending(row)
 
-    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId) -> None:
+    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId, registration_id: str) -> None:
+        ledger = self._ledger()
+        row = ledger.get(str(delegation_id))
+        if (not row or row["state"] != "running" or row["owner_execution_id"] is not None
+                or row["result"] is not None or not isinstance(row["task"], dict)
+                or row["task"].get("registration_id") != registration_id):
+            return
+        ledger.pop(str(delegation_id), None)
         refs = self._table("room_delegation_results")
         if delegation_id in refs and refs[delegation_id]["result"] is None:
             del refs[delegation_id]
-        self._ledger().pop(str(delegation_id), None)
 
     # ── reads ────────────────────────────────────────────────────────────
 

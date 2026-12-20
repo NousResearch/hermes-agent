@@ -145,6 +145,28 @@ class GatewayBusySessionMixin:
             pending_event = self._carry_over_event(session_key, source, pending or "")
         self._requeue_event_at_front(session_key, pending_event, adapter)
 
+    def _followup_superseded(
+        self, session_key: Optional[str], run_generation: Optional[int], source: SessionSource,
+        pending_event: Optional[MessageEvent], pending: Optional[str],
+    ) -> bool:
+        """Has a /stop, /new or newer turn taken the session since this turn dequeued its follow-up?
+
+        Every await between the drain and the follow-up's start (first-reply delivery, media
+        preparation, pins, typing) lets the session move on. A superseded turn must not start or mark
+        durable the follow-up it holds; it settles it as the queue's new owner would. /stop and /new
+        discard queued human input but keep internal wakes, whose producer holds a receipt and never
+        retries (``_interrupt_and_clear_session``, #114456): a wake goes back to the FIFO head for
+        the current owner, anything else is dropped with the stopped conversation."""
+        if self._run_still_current_fn(session_key, run_generation)():  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return False
+        if pending_event is not None and pending_event.internal:
+            logger.info("Handing a dequeued wake back to %s: its turn was superseded before it started",
+                        session_key or "?")
+            self._requeue_at_depth_cap(session_key, source, pending_event, pending)
+        else:
+            logger.info("Discarding a follow-up dequeued by a superseded turn for %s", session_key or "?")
+        return True
+
     def _carry_over_event(self, session_key: str, source: SessionSource, text: str) -> MessageEvent:
         """A stand-alone event for input the running turn leaves over (a late /steer, interrupt text).
 
@@ -513,6 +535,8 @@ class GatewayBusySessionMixin:
     @staticmethod
     def _is_goal_continuation_event(event_or_text: Any) -> bool:
         """True for synthetic /goal continuation turns (so pause/clear can spare real /queue items)."""
+        if getattr(event_or_text, "_goal_round", None):
+            return True
         text = getattr(event_or_text, "text", event_or_text) or ""
         return str(text).startswith("[Continuing toward your standing goal]\nGoal:")
 
@@ -533,13 +557,17 @@ class GatewayBusySessionMixin:
             self._peek_session_state(session_key).conversation.queued_events = kept
         return removed
 
-    def _goal_still_active_for_session(self, session_id: str) -> bool:
-        """Best-effort fresh DB check before running a queued continuation."""
+    def _goal_still_active_for_session(self, session_id: str, round_key: str | None = None) -> bool:
+        """Best-effort fresh DB check before running a queued continuation: not while a delegation
+        of the session is live (its completion wakes the parent, whose judgment queues the next)."""
         if not session_id:
             return False
         try:
-            from hermes_cli.goals import GoalManager
-            return GoalManager(session_id=session_id).is_active()
+            from hermes_cli.goals import GoalManager, count_active_delegations
+            from gateway.run_goals import goal_round_key
+            mgr = GoalManager(session_id=session_id)
+            return (mgr.is_active() and (not round_key or goal_round_key(mgr.state) == round_key)
+                    and not mgr.is_waiting() and not count_active_delegations(session_id))
         except Exception as exc:
             logger.debug("goal continuation: active-state recheck failed: %s", exc)
             return False
@@ -776,7 +804,7 @@ class GatewayBusySessionMixin:
         enriched_text, successful_transcripts = await self._transcribe_and_echo_pending_voice(
             event, self._delivery_adapter_for(event.source), event.source, text, log_context="Busy-steer"
         )
-        return (enriched_text or text).strip() if successful_transcripts else text
+        return (enriched_text or '').strip() if successful_transcripts else (event.text or '').strip()
 
     def _steer_text_with_origin(self, text: str, event: MessageEvent) -> str:
         """Keep event origin in this injection, never in the cached system prompt. In a shared
@@ -1167,7 +1195,7 @@ class GatewayBusySessionMixin:
         from gateway.run import _AGENT_PENDING_SENTINEL
         # See #17775. A primary transport can route a turn into a secondary
         # profile, so authorize in the stamped transport scope.
-        if not self._is_user_authorized_for_source(event.source):
+        if not await self._authorize_source_prepared(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             logger.warning(
                 "Dropping message from unauthorized user in active session: "
                 "user=%s, platform=%s, session=%s", event.source.user_id,

@@ -1,5 +1,6 @@
 """A turn may reserve a delivery owner before starting detached work."""
 
+import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
@@ -27,6 +28,10 @@ class ProcessCompletion:
 current_owner: ContextVar[CompletionOwner | None] = ContextVar("completion_owner", default=None)
 _owned_unit: ContextVar[str | None] = ContextVar("owned_delegation_unit", default=None)
 _process_launch: ContextVar[ProcessCompletion | None] = ContextVar("process_completion_launch", default=None)
+
+
+def new_process_id() -> str:
+    return f"proc_{uuid.uuid4().hex[:12]}"
 
 
 @contextmanager

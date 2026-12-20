@@ -701,13 +701,14 @@ class TestLoginPageWholeClassPrefix:
         from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
         from hermes_cli.dashboard_auth.login_page import (
             render_native_provider_choice_html)
+        from hermes_cli.dashboard_auth.registry import ProviderEntry
 
         class _SecondStub(StubAuthProvider):
             name = "stub2"
             display_name = "Second Stub (test only)"
 
         html = render_native_provider_choice_html(
-            providers=[StubAuthProvider(), _SecondStub()],
+            providers=[ProviderEntry("stub", StubAuthProvider()), ProviderEntry("stub2", _SecondStub())],
             authorize_path="/hermes/auth/native/authorize",
             code_challenge="challenge",
             code_challenge_method="S256",
@@ -724,13 +725,14 @@ class TestLoginPageWholeClassPrefix:
         from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
         from hermes_cli.dashboard_auth.login_page import (
             render_native_provider_choice_html)
+        from hermes_cli.dashboard_auth.registry import ProviderEntry
 
         class _SecondStub(StubAuthProvider):
             name = "stub2"
             display_name = "Second Stub (test only)"
 
         html = render_native_provider_choice_html(
-            providers=[StubAuthProvider(), _SecondStub()],
+            providers=[ProviderEntry("stub", StubAuthProvider()), ProviderEntry("stub2", _SecondStub())],
             authorize_path="/auth/native/authorize",
             code_challenge="challenge",
             code_challenge_method="S256",

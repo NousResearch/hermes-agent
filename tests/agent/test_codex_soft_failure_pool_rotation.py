@@ -79,15 +79,41 @@ def _run(agent: _Agent, response: SimpleNamespace):
     )
 
 
+def test_responses_quota_deadline_survives_stream_and_soft_failures():
+    import time
+
+    import pytest
+    from openai.types.responses import ResponseError
+
+    from agent.agent_runtime_helpers import extract_api_error_context
+    from agent.codex_runtime import _raise_stream_error
+    from agent.turn_recovery_codex import _codex_soft_failure_error, _CodexSoftFailure
+    from run_agent import _StreamErrorEvent
+
+    deadline = int(time.time()) + 7200
+    detail = dict(code="usage_limit_reached", message="You've hit your usage limit.", resets_at=deadline)
+    for error in (detail, ResponseError.model_construct(**detail)):
+        with pytest.raises(_StreamErrorEvent) as caught:
+            _raise_stream_error({"type": "error", "error": error})
+        soft = _CodexSoftFailure(_codex_soft_failure_error(SimpleNamespace(error=error)))
+        for exc in (caught.value, soft):
+            assert extract_api_error_context(exc).get("reset_at") == deadline
+
+
 def test_quota_soft_failure_rotates_pool_before_provider_fallback():
     pool = CredentialPool("openai-codex", [_entry(0), _entry(1)])
     agent = _Agent(pool)
 
-    verdict = _run(agent, _soft_failure("usage_limit_reached", "You've hit your usage limit. Try again at 3:00 PM."))
+    import time
+
+    response = _soft_failure("usage_limit_reached", "You've hit your usage limit. Try again at 3:00 PM.")
+    response.error.resets_at = int(time.time()) + 7200
+    verdict = _run(agent, response)
 
     assert verdict.action == "continue"
     assert agent.swapped_to == ["cred-1"] and agent.api_key == "tok-1-1234567890"
     benched = next(e for e in pool.entries() if e.id == "cred-0")
+    assert benched.last_error_reset_at == response.error.resets_at
     assert benched.last_status == STATUS_EXHAUSTED and benched.last_error_reason == "usage_limit_reached"
     agent._try_activate_fallback.assert_not_called()
 

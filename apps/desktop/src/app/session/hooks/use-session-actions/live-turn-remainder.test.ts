@@ -144,3 +144,39 @@ it('pairs only the queue projection, preserving equal corrections and different 
     expect(new Set(current.map(row => row.id)).size).toBe(current.length)
   }
 })
+it('keeps a steered tool turn anchored across hidden checkpoints and projected user text', () => {
+  const prompt = 'Check the branch'
+  const correction = 'Check the other branch'
+  const progress = 'Reading the files.'
+  const projection = {
+    session_id: 'runtime',
+    inflight: {
+      user: prompt, assistant: progress + 'Done.', streaming: true,
+      corrections: [correction], correction_offsets: [progress.length]
+    }
+  }
+  const before: SessionMessage[] = [
+    { id: 1, role: 'user', content: prompt },
+    {
+      id: 2, role: 'assistant', content: progress,
+      tool_calls: [{ id: 'read', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+    },
+    { id: 3, role: 'tool', tool_call_id: 'read', content: 'ok' }
+  ]
+  const steer: SessionMessage = {
+    id: 5, role: 'user', display_kind: 'steer', content: 'provider envelope', display_content: correction
+  }
+  for (const checkpoint of [undefined, '', '[response interrupted]']) {
+    const rows = [...before]
+    if (checkpoint !== undefined) {
+      rows.push({ id: 4, role: 'assistant', content: checkpoint, display_kind: 'hidden' })
+    }
+    rows.push(steer)
+    const merged = reconcilePersistedLiveTurn(toChatMessages(rows), [], rows, projection)
+    expect.soft(merged?.map(chatMessageText)).toEqual([prompt, progress, correction, 'Done.'])
+    expect.soft(merged?.at(-1)).toMatchObject({ id: 'assistant-stream-runtime', pending: true })
+  }
+  const visible: SessionMessage = { id: 4, role: 'assistant', content: 'A finished reply' }
+  const separate = [...before, visible, steer]
+  expect(reconcilePersistedLiveTurn(toChatMessages(separate), [], separate, projection)).toBeNull()
+})

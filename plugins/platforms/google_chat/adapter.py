@@ -424,6 +424,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
     _MAX_RECONNECT_ATTEMPTS = 10
     _RECONNECT_BASE_DELAY = 2.0
     _RECONNECT_MAX_DELAY = 120.0
+    # Exhausting the backoff budget is not fatal: degrade to probing at this
+    # cadence forever (a bot must outlive arbitrary network hiccups).
+    _SLOW_PROBE_INTERVAL = 300.0
     _LEGACY_USER_IDENTITY = "__legacy__"
 
     def __init__(self, config: PlatformConfig):
@@ -732,8 +735,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         logger.info("[GoogleChat] Disconnected")
 
     async def _run_supervisor(self) -> None:
-        """Run streaming_pull with exponential backoff + full jitter; fatal after N attempts.
-        ``subscribe()`` returns a Future that resolves when the stream dies."""
+        """Run streaming_pull with exponential backoff + full jitter; after the attempt budget is
+        exhausted, degrade to slow probing at ``_SLOW_PROBE_INTERVAL`` forever (never a permanent
+        stop). ``subscribe()`` returns a Future that resolves when the stream dies."""
         pubsub_fatals = {
             gax_exceptions.Unauthenticated: (
                 "pubsub_auth",
@@ -762,15 +766,16 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 return
             except Exception as exc:
                 attempt += 1
-                logger.warning("[GoogleChat] Pub/Sub stream died (attempt %d/%d): %s", attempt,
-                               self._MAX_RECONNECT_ATTEMPTS, _exc_text(exc))
                 if attempt >= self._MAX_RECONNECT_ATTEMPTS:
-                    self._set_fatal_error(
-                        code="pubsub_reconnect_exhausted", message=f"Pub/Sub reconnect failed {attempt} times; giving up",
-                        retryable=False,
-                    )
-                    return
-                delay = min(self._RECONNECT_MAX_DELAY, self._RECONNECT_BASE_DELAY * (2 ** (attempt - 1)))
+                    if attempt == self._MAX_RECONNECT_ATTEMPTS:
+                        logger.warning(
+                            "[GoogleChat] Pub/Sub reconnect budget exhausted; keeping the channel alive "
+                            "by probing every %ss indefinitely", int(self._SLOW_PROBE_INTERVAL))
+                    delay = self._SLOW_PROBE_INTERVAL
+                else:
+                    logger.warning("[GoogleChat] Pub/Sub stream died (attempt %d/%d): %s", attempt,
+                                   self._MAX_RECONNECT_ATTEMPTS, _exc_text(exc))
+                    delay = min(self._RECONNECT_MAX_DELAY, self._RECONNECT_BASE_DELAY * (2 ** (attempt - 1)))
                 try:
                     await asyncio.sleep(random.uniform(0, delay))
                 except asyncio.CancelledError:

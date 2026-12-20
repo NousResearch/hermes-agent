@@ -82,7 +82,7 @@ function windowsSigningRequested(env = process.env) {
   if (env.AZURE_SIGN_ENDPOINT && (env.AZURE_CLIENT_ID || (env.AZURE_SIGN_ACCOUNT && env.AZURE_SIGN_PROFILE))) {
     return true
   }
-  return env.CSC_IDENTITY_AUTO_DISCOVERY !== 'false' && Boolean(env.WIN_CSC_LINK || env.CSC_LINK)
+  return Boolean(env.WIN_CSC_LINK ?? env.CSC_LINK)
 }
 
 /** @param {string[]} formats @param {NodeJS.Platform} [platform] @param {NodeJS.ProcessEnv} [env] @returns {boolean} */

@@ -44,14 +44,17 @@ def test_staged_patch_pins_the_literal_span(packed_store, sibling):
     assert packed_store._entries_for("memory") == [PACKED, "Orion reviews Monday", sibling]
 
 
-@pytest.mark.parametrize("old_text, content, field", [(" ", "x", "old_text"), ("Call", " ", "content")])
-def test_blank_patch_is_not_queued_for_approval(tmp_path, monkeypatch, old_text, content, field):
+@pytest.mark.parametrize("old_text, content, field", [
+    (" ", "x", "old_text"), (42, "x", "old_text"), ("Call", " ", "content"),
+    ("Call", "Call", "no-op"), ("00", "42", "00"), ("Call", "x" * 64, "chars"),
+])
+def test_invalid_patch_is_not_queued_for_approval(tmp_path, monkeypatch, old_text, content, field):
     from approval import write_approval
     from tools import skill_provenance
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    store = MemoryStore()
-    store.add("memory", "Call Atlas")
+    store = MemoryStore(memory_char_limit=64)
+    store.add("memory", "Call Atlas 1000")
     store.add("memory", "Atlas")
     token = skill_provenance.set_current_write_origin(skill_provenance.BACKGROUND_REVIEW)
     try:

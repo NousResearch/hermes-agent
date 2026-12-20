@@ -462,20 +462,21 @@ class MemoryStore:
         return self._edit(target, old_text.strip(), new_content, matched_entry)
 
     def patch(self, target: str, old_text: str, new_text: str,
-              matched_entry: Optional[str] = None) -> dict[str, Any]:
+              matched_entry: Optional[str] = None, *, preview_only: bool = False) -> dict[str, Any]:
         """Find the entry containing *old_text* and replace that one span with *new_text*;
         the rest of the entry is preserved verbatim. This is the partial-edit shape
         ``replace`` deliberately is not (replace overwrites the WHOLE entry). A span that
-        occurs more than once in the entry is rejected rather than edited everywhere."""
+        occurs more than once in the entry is rejected rather than edited everywhere.
+        A preview returns the matching entry for approval without committing the change."""
         if not (old_text or "").strip():
             return _error("old_text cannot be empty.", "missing_old_text")
         if new_text is None or not str(new_text).strip():
             return _error(f"new_text cannot be empty. {PATCH_DROP_HINT}", "missing_content")
         # The span keeps its whitespace: it is part of the text being replaced ("tea " -> "coffee ").
-        return self._patch(target, old_text, str(new_text), matched_entry)
+        return self._patch(target, old_text, str(new_text), matched_entry, preview_only=preview_only)
 
     def _patch(self, target: str, old_text: str, new_text: str,
-               matched_entry: Optional[str] = None) -> dict[str, Any]:
+               matched_entry: Optional[str] = None, *, preview_only: bool = False) -> dict[str, Any]:
         """Locked find-and-splice inside the matched entry (#124582)."""
         def _apply(entries, limit):
             idx = self._locate(entries, old_text, "patch", matched_entry)
@@ -492,9 +493,12 @@ class MemoryStore:
                     f"Patch would put memory at {new_total:,}/{limit:,} chars. Shorten the new "
                     f"text, or 'remove' other stale or less important entries to make room "
                     f"(see current_entries below), then retry — all in this turn."))
+            if preview_only:
+                # A dict returns from _mutate without committing; approval rechecks the pin.
+                return {"success": True, "matched_entry": before}
             return patched, "Entry patched.", {
                 "patched_entry_before": before, "patched_entry_after": after}
-        return self._mutate(target, _apply)
+        return self._mutate(target, _apply, skip_drift=preview_only)
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
         """Remove the entry containing old_text substring."""
@@ -523,8 +527,7 @@ class MemoryStore:
         """``{"success": True, "matched_entry": <full entry>}`` for the entry *old_text* selects
         now, read under the lock, or the error the direct edit would return."""
         def _resolve(entries, limit):
-            # Patch replay splices the literal span, including boundary whitespace.
-            idx = self._locate(entries, old_text if verb == "patch" else old_text.strip(), verb)
+            idx = self._locate(entries, old_text.strip(), verb)
             return idx if isinstance(idx, dict) else {"success": True, "matched_entry": entries[idx]}
         return self._mutate(target, _resolve, skip_drift=True)
 

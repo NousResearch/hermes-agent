@@ -62,7 +62,7 @@ def load_on_disk_store() -> MemoryStore:
 
 
 def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optional[str]:
-    """Record on each staged replace/remove the FULL entry its old_text selects now. Approval
+    """Record on each staged edit the FULL entry its old_text selects now. Approval
     then applies to exactly the entry the approver reviewed and refuses if it changed:
     re-running the old_text search at approve time could hit a newer entry that still
     contains it. Returns the JSON error when the search fails now, as the direct write would."""
@@ -73,7 +73,11 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
             payload["operations"] = [op if entry is None else {**op, "matched_entry": entry}
                                      for op, entry in zip(payload["operations"], result["matched_entries"])]
     elif payload.get("action") in _BG_DELETE_ACTIONS:
-        result = store.resolve_entry(target, payload.get("old_text") or "", payload["action"])
+        old_text = payload.get("old_text") or ""
+        if payload["action"] == "patch":
+            result = store.patch(target, old_text, payload.get("content") or "", preview_only=True)
+        else:
+            result = store.resolve_entry(target, old_text, payload["action"])
         if result.get("success"):
             payload["matched_entry"] = result["matched_entry"]
     else:
@@ -147,15 +151,15 @@ def _validate_single_op(store, action, target, content, old_text) -> Optional[st
     if action == "add" and not content:
         FAILURE_CLASS.set("missing_content")
         return tool_error("Content is required for 'add' action.", success=False)
-    if action in ("remove", "patch") and not (old_text or "").strip():
+    if action in ("remove", "patch") and (not isinstance(old_text, str) or not old_text.strip()):
         FAILURE_CLASS.set("missing_old_text")
         return json.dumps({
             "success": False,
             "error": (f"'{action}' needs old_text -- a short unique substring of the entry "
-                      f"to {action}. None was provided. Reissue the {action} with old_text "
+                      f"to {action}. Provide a nonblank string. Reissue the {action} with old_text "
                       f"set to part of one of the current_entries below."),
             "current_entries": store._entries_for(target), "usage": store._usage(target)}, ensure_ascii=False)
-    if action == "patch" and not str(content or "").strip():
+    if action == "patch" and (not isinstance(content, str) or not content.strip()):
         FAILURE_CLASS.set("missing_content")
         return tool_error(f"content (the new text for the old_text span) is required for 'patch' action. "
                           f"{PATCH_DROP_HINT}", success=False)

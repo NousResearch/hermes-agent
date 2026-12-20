@@ -10,8 +10,10 @@ matches a credential **id** in `~/.local/share/opencode/auth.json`. So put the
 key in auth.json and NOTHING sensitive goes in opencode.json. This is more robust
 than `options.apiKey: "{env:...}"` with the var name, because `{env:...}` only resolves
 if the var is exported in the shell OpenCode launches from — and the Actual key
-is typically only in `~/.hermes/.env`, not a shell profile, so the env form
-breaks outside an inheriting terminal.
+is typically only in the active Hermes profile’s `.env` file, not a shell
+profile. Run `hermes config show` (or `hermes -p <profile> config show`)
+and look next to **Secrets** for its path. The env form breaks outside a
+terminal that inherits the variable.
 
 ### 1. Add the credential to auth.json
 

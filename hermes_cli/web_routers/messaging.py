@@ -300,6 +300,8 @@ def _messaging_platform_payload(
 def _platform_payloads(scoped_dir: Optional[Path], entries) -> list[dict[str, Any]]:
     """Payloads for ``entries``; call inside ``_profile_scope`` (load_env honors the
     HERMES_HOME contextvar; the gateway status readers do not, hence the explicit path)."""
+    if not entries:
+        return []  # nothing to describe: no gateway, config or liveness read
     env_on_disk = load_env()
     runtime = read_runtime_status(path=scoped_dir / "gateway_state.json") if scoped_dir is not None else read_runtime_status()
     # A profile served by the multiplexer writes no live record of its own; its adapters live in the
@@ -316,7 +318,8 @@ def _platform_payloads(scoped_dir: Optional[Path], entries) -> list[dict[str, An
     source_values = get_secret_source_values(scoped_dir) if scoped else {}
     source_keys = frozenset(key for key, value in source_values.items() if str(value).strip())
     # One response must agree on liveness and relay policy, even during a restart.
-    # Keep the cache inside the bound profile and preserve each card's error fallback.
+    # Keep the cache inside the bound profile and preserve each card's error fallback: ``cache``
+    # keeps only a successful read, so a failed config read is retried by the next card, as before.
     read_config = cache(load_config if scoped else gateway_config_module.load_gateway_config)
     relay_disabled = frozenset() if scoped else _relay_disabled_platform_ids(read_config)
     gateway_running = resolve_gateway_liveness(

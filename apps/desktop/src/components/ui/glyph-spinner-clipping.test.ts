@@ -30,7 +30,9 @@ describe('glyph spinner clip window', () => {
     const viewport = ruleBody('.glyph-spinner')
 
     expect(parseFloat(GLYPH_SPINNER_FRAME_HEIGHT)).toBeGreaterThan(1.25)
-    expect(viewport).toMatch(new RegExp(`height:\\s*var\\(--glyph-spinner-frame-height, ${GLYPH_SPINNER_FRAME_HEIGHT}\\)`))
+    expect(viewport).toMatch(
+      new RegExp(`height:\\s*var\\(--glyph-spinner-frame-height, ${GLYPH_SPINNER_FRAME_HEIGHT}\\)`)
+    )
     expect(viewport).toMatch(/margin-block:\s*-0\.25em/)
   })
 

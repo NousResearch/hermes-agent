@@ -94,7 +94,8 @@ describe('primary rider hint', () => {
 
   it('forgetPrimaryRiders with a bare local profile does not drop an unrelated remote primary rider or bump state', async () => {
     const { registryBackendScopeKey } = await import('@hermes/shared')
-    const { forgetPrimaryRiders, isPrimaryRider, notePrimaryRider, primaryIdentity } = await import('./gateway-shared-route')
+    const { forgetPrimaryRiders, isPrimaryRider, notePrimaryRider, primaryIdentity } =
+      await import('./gateway-shared-route')
     const { $gatewaySocketStates } = await import('./gateway-socket-states')
     const gw = primary()
     setPrimaryGateway(gw as never, 'default')

@@ -276,7 +276,9 @@ describe('desktop filesystem facade', () => {
 
       // Editing that chat's file saves back to B, under B's save-lock key, never this disk.
       api.mockResolvedValueOnce({ ok: true, path: '/srv/cache/notes.md' })
-      await expect(writeDesktopFileText('/srv/cache/notes.md', 'edited', { sessionId: 'remote-chat' })).resolves.toEqual({
+      await expect(
+        writeDesktopFileText('/srv/cache/notes.md', 'edited', { sessionId: 'remote-chat' })
+      ).resolves.toEqual({
         path: '/srv/cache/notes.md'
       })
       expect(writeTextFile).not.toHaveBeenCalled()
@@ -527,9 +529,7 @@ describe('desktop filesystem facade', () => {
     api.mockImplementationOnce(async () => ({ ok: true, path: '/srv/work/renamed.md' }))
 
     const scope = captureDesktopFsOperationScope()
-    await expect(renameDesktopPath('/srv/work/draft.md', '  renamed.md  ', scope)).resolves.toBe(
-      '/srv/work/renamed.md'
-    )
+    await expect(renameDesktopPath('/srv/work/draft.md', '  renamed.md  ', scope)).resolves.toBe('/srv/work/renamed.md')
 
     expect(api).toHaveBeenCalledWith({
       body: { name: 'renamed.md', path: '/srv/work/draft.md' },
@@ -601,7 +601,9 @@ describe('desktop filesystem facade', () => {
     // and keeps gateway rename enabled.
     api.mockRejectedValueOnce(
       Object.assign(
-        new Error('501: {"code":"atomic_rename_unsupported","detail":"Atomic rename is not supported on this filesystem"}'),
+        new Error(
+          '501: {"code":"atomic_rename_unsupported","detail":"Atomic rename is not supported on this filesystem"}'
+        ),
         { status: 501 }
       )
     )

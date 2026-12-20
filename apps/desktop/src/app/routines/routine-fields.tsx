@@ -20,13 +20,15 @@ interface AgentSelectProps {
   id: string
   value: string
   onChange: (profile: string) => void
+  /** Another machine's agents (routine-host.ts); absent = this machine's. */
+  names?: readonly string[]
 }
 
-/** The agent a new routine belongs to: this machine's agents, by their display names. */
-export function AgentSelect({ id, onChange, value }: AgentSelectProps) {
+/** The agent a new routine belongs to: the machine's agents, by their display names. */
+export function AgentSelect({ id, names: hostNames, onChange, value }: AgentSelectProps) {
   const profiles = useStore($profiles)
   const agentLabel = useAgentLabel()
-  const names = profiles.map(profile => profile.name)
+  const names = hostNames ? [...hostNames] : profiles.map(profile => profile.name)
   // A routine's agent the list does not know yet still shows by its name.
   const listed = names.includes(value) ? names : [value, ...names]
 
@@ -170,6 +172,8 @@ function ScheduleDetail({ pick, set }: { pick: SchedulePick; set: (patch: Partia
 
 interface DeliveryFieldProps {
   profile: string
+  /** The machine it runs on (routine-host.ts): null is the source's. */
+  connectionId: null | string
   source: RoutineSource
   value: string
   onChange: (deliver: string) => void
@@ -177,14 +181,14 @@ interface DeliveryFieldProps {
 
 /** Send results to: the agent's own chat and the messaging channels its machine has connected,
  *  as checkboxes. Nothing checked keeps today's save-only behaviour: every run is kept in Runs. */
-export function DeliveryField({ onChange, profile, source, value }: DeliveryFieldProps) {
+export function DeliveryField({ connectionId, onChange, profile, source, value }: DeliveryFieldProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
-  const scope = source.createScope(profile)
+  const scope = source.createScope(profile, connectionId)
 
   const targets = useQuery({
-    queryKey: ['cron-delivery-targets', source.connectionId ?? '', profile],
+    queryKey: ['cron-delivery-targets', connectionId ?? source.connectionId ?? '', profile],
     queryFn: () => getOwnerCronDeliveryTargets(scope)
   })
 

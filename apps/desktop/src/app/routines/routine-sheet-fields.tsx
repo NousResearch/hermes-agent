@@ -17,6 +17,7 @@ import { SettingsDisclosure } from '../settings/settings-card'
 
 import { MODEL_DEFAULT, type RoutineDraft } from './routine-draft'
 import { AgentSelect } from './routine-fields'
+import { hostModelsQuery } from './routine-host'
 import { useAgentLabel } from './routine-parts'
 import { useRoutinesCopy } from './routines-copy'
 
@@ -45,16 +46,18 @@ interface AgentFieldProps {
   /** Editing: the agent shows, but a routine never moves to another agent. */
   locked: boolean
   onChange: (profile: string) => void
+  /** Another machine's agents, when the routine runs there. */
+  names?: readonly string[]
 }
 
-export function AgentField({ locked, onChange, profile }: AgentFieldProps) {
+export function AgentField({ locked, names, onChange, profile }: AgentFieldProps) {
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
 
   if (!locked) {
     return (
       <Field htmlFor="routine-agent" label={copy.agent}>
-        <AgentSelect id="routine-agent" onChange={onChange} value={profile} />
+        <AgentSelect id="routine-agent" names={names} onChange={onChange} value={profile} />
       </Field>
     )
   }
@@ -135,7 +138,14 @@ export function AdvancedFields({ draft, routineId, scriptOnly, set }: AdvancedFi
   return (
     <SettingsDisclosure className="routines-advanced-disclosure" title={copy.advanced}>
       <div className="routines-advanced">
-        {!scriptOnly && <ModelField onChange={model => set({ model })} value={draft.model} />}
+        {!scriptOnly && (
+          <ModelField
+            connectionId={draft.connectionId}
+            onChange={model => set({ model })}
+            profile={draft.profile}
+            value={draft.model}
+          />
+        )}
         <Field
           htmlFor="routine-catch-up"
           label={
@@ -199,14 +209,23 @@ export function AdvancedFields({ draft, routineId, scriptOnly, set }: AdvancedFi
   )
 }
 
+interface ModelFieldProps {
+  /** The machine the routine runs on: null is this one; another lists its agent's own models. */
+  connectionId: null | string
+  profile: string
+  value: string
+  onChange: (value: string) => void
+}
+
 /** Advanced › Model: the configured providers' available models, as the chat picker offers them. */
-function ModelField({ onChange, value }: { onChange: (value: string) => void; value: string }) {
+function ModelField({ connectionId, onChange, profile, value }: ModelFieldProps) {
   const copy = useRoutinesCopy()
 
-  const options = useQuery({
-    queryKey: ['model-options', 'global'],
-    queryFn: () => requestModelOptions({})
-  })
+  const options = useQuery(
+    connectionId === null
+      ? { queryKey: ['model-options', 'global'], queryFn: () => requestModelOptions({}) }
+      : hostModelsQuery(connectionId, profile)
+  )
 
   const providers = (options.data?.providers ?? []).filter(
     provider => provider.authenticated !== false && (provider.models ?? []).length > 0
@@ -219,7 +238,7 @@ function ModelField({ onChange, value }: { onChange: (value: string) => void; va
 
   return (
     <Field htmlFor="routine-model" label={copy.model}>
-      <Select onValueChange={onChange} value={value}>
+      <Select key={JSON.stringify([connectionId, profile])} onValueChange={onChange} value={value}>
         <SelectTrigger id="routine-model">
           <SelectValue />
         </SelectTrigger>

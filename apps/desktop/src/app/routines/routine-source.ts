@@ -33,8 +33,9 @@ export interface RoutineSource {
   connectionId: null | string
   /** Owner scope for a call about `job` (its agent, on this source's machine). */
   scopeFor: (job: CronJob) => CronOwnerScope
-  /** Owner scope for creating a routine in `profile`. */
-  createScope: (profile: string) => CronOwnerScope
+  /** Owner scope for creating a routine in `profile`, on another machine when `connectionId` names
+   *  one (routine-host.ts). */
+  createScope: (profile: string, connectionId?: null | string) => CronOwnerScope
   refresh: () => Promise<void>
   /** Run a change, then re-read. Check isCurrent after an await before dispatching a write.
    * A stale scope or replaced owner suppresses the result, errors and follow-up refresh. */
@@ -117,7 +118,7 @@ function useWindowRoutineSource(): RoutineSource {
 
   return {
     connectionId: null,
-    createScope: profile => ({ profile }),
+    createScope: (profile, connectionId) => (connectionId ? { connectionId, profile } : { profile }),
     error: storeFailed ? (failure.error ?? new Error(t.cron.failedLoad)) : null,
     jobs,
     loading: !hasSnapshot && !storeFailed && jobs.length === 0,

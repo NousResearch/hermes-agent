@@ -23,6 +23,10 @@ interface RoutineSheetFooterProps {
   draft: RoutineDraft
   source: RoutineSource
   saving: boolean
+  /** The machine chosen under Run on lacks something, or has not answered yet (routine-host.ts). */
+  blocked: boolean
+  /** Saving makes a paused copy on another machine instead of changing this routine. */
+  copying: boolean
   /** The fields are showing. Until a new routine has a start (Blank or a template) there is nothing
    *  to create, and a submit could only fail on fields the sheet has not shown yet. */
   ready: boolean
@@ -54,7 +58,7 @@ export function RoutineSheetFooter(props: RoutineSheetFooterProps) {
   )
 }
 
-function CreateFooter({ draft, onSavePaused, pausedOnly, ready, saving, source }: RoutineSheetFooterProps) {
+function CreateFooter({ blocked, draft, onSavePaused, pausedOnly, ready, saving, source }: RoutineSheetFooterProps) {
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
   const now = Date.now()
@@ -79,7 +83,7 @@ function CreateFooter({ draft, onSavePaused, pausedOnly, ready, saving, source }
             disabled={saving}
             onClick={() => {
               closeRoutineSheet()
-              startSimplifiedAgentSession({ connectionId: source.connectionId, profile: draft.profile })
+              startSimplifiedAgentSession({ connectionId: draft.connectionId ?? source.connectionId, profile: draft.profile })
               seedChatDraft(copy.askInChatPrompt)
             }}
             type="button"
@@ -91,13 +95,13 @@ function CreateFooter({ draft, onSavePaused, pausedOnly, ready, saving, source }
           {/* After a paused attempt, even implicit submission must retry paused, never arm a second copy. */}
           {!pausedOnly && (
             <Tip label={copy.savePausedHint}>
-              <Button disabled={!ready || saving} onClick={onSavePaused} type="button" variant="secondary">
+              <Button disabled={!ready || saving || blocked} onClick={onSavePaused} type="button" variant="secondary">
                 <Codicon name="debug-pause" />
                 {copy.savePaused}
               </Button>
             </Tip>
           )}
-          <Button disabled={!ready} form={ROUTINE_FORM_ID} loading={saving} type="submit">
+          <Button disabled={!ready || blocked} form={ROUTINE_FORM_ID} loading={saving} type="submit">
             {pausedOnly ? copy.savePaused : t.cron.createAction}
           </Button>
         </span>
@@ -106,7 +110,7 @@ function CreateFooter({ draft, onSavePaused, pausedOnly, ready, saving, source }
   )
 }
 
-function EditFooter({ onConfirmDelete, saving }: RoutineSheetFooterProps) {
+function EditFooter({ blocked, copying, onConfirmDelete, saving }: RoutineSheetFooterProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
 
@@ -120,8 +124,8 @@ function EditFooter({ onConfirmDelete, saving }: RoutineSheetFooterProps) {
           <Button disabled={saving} onClick={closeRoutineSheet} type="button" variant="ghost">
             {t.common.cancel}
           </Button>
-          <Button form={ROUTINE_FORM_ID} loading={saving} type="submit">
-            {copy.saveRoutine}
+          <Button disabled={blocked} form={ROUTINE_FORM_ID} loading={saving} type="submit">
+            {copying ? copy.copyPaused : copy.saveRoutine}
           </Button>
         </span>
       </div>

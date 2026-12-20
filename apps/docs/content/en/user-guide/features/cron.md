@@ -447,6 +447,42 @@ Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.
 
+### Choosing the machine a routine runs on (Desktop)
+
+When the Desktop app is signed in to more than one machine (see
+[Desktop connections](../multi-connection-desktop.md)), the routine sheet on the Routines page shows
+**Run on**: the machine the page is showing, plus every other machine the app is already signed in
+to that answers and has an agent. A machine waiting on a sign-in is not offered. With one machine,
+the field is not shown and nothing changes.
+
+Choosing another machine checks the routine against that machine and the agent it will run as
+there, before anything is saved:
+
+- **Model**: a model picked under Advanced must be offered by that agent's signed-in providers.
+  Advanced › Model lists that agent's own models.
+- **Skills**: a template's skills must be installed there.
+- **Send results to**: each channel must have a home target there; the list shows that machine's
+  channels.
+
+Each gap is listed under the field with the one change that corrects it (use the agent's model
+there, run without the missing skills, stop sending to that channel), and **Create** and
+**Save paused** stay disabled until every gap is corrected, while the machine is being checked,
+and when it cannot be checked (with **Retry**). The new routine is created on that machine and appears in its Routines list;
+the toast says where it went.
+
+**Editing never moves a routine.** Picking another machine while editing turns **Save** into
+**Make paused copy**: it creates a separate routine there, created paused through the same request
+as **Save paused** (see above), and leaves the original unchanged. If the answer is lost, saving
+again retries the same copy on the same machine rather than making a second one; Run on is locked
+until the sheet closes. Resume the copy on that machine when it is ready. A copy carries the
+instruction, schedule, channels, model, skills, run limit, missed-run choice, toolset limits and
+time zone; nothing secret travels with it. What only this machine has is never carried over or
+dropped silently:
+
+- A routine that runs a **script** stored on its machine is not offered elsewhere.
+- A routine with a working folder (`workdir`) or that reads other routines' results
+  (`context_from`) lists that as a gap; **Copy without them** is the explicit choice to drop them.
+
 ## Agent-managed scheduling (cron jobs that manage cron jobs)
 
 By default, agents launched *by* the scheduler cannot use the `cronjob_manage` tool —

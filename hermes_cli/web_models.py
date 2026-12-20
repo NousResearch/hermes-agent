@@ -396,6 +396,10 @@ class CronJobCreate(BaseModel):
     schedule: str
     name: str = ""
     deliver: str = "local"
+    # Where failed runs are reported (deliver grammar); omitted = wherever results go.
+    failure_deliver: Optional[str] = None
+    # Per-job reasoning effort pin; omitted = the agent's own.
+    reasoning_effort: Optional[str] = None
     # Finite repeat count (runs N times then completes); None = unlimited. Accepts the
     # same user-facing strings the CLI accepts ('forever'/'once'/'3'). Normalization and
     # validation happen in cron.jobs.create_job via normalize_repeat_value — the shared

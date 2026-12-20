@@ -201,12 +201,17 @@ def is_self_uninstall_doc(finding: Finding, line: str) -> bool:
 # ``/etc/passwd`` in a traversal probe, a fake ``sk-`` key in a redaction corpus) to prove the
 # plugin rejects them. They are still scanned — ``from .tests import evil`` would run — but a
 # finding there steps down once, so a fixture cannot hard-block and a string-only fixture is
-# a note. A root-level test dir (``tests/``, ``fixtures/``) or the unambiguous dunder names at any
-# depth (``src/__tests__/``), plus test-file naming (``foo.test.js``, ``test_foo.py``, and the
-# plural ``tests_state.py`` / ``state_tests.py`` a single-module plugin uses when it has no
-# ``tests/`` dir); a nested ``src/spec/handler.py`` is runtime code and gets no cap.
+# a note. A root-level test dir (``tests/``, ``fixtures/``, ``spec/``), ``test/``/``tests/`` or
+# the unambiguous dunder names at any depth (``src/__tests__/``, ``skills/foo/scripts/test/``),
+# eval-pack ``cases/*.json(l)`` fixture data under an eval corpus dir, plus test-file naming
+# (``foo.test.js``, ``test_foo.py``, and the plural ``tests_state.py`` / ``state_tests.py`` a
+# single-module plugin uses when it has no ``tests/`` dir); a nested ``src/spec/handler.py`` is
+# runtime code and gets no cap, and agent instruction files (``SKILL.md``, ``after-install.md``)
+# never qualify even inside a test directory.
 TEST_TREE_DIRS = {"tests", "test", "testing", "spec", "specs", "fixtures"}
-_TEST_DIRS_ANY_DEPTH = {"__tests__", "__fixtures__", "__mocks__"}
+_TEST_DIRS_ANY_DEPTH = {"test", "tests", "__tests__", "__fixtures__", "__mocks__"}
+_EVAL_CORPUS_DIRS = {"eval", "evals", "eval-packs", "eval_packs"}
+_EVAL_CASE_SUFFIXES = {".json", ".jsonl"}
 _TEST_FILE_NAME = re.compile(r"^(?:tests?_[^/]*|[^/]*_tests?\.[^./]+|[^/]*\.(?:test|spec)\.[^./]+)$", re.IGNORECASE)
 
 
@@ -276,11 +281,24 @@ def is_inert_fixture_line(finding: Finding, line: str, is_code: bool, rel_path: 
     return not non_literal_exec and all(quoted_data(h) for h in hits)
 
 
+def _is_eval_pack_case_fixture(p: Path) -> bool:
+    if p.suffix.lower() not in _EVAL_CASE_SUFFIXES:
+        return False
+    dirs = [part.lower() for part in p.parts[:-1]]
+    return any(
+        part == "cases" and any(parent in _EVAL_CORPUS_DIRS for parent in dirs[:i])
+        for i, part in enumerate(dirs)
+    )
+
+
 def is_test_tree(rel_path: str) -> bool:
     p = Path(rel_path)
+    if p.name.lower() in _AGENT_INSTRUCTION_FILES:
+        return False
     return (
         (len(p.parts) > 1 and p.parts[0].lower() in TEST_TREE_DIRS)
         or any(part.lower() in _TEST_DIRS_ANY_DEPTH for part in p.parts[:-1])
+        or _is_eval_pack_case_fixture(p)
         or _TEST_FILE_NAME.match(p.name) is not None
     )
 

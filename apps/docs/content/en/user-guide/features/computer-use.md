@@ -61,9 +61,12 @@ Program inputs use the foreground by default, so they can move focus or the
 pointer. Binding a window requests permission to raise it. Regular chats keep
 both individual actions (background first) and the notebook. An explicit
 background request stays in the background; Hermes never escalates it silently.
-Dedicated local computer-use sessions request one observation per cell instead
-of waiting for a window change after each input. Mixed chats, connected devices
-and the shared macOS daemon retain the driver’s timing. An explicit
+You don't need a special launch flag. In a regular chat, Hermes loads the
+computer-use tool on demand and can use the same notebook alongside other tools.
+Local sessions with notebook support skip the driver's window-change wait after
+each input, including individual inputs. Check the fresh observation after each
+cell and allow for loading screens. Connected devices and the shared macOS
+daemon retain their own timing. An explicit
 `CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS` takes precedence.
 
 On supported installations `computer_use` can run short JavaScript programs.

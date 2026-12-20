@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 SK = (
@@ -194,6 +196,7 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertTrue(result["success"], result)
         self.assertEqual(target.read_text(), "second")
 
+    @pytest.mark.platforms("linux", "macos", "windows")
     def test_alias_preflight_tracks_new_skills_and_display_transfers(self):
         from pathlib import Path
 

@@ -698,6 +698,92 @@ interface Group {
   raw?: string
 }
 
+const toolGroupBlocks = (group: Group, open: boolean, t: Theme) => {
+  // The section header lists one concatenated line per tool (call + a compacted
+  // result); each row toggles its full Args/Result block. `chrome` rows carry
+  // non-string content (the live "analyzing tool output…" spinner) and stay visible.
+  const infoRows = group.details.filter(detail => typeof detail.content === 'string')
+  const chromeRows = group.details.filter(detail => typeof detail.content !== 'string')
+  const info = group.raw ?? infoRows.map(detail => String(detail.content)).join('\n')
+  const expandedRows: DetailRow[] = open
+    ? group.raw
+      ? [{ color: t.color.muted, content: group.raw, dimColor: true, key: `${group.key}-block` }]
+      : infoRows
+    : []
+
+  return { expandable: info.length > 0, info, rowOpen: open, visibleRows: [...expandedRows, ...chromeRows] }
+}
+
+type ThinkingStrings = ReturnType<typeof useT>['chatBits']['thinking']
+
+const buildTrailGroups = (trail: string[], t: Theme, T: ThinkingStrings) => {
+  const groups: Group[] = []
+  const meta: DetailRow[] = []
+  const pushDetail = (row: DetailRow) => (groups.at(-1)?.details ?? meta).push(row)
+
+  for (const [i, line] of trail.entries()) {
+    const parsed = parseToolTrailResultLine(line)
+
+    if (parsed) {
+      groups.push({
+        color: parsed.mark === '✗' ? t.color.error : t.color.text,
+        content: parsed.call,
+        details: [],
+        key: `tr-${i}`,
+        label: parsed.call,
+        raw: parsed.raw || undefined
+      })
+
+      if (parsed.detail) {
+        pushDetail({
+          color: parsed.mark === '✗' ? t.color.error : t.color.muted,
+          content: parsed.detail,
+          dimColor: parsed.mark !== '✗',
+          key: `tr-${i}-d`
+        })
+      }
+
+      continue
+    }
+
+    if (line.startsWith('drafting ')) {
+      const label = toolTrailLabel(line.slice(9).replace(/…$/, '').trim())
+
+      groups.push({
+        color: t.color.text,
+        content: label,
+        details: [{ color: t.color.muted, content: T.drafting, dimColor: true, key: `tr-${i}-d` }],
+        key: `tr-${i}`,
+        label
+      })
+
+      continue
+    }
+
+    // The trail line is a fixed marker the store emits; only its display is localized.
+    if (line === 'analyzing tool output…') {
+      pushDetail({
+        color: t.color.muted,
+        dimColor: true,
+        key: `tr-${i}`,
+        content: groups.length ? (
+          <>
+            <Spinner color={t.color.accent} variant="think" /> {T.analyzingToolOutput}
+          </>
+        ) : (
+          T.analyzingToolOutput
+        )
+      })
+
+      continue
+    }
+
+    meta.push({ color: t.color.muted, content: line, dimColor: true, key: `tr-${i}` })
+  }
+
+  return { groups, meta }
+}
+
 export const ToolTrail = memo(function ToolTrail({
   busy = false,
   commandOverride = false,
@@ -852,69 +938,7 @@ export const ToolTrail = memo(function ToolTrail({
 
   // ── Build groups + meta ────────────────────────────────────────
 
-  const groups: Group[] = []
-  const meta: DetailRow[] = []
-  const pushDetail = (row: DetailRow) => (groups.at(-1)?.details ?? meta).push(row)
-
-  for (const [i, line] of trail.entries()) {
-    const parsed = parseToolTrailResultLine(line)
-
-    if (parsed) {
-      groups.push({
-        color: parsed.mark === '✗' ? t.color.error : t.color.text,
-        content: parsed.call,
-        details: [],
-        key: `tr-${i}`,
-        label: parsed.call,
-        raw: parsed.raw || undefined
-      })
-
-      if (parsed.detail) {
-        pushDetail({
-          color: parsed.mark === '✗' ? t.color.error : t.color.muted,
-          content: parsed.detail,
-          dimColor: parsed.mark !== '✗',
-          key: `tr-${i}-d`
-        })
-      }
-
-      continue
-    }
-
-    if (line.startsWith('drafting ')) {
-      const label = toolTrailLabel(line.slice(9).replace(/…$/, '').trim())
-
-      groups.push({
-        color: t.color.text,
-        content: label,
-        details: [{ color: t.color.muted, content: T.drafting, dimColor: true, key: `tr-${i}-d` }],
-        key: `tr-${i}`,
-        label
-      })
-
-      continue
-    }
-
-    // The trail line is a fixed marker the store emits; only its display is localized.
-    if (line === 'analyzing tool output…') {
-      pushDetail({
-        color: t.color.muted,
-        dimColor: true,
-        key: `tr-${i}`,
-        content: groups.length ? (
-          <>
-            <Spinner color={t.color.accent} variant="think" /> {T.analyzingToolOutput}
-          </>
-        ) : (
-          T.analyzingToolOutput
-        )
-      })
-
-      continue
-    }
-
-    meta.push({ color: t.color.muted, content: line, dimColor: true, key: `tr-${i}` })
-  }
+  const { groups, meta } = buildTrailGroups(trail, t, T)
 
   for (const tool of tools) {
     // A bridged call names its inner calls; anything else is still name + preview.
@@ -1149,23 +1173,11 @@ export const ToolTrail = memo(function ToolTrail({
             // while it's still in-flight and before any subagent has
             // registered — so users can open the live monitor immediately.
             const isDelegateGroup = group.label.startsWith('Delegate Task')
-            // Two layers. The section header lists one concatenated line per tool
-            // (call + a compacted result); each of those rows then toggles its own
-            // full Args/Result block. `chrome` rows carry non-string content (the
-            // live "analyzing tool output…" spinner) and stay visible either way.
-            const infoRows = group.details.filter(detail => typeof detail.content === 'string')
-            const chromeRows = group.details.filter(detail => typeof detail.content !== 'string')
-            const info = group.raw ?? infoRows.map(detail => String(detail.content)).join('\n')
-            const expandable = info.length > 0
-            const rowOpen = Boolean(openRows[group.key])
-
-            const expandedRows = rowOpen
-              ? group.raw
-                ? [{ color: t.color.muted, content: group.raw, dimColor: true, key: `${group.key}-block` }]
-                : infoRows
-              : []
-
-            const visibleRows = [...expandedRows, ...chromeRows]
+            const { expandable, info, rowOpen, visibleRows } = toolGroupBlocks(
+              group,
+              Boolean(openRows[group.key]),
+              t
+            )
 
             return (
               <Box flexDirection="column" key={group.key}>

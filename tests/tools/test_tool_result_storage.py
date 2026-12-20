@@ -28,6 +28,7 @@ from tools.results import (
     get_spillover_dir,
     maybe_persist_tool_result,
     pageable_archive_text,
+    write_pruned_original,
 )
 
 # ── generate_preview ──────────────────────────────────────────────────
@@ -667,10 +668,11 @@ class TestPageableText:
                 assert sep and body == text
                 assert trailer.endswith(end) and json.loads(trailer[:-len(end)]) == extras
 
-    @pytest.mark.parametrize("value", ["see <mcp-result-metadata> for details", "\n\n<mcp-result-metadata>\n"])
+    @pytest.mark.parametrize("value", ["see <mcp-result-metadata> for details", "\n\n<mcp-result-metadata>\n",
+                                       "\u2028<mcp-result-metadata>\u2028"])
     def test_json_mentioning_mcp_tag_stays_parseable(self, value):
         report = {"label": value, "rows": list(range(11000))}
-        text = json.dumps(report, indent=1)
+        text = json.dumps(report, indent=1, ensure_ascii=False)
         page = _pageable_text(json.dumps({"result": text}))
         assert json.loads(page.content) == report
         assert page.content == text and not page.preview_lead
@@ -724,6 +726,23 @@ class TestMcpEnvelopeSpillover:
         preview = result.split("Preview (first", 1)[1]
         assert "# Research guide" in preview
         assert "\\n" not in preview
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r", "\u2028", "\x85"])
+    def test_archive_read_distinguishes_quoted_trailer(self, newline):
+        from tools.builtin.files.tool import read_file_tool
+
+        actual = json.dumps({"result": "row α", "structuredContent": {"status": "pass"}})
+        quote = _pageable_text(actual).content.replace("\n", newline)
+        literal = json.dumps({"result": quote})
+        pages = []
+        for i, raw in enumerate((actual, literal)):
+            path, _ = write_pruned_original(raw, "report", "mcp__test__report", str(i))
+            with open(path, "rb") as archive:
+                assert archive.read() == raw.encode()
+            pages.append(json.loads(read_file_tool(path, task_id="archive_quote"))["content"])
+        assert pages[0] != pages[1]
+        assert "Only the final" in pages[1] and "Only the final" not in pages[0]
+        assert _pageable_text(literal).text == quote
 
     def test_quoted_boundary_explained_in_preview_and_pruned_view(self):
         report = "body line\n" * 5000

@@ -28,10 +28,13 @@ def test_no_implicit_paid_route(subscription):
 
 def test_declared_backup_owns_child_model_and_endpoint(subscription):
     backup = {"provider": "custom", "model": "backup", "base_url": "http://127.0.0.1:9555/v1", "api_key": "local"}
-    config = {**subscription, "fallback_providers": [backup]}
+    unavailable = {"provider": "deepseek", "model": "unkeyed", "base_url": "https://api.deepseek.com/v1"}
+    config = {**subscription, "fallback_providers": [unavailable, backup]}
     runtime, entry = resolve_runtime_with_fallback(config, requested=subscription["provider"])
     assert entry and entry["model"] == backup["model"]
     child = _resolve_delegation_credentials(config, None)
+    assert _resolve_delegation_credentials({**config, "base_url": "https://example.invalid/v1",
+                                             "api_mode": "anthropic_messages"}, None) == child
     assert child["model"] == backup["model"]
     for key in ("provider", "base_url", "api_key"):
         assert child[key] == runtime[key] == backup[key]

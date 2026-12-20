@@ -20,6 +20,7 @@ from typing import Any, Iterator, Mapping, Optional
 from agent.delegation_provider import (
     RESERVED_TASK_PARAMETERS, ROUTE_KEYS, DelegationProvider, DelegationRouteError,
 )
+from hermes_cli.fallback_config import get_fallback_chain
 from agent.subagents.config import _resolve_delegation_credentials
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -213,11 +214,11 @@ def _profile_route(home: Path) -> TaskRoute:
         cfg = load_config_readonly() or {}
         request = _profile_model_request(cfg)
         try:
-            rt, backup = resolve_runtime_with_fallback({"fallback_providers": cfg.get("fallback_providers")}, **request)
+            rt, backup = resolve_runtime_with_fallback(cfg, **request)
         except Exception as exc:
             raise DelegationRouteError(f"Profile at {home} has no usable model provider: {exc}") from exc
         model = backup["model"] if backup else request["target_model"] or rt.get("model") or None
-        fallback = cfg.get("fallback_providers")
+        fallback = get_fallback_chain(cfg)
     # A named custom provider resolves to provider "custom": keep its name as the identity (as delegation.provider
     # does) so two named providers sharing one URL never lease each other's pool.
     requested = str(rt.get("requested_provider") or "").strip()
@@ -231,7 +232,7 @@ def _profile_route(home: Path) -> TaskRoute:
         rt.get("api_key") or "no-key-required", rt.get("api_mode"), dict(rt.get("request_overrides") or {}),
         command=rt.get("command"), args=list(rt.get("args") or []),
     )
-    return TaskRoute(creds, {"fallback_providers": fallback if isinstance(fallback, list) else []},
+    return TaskRoute(creds, {"fallback_providers": fallback},
                      ResolvedReasoning(resolve_reasoning_config(cfg, model or "")), home)
 
 

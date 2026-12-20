@@ -4163,10 +4163,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return asyncio.create_task(self._keep_typing(event.source.chat_id, **kwargs))
 
     async def _extract_response_content(self, response: str, event: MessageEvent, session_key: str,
-                                        *, cleanup=None) -> _ExtractedResponse:
+                                        *, is_ephemeral_response: bool = False, cleanup=None) -> _ExtractedResponse:
         """Split MEDIA tags and URLs; deliver files only from explicit ``MEDIA:`` tags — bare local
         paths merely mentioned in prose are never attached. Recover text if extraction leaves nothing
-        to send."""
+        to send. ``is_ephemeral_response`` is retained for caller compatibility; it no longer gates
+        anything in this method."""
         force_document = "[[as_document]]" in response
         pre_extract = response
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).

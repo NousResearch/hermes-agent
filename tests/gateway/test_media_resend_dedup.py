@@ -17,8 +17,9 @@ sibling):
 * Streaming (``GatewayRunner._deliver_media_from_response``): same filter
   removed — that rescan is explicit-only by design (#20834), so anything
   it finds is a deliberate attachment request.
-* Bare local file paths (auto-detected, not explicit) KEEP the history
-  dedup on the non-streaming path, and the suppression is now logged.
+* Bare local file paths (auto-detected, not explicit) are NEVER delivered on the
+  non-streaming path — prose mention is not a delivery intent; use explicit
+  ``MEDIA:`` tags instead.
 """
 
 import asyncio

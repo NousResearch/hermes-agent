@@ -1266,18 +1266,22 @@ def _apply_pending_switch_at_settle(sid: str, session: dict, *, profile_bound: b
     ``prompt.submit`` or idle ``config.set`` can race ``agent.switch_model()``, and so any
     intermediate ``session.info`` emitted mid-commit still carries ``running=True`` until
     ``_emit_settled_session_info`` publishes the authoritative settled tuple. Compute-host sessions
-    keep their stash so the next turn frame crosses into the child process.
+    keep their stash so the next turn frame crosses into the child process. Skip sessions marked
+    ``_closing`` or ``_finalized`` to avoid switching an agent during or after teardown.
     """
     if (session.get("_compute_host_active") or session.get("_closing")
             or session.get("_finalized") or not session.get("pending_model_switch")
             or session.get("agent") is None):
         return
-    scope = (
-        contextlib.nullcontext()
-        if profile_bound or not session.get("profile_home")
-        else _session_profile_runtime_scope(session))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
-    with scope:
-        _apply_pending_model_switch(sid, session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    try:
+        scope = (
+            contextlib.nullcontext()
+            if profile_bound or not session.get("profile_home")
+            else _session_profile_runtime_scope(session))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        with scope:
+            _apply_pending_model_switch(sid, session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    except Exception:
+        logger.exception("Failed to apply pending model switch while settling session %s", sid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 def _post_turn_housekeeping(sid: str, session: dict, st: _TurnRun) -> None:

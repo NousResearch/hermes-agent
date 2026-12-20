@@ -270,8 +270,6 @@ def _set_model(rid, params, key, value, session):
         with _session_profile_runtime_scope(session):
             result = _apply_model_switch(sid, session, value, confirm_expensive_model=confirmed,
                                          parsed_flags=parsed_flags)
-        if not result.get("confirm_required") and session.pop("pending_model_switch", None) is not None:
-            _emit_session_info_for_session(sid, session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         if failed_agent_init and not result.get("confirm_required"):
             _restart_completed_failed_agent_build(sid, session, failed_ready)
             if init_err := _cfgset_await_agent(session, rid):

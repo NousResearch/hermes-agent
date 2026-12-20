@@ -253,6 +253,14 @@ def _expensive_model_confirm(result, current_base_url: str, current_api_key, age
     return {"value": result.new_model, "warning": msg, "confirm_required": True, "confirm_message": msg}
 
 
+def _emit_model_switch_info(sid: str, session: dict) -> None:
+    """A failed UI refresh must not interrupt a committed switch or report it as dropped."""
+    try:
+        _emit_session_info(sid, session)
+    except Exception:
+        logger.exception("Failed to refresh model switch info for session %s", sid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+
 def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: str, snapshot):
     """Swap the live agent in place, then restart/persist/mark/announce; a failed swap aborts. The transcript
     claim is held for the whole commit (the marker writes the chat's transcript), so the idle reaper cannot
@@ -279,7 +287,7 @@ def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: 
         _persist_live_session_runtime(session)
         _persist_live_session_system_prompt(session)
         _append_model_switch_marker(session, model=result.new_model, provider=result.target_provider)
-        _emit_session_info(sid, session)
+        _emit_model_switch_info(sid, session)
         if snapshot is not None:
             session["one_turn_model_restore"] = snapshot
         else:
@@ -401,7 +409,7 @@ def _reset_session_model_override(sid: str, session: dict) -> dict:
                 confirm_expensive_model=True, pin_session_override=False, persist_override=False,
                 count_switch=False)
         _persist_live_session_runtime(session)
-    _emit_session_info(sid, session)
+    _emit_model_switch_info(sid, session)
     shown = model or getattr(agent, "model", "") or t("gateway.shared.unknown_value")
     return {"value": shown, "warning": t("gateway.model.reset_done" if had_override else "gateway.model.reset_none",
                                          model=shown),
@@ -433,7 +441,7 @@ def _apply_switch_reasoning(sid: str, session, agent, effort: str, *, persist_gl
         session["create_reasoning_override"] = parsed
     if agent is not None:
         _persist_live_session_runtime(session)
-        _emit_session_info(sid, session)  # the switch's own emit predates the effort change
+        _emit_model_switch_info(sid, session)  # the switch's own emit predates the effort change
 
 
 def _sync_bot_capabilities(sid: str, session: dict) -> None:

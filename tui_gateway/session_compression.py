@@ -189,7 +189,7 @@ def _sync_agent_compression_with_config(sid: str, session: dict) -> None:
 
 def _apply_pending_model_switch(sid: str, session: dict) -> None:
     """Apply a model switch queued (``session["pending_model_switch"]``) while a turn was running. Runs on
-    the TURN thread at turn start — nothing in flight — so the in-place swap (client rebuild) is safe. A
+    the turn thread at turn start or settle, when no model call is in flight and the in-place swap is safe. A
     failed switch keeps the current model and never blocks the turn.
 
     A dropped pick is a warning notice, not an ``error``: clients paint ``error`` as a failed turn
@@ -214,10 +214,13 @@ def _apply_pending_model_switch(sid: str, session: dict) -> None:
     except Exception as e:
         logger.warning("Queued model switch to %s failed for session %s: %s", model, sid, e)
         text = f"Could not switch model: {e}"
-    _emit("notification.show", sid, {
-        "text": text.rstrip(), "level": "warn", "kind": "ttl", "ttl_ms": 12000,
-        "key": "model_switch.dropped", "id": "model_switch.dropped"})
-    _emit_session_info(sid, session)
+    try:
+        _emit("notification.show", sid, {
+            "text": text.rstrip(), "level": "warn", "kind": "ttl", "ttl_ms": 12000,
+            "key": "model_switch.dropped", "id": "model_switch.dropped"})
+    except Exception:
+        logger.exception("Failed to notify session %s of dropped model switch", sid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    _emit_model_switch_info(sid, session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 class CompressionLockHeld(Exception):

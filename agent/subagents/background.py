@@ -509,6 +509,29 @@ def _note_reoffers(home: str, lost: list, now: float) -> None:
         len(lost), ", ".join(lost))
 
 
+_clean_sweep_stamps: dict[str, tuple[Any, ...]] = {}
+_CLEAN_SWEEP_FUTURE_S = 10**9
+
+
+def _ledger_db_stamp(home_dir: Path) -> tuple[Any, ...] | None:
+    """Stat stamp for ``state.db`` and ``state.db-wal``; None if unreadable or racily fresh."""
+    from utils import mtime_is_racy
+    db_path = home_dir / "state.db"
+    parts: list[Any] = []
+    for path in (db_path, db_path.with_name(f"{db_path.name}-wal")):
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            parts.append(None)
+            continue
+        except OSError:
+            return None
+        if mtime_is_racy(st.st_mtime_ns):
+            return None
+        parts.append((st.st_ino, st.st_size, st.st_mtime_ns))
+    return tuple(parts)
+
+
 def sweep_orphaned_completions(target_queue, *, now: Optional[float] = None) -> int:
     """Re-offer this home's pending completions that no live in-memory copy will deliver (#97202, #140718).
 
@@ -535,12 +558,42 @@ def sweep_orphaned_completions(target_queue, *, now: Optional[float] = None) -> 
     alive = _owner_liveness()
     if alive is None or not _ledger_exists():
         return 0  # never create a ledger just to sweep it
-    recover_abandoned_delegations()
+    explicit_now = now is not None
     now = time.time() if now is None else now
-    home = hermes_home_key(get_hermes_home())
+    home_dir = Path(get_hermes_home())
+    home = hermes_home_key(home_dir)
+    # orphan_sweep_clean_stamp: opening _ledger_reader() + _ledger() runs ~178 SQL PRAGMA/schema
+    # queries per profile even when completely idle (92 profiles x 2/min = ~16k SQL queries/30s).
+    # Skip unchanged stores whose last sweep saw zero inflight and zero pending rows.
+    stamp = None if explicit_now else _ledger_db_stamp(home_dir)
+    if stamp is not None:
+        with _orphan_lock:
+            if _clean_sweep_stamps.get(home) == stamp:
+                return 0
+    has_inflight = False
+    candidates: tuple[Any, ...] = ()
+    has_any_pending = False
+    with _ledger_reader() as reader:
+        coord = reader.coordination
+        has_inflight = bool(coord.list_inflight_subagents() or coord.list_inflight_delegations())
+        candidates = coord.list_orphan_completions(now=now)
+        if not candidates and not explicit_now:
+            has_any_pending = bool(coord.list_orphan_completions(now=now + _CLEAN_SWEEP_FUTURE_S))
+        else:
+            has_any_pending = bool(candidates)
+    if has_inflight:
+        recover_abandoned_delegations()
+    if not candidates:
+        if not has_inflight and not has_any_pending and stamp is not None:
+            after_stamp = _ledger_db_stamp(home_dir)
+            if after_stamp == stamp:
+                with _orphan_lock:
+                    _clean_sweep_stamps[home] = stamp
+        return 0
     from terminal_backends.process_registry import process_registry
     live = _queued_completion_ids(target_queue, process_registry.completion_queue)
     with _orphan_lock:
+        _clean_sweep_stamps.pop(home, None)
         offered = frozenset(delegation_id for key, delegation_id in _offered if key == home)
     with _DB_LOCK, _ledger() as store:
         # Owners are probed and lost copies judged between the candidate read and the sweep's write; the store

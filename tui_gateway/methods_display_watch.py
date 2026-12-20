@@ -89,7 +89,10 @@ def _poll_runtime_files() -> None:
         sd = home / "bot-desktop"
         token = set_hermes_home_override(home)
         try:
-            mark = (_mtime(sd / "env"), _mtime(sd / "launcher.pid"), _bd_runtime._launcher_pid() is not None)
+            launcher_mtime = _mtime(sd / "launcher.pid")
+            # lease_watcher_short_circuit: skip _launcher_pid() file/proc reads when launcher.pid is absent.
+            alive = launcher_mtime is not None and _bd_runtime._launcher_pid() is not None
+            mark = (_mtime(sd / "env"), launcher_mtime, alive)
             first = key not in _runtime_marks
             if _runtime_marks.get(key) == mark:
                 continue
@@ -170,7 +173,7 @@ def _ensure_lease_watcher() -> None:
                 _poll_runtime_files()
             except Exception:
                 logger.debug("lease watcher poll failed", exc_info=True)
-            time.sleep(_LEASE_POLL_S)
+            time.sleep(2.0 if len(_watched_lease_homes()) > 8 else _LEASE_POLL_S)
     threading.Thread(target=_loop, name="hermes-lease-watcher", daemon=True).start()
 
 

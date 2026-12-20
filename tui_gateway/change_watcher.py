@@ -1031,10 +1031,23 @@ def _update_probe_backoff(event: str, base_interval: float, elapsed: float, *, c
     _change_backoff[event] = max(base_interval, cost_floor, idle_next)
 
 
+# multi_profile_watch_floor: on large multiplexed fleets (>8 served homes), scanning every
+# profile's config/DB/skin every 0.5s burns ~15-20% CPU and contends for the GIL with
+# session.resume and control RPCs. Floor those fleet-wide polls at 2.0s while keeping 0.5s
+# responsiveness on single/small installs.
+_MULTI_PROFILE_THRESHOLD = 8
+_MULTI_PROFILE_FLOOR_S = 2.0
+
+
+def _multi_profile_floor(interval: float) -> float:
+    return max(interval, _MULTI_PROFILE_FLOOR_S) if len(_served_profile_homes) > _MULTI_PROFILE_THRESHOLD else interval
+
+
 def _due_watch_interval(event: str, interval: float) -> float:
+    base = _multi_profile_floor(interval)
     if event not in _change_checked_at:
-        return interval
-    return max(interval, _change_backoff.get(event, interval))
+        return base
+    return max(base, _change_backoff.get(event, base))
 
 
 def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_fn, *, clock) -> None:
@@ -1088,10 +1101,14 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
         _broadcast_global_event(event, payload)
 
 
+_last_approval_mode_poll_at = 0.0
+
+
 def _broadcast_watched_changes(now: float | None = None) -> None:
     """One pass: recompute due signatures, broadcast events whose signature moved.
     First sighting seeds silently so a gateway boot never fires a refresh storm. *now* pins the
     clock for the whole pass (same due/backoff rules as the live ``time.monotonic()`` loop)."""
+    global _last_approval_mode_poll_at
     clock = time.monotonic if now is None else (lambda: now)
     for event, (interval, sig_fn, payload_fn, *diff_slot) in _CHANGE_WATCHES.items():
         check_now = clock()
@@ -1101,6 +1118,10 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
         _process_watch_event(
             event, interval, sig_fn, payload_fn, diff_slot[0] if diff_slot else None, clock=clock,
         )
+    poll_now = clock()
+    if poll_now - _last_approval_mode_poll_at < _multi_profile_floor(0.5):
+        return
+    _last_approval_mode_poll_at = poll_now
     with contextlib.suppress(Exception):  # health: allow BLE001 -- a failed poll must never end the watcher thread
         _push_approval_mode_changes()
 
@@ -1132,13 +1153,20 @@ def _ensure_skin_watcher() -> None:
         _change_sigs["model_catalog.changed"] = _model_catalog_sig()
     _note_skin_broadcast()  # seed the baseline so only a real change repaints
 
+    last_fleet_side_poll = 0.0
+
     def _loop() -> None:
+        nonlocal last_fleet_side_poll
         while True:
             time.sleep(0.5)
-            # A failed skin pass or wake must never end this thread: every push (skin, sessions,
-            # groups...) runs on it.
-            with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
-                _broadcast_skin_if_changed()
+            now = time.monotonic()
+            fleet_due = now - last_fleet_side_poll >= _multi_profile_floor(0.5)
+            if fleet_due:
+                last_fleet_side_poll = now
+                # A failed skin pass or wake must never end this thread: every push (skin, sessions,
+                # groups...) runs on it.
+                with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
+                    _broadcast_skin_if_changed()
             _broadcast_watched_changes()
             with contextlib.suppress(Exception):  # health: allow BLE001 -- the driver's own idle poll still runs
                 _wake_room_drivers()

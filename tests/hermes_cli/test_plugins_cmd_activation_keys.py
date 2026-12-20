@@ -297,6 +297,24 @@ def test_alias_gap_disable_legacy_copy_keeps_catalog_plugin_listed(left_core_cop
     assert _lists() == ({"google-meet"}, {"google_meet"})
 
 
+def test_alias_gap_disable_catalog_plugin_clears_legacy_key_matching_keyed_identity(left_core_copy_plugins):
+    """While ``keyed_identity("google-meet", ...)`` includes ``google_meet``, disabling
+    ``google-meet`` clears ``google_meet`` from ``plugins.enabled`` so ``gate_manifest``
+    reports "disabled via config" instead of flagging ``google-meet`` in both lists.
+    """
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": ["google-meet", "google_meet"], "disabled": []}
+    save_config(cfg)
+
+    plugins_cmd._set_plugin_enabled("google-meet", enable=False)
+
+    enabled, disabled = _lists()
+    assert (enabled, disabled) == (set(), {"google-meet"})
+    manifests = {manifest.key: manifest for manifest in collect_directory_manifests()}
+    gate = gate_manifest(manifests["google-meet"], disabled, enabled, keys=set(manifests))
+    assert gate.action == "placeholder" and gate.error == "disabled via config"
+
+
 def test_disable_bundled_platform_by_manifest_name_gates_the_loader(home):
     """`hermes plugins disable photon-platform` must produce a key the loader's gate matches; the
     CLI wrote ``platforms/photon`` while discovery keyed the adapter ``photon-platform``."""

@@ -791,6 +791,11 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     }
 
     if (message.role === 'tool') {
+      // A hidden row's tool results are hidden with the rest of its turn.
+      if (message.display_kind === 'hidden') {
+        return
+      }
+
       if (isTodoToolName(message.tool_name) && !pairedTodoResult(message)) {
         queueTools(message, [storedToolMessagePart(message, index)])
 
@@ -893,6 +898,14 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
           toolPartFromStoredCall(call, callIndex, message.timestamp, message.tool_call_labels)
         )
       )
+    }
+
+    // A hidden row draws nothing — including the reasoning and tool calls stored
+    // with it (a muted notification turn, a background wake, a host that hides
+    // its prompt). transcriptContent() drops its text; drop the rest here so the
+    // transcript cannot end in a bare reasoning block.
+    if (message.display_kind === 'hidden') {
+      parts.length = 0
     }
 
     stampSourceRow(parts, message, rowId)

@@ -87,6 +87,8 @@ def test_verify_searches_post_action_rows_in_disposable_js_not_just_preview():
     rows[0]["description"] = "confirmed"
     rows[0]["value"] = "Done"
     assert verify("confirmed Done")["count"] == 1
+    assert verify("^saved$", "gi")["matches"] == [matches[0]]
+    assert verify("^Cancel$")["count"] == 12
     assert verify("missing")["matches"] == []
     assert verify("(")["error"]
     rows[0]["label"] = "a" * 90 + "!"

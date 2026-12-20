@@ -30,11 +30,7 @@ def inventory(backend: ComputerUseBackend) -> list[dict]:
 # the same memory and wall-time limits as planning, not on the driver thread.
 _VERIFY = """
 const re = new RegExp(state.pattern, state.flags);
-const hits = [];
-elements.forEach((row, i) => {
-    if (`${row.role} ${row.label}`.search(re) >= 0) hits.push(i);
-});
-emit(hits);
+emit(find(re).map(row => row.index));
 """
 
 
@@ -46,9 +42,9 @@ def _match(row: dict) -> list:
 def _verify(elements: list[dict], pattern: tuple[str, str]) -> dict:
     if not elements:
         return {"error": "No fresh AX rows"}
-    # Match the notebook's find() fields; only indices come back from JS.
-    rows = [{"role": e["role"], "label": " ".join(str(e.get(k) or "") for k in ("label", "description", "value"))}
-            for e in elements]
+    # Use find() itself; report positions, not potentially sparse driver IDs.
+    rows = [{"index": i, **{k: e[k] for k in ("role", "label", "description", "value") if k in e}}
+            for i, e in enumerate(elements)]
     try:
         _, _, output = program.evaluate(_VERIFY, rows, {"pattern": pattern[0], "flags": pattern[1]})
     except ValueError as exc:

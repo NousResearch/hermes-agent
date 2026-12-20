@@ -463,7 +463,7 @@ describe('GPT-Live results handed over while it is reading', () => {
       userSays('Actually, swap Paris for Rome.', 3_000, 3_500)
     })
 
-    return { append: (delta: string) => { text += delta }, onSubmit, said, userSays }
+    return { settle: () => { text = ''; hook.rerender({ busy: false }) }, append: (delta: string) => { text += delta }, onSubmit, said, userSays }
   }
 
   it('keeps new stream chunks held when the first of two pending corrections expires', async () => {
@@ -472,7 +472,7 @@ describe('GPT-Live results handed over while it is reading', () => {
 
       return false
     }).mockImplementationOnce(() => new Promise<boolean>(() => {}))
-    const { append, onSubmit, said, userSays } = await busyReading(onAside)
+    const { append, onSubmit, said, settle, userSays } = await busyReading(onAside)
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_000)
@@ -486,8 +486,11 @@ describe('GPT-Live results handed over while it is reading', () => {
     expect(onSubmit).toHaveBeenCalledOnce()
     expect(said()).toEqual(['First up is Paris.'])
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(said()[0]).toBe('First up is Paris.')
+    settle()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
     expect(onSubmit).toHaveBeenCalledTimes(2)
-    expect(said()).toEqual(['First up is Paris.'])
   })
 
   it.each([false, true])('holds the busy reply until aside refusal (intervening status: %s)', async status => {
@@ -496,7 +499,7 @@ describe('GPT-Live results handed over while it is reading', () => {
 
       return false
     })
-    const { onSubmit, said, userSays } = await busyReading(onAside)
+    const { onSubmit, said, settle, userSays } = await busyReading(onAside)
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000)
@@ -508,8 +511,11 @@ describe('GPT-Live results handed over while it is reading', () => {
     expect(onAside).toHaveBeenCalledOnce()
     expect(said()).toEqual(['First up is Paris.'])
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(said()[0]).toBe('First up is Paris.')
+    settle()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
     expect(onSubmit).toHaveBeenCalledTimes(2)
-    expect(said()).toEqual(['First up is Paris.'])
   })
 
   it('holds a queued reading through the last correction fragment and the aside decision', async () => {
@@ -572,10 +578,11 @@ describe('GPT-Live results handed over while it is reading', () => {
     }
     session.speak(reason === 'delegation' ? 'd2' : 'd1', 'Fresh.')
     await vi.advanceTimersByTimeAsync(200)
-    expect(said()).toEqual(['First.', 'Fresh.'])
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(said()).toEqual(reason === 'delegation' ? ['First.', 'Old.', 'Fresh.'] : ['First.', 'Fresh.'])
   })
 
-  it('a newer request drops text queued for an older one, even with no words over the reading', async () => {
+  it('a new delegation preserves commentary already queued for the previous answer', async () => {
     vi.useFakeTimers()
     const { delegates, sent, session, voiceSays } = await connected()
 
@@ -588,7 +595,8 @@ describe('GPT-Live results handed over while it is reading', () => {
     await vi.advanceTimersByTimeAsync(3_000)
 
     expect(sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)).toEqual([
-      'Paris reaches 11 degrees.'
+      'Paris reaches 11 degrees.',
+      'Madrid reaches 12 degrees.'
     ])
   })
 

@@ -1,0 +1,18 @@
+name: perplexity
+repo: https://github.com/ExploringAI/hermes-perplexity-subscription
+sha: 93fe4958348009126cec8f86e7508e53dce56188
+description: "Unofficial Perplexity Computer subscription model provider through the official Perplexity CLI (external-process auth, no API key, no bundled binaries)."
+maintainer: ExploringAI
+tier: community
+category: models
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/ExploringAI/hermes-perplexity-subscription#readme
+version: "1.2.1"
+title: Perplexity (subscription)
+readme: true
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

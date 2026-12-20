@@ -78,8 +78,12 @@ class _ToolCallAccumulator:
             raw_idx = 0
             if len(self._active_slot_by_idx) == 1:
                 only_index, slot = next(iter(self._active_slot_by_idx.items()))
-                if only_index != 0 and (not tc_id or not self._starts_new_call(tc_delta, slot)):
-                    return slot
+                if only_index != 0:
+                    # An ID-less delta may supply the first name late. Once
+                    # named, respect call boundaries even without a new ID.
+                    late_name = not tc_id and not self.acc[slot]["function"]["name"]
+                    if late_name or not self._starts_new_call(tc_delta, slot):
+                        return slot
 
         slot = self._active_slot_by_idx.setdefault(raw_idx, raw_idx)
         previous_id = self.acc.get(slot, {}).get("id")

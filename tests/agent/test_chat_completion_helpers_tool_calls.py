@@ -50,6 +50,20 @@ def test_indexless_fragments_continue_a_lone_nonzero_call():
     ]
 
 
+def test_indexless_names_without_ids_split_only_at_call_boundaries():
+    for name, args in (("terminal", '{"command":"pwd"}'), ("read_file", '{"path":"other"}')):
+        acc = _ToolCallAccumulator()
+        acc.feed(SimpleNamespace(index=4, id="a", function=SimpleNamespace(arguments='{"pa')))
+        # The first name can arrive late and repeat while arguments are open.
+        acc.feed(SimpleNamespace(function=SimpleNamespace(name="read_file", arguments='th":"')))
+        acc.feed(SimpleNamespace(function=SimpleNamespace(name="read_file", arguments='notes"}')))
+        acc.feed(SimpleNamespace(function=SimpleNamespace(name=name, arguments=args)))
+        assert [e["function"] for e in acc.materialize().values()] == [
+            {"name": "read_file", "arguments": '{"path":"notes"}'},
+            {"name": name, "arguments": args},
+        ]
+
+
 def test_indexless_repeated_ids_resume_their_own_slots_without_redirecting_indexed_tails():
     # A and B can share a raw index, but an ID-only continuation of A must not
     # steal the next explicitly indexed fragment of B.

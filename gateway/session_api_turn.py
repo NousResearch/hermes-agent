@@ -2,7 +2,7 @@
 import asyncio
 import contextvars
 from contextvars import ContextVar
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 import hmac
 import json
@@ -47,6 +47,195 @@ class AdmissionQueued(AuthorityRefusal):
 def api_settings(authority, ref):
     saved = authority_persistence(authority).state_meta.get(_SETTINGS_PREFIX + ref.session_id)
     return json.loads(saved) if saved else {}
+
+
+def _clean_route_str(val) -> str:
+    return val.strip() if isinstance(val, str) and val.strip() else ''
+
+
+def _apply_route_layer(
+    current: tuple[str, str | None, str | None, str | None],
+    *,
+    model: str = '',
+    provider: str = '',
+    base_url: str = '',
+    api_mode: str = '',
+    fallback_route: tuple[str | None, str | None, str | None] | None = None,
+) -> tuple[str, str | None, str | None, str | None]:
+    """Overlay one route layer without leaking stale ``base_url`` / ``api_mode`` across providers."""
+    cur_model, cur_provider, cur_base_url, cur_api_mode = current
+    next_model = model or cur_model
+    if provider:
+        if provider != cur_provider:
+            return next_model, provider, base_url or None, api_mode or None
+        return next_model, cur_provider, base_url or cur_base_url, api_mode or cur_api_mode
+    if fallback_route is not None and model and model != cur_model:
+        fb_provider, fb_base_url, fb_api_mode = fallback_route
+        return next_model, fb_provider, base_url or fb_base_url, api_mode or fb_api_mode
+    return next_model, cur_provider, base_url or cur_base_url, api_mode or cur_api_mode
+
+
+def _api_settings_layer(settings: dict, *, locked: bool = False) -> tuple[str, str, str, str]:
+    """Extract ``(model, provider, base_url, api_mode)`` from stored ``gateway.api.settings.v1``."""
+    raw_route = settings.get('route')
+    route = raw_route if isinstance(raw_route, dict) else None
+    raw_req_rt = settings.get('requested_runtime')
+    req_rt = raw_req_rt if isinstance(raw_req_rt, dict) else {}
+    req_provider = _clean_route_str(settings.get('requested_provider'))
+    if route is not None:
+        # When a model_routes alias matched, ``requested_model`` is the alias name, not a model id.
+        return (
+            _clean_route_str(route.get('model')),
+            req_provider or _clean_route_str(route.get('provider')) or _clean_route_str(req_rt.get('provider')),
+            _clean_route_str(route.get('base_url')),
+            _clean_route_str(route.get('api_mode')),
+        )
+    model = (
+        ('' if locked else _clean_route_str(settings.get('session_model')))
+        or _clean_route_str(settings.get('requested_model'))
+        or _clean_route_str(req_rt.get('model'))
+    )
+    provider = req_provider or _clean_route_str(req_rt.get('provider'))
+    return model, provider, '', ''
+
+
+def _persisted_api_row_layer(authority, ref, live) -> tuple[str, str, str, str]:
+    """Read the active lineage segment's persisted ``sessions.model`` and its matching runtime route.
+
+    Top-level ``model_config.model`` / ``provider`` keys are skipped because they can stay stale
+    after a model switch; only ``gateway_runtime`` or ``_context_route`` matching ``row.model``
+    is trusted.
+    """
+    session_id = ref.session_id if ref is not None else getattr(live.source, 'chat_id', None)
+    if not session_id:
+        return '', '', '', ''
+    store = authority_persistence(authority)
+    lineage = getattr(store, 'lineage', None)
+    target_id = (lineage.tip(session_id) or session_id) if lineage is not None else session_id
+    row = store.sessions.get(target_id)
+    if row is None and target_id != session_id:
+        row = store.sessions.get(session_id)
+    if row is None:
+        return '', '', '', ''
+    row_model = _clean_route_str(getattr(row, 'model', None))
+    if not row_model:
+        return '', '', '', ''
+    mc = getattr(row, 'model_config', None)
+    if isinstance(mc, str):
+        try:
+            mc = json.loads(mc)
+        except ValueError:
+            mc = {}
+    if isinstance(mc, dict):
+        for key in ('gateway_runtime', '_context_route'):
+            sub = mc.get(key)
+            if isinstance(sub, dict) and _clean_route_str(sub.get('model')) == row_model:
+                return (
+                    row_model,
+                    _clean_route_str(sub.get('provider')),
+                    _clean_route_str(sub.get('base_url')),
+                    _clean_route_str(sub.get('api_mode')),
+                )
+    return row_model, '', '', ''
+
+
+def api_route_info(authority, ref, live, *, reasoning_override=None, tier_override=None):
+    """``model``, ``provider`` and effort fields an idle ``api_server`` session resolves.
+
+    Mirrors ``APIServerAdapter._select_agent_runtime``: confirmed runtime lock > active per-session
+    ``/model`` override > persisted session row (``sessions.model`` with its matching
+    ``model_config.gateway_runtime`` or ``_context_route``) > ``gateway.api.settings.v1`` >
+    ``config.yaml`` defaults.
+    """
+    from gateway.run import _load_gateway_config, _resolve_gateway_model
+    from gateway.session_authorities import owner_scope
+    from gateway.session_local import _resolved_provider_identity, effort_fields
+
+    scope = owner_scope(authority) if hasattr(authority, 'profile_id') else nullcontext()
+    with scope:
+        return _api_route_info_in_scope(
+            authority, ref, live,
+            load_config=_load_gateway_config,
+            resolve_model=_resolve_gateway_model,
+            resolve_provider=_resolved_provider_identity,
+            effort_fields=effort_fields,
+            reasoning_override=reasoning_override,
+            tier_override=tier_override,
+        )
+
+
+def _api_route_info_in_scope(
+    authority, ref, live, *, load_config, resolve_model, resolve_provider, effort_fields,
+    reasoning_override=None, tier_override=None,
+):
+    runner = authority.runner
+    config = load_config()
+    block = config.get('model')
+    block = block if isinstance(block, dict) else {}
+    default_route = (
+        _clean_route_str(block.get('provider')) or None,
+        _clean_route_str(block.get('base_url')) or None,
+        _clean_route_str(block.get('api_mode')) or None,
+    )
+    resolved = (resolve_model(config), *default_route)
+
+    settings = api_settings(authority, ref) if ref is not None else {}
+    settings = settings if isinstance(settings, dict) else {}
+    locked = bool(settings.get('confirmed_runtime_lock'))
+    override = None
+    if not locked:
+        get_override = getattr(runner, '_session_model_override', None)
+        session_store = getattr(runner, 'session_store', None)
+        raw_override = (get_override(live.route) if callable(get_override) else None) or (
+            session_store.get_model_override(live.route)
+            if session_store is not None and hasattr(session_store, 'get_model_override') else None
+        )
+        override = raw_override if isinstance(raw_override, dict) and raw_override else None
+
+    if locked:
+        s_model, s_provider, s_base_url, s_api_mode = _api_settings_layer(settings, locked=True)
+        resolved = _apply_route_layer(
+            resolved, model=s_model, provider=s_provider, base_url=s_base_url, api_mode=s_api_mode,
+        )
+    elif override is not None:
+        resolved = _apply_route_layer(
+            resolved,
+            model=_clean_route_str(override.get('model')),
+            provider=_clean_route_str(override.get('provider')),
+            base_url=_clean_route_str(override.get('base_url')),
+            api_mode=_clean_route_str(override.get('api_mode')),
+        )
+    else:
+        s_model, s_provider, s_base_url, s_api_mode = _api_settings_layer(settings)
+        resolved = _apply_route_layer(
+            resolved, model=s_model, provider=s_provider, base_url=s_base_url, api_mode=s_api_mode,
+        )
+        r_model, r_provider, r_base_url, r_api_mode = _persisted_api_row_layer(authority, ref, live)
+        resolved = _apply_route_layer(
+            resolved, model=r_model, provider=r_provider, base_url=r_base_url, api_mode=r_api_mode,
+            fallback_route=default_route,
+        )
+
+    model, provider, base_url, api_mode = resolved
+    resolved_provider = resolve_provider(provider, None, base_url, model, config=config)
+    if tier_override is not None:
+        if not model:
+            return {'model': model, 'provider': resolved_provider}
+        reasoning = None
+        tier = tier_override or ''
+    else:
+        if reasoning_override is not None:
+            reasoning = reasoning_override
+        else:
+            reasoning_fn = getattr(runner, '_resolve_session_reasoning_config', None)
+            reasoning = reasoning_fn(source=live.source, session_key=live.route, model=model) if callable(reasoning_fn) else None
+        tier_fn = getattr(runner, '_resolve_session_service_tier', None)
+        tier = tier_fn(source=live.source, session_key=live.route) if callable(tier_fn) else None
+    return {
+        'model': model,
+        'provider': resolved_provider,
+        **effort_fields(reasoning, tier, model, provider or resolved_provider, base_url, api_mode),
+    }
 
 
 def check_api_turn(authority, ref, payload):

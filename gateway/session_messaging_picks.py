@@ -50,7 +50,13 @@ async def _pick_model(authority, owner, live, payload, row):
     ctx.read_config()
     if is_model_reset(payload):  # the chat's own `/model reset`: its override goes, its reply is the note
         note = await runner._handle_model_reset(None, ctx)
-        return {'model': (await asyncio.to_thread(messaging_route_info, runner, live))['model'], 'note': note}
+        from gateway.config import Platform
+        if live.source.platform == Platform.API_SERVER:
+            from gateway.session_api_turn import api_route_info
+            reset_model = (await asyncio.to_thread(api_route_info, authority, owner, live))['model']
+        else:
+            reset_model = (await asyncio.to_thread(messaging_route_info, runner, live))['model']
+        return {'model': reset_model, 'note': note}
     # After a restart the chat's saved provider/base_url is only on disk: resolve against it, not
     # config.yaml's provider, or the record step overwrites it (as run_turn_prepare rehydrates).
     runner._rehydrate_session_model_override(live.route)

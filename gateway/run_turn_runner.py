@@ -1680,13 +1680,18 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:
             user_device_bridge.release_turn(device_token)
+            settled_agent = (ctx.agent_holder[0] if ctx.agent_holder else None) or agent
             if local_sinks is not None:
                 from gateway import local_viewer_events
                 local_viewer_events.restore(agent, local_sinks)
                 from gateway.session_usage import publish_usage
                 publish_usage(self, agent, record=True)  # turn end: the final API call's counters
+            if local_sinks is not None or (
+                getattr(ctx.source, "platform", None) == Platform.API_SERVER
+                and self._approval_owner is not None
+            ):
                 from gateway.session_local_inventory import publish_settled_info
-                publish_settled_info(self, agent)
+                publish_settled_info(self, settled_agent)
         persisted_turn = _persisted_turn(agent, agent_history, result, compressions)
         self._finish_stream_consumer(result, agent_history, stream_consumer)
         if _finite_viewer_turn() and getattr(agent, "_codex_session", None) is not None:

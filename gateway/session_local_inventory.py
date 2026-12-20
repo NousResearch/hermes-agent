@@ -442,7 +442,9 @@ def publish_settled_info(turn, agent) -> None:
                 except Exception:
                     logger.debug("one-turn agent cache drop failed", exc_info=True)
         ref = SessionRef(authority.profile_id, session_id)
-        info = {**agent_inventory(agent), **local_session_info(authority, ref)}
+        local_info = (local_session_info(authority, ref) if one_turn
+                      else local_session_info(authority, ref, agent=agent))
+        info = {**agent_inventory(agent), **local_info}
         if one_turn and live is not None:
             try:
                 runner = getattr(authority, "runner", None) or turn._runner

@@ -77,6 +77,7 @@ from hermes_cli.gateway_bundled_env import systemd_env_line as _systemd_env_line
 from hermes_cli.gateway_ld_library_path import durable_ld_library_path
 from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, account_identity, account_ids, render_systemd_unit, resolved_unit_account, unit_service_user, unknown_group
 from hermes_cli.gateway_restart_watcher import watcher_source
+from hermes_cli.gateway_windows_unelevated import deciding_restart_elevation
 logger = logging.getLogger(__name__)
 
 # Shared ``subprocess.run`` kwargs for text-mode probes (stdout/stderr captured, decode-tolerant).
@@ -5246,6 +5247,7 @@ def _restart_all_as_host(owner, system: bool, detach: bool = False, owe_online_n
     run_gateway(verbose=0, replace=True)
 
 
+@deciding_restart_elevation  # Windows: the replacement keeps only the replaced gateway's chosen elevation
 def _cmd_restart(args):
     _refuse_from_inside_gateway("restart", "restart loops")
     from hermes_cli.gateway_profile_lifecycle import profile_lifecycle
@@ -5264,8 +5266,6 @@ def _cmd_restart(args):
         return
     if not restart_all and _dispatch_via_service_manager_if_s6("restart"):
         return
-    from hermes_cli.gateway_windows_unelevated import decide_cli_restart
-    decide_cli_restart(args)  # Windows: the replacement keeps only the replaced gateway's chosen elevation
     if restart_all:
         _restart_all(system, getattr(args, "detach", False))
         return

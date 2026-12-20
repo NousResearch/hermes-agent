@@ -26,6 +26,7 @@ normal, detached-without-flag or unreadable one is never promoted.
 from __future__ import annotations
 
 import ctypes
+import functools
 import os
 import subprocess
 import sys
@@ -75,7 +76,7 @@ _elevation_kept = False
 #: it to the desktop's normal token even in the foreground, None (unset) the gateway's own rule.
 _keep_requested: ContextVar[bool | None] = ContextVar("hermes_keep_elevation", default=None)
 
-#: Gateways ``hermes update`` stopped that had chosen elevation (``remember_kept_elevation``).
+#: Replaced gateways that had chosen elevation (``remember_kept_elevation``, ``replacement_argv``).
 _kept_at_pause: set[int] = set()
 
 
@@ -108,21 +109,36 @@ def chose_elevation(*, elevated: bool | None, argv, environ) -> bool:
     return environ is not None and {k.upper(): v for k, v in environ.items()}.get("HERMES_GATEWAY_DETACHED") != "1"
 
 
-def target_keeps_elevation(pid: int | None) -> bool:
-    """``chose_elevation`` for the live gateway *pid*, read from its token, argv and environment."""
-    if sys.platform != "win32" or not pid:
-        return False
-    from hermes_cli.gateway import _capture_gateway_argv
-
+def _live_runtime(pid: int) -> tuple[list[str] | None, dict | None]:
+    """``(argv, environ)`` of live process *pid* when it hosts a gateway runtime: ``gateway run``,
+    or the restart command running its manual fallback's gateway in-process. None parts when
+    unreadable (gone, denied, invalid) or not a gateway runtime."""
     try:
         import psutil
     except ImportError:
-        return False
+        return None, None
+    from gateway.status import looks_like_gateway_runtime_command_line
+
     try:
-        environ = psutil.Process(pid).environ()
-    except (psutil.Error, OSError):  # gone or denied: unknown keeps nothing
-        environ = None
-    return chose_elevation(elevated=pid_elevated(pid), argv=_capture_gateway_argv(pid), environ=environ)
+        process = psutil.Process(pid)
+        argv = [str(arg) for arg in process.cmdline() or []]
+    except (psutil.Error, OSError, ValueError):
+        return None, None
+    if not looks_like_gateway_runtime_command_line(" ".join(argv)):
+        return None, None
+    try:
+        return argv, dict(process.environ())
+    except (psutil.Error, OSError, ValueError):
+        return argv, None
+
+
+def target_keeps_elevation(pid: int | None) -> bool:
+    """``chose_elevation`` for the live gateway *pid* (never this process), read from its token,
+    argv and environment."""
+    if sys.platform != "win32" or not pid or pid == os.getpid():
+        return False
+    argv, environ = _live_runtime(pid)
+    return argv is not None and chose_elevation(elevated=pid_elevated(pid), argv=argv, environ=environ)
 
 
 def caller_chose_elevation() -> bool:
@@ -143,19 +159,29 @@ def live_restart_keeps_elevation(live_pids: list[int]) -> bool:
     return target_keeps_elevation(live_pids[0]) if live_pids else bool(_keep_requested.get())
 
 
-def decide_cli_restart(args) -> None:
-    """``hermes gateway restart`` on Windows: fix the replacement's elevation before anything stops,
-    for every route this command takes (service restart, ``--all``, the manual fallback)."""
-    if sys.platform != "win32":
-        return
+def _cli_restart_decision(args) -> bool:
     from gateway.status import get_running_pid
     from hermes_cli import gateway as gw
 
     owner = gw._host_multiplexer_for_all_verb() if getattr(args, "all", False) else None
     pids = [owner.pid] if owner else [p for p in (get_running_pid(), *gw.find_gateway_pids(
-        all_profiles=bool(getattr(args, "all", False)))) if p]
-    _keep_requested.set(bool(getattr(args, "keep_elevation", False)) or caller_chose_elevation())
-    _keep_requested.set(live_restart_keeps_elevation(pids))
+        all_profiles=bool(getattr(args, "all", False)))) if p and p != os.getpid()]
+    if pids:
+        return target_keeps_elevation(pids[0])
+    return bool(getattr(args, "keep_elevation", False)) or caller_chose_elevation()
+
+
+def deciding_restart_elevation(command):
+    """Wrap the restart command: on Windows fix the replacement's elevation before anything stops,
+    for every route it takes (service restart, ``--all``, the manual fallback), and drop the
+    decision when the command returns."""
+    @functools.wraps(command)
+    def run(args):
+        if sys.platform != "win32":
+            return command(args)
+        with keeping_elevation(_cli_restart_decision(args)):
+            return command(args)
+    return run
 
 
 def remember_kept_elevation(pids) -> None:
@@ -172,8 +198,9 @@ def replacement_argv(old_pid: int, run_argv: list[str]) -> list[str]:
     if sys.platform != "win32":
         return run_argv
     argv = [arg for arg in run_argv if arg != KEEP_ELEVATION_FLAG]
-    kept = old_pid in _kept_at_pause or target_keeps_elevation(old_pid)
-    return [*argv, KEEP_ELEVATION_FLAG] if kept else argv
+    if old_pid not in _kept_at_pause and target_keeps_elevation(old_pid):
+        _kept_at_pause.add(old_pid)  # the update's readiness check expects the same argv after it exits
+    return [*argv, KEEP_ELEVATION_FLAG] if old_pid in _kept_at_pause else argv
 
 
 def keep_elevation_args() -> list[str]:
@@ -359,6 +386,8 @@ def pid_elevated(pid: int) -> bool | None:
     try:
         facts = _token_facts(k, process)
         return None if facts is None else bool(facts[1])
+    except OSError:  # the token's SID could not be read: unknown
+        return None
     finally:
         k.CloseHandle(process)
 
@@ -372,11 +401,27 @@ def _stdio_log() -> str:
     return str(logs / "gateway-stdio.log")
 
 
+def must_refuse_elevated_run(requested: bool | None, shell: ShellProcess | None) -> bool:
+    """A restart decided this gateway runs normally (*requested* False) but it cannot move to the
+    desktop token: refuse to run rather than promote it. Not when this user's desktop is itself
+    elevated (UAC off, the built-in Administrator without Admin Approval Mode): every window is."""
+    return requested is False and not (shell is not None and shell.same_user and shell.elevated is True)
+
+
+def _refuse_if_known_normal(requested, shell, exit_diag, why: str) -> None:
+    if must_refuse_elevated_run(requested, shell):
+        exit_diag("gateway.elevated_start", shell=repr(shell), outcome=f"refused: would promote a normal gateway ({why})")
+        print(f"✗ Not starting the gateway elevated: the one it replaces ran normally and this one could not "
+              f"move to your desktop's normal token ({why}). Restart it from a normal terminal.",
+              file=sys.stderr, flush=True)
+        sys.exit(1)
+
+
 def exit_if_handed_to_shell(exit_diag) -> None:
     """Relaunch an elevated gateway under the desktop shell's token and exit 0 (the logon task's
     launcher reads 0 as a clean stop) unless its starter chose that token (``chose_elevation``:
     ``--keep-elevation``, or a foreground run); return to run as it is otherwise. A restart command
-    running the gateway in-process decides instead (``decide_cli_restart``), so a failed service
+    running the gateway in-process decides instead (``deciding_restart_elevation``), so a failed service
     restart's fallback never promotes a gateway that ran normally. A kept elevation is remembered for
     ``/restart``. *exit_diag* records the decision in ``logs/gateway-exit-diag.log`` for every
     elevated start, so a gateway that stays elevated says why."""
@@ -397,6 +442,7 @@ def exit_if_handed_to_shell(exit_diag) -> None:
 
     with desktop_shell() as shell:
         if not should_hand_to_shell(own_elevated=True, own_session=_session_of(os.getpid()), shell=shell):
+            _refuse_if_known_normal(requested, shell, exit_diag, "no filtered desktop shell")
             exit_diag("gateway.elevated_start", shell=repr(shell), outcome="runs elevated: no filtered desktop shell")
             return
         argv = [sys.executable, *sys.orig_argv[1:]]
@@ -404,6 +450,7 @@ def exit_if_handed_to_shell(exit_diag) -> None:
             # health: allow PS-P05 -- this same gateway relaunched: its own home and environment
             pid = spawn_as_child_of(shell.handle, argv, cwd=os.getcwd(), env=dict(os.environ), stdio_log=_stdio_log())
         except OSError as exc:
+            _refuse_if_known_normal(requested, None, exit_diag, f"relaunch failed: {exc}")
             exit_diag("gateway.elevated_start", shell=repr(shell), outcome=f"runs elevated: relaunch failed: {exc}")
             return
     exit_diag("gateway.elevated_start", shell=repr(shell), outcome="relaunched unelevated", child_pid=pid)

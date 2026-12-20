@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from hermes_cli.gateway_windows_unelevated import (
-    KEEP_ELEVATION_FLAG, ShellProcess, chose_elevation, should_hand_to_shell)
+    KEEP_ELEVATION_FLAG, ShellProcess, chose_elevation, must_refuse_elevated_run, should_hand_to_shell)
 from tests.waiting import wait_until
 
 
@@ -30,6 +30,18 @@ _DETACHED = {"Hermes_Gateway_Detached": "1"}  # Windows environment names are ca
 ])
 def test_only_an_elevated_gateway_whose_starter_chose_it_keeps_elevation(elevated, argv, environ, expected):
     assert chose_elevation(elevated=elevated, argv=argv, environ=environ) is expected
+
+
+@pytest.mark.parametrize(("requested", "shell", "refused"), [
+    (False, None, True),                                # known normal, no desktop to move to: never promote
+    (False, ShellProcess(10, 1, True, None), True),     # unreadable desktop token
+    (False, ShellProcess(10, 1, False, True), True),    # another account's elevated desktop proves nothing
+    (False, ShellProcess(10, 1, True, True), False),    # this user's desktop is elevated: every window is
+    (None, None, False),                                # no restart decided: the gateway's own rule
+    (True, None, False),                                # the replaced gateway chose elevation
+])
+def test_a_restart_decided_normal_never_runs_elevated(requested, shell, refused):
+    assert must_refuse_elevated_run(requested, shell) is refused
 
 
 def test_the_keep_flag_reaches_the_restart_and_the_respawned_run():

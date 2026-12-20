@@ -1658,6 +1658,9 @@ def _unmapped_ready_filter(entry: dict, taken: set):
     # home through today's sticky ``active_profile`` (a selector-less argv; on Windows any argv), so a host's
     # replacement may read as its recorded home or the root.
     from hermes_constants import get_default_hermes_root
+    from hermes_cli.gateway_windows_unelevated import replacement_argv
+    # The replay's own argv: ``--keep-elevation`` added or dropped exactly as the watcher did.
+    argv = replacement_argv(old, argv)
     tail = (pin_host_profile_selector(argv) if host else argv)[1:]
     if "home" in entry:
         homes: list[str] | None = [str(home)] if home else []

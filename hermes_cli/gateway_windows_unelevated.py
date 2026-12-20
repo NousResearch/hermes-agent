@@ -269,6 +269,10 @@ def adopt_paused_elevation(text: str) -> None:
 def resuming_paused_elevation(token: dict) -> Iterator[None]:
     """While the block relaunches and verifies *token*'s paused gateways, each follows the choice
     this pause recorded for that same ``(pid, creation time)``; anything else is a fresh start."""
+    if not token.get("pause_id") and _resumed_choice.get() is not None:
+        # Inline service rollback: retain the enclosing pause without publishing a partial token.
+        yield
+        return
     recorded = _choice_by_pause.get(str(token.get("pause_id"))) or {}
     choices = {int(pid): recorded[(str(pid), ct)] for pid, ct in _identities(token) if (str(pid), ct) in recorded}
     reset = _resumed_choice.set(choices)
@@ -491,15 +495,8 @@ def _stdio_log() -> str:
     return str(logs / "gateway-stdio.log")
 
 
-def must_refuse_elevated_run(requested: bool | None, shell: ShellProcess | None) -> bool:
-    """A restart decided this gateway runs normally (*requested* False) but it cannot move to the
-    desktop token: refuse to run rather than promote it. Not when this user's desktop is itself
-    elevated (UAC off, the built-in Administrator without Admin Approval Mode): every window is."""
-    return requested is False and not (shell is not None and shell.same_user and shell.elevated is True)
-
-
 def _refuse_if_known_normal(requested, shell, exit_diag, why: str) -> None:
-    if must_refuse_elevated_run(requested, shell):
+    if requested is False:  # A known standard predecessor never permits an elevated replacement.
         exit_diag("gateway.elevated_start", shell=repr(shell), outcome=f"refused: would promote a normal gateway ({why})")
         print(f"✗ Not starting the gateway elevated: the one it replaces ran normally and this one could not "
               f"move to your desktop's normal token ({why}). Restart it from a normal terminal.",

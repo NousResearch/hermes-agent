@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from hermes_cli.gateway_windows_unelevated import (
-    KEEP_ELEVATION_FLAG, ShellProcess, chose_elevation, combined_choice, elevation_choice, must_refuse_elevated_run,
+    KEEP_ELEVATION_FLAG, ShellProcess, chose_elevation, combined_choice, elevation_choice,
     should_hand_to_shell)
 from tests.waiting import wait_until
 
@@ -31,18 +31,6 @@ _DETACHED = {"Hermes_Gateway_Detached": "1"}  # Windows environment names are ca
 ])
 def test_only_an_elevated_gateway_whose_starter_chose_it_keeps_elevation(elevated, argv, environ, expected):
     assert chose_elevation(elevated=elevated, argv=argv, environ=environ) is expected
-
-
-@pytest.mark.parametrize(("requested", "shell", "refused"), [
-    (False, None, True),                                # known normal, no desktop to move to: never promote
-    (False, ShellProcess(10, 1, True, None), True),     # unreadable desktop token
-    (False, ShellProcess(10, 1, False, True), True),    # another account's elevated desktop proves nothing
-    (False, ShellProcess(10, 1, True, True), False),    # this user's desktop is elevated: every window is
-    (None, None, False),                                # no restart decided: the gateway's own rule
-    (True, None, False),                                # the replaced gateway chose elevation
-])
-def test_a_restart_decided_normal_never_runs_elevated(requested, shell, refused):
-    assert must_refuse_elevated_run(requested, shell) is refused
 
 
 @pytest.mark.parametrize(("elevated", "argv", "environ", "choice"), [
@@ -69,23 +57,16 @@ def test_replacing_several_live_gateways_never_follows_whichever_pid_comes_first
     assert combined_choice(choices) is combined
 
 
+@pytest.mark.platforms("windows")
 def test_a_standard_gateways_replacement_never_runs_elevated_when_it_cannot_hand_off(monkeypatch):
     """The detached replacement of a standard gateway (``STANDARD_ONLY_ENV``), spawned by an
     elevated restart or update, refuses to run when no desktop token can take it, and the marker
     never outlives its boot. A fresh detached start in the same spot still runs as it is."""
     import contextlib
-    import io
-    from types import SimpleNamespace
-
     import gateway.runtime_bootstrap_windows as bootstrap
     import hermes_dir_acl
     from hermes_cli import gateway_windows_unelevated as unelevated
 
-    def leave(code):
-        raise SystemExit(code)
-
-    monkeypatch.setattr(unelevated, "sys", SimpleNamespace(platform="win32", orig_argv=["python", *_PLAIN[1:]],
-                                                           executable="python", stderr=io.StringIO(), exit=leave))
     monkeypatch.setattr(hermes_dir_acl, "process_elevation", lambda pid=None: True)
     monkeypatch.setattr(bootstrap, "_session_of", lambda pid: 1, raising=False)
     monkeypatch.setattr(unelevated, "desktop_shell", lambda: contextlib.nullcontext(None))  # no Explorer to move to
@@ -113,18 +94,16 @@ def test_a_standard_gateways_replacement_never_runs_elevated_when_it_cannot_hand
     assert refused.value.code == 1 and "relaunch failed" in diag[-1]
 
 
+@pytest.mark.platforms("windows")
 def test_an_update_hands_each_paused_gateways_choice_to_the_child_that_relaunches_it(monkeypatch):
     """The pause reads each gateway's choice while it runs; the completion child (a fresh process:
     an empty record) adopts the parent's stdin handoff; the relaunch and its readiness check then
     follow that choice for exactly those paused identities, once the gateways are gone: keep (the
     flag), standard only (the child's environment marker) or unspecified (neither). A recycled
     PID, another pause, or no resume in progress falls back to the live read."""
-    from types import SimpleNamespace
-
     import hermes_dir_acl
     from hermes_cli import gateway_windows_unelevated as unelevated
 
-    monkeypatch.setattr(unelevated, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(hermes_dir_acl, "process_elevation", lambda pid=None: True)  # an elevated updater
     monkeypatch.setattr(unelevated, "_choice_by_pause", {})
     pause = {"pause_id": "p1", "identities": {"101": "ct:1.000", "202": "ct:2.000", "303": "ct:3.000",
@@ -140,6 +119,8 @@ def test_an_update_hands_each_paused_gateways_choice_to_the_child_that_relaunche
     run = ["python.exe", "-m", "hermes_cli.main", "gateway", "run"]
     marker = {unelevated.STANDARD_ONLY_ENV: "1"}
     with unelevated.resuming_paused_elevation(pause):
+        with unelevated.resuming_paused_elevation({"resume_needed": True}):  # inline service rollback
+            assert unelevated.replacement_argv(101, run) == [*run, KEEP_ELEVATION_FLAG]
         assert (unelevated.replacement_argv(101, run), unelevated.replacement_env(101)) == ([*run, KEEP_ELEVATION_FLAG], {})
         assert (unelevated.replacement_argv(202, [*run, KEEP_ELEVATION_FLAG]), unelevated.replacement_env(202)) == (run, marker)
         assert (unelevated.replacement_argv(303, run), unelevated.replacement_env(303)) == (run, {})

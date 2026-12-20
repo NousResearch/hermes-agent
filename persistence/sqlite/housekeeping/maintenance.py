@@ -41,7 +41,7 @@ from ..conversation._store.write_guards import _guarded_ids, _write_guards_rejec
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
 from ._retirement import prune_retired_tombstones
-from ._settled_results import compact_settled_results, settled_results_due
+from ._settled_results import MAX_ROWS, compact_settled_results, settled_results_due
 
 __all__ = ["SQLiteSessionMaintenance"]
 
@@ -60,6 +60,13 @@ _SQL_IN_CHUNK = 900
 # and live session turns interleave without hitting SQLITE_BUSY / WriterMutexTimeout.
 logger = logging.getLogger("hermes_state")
 _PRUNE_TX_BATCH = 200
+
+# Settled results compacted per write transaction: a byte budget with a row backstop, so each
+# writer-mutex hold stays brief (bounded JSON work over at most ~_COMPACT_CHUNK_BYTES of stored
+# text, one blob's overshoot at most) and concurrent writers interleave between chunks. The
+# per-tick total stays MAX_ROWS — chunks split the hold, never grow the tick's budget.
+_COMPACT_CHUNK_ROWS = 8
+_COMPACT_CHUNK_BYTES = 2 * 1024 * 1024
 
 
 def _group_lineage_batches(
@@ -576,12 +583,36 @@ class SQLiteSessionMaintenance(SessionPortability):
             return tuple(SessionId(sid) for sid in holder._execute_write(_do) or [])
 
     def compact_settled_results(self) -> int:
+        """Compaction as a series of bounded short write transactions, not one long write: the
+        writer mutex is released between chunks so turn-lease refreshes, heartbeats, and live
+        session turns interleave instead of starving behind a single transaction that reads,
+        strips, and rewrites every blob in the batch (the ``prune_sessions`` pattern). Each chunk
+        commits its own state cursor inside the same transaction, so a crash or a lock-contention
+        stop resumes from the last committed chunk without loss or duplication — the compaction
+        itself is idempotent per result. The state machine (``_settled_results``) is unchanged."""
         with translated():
             holder = self._store.holder()
             with holder._read_ctx() as conn:
                 if not settled_results_due(conn):
                     return 0
-            return holder._execute_write(compact_settled_results)
+            total = 0
+            try:
+                while total < MAX_ROWS:
+                    n = holder._execute_write(lambda conn: compact_settled_results(
+                        conn, max_rows=min(_COMPACT_CHUNK_ROWS, MAX_ROWS - total),
+                        max_chars=_COMPACT_CHUNK_BYTES))
+                    total += n
+                    if not n:
+                        break
+            except sqlite3.OperationalError as exc:
+                # Lock contention mid-batch: keep the committed chunks, defer the rest to the next
+                # tick (prune_sessions' early-stop rule). Without a committed chunk the error is
+                # still a failure, never silently swallowed.
+                if not total or not is_sqlite_lock_error(exc):
+                    raise
+                logger.warning("compact_settled_results stopped early after %d committed compactions "
+                               "due to lock contention", total)
+            return total
 
     # ── selection reads and the idle archive ──────────────────────────────
 

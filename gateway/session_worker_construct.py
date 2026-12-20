@@ -45,16 +45,17 @@ def _ephemeral_prompt(authority, policy, chat_id, source=None):
         from gateway.config import Platform
         with policy.client_env_scope():
             configured = resolve(Platform.LOCAL, chat_id or '', source=source)
-    return '\n\n'.join(p for p in (configured, policy.skills_prompt, launch_append_prompt(policy)) if p) or None
+    return with_launch_prompt(configured, policy) or None
 
 
-def launch_append_prompt(policy):
+def with_launch_prompt(configured, policy):
     """``--append-system-prompt[-file]`` text the creating client sent in its ``client_env``: a launch
     addition, so a bypass session keeps it too, and it always comes last (after the profile overlay and
     the ``-s`` skills), never inside the cached system prefix."""
     client_env = getattr(policy, 'client_env', None)
     env = client_env() if client_env is not None else None
-    return (env or {}).get('HERMES_APPEND_SYSTEM_PROMPT', '').strip() or None
+    appended = (env or {}).get('HERMES_APPEND_SYSTEM_PROMPT', '').strip()
+    return '\n\n'.join(p for p in (configured, policy.skills_prompt, appended) if p)
 
 
 def session_routing(authority, policy):

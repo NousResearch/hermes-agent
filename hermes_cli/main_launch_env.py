@@ -1,4 +1,4 @@
-"""Launch flags that become process environment before any startup config read.
+"""Launch flags that become process environment for the CLI or its session.
 
 Split out of ``hermes_cli/main.py``. Each value set here is either a process-wide opt-in
 (``--safe-mode``, ``--ignore-user-config``) or a behaviour value the gateway reads per session from
@@ -9,6 +9,14 @@ import os
 import sys
 
 APPEND_PROMPT_ENV = "HERMES_APPEND_SYSTEM_PROMPT"
+
+
+def check_prompt_env_size(name: str, value: str) -> None:
+    # A Linux exec environment entry includes the name, equals sign and trailing NUL.
+    if len(os.fsencode(value)) + len(name) + 2 > 128 * 1024:
+        print(f"Error: --append-system-prompt makes {name} exceed the 128 KiB launch limit; "
+              "shorten the instructions.", file=sys.stderr)
+        sys.exit(2)
 
 
 def _apply_safe_mode(args) -> None:
@@ -50,6 +58,7 @@ def _apply_append_system_prompt(args) -> None:
     text = "\n\n".join(part.strip() for part in parts if part and part.strip())
     if text:
         try:
+            check_prompt_env_size(APPEND_PROMPT_ENV, text)
             os.environ[APPEND_PROMPT_ENV] = text
         except ValueError as exc:
             print(f"Error: invalid --append-system-prompt: {exc}", file=sys.stderr)

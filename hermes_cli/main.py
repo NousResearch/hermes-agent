@@ -685,11 +685,7 @@ from hermes_cli.main_web_build import (  # frozen updater surface: update_cmd*.p
     _record_bytecode_fingerprint,
     _run_npm_install_deterministic,
 )
-from hermes_cli.main_launch_env import (
-    _apply_append_system_prompt,
-    _apply_safe_mode,
-    _apply_user_config_bypass,
-)
+from hermes_cli.main_launch_env import _apply_append_system_prompt, _apply_safe_mode, _apply_user_config_bypass
 from hermes_cli.main_tui_launch import (
     _bypass_chat_launch,
     _launch_tui,
@@ -1401,6 +1397,7 @@ _CHAT_PASSTHROUGH = (
 
 def cmd_chat(args):
     """Run interactive chat CLI."""
+    _apply_append_system_prompt(args)  # Includes deferred-startup CLI and TUI launches on Termux.
     from hermes_cli.stream_json import stream_json_requested
     # stream-json and the --safe-mode / --ignore-user-config bypass keep the transport client; the
     # classic CLI (interactive, -q/-Q) is main's HermesCLI with a gateway-backed agent (gateway_agent.py).
@@ -2539,7 +2536,6 @@ def _prepare_agent_startup(args) -> None:
     # See #7994.
     if getattr(args, "yolo", False):
         os.environ["HERMES_YOLO_MODE"] = "1"
-    _apply_append_system_prompt(args)  # before any client_env snapshot, the bypass launch's included
     if args.command in {None, "chat"} and _bypass_chat_launch(args):
         # Bypass launches are frozen by the gateway owner and executed out of process. This
         # client is a transport: no env mutation (it would ride into an authority spawn),
@@ -2666,6 +2662,7 @@ def _run_oneshot_from_args(args) -> None:
 
     Bypasses cli.py entirely; the transport launcher never returns.
     """
+    _apply_append_system_prompt(args)
     from hermes_cli.gateway_chat_startup import launch_gateway_chat
     sys.exit(launch_gateway_chat(args))
 

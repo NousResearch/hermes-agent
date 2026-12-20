@@ -354,6 +354,18 @@ def _remember_tool_call_args(tool_calls: list, tool_call_args: dict) -> None:
             tool_call_args[tc_id] = (fn["name"], args)
 
 
+def _attach_tool_result_text(row: dict, name: str, content_text: str) -> None:
+    # Result text rides along (redacted + capped) so a resumed or desktop tool row can be
+    # expanded on demand exactly like a live row (ui-tui ToolTrail per-row toggle) instead of
+    # collapsing to a 72-char note. Full output still lives in the agent context and SQLite.
+    # Empty payloads ({} / [] / null) carry nothing to expand, and a redaction failure (the
+    # helper returns "") drops the text rather than shipping it raw.
+    if content_text.strip() and content_text.strip() not in ("{}", "[]", "null") and name != "clarify":
+        tool_text = _redact_tui_verbose_text(content_text)
+        if tool_text:
+            row["text"] = tool_text
+
+
 def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: bool = True) -> list[dict]:
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
@@ -406,15 +418,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
                    **{key: m[key] for key in ("tool_call_id", "timestamp", "display_metadata")
                       if m.get(key) is not None},
                    **({"args": args} if args else {}), **({"labels": labels} if labels else {})}
-            # Result text rides along (redacted + capped) so a resumed or desktop tool row can be
-            # expanded on demand exactly like a live row (ui-tui ToolTrail per-row toggle) instead of
-            # collapsing to a 72-char note. Full output still lives in the agent context and SQLite.
-            # Empty payloads ({} / [] / null) carry nothing to expand, and a redaction failure (the
-            # helper returns "") drops the text rather than shipping it raw.
-            if content_text.strip() and content_text.strip() not in ("{}", "[]", "null") and name != "clarify":
-                tool_text = _redact_tui_verbose_text(content_text)
-                if tool_text:
-                    row["text"] = tool_text
+            _attach_tool_result_text(row, name, content_text)
             messages.append(row)
             continue
         # Verified native images already projected as refs; bound every remaining inline payload

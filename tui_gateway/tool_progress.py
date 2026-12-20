@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 
+from .agent_factory import _tool_progress_enabled
 from .method_ctx import bind_module
 from .store_handles import _persistence_for
 
@@ -308,7 +309,7 @@ def _on_tool_start(sid: str, tool_call_id: str, name: str, args: dict):
         # while the tool runs. args.todos may be a partial merge — tool.complete is the truth.
         if args:
             payload["args"] = args
-        if _session_verbose(sid) and (args_text := _tool_args_text(args)):
+        if _tool_progress_enabled(sid) and (args_text := _tool_args_text(args)):
             payload["args_text"] = args_text
         _emit_tool_lifecycle("tool.start", sid, name, args, payload)
 
@@ -362,7 +363,7 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
     from agent.terminal_image import tool_image_path
     if image_path := tool_image_path(name, args, payload["result"], is_error=_detect_tool_failure(name, result)[0]):
         payload["image_path"] = image_path
-    if _session_verbose(sid) and (result_text := _tool_result_text(result)):
+    if _tool_progress_enabled(sid) and (result_text := _tool_result_text(result)):
         payload["result_text"] = result_text
     from tools.todo_tool import is_todo_tool_name
 

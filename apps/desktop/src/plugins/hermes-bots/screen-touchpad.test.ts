@@ -118,6 +118,21 @@ describe('TouchpadGestures', () => {
 
     expect(g.cancel()).toEqual([{ kind: 'release' }])
   })
+
+  it('clicks nothing for a cancelled gesture, even when a finger the cancel left down lifts', () => {
+    const g = new TouchpadGestures()
+    g.start([p(1, 10, 10), p(2, 60, 10)], 0)
+
+    // A touchcancel may name only some of the touches; the other finger is still down.
+    expect(g.cancel()).toEqual([])
+    expect(g.move([p(2, 61, 10)], 40)).toEqual([])
+    expect(g.hold(LONG_PRESS_MS)).toEqual([])
+    expect(g.end([p(2, 61, 10)], 80)).toEqual([])
+
+    // The next touch starts a fresh gesture, which taps as usual.
+    g.start([p(1, 0, 0)], 200)
+    expect(g.end([p(1, 0, 0)], 260)).toEqual([{ button: 0, kind: 'click' }])
+  })
 })
 
 type Seen = { buttons: number; type: string; via: string; x: number; y: number }
@@ -179,6 +194,23 @@ describe('bindTouchpad', () => {
       { buttons: 1, type: 'mousedown', via: 'canvas', x: 210, y: 132 },
       { buttons: 0, type: 'mouseup', via: 'canvas', x: 210, y: 132 }
     ])
+  })
+
+  it('clicks nothing when the browser cancels one of two fingers and the other then lifts', () => {
+    const { canvas, seen } = stage()
+    touch(
+      canvas,
+      'touchstart',
+      [
+        [1, 50, 50],
+        [2, 90, 50]
+      ],
+      1000
+    )
+    touch(canvas, 'touchcancel', [[1, 50, 50]], 1040)
+    touch(canvas, 'touchend', [[2, 90, 50]], 1080)
+
+    expect(seen.slice(1)).toEqual([])
   })
 
   it('right-clicks where the pointer is when a finger stays down, with a short buzz', () => {

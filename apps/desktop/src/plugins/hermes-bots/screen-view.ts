@@ -199,6 +199,15 @@ function liftToTopLayer(el: HTMLElement): void {
   }
 }
 
+/** Give the browser's full screen back, when this element has it. */
+function leaveBrowserFullscreen(el: HTMLElement): void {
+  const doc = el.ownerDocument
+
+  if (doc.fullscreenElement === el) {
+    doc.exitFullscreen?.()?.catch(() => {})
+  }
+}
+
 function dropFromTopLayer(el: HTMLElement): void {
   if (!el.hasAttribute('popover')) {
     return
@@ -218,11 +227,19 @@ function dropFromTopLayer(el: HTMLElement): void {
  *  full screen (iPhone Safari) the pane covers the window from the top layer instead. Leaving the browser's full
  *  screen (Escape, the back gesture) leaves the pane's too; leaving the pane's (its exit button, a stop, unmounting)
  *  gives the browser's back. A screen that stops (`running` false; undefined while its status loads) leaves full
- *  screen: nothing is left to show. */
+ *  screen: nothing is left to show. The browser may answer the request late (after a permission prompt, say): an
+ *  answer that comes after the pane left full screen is undone, not acted on. */
 export function useScreenFullscreen(running: boolean | undefined) {
   const stopped = running === false
   const paneRoot = useRef<HTMLDivElement | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
+  // Whether the pane still wants full screen when the browser answers; every way out clears it.
+  const wanted = useRef(false)
+
+  const leaveFullscreen = useCallback(() => {
+    wanted.current = false
+    setFullscreen(false)
+  }, [])
 
   const enterFullscreen = useCallback(() => {
     const el = paneRoot.current
@@ -231,17 +248,29 @@ export function useScreenFullscreen(running: boolean | undefined) {
       return
     }
 
+    wanted.current = true
     setFullscreen(true)
     const request = el.requestFullscreen?.({ navigationUI: 'hide' })
 
-    if (request) {
-      request.catch(() => liftToTopLayer(el))
-    } else {
+    if (!request) {
       liftToTopLayer(el)
-    }
-  }, [])
 
-  const exitFullscreen = useCallback(() => setFullscreen(false), [])
+      return
+    }
+
+    request.then(
+      () => {
+        if (!wanted.current) {
+          leaveBrowserFullscreen(el)
+        }
+      },
+      () => {
+        if (wanted.current) {
+          liftToTopLayer(el)
+        }
+      }
+    )
+  }, [])
 
   useEffect(() => {
     const el = paneRoot.current
@@ -257,7 +286,7 @@ export function useScreenFullscreen(running: boolean | undefined) {
       if (doc.fullscreenElement === el) {
         entered = true
       } else if (entered) {
-        setFullscreen(false)
+        leaveFullscreen()
       }
     }
 
@@ -265,20 +294,24 @@ export function useScreenFullscreen(running: boolean | undefined) {
 
     return () => {
       doc.removeEventListener('fullscreenchange', onChange)
-
-      if (doc.fullscreenElement === el) {
-        doc.exitFullscreen?.()?.catch(() => {})
-      }
-
+      leaveBrowserFullscreen(el)
       dropFromTopLayer(el)
     }
-  }, [fullscreen])
+  }, [fullscreen, leaveFullscreen])
 
   useEffect(() => {
     if (stopped) {
-      setFullscreen(false)
+      leaveFullscreen()
     }
-  }, [stopped])
+  }, [leaveFullscreen, stopped])
 
-  return { enterFullscreen, exitFullscreen, fullscreen, paneRoot }
+  // A request still out when the pane goes away is undone when the browser answers.
+  useEffect(
+    () => () => {
+      wanted.current = false
+    },
+    []
+  )
+
+  return { enterFullscreen, exitFullscreen: leaveFullscreen, fullscreen, paneRoot }
 }

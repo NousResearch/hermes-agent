@@ -4,7 +4,7 @@
  * the device has touch input.
  */
 
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -324,6 +324,117 @@ it('goes full screen with the phone controls and a way out', async () => {
     proto.requestFullscreen = original
     Reflect.deleteProperty(doc, 'fullscreenElement')
     Reflect.deleteProperty(doc, 'exitFullscreen')
+  }
+})
+
+/** A browser that answers a full-screen request only when the test says so: a browser may answer after a
+ *  permission prompt, by which time the pane may have left full screen. */
+function lateFullscreen() {
+  const doc = globalThis.document
+  const proto = HTMLElement.prototype as HTMLElement & { requestFullscreen?: unknown }
+  const original = proto.requestFullscreen
+  let fullscreenElement: Element | null = null
+  const answers: Array<{ grant: () => void; refuse: () => void }> = []
+  Object.defineProperty(doc, 'fullscreenElement', { configurable: true, get: () => fullscreenElement })
+  proto.requestFullscreen = function (this: HTMLElement) {
+    return new Promise<void>((resolve, reject) => {
+      answers.push({
+        grant: () => {
+          fullscreenElement = this
+          doc.dispatchEvent(new Event('fullscreenchange'))
+          resolve()
+        },
+        refuse: () => reject(new TypeError('Permissions check failed'))
+      })
+    })
+  }
+  const exitFullscreen = vi.fn(async () => {
+    fullscreenElement = null
+    doc.dispatchEvent(new Event('fullscreenchange'))
+  })
+  Object.defineProperty(doc, 'exitFullscreen', { configurable: true, value: exitFullscreen })
+
+  return {
+    answers,
+    exitFullscreen,
+    fullscreenElement: () => fullscreenElement,
+    restore: () => {
+      proto.requestFullscreen = original
+      Reflect.deleteProperty(doc, 'fullscreenElement')
+      Reflect.deleteProperty(doc, 'exitFullscreen')
+    }
+  }
+}
+
+it('gives the browser full screen back when it is granted only after the pane left full screen', async () => {
+  const browser = lateFullscreen()
+
+  try {
+    const view = await held()
+    const pane = view.container.querySelector<HTMLElement>('[data-slot="bot-screen-pane"]')!
+
+    fireEvent.click(view.container.querySelector('[data-slot="bot-screen-fullscreen"]')!)
+    await waitFor(() => expect(pane.hasAttribute('data-fullscreen')).toBe(true))
+    fireEvent.click(view.container.querySelector('[data-slot="bot-screen-exit-fullscreen"]')!)
+    await waitFor(() => expect(pane.hasAttribute('data-fullscreen')).toBe(false))
+    expect(browser.exitFullscreen).not.toHaveBeenCalled()
+
+    await act(async () => browser.answers[0].grant())
+
+    await waitFor(() => expect(browser.exitFullscreen).toHaveBeenCalledOnce())
+    expect(browser.fullscreenElement()).toBeNull()
+    expect(pane.hasAttribute('data-fullscreen')).toBe(false)
+    view.unmount()
+  } finally {
+    browser.restore()
+  }
+})
+
+it('lifts the pane into the top layer for a refused full screen only while it is still wanted', async () => {
+  const browser = lateFullscreen()
+  const proto = HTMLElement.prototype as HTMLElement & { hidePopover?: unknown; showPopover?: unknown }
+  const { hidePopover, showPopover } = proto
+  const matches = Element.prototype.matches
+  const shown = vi.fn()
+  proto.showPopover = shown
+  proto.hidePopover = vi.fn()
+  // No popover is open in jsdom, which cannot evaluate :popover-open.
+  const popoverClosed = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (
+    this: Element,
+    selectors: string
+  ) {
+    return selectors === ':popover-open' ? false : matches.call(this, selectors)
+  })
+
+  try {
+    const view = await held()
+    const pane = view.container.querySelector<HTMLElement>('[data-slot="bot-screen-pane"]')!
+    const enter = () => fireEvent.click(view.container.querySelector('[data-slot="bot-screen-fullscreen"]')!)
+    const exit = () => fireEvent.click(view.container.querySelector('[data-slot="bot-screen-exit-fullscreen"]')!)
+
+    // Refused after the pane already left full screen: nothing is lifted over the window.
+    enter()
+    await waitFor(() => expect(pane.hasAttribute('data-fullscreen')).toBe(true))
+    exit()
+    await waitFor(() => expect(pane.hasAttribute('data-fullscreen')).toBe(false))
+    await act(async () => browser.answers[0].refuse())
+    expect(shown).not.toHaveBeenCalled()
+    expect(pane.hasAttribute('popover')).toBe(false)
+
+    // Refused while still wanted (as iPhone Safari does): the top layer covers the window instead.
+    enter()
+    await waitFor(() => expect(pane.hasAttribute('data-fullscreen')).toBe(true))
+    await act(async () => browser.answers[1].refuse())
+    expect(shown).toHaveBeenCalledOnce()
+    expect(pane.getAttribute('popover')).toBe('manual')
+    exit()
+    await waitFor(() => expect(pane.hasAttribute('popover')).toBe(false))
+    view.unmount()
+  } finally {
+    proto.showPopover = showPopover
+    proto.hidePopover = hidePopover
+    popoverClosed.mockRestore()
+    browser.restore()
   }
 })
 

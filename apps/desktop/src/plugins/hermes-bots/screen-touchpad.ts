@@ -49,6 +49,8 @@ export class TouchpadGestures {
   private dragArmed = false
   private dragging = false
   private held = false
+  // The browser cancelled this gesture: nothing it does from now on clicks (see cancel()).
+  private cancelled = false
   private pending = { dx: 0, dy: 0 }
 
   start(points: TouchPoint[], now: number): TouchpadAction[] {
@@ -58,6 +60,7 @@ export class TouchpadGestures {
       this.travel = 0
       this.fingers = 0
       this.held = false
+      this.cancelled = false
       this.pending = { dx: 0, dy: 0 }
       this.dragArmed = now - this.lastTapAt <= DRAG_ARM_MS
     }
@@ -146,7 +149,7 @@ export class TouchpadGestures {
       return []
     }
 
-    const tap = this.travel <= TAP_SLOP && now - this.startedAt <= TAP_MS
+    const tap = !this.cancelled && this.travel <= TAP_SLOP && now - this.startedAt <= TAP_MS
     let actions: TouchpadAction[] = []
 
     if (this.dragging) {
@@ -171,9 +174,13 @@ export class TouchpadGestures {
     return actions
   }
 
+  /** The browser took the touches over (a system gesture, say). A touchcancel may name only some of them, so
+   *  every finger is let go here, and the gesture clicks nothing: a finger the cancel left down moves nothing
+   *  and lifts without a tap. The next touch once no finger is tracked starts afresh. */
   cancel(): TouchpadAction[] {
     const actions: TouchpadAction[] = this.dragging ? [{ kind: 'release' }] : []
     this.touches.clear()
+    this.cancelled = true
     this.dragging = false
     this.dragArmed = false
     this.held = false

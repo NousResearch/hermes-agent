@@ -95,6 +95,9 @@ def format_stale_cli_notice(entry: dict[str, Any]) -> str:
     label = str(entry.get("provider_label") or entry.get("provider") or "Provider")
     cmd = str(entry.get("cli_command") or "").strip()
     detail = str(entry.get("detail") or "").strip()
+    if str(entry.get("reason") or "").strip().lower() == "probe_unreachable":
+        suffix = f" ({detail})" if detail else ""
+        return f"⚠ {label} verification unavailable{suffix}. Retry Refresh when back online."
     suffix = f" ({detail})" if detail else ""
     action = f"Run `{cmd}` to reconnect automatically." if cmd else "Sign in again to reconnect."
     return f"⚠ {label} OAuth expired{suffix}. {action}"

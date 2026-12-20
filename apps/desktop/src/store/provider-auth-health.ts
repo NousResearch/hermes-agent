@@ -49,7 +49,12 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
   const label = entry.provider_label || entry.provider
   const profile = entry.profile ?? undefined
   const detail = entry.detail?.trim()
-  const message = detail || `${label} sign-in expired. Sign in again, then click Refresh.`
+  const unreachable = entry.reason === 'probe_unreachable'
+  const message =
+    detail ||
+    (unreachable
+      ? `Could not reach ${label} to verify sign-in. Click Refresh to retry.`
+      : `${label} sign-in expired. Sign in again, then click Refresh.`)
   const id = toastId(entry.provider, profile)
 
   notify({
@@ -62,7 +67,7 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
       }
     },
     id,
-    kind: 'warning',
+    kind: unreachable ? 'info' : 'warning',
     message,
     onDismiss: () => {
       if (programmaticWithdrawals.has(id)) {
@@ -71,7 +76,7 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
 
       $providerAuthHealth.set(dismissProviderAuthBanner($providerAuthHealth.get(), entry))
     },
-    persistent: true,
+    persistent: !unreachable,
     placement: 'default',
     secondaryAction: {
       label: refreshing ? 'Refreshing…' : 'Refresh',
@@ -81,7 +86,7 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
         void refreshProviderAuth(entry.provider, profile)
       }
     },
-    title: `${label} sign-in expired`
+    title: unreachable ? `${label} verification unavailable` : `${label} sign-in expired`
   })
 }
 

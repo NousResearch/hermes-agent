@@ -226,29 +226,55 @@ def _anthropic_hermes_oauth_state() -> tuple[bool, Optional[dict[str, Any]], Opt
 
 def _refresh_hermes_anthropic_pkce(creds: dict[str, Any]) -> Optional[str]:
     """Refresh Hermes's own PKCE OAuth grant via the pool's locked transaction (never Claude Code)."""
-    from agent.anthropic_credentials import _write_hermes_oauth_credentials, refresh_anthropic_oauth_pure
+    from agent.anthropic_credentials import (
+        _write_hermes_oauth_credentials,
+        is_claude_code_token_valid,
+        read_hermes_oauth_credentials,
+        refresh_anthropic_oauth_pure,
+    )
     from agent.credential_pool import AUTH_TYPE_OAUTH, load_pool
 
-    # Prefer the pool's locked refresh transaction (handles cross-process lock, peer rotation, and sidecar).
-    try:
-        pool = load_pool("anthropic")
-        if pool:
-            for entry in pool.entries():
-                if getattr(entry, "auth_type", None) == AUTH_TYPE_OAUTH and getattr(entry, "source", None) != "claude_code":
-                    if getattr(entry, "refresh_token", None):
-                        updated = pool._refresh_entry(entry, force=True)
-                        tok = str(getattr(updated, "access_token", "") or "").strip() if updated is not None else ""
-                        if tok:
-                            return tok
-    except Exception:
-        logger.debug("Pool-locked Anthropic refresh failed; checking direct PKCE fallback", exc_info=True)
+    pre_refresh_token = str(creds.get("refreshToken") or "").strip()
 
-    refresh_token = str(creds.get("refreshToken") or "").strip()
-    if not refresh_token:
+    # Prefer the pool's locked refresh transaction (handles cross-process lock, peer rotation, and sidecar).
+    # Never fall back to replaying pre_refresh_token if a pool entry existed and already attempted rotation.
+    pool = load_pool("anthropic")
+    if pool:
+        pool_entry = next(
+            (
+                entry
+                for entry in pool.entries()
+                if getattr(entry, "auth_type", None) == AUTH_TYPE_OAUTH
+                and getattr(entry, "source", None) != "claude_code"
+                and getattr(entry, "refresh_token", None)
+            ),
+            None,
+        )
+        if pool_entry is not None:
+            try:
+                updated = pool._refresh_entry(pool_entry, force=True)
+                tok = str(getattr(updated, "access_token", "") or "").strip() if updated is not None else ""
+                if tok:
+                    return tok
+                return None
+            except Exception:
+                # If the pool rotated and persisted a new token before raising, adopt it; never replay the old RT.
+                reread = read_hermes_oauth_credentials()
+                if (
+                    reread
+                    and str(reread.get("refreshToken") or "").strip() != pre_refresh_token
+                    and is_claude_code_token_valid(reread)
+                ):
+                    tok = str(reread.get("accessToken") or "").strip()
+                    if tok:
+                        return tok
+                raise
+
+    if not pre_refresh_token:
         return None
-    refreshed = refresh_anthropic_oauth_pure(refresh_token, use_json=True)
+    refreshed = refresh_anthropic_oauth_pure(pre_refresh_token, use_json=True)
     access_token = str(refreshed.get("access_token") or "").strip()
-    new_refresh = str(refreshed.get("refresh_token") or refresh_token).strip()
+    new_refresh = str(refreshed.get("refresh_token") or pre_refresh_token).strip()
     expires_at_ms = int(refreshed.get("expires_at_ms") or 0)
     if not access_token:
         return None

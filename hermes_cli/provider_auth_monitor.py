@@ -7,6 +7,7 @@ state transition without Layer 2 importing Layer 4.
 
 from __future__ import annotations
 
+from collections import deque
 import logging
 import os
 import threading
@@ -32,6 +33,8 @@ _POLL_INTERVAL_SECONDS = 2.0
 _PROACTIVE_CHECK_INTERVAL_SECONDS = 120.0
 
 _state_lock = threading.Lock()
+_notify_lock = threading.Lock()
+_notify_queue: deque[tuple[ProviderAuthHealth, list[HealthListener]]] = deque()
 _health_by_key: dict[tuple[str, str], ProviderAuthHealth] = {}
 _watched_homes: dict[str, Path] = {}
 _listeners: list[HealthListener] = []
@@ -89,10 +92,41 @@ def register_health_listener(listener: HealthListener) -> Callable[[], None]:
     return _unsubscribe
 
 
-def _publish_if_changed(home_key: str, health: ProviderAuthHealth, *, force: bool = False) -> bool:
+def _drain_notify_queue() -> None:
+    """Deliver queued listener notifications in exact commit order outside ``_state_lock``."""
+    with _notify_lock:
+        while True:
+            with _state_lock:
+                if not _notify_queue:
+                    return
+                health, listeners = _notify_queue.popleft()
+            for cb in listeners:
+                try:
+                    cb(health)
+                except Exception:
+                    logger.warning("Provider auth health listener failed", exc_info=True)
+
+
+def _publish_if_changed(
+    home_key: str,
+    health: ProviderAuthHealth,
+    *,
+    force: bool = False,
+    preserve_stale: bool = False,
+) -> bool:
     key = (home_key, health.provider)
     with _state_lock:
         prev = _health_by_key.get(key)
+        # On periodic timer ticks, never overwrite an unresolved live 401 with HEALTHY;
+        # PROBE_UNREACHABLE is allowed to self-clear when the provider evaluates healthy.
+        if (
+            preserve_stale
+            and prev is not None
+            and prev.status == AuthHealthStatus.STALE
+            and prev.reason == StaleReason.API_REJECTED_401
+            and health.status == AuthHealthStatus.HEALTHY
+        ):
+            return False
         same = (
             prev is not None
             and prev.status == health.status
@@ -103,11 +137,10 @@ def _publish_if_changed(home_key: str, health: ProviderAuthHealth, *, force: boo
             return False
         _health_by_key[key] = health
         listeners = list(_listeners)
-    for cb in listeners:
-        try:
-            cb(health)
-        except Exception:
-            logger.warning("Provider auth health listener failed", exc_info=True)
+        if listeners:
+            _notify_queue.append((health, listeners))
+    if listeners:
+        _drain_notify_queue()
     return True
 
 
@@ -217,19 +250,7 @@ def _evaluate_home_once(
             for provider in targets:
                 try:
                     health = evaluate_provider_auth_health(provider, attempt_refresh=attempt_refresh, profile=prof)
-                    with _state_lock:
-                        prev = _health_by_key.get((home_key, provider))
-                    # Preserve unresolved live-401 or probe-unreachable stale states on timer ticks;
-                    # only explicit Refresh or that provider's own credential file changing clears them.
-                    if (
-                        prev is not None
-                        and prev.status == AuthHealthStatus.STALE
-                        and prev.reason in (StaleReason.API_REJECTED_401, StaleReason.PROBE_UNREACHABLE)
-                        and health.status == AuthHealthStatus.HEALTHY
-                        and changed_providers is None
-                    ):
-                        continue
-                    _publish_if_changed(home_key, health)
+                    _publish_if_changed(home_key, health, preserve_stale=(changed_providers is None))
                 except Exception:
                     logger.warning("Provider auth monitor check failed for %s", provider, exc_info=True)
     except Exception:
@@ -255,7 +276,7 @@ def _provider_auth_json_fingerprint(home: Path, provider: str) -> str:
         if not isinstance(raw, dict):
             return ""
         providers = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
-        pools = raw.get("credential_pools") if isinstance(raw.get("credential_pools"), dict) else {}
+        pools = raw.get("credential_pool") if isinstance(raw.get("credential_pool"), dict) else {}
         slice_obj = {"provider": providers.get(provider), "pool": pools.get(provider)}
         encoded = json.dumps(slice_obj, sort_keys=True, default=str).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
@@ -287,12 +308,12 @@ def _monitor_loop(stop_event: threading.Event) -> None:
             prev_mtimes = last_mtimes_by_home.get(home_key)
             last_mtimes_by_home[home_key] = current_mtimes
             if prev_mtimes is None:
-                for p in ("openai-codex", "nous"):
+                for p in WATCHED_OAUTH_PROVIDERS:
                     last_fp_by_home_provider[(home_key, p)] = _provider_auth_json_fingerprint(home, p)
             elif current_mtimes != prev_mtimes:
                 changed: set[str] = set()
                 if current_mtimes[0] != prev_mtimes[0]:
-                    for p in ("openai-codex", "nous"):
+                    for p in WATCHED_OAUTH_PROVIDERS:
                         fp = _provider_auth_json_fingerprint(home, p)
                         if fp != last_fp_by_home_provider.get((home_key, p), ""):
                             last_fp_by_home_provider[(home_key, p)] = fp

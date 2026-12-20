@@ -172,7 +172,7 @@ def test_unmounted_hint_on_rebuilt_row_without_replayed_image(tmp_path, monkeypa
 def test_typed_look_alike_hints_stay_unchanged_in_rebuilt_rows(tmp_path, monkeypatch):
     _config(replay_recent_images=0)
     monkeypatch.setenv("TERMINAL_ENV", "docker")
-    live, path = _live_turn(tmp_path, "label.png", "Read this")
+    _, path = _live_turn(tmp_path, "label.png", "Read this")
     digest = path.parent.name
     typed = [
         f"see [Image attached at: {path}] inline",                      # mid-line

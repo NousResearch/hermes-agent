@@ -1,3 +1,71 @@
+# Guia de desenvolvimento — Consultora de Cardápio da Dona Maria
+
+Este repositório é um fork do Hermes Agent que entrega a consultora já configurada ([ADR 0010](docs/adr/0010-entrega-como-fork-do-hermes.md)). O arquivo tem duas partes: esta, que orienta quem desenvolve a consultora, pessoa ou agente de código, e o guia de desenvolvimento do próprio Hermes, mantido mais abaixo como veio do projeto original. O guia do Hermes vale quando a mudança toca o código dele.
+
+Este arquivo não é o texto da consultora: as regras que ela segue na conversa com a Dona Maria ficam em `.hermes.md`, na raiz ([ADR 0009](docs/adr/0009-agents-md-de-desenvolvimento-e-de-conversa.md)).
+
+## Fontes de verdade
+
+Em caso de dúvida, vale esta ordem:
+
+1. [docs/desafio-senior-ai-engineer.md](docs/desafio-senior-ai-engineer.md): o que foi pedido.
+2. [docs/spec.md](docs/spec.md): o que será construído e como saber que está pronto. Os critérios são citados pelo identificador (CA-09, RNF-05a).
+3. [docs/adr/](docs/adr/README.md): como será construído e por quê.
+4. [docs/plano-de-implementacao.md](docs/plano-de-implementacao.md): em que ordem, em fatias verticais, e o critério de pronto de cada uma.
+
+## Antes de planejar ou editar
+
+Leia o [índice dos ADRs](docs/adr/README.md) e os ADRs da área em que a mudança toca. As decisões já foram pesadas contra alternativas; reabrir uma delas sem saber disso costuma repetir uma opção já descartada.
+
+| Área | ADR |
+|---|---|
+| Modelo e provedor | [0001](docs/adr/0001-modelo-e-provedor.md) |
+| Tools e servidor MCP | [0002](docs/adr/0002-tools-como-servidor-mcp.md) |
+| Estado e invariante | [0003](docs/adr/0003-armazenamento-do-estado.md) |
+| Memória e retomada entre sessões | [0004](docs/adr/0004-memoria-do-hermes.md) |
+| Busca na web | [0005](docs/adr/0005-busca-na-web.md) |
+| `SOUL.md`, `.hermes.md` da consultora, skills | [0006](docs/adr/0006-context-files-e-skills.md), [0009](docs/adr/0009-agents-md-de-desenvolvimento-e-de-conversa.md) |
+| `hermes_home/`, toolsets ligados, planilha, segredos | [0007](docs/adr/0007-empacotamento-e-superficie-de-tools.md) |
+| Roteiros de conversa, avaliação do agente | [0008](docs/adr/0008-roteiros-de-conversa.md), [0012](docs/adr/0012-estrategia-de-avaliacao.md) |
+| Trava, validação, o que o agente não pode fazer | [0011](docs/adr/0011-barreiras-contra-acao-indevida.md) |
+| Entrega como fork do Hermes, o que pode mudar no código dele | [0010](docs/adr/0010-entrega-como-fork-do-hermes.md) |
+
+## Decisões não mudam sem registro
+
+O código segue o ADR. Uma decisão só muda quando a mudança fica escrita em `docs/adr/`, para que quem leia o repositório encontre a decisão atual e o motivo da troca.
+
+- **A implementação pede algo diferente do ADR.** Pare antes de escrever o código, explique o conflito ao dono do repositório e proponha a mudança no ADR. Código que contradiz um ADR em silêncio é defeito, mesmo que funcione.
+- **ADR com status Proposto.** Pode ser corrigido no próprio arquivo, com a aprovação do dono do repositório.
+- **ADR com status Aceito.** A decisão não é editada. Crie um ADR novo com o próximo número, explicando o que mudou e por quê. O antigo passa a `Substituído por NNNN` e continua no repositório como histórico.
+- **Itens de "Em aberto".** São hipóteses. Ao confirmar ou derrubar uma, registre o resultado no próprio ADR, com a data e a evidência (comando rodado e saída, ou trecho da documentação). Se o resultado derrubar a decisão, vale a regra do status do ADR.
+- **Decisão de arquitetura que nenhum ADR cobre.** Registre um ADR novo junto com a mudança, com as mesmas seções dos existentes: contexto, decisão, alternativas consideradas, consequências e como verificar.
+- **Mudança de status.** Passar um ADR de Proposto para Aceito depende de confirmação explícita do dono do repositório.
+- **Índice e spec em dia.** Toda mudança em ADR atualiza o [índice](docs/adr/README.md). Se ela fechar ou reabrir um ponto da seção 6 da [spec](docs/spec.md), atualize a spec também.
+
+## Regras de implementação que vêm da spec
+
+Resumo para não esquecer; o texto que vale é o da spec.
+
+- Os testes das tools são escritos antes da implementação e rodam sem rede e sem modelo (RNF-09).
+- Dinheiro usa aritmética decimal, com arredondamento só no valor final exibido (RNF-01b).
+- A trava da lista de compras fica no código da tool. Instrução em prompt é reforço (RNF-00, CA-09b).
+- Todo número de custo, saldo e preço sai de uma tool (CA-19b).
+- Nenhuma chave de API no repositório; credenciais por variável de ambiente, com `.env.example` (RNF-07).
+
+## Commit, push e pull request de uma fatia
+
+Cada fatia é uma branch `feat/fatia-N-<nome>` ([plano](docs/plano-de-implementacao.md)) e vira um pull request para `main`. Ao fazer commit e push de uma fatia, abra o PR ou atualize o que já existe. A descrição do PR precisa dizer o que foi feito naquela fatia, para quem revisa entender a entrega sem abrir o diff:
+
+1. **Resumo.** Qual fatia é (F0, F1…), o objetivo e os critérios da spec que ela cobre (CA-xx, RNF-xx).
+2. **O que entrou.** Núcleo, tools do servidor MCP, skills, `.hermes.md`, roteiros e docs, um item por mudança.
+3. **Provas do critério de pronto.** A situação das três: pytest do núcleo (quantos testes e se passam), checklist de conversa real e roteiro automatizado. O que não rodou aparece como pendente, com o motivo.
+4. **Decisões para o dono confirmar.** As decisões de implementação tomadas na fatia e os ADRs criados ou alterados.
+5. **Pendências.** O que ficou para depois ou depende de algo externo, como uma chave de API.
+
+O conteúdo sai da seção "Situação da FN" do plano de implementação, que é atualizada no mesmo push. A cada novo push na branch de um PR aberto, comente no PR o que aquele push acrescentou ou atualize a descrição. Mensagens de commit seguem `<tipo>: <descrição> (fatia N)`.
+
+---
+
 # Hermes Agent - Development Guide
 
 This root file is a hub: what applies everywhere, then a routing table. Each area's `AGENTS.md`

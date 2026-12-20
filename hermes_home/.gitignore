@@ -1,0 +1,12 @@
+# O Hermes grava sessões, logs, banco e chaves aqui dentro (ADR 0007).
+# Tudo é ignorado, menos o que define a consultora.
+*
+!.gitignore
+!config.modelo.yaml
+!SOUL.md
+!.env.example
+!.no-bundled-skills
+!skills/
+skills/*
+!skills/cardapio/
+!skills/cardapio/**

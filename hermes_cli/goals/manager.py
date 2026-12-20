@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals.progress import PROGRESS_RULES, numbered_report, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
-from session_rules.automation import DEFAULT_MAX_TURNS
+from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
 logger = logging.getLogger(__name__)
 
@@ -1347,7 +1347,7 @@ class GoalManager:
         )
         return self._save()
 
-    def edit(self, text: str, *, expected_title: str, round_key: str = "") -> GoalState:
+    def edit(self, text: str, *, expected_title: str) -> GoalState:
         """Edit the current objective without restarting the round or replacing a concurrent update."""
         state = self._require_goal()
         if state.goal != expected_title:
@@ -1355,7 +1355,7 @@ class GoalManager:
         if not text.strip():
             raise ValueError("goal text is empty")
         with self.unless_replaced():
-            state.edited_round_key = round_key or state.edited_round_key
+            state.edited_round_key = goal_round_key(state)
             state.goal = text.strip()
             self._save()
         if self.superseded:
@@ -1366,7 +1366,9 @@ class GoalManager:
     def continue_after_edit(self) -> Optional[dict[str, Any]]:
         """Discard a late verdict about the old objective, but still account for the turn."""
         previous, current = self._judged, load_goal(self.session_id)
-        if not self._state or not previous or not current or current.status != "active" or current.goal == previous["goal"]:
+        if not self._state or not previous or not current or current.status != "active":
+            return None
+        if current.goal == previous["goal"] and current.edited_round_key == previous["edited_round_key"]:
             return None
         if _identity(current) != dict(previous, goal=current.goal, edited_round_key=current.edited_round_key):
             return None  # another change (including pause/resume or a replacement) wins

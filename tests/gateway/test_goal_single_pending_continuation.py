@@ -141,7 +141,8 @@ def test_three_rounds_with_an_active_goal_leave_one_continuation(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("hermes_home")
-async def test_edit_retargets_waiting_wake_and_discards_old_verdict():
+@pytest.mark.parametrize("revert", [False, True])
+async def test_edit_retargets_waiting_wake_and_discards_old_verdict(revert):
     from types import SimpleNamespace
     from gateway.run import GatewayRunner
     from gateway.run_goals import goal_round_key
@@ -158,20 +159,23 @@ async def test_edit_retargets_waiting_wake_and_discards_old_verdict():
         # A passing gate saves the turn before the verdict returns.
         judging.state.turns_used += 1
         assert judging._check_gates() is None
-        GoalManager(entry.session_id).edit("revised", expected_title="original", round_key=key)
+        GoalManager(entry.session_id).edit("revised", expected_title="original")
+        if revert:
+            GoalManager(entry.session_id).edit("original", expected_title="revised")
         judging.mark_done("old verdict")
         assert judging.superseded
         decision = judging.continue_after_edit()
         assert decision and decision["should_continue"] and judging.state.turns_used == 1
     assert await runner._goal_continuation_is_current(event, entry)
-    assert event.text == decision["continuation_prompt"] and "Goal: revised" in event.text
+    title = "original" if revert else "revised"
+    assert event.text == decision["continuation_prompt"] and f"Goal: {title}" in event.text
     judging.add_gate("echo diagnostic && exit 1")
     failure = judging.evaluate_after_turn("work")
     event.text = failure["continuation_prompt"]
     assert "diagnostic" in event.text and "Exit code: 1" in event.text
-    judging.edit("final", expected_title="revised", round_key=key)
+    judging.edit("final", expected_title=title)
     assert await runner._goal_continuation_is_current(event, entry)
-    assert event.text == failure["continuation_prompt"].replace("Goal: revised", "Goal: final")
+    assert event.text == failure["continuation_prompt"].replace(f"Goal: {title}", "Goal: final")
     judging.pause()
     judging.resume()
     assert not await runner._goal_continuation_is_current(event, entry)

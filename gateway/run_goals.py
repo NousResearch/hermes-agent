@@ -20,7 +20,7 @@ from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
-from session_rules.automation import DEFAULT_MAX_TURNS
+from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -31,17 +31,6 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 _QUEUED_TICK_GRACE_SECONDS = 30.0
 
 logger = logging.getLogger("gateway.run")
-
-
-def goal_round_key(state: Any) -> str:
-    """The goal round a continuation serves (the goal's identity and its round), as a digest so no
-    goal text lands in an admission id."""
-    import hashlib
-    import json
-    if key := getattr(state, "edited_round_key", ""):
-        return key
-    ident = [getattr(state, "created_at", None), getattr(state, "goal", None), getattr(state, "round", None)]
-    return hashlib.sha256(json.dumps(ident, default=str).encode()).hexdigest()[:16]
 
 
 def _goal_reply(event: Any, is_internal: bool) -> str | tuple[tuple[int, str], ...]:

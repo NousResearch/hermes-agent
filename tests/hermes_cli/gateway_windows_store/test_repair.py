@@ -122,14 +122,28 @@ def drifted(store, monkeypatch):
 
 
 def test_a_task_drift_repair_keeps_a_script_install_s_working_launcher(store, monkeypatch, tmp_path, drifted):
+    """A Store install must leave a shared script install's working task registration untouched
+    instead of re-registering it against a versioned Store gateway_windows_launcher.py."""
     store.present.add(PER_PACKAGE_GATEWAY)
-    name, spec, _python = _script_install(store, monkeypatch, tmp_path)
+    name, spec, script_python = _script_install(store, monkeypatch, tmp_path)
     monkeypatch.setattr(gateway_windows, "get_task_name", lambda: name)
     before = spec.read_bytes()
 
-    assert gateway_windows.reconcile_scheduled_task(name)
+    assert gateway_windows.reconcile_scheduled_task(name) is False
+    assert spec.read_bytes() == before and drifted == []
 
-    assert spec.read_bytes() == before and drifted == [spec.with_name(f"{name}.cmd")]
+    # Even if task_action_for is called directly under a Store package, it must never pair the
+    # script install's pythonw.exe with a WindowsApps gateway_windows_launcher.py.
+    from tests.hermes_cli.gateway_windows_store.packaged import FULL_NAME
+
+    packaged_root = rf"C:\Program Files\WindowsApps\{FULL_NAME}\app\resources\agent-payload\repo"
+    monkeypatch.setattr(gateway_windows, "project_root_str", lambda: packaged_root)
+    assert gateway_windows_store.is_packaged_program(packaged_root)
+    cmd, args = gateway_windows._task_action_for(spec)
+    assert not (
+        cmd.lower() == gateway_windows.gui_python_for(script_python).lower()
+        and "windowsapps" in args.lower()
+    )
 
 
 @pytest.mark.parametrize("packaged", [True, False])

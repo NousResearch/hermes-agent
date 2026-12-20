@@ -30,6 +30,7 @@ from hermes_cli.gateway_runtime_service_identity import (
     read_definition,
 )
 from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX, task_base_path
+from hermes_platform.resolver.windows_system import vbs_runtime_available
 from hermes_platform.resolver.windows_package import (
     alias_present,
     app_execution_alias,
@@ -139,29 +140,6 @@ def is_own_gateway_alias(executable: str) -> bool:
     """Whether ``executable`` is this Store install's own GUI gateway alias path; always False off a Store install."""
     alias = own_gateway_alias(_python())
     return alias is not None and ntpath.normcase(ntpath.normpath(executable)) == ntpath.normcase(ntpath.normpath(alias))
-
-
-def vbs_runtime_available() -> bool:
-    """Whether legacy ``.vbs`` sign-in launchers can execute via Windows Script Host on this host."""
-    if sys.platform != "win32":
-        return True
-    system_root = os.environ.get("SystemRoot") or r"C:\Windows"
-    if not Path(system_root, "System32", "vbscript.dll").is_file():
-        return False
-    if not Path(system_root, "System32", "wscript.exe").is_file():
-        return False
-    import winreg
-
-    subkey = r"Software\Microsoft\Windows Script Host\Settings"
-    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-        try:
-            with winreg.OpenKey(hive, subkey) as key:
-                value, _kind = winreg.QueryValueEx(key, "Enabled")
-                if value in (0, "0"):
-                    return False
-        except OSError:
-            continue
-    return True
 
 
 def _read_launcher_file(path: Path) -> tuple[Path, str, str | None] | None:
@@ -360,10 +338,9 @@ def task_launcher_script() -> Path | None:
     """The launcher an automatic repair of the task or the Startup entry points them at.
 
     Normally re-rendered for this install. On a Store install, a working launcher that runs another
-    install's program (a script install sharing the home) is kept as it is: automatic paths never
-    take auto-start over from it, only an explicit ``hermes gateway install`` does. Returns ``None``
-    when that preserved launcher is a legacy ``.vbs`` with no ``.launcher.json`` yet, so callers
-    leave its existing registration intact instead of replacing it with a Store alias.
+    install's program (a script install sharing the home) is left untouched by returning ``None``:
+    automatic paths never take auto-start over from it or rewrite its registration with a versioned
+    Store ``gateway_windows_launcher.py`` path; only an explicit ``hermes gateway install`` does.
     """
     w = _w()
     if is_packaged_program(_python()):
@@ -377,9 +354,7 @@ def task_launcher_script() -> Path | None:
                 and not is_own_alias(program)
                 and _exists(program)
             ):
-                if found[0].suffix.lower() == ".vbs":
-                    return None
-                return _cmd_for_launcher(found[0])
+                return None
     return w._write_task_script()
 
 

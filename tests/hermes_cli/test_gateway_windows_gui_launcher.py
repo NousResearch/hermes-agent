@@ -154,6 +154,69 @@ def test_reconcile_removes_legacy_vbs_only_after_task_reregistration_succeeds(tm
 
 
 @pytest.mark.platforms("any")
+def test_launcher_spec_parser_returns_frozen_model_and_rejects_malformed_consistently(tmp_path):
+    """Execution, identity verification, and owner discovery share parse_launcher_spec."""
+    from dataclasses import FrozenInstanceError
+    from hermes_cli.gateway_runtime_service_identity import Unverified, launcher_spec_identity
+    from hermes_cli.gateway_service_owner import service_definition_homes
+
+    home = tmp_path / "home"
+    valid = json.dumps(_base_spec(home, [sys.executable, "-m", "hermes_cli.main", "gateway", "run"], env={"HERMES_HOME": str(home), "HERMES_SUPERVISED_CHILD": "1"}))
+    spec = launcher.parse_launcher_spec(valid)
+    assert isinstance(spec, launcher.LauncherSpec) and spec.hermes_home == str(home)
+    with pytest.raises(FrozenInstanceError):
+        spec.hermes_home = "other"  # type: ignore[misc]
+    assert launcher_spec_identity(valid.encode("utf-8"))[0] == str(home)
+    assert service_definition_homes(valid) == [str(home)]
+
+    for bad in (
+        '{"version": 2}',
+        '{"version": 1, "hermes_home": "C:\\\\x"}',
+        '{"version": true, "hermes_home": "C:\\\\x", "working_dir": "C:\\\\x", "env": {}, "pythonpath": [], "argv": ["a"]}',
+        '{"version": 1, "hermes_home": "C:\\\\x", "working_dir": "C:\\\\x", "env": {}, "pythonpath": [], "argv": ["a"], "extra": 1}',
+    ):
+        with pytest.raises(ValueError):
+            launcher.parse_launcher_spec(bad)
+        with pytest.raises(Unverified):
+            launcher_spec_identity(bad.encode("utf-8"))
+        assert service_definition_homes(bad) == []
+
+
+@pytest.mark.platforms("any")
+def test_verify_windows_task_flags_packaged_launcher_script_with_live_pythonw_as_stale(tmp_path, monkeypatch):
+    """If a task's live source pythonw.exe was paired with a versioned WindowsApps
+    gateway_windows_launcher.py, verification returns stale (StaleLauncherAction) rather than
+    refusing with service_identity_unverified; an unrelated non-packaged script stays refused."""
+    from hermes_cli import gateway_windows_store
+    from hermes_cli.gateway_runtime_service_identity import Unverified, _verify_windows_exec_action
+    from tests.hermes_cli.gateway_windows_store.packaged import FULL_NAME
+
+    home = tmp_path / "home"
+    home.mkdir()
+    spec = _write_spec(
+        home / "Hermes_Gateway.launcher.json",
+        _base_spec(
+            home,
+            [sys.executable, "-m", "hermes_cli.main", "gateway", "run"],
+            env={"HERMES_HOME": str(home), "HERMES_SUPERVISED_CHILD": "1"},
+        ),
+    )
+    pyw = gateway_windows.gui_python_for(sys.executable)
+    pf = tmp_path / "Program Files"
+    monkeypatch.setenv("ProgramFiles", str(pf))
+    packaged_py = pf / "WindowsApps" / FULL_NAME / "app" / "resources" / "agent-payload" / "repo" / "hermes_cli" / "gateway_windows_launcher.py"
+    assert gateway_windows_store.is_packaged_program(str(packaged_py))
+    _cfg, _argv, stale = _verify_windows_exec_action(pyw, f'-I "{packaged_py}" "{spec}"')
+    assert stale is not None
+
+    rogue_py = tmp_path / "evil" / "gateway_windows_launcher.py"
+    rogue_py.parent.mkdir()
+    rogue_py.write_text("# rogue\n", encoding="utf-8")
+    with pytest.raises(Unverified):
+        _verify_windows_exec_action(pyw, f'-I "{rogue_py}" "{spec}"')
+
+
+@pytest.mark.platforms("any")
 def test_write_shortcut_rejects_non_lnk(tmp_path):
     with pytest.raises(ValueError):
         gateway_windows_shortcut.write_shortcut(tmp_path / "bad.vbs", target="pythonw.exe")

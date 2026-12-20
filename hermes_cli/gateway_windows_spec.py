@@ -100,7 +100,7 @@ def format_exec_action(command: str, spec_str: str, *, packaged: bool, startup: 
 def task_action_for(launcher_path: Path, *, startup: bool = False) -> tuple[str, str]:
     """Return ``(command, arguments)`` for the Scheduled Task XML or Startup ``.lnk``."""
     from hermes_cli.gateway_runtime_service_identity import launcher_spec_identity, read_definition
-    from hermes_cli.gateway_windows_store import _needs_repair
+    from hermes_cli.gateway_windows_store import _needs_repair, is_packaged_program
 
     spec_path = launcher_spec_path(launcher_path)
     try:
@@ -112,7 +112,9 @@ def task_action_for(launcher_path: Path, *, startup: bool = False) -> tuple[str,
             _configured, argv, requires = launcher_spec_identity(read_definition(spec_path))
             if requires:
                 return format_exec_action(requires, str(spec_path), packaged=True, startup=startup)
-            if argv and not _needs_repair(argv[0]):
+            # Never pair a preserved unpackaged pythonw.exe with a versioned Store/MSIX
+            # gateway_windows_launcher.py that the next package update will delete.
+            if argv and not _needs_repair(argv[0]) and not is_packaged_program(launcher_script_path()):
                 return format_exec_action(gui_python_for(argv[0]), str(spec_path), packaged=False, startup=startup)
     w = _w()
     python_path, _working_dir, _home, _profile_arg = w._launcher_settings()

@@ -15,6 +15,7 @@ parent waits for the gateway to exit.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 import subprocess
@@ -32,6 +33,88 @@ _RESTART_EXIT_CODE = 75
 _FATAL_CONFIG_EXIT = 78
 _LAUNCH, _WAIT, _STOP = 10, 11, 12
 _WAIT_KNOWN = 1 << 20
+_MAX_TIMING_MS = 3_600_000
+_REQUIRED_SPEC_KEYS = frozenset({"version", "hermes_home", "working_dir", "env", "pythonpath", "argv"})
+_OPTIONAL_SPEC_KEYS = frozenset({"requires", "restart_delay_ms", "update_poll_ms"})
+
+
+@dataclass(frozen=True)
+class LauncherSpec:
+    """Typed representation of a Windows ``<task>.launcher.json`` spec."""
+
+    hermes_home: str
+    working_dir: str
+    env: tuple[tuple[str, str], ...]
+    pythonpath: tuple[str, ...]
+    argv: tuple[str, ...]
+    requires: str | None = None
+    restart_delay_ms: int | None = None
+    update_poll_ms: int | None = None
+
+
+def _reject_json_constant(token: str) -> None:
+    raise ValueError(f"the launcher spec contains unsupported JSON constant {token!r}")
+
+
+def _clean_str(value: object, label: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str) or (not allow_empty and not value):
+        raise ValueError(f"the launcher spec {label} must be a non-empty string")
+    if "\r" in value or "\n" in value or "\x00" in value:
+        raise ValueError(f"the launcher spec {label} contains a control character")
+    return value
+
+
+def _clean_str_tuple(value: object, label: str, *, allow_empty_list: bool) -> tuple[str, ...]:
+    if not isinstance(value, list) or (not allow_empty_list and not value):
+        raise ValueError(f"the launcher spec {label} must be a {'list' if allow_empty_list else 'non-empty list'}")
+    return tuple(_clean_str(item, f"{label} item") for item in value)
+
+
+def _clean_env_tuple(value: object) -> tuple[tuple[str, str], ...]:
+    if not isinstance(value, dict):
+        raise ValueError("the launcher spec env must be an object")
+    items: list[tuple[str, str]] = []
+    for key, val in value.items():
+        clean_key = _clean_str(key, "env key")
+        clean_val = _clean_str(val, f"env.{clean_key}", allow_empty=True)
+        items.append((clean_key, clean_val))
+    return tuple(items)
+
+
+def _clean_timing_ms(data: dict[str, object], key: str) -> int | None:
+    if key not in data or data[key] is None:
+        return None
+    timing = data[key]
+    if type(timing) is not int or not (1 <= timing <= _MAX_TIMING_MS):
+        raise ValueError(f"the launcher spec {key} is out of range")
+    return timing
+
+
+def parse_launcher_spec(text: str) -> LauncherSpec:
+    """Parse and validate the structural schema of a ``.launcher.json`` document.
+
+    Ownership and security policy checks (allowed env keys, ``HERMES_HOME`` binding,
+    MSIX alias ownership) live in ``gateway_runtime_service_identity.launcher_spec_identity``.
+    """
+    data = json.loads(text, parse_constant=_reject_json_constant)
+    if not isinstance(data, dict):
+        raise ValueError("the launcher spec must be a JSON object")
+    keys = set(data)
+    if not _REQUIRED_SPEC_KEYS <= keys or not keys <= (_REQUIRED_SPEC_KEYS | _OPTIONAL_SPEC_KEYS):
+        raise ValueError("the launcher spec has missing or unexpected keys")
+    if type(data["version"]) is not int or data["version"] != 1:
+        raise ValueError(f"unsupported launcher spec version: {data['version']!r}")
+    requires = None if data.get("requires") is None else _clean_str(data["requires"], "requires")
+    return LauncherSpec(
+        hermes_home=_clean_str(data["hermes_home"], "hermes_home"),
+        working_dir=_clean_str(data["working_dir"], "working_dir"),
+        env=_clean_env_tuple(data["env"]),
+        pythonpath=_clean_str_tuple(data["pythonpath"], "pythonpath", allow_empty_list=True),
+        argv=_clean_str_tuple(data["argv"], "argv", allow_empty_list=False),
+        requires=requires,
+        restart_delay_ms=_clean_timing_ms(data, "restart_delay_ms"),
+        update_poll_ms=_clean_timing_ms(data, "update_poll_ms"),
+    )
 
 
 def task_base_path(spec_path: str) -> str:
@@ -58,34 +141,21 @@ def _requires_present(path: str | None) -> bool:
     return os.path.lexists(path)
 
 
-def _load_spec(spec_path: str) -> dict | None:
+def _load_spec(spec_path: str) -> LauncherSpec | None:
     try:
         with open(spec_path, encoding="utf-8-sig") as handle:
-            data = json.load(handle)
+            return parse_launcher_spec(handle.read())
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or data.get("version") != 1:
-        return None
-    argv = data.get("argv")
-    hermes_home = data.get("hermes_home")
-    if (
-        not isinstance(argv, list)
-        or not argv
-        or not all(isinstance(part, str) for part in argv)
-        or not isinstance(hermes_home, str)
-        or not hermes_home
-    ):
-        return None
-    return data
 
 
-def _resolve_command(spec: dict, launcher_argv0: str) -> tuple[list[str], str | None]:
-    argv = list(spec["argv"])
+def _resolve_command(spec: LauncherSpec, launcher_argv0: str) -> tuple[list[str], str | None]:
+    argv = list(spec.argv)
     packaged_venv = None
     # On MSIX, distlib passes the real bin\*.exe path inside WindowsApps as argv[0].
     # Launching the sibling console exe stays inside the active package version even
     # after a Store update or if the user disabled the separate hermes.exe alias.
-    if spec.get("requires") and launcher_argv0.lower().endswith(".exe"):
+    if spec.requires and launcher_argv0.lower().endswith(".exe"):
         bin_dir = os.path.dirname(os.path.abspath(launcher_argv0))
         requested = os.path.basename(argv[0].replace("\\", os.sep))
         for name in (requested, "hermes.exe"):
@@ -99,22 +169,16 @@ def _resolve_command(spec: dict, launcher_argv0: str) -> tuple[list[str], str | 
     return argv, packaged_venv
 
 
-def _build_env(spec: dict, packaged_venv: str | None) -> dict[str, str]:
+def _build_env(spec: LauncherSpec, packaged_venv: str | None) -> dict[str, str]:
     env = dict(os.environ)  # health: allow PS-P05 -- standalone -I stdlib launcher; overrides HERMES_HOME and env from spec
-    raw_env = spec.get("env")
-    if isinstance(raw_env, dict):
-        for key, value in raw_env.items():
-            if isinstance(key, str) and isinstance(value, str):
-                env[key] = value
+    for key, value in spec.env:
+        env[key] = value
     if packaged_venv:
         env["VIRTUAL_ENV"] = packaged_venv
-    pythonpath = spec.get("pythonpath")
-    if isinstance(pythonpath, list):
-        entries = [entry for entry in pythonpath if isinstance(entry, str) and entry]
-        if entries:
-            static_pp = os.pathsep.join(entries)
-            existing = env.get("PYTHONPATH", "")
-            env["PYTHONPATH"] = f"{static_pp}{os.pathsep}{existing}" if existing else static_pp
+    if spec.pythonpath:
+        static_pp = os.pathsep.join(spec.pythonpath)
+        existing = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{static_pp}{os.pathsep}{existing}" if existing else static_pp
     return env
 
 
@@ -148,14 +212,13 @@ def _run_once(spec_path: str, launcher_argv0: str) -> int:
     spec = _load_spec(spec_path)
     if spec is None:
         return 1
-    requires = spec.get("requires")
-    if isinstance(requires, str) and not _requires_present(requires):
+    if not _requires_present(spec.requires):
         return 0
     argv, packaged_venv = _resolve_command(spec, launcher_argv0)
-    code = _spawn_hidden(argv, spec.get("working_dir"), _build_env(spec, packaged_venv))
+    code = _spawn_hidden(argv, spec.working_dir, _build_env(spec, packaged_venv))
     if code == _FATAL_CONFIG_EXIT:
         return 0
-    if code == 1 and os.path.isfile(_pid_file(spec["hermes_home"])):
+    if code == 1 and os.path.isfile(_pid_file(spec.hermes_home)):
         return 0
     return code
 
@@ -175,23 +238,17 @@ def _read_generation(spec_path: str) -> str:
     return "=" + first.replace('"', "?")
 
 
-def _positive_ms(spec: dict | None, key: str, default: int) -> int:
-    value = spec.get(key) if isinstance(spec, dict) else None
-    return value if type(value) is int and 1 <= value <= 3_600_000 else default
-
-
 def _ask_decision(spec_path: str, generation: str, phase: str, launcher_argv0: str) -> int:
     spec = _load_spec(spec_path)
     if spec is None:
         return 0
-    requires = spec.get("requires")
-    if isinstance(requires, str) and not _requires_present(requires):
+    if not _requires_present(spec.requires):
         return 0
     argv, packaged_venv = _resolve_command(spec, launcher_argv0)
     if len(argv) < 2 or argv[-1] != "run":
         return 0
     decision_argv = [*argv[:-1], "relaunch-decision", spec_path, f"g{generation}", phase]
-    return _spawn_hidden(decision_argv, spec.get("working_dir"), _build_env(spec, packaged_venv), timeout=60)
+    return _spawn_hidden(decision_argv, spec.working_dir, _build_env(spec, packaged_venv), timeout=60)
 
 
 def _run_startup(spec_path: str, launcher_argv0: str) -> int:
@@ -204,8 +261,10 @@ def _run_startup(spec_path: str, launcher_argv0: str) -> int:
     retry = True
     while True:
         spec = _load_spec(spec_path)
-        update_poll_ms = _positive_ms(spec, "update_poll_ms", DEFAULT_UPDATE_POLL_MS)
-        restart_delay_ms = _positive_ms(spec, "restart_delay_ms", DEFAULT_RESTART_DELAY_MS)
+        update_poll_ms = spec.update_poll_ms if spec and spec.update_poll_ms is not None else DEFAULT_UPDATE_POLL_MS
+        restart_delay_ms = (
+            spec.restart_delay_ms if spec and spec.restart_delay_ms is not None else DEFAULT_RESTART_DELAY_MS
+        )
         decision = _ask_decision(spec_path, generation, phase, launcher_argv0)
         if (decision == _WAIT or _WAIT_KNOWN <= decision < 0x4000_0000) and waited_ms < UPDATE_WAIT_MS:
             time.sleep(update_poll_ms / 1000.0)

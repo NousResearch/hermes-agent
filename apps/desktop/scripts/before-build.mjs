@@ -72,6 +72,10 @@ function stageMsixAssets() {
   }
 }
 
+export function shipsAgentPayload(env = process.env) {
+  return ['bundled', 'store'].includes(env.HERMES_DESKTOP_VARIANT || '')
+}
+
 export function readGuiLaunchers(desktop) {
   const manifest = path.join(desktop, 'build', 'agent-payload', 'manifest.json')
   if (!fs.existsSync(manifest)) return []
@@ -113,7 +117,7 @@ export function stageReleaseManifest(desktop, tag, env = process.env) {
     : generated
   const template = appendGuiAliasApplications(
     fs.readFileSync(source, 'utf8'),
-    readGuiLaunchers(desktop),
+    shipsAgentPayload(env) && !identity.light ? readGuiLaunchers(desktop) : [],
     identity
   )
   let xml = nativeManifestTemplate(template, version)
@@ -150,7 +154,7 @@ function writeMsixExtensions() {
   const output = path.join('build', 'msix-extensions.xml')
   const file = path.join(desktop, output)
   const manifest = path.join(desktop, 'build', 'agent-payload', 'manifest.json')
-  const bundled = ['bundled', 'store'].includes(process.env.HERMES_DESKTOP_VARIANT || '')
+  const bundled = shipsAgentPayload(process.env)
   const payload = bundled ? JSON.parse(fs.readFileSync(manifest, 'utf8')) : null
   const launchers = payload ? payload.launchers : []
   const guiLaunchers = payload && Array.isArray(payload.guiLaunchers) ? payload.guiLaunchers : []

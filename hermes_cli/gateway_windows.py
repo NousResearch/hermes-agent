@@ -1541,7 +1541,6 @@ def reconcile_scheduled_task(task_name: str) -> bool:
     drift = scheduled_task_drift(task_name)
     if not drift:
         return False
-    print(f"↻ Repairing outdated Scheduled Task registration ({'; '.join(drift)})")
     try:
         script = task_launcher_script()
     except AliasUnavailable as exc:
@@ -1549,6 +1548,7 @@ def reconcile_scheduled_task(task_name: str) -> bool:
         return False
     if script is None:
         return False
+    print(f"↻ Repairing outdated Scheduled Task registration ({'; '.join(drift)})")
     ok, detail = _install_scheduled_task(task_name, script)
     if ok:
         _remove_legacy_vbs_launchers(script)

@@ -141,28 +141,20 @@ def _read_windows_script_text(path: Path) -> str:
             raise UnicodeDecodeError("lnk", raw, 0, len(raw), "unreadable shell link")
         return " ".join(f'"{part}"' for part in cmd)
     if path.name.lower().endswith(".launcher.json"):
-        import json
+        from hermes_cli.gateway_windows_launcher import parse_launcher_spec
 
         text = raw.decode("utf-8-sig")
         try:
-            data = json.loads(text)
+            spec = parse_launcher_spec(text)
         except ValueError:
             return text
-        if isinstance(data, dict):
-            lines: list[str] = []
-            for key in ("hermes_home", "working_dir", "requires"):
-                val = data.get(key)
-                if isinstance(val, str):
-                    lines.append(f"HERMES_HOME={val}" if key == "hermes_home" else val)
-            env = data.get("env")
-            if isinstance(env, dict):
-                lines.extend(f"{k}={v}" for k, v in env.items() if isinstance(k, str) and isinstance(v, str))
-            for key in ("pythonpath", "argv"):
-                vals = data.get(key)
-                if isinstance(vals, list):
-                    lines.extend(v for v in vals if isinstance(v, str))
-            return "\n".join(lines)
-        return text
+        lines = [f"HERMES_HOME={spec.hermes_home}", spec.working_dir]
+        if spec.requires:
+            lines.append(spec.requires)
+        lines.extend(f"{k}={v}" for k, v in spec.env)
+        lines.extend(spec.pythonpath)
+        lines.extend(spec.argv)
+        return "\n".join(lines)
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return raw.decode("utf-16")
     return raw.decode("utf-8-sig")

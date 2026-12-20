@@ -354,8 +354,28 @@ def test_windows_scheduled_task_xml_wscript_flags_accepts_own_home_and_rejects_f
     foreign_spec = foreign_home / "gateway-service" / "Hermes_Gateway.launcher.json"
     own_spec.parent.mkdir(parents=True)
     foreign_spec.parent.mkdir(parents=True)
-    own_spec.write_text(json.dumps({"version": 1, "hermes_home": str(own_home)}), encoding="utf-8")
-    foreign_spec.write_text(json.dumps({"version": 1, "hermes_home": str(foreign_home)}), encoding="utf-8")
+    own_spec.write_text(
+        json.dumps({
+            "version": 1,
+            "hermes_home": str(own_home),
+            "working_dir": str(own_home),
+            "env": {"HERMES_HOME": str(own_home), "HERMES_SUPERVISED_CHILD": "1"},
+            "pythonpath": [],
+            "argv": [r"C:\venv\Scripts\python.exe", "-m", "hermes_cli.main", "gateway", "run"],
+        }),
+        encoding="utf-8",
+    )
+    foreign_spec.write_text(
+        json.dumps({
+            "version": 1,
+            "hermes_home": str(foreign_home),
+            "working_dir": str(foreign_home),
+            "env": {"HERMES_HOME": str(foreign_home), "HERMES_SUPERVISED_CHILD": "1"},
+            "pythonpath": [],
+            "argv": [r"C:\venv\Scripts\python.exe", "-m", "hermes_cli.main", "gateway", "run"],
+        }),
+        encoding="utf-8",
+    )
 
     own_xml = _build_scheduled_task_xml("Hermes_Gateway", own_spec, None)
     foreign_xml = _build_scheduled_task_xml("Hermes_Gateway", foreign_spec, None)
@@ -418,6 +438,9 @@ def test_windows_startup_discovery_follows_chained_target_for_foreign_and_own_ho
         json.dumps({
             "version": 1,
             "hermes_home": str(foreign_home),
+            "working_dir": str(foreign_home),
+            "env": {"HERMES_HOME": str(foreign_home), "HERMES_SUPERVISED_CHILD": "1"},
+            "pythonpath": [],
             "argv": [f"{source_root}/.venv/Scripts/python.exe", "-m", "hermes_cli.main", "gateway", "run"],
         }),
         encoding="utf-8",
@@ -432,6 +455,9 @@ def test_windows_startup_discovery_follows_chained_target_for_foreign_and_own_ho
         json.dumps({
             "version": 1,
             "hermes_home": str(active_home),
+            "working_dir": str(active_home),
+            "env": {"HERMES_HOME": str(active_home), "HERMES_SUPERVISED_CHILD": "1"},
+            "pythonpath": [],
             "argv": [f"{source_root}/.venv/Scripts/python.exe", "-m", "hermes_cli.main", "gateway", "run"],
         }),
         encoding="utf-8",

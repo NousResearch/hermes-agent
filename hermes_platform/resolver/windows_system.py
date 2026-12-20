@@ -36,3 +36,34 @@ def system_tool(name: str) -> str:
     if os.name != "nt":  # the host itself, like core._known_dir_variants: kernel32 is only here
         return name
     return ntpath.join(_system_directory(), name.lower().removesuffix(".exe") + ".exe")
+
+
+def vbs_runtime_available() -> bool:
+    """Whether legacy ``.vbs`` launchers can run via Windows Script Host on this host.
+
+    Uses ``GetSystemDirectoryW`` (never ``%SystemRoot%``) to confirm ``vbscript.dll`` and
+    ``wscript.exe`` exist, and checks the HKLM/HKCU Windows Script Host ``Enabled`` policy.
+    Always returns True off Windows (the host has no WSH runtime).
+    """
+    if os.name != "nt":
+        return True
+    try:
+        sysdir = _system_directory()
+    except OSError:
+        return False
+    if not os.path.isfile(ntpath.join(sysdir, "vbscript.dll")):
+        return False
+    if not os.path.isfile(ntpath.join(sysdir, "wscript.exe")):
+        return False
+    import winreg
+
+    subkey = r"Software\Microsoft\Windows Script Host\Settings"
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, subkey) as key:
+                value, _kind = winreg.QueryValueEx(key, "Enabled")
+                if value in (0, "0"):
+                    return False
+        except OSError:
+            continue
+    return True

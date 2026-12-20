@@ -180,6 +180,10 @@ describe('INLINE_RE inline math', () => {
 
 describe('protocol sentinels', () => {
   it('captures MEDIA: paths with surrounding quotes or backticks', () => {
+    expect('MEDIA:/tmp/Field Notes/map one.kmz'.match(MEDIA_LINE_RE)?.[1]).toBe('/tmp/Field Notes/map one.kmz')
+    expect('MEDIA:C:\\My Files\\report.pdf'.match(MEDIA_LINE_RE)?.[1]).toBe('C:\\My Files\\report.pdf')
+    expect('MEDIA:/tmp/a.png for you'.match(MEDIA_LINE_RE)).toBeNull()
+    expect('MEDIA:/tmp/a.png MEDIA:/tmp/b.png'.match(MEDIA_LINE_RE)).toBeNull()
     expect('MEDIA:/tmp/a.png'.match(MEDIA_LINE_RE)?.[1]).toBe('/tmp/a.png')
     expect('  MEDIA: /home/me/.hermes/cache/screenshots/browser_screenshot_ecc.png  '.match(MEDIA_LINE_RE)?.[1]).toBe(
       '/home/me/.hermes/cache/screenshots/browser_screenshot_ecc.png'

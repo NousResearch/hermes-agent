@@ -86,7 +86,8 @@ const MATH_BLOCK_OPEN_RE = /^\s*(\$\$|\\\[)(.*)$/
 const MATH_BLOCK_CLOSE_DOLLAR_RE = /^(.*?)\$\$\s*$/
 const MATH_BLOCK_CLOSE_BRACKET_RE = /^(.*?)\\\]\s*$/
 
-export const MEDIA_LINE_RE = /^\s*[`"']?MEDIA:\s*(\S+?)[`"']?\s*$/
+// Allow spaces in local paths ending in a file extension, without swallowing a second directive.
+export const MEDIA_LINE_RE = /^\s*[`"']?MEDIA:\s*((?:[a-zA-Z]:[\\/]|~?\/|\\\\)(?:(?!MEDIA:)[^\r\n])+?\.[a-zA-Z0-9]+|\S+?)[`"']?\s*$/
 export const AUDIO_DIRECTIVE_RE = /^\s*\[\[audio_as_voice\]\]\s*$/
 
 // Inline markdown tokens, in priority order. The outer regex picks the

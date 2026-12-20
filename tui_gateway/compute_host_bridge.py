@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+from typing import Any
 
 from tui_gateway import user_device_sidecar
 
@@ -59,6 +60,7 @@ def _compute_host_turn_frame(
     with session["history_lock"]:
         history = list(session.get("history", []))
         history_version = int(session.get("history_version", 0))
+        pending_switch = session.get("pending_model_switch")
         attached_images = list(image_paths if image_paths is not None else session.get("attached_images", []))
         # Staged audio/video ride the same frame (a queued prompt's image_paths already carries its clips).
         attached_media = [] if image_paths is not None else list(session.get("attached_media") or [])
@@ -77,10 +79,11 @@ def _compute_host_turn_frame(
         # A model switch queued while the session was busy (config.set model ->
         # pending_model_switch) must cross the process boundary — the live agent is in
         # the compute host, and the server-side _apply_pending_model_switch would
-        # pop-and-drop it against agent=None. COPIED (not popped): the stash is
-        # cleared only after a successful isolated turn (_on_compute_host_turn_done),
-        # so the fail-open in-process path can still apply it if the host dispatch fails.
-        "pending_model_switch": session.get("pending_model_switch"),
+        # pop-and-drop it against agent=None. COPIED (not popped): _on_compute_host_turn_done
+        # clears the stash only if session["pending_model_switch"] is still this exact
+        # object (is sent_switch), so any newer mid-turn switch or reasoning update
+        # survives for the next turn (and errors keep it for fail-open).
+        "pending_model_switch": pending_switch,
         "reasoning_config_override": session.get("create_reasoning_override"),
         "service_tier_override": session.get("create_service_tier_override"),
         "source": _session_source(session), "attached_images": attached_images,
@@ -300,18 +303,33 @@ def _apply_compute_host_metadata_mirror(session: dict, frame: dict | None) -> No
         session["_metadata_mirror_updated_at"] = time.time()
 
 
-def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -> None:
+_UNSET_PENDING_SWITCH = object()
+
+
+def _on_compute_host_turn_done(
+    rid: str, sid: str, session: dict, frame: dict, *,
+    sent_switch: Any = _UNSET_PENDING_SWITCH,
+) -> None:
     with session["history_lock"]:
         _compute_host_adopt_frame_meta(session, frame)
+        # Only clear the exact stash carried by this turn frame: a mid-turn model or
+        # reasoning pick queued after frame minting never reached the child and must
+        # survive for the next turn (also keep on turn.error for fail-open or on a
+        # rejected queued frame that never ran).
+        if (
+            frame.get("type") != "turn.error"
+            and not frame.get("queue_rejected")
+            and (
+                sent_switch is _UNSET_PENDING_SWITCH
+                or session.get("pending_model_switch") is sent_switch
+            )
+        ):
+            session.pop("pending_model_switch", None)
+        pending_survived = bool(session.get("pending_model_switch"))
         session["running"] = False
         session["last_active"] = time.time()
         _clear_inflight_turn(session)
         session.pop("_compute_host_open_request", None)
-    # The isolated turn carried the queued model switch to the compute host, whose
-    # turn thread applied it. Clear the server-side stash so it isn't re-forwarded
-    # (kept on error so the fail-open in-process path can still apply it).
-    if frame.get("type") != "turn.error":
-        session.pop("pending_model_switch", None)
     if frame.get("type") == "turn.error":
         message = str(frame.get("message") or "compute host turn failed")
         _emit("message.complete", sid, {"text": f"Error: {message}", "status": "error"})
@@ -319,7 +337,7 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -
     # Settlement of a turn whose session was closed mid-flight: the real lease was held for it.
     _release_deferred_active_session_lease(session)
     info = _compute_host_session_info(session)
-    if not frame.get("session_info_emitted"):
+    if not frame.get("session_info_emitted") or pending_survived:
         _emit("session.info", sid, info)
     _drain_queued_prompt(rid, sid, session)
 
@@ -332,6 +350,7 @@ def _submit_prompt_to_compute_host(
     frame = _compute_host_turn_frame(rid, sid, session, text, image_paths=image_paths,
                                      queued_prompt_generation=queued_prompt_generation,
                                      display_kind=display_kind, display_metadata=display_metadata)
+    sent_switch = frame.get("pending_model_switch")
     if goal_reply is not None:
         frame["goal_reply"] = goal_reply
     # Caller JSON-RPC ids may repeat across sockets and turns. Use an opaque
@@ -350,7 +369,7 @@ def _submit_prompt_to_compute_host(
                     return
                 session.pop("_compute_host_turn_id", None)
                 session.pop("_compute_host_activity_ns", None)
-            _on_compute_host_turn_done(rid, sid, session, done)
+            _on_compute_host_turn_done(rid, sid, session, done, sent_switch=sent_switch)
     try:
         _get_compute_host_supervisor(cfg).submit_turn(frame, on_complete=_complete)
     except Exception as exc:

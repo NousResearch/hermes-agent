@@ -4,6 +4,7 @@ are rebound onto server.py's globals (method_ctx.bind_module) and reference them
 Keys match exactly except ``details_mode.<section>`` (prefix) and ``_DISPLAY_TOGGLE_KEYS``.
 """
 
+import contextlib
 import os
 
 from agent.reasoning_effort import session_effort_wire
@@ -149,17 +150,27 @@ def _replace_or_append_reasoning_flag(raw: str, effort: str) -> str:
 
 
 def _sync_pending_model_switch_reasoning(session: dict | None, parsed: dict) -> bool:
-    """Keep a queued mid-turn model switch in sync when the user adjusts reasoning effort afterwards."""
-    pending = session.get("pending_model_switch") if isinstance(session, dict) else None
-    if not isinstance(pending, dict):
+    """Keep a queued mid-turn model switch in sync when the user adjusts reasoning effort afterwards.
+
+    Replaces the dict under ``history_lock`` rather than mutating in place so an in-flight
+    compute-host turn frame retains the snapshot it sent and ``_on_compute_host_turn_done``
+    preserves this updated pick (``is sent_switch`` is False)."""
+    if not isinstance(session, dict):
         return False
     effort = _normalize_display_reasoning_effort(parsed)
-    pending["display_reasoning_effort"] = effort
-    raw = str(pending.get("raw") or "").strip()
-    if raw and effort:
-        from hermes_cli.model_switch import parse_model_switch_args
-        if not parse_model_switch_args(raw).is_reset:
-            pending["raw"] = _replace_or_append_reasoning_flag(raw, effort)
+    lock = session.get("history_lock") or contextlib.nullcontext()
+    with lock:
+        pending = session.get("pending_model_switch")
+        if not isinstance(pending, dict):
+            return False
+        updated = dict(pending)
+        updated["display_reasoning_effort"] = effort
+        raw = str(pending.get("raw") or "").strip()
+        if raw and effort:
+            from hermes_cli.model_switch import parse_model_switch_args
+            if not parse_model_switch_args(raw).is_reset:
+                updated["raw"] = _replace_or_append_reasoning_flag(raw, effort)
+        session["pending_model_switch"] = updated
     return True
 
 
@@ -195,10 +206,11 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed, sid
         if pending_warning is not None:
             return _cfgset_model_ok(rid, key, pending_model, pending_warning, pending_warning, deferred=False)
     # display_*: _session_info shows the user's pick while pending, not the live old model.
-    session["pending_model_switch"] = {
-        "raw": value, "confirm_expensive_model": confirmed,
-        "display_model": pending_model, "display_provider": pending_provider,
-        "display_reasoning_effort": pending_effort}
+    with session.get("history_lock") or contextlib.nullcontext():
+        session["pending_model_switch"] = {
+            "raw": value, "confirm_expensive_model": confirmed,
+            "display_model": pending_model, "display_provider": pending_provider,
+            "display_reasoning_effort": pending_effort}
     if sid:
         _emit_session_info_for_session(sid, session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _cfgset_model_ok(rid, key, pending_model, deferred=True)

@@ -914,7 +914,14 @@ def profile_cli_selector() -> str:
 
 
 def secure_parent_dir(path: Path) -> None:
-    """Chmod ``0o700`` on *path*'s parent, refusing ``/`` and top-level dirs (misresolved HERMES_HOME)."""
+    """Chmod ``0o700`` on *path*'s parent, refusing ``/`` and top-level dirs (misresolved HERMES_HOME).
+
+    No-op for managed installs (the activation script shares the home with a group on
+    purpose, #77579) and for containers / ``HERMES_SKIP_CHMOD`` (mounts shared across
+    UIDs): the same carve-outs :func:`apply_secure_dir_policy` and
+    ``hermes_cli.config._secure_file`` make, so saving the auth store cannot tighten a
+    home the deployment deliberately left group-accessible.
+    """
     parent = path.parent.resolve()
     if parent == Path("/") or len(parent.parts) < 3:
         return
@@ -929,6 +936,9 @@ def secure_parent_dir(path: Path) -> None:
             "hermes-agent install directory (%s). Credential files are "
             "normally stored under the hermes home directory instead.", parent, _INSTALL_ROOT,
         )
+        return
+    # Last gate, so managed homes inside the install tree still get the misresolution warning.
+    if get_managed_system() is not None or _container_or_chmod_skipped():
         return
     with contextlib.suppress(OSError):
         os.chmod(parent, 0o700)

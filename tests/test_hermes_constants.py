@@ -611,6 +611,77 @@ class TestSecureParentDir:
         assert len(called_with) == 1
         assert called_with[0] == (str(real_dir), 0o700)
 
+    def test_managed_marker_skipped(self, tmp_path, monkeypatch):
+        """Managed installs share HERMES_HOME with a group on purpose (#77579): the NixOS
+        activation script chmods 2770 and an auth-store save must not tighten it to 0700,
+        locking group members out of the CLI.
+        """
+        home = tmp_path / "var" / "lib" / ".hermes"
+        home.mkdir(parents=True)
+        (home / ".managed").write_text("nixos", encoding="utf-8")
+        target = home / "auth.json"
+        target.touch()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.delenv("HERMES_MANAGED", raising=False)
+        monkeypatch.delenv("HERMES_SKIP_CHMOD", raising=False)
+        monkeypatch.setattr(hermes_constants, "_detect_container", lambda: False)
+
+        called_with = []
+        monkeypatch.setattr(os, "chmod", lambda p, m: called_with.append((str(p), m)))
+
+        secure_parent_dir(target)
+        assert called_with == [], "managed homes keep the activation script's mode"
+
+    def test_managed_env_skipped(self, tmp_path, monkeypatch):
+        """HERMES_MANAGED (systemd services; interactive shells use the ``.managed`` marker)
+        must skip the parent tighten like apply_secure_dir_policy and _secure_file do.
+        """
+        home = tmp_path / "var" / "lib" / ".hermes"
+        home.mkdir(parents=True)
+        target = home / "auth.json"
+        target.touch()
+        monkeypatch.setenv("HERMES_MANAGED", "nixos")
+        monkeypatch.delenv("HERMES_SKIP_CHMOD", raising=False)
+        monkeypatch.setattr(hermes_constants, "_detect_container", lambda: False)
+
+        called_with = []
+        monkeypatch.setattr(os, "chmod", lambda p, m: called_with.append((str(p), m)))
+
+        secure_parent_dir(target)
+        assert called_with == []
+
+    def test_container_chmod_skip_skipped(self, tmp_path, monkeypatch):
+        """``HERMES_SKIP_CHMOD`` / containers: the parent may be a volume mount shared
+        across UIDs — the same carve-out ``hermes_cli.config._secure_file`` makes.
+        """
+        home = tmp_path / "srv" / "mounts" / ".hermes"
+        home.mkdir(parents=True)
+        target = home / "auth.json"
+        target.touch()
+        monkeypatch.setenv("HERMES_SKIP_CHMOD", "1")
+
+        called_with = []
+        monkeypatch.setattr(os, "chmod", lambda p, m: called_with.append((str(p), m)))
+
+        secure_parent_dir(target)
+        assert called_with == []
+
+    def test_unmanaged_home_still_hardened(self, tmp_path, monkeypatch):
+        """Boundary: without the managed / container signals the parent is still tightened."""
+        home = tmp_path / "home" / "user" / ".hermes"
+        home.mkdir(parents=True)
+        target = home / "auth.json"
+        target.touch()
+        for name in ("HERMES_MANAGED", "HERMES_SKIP_CHMOD"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(hermes_constants, "_detect_container", lambda: False)
+
+        called_with = []
+        monkeypatch.setattr(os, "chmod", lambda p, m: called_with.append((str(p), m)))
+
+        secure_parent_dir(target)
+        assert called_with == [(str(home), 0o700)]
+
 
 class TestGetHermesDir:
     """Tests for ``get_hermes_dir(new_subpath, old_name)``.

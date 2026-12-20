@@ -25,6 +25,7 @@ from agent.credential_pool import (  # custom_provider_pool_key_candidates is re
     custom_provider_pool_key_candidates, load_pool,
 )
 from agent.secret_scope import get_secret_str
+from hermes_cli.runtime_readiness import runtime_has_credentials
 from hermes_cli.auth import (  # resolve_external_process_provider_credentials is read via origin by runtime_provider_backends
     ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, DEFAULT_CODEX_BASE_URL, MODEL_RATE_LIMITED_CODE, DEFAULT_QWEN_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL,
     PROVIDER_REGISTRY, _agent_key_is_usable, _nous_inference_env_override, _qwen_base_url, format_auth_error, resolve_provider,
@@ -1509,6 +1510,8 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
     # An auto lookup can itself have selected the explicit model.provider from config.
     selected = requested_provider != "auto" or _cfg_provider(model_cfg) not in ("", "auto")
     if pconfig and selected and provider not in ("openrouter", "custom"):
+        if swallowed_auth_error is not None:
+            raise swallowed_auth_error
         _require_selected_provider(provider, pconfig, explicit_api_key, explicit_base_url)
     fallback = _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url)
     if swallowed_auth_error is not None and not fallback.get("api_key"):
@@ -1553,6 +1556,9 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
             except Exception as fb_exc:
                 # Not a credential problem: a mistyped provider/base_url must be visible, not silently skipped.
                 logger.warning("Fallback entry %s/%s is misconfigured and was skipped: %s", provider, model, fb_exc)
+                continue
+            if not runtime_has_credentials(runtime):
+                logger.debug("Skipping fallback %s/%s without usable credentials", provider, model)
                 continue
             # Named custom entries resolve to the bare "custom" class; persist the configured identity (#98739).
             runtime["provider"] = effective_runtime_provider(entry, runtime)

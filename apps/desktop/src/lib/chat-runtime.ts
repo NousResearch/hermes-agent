@@ -559,8 +559,11 @@ function systemRuntimeMessage(
     createdAt,
     metadata: {
       custom: {
-        ...timelineMeta,
         ...runtimeNoticeFields(message),
+        ...timelineMeta,
+        ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
+        ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+        ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
         ...pluginCardMeta(message),
         ...contentRefusedMeta(message),
         ...failedTurnRetryMeta(message)
@@ -756,8 +759,6 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
 function runtimeNoticeFields(message: ChatMessage) {
   return {
     ...(message.noticeKind ? { noticeKind: message.noticeKind } : {}),
-    ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
-    ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
     ...(message.failedTurn ? { failedTurn: true } : {})
   }
 }

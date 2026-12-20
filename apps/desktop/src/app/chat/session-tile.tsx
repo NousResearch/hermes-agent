@@ -501,6 +501,7 @@ function TileChat({
           reasoningMenuContent={reasoningMenuContent}
           requestModelOptionsForOwner={requestTileGateway}
           resumeError={resumeError}
+          resumePending={!tiles.some(tile => tile.storedSessionId === storedSessionId && tile.runtimeId)}
         />
       </ComposerScopeProvider>
     </SessionViewProvider>
@@ -652,8 +653,11 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
 
     resumingRef.current = true
 
-    delegate
-      .resumeTile(storedSessionId)
+    const resume = hasMessages
+      ? delegate.resumeTile(storedSessionId, { requireTranscript: true })
+      : delegate.resumeTile(storedSessionId)
+
+    resume
       .then(id => patchSessionTile(storedSessionId, { error: undefined, runtimeId: id }))
       .catch(async (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)
@@ -687,7 +691,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       .finally(() => {
         resumingRef.current = false
       })
-  }, [canResume, delegateRevision, ownerRoute, runtimeId, storedSessionId, tile?.error])
+  }, [canResume, delegateRevision, hasMessages, ownerRoute, runtimeId, storedSessionId, tile?.error])
 
   // The gateway (re)opening invalidates any latched error — it likely came
   // from a not-yet-open gateway or the previous connection. Clearing it

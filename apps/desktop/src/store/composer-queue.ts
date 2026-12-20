@@ -58,6 +58,8 @@ export interface QueuedPromptEntry {
   /** A hidden note (a setup line for the model) parked while the turn ran. The panel
    *  shows a neutral label and the drain submits it hidden again. */
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
   /** Consecutive auto-drain attempts that rejected this entry, persisted with
    *  the queue so a restart does not replay the whole retry ladder (and its
    *  exhaustion notice) for a session that is just as dead as before (#98015).
@@ -90,6 +92,8 @@ export interface EnqueueQueuedPromptPayload {
   attachments: ComposerAttachment[]
   displayText?: string
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
   /** Quote-reply target captured when the draft was queued (HADESK-838). */
   replyTo?: ReplyTarget
   /** Fenced `@terminal` transport. Runtime-only; never written to localStorage. */
@@ -207,6 +211,8 @@ export const isSteerableEntry = (
 export interface QueuedDrainBatch {
   attachments: ComposerAttachment[]
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
   displayText?: string
   entries: QueuedPromptEntry[]
   submissionId: string
@@ -216,7 +222,7 @@ export interface QueuedDrainBatch {
 // A command executes, a hidden note is a setup line and a quote reply carries one target:
 // each is a turn of its own, never joined into a batch.
 const drainsAlone = (entry: QueuedPromptEntry) =>
-  Boolean(entry.interruptTurn || entry.displayKind || entry.replyTo) ||
+  Boolean(entry.interruptTurn || entry.displayKind || entry.goalResume || entry.replyTo) ||
   [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
 
 // 53-bit string hash: names a batch by its members, so a retry of the same batch keeps its id.
@@ -284,6 +290,7 @@ export function compileQueuedDrainBatch(
     return {
       attachments: head.attachments,
       ...(head.displayKind ? { displayKind: head.displayKind } : {}),
+      ...(head.goalResume ? { goalResume: head.goalResume } : {}),
       ...(headResolved.displayText ? { displayText: headResolved.displayText } : {}),
       entries: [head],
       submissionId: queuedSubmissionId(head),
@@ -532,6 +539,7 @@ export const enqueueQueuedPrompt = (
     text: payload.text,
     ...(payload.displayText ? { displayText: payload.displayText } : {}),
     ...(payload.displayKind ? { displayKind: payload.displayKind } : {}),
+    ...(payload.goalResume ? { goalResume: payload.goalResume } : {}),
     ...(payload.replyTo ? { replyTo: payload.replyTo } : {}),
     attachments: cloneAttachments(payload.attachments),
     queuedAt: Date.now()
@@ -761,10 +769,11 @@ export const updateQueuedPrompt = (
       // The user rewrote the text, so any display projection it carried (a
       // `/skill` invocation standing in for the expanded body) no longer
       // describes it — unless the caller froze a new chip/display pair.
-      const { displayText: _dropped, ...rest } = entry
+      const { displayText: _dropped, goalResume: _resume, ...rest } = entry
 
       return {
         ...rest,
+        ...(entry.goalResume && entry.text === update.text && { goalResume: entry.goalResume }),
         ...editedSubmission(entry, update.text, attachments, previousTransport),
         text: update.text,
         attachments,

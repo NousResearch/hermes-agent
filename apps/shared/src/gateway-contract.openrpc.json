@@ -12770,6 +12770,18 @@
             "default": null,
             "title": "Api Text"
           },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
+          },
           "model_override": {
             "anyOf": [
               {
@@ -13769,6 +13781,18 @@
             ],
             "default": null,
             "title": "Notice"
+          },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
           },
           "display": {
             "anyOf": [
@@ -37386,6 +37410,18 @@
             "default": "",
             "title": "Text"
           },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
+          },
           "display_kind": {
             "anyOf": [
               {
@@ -37716,7 +37752,8 @@
           "streaming",
           "queued",
           "steered",
-          "redirected"
+          "redirected",
+          "cancelled"
         ],
         "title": "PromptSubmitStatus",
         "type": "string"
@@ -41789,8 +41826,20 @@
       },
       "SessionControlArgs": {
         "additionalProperties": false,
-        "description": "``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``.",
+        "description": "Goal edits compare the original title before applying text; subgoal indices are 1-based.",
         "properties": {
+          "expected_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Title"
+          },
           "text": {
             "anyOf": [
               {
@@ -41979,6 +42028,18 @@
           },
           "dispatch": {
             "$ref": "#/components/schemas/SessionControlDispatch"
+          },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
           }
         },
         "required": [
@@ -46693,7 +46754,7 @@
       },
       "SharedMetricsDesktopConnectionInventory": {
         "additionalProperties": false,
-        "description": "Counts read from the saved-connection registry when the day is reported; no label, host, URL or id.",
+        "description": "Saved connection counts and optional layout at report time; no label, host, URL or id.",
         "properties": {
           "saved_ssh": {
             "default": 0,
@@ -46761,6 +46822,72 @@
             "default": 0,
             "title": "Access Headers",
             "type": "integer"
+          },
+          "sidebar_style": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cards",
+                  "slim",
+                  "rows"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sidebar Style"
+          },
+          "portal_density": {
+            "anyOf": [
+              {
+                "enum": [
+                  "comfortable",
+                  "compact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Portal Density"
+          },
+          "session_list_density": {
+            "anyOf": [
+              {
+                "enum": [
+                  "compact",
+                  "comfortable",
+                  "detailed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session List Density"
+          },
+          "shell": {
+            "anyOf": [
+              {
+                "enum": [
+                  "redesign",
+                  "classic"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shell"
           }
         },
         "title": "SharedMetricsDesktopConnectionInventory",
@@ -48271,6 +48398,18 @@
             ],
             "default": null,
             "title": "Notice"
+          },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
           },
           "display": {
             "anyOf": [

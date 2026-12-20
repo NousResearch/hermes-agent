@@ -209,6 +209,8 @@ describe('toRuntimeMessage timeline metadata', () => {
     const row = { id: 'notice', role: 'system' as const, parts: [] }
     const process = { noticeKind: 'process_complete', asyncResultKind: 'process', asyncResult: 'ok' } as const
     expect(toRuntimeMessage({ ...row, ...process }).metadata?.custom).toMatchObject(process)
+    const report = { noticeKind: 'async_delegation_complete', scheduledReport: { title: 'Daily', body: 'ok' } } as const
+    expect(toRuntimeMessage({ ...row, ...report }).metadata?.custom).toMatchObject(report)
     expect(toRuntimeMessage({ ...row, failedTurn: true }).metadata?.custom).toMatchObject({ failedTurn: true })
   })
 

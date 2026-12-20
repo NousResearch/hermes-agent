@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -158,7 +158,10 @@ export function MachineVersionList({ checkWindowBackend, id, remote }: MachineVe
   const copy = useMachineVersionCopy()
   const pages = useSettingsPagesCopy()
   const registry = useStore($connectionsRegistry)
-  const connections = registry?.connections ?? NO_CONNECTIONS
+  const connections = useMemo(
+    () => (registry?.connections ?? NO_CONNECTIONS).filter(connection => !isAgentToolsOnlyConnection(connection)),
+    [registry?.connections]
+  )
   const sorted = useMemo(() => sortConnectionsForDisplay(connections), [connections])
   const windowMachine = useWindowMachineId() ?? (remote ? null : LOCAL_CONNECTION_ID)
   const updateAll = useUpdateAllMachines(connections)

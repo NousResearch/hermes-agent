@@ -236,6 +236,21 @@ def normalize_ssh_config(entry: Any) -> Optional[dict]:
     return out
 
 
+def same_ssh_target(before: Any, after: Any) -> bool:
+    """Whether two rows normalize to the same SSH host/user/port/Hermes path."""
+    def key(entry: Any) -> Optional[tuple[str, str, int, str]]:
+        if not isinstance(entry, dict):
+            return None
+        ssh = normalize_ssh_config({**entry, "mode": "ssh"})
+        if not ssh:
+            return None
+        return (js_str(ssh.get("host")), js_str(ssh.get("user")), int(ssh.get("port") or 22),
+                js_str(ssh.get("remoteHermesPath")))
+
+    left, right = key(before), key(after)
+    return left is not None and left == right
+
+
 def _ssh_fields(ssh: dict) -> dict:
     return {k: v for k, v in ssh.items() if k != "mode"}
 
@@ -530,13 +545,8 @@ def merge_connection_input(data: dict, existing: Optional[dict]) -> dict:
         inherit("user")
         inherit("port")
     if (data.get("kind") == "ssh" and existing.get("kind") == "ssh"
-            and "agentToolsOnly" not in data and existing.get("agentToolsOnly") is True):
-        before = normalize_ssh_config({**existing, "mode": "ssh"})
-        after = normalize_ssh_config({**merged, "mode": "ssh"})
-        if before and after and any(
-                (before.get(field) or default) != (after.get(field) or default)
-                for field, default in (("host", ""), ("user", ""), ("port", 22), ("remoteHermesPath", ""))):
-            merged.pop("agentToolsOnly", None)
+            and merged.get("agentToolsOnly") is True and not same_ssh_target(existing, merged)):
+        merged.pop("agentToolsOnly", None)
     return merged
 
 
@@ -547,7 +557,8 @@ def _same_url(a: Any, b: Any) -> bool:
 def connection_dial_fields_changed(before: dict, after: dict) -> bool:
     if before.get("kind") != after.get("kind"):
         return True
-    for field in ("url", "authMode", "org", "host", "user", "port", "keyPath", "remoteHermesPath", "remoteProfile"):
+    for field in ("url", "authMode", "org", "host", "user", "port", "keyPath", "remoteHermesPath", "remoteProfile",
+                  "agentToolsOnly"):
         if before.get(field) != after.get(field):
             return True
     return before.get("token") != after.get("token") or before.get("headers") != after.get("headers")
@@ -596,11 +607,23 @@ def _require(registry: dict, cid: str) -> None:
 
 def set_primary_connection(registry: dict, cid: str) -> dict:
     _require(registry, cid)
+    target = next(c for c in registry["connections"] if c["id"] == cid)
+    if target.get("kind") == "ssh" and target.get("agentToolsOnly") is True:
+        raise ConnectionStoreError(
+            f'"{target.get("label") or cid}" is an SSH machine saved for agent tools only; '
+            "it cannot be the primary gateway."
+        )
     return {**registry, "primary": cid}
 
 
 def set_last_used_connection(registry: dict, cid: str) -> dict:
     _require(registry, cid)
+    target = next(c for c in registry["connections"] if c["id"] == cid)
+    if target.get("kind") == "ssh" and target.get("agentToolsOnly") is True:
+        raise ConnectionStoreError(
+            f'"{target.get("label") or cid}" is an SSH machine saved for agent tools only; '
+            "it cannot be the last-used gateway."
+        )
     return {**registry, "lastUsed": cid}
 
 

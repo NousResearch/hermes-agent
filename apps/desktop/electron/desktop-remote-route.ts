@@ -1,3 +1,5 @@
+import { isAgentToolsOnlyConnection } from '../../shared/src/connection-role'
+
 import {
   connectionScopeKey,
   modeIsRemoteLike,
@@ -205,7 +207,7 @@ function resolveRegistryPrimaryRoute(registry: ConnectionRegistry): DesktopRemot
 
   const entry = (registry.connections || []).find(connection => connection.id === primaryId)
 
-  if (!entry) {
+  if (!entry || isAgentToolsOnlyConnection(entry)) {
     return null
   }
 

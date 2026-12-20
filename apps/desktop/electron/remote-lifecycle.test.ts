@@ -375,6 +375,31 @@ test('locateHermes uses a login shell for the command -v probe', async () => {
   )
 })
 
+test('locateHermes propagates transport failures instead of calling the host Hermes-less', async () => {
+  const timeout = Object.assign(new Error('ssh timed out'), { kind: 'timeout' })
+  const auto = fakeSsh([[/command -v hermes/, timeout]])
+
+  await assert.rejects(
+    () => locateHermes(auto, ''),
+    (err: any) => {
+      assert.equal(err.kind, 'timeout')
+
+      return true
+    }
+  )
+
+  const explicit = fakeSsh([[/\[ -x .*\/opt\/hermes/, timeout]])
+
+  await assert.rejects(
+    () => locateHermes(explicit, '/opt/hermes'),
+    (err: any) => {
+      assert.equal(err.kind, 'timeout')
+
+      return true
+    }
+  )
+})
+
 test('probeRemotePlatform accepts Linux and macOS', async () => {
   assert.deepEqual(await probeRemotePlatform(fakeSsh([[/uname/, 'Linux\nx86_64']])), {
     os: 'Linux',

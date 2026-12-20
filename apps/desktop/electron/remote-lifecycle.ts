@@ -214,14 +214,10 @@ async function locateHermes(ssh, remoteHermesPath) {
   }
 
   const isExecutable = async (candidate: string) => {
-    try {
-      validateRemotePath(candidate)
-      const ok = (await ssh.exec(`[ -x ${expandRemotePath(candidate)} ] && echo OK || true`)).trim()
+    validateRemotePath(candidate)
+    const ok = (await ssh.exec(`[ -x ${expandRemotePath(candidate)} ] && echo OK || true`)).trim()
 
-      return ok === 'OK'
-    } catch {
-      return false
-    }
+    return ok === 'OK'
   }
 
   if (remoteHermesPath) {
@@ -241,14 +237,13 @@ async function locateHermes(ssh, remoteHermesPath) {
 
   const candidates: string[] = []
 
-  try {
-    const found = (await ssh.exec(`bash -lc ${shq('command -v hermes')}`)).trim()
+  // No `catch`: `|| true` turns "command -v found nothing" into an empty result,
+  // while a transport/timeout failure must propagate so callers do not mistake an
+  // unreachable host for a host without Hermes.
+  const found = (await ssh.exec(`bash -lc ${shq('command -v hermes')} 2>/dev/null || true`)).trim()
 
-    if (found) {
-      candidates.push(found.split('\n').pop().trim())
-    }
-  } catch {
-    // ignore
+  if (found) {
+    candidates.push(found.split('\n').pop().trim())
   }
 
   // Fallback candidates when the login-shell probe misses: the installer's

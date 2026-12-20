@@ -216,6 +216,7 @@ import {
   reuseMatchingPrimaryRemoteBackend,
   reuseMatchingPrimarySshBackend,
   rosterSourceKind,
+  sameSshTarget,
   setConnectionLaunchMode,
   setLastUsedConnection,
   setPrimaryConnection,
@@ -7979,12 +7980,20 @@ function writeDesktopConnectionsRegistry(...args: Parameters<typeof gatewayConne
 }
 
 /** Persist the host's tool-only annotation (probe-derived) and publish the registry change. */
-function setConnectionAgentToolsOnly(connectionId: string, value: boolean): boolean {
+async function setConnectionAgentToolsOnly(
+  connectionId: string,
+  value: boolean,
+  expected?: RegistryConnection
+): Promise<boolean> {
   const registry = readDesktopConnectionsRegistry()
   const existing = registry.connections.find(c => c.id === connectionId)
 
-  if (!existing || existing.kind !== 'ssh' || (existing.agentToolsOnly === true) === value) {
+  if (!existing || existing.kind !== 'ssh' || (expected && !sameSshTarget(existing, expected))) {
     return false
+  }
+
+  if ((existing.agentToolsOnly === true) === value) {
+    return true
   }
 
   // Edit the stored row directly: normalizeConnectionInput would drop its adopted ssh
@@ -7993,8 +8002,22 @@ function setConnectionAgentToolsOnly(connectionId: string, value: boolean): bool
   if (!value) {
     delete entry.agentToolsOnly
   }
-  writeDesktopConnectionsRegistry(upsertConnection(registry, entry))
-  broadcastConnectionsChanged({ connectionId: existing.id, reason: 'saved' })
+
+  let next = upsertConnection(registry, entry)
+
+  if (value) {
+    // A tool-only host is not a gateway: never leave primary/last-used pointing at it.
+    const newPrimary = registry.primary === existing.id ? LOCAL_CONNECTION_ID : registry.primary
+    next = {
+      ...next,
+      primary: newPrimary,
+      ...(registry.lastUsed === existing.id ? { lastUsed: newPrimary } : {})
+    }
+  }
+
+  writeDesktopConnectionsRegistry(next)
+  await stopRegistryConnectionBackends(existing.id).finally(() => evictConnectionCaches(existing.id))
+  broadcastConnectionsChanged({ connectionId: existing.id, reason: 'updated' })
 
   return true
 }
@@ -9328,7 +9351,9 @@ function registryPrimaryIsRemote() {
     const registry = readDesktopConnectionsRegistry()
     const entry = registry.connections.find(c => c.id === registry.primary)
 
-    return Boolean(entry && (entry.kind === 'remote' || entry.kind === 'cloud' || entry.kind === 'ssh'))
+    return Boolean(
+      entry && !isAgentToolsOnlyConnection(entry) && (entry.kind === 'remote' || entry.kind === 'cloud' || entry.kind === 'ssh')
+    )
   } catch {
     return false
   }
@@ -9816,6 +9841,12 @@ async function ensureRegistryBackend(
 
   if (!source) {
     throw new Error(`No connection with id "${id}".`)
+  }
+
+  if (isAgentToolsOnlyConnection(source)) {
+    throw new Error(
+      `"${source.label || id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+    )
   }
 
   if (source.kind === 'ssh') {
@@ -13978,7 +14009,9 @@ async function probeSshProfileInventory(connection) {
         await remoteLifecycle.locateHermes(ssh, '')
       } catch (error: any) {
         if (error?.kind === 'hermes-not-found') {
-          setConnectionAgentToolsOnly(connection.id, true)
+          if (!(await setConnectionAgentToolsOnly(connection.id, true, connection))) {
+            return 'stale'
+          }
           sshRosterCache.delete(connection.id)
           connectionInstallIds.delete(connection.id)
 
@@ -13990,7 +14023,9 @@ async function probeSshProfileInventory(connection) {
     }
 
     if (connection.agentToolsOnly === true) {
-      setConnectionAgentToolsOnly(connection.id, false)
+      if (!(await setConnectionAgentToolsOnly(connection.id, false, connection))) {
+        return 'stale'
+      }
     }
 
     const profiles = await remoteLifecycle.listRemoteHermesProfiles(ssh, platform)
@@ -14059,7 +14094,8 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
           // respawn Spark/Mini every Bot Mode poll (~5s), then the mux died
           // (ECONNRESET / liveness probe drop).
           if (connection.kind === 'ssh') {
-            if ((await probeSshProfileInventory(connection)) === 'tool-only') {
+            const inventory = await probeSshProfileInventory(connection)
+            if (inventory === 'tool-only' || inventory === 'stale') {
               return null
             }
             // The inventory probe learns the backend's install id on its own session; carrying it
@@ -14242,6 +14278,14 @@ async function requestManagedSshUpdate(rawId) {
     return refusedManagedSshUpdate(connectionId, correlationId, `No connection with id "${connectionId}".`)
   }
 
+  if (isAgentToolsOnlyConnection(source)) {
+    return refusedManagedSshUpdate(
+      connectionId,
+      correlationId,
+      `"${source.label || connectionId}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+    )
+  }
+
   if (source.kind !== 'ssh') {
     return refusedManagedSshUpdate(
       connectionId,
@@ -14279,7 +14323,7 @@ ipcMain.handle('hermes:connections:update-managed', async (_event, rawId) => req
 // drain/update/restore lifecycle; URL remotes POST their backend updater.
 ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
   const results = await updateAllConnections(
-    readDesktopConnectionsRegistry().connections,
+    readDesktopConnectionsRegistry().connections.filter(connection => !isAgentToolsOnlyConnection(connection)),
     payload,
     async (connection: RegistryConnection) => {
       const base = { connectionId: connection.id, label: connection.label, kind: connection.kind }

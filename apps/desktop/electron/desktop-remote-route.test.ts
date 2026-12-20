@@ -446,6 +446,22 @@ test('launchMode=primary selects the registry SSH primary and ignores a local v1
   assert.equal(route?.connectionId, 'spark')
 })
 
+test('a tool-only SSH primary yields no remote route or boot dial', () => {
+  const reg = registry('hass', [
+    {
+      id: 'hass',
+      kind: 'ssh',
+      label: 'Hass',
+      host: 'hass.lan',
+      agentExec: true,
+      agentToolsOnly: true
+    }
+  ])
+
+  assert.equal(registryPrimaryBootRoute(reg), null)
+  assert.equal(resolveDesktopRemoteRoute({ config: { mode: 'local' }, env: {}, registry: reg }), null)
+})
+
 test('launchMode=last-used does not force the registry primary before a local spawn', () => {
   const route = registryPrimaryBootRoute(
     normalizeRegistry({

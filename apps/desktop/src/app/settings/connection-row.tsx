@@ -189,7 +189,7 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
     toolOnly ? null : machineVersionLine(version, versionCopy),
     agents === null ? null : pages.gateway.agents(agents),
     toolOnly ? agentToolsCopy.toolOnlyBadge : conn.kind === 'ssh' && conn.agentExec ? agentToolsCopy.rowBadge : null,
-    isPrimary ? s.primaryPill : null,
+    isPrimary && !toolOnly ? s.primaryPill : null,
     peerHint
   ]
     .filter((part): part is string => Boolean(part))
@@ -310,7 +310,7 @@ function ClassicConnectionActions({
       >
         {testing ? <Loader2 className="animate-spin" /> : s.testConnection}
       </Button>
-      {!isPrimary && (
+      {!isPrimary && !isAgentToolsOnlyConnection(conn) && (
         <Button disabled={busy} onClick={onMakePrimary} size="sm" variant="outline">
           {s.makePrimary}
         </Button>
@@ -375,7 +375,7 @@ function ConnectionManageMenu({
           <RefreshCw />
           {s.testConnection}
         </DropdownMenuItem>
-        {!isPrimary && (
+        {!isPrimary && !isAgentToolsOnlyConnection(conn) && (
           <DropdownMenuItem onSelect={onMakePrimary}>
             <Check />
             {s.makePrimary}

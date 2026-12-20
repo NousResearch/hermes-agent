@@ -41,6 +41,7 @@ from hermes_cli.gateway_connections_normalize import (
     ConnectionStoreBusy,
     ConnectionStoreError,
     DuplicateConnection,
+    LOCAL_CONNECTION_ID,
     NoSuchConnection,
     connection_dial_fields_changed,
     merge_connection_input,
@@ -48,6 +49,7 @@ from hermes_cli.gateway_connections_normalize import (
     normalize_registry,
     normalize_remote_base_url,
     remove_connection as _remove,
+    same_ssh_target,
     sanitize_header_value,
     set_connection_launch_mode,
     set_last_used_connection,
@@ -75,6 +77,7 @@ __all__ = [
     "read_tokens",
     "remove_connection",
     "save_connection",
+    "set_agent_tools_only",
     "set_last_used",
     "set_launch_mode",
     "set_primary",
@@ -329,6 +332,42 @@ def remove_connection(connection_id: str) -> dict:
 
 def set_primary(connection_id: str) -> dict:
     return _mutate(lambda reg: (set_primary_connection(reg, connection_id), None))[0]
+
+
+def set_agent_tools_only(connection_id: str, value: bool, *,
+                         expected: Optional[dict] = None) -> tuple[Optional[dict], bool]:
+    """Persist a probe-derived tool-only annotation under the store lock.
+
+    When *expected* is given, only apply if the current row still has the same SSH
+    target (host/user/port/remoteHermesPath) — a probe in flight must not annotate a
+    row that was re-pointed meanwhile. Returns ``(public entry, matched)``; *matched*
+    is false when the row is gone or its target changed.
+    """
+    def change(registry: dict):
+        current = next((c for c in registry["connections"] if c["id"] == connection_id), None)
+        if current is None or current.get("kind") != "ssh":
+            return registry, None
+        if expected is not None and not same_ssh_target(current, expected):
+            return registry, None
+        if (current.get("agentToolsOnly") is True) == value:
+            return registry, current
+        updated = {**current}
+        if value:
+            updated["agentToolsOnly"] = True
+        else:
+            updated.pop("agentToolsOnly", None)
+        out = upsert_connection(registry, updated)
+        if value and (out["primary"] == connection_id or out.get("lastUsed") == connection_id):
+            new_primary = LOCAL_CONNECTION_ID if out["primary"] == connection_id else out["primary"]
+            out = {**out, "primary": new_primary}
+            if out.get("lastUsed") == connection_id:
+                out["lastUsed"] = new_primary
+        return out, updated
+
+    _registry, updated = _mutate(change)
+    if updated is None:
+        return None, False
+    return _public_connection(updated), True
 
 
 def set_launch_mode(mode: str) -> dict:

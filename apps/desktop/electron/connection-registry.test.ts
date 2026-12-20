@@ -1512,6 +1512,40 @@ test('tool-only annotation is normalized, inherited on same-host edits, and clea
   assert.equal(moved.agentToolsOnly, undefined)
 })
 
+test('tool-only annotation: explicit marker cannot survive re-point, and primary/last-used/update are refused', () => {
+  const registry = normalizeRegistry({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      {
+        id: 'hass',
+        kind: 'ssh',
+        label: 'Hass',
+        host: 'hass.lan',
+        agentExec: true,
+        agentToolsOnly: true
+      }
+    ]
+  })
+  const existing = registry.connections[1]
+
+  const moved = normalizeConnectionInput(
+    mergeConnectionInput(
+      { id: 'hass', kind: 'ssh', label: 'Hass', host: 'other.lan', agentToolsOnly: true },
+      existing
+    ),
+    registry
+  )
+
+  assert.equal(moved.agentToolsOnly, undefined)
+  assert.throws(() => setPrimaryConnection(registry, 'hass'), /agent tools only/)
+  assert.throws(() => setLastUsedConnection(registry, 'hass'), /agent tools only/)
+  assert.deepEqual(updateEligibility(existing), { eligible: false, reason: 'agent-tools-only' })
+
+  const cleared = { ...existing }
+  delete cleared.agentToolsOnly
+  assert.equal(connectionDialFieldsChanged(existing, cleared), true)
+})
+
 test('normalizeRegistry round-trips a valid registry unchanged in shape', () => {
   const input = {
     version: 2,

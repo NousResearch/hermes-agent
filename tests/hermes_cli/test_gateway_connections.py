@@ -108,12 +108,42 @@ def test_tool_only_annotation_survives_same_host_edits_and_drops_on_a_new_host(h
     assert renamed["agentToolsOnly"] is True
     assert store.public_registry(store.read_registry())["connections"][1]["agentToolsOnly"] is True
 
+    # Moving the row to another host requires a fresh probe, even if the payload repeats the marker.
+    moved_explicit, _ = store.save_connection({
+        "id": connection["id"], "kind": "ssh", "label": "Home Assistant", "host": "carol@third.lan",
+        "agentToolsOnly": True,
+    })
+    assert "agentToolsOnly" not in moved_explicit
+
     # Moving the row to another host requires a fresh probe.
     moved, _ = store.save_connection({
         "id": connection["id"], "kind": "ssh", "label": "Home Assistant", "host": "bob@other.lan",
     })
     assert "agentToolsOnly" not in moved
     assert store.find_connection(connection["id"]).get("agentToolsOnly") is None
+
+    # A tool-only row cannot be promoted to the primary/last-used gateway.
+    tools = store.save_connection({
+        "kind": "ssh", "label": "Tools", "host": "tools.lan", "agentExec": True, "agentToolsOnly": True,
+    })[0]
+    with pytest.raises(store.ConnectionStoreError, match="agent tools only"):
+        store.set_primary(tools["id"])
+    with pytest.raises(store.ConnectionStoreError, match="agent tools only"):
+        store.set_last_used(tools["id"])
+
+
+def test_set_agent_tools_only_ignores_a_changed_target_and_falls_back_primary(home):
+    conn, _ = store.save_connection({"kind": "ssh", "label": "Box", "host": "box.lan", "agentExec": True})
+    stale = {**conn, "host": "old.lan"}
+
+    updated, matched = store.set_agent_tools_only(conn["id"], True, expected=stale)
+    assert matched is False and updated is None
+    assert store.find_connection(conn["id"]).get("agentToolsOnly") is None
+
+    store.set_primary(conn["id"])
+    updated, matched = store.set_agent_tools_only(conn["id"], True, expected=conn)
+    assert matched is True and updated["agentToolsOnly"] is True
+    assert store.read_registry()["primary"] == "local"
 
 
 def test_an_undecrypted_desktop_envelope_reads_as_unset_and_survives_python_writes(home):

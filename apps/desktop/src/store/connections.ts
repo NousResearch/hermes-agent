@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { getConnectionServedProfiles, getProfiles } from '@/api/profiles'
@@ -570,18 +571,22 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
       return registry
     }
 
-    if (registry.connections.some(connection => connection.id === connectionId)) {
+    if (
+      registry.connections.some(
+        connection => connection.id === connectionId && !isAgentToolsOnlyConnection(connection)
+      )
+    ) {
       await restoreConnection(connectionId, { profile: defaultRoute.profile, userOpenSince })
     }
 
     return $connectionsRegistry.get() ?? registry
   }
 
-  const lastUsed = registry.connections.some(connection => connection.id === registry.lastUsed)
-    ? registry.lastUsed
-    : registry.primary
-
-  const preferredId = registry.launchMode === 'last-used' ? lastUsed : registry.primary
+  const usable = (connectionId: null | string | undefined) =>
+    registry.connections.find(connection => connection.id === connectionId && !isAgentToolsOnlyConnection(connection))
+  const primaryId = usable(registry.primary)?.id ?? LOCAL_CONNECTION_ID
+  const lastUsed = usable(registry.lastUsed)?.id ?? primaryId
+  const preferredId = registry.launchMode === 'last-used' ? lastUsed : primaryId
   const preferred = registry.connections.find(connection => connection.id === preferredId)
   const live = $connection.get()
 

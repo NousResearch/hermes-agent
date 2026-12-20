@@ -17,6 +17,7 @@
  *    and the future seam for per-plugin capability grants.
  *  - `ui.*` — the design language, so plugin UI looks native by default.
  */
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { computed, type ReadableAtom } from 'nanostores'
 
 import { capabilityScoped, getApiRequestConnection } from '@/api/client'
@@ -715,7 +716,9 @@ export const host = {
     const registryPayload = await bridge.list()
     const rows = Array.isArray(registryPayload?.connections) ? registryPayload.connections : []
 
-    return rows.map(connection => ({ ...connection, primary: connection.id === registryPayload.primary }))
+    return rows
+      .filter(connection => !isAgentToolsOnlyConnection(connection))
+      .map(connection => ({ ...connection, primary: connection.id === registryPayload.primary }))
   },
 
   /** The union agent roster across every registered connection: one row per

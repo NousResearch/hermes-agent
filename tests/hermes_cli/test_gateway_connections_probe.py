@@ -92,6 +92,29 @@ def test_a_tool_only_ssh_machine_is_refused_as_a_gateway(tmp_path, monkeypatch):
         ssh.ensure_tunnel(store.find_connection(saved["id"]))
 
 
+@pytest.mark.asyncio
+async def test_webapp_test_probes_a_tool_only_ssh_host_without_a_gateway_tunnel(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    saved = store.save_connection({
+        "kind": "ssh", "label": "Tools box", "host": "tools.example", "agentExec": True, "agentToolsOnly": True,
+    })[0]
+
+    async def inline(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(probe, "run_in_threadpool", inline)
+    monkeypatch.setattr("hermes_cli.machines_cmd.probe_ssh_machine", lambda entry: {
+        "id": entry["id"], "label": entry["label"], "target": "ssh://tools.example", "ok": True,
+        "os": "Linux", "arch": "x86_64", "hostname": "tools", "hermes_installed": False, "hermes_path": None,
+    })
+    monkeypatch.setattr(ssh, "ensure_tunnel", lambda entry: pytest.fail("gateway tunnel must not open"))
+
+    result = await probe.probe_connection(saved["id"])
+    assert result["ok"] is True and result["baseUrl"] is None and result["version"] is None
+    assert result["ssh"]["hermes_installed"] is False
+
+
 @pytest.mark.parametrize("failure", ["auth-failed", "unreachable", "host-key-changed", "credential"])
 def test_ssh_test_reports_reach_failures_and_keeps_the_webapp_gate(connection, status_server, monkeypatch, failure):
     for key in ("gateway_runner", "listener_public_url", "webapp_home"):

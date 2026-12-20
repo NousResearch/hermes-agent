@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type {
   DesktopConnectionsRegistry,
@@ -198,7 +198,9 @@ export function createBrowserSavedConnections({
 
   const gateway = (connectionId: null | string | undefined) =>
     connectionId && connectionId !== LOCAL_CONNECTION_ID
-      ? snapshot?.connections.find(row => row.id === connectionId && row.kind !== 'local')
+      ? snapshot?.connections.find(
+          row => row.id === connectionId && row.kind !== 'local' && !isAgentToolsOnlyConnection(row)
+        )
       : undefined
 
   // Every read publishes what changed since the last one, so this tab follows an edit made in
@@ -247,11 +249,20 @@ export function createBrowserSavedConnections({
     return result
   }
 
-  const gateways = async () => (await list()).connections.filter(row => row.kind !== 'local')
+  const gateways = async () =>
+    (await list()).connections.filter(row => row.kind !== 'local' && !isAgentToolsOnlyConnection(row))
 
   const bootstrapFor = (connectionId: null | string | undefined) => {
     if (!connectionId || connectionId === LOCAL_CONNECTION_ID) {
       return bootstrap
+    }
+
+    const row = snapshot?.connections.find(connection => connection.id === connectionId)
+
+    if (row && isAgentToolsOnlyConnection(row)) {
+      throw new Error(
+        `"${row.label || row.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+      )
     }
 
     if (!gateway(connectionId)) {
@@ -438,7 +449,10 @@ export function createBrowserSavedConnections({
 
   return {
     bootstrapFor,
-    cachedGateways: () => (snapshot ? snapshot.connections.filter(row => row.kind !== 'local') : null),
+    cachedGateways: () =>
+      snapshot
+        ? snapshot.connections.filter(row => row.kind !== 'local' && !isAgentToolsOnlyConnection(row))
+        : null,
     connection,
     connections,
     gateway,

@@ -71,6 +71,18 @@ async def probe_connection(connection_id: str, actor_token: str = "") -> dict[st
         from hermes_cli import __version__
 
         return {"ok": True, "baseUrl": None, "version": __version__}
+    if entry["kind"] == "ssh" and entry.get("agentToolsOnly") is True:
+        from hermes_cli.machines_cmd import probe_ssh_machine
+
+        result = await run_in_threadpool(probe_ssh_machine, store.find_connection(connection_id) or entry)
+        if not result.get("ok"):
+            raise store.ConnectionStoreError(result.get("error") or "Could not reach the SSH machine.")
+        return {
+            "ok": True,
+            "baseUrl": None,
+            "version": None,
+            "ssh": {key: result.get(key) for key in ("os", "arch", "hostname", "hermes_installed", "hermes_path")},
+        }
     # A Cloud machine row (the machine link, whatever its kind) is reached the way the relay
     # reaches it: with its pass, and never while its machine sleeps.
     if entry["kind"] == "ssh" or sync.machine_link(entry) is not None:

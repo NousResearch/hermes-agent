@@ -32,9 +32,16 @@ from hermes_cli.gateway_connections_ssh_transport import (
 )
 from tools.user_device.machines import machine_target
 
+#: Mirrors Desktop's locateHermes: login-shell PATH first, then the installer's
+#: documented command locations (scripts/install.sh) — a bare non-login SSH PATH
+#: often misses ~/.local/bin and would misclassify a real install as tool-only.
 _PROBE_SCRIPT = (
     "uname -s; uname -m; hostname; "
-    "command -v hermes 2>/dev/null || true"
+    "p=$(bash -lc 'command -v hermes' 2>/dev/null | tail -n 1 || true); "
+    "if [ -z \"$p\" ]; then "
+    "for c in \"$HOME/.local/bin/hermes\" /usr/local/bin/hermes \"$HOME/.hermes/hermes-agent/venv/bin/hermes\"; do "
+    "if [ -x \"$c\" ]; then p=$c; break; fi; done; fi; "
+    "printf '%s\\n' \"$p\""
 )
 
 
@@ -178,16 +185,13 @@ def _sync_tool_only_from_probe(entry: dict[str, Any], probe: Optional[dict[str, 
     """
     if not probe or not probe.get("ok") or entry.get("remoteHermesPath"):
         return entry
+    if probe.get("os") not in ("Linux", "Darwin"):
+        return entry
     mark = not bool(probe.get("hermes_installed"))
     if mark == (entry.get("agentToolsOnly") is True):
         return entry
-    updated, _registry = store.save_connection({
-        "id": entry["id"],
-        "kind": "ssh",
-        "label": entry["label"],
-        "agentToolsOnly": mark,
-    })
-    return updated
+    updated, matched = store.set_agent_tools_only(entry["id"], mark, expected=entry)
+    return updated if matched and updated else entry
 
 
 def _cmd_list(args) -> int:

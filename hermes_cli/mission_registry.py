@@ -45,18 +45,68 @@ class MissionNotFound(LookupError):
 
 
 def default_missions_root() -> Path:
-    """Missions scan root: ``HERMES_MISSIONS_ROOT`` or ``~/plans``."""
+    """Missions scan root, profile-scoped.
+
+    ``HERMES_MISSIONS_ROOT`` is an explicit operator override (any scope). Otherwise an
+    active named-profile scope resolves ``<profile home>/plans`` so a profile never sees
+    another scope's missions; the unscoped/default home keeps the operator's ``~/plans``.
+    """
     override = os.environ.get("HERMES_MISSIONS_ROOT")  # health: allow HX002 -- operator-set missions root override (explicit; the default is profile-scoped)
     if override:
         return Path(override).expanduser()
+    from hermes_constants import get_hermes_home, named_profile_home
+
+    home = get_hermes_home()
+    if named_profile_home(home) is not None:
+        return home / "plans"
     return Path.home() / "plans"
 
 
-def _read_text(path: Path) -> str | None:
+MAX_TEXT_BYTES = 2 * 1024 * 1024  # bounded read: 2 MiB cap on any mission text file
+
+
+def _resolve_under(path: Path, root: Path | None) -> Path | None:
+    """``path.resolve()`` when it stays inside ``root.resolve()``; None for a symlink escape."""
     try:
-        return path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
+        resolved = path.resolve()
+        if root is not None and not resolved.is_relative_to(root.resolve()):
+            return None
+        return resolved
+    except (OSError, RuntimeError, ValueError):
         return None
+
+
+def _read_text(path: Path, root: Path | None = None, max_bytes: int = MAX_TEXT_BYTES) -> str | None:
+    """Bounded UTF-8 read; refuses a path whose target resolves outside ``root``."""
+    if _resolve_under(path, root) is None:
+        return None
+    try:
+        with path.open("rb") as fh:
+            data = fh.read(max_bytes + 1)
+    except OSError:
+        return None
+    truncated = len(data) > max_bytes
+    if truncated:
+        data = data[:max_bytes]
+    try:
+        return data.decode("utf-8-sig", errors="replace" if truncated else "strict")
+    except UnicodeDecodeError:
+        return None
+
+
+def _read_tail(path: Path, root: Path | None = None, max_bytes: int = MAX_TEXT_BYTES) -> str | None:
+    """Bounded tail read: at most the last ``max_bytes`` of the file (refuses escapes)."""
+    if _resolve_under(path, root) is None:
+        return None
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+            data = fh.read(max_bytes)
+    except OSError:
+        return None
+    return data.decode("utf-8-sig", errors="replace")
 
 
 def _now() -> datetime:
@@ -88,8 +138,14 @@ def mission_dirs(root: Path | str | None = None) -> list[tuple[Path, str]]:
     base = Path(root).expanduser() if root is not None else default_missions_root()
     if not base.is_dir():
         return []
+    try:
+        base_resolved = base.resolve()
+    except (OSError, RuntimeError):
+        return []
     found: list[tuple[Path, str]] = []
     for month_dir in sorted(p for p in base.iterdir() if p.is_dir() and p.name[:2].isdigit()):
+        if _resolve_under(month_dir, base_resolved) is None:
+            continue  # symlinked month dir escaping the missions root
         try:
             children = sorted(month_dir.iterdir())
         except OSError:
@@ -97,9 +153,13 @@ def mission_dirs(root: Path | str | None = None) -> list[tuple[Path, str]]:
         for child in children:
             if not child.is_dir():
                 continue
-            if (child / "goal.md").exists():
+            if _resolve_under(child, base_resolved) is None:
+                continue  # symlinked mission dir escaping the missions root
+            if _resolve_under(child / "goal.md", base_resolved) is not None and (child / "goal.md").exists():
                 found.append((child, "protocol"))
-            elif (child / "plan.md").exists() and (child / "log.md").exists():
+            elif ((child / "plan.md").exists() and (child / "log.md").exists()
+                  and _resolve_under(child / "plan.md", base_resolved) is not None
+                  and _resolve_under(child / "log.md", base_resolved) is not None):
                 found.append((child, "legacy"))
     return found
 
@@ -121,8 +181,8 @@ def find_mission_dir(mission_id: str, root: Path | str | None = None) -> tuple[P
 # --- file parsing ------------------------------------------------------------
 
 
-def _load_state_raw(mission_dir: Path) -> dict:
-    text = _read_text(mission_dir / "run" / "state.json")
+def _load_state_raw(mission_dir: Path, root: Path | None = None) -> dict:
+    text = _read_text(mission_dir / "run" / "state.json", root)
     if not text:
         return {}
     try:
@@ -162,23 +222,23 @@ def _first_heading(text: str | None) -> str | None:
     return None
 
 
-def _goal_title(mission_dir: Path) -> str | None:
-    title = _first_heading(_read_text(mission_dir / "goal.md"))
+def _goal_title(mission_dir: Path, root: Path | None = None) -> str | None:
+    title = _first_heading(_read_text(mission_dir / "goal.md", root))
     if title:
         return title
-    return _first_heading(_read_text(mission_dir / "plan.md"))
+    return _first_heading(_read_text(mission_dir / "plan.md", root))
 
 
-def _directives(mission_dir: Path) -> list[dict]:
+def _directives(mission_dir: Path, root: Path | None = None) -> list[dict]:
     ddir = mission_dir / "directives"
-    if not ddir.is_dir():
+    if not ddir.is_dir() or _resolve_under(ddir, root) is None:
         return []
     rows: list[dict] = []
     for path in sorted(ddir.iterdir()):
         match = DIRECTIVE_FILE_RE.match(path.name)
         if not match or not path.is_file():
             continue
-        text = _read_text(path) or ""
+        text = _read_text(path, root) or ""
         verdict_match = VERDICT_HEADER_RE.search(text)
         cycle_match = CYCLE_HEADER_RE.search(text)
         first_line = text.splitlines()[0].strip() if text.strip() else ""
@@ -198,8 +258,8 @@ def _directives(mission_dir: Path) -> list[dict]:
     return rows
 
 
-def _log_entries(mission_dir: Path) -> list[dict]:
-    text = _read_text(mission_dir / "log.md")
+def _log_entries(mission_dir: Path, root: Path | None = None) -> list[dict]:
+    text = _read_text(mission_dir / "log.md", root)
     if not text:
         return []
     entries: list[dict] = []
@@ -214,8 +274,8 @@ def _log_entries(mission_dir: Path) -> list[dict]:
     return entries
 
 
-def _supervisor_events(mission_dir: Path) -> list[dict]:
-    text = _read_text(mission_dir / "run" / "supervisor.log")
+def _supervisor_events(mission_dir: Path, root: Path | None = None) -> list[dict]:
+    text = _read_text(mission_dir / "run" / "supervisor.log", root)
     if not text:
         return []
     events: list[dict] = []
@@ -230,9 +290,9 @@ def _supervisor_events(mission_dir: Path) -> list[dict]:
     return events
 
 
-def _first_log_datetime(mission_dir: Path) -> datetime | None:
+def _first_log_datetime(mission_dir: Path, root: Path | None = None) -> datetime | None:
     """Earliest log.md entry timestamp (fallback ``started_at`` for legacy missions)."""
-    for entry in _log_entries(mission_dir):
+    for entry in _log_entries(mission_dir, root):
         try:
             return datetime.strptime(entry["timestamp"].strip(), "%Y-%m-%d %H:%M")
         except ValueError:
@@ -253,8 +313,8 @@ def _last_verdict(events: list[dict], directives: list[dict]) -> str | None:
     return None
 
 
-def _inbox_entries(mission_dir: Path) -> list[dict]:
-    text = _read_text(mission_dir / "INBOX.md")
+def _inbox_entries(mission_dir: Path, root: Path | None = None) -> list[dict]:
+    text = _read_text(mission_dir / "INBOX.md", root)
     if not text:
         return []
     entries: list[dict] = []
@@ -274,28 +334,28 @@ def _inbox_entries(mission_dir: Path) -> list[dict]:
     return entries
 
 
-def _supervisor_log_tail(mission_dir: Path, limit: int = SUPERVISOR_TAIL_LINES) -> list[str]:
-    text = _read_text(mission_dir / "run" / "supervisor.log")
+def _supervisor_log_tail(mission_dir: Path, limit: int = SUPERVISOR_TAIL_LINES,
+                         root: Path | None = None) -> list[str]:
+    text = _read_tail(mission_dir / "run" / "supervisor.log", root)
     if not text:
         return []
     lines = text.splitlines()
     return lines[-limit:]
 
 
-def _escalation(mission_dir: Path) -> dict:
+def _escalation(mission_dir: Path, root: Path | None = None) -> dict:
     path = mission_dir / "run" / "ESCALATION.md"
-    text = _read_text(path)
-    return {"present": path.exists(), "text": text}
+    text = _read_text(path, root)
+    return {"present": text is not None or (path.exists() and _resolve_under(path, root) is not None), "text": text}
 
 
-def _flag_token(mission_dir: Path, name: str) -> str | None:
+def _flag_token(mission_dir: Path, name: str, root: Path | None = None) -> str | None:
     path = mission_dir / "run" / name
-    with contextlib.suppress(OSError):
-        return path.read_text(encoding="utf-8-sig").strip()
-    return None
+    text = _read_text(path, root, max_bytes=4096)
+    return text.strip() if text is not None else None
 
 
-def _updated_at(mission_dir: Path) -> str | None:
+def _updated_at(mission_dir: Path, root: Path | None = None) -> str | None:
     candidates = [
         mission_dir / "goal.md",
         mission_dir / "plan.md",
@@ -306,11 +366,13 @@ def _updated_at(mission_dir: Path) -> str | None:
         mission_dir / "run" / "supervisor.log",
     ]
     ddir = mission_dir / "directives"
-    if ddir.is_dir():
+    if ddir.is_dir() and _resolve_under(ddir, root) is not None:
         with contextlib.suppress(OSError):
             candidates.extend(p for p in ddir.iterdir() if p.is_file())
     mtimes = []
     for path in candidates:
+        if _resolve_under(path, root) is None:
+            continue
         with contextlib.suppress(OSError):
             mtimes.append(path.stat().st_mtime)
     if not mtimes:
@@ -319,10 +381,11 @@ def _updated_at(mission_dir: Path) -> str | None:
     return _iso(max(mtimes)) if mtimes else None
 
 
-def _last_activity(mission_dir: Path) -> str | None:
-    with contextlib.suppress(OSError):
-        return _iso((mission_dir / "status.md").stat().st_mtime)
-    return _updated_at(mission_dir)
+def _last_activity(mission_dir: Path, root: Path | None = None) -> str | None:
+    if _resolve_under(mission_dir / "status.md", root) is not None:
+        with contextlib.suppress(OSError):
+            return _iso((mission_dir / "status.md").stat().st_mtime)
+    return _updated_at(mission_dir, root)
 
 
 # --- row + detail ------------------------------------------------------------
@@ -344,29 +407,33 @@ def _derive_state(kind: str, flags: list[str], state: dict, last_verdict: str | 
     return "idle"
 
 
-def mission_row(mission_dir: Path, kind: str, now: datetime | None = None) -> dict:
+def mission_row(mission_dir: Path, kind: str, now: datetime | None = None, root: Path | None = None) -> dict:
     """Derive one list row from a mission directory (read-only)."""
     now = now or _now()
-    state = _load_state_raw(mission_dir)
+    if root is None:
+        # <root>/<month>/<mission> — the mission dir's grandparent is its missions root
+        root = mission_dir.parent.parent if mission_dir.parent.name[:2].isdigit() else default_missions_root()
+    state = _load_state_raw(mission_dir, root)
     run = mission_dir / "run"
-    flags = [name for name in ("SLEEP", "PAUSE") if (run / name).exists()]
-    escalation = _escalation(mission_dir)
-    events = _supervisor_events(mission_dir)
-    directives = _directives(mission_dir)
+    flags = [name for name in ("SLEEP", "PAUSE")
+             if _resolve_under(run / name, root) is not None and (run / name).exists()]
+    escalation = _escalation(mission_dir, root)
+    events = _supervisor_events(mission_dir, root)
+    directives = _directives(mission_dir, root)
     last_verdict = _last_verdict(events, directives)
     if kind == "legacy" and last_verdict is None:
-        log_text = _read_text(mission_dir / "log.md") or ""
+        log_text = _read_text(mission_dir / "log.md", root) or ""
         if "GOAL_MET" in log_text:
             last_verdict = "GOAL_MET"
     state_name = _derive_state(kind, flags, state, last_verdict, escalation["present"])
-    started = _parse_iso(state.get("started_at")) or _first_log_datetime(mission_dir)
+    started = _parse_iso(state.get("started_at")) or _first_log_datetime(mission_dir, root)
     age_seconds = int((now - started).total_seconds()) if started else None
     in_flight = state.get("in_flight") if isinstance(state.get("in_flight"), dict) else None
     evaluator_sessions = state.get("evaluator_sessions")
     return {
         "id": mission_dir.name,
         "name": mission_dir.name,
-        "title": _goal_title(mission_dir),
+        "title": _goal_title(mission_dir, root),
         "kind": kind,
         "state": state_name,
         "cycle": state.get("cycle"),
@@ -390,37 +457,39 @@ def mission_row(mission_dir: Path, kind: str, now: datetime | None = None) -> di
         "pending_eval": state.get("pending_eval"),
         "last_directive": state.get("last_directive"),
         "started_at": state.get("started_at"),
-        "updated_at": _updated_at(mission_dir),
-        "last_activity": _last_activity(mission_dir),
+        "updated_at": _updated_at(mission_dir, root),
+        "last_activity": _last_activity(mission_dir, root),
     }
 
 
 def list_missions(root: Path | str | None = None, now: datetime | None = None) -> list[dict]:
     """List mission rows under the root, most recently updated first."""
     now = now or _now()
-    rows = [mission_row(mission_dir, kind, now=now) for mission_dir, kind in mission_dirs(root)]
+    base = Path(root).expanduser() if root is not None else default_missions_root()
+    rows = [mission_row(mission_dir, kind, now=now, root=base) for mission_dir, kind in mission_dirs(base)]
     rows.sort(key=lambda row: row.get("updated_at") or "", reverse=True)
     return rows
 
 
 def mission_detail(mission_id: str, root: Path | str | None = None, now: datetime | None = None) -> dict:
     """Detail view of one mission: row fields + goal, state, timeline, log tail, INBOX, escalation, sessions."""
-    mission_dir, kind = find_mission_dir(mission_id, root)
-    row = mission_row(mission_dir, kind, now=now)
-    state = _load_state_raw(mission_dir)
+    base = Path(root).expanduser() if root is not None else default_missions_root()
+    mission_dir, kind = find_mission_dir(mission_id, base)
+    row = mission_row(mission_dir, kind, now=now, root=base)
+    state = _load_state_raw(mission_dir, base)
     detail = dict(row)
     detail.update({
         "goal_title": row["title"],
-        "goal_excerpt": (_read_text(mission_dir / "goal.md") or "")[:2000] or None,
+        "goal_excerpt": (_read_text(mission_dir / "goal.md", base) or "")[:2000] or None,
         "state_json": redact_state(state),
         "timeline": {
-            "directives": _directives(mission_dir),
-            "log_entries": _log_entries(mission_dir),
-            "supervisor_events": _supervisor_events(mission_dir),
+            "directives": _directives(mission_dir, base),
+            "log_entries": _log_entries(mission_dir, base),
+            "supervisor_events": _supervisor_events(mission_dir, base),
         },
-        "supervisor_log_tail": _supervisor_log_tail(mission_dir),
-        "inbox": _inbox_entries(mission_dir),
-        "escalation": _escalation(mission_dir),
+        "supervisor_log_tail": _supervisor_log_tail(mission_dir, root=base),
+        "inbox": _inbox_entries(mission_dir, base),
+        "escalation": _escalation(mission_dir, base),
         "sessions": {
             "executor": state.get("executor_session"),
             "evaluator": list(state.get("evaluator_sessions") or []) if isinstance(state.get("evaluator_sessions"), list) else [],

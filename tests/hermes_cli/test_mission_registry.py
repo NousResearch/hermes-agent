@@ -1,4 +1,4 @@
-"""Mission registry read model: discovery, state derivation, detail, operator actions."""
+"""Mission registry read model: discovery, state derivation, detail, containment, profile scoping."""
 
 from __future__ import annotations
 
@@ -226,3 +226,109 @@ def test_legacy_mission_row(tmp_path):
     assert row["cycle"] is None
     assert row["title"] == "Legacy mission"
     assert isinstance(row["age_seconds"], int) and row["age_seconds"] > 0
+
+
+# --- review finding 4: symlink containment + bounded reads -------------------
+
+
+def test_symlink_escapes_are_rejected(tmp_path):
+    root = tmp_path / "plans"
+    outside = tmp_path / "outside"
+    outside.mkdir(parents=True)
+    (outside / "goal.md").write_text("# Goal: Secret outside title\n", encoding="utf-8")
+    (outside / "INBOX.md").write_text("- [2026-12-20 10:00] human: leaked entry\n", encoding="utf-8")
+    (outside / "state.json").write_text(json.dumps({"cycle": 99}), encoding="utf-8")
+    (outside / "log.md").write_text("## [2026-12-20 10:00] init | outside\n", encoding="utf-8")
+    month = root / "2026-12"
+    month.mkdir(parents=True)
+
+    # 1. a symlinked mission directory that escapes the missions root is not discovered
+    (month / "2026-12-20_1000_escape").symlink_to(outside, target_is_directory=True)
+    assert [d.name for d, _ in registry.mission_dirs(root)] == []
+    assert registry.list_missions(root) == []
+
+    # 2. a real mission whose files are symlinks out of the root: every read is refused
+    m = month / "2026-12-20_1001_files"
+    (m / "run").mkdir(parents=True)
+    (m / "plan.md").write_text("# Plan\n", encoding="utf-8")
+    (m / "log.md").write_text("## [2026-12-20 10:00] init | start\n", encoding="utf-8")
+    (m / "goal.md").symlink_to(outside / "goal.md")
+    (m / "INBOX.md").symlink_to(outside / "INBOX.md")
+    (m / "run" / "state.json").symlink_to(outside / "state.json")
+    (m / "run" / "supervisor.log").symlink_to(outside / "log.md")
+    row = registry.list_missions(root)[0]
+    assert row["title"] == "Plan"  # goal.md symlink refused; plan.md heading used
+    assert row["cycle"] is None  # state.json symlink refused
+    detail = registry.mission_detail("2026-12-20_1001_files", root)
+    assert detail["goal_excerpt"] is None
+    assert detail["inbox"] == []
+    assert detail["supervisor_log_tail"] == []
+    assert "Secret outside" not in json.dumps(detail)
+    assert "leaked entry" not in json.dumps(detail)
+
+
+def test_reads_are_bounded(tmp_path):
+    root = tmp_path / "plans"
+    m = root / "2026-12" / "2026-12-20_1002_big"
+    (m / "run").mkdir(parents=True)
+    (m / "goal.md").write_text("# Goal: big mission\n", encoding="utf-8")
+    (m / "log.md").write_text("x" * (registry.MAX_TEXT_BYTES + 5000), encoding="utf-8")
+    big = m / "run" / "supervisor.log"
+    big.write_text(
+        ("filler line\n" * 300000) + "[2026-12-20 10:00] verdict | CONTINUE (directive 0001 <- x)\n",
+        encoding="utf-8",
+    )
+    assert big.stat().st_size > registry.MAX_TEXT_BYTES
+    text = registry._read_text(m / "log.md", root)
+    assert len(text) == registry.MAX_TEXT_BYTES
+    tail = registry._supervisor_log_tail(m, root=root)
+    assert len(tail) == 100
+    assert tail[-1].endswith("verdict | CONTINUE (directive 0001 <- x)")
+
+
+def test_registry_has_no_mutation_helpers():
+    for name in ("append_inbox", "resolve_escalation", "append_inbox_by_id", "resolve_escalation_by_id"):
+        assert not hasattr(registry, name)
+
+
+# --- review finding 2: per-profile scoping of default_missions_root() -------
+
+
+def test_default_missions_root_scopes_per_profile(tmp_path, monkeypatch):
+    from hermes_cli import profiles as profiles_mod
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    fake_user_home = tmp_path / "userhome"
+    fake_user_home.mkdir()
+    monkeypatch.delenv("HERMES_MISSIONS_ROOT", raising=False)
+    monkeypatch.setenv("HOME", str(fake_user_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_user_home))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    # unscoped/default home keeps the operator's ~/plans tree
+    assert registry.default_missions_root() == fake_user_home / "plans"
+    default_mission = make_mission(fake_user_home, "2026-12-20_1000_default-home")
+    assert [row["id"] for row in registry.list_missions()] == [default_mission.name]
+
+    # an active named-profile scope resolves its own missions root and must NOT
+    # see the default home's missions (the reviewer's dynamic proof)
+    profile_home = profiles_mod.get_profile_dir("profile-b")
+    profile_home.mkdir(parents=True, exist_ok=True)
+    token = set_hermes_home_override(str(profile_home))
+    try:
+        assert registry.default_missions_root() == profile_home / "plans"
+        assert registry.list_missions() == []
+        own = make_mission(profile_home, "2026-12-20_1001_profile-b")
+        assert [row["id"] for row in registry.list_missions()] == [own.name]
+    finally:
+        reset_hermes_home_override(token)
+
+    # HERMES_MISSIONS_ROOT stays an explicit override in any scope
+    override = tmp_path / "override-plans"
+    monkeypatch.setenv("HERMES_MISSIONS_ROOT", str(override))
+    assert registry.default_missions_root() == override
+    token = set_hermes_home_override(str(profile_home))
+    try:
+        assert registry.default_missions_root() == override
+    finally:
+        reset_hermes_home_override(token)

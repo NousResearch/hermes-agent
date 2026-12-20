@@ -35,6 +35,7 @@ def test_declared_backup_owns_child_model_and_endpoint(subscription):
     child = _resolve_delegation_credentials(config, None)
     assert _resolve_delegation_credentials({**config, "base_url": "https://example.invalid/v1",
                                              "api_mode": "anthropic_messages"}, None) == child
+    assert _resolve_delegation_credentials({**unavailable, "fallback_providers": [backup]}, None) == child
     assert child["model"] == backup["model"]
     for key in ("provider", "base_url", "api_key"):
         assert child[key] == runtime[key] == backup[key]

@@ -3,9 +3,10 @@
 Internal maintenance activities (context compression, its timeout/cooldown/turnhold
 variants) must never leak their diagnostic descriptions into user-visible gateway
 heartbeats. The heartbeat is emitted by
-``GatewayTurnMixin._run_agent_notify_long_running`` (gateway/run_turn.py, split out of
-``gateway/run.py`` in the run_* mixin refactor), so the behavior tests below drive that
-real coroutine directly and assert on what the adapter actually received.
+``GatewayTurnMixin._run_agent_notify_long_running`` (gateway/run_turn.py), with
+filtering/sanitization in ``gateway/run_status_filter.py``, so the behavior tests
+below drive that real coroutine directly and assert on what the adapter actually
+received.
 """
 
 import asyncio
@@ -18,10 +19,10 @@ import pytest
 from agent.conversation_compression import COMPACTION_STATUS
 from agent.session_activity import ActivityProvenance
 from gateway.config import Platform
-from gateway.run import (
+from gateway.run import _prepare_gateway_status_message
+from gateway.run_status_filter import (
     _INTERNAL_ACTIVITY_PROVENANCES,
     _is_internal_activity_provenance,
-    _prepare_gateway_status_message,
 )
 from gateway.run_turn import GatewayTurnMixin
 from gateway.turn_context import TurnContext
@@ -41,10 +42,12 @@ class _CaptureAdapter:
     def __init__(self):
         self.sent = []
         self.edits = []
+        self.sent_event = asyncio.Event()
 
     async def send(self, chat_id, content, metadata=None):
         mid = f"hb-{len(self.sent) + 1}"
         self.sent.append({"chat_id": chat_id, "content": content, "message_id": mid})
+        self.sent_event.set()
         return SimpleNamespace(success=True, message_id=mid)
 
     async def edit_message(self, chat_id, message_id, content):
@@ -83,15 +86,21 @@ def _make_disp(*, mode="on", generic_phrase="still on it"):
     return disp
 
 
-def _make_mixin(adapter, *, should_emit):
+def _make_mixin(adapter, *, should_emit=None):
     """A ``GatewayTurnMixin`` with only the two seams the heartbeat reads overridden.
 
     Both seams are ``GatewayRunner`` attributes the mixin reads through ``self`` (the
-    methods are split out of the god-file and bound via the MRO), so they are set on the
-    bare mixin instance here.
+    methods are split out across mixins and bound via the MRO), so they are set on the
+    bare mixin instance here. When ``should_emit`` is omitted, the gate stays open
+    until the first heartbeat is delivered (covering both the post-sleep check and the
+    pre-send recheck from #10990), then closes on the next tick.
     """
+    if should_emit is None:
+        def should_emit(*_a, **_k):
+            return not adapter.messages
+
     mixin = GatewayTurnMixin()
-    mixin._adapter_for_source = lambda source: adapter  # type: ignore[method-assign]
+    mixin._delivery_adapter_for = lambda source: adapter  # type: ignore[method-assign]
     mixin._should_emit_long_running_notification = should_emit  # type: ignore[method-assign]
     return mixin
 
@@ -189,7 +198,7 @@ async def test_heartbeat_suppresses_compression_provenance():
         provenance=ActivityProvenance.AGENT_COMPRESSION,
     )
     ctx, exec_holder = _make_ctx(agent)
-    mixin = _make_mixin(adapter, should_emit=MagicMock(side_effect=[True, False]))
+    mixin = _make_mixin(adapter)
 
     await _run_heartbeat(mixin, _make_disp(), ctx, exec_holder)
 
@@ -211,7 +220,7 @@ async def test_heartbeat_suppresses_compression_provenance_but_keeps_iteration_d
         max_iterations=12,
     )
     ctx, exec_holder = _make_ctx(agent)
-    mixin = _make_mixin(adapter, should_emit=MagicMock(side_effect=[True, False]))
+    mixin = _make_mixin(adapter)
 
     await _run_heartbeat(mixin, _make_disp(), ctx, exec_holder)
 
@@ -231,7 +240,7 @@ async def test_heartbeat_preserves_active_tool_over_internal_provenance():
         provenance=ActivityProvenance.AGENT_COMPRESSION,
     )
     ctx, exec_holder = _make_ctx(agent)
-    mixin = _make_mixin(adapter, should_emit=MagicMock(side_effect=[True, False]))
+    mixin = _make_mixin(adapter)
 
     await _run_heartbeat(mixin, _make_disp(), ctx, exec_holder)
 
@@ -248,7 +257,7 @@ async def test_heartbeat_preserves_user_facing_activity_desc():
         provenance=ActivityProvenance.UNKNOWN,
     )
     ctx, exec_holder = _make_ctx(agent)
-    mixin = _make_mixin(adapter, should_emit=MagicMock(side_effect=[True, False]))
+    mixin = _make_mixin(adapter)
 
     await _run_heartbeat(mixin, _make_disp(), ctx, exec_holder)
 
@@ -266,7 +275,7 @@ async def test_heartbeat_falls_back_to_terse_when_noisy_detail_filtered():
     adapter = _CaptureAdapter()
     agent = _ActivityAgent(desc=COMPACTION_STATUS, provenance=ActivityProvenance.UNKNOWN)
     ctx, exec_holder = _make_ctx(agent)
-    mixin = _make_mixin(adapter, should_emit=MagicMock(side_effect=[True, False]))
+    mixin = _make_mixin(adapter)
 
     await _run_heartbeat(mixin, _make_disp(), ctx, exec_holder)
 
@@ -285,7 +294,7 @@ async def test_heartbeat_redacts_secret_in_activity_desc():
         provenance=ActivityProvenance.UNKNOWN,
     )
     ctx, exec_holder = _make_ctx(agent)
-    mixin = _make_mixin(adapter, should_emit=MagicMock(side_effect=[True, False]))
+    mixin = _make_mixin(adapter)
 
     await _run_heartbeat(mixin, _make_disp(), ctx, exec_holder)
 
@@ -303,7 +312,7 @@ async def test_heartbeat_generic_mode_uses_phrase_and_never_leaks_detail():
         provenance=ActivityProvenance.AGENT_COMPRESSION,
     )
     ctx, exec_holder = _make_ctx(agent)
-    mixin = _make_mixin(adapter, should_emit=MagicMock(side_effect=[True, False]))
+    mixin = _make_mixin(adapter)
 
     await _run_heartbeat(mixin, _make_disp(mode="generic", generic_phrase="still on it"), ctx, exec_holder)
 
@@ -314,7 +323,7 @@ async def test_heartbeat_generic_mode_uses_phrase_and_never_leaks_detail():
 
 
 @pytest.mark.asyncio
-async def test_heartbeat_waits_through_startup_window_before_agent_binds():
+async def test_heartbeat_waits_through_startup_window_before_agent_binds(monkeypatch):
     """Startup tolerance: a heartbeating run with no agent bound yet must not terminate.
 
     An early tick can read ``agent_holder[0] is None`` while the session slot is not
@@ -322,44 +331,45 @@ async def test_heartbeat_waits_through_startup_window_before_agent_binds():
     Breaking there ends the heartbeat before it can ever fire. The loop must keep the
     heartbeat alive until the agent binds, then emit normally.
     """
+    import gateway.run_turn as gateway_run_turn
+
     adapter = _CaptureAdapter()
     agent = _ActivityAgent(desc="working on it", provenance=ActivityProvenance.UNKNOWN)
     ctx, exec_holder = _make_ctx(None)
+    stop_turn = asyncio.Event()
 
     async def _pending_turn():
-        await asyncio.sleep(3600)
+        await stop_turn.wait()
 
     exec_holder[0] = asyncio.ensure_future(_pending_turn())
+    orig_sleep = asyncio.sleep
+    ticks = 0
 
-    def _emit(*_a, **_k):
-        return True  # the run still owns the heartbeat; only the agent is not bound yet
+    async def _tick_sleep(_delay):
+        nonlocal ticks
+        ticks += 1
+        # Ticks 1 and 2 wake while agent_holder[0] is still None; only if the loop
+        # survives both unbound ticks does tick 3 run and bind the agent.
+        if ticks == 3:
+            ctx.agent_holder[0] = agent
+        await orig_sleep(0)
 
-    mixin = _make_mixin(adapter, should_emit=_emit)
-
-    async def _bind_agent_after_a_few_ticks():
-        # A real turn binds the agent from the executor thread a few heartbeats in; before
-        # that the session slot is not registered either, so an early tick sees an unbound
-        # agent. Without the startup tolerance the loop would have no agent to gate on and
-        # would break before any heartbeat could reach the adapter.
-        await asyncio.sleep(0.03)
-        ctx.agent_holder[0] = agent
+    monkeypatch.setattr(gateway_run_turn.asyncio, "sleep", _tick_sleep)
+    mixin = _make_mixin(adapter, should_emit=lambda *_a, **_k: True)
 
     heartbeat = asyncio.ensure_future(
         mixin._run_agent_notify_long_running(_make_disp(), ctx, exec_holder)
     )
     try:
-        await asyncio.wait_for(_bind_agent_after_a_few_ticks(), timeout=5.0)
-        # Let the next heartbeat tick observe the bound agent and emit.
-        await asyncio.sleep(0.1)
+        await asyncio.wait_for(adapter.sent_event.wait(), timeout=5.0)
     finally:
-        # The heartbeat loops for the life of the run; this "run" ends here.
         heartbeat.cancel()
         with suppress(asyncio.CancelledError):
             await heartbeat
-        exec_holder[0].cancel()
-        with suppress(asyncio.CancelledError):
-            await exec_holder[0]
+        stop_turn.set()
+        await exec_holder[0]
 
+    assert ticks >= 3
     assert adapter.messages, "the heartbeat must survive the startup window and fire"
     assert any("working on it" in msg for msg in adapter.messages)
 
@@ -383,7 +393,7 @@ async def test_heartbeat_stops_when_executor_finished_without_agent():
 
 
 @pytest.mark.asyncio
-async def test_heartbeat_stops_when_run_no_longer_owns_session(monkeypatch):
+async def test_heartbeat_stops_when_run_no_longer_owns_session():
     """Post-startup, a False gate still terminates the loop (no stale heartbeat)."""
     adapter = _CaptureAdapter()
     agent = _ActivityAgent(desc="working on it", provenance=ActivityProvenance.UNKNOWN)

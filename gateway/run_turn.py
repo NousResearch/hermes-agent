@@ -1878,9 +1878,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         Interval: agent.gateway_notify_interval / HERMES_AGENT_NOTIFY_INTERVAL (default 180s; 0 or
         long_running_notifications=off disables)."""
         from gateway.run import (
-            _float_env, _interim_metadata, _is_internal_activity_provenance,
-            _non_conversational_metadata, _prepare_gateway_status_message,
+            _float_env,
+            _interim_metadata,
+            _non_conversational_metadata,
+            _prepare_gateway_status_message,
         )
+        from gateway.run_status_filter import prepare_heartbeat_status_text
         _notify_start = time.time()
         _NOTIFY_INTERVAL = _float_env("HERMES_AGENT_NOTIFY_INTERVAL", 180)
         _long_running_mode = disp._display_surface_mode("long_running_notifications", default=True, allow_generic=True)
@@ -1891,76 +1894,28 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if not (_notify_adapter := self._delivery_adapter_for(source)):
             return
         _heartbeat_msg_id: Optional[str] = None
-
-        def _terse_heartbeat_text() -> str:
-            _mins = int((time.time() - _notify_start) // 60)
-            return (
-                disp._generic_status_phrase("status")
-                if _long_running_mode == "generic"
-                else f"⏳ Working — {_mins} min"
-            )
-
         while True:
             await asyncio.sleep(_NOTIFY_INTERVAL)
             _exec_ref = _executor_task_holder[0]
-            _exec_finished = _exec_ref is not None and getattr(_exec_ref, "done", lambda: False)()
             if agent_holder[0] is None:
-                # Startup window: the agent is bound from the executor thread shortly after
-                # this task is scheduled, and the session slot is not registered yet either,
-                # so the emit gate below would report False on a session this run is
-                # legitimately about to own. Keep waiting while startup is still in flight;
-                # a genuinely gone run (executor finished with no agent) stops as before.
-                if _exec_finished:
+                # Startup window: the agent and session slot bind from the executor thread
+                # shortly after this task is scheduled; wait while startup is still in flight.
+                if _exec_ref is not None and getattr(_exec_ref, "done", lambda: False)():
                     break
                 continue
             if not self._should_emit_long_running_notification(session_key, agent_holder[0], _exec_ref):
                 break
             _notify_adapter = self._delivery_adapter_for(source) or _notify_adapter  # reconnects retire it (#138133)
-            _elapsed_mins = int((time.time() - _notify_start) // 60)
-            # Terse heartbeat by default; the iteration counter is gated on busy_ack_detail.
-            _status_detail = ""
-            _want_iteration_detail = bool(
-                disp.resolve_display_setting(disp.user_config, disp.platform_key, "busy_ack_detail", True)
+            _heartbeat_text = prepare_heartbeat_status_text(
+                disp,
+                source,
+                self._agent_activity_summary(agent_holder[0]),
+                elapsed_mins=int((time.time() - _notify_start) // 60),
+                long_running_mode=_long_running_mode,
+                prepare_status_message=_prepare_gateway_status_message,
             )
-            _a = self._agent_activity_summary(agent_holder[0])
-            with suppress(Exception):
-                if _a:
-                    _parts = []
-                    if _want_iteration_detail:
-                        _parts.append(format_iteration_progress(_a["api_call_count"], _a["max_iterations"]))
-                    # The active tool wins. Otherwise the last activity description is used ONLY
-                    # when its provenance is user-facing: internal maintenance (context
-                    # compression, timeouts, cooldown) must never leak its diagnostic wording
-                    # into a user-visible heartbeat. The heartbeat then falls back to the terse
-                    # liveness line.
-                    _action = _a.get("current_tool")
-                    if not _action:
-                        _prov = _a.get("last_activity_provenance") or _a.get("provenance")
-                        if not _is_internal_activity_provenance(_prov):
-                            _action = _a.get("last_activity_desc")
-                    if _action:
-                        _parts.append(str(_action))
-                    if _parts:
-                        _status_detail = " — " + ", ".join(_parts)
-            _heartbeat_text = (
-                disp._generic_status_phrase("status")
-                if _long_running_mode == "generic"
-                else t("gateway.progress.working_heartbeat", minutes=_elapsed_mins, detail=_status_detail)
-            )
-            # Route every heartbeat through the shared status sanitizer/noise filter so a
-            # description that reached this point anyway (unknown provenance carrying
-            # compression wording) is suppressed and secrets are redacted. When filtering
-            # leaves nothing, fall back to the terse liveness line.
-            _prepared_heartbeat = _prepare_gateway_status_message(
-                source.platform, "heartbeat", _heartbeat_text,
-            )
-            if not _prepared_heartbeat:
-                _prepared_heartbeat = _prepare_gateway_status_message(
-                    source.platform, "heartbeat", _terse_heartbeat_text(),
-                )
-            if not _prepared_heartbeat:
+            if not _heartbeat_text:
                 continue
-            _heartbeat_text = _prepared_heartbeat
             try:
                 _notify_res = None
                 if _heartbeat_msg_id:

@@ -24,6 +24,7 @@ export type EditorialCategory =
   | 'feedback'
   | 'intro'
   | 'mobile'
+  | 'qr'
   | 'update'
   // CMS categories are open-ended: an unknown one still gets a neutral pixel badge.
   | (string & {})
@@ -66,6 +67,7 @@ const GLYPHS: Readonly<Record<string, PixelIconName>> = {
   feedback: 'comment',
   intro: 'leaf',
   mobile: 'smartphone',
+  qr: 'qr-code',
   update: 'refresh'
 }
 

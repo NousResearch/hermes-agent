@@ -15,7 +15,8 @@ export const jaReportExport: TranslationOverride<Translations['preview']['report
     python_docx_missing: 'python-docx がインストールされていません',
     needs_word: 'Word エクスポートが必要ですが、利用できません',
     libreoffice_missing: 'LibreOffice がインストールされていません',
-    remote_workspace: 'このファイルは SSH ワークスペースにあります。エクスポートは Hermes が動作しているコンピューターで実行されます',
+    remote_workspace:
+      'このファイルは SSH ワークスペースにあります。エクスポートは Hermes が動作しているコンピューターで実行されます',
     not_written: 'この形式は書き出されませんでした'
   },
   unsupported: 'このバックエンドはレポートをエクスポートできません。Hermes を更新すると利用できます。',

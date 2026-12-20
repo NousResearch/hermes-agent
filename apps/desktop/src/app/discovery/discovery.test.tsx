@@ -308,12 +308,20 @@ describe('the notifications tray', () => {
 
     const tray = screen.getByRole('dialog', { name: copy.tray.title })
     expect(within(tray).getByText(copy.tray.notifications(2))).toBeTruthy()
-    expect(within(tray).getAllByRole('article').every(card => card.hasAttribute('data-unread'))).toBe(true)
+    expect(
+      within(tray)
+        .getAllByRole('article')
+        .every(card => card.hasAttribute('data-unread'))
+    ).toBe(true)
     const markAll = within(tray).getByRole('button', { name: copy.tray.markAllRead })
     expect(markAll.hasAttribute('disabled')).toBe(false)
 
     fireEvent.click(markAll)
-    expect(within(tray).getAllByRole('article').every(card => !card.hasAttribute('data-unread'))).toBe(true)
+    expect(
+      within(tray)
+        .getAllByRole('article')
+        .every(card => !card.hasAttribute('data-unread'))
+    ).toBe(true)
     expect(within(tray).queryByText(copy.tray.unread)).toBeNull()
     expect(within(tray).getByRole('button', { name: copy.tray.markAllRead }).hasAttribute('disabled')).toBe(true)
 
@@ -322,7 +330,7 @@ describe('the notifications tray', () => {
     expect(splash()).not.toBeNull()
   })
 
-  it('dismisses a notification from its row: it leaves the tray, while the introduction\'s button stays', () => {
+  it("dismisses a notification from its row: it leaves the tray, while the introduction's button stays", () => {
     renderShell()
     act(() => {
       $guidanceLedger.set({ renameSplash: 'seen' })
@@ -341,9 +349,7 @@ describe('the notifications tray', () => {
     expect(within(tray).getAllByRole('article')).toHaveLength(1)
     expect(tray.querySelector('.discovery-tray-total')?.textContent).toBe(copy.tray.notifications(1))
 
-    fireEvent.click(
-      within(tray).getByRole('button', { name: copy.tray.dismissNamed(copy.newVersion.title) })
-    )
+    fireEvent.click(within(tray).getByRole('button', { name: copy.tray.dismissNamed(copy.newVersion.title) }))
     expect(within(tray).getByText(copy.tray.empty)).toBeTruthy()
   })
 

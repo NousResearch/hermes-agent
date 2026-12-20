@@ -102,8 +102,7 @@ export const zhHantAssistant = {
       errorRetryAtResetShort: time => `${time} 重試`,
       errorRateLimitResetBody: (provider, time) => `你已達到 ${provider} 的速率限制，將於 ${time} 重設。`,
       errorRateLimitQuotaTitle: provider => `已達到 ${provider} 使用上限`,
-      errorRateLimitQuotaResetBody: provider =>
-        `你的 ${provider} 使用上限已重設。重試即可再次傳送。`,
+      errorRateLimitQuotaResetBody: provider => `你的 ${provider} 使用上限已重設。重試即可再次傳送。`,
       errorResolvedNote: title => `${title} · 已解決，後續回覆已成功送達。`,
       errorLayerBodies: {
         generic: 'Hermes 回覆時發生問題。請重試；若問題持續，請複製錯誤詳細資訊。',
@@ -194,8 +193,7 @@ export const zhHantAssistant = {
         },
         truncated: {
           title: '回覆被截斷',
-          body: (_provider, model) =>
-            `${model || '模型'}的回覆在完成前中斷了。按「繼續」即可從中斷處接續。`
+          body: (_provider, model) => `${model || '模型'}的回覆在完成前中斷了。按「繼續」即可從中斷處接續。`
         },
         invalid_response: {
           title: '無法讀取回覆',
@@ -399,7 +397,12 @@ export const zhHantAssistant = {
         toolHost: '代理的工具主機',
         device: '你的電腦',
         availabilityLabel: '可用性',
-        availability: { verified: '剛剛已驗證', configured: '已設定，尚未檢查', unavailable: '無法使用', unknown: '未知' },
+        availability: {
+          verified: '剛剛已驗證',
+          configured: '已設定，尚未檢查',
+          unavailable: '無法使用',
+          unknown: '未知'
+        },
         unavailableNotice: '目前無法使用。此命令不會執行，Hermes 也不會改在其他地方執行它。',
         filesLabel: '檔案',
         files: { host: '那台機器的全部', device: '你的整台電腦', unknown: '未回報' },

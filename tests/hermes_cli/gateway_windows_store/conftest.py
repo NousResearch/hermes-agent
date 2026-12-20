@@ -29,21 +29,24 @@ def store(tmp_path, monkeypatch):
 
 @pytest.fixture
 def broken(store, monkeypatch):
-    """What ``gateway install`` wrote before this fix: the launcher runs the bundled python.exe, and a
-    Startup-folder entry chains to it. The interpreter is still there (same package version)."""
+    """A launcher spec that runs the bundled python.exe directly (no package identity at sign-in),
+    and a Startup-folder ``.lnk`` chaining to it. The interpreter is still there (same package version)."""
+    from tests.hermes_cli.test_gateway_migrate_backends_windows import _lnk
+
     name = f"Hermes_Gateway_{service.service_suffix(store.home)}"
     cmd = store.home / "gateway-service" / f"{name}.cmd"
     cmd.parent.mkdir()
+    spec = gateway_windows.launcher_spec_path(cmd)
     with monkeypatch.context() as old_build:
-        as_unpackaged(old_build)  # renders what the build before this fix wrote
+        as_unpackaged(old_build)
         gateway_windows._write_launcher_scripts(gateway_windows._render_launchers(gateway_windows._launcher_settings(store.home), cmd))
-    startup = store.home / "Startup" / f"{name}.vbs"
+    startup = store.home / "Startup" / f"{name}.lnk"
     startup.parent.mkdir()
-    startup.write_text(gateway_windows._build_startup_launcher(cmd), encoding="utf-16", newline="")
+    startup.write_bytes(_lnk(gateway_windows.gui_python_for(PYTHON), f'--startup "{spec}"'))
     real_exists = Path.exists
     monkeypatch.setattr(Path, "exists", lambda path, *a, **k: str(path) == PYTHON or real_exists(path, *a, **k))
     # The verified launcher runs ``hermes-canary.exe``: the process-table matcher must know that name.
     monkeypatch.setattr(gateway_status, "cli_launcher_names", lambda: frozenset({"hermes", "hermes.exe", "hermes-canary.exe"}))
     gateway_status._gateway_command_subcommand.cache_clear()
-    yield SimpleNamespace(**vars(store), name=name, cmd=cmd, vbs=cmd.with_suffix(".vbs"), startup=startup)
+    yield SimpleNamespace(**vars(store), name=name, cmd=cmd, spec=spec, startup=startup)
     gateway_status._gateway_command_subcommand.cache_clear()

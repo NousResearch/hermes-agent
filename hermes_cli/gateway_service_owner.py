@@ -364,8 +364,23 @@ def refuse_foreign_launchd_plist(verb: str) -> None:
 
 def service_definition_homes(definition: str) -> list[str]:
     """Every HERMES_HOME a gateway service definition sets: systemd ``Environment=``, launchd
-    ``EnvironmentVariables``, the Windows ``gateway.cmd`` ``set`` line and the ``gateway.vbs`` env item."""
+    ``EnvironmentVariables``, the Windows ``.launcher.json`` spec, ``gateway.cmd`` ``set`` line,
+    and legacy ``gateway.vbs`` env item."""
+    import json
     import re
+
+    stripped = definition.lstrip()
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(stripped)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            raw = data.get("hermes_home")
+            if not isinstance(raw, str) and isinstance(data.get("env"), dict):
+                raw = data["env"].get("HERMES_HOME")
+            if isinstance(raw, str) and raw.strip():
+                return [raw]
     homes = re.findall(r'HERMES_HOME=([^"\r\n]+)', definition)
     homes += re.findall(r"<key>HERMES_HOME</key>\s*<string>(.*?)</string>", definition, flags=re.DOTALL)
     homes += re.findall(r'Item\("HERMES_HOME"\)\s*=\s*"([^"\r\n]+)"', definition)
@@ -373,10 +388,15 @@ def service_definition_homes(definition: str) -> list[str]:
 
 
 def service_definition_launchers(definition: str) -> list[str]:
-    """The scripts a definition starts, by their quoted absolute paths. The Windows Startup-folder
-    fallback and a Scheduled Task's action name no home: they start the home's ``gateway.vbs``, which does."""
+    """The scripts/specs a definition starts, by their quoted absolute paths. The Windows
+    Startup-folder shortcut and Scheduled Task XML name no home: they start the home's
+    ``.launcher.json`` (or legacy ``.vbs``/``.cmd``), which does."""
     import re
-    found = re.findall(r'"((?:[A-Za-z]:[\\/]|\\\\|/)[^"\r\n]*\.(?:vbs|cmd))"', definition, flags=re.IGNORECASE)
+    found = re.findall(
+        r'"((?:[A-Za-z]:[\\/]|\\\\|/)[^"\r\n]*\.(?:launcher\.json|vbs|cmd))"',
+        definition,
+        flags=re.IGNORECASE,
+    )
     return list(dict.fromkeys(found))
 
 

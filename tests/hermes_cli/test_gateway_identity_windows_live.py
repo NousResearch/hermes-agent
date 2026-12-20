@@ -36,7 +36,7 @@ def _system32_account() -> tuple[str, str]:
 @pytest.mark.parametrize("shadow", ["cwd", "path"])
 def test_task_discovery_verifies_the_owner_when_git_whoami_shadows_system32(shadow, tmp_path, monkeypatch):
     from hermes_cli import gateway_runtime_service as service
-    from hermes_cli.gateway_windows import _build_gateway_vbs_script, _build_scheduled_task_xml
+    from hermes_cli.gateway_windows import _build_gateway_launcher_spec, _build_scheduled_task_xml
 
     gnu = _GIT_USR_BIN / "whoami.exe"
     assert gnu.is_file(), f"runner has no Git for Windows GNU whoami at {gnu}"
@@ -47,8 +47,8 @@ def test_task_discovery_verifies_the_owner_when_git_whoami_shadows_system32(shad
     home = tmp_path / "profile"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    script = home / "gateway.vbs"
-    script.write_text(_build_gateway_vbs_script(sys.executable, str(home), str(home), ""), encoding="utf-8", newline="")
+    script = home / "gateway.launcher.json"
+    script.write_text(_build_gateway_launcher_spec(sys.executable, str(home), str(home), ""), encoding="utf-8")
     _account, sid = _system32_account()
     name = "Hermes_Gateway" + ("_" + suffix if (suffix := service.service_suffix(home)) else "")
     xml = _build_scheduled_task_xml(name, script, sid)

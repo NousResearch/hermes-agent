@@ -17,7 +17,7 @@ def test_ensure_repairs_a_ready_owners_launcher(store_update, monkeypatch):
     behind a gateway that outlived the update) while its logon launcher names the deleted interpreter.
     Ensure returns before discovery then, so it repairs the owner's launcher itself: here the root's,
     for a named profile the root multiplexer serves."""
-    from hermes_cli import gateway_runtime as runtime
+    from hermes_cli import gateway_runtime as runtime, gateway_windows
 
     profile = store_update.home / "profiles" / "work"
     profile.mkdir(parents=True)
@@ -29,4 +29,8 @@ def test_ensure_repairs_a_ready_owners_launcher(store_update, monkeypatch):
     monkeypatch.setattr(runtime, "_observe_replacing_stale", lambda *_: runtime.GatewayDiscovery("ready", endpoint=endpoint))
 
     assert runtime.ensure_gateway_runtime(profile, timeout=1).state == "ready"
-    assert _interpreter(store_update.vbs) == str(store_update.new)
+    assert _interpreter(store_update.spec) == str(store_update.new)
+    assert "launcher command differs" in gateway_windows.compare_scheduled_task_drift(
+        store_update.frozen_xml,
+        gateway_windows._build_scheduled_task_xml(store_update.name, store_update.spec, "DESKTOP-1\\owner"),
+    )

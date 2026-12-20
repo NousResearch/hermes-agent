@@ -227,7 +227,16 @@ def _remove_windows_service_checked(svc: SourceServiceRef, warnings: list[str]) 
                 return (False, False)
     if svc.path:
         script = Path(svc.path)
-        targets = [script.with_suffix(s) for s in (".vbs", ".cmd")] if svc.kind == "windows_task" else [script]
+        if svc.kind == "windows_task":
+            from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX, task_base_path
+
+            base = Path(task_base_path(str(script)))
+            targets = [
+                base.with_name(base.name + suffix)
+                for suffix in (LAUNCHER_SUFFIX, ".vbs", ".decide.vbs", ".cmd")
+            ]
+        else:
+            targets = [script]
         unlink_failed = False
         for target in targets:
             try:

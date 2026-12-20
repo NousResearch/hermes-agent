@@ -368,3 +368,138 @@ def test_notify_auth_surface_failure_guards_layer_and_watched_providers():
         assert seen == []
     finally:
         unsub()
+
+
+def test_monitor_loop_bookkeeping_write_does_not_clear_active_401(tmp_path):
+    """P1: changing only credential_pool[*].last_status across _monitor_loop polls must keep 401 STALE."""
+    import json
+    import os
+    import threading
+    from hermes_cli import provider_auth_monitor as mon
+
+    home = tmp_path / "home"
+    home.mkdir()
+    auth_file = home / "auth.json"
+    base_doc = {
+        "providers": {},
+        "credential_pool": {
+            "openai-codex": [{
+                "id": "c1", "auth_type": "oauth", "source": "codex",
+                "access_token": "tok-codex", "refresh_token": "rt-codex", "last_status": "ok",
+            }],
+            "anthropic": [{
+                "id": "a1", "auth_type": "oauth", "source": "manual:hermes_pkce",
+                "access_token": "tok-anth", "refresh_token": "rt-anth", "last_status": "ok",
+            }],
+        },
+    }
+    auth_file.write_text(json.dumps(base_doc), encoding="utf-8")
+
+    with patch("hermes_cli.provider_auth_monitor._current_home_path", return_value=home):
+        report_provider_auth_failure("openai-codex", "HTTP 401")
+        report_provider_auth_failure("anthropic", "HTTP 401")
+
+        stop_event = threading.Event()
+        waits = 0
+
+        def _fake_wait(_timeout: float) -> bool:
+            nonlocal waits
+            waits += 1
+            if waits == 1:
+                updated = json.loads(auth_file.read_text(encoding="utf-8"))
+                updated["credential_pool"]["openai-codex"][0]["last_status"] = "exhausted"
+                updated["credential_pool"]["anthropic"][0]["last_status"] = "exhausted"
+                auth_file.write_text(json.dumps(updated), encoding="utf-8")
+                st = os.stat(auth_file)
+                os.utime(auth_file, (st.st_atime, st.st_mtime + 10.0))
+                return False
+            stop_event.set()
+            return True
+
+        with patch.object(stop_event, "wait", side_effect=_fake_wait), \
+             patch(
+                 "hermes_cli.provider_auth_monitor.evaluate_provider_auth_health",
+                 side_effect=lambda p, **kw: make_health(p, AuthHealthStatus.HEALTHY),
+             ):
+            mon._monitor_loop(stop_event)
+
+        snap = {h.provider: h for h in snapshot_provider_auth_health()}
+        assert snap["openai-codex"].status is AuthHealthStatus.STALE
+        assert snap["openai-codex"].reason is StaleReason.API_REJECTED_401
+        assert snap["anthropic"].status is AuthHealthStatus.STALE
+        assert snap["anthropic"].reason is StaleReason.API_REJECTED_401
+
+
+def test_manual_refresh_rejected_probe_is_not_overridden_by_token_write_hook(tmp_path):
+    """P1: token refresh inside manual Refresh must not spawn a newly_minted=True thread overriding a 401 probe."""
+    import threading
+    from hermes_cli.auth_codex import _save_codex_tokens
+
+    home = tmp_path / "home"
+    home.mkdir()
+    events: list[tuple[str, object]] = []
+    unsub = register_health_listener(lambda h: events.append((h.status.value, h.reason)))
+
+    def _refresh_that_writes(**_kw):
+        with patch("hermes_cli.auth._auth_file_path", return_value=home / "auth.json"):
+            _save_codex_tokens({"access_token": "tok-new", "refresh_token": "rt-new"})
+        return {"api_key": "tok-new", "base_url": "https://chatgpt.com/backend-api/codex"}
+
+    try:
+        with patch("hermes_cli.provider_auth_monitor._current_home_path", return_value=home), \
+             patch("hermes_cli.auth_codex.resolve_codex_runtime_credentials", side_effect=_refresh_that_writes), \
+             patch("hermes_cli.provider_auth_health._probe_codex_active", return_value=("rejected", "HTTP 401")):
+            health = report_provider_auth_restored("openai-codex", newly_minted=False)
+        for t in list(threading.enumerate()):
+            if t.name.startswith("hermes-auth-restored-"):
+                t.join(timeout=2.0)
+        with patch("hermes_cli.provider_auth_monitor._current_home_path", return_value=home):
+            snap = {h.provider: h for h in snapshot_provider_auth_health()}
+        assert health.status is AuthHealthStatus.STALE
+        assert snap["openai-codex"].status is AuthHealthStatus.STALE
+        assert snap["openai-codex"].reason is StaleReason.API_REJECTED_401
+        assert events == [("stale", StaleReason.API_REJECTED_401)]
+    finally:
+        unsub()
+
+
+def test_timer_tick_preserves_401_on_absent_and_pool_load_error(tmp_path):
+    """P2: ABSENT (e.g. borrowed-only Anthropic) and load_pool exceptions must not clear active 401 on timer ticks."""
+    from hermes_cli import provider_auth_monitor as mon
+    from hermes_cli.provider_auth_health import TransientAuthEvalError, _anthropic_hermes_oauth_state
+
+    home = tmp_path / "home"
+    home.mkdir()
+    with patch("agent.anthropic_credentials.read_hermes_oauth_credentials", return_value=None), \
+         patch("agent.credential_pool.load_pool", side_effect=OSError("disk error")):
+        with pytest.raises(TransientAuthEvalError):
+            _anthropic_hermes_oauth_state()
+
+    with patch("hermes_cli.provider_auth_monitor._current_home_path", return_value=home):
+        report_provider_auth_failure("anthropic", "HTTP 401")
+        with patch(
+            "hermes_cli.provider_auth_monitor.evaluate_provider_auth_health",
+            side_effect=lambda p, **kw: make_health(p, AuthHealthStatus.ABSENT),
+        ):
+            mon._evaluate_home_once(home, attempt_refresh=True, changed_providers=None)
+        snap = {h.provider: h for h in snapshot_provider_auth_health()}
+        assert snap["anthropic"].status is AuthHealthStatus.STALE
+        assert snap["anthropic"].reason is StaleReason.API_REJECTED_401
+
+
+def test_completion_payload_has_no_auth_health_side_effect_on_deferred_replay():
+    """P2: replaying completion_payload after re-login must not flip HEALTHY back to STALE."""
+    from gateway.session_settlement_recovery import completion_payload
+
+    report_provider_auth_restored("openai-codex", newly_minted=True)
+    row = {"admission_id": "adm-1", "session_id": "s-1", "payload": {}}
+    settled = {"outcome": "failed"}
+    captured = {
+        "result": {
+            "failed": True,
+            "error_surface": {"layer": "auth", "auth_kind": "oauth", "provider": "openai-codex"},
+        }
+    }
+    completion_payload(row, settled, "", captured)
+    snap = {h.provider: h for h in snapshot_provider_auth_health()}
+    assert snap["openai-codex"].status is AuthHealthStatus.HEALTHY

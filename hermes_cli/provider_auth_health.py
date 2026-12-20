@@ -25,6 +25,10 @@ _MAX_DETAIL_CHARS = 240
 ProbeOutcome = Literal["accepted", "rejected", "unknown"]
 
 
+class TransientAuthEvalError(RuntimeError):
+    """Raised when background health evaluation hits a transient I/O or network failure."""
+
+
 class AuthHealthStatus(StrEnum):
     HEALTHY = "healthy"
     REFRESHING = "refreshing"
@@ -122,7 +126,9 @@ def make_health(
     )
 
 
-def _evaluate_codex(*, attempt_refresh: bool, profile: Optional[str]) -> ProviderAuthHealth:
+def _evaluate_codex(
+    *, attempt_refresh: bool, profile: Optional[str], raise_on_transient: bool = False
+) -> ProviderAuthHealth:
     from agent.credential_pool import AUTH_TYPE_OAUTH
     from hermes_cli.auth import AuthError, _load_auth_store, _load_provider_state, read_credential_pool
     from hermes_cli.auth_codex import (
@@ -177,9 +183,13 @@ def _evaluate_codex(*, attempt_refresh: bool, profile: Optional[str]) -> Provide
                 reason=StaleReason.REFRESH_REJECTED, detail=str(exc), profile=profile,
             )
         logger.debug("Transient Codex refresh error during health check: %s", exc)
+        if raise_on_transient:
+            raise TransientAuthEvalError(str(exc)) from exc
         return make_health("openai-codex", AuthHealthStatus.HEALTHY, profile=profile)
     except Exception as exc:
         logger.debug("Codex health evaluation error: %s", exc, exc_info=True)
+        if raise_on_transient:
+            raise TransientAuthEvalError(str(exc)) from exc
         return make_health("openai-codex", AuthHealthStatus.HEALTHY, profile=profile)
 
 
@@ -208,8 +218,10 @@ def _anthropic_hermes_oauth_state() -> tuple[bool, Optional[dict[str, Any]], Opt
                 e for e in pool.entries()
                 if getattr(e, "auth_type", None) == AUTH_TYPE_OAUTH and getattr(e, "source", None) != "claude_code"
             ]
-    except Exception:
+    except Exception as exc:
         logger.debug("Failed to read Anthropic pool entries", exc_info=True)
+        if not hermes_creds:
+            raise TransientAuthEvalError("Could not read Anthropic credential pool") from exc
 
     if not hermes_creds and not pool_entries:
         return False, None, None, False
@@ -296,13 +308,20 @@ def _resolve_anthropic_oauth_bearer_only(*, allow_refresh: bool) -> str:
     return (live_pool_token or "").strip()
 
 
-def _evaluate_anthropic(*, attempt_refresh: bool, profile: Optional[str]) -> ProviderAuthHealth:
+def _evaluate_anthropic(
+    *, attempt_refresh: bool, profile: Optional[str], raise_on_transient: bool = False
+) -> ProviderAuthHealth:
     from agent.anthropic_credentials import (
         is_claude_code_token_valid,
         is_terminal_anthropic_refresh_error,
     )
 
-    has_oauth, creds, live_pool_token, has_dead_only = _anthropic_hermes_oauth_state()
+    try:
+        has_oauth, creds, live_pool_token, has_dead_only = _anthropic_hermes_oauth_state()
+    except TransientAuthEvalError:
+        if raise_on_transient:
+            raise
+        return make_health("anthropic", AuthHealthStatus.HEALTHY, profile=profile)
     if not has_oauth:
         return make_health("anthropic", AuthHealthStatus.ABSENT, profile=profile)
     if has_dead_only:
@@ -333,10 +352,14 @@ def _evaluate_anthropic(*, attempt_refresh: bool, profile: Optional[str]) -> Pro
                 reason=StaleReason.REFRESH_REJECTED, detail=str(exc), profile=profile,
             )
         logger.debug("Transient Anthropic refresh error during health check: %s", exc, exc_info=True)
+        if raise_on_transient:
+            raise TransientAuthEvalError(str(exc)) from exc
         return make_health("anthropic", AuthHealthStatus.HEALTHY, profile=profile)
 
 
-def _evaluate_nous(*, attempt_refresh: bool, profile: Optional[str]) -> ProviderAuthHealth:
+def _evaluate_nous(
+    *, attempt_refresh: bool, profile: Optional[str], raise_on_transient: bool = False
+) -> ProviderAuthHealth:
     from hermes_cli.anon_auth import is_guest_state
     from hermes_cli.auth import AuthError, get_provider_auth_state
     from hermes_cli.auth_nous import get_nous_auth_status_local, resolve_nous_runtime_credentials
@@ -365,9 +388,13 @@ def _evaluate_nous(*, attempt_refresh: bool, profile: Optional[str]) -> Provider
                 "nous", AuthHealthStatus.STALE,
                 reason=StaleReason.REFRESH_REJECTED, detail=str(exc), profile=profile,
             )
+        if raise_on_transient:
+            raise TransientAuthEvalError(str(exc)) from exc
         return make_health("nous", AuthHealthStatus.HEALTHY, profile=profile)
-    except Exception:
+    except Exception as exc:
         logger.debug("Transient Nous refresh error during health check", exc_info=True)
+        if raise_on_transient:
+            raise TransientAuthEvalError(str(exc)) from exc
         return make_health("nous", AuthHealthStatus.HEALTHY, profile=profile)
 
 
@@ -376,15 +403,18 @@ def evaluate_provider_auth_health(
     *,
     attempt_refresh: bool = True,
     profile: Optional[str] = None,
+    raise_on_transient: bool = False,
 ) -> ProviderAuthHealth:
     """Evaluate OAuth health for *provider* in the currently bound profile scope."""
     slug = (provider or "").strip().lower()
     if slug == "openai-codex":
-        return _evaluate_codex(attempt_refresh=attempt_refresh, profile=profile)
+        return _evaluate_codex(attempt_refresh=attempt_refresh, profile=profile, raise_on_transient=raise_on_transient)
     if slug == "anthropic":
-        return _evaluate_anthropic(attempt_refresh=attempt_refresh, profile=profile)
+        return _evaluate_anthropic(
+            attempt_refresh=attempt_refresh, profile=profile, raise_on_transient=raise_on_transient
+        )
     if slug == "nous":
-        return _evaluate_nous(attempt_refresh=attempt_refresh, profile=profile)
+        return _evaluate_nous(attempt_refresh=attempt_refresh, profile=profile, raise_on_transient=raise_on_transient)
     return make_health(slug, AuthHealthStatus.ABSENT, profile=profile)
 
 
@@ -475,7 +505,13 @@ def verify_and_restore_provider_auth(
     if slug == "anthropic":
         from agent.anthropic_credentials import is_terminal_anthropic_refresh_error
 
-        has_oauth, _, _, _ = _anthropic_hermes_oauth_state()
+        try:
+            has_oauth, _, _, _ = _anthropic_hermes_oauth_state()
+        except TransientAuthEvalError as exc:
+            return make_health(
+                slug, AuthHealthStatus.STALE,
+                reason=StaleReason.PROBE_UNREACHABLE, detail=str(exc), profile=profile,
+            )
         if not has_oauth:
             return make_health(slug, AuthHealthStatus.ABSENT, profile=profile)
         try:

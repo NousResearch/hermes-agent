@@ -20,6 +20,7 @@ from hermes_cli.provider_auth_health import (
     AuthHealthStatus,
     ProviderAuthHealth,
     StaleReason,
+    TransientAuthEvalError,
     evaluate_provider_auth_health,
     make_health,
     verify_and_restore_provider_auth,
@@ -117,14 +118,14 @@ def _publish_if_changed(
     key = (home_key, health.provider)
     with _state_lock:
         prev = _health_by_key.get(key)
-        # On periodic timer ticks, never overwrite an unresolved live 401 with HEALTHY;
+        # On periodic timer ticks, never overwrite an unresolved live 401 with HEALTHY or ABSENT;
         # PROBE_UNREACHABLE is allowed to self-clear when the provider evaluates healthy.
         if (
             preserve_stale
             and prev is not None
             and prev.status == AuthHealthStatus.STALE
             and prev.reason == StaleReason.API_REJECTED_401
-            and health.status == AuthHealthStatus.HEALTHY
+            and health.status in (AuthHealthStatus.HEALTHY, AuthHealthStatus.ABSENT)
         ):
             return False
         same = (
@@ -203,6 +204,27 @@ def notify_auth_surface_failure(error_surface: Optional[dict], error_detail: obj
         logger.warning("Failed to record OAuth surface failure for %s", provider, exc_info=True)
 
 
+def notify_failed_turn_result(result: object) -> None:
+    """Record an OAuth auth-surface failure once when a live turn result is first captured."""
+    if not isinstance(result, dict) or not (result.get("failed") or result.get("completed") is False):
+        return
+    surface = result.get("error_surface")
+    if not isinstance(surface, dict):
+        try:
+            from agent.error_surface import build_error_surface_from_result
+
+            surface = build_error_surface_from_result(
+                result,
+                provider=str(result.get("provider") or ""),
+                model=str(result.get("model") or ""),
+            )
+        except Exception:
+            logger.debug("Failed to build error surface for auth health", exc_info=True)
+            return
+    if isinstance(surface, dict):
+        notify_auth_surface_failure(surface)
+
+
 def report_provider_auth_restored(
     provider: str,
     *,
@@ -249,8 +271,22 @@ def _evaluate_home_once(
         with bind_profile_scope(home):
             for provider in targets:
                 try:
-                    health = evaluate_provider_auth_health(provider, attempt_refresh=attempt_refresh, profile=prof)
+                    try:
+                        health = evaluate_provider_auth_health(
+                            provider,
+                            attempt_refresh=attempt_refresh,
+                            profile=prof,
+                            raise_on_transient=True,
+                        )
+                    except TypeError:
+                        # Tolerate monkeypatched test doubles that don't accept raise_on_transient.
+                        health = evaluate_provider_auth_health(
+                            provider, attempt_refresh=attempt_refresh, profile=prof
+                        )
                     _publish_if_changed(home_key, health, preserve_stale=(changed_providers is None))
+                except TransientAuthEvalError:
+                    # Keep prior state (including PROBE_UNREACHABLE or API_REJECTED_401) on transient errors.
+                    continue
                 except Exception:
                     logger.warning("Provider auth monitor check failed for %s", provider, exc_info=True)
     except Exception:
@@ -266,8 +302,43 @@ def _evaluate_all_once(*, attempt_refresh: bool) -> None:
         _evaluate_home_once(home, attempt_refresh=attempt_refresh)
 
 
+_CREDENTIAL_MATERIAL_KEYS = (
+    "id",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "expires_at",
+    "expires_at_ms",
+    "auth_type",
+    "source",
+)
+
+
+def _credential_material_from_provider(provider_state: object) -> Optional[dict[str, object]]:
+    if not isinstance(provider_state, dict):
+        return None
+    out: dict[str, object] = {}
+    tokens = provider_state.get("tokens")
+    if isinstance(tokens, dict):
+        out["tokens"] = {k: tokens.get(k) for k in _CREDENTIAL_MATERIAL_KEYS if k in tokens}
+    for k in _CREDENTIAL_MATERIAL_KEYS:
+        if k in provider_state:
+            out[k] = provider_state.get(k)
+    return out
+
+
+def _credential_material_from_pool(pool_rows: object) -> list[dict[str, object]]:
+    if not isinstance(pool_rows, list):
+        return []
+    out: list[dict[str, object]] = []
+    for row in pool_rows:
+        if isinstance(row, dict):
+            out.append({k: row.get(k) for k in _CREDENTIAL_MATERIAL_KEYS if k in row})
+    return out
+
+
 def _provider_auth_json_fingerprint(home: Path, provider: str) -> str:
-    """Return a lightweight fingerprint for *provider*'s slice of ``auth.json``."""
+    """Fingerprint only credential material for *provider* (excluding bookkeeping like ``last_status``)."""
     import hashlib
     import json
 
@@ -277,7 +348,10 @@ def _provider_auth_json_fingerprint(home: Path, provider: str) -> str:
             return ""
         providers = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
         pools = raw.get("credential_pool") if isinstance(raw.get("credential_pool"), dict) else {}
-        slice_obj = {"provider": providers.get(provider), "pool": pools.get(provider)}
+        slice_obj = {
+            "provider": _credential_material_from_provider(providers.get(provider)),
+            "pool": _credential_material_from_pool(pools.get(provider)),
+        }
         encoded = json.dumps(slice_obj, sort_keys=True, default=str).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
     except (OSError, ValueError, TypeError):

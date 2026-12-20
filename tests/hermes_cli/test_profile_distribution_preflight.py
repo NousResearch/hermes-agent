@@ -237,7 +237,7 @@ def test_approval_save_waits_for_live_copy(profile_env, tmp_path, monkeypatch):
         done.set()
 
     def copy_persona(source, dest, *args, **kwargs):
-        if Path(dest) == target / "SOUL.md":
+        if Path(source).name == "SOUL.md":
             pool.submit(save)
             assert started.wait(5) and not done.wait(0.3)
         return copy(source, dest, *args, **kwargs)

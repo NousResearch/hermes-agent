@@ -12,6 +12,7 @@ import operator
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -389,24 +390,65 @@ def _remove_existing(path: Path) -> None:
         path.unlink()
 
 
+def _updated_regular_file_mode(previous_mode: int, source_mode: int) -> int:
+    """Keep each recipient access class while taking executable intent from the source."""
+    executable_classes = 0
+    for class_mask, execute_bit in ((0o700, 0o100), (0o070, 0o010), (0o007, 0o001)):
+        if previous_mode & class_mask:
+            executable_classes |= execute_bit
+    return (previous_mode & 0o666) | (source_mode & executable_classes)
+
+
+def _regular_file_modes(root: Path) -> dict[Path, int]:
+    """Return relative regular-file modes without following symlinked entries."""
+    modes = {}
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        dirnames[:] = [name for name in dirnames if not (current_path / name).is_symlink()]
+        for name in filenames:
+            path = current_path / name
+            if path.is_file() and not path.is_symlink():
+                modes[path.relative_to(root)] = stat.S_IMODE(path.stat().st_mode)
+    return modes
+
+
+def _preserve_matching_regular_file_modes(staging: Path, dest: Path) -> None:
+    """Preserve recipient access classes for files that survive a directory replacement."""
+    previous_modes = _regular_file_modes(dest)
+    for relative, source_mode in _regular_file_modes(staging).items():
+        previous_mode = previous_modes.get(relative)
+        if previous_mode is not None:
+            (staging / relative).chmod(_updated_regular_file_mode(previous_mode, source_mode))
+
+
 def _replace_entry(src: Path, dest: Path) -> None:
     """Replace *dest* with *src* wholesale so files retired upstream disappear and
     file<->directory transitions cannot raise or leave stale content behind.
 
-    A directory is copied beside *dest* and swapped in, so a copy or swap that fails
+    The entry is copied beside *dest* and swapped in, so a copy or swap that fails
     part-way (a Windows file lock, say) leaves the existing *dest* in place. Both the
-    copy and the old tree sit in ``DIST_SWAP_DIR``, which skill scanners skip."""
-    if not src.is_dir():
-        _remove_existing(dest)
-        shutil.copy2(src, dest)
-        return
+    staged copy and the old entry sit in ``DIST_SWAP_DIR``, which skill scanners skip."""
     holder = dest.parent / DIST_SWAP_DIR
     token = uuid.uuid4().hex
-    staging = holder / f"{dest.name}.staging-{token}"
-    backup = holder / f"{dest.name}.old-{token}"
+    label = dest.name[:32]
+    staging = holder / f"{label}.staging-{token}"
+    backup = holder / f"{label}.old-{token}"
     holder.mkdir(exist_ok=True)
     try:
-        shutil.copytree(src, staging)
+        if src.is_dir():
+            shutil.copytree(src, staging)
+            if dest.is_dir() and not dest.is_symlink():
+                _preserve_matching_regular_file_modes(staging, dest)
+        else:
+            source_mode = stat.S_IMODE(src.stat().st_mode)
+            previous_mode = (
+                stat.S_IMODE(dest.stat().st_mode)
+                if dest.is_file() and not dest.is_symlink()
+                else None
+            )
+            shutil.copy2(src, staging)
+            if previous_mode is not None:
+                staging.chmod(_updated_regular_file_mode(previous_mode, source_mode))
         if os.path.lexists(dest):
             dest.rename(backup)
         try:
@@ -418,7 +460,8 @@ def _replace_entry(src: Path, dest: Path) -> None:
         with contextlib.suppress(OSError):
             _remove_existing(backup)  # the new tree is in place; a locked leftover must not fail the install
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            _remove_existing(staging)
         with contextlib.suppress(OSError):
             holder.rmdir()  # kept while it still holds a leftover
 

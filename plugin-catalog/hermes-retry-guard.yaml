@@ -1,0 +1,29 @@
+name: hermes-retry-guard
+title: Hermes Retry Guard
+repo: https://github.com/tejasghalsasi/hermes-retry-guard
+sha: 804a8d084a72df1fdd82f3e3bf58c78c49804c15
+description: >-
+  Catches identical retries of a tool call whose previous result looked like an
+  uncertain outcome (timeout, connection reset, broken pipe, HTTP 502-504,
+  interrupted) or whose post_tool_call observer fields report an uncertain
+  status/error_type (status=timeout, an in_flight cancellation, or a
+  timeout/connection-family name such as TimeoutError, ConnectionResetError,
+  BrokenPipeError, or socket.timeout, including enum-like values) within a 120 s
+  window and returns a pre_tool_call block directive telling the agent to verify
+  the current state or change the arguments; one identical retry is allowed after
+  the warning. Blocked and not_started cancellations are ignored so they neither
+  arm nor clear the guard. Registers only the pre_tool_call and post_tool_call
+  hooks; no tools, no middleware, no environment variables, no network calls, no
+  file writes, no third-party dependencies. State is best-effort and in-memory
+  per process (512 entries, expiring).
+maintainer: tejasghalsasi
+tier: community
+category: tools
+docs_url: https://github.com/tejasghalsasi/hermes-retry-guard#readme
+version: "0.1.3"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_tool_call, post_tool_call]
+  provides_middleware: []
+  requires_env: []

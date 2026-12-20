@@ -9,7 +9,8 @@ import sys
 import pytest
 
 from hermes_cli.gateway_windows_unelevated import (
-    KEEP_ELEVATION_FLAG, ShellProcess, chose_elevation, must_refuse_elevated_run, should_hand_to_shell)
+    KEEP_ELEVATION_FLAG, ShellProcess, chose_elevation, combined_choice, elevation_choice, must_refuse_elevated_run,
+    should_hand_to_shell)
 from tests.waiting import wait_until
 
 
@@ -44,36 +45,118 @@ def test_a_restart_decided_normal_never_runs_elevated(requested, shell, refused)
     assert must_refuse_elevated_run(requested, shell) is refused
 
 
+@pytest.mark.parametrize(("elevated", "argv", "environ", "choice"), [
+    (True, _PLAIN, {}, True),            # chose elevation: keep it
+    (False, _PLAIN, _DETACHED, False),   # known standard: its replacement must not run elevated
+    (False, _KEPT, {}, False),           # a flag on a standard token is no choice
+    (True, _PLAIN, _DETACHED, None),     # elevated without choosing (logon, install, nothing filtered):
+    (None, _PLAIN, {}, None),            # ...or unreadable: a fresh start's own rule, never "standard"
+    (True, None, {}, None),
+])
+def test_a_live_gateways_elevation_choice_has_three_states(elevated, argv, environ, choice):
+    assert elevation_choice(elevated=elevated, argv=argv, environ=environ) is choice
+
+
+@pytest.mark.parametrize(("choices", "combined"), [
+    ([True, True], True),        # every live gateway chose elevation
+    ([True, False], False),      # a standard sibling is never promoted, whichever PID comes first
+    ([False, True], False),
+    ([True, None], None),        # one unknown: a fresh start's own rule
+    ([None, False], False),
+    ([], None),
+])
+def test_replacing_several_live_gateways_never_follows_whichever_pid_comes_first(choices, combined):
+    assert combined_choice(choices) is combined
+
+
+def test_a_standard_gateways_replacement_never_runs_elevated_when_it_cannot_hand_off(monkeypatch):
+    """The detached replacement of a standard gateway (``STANDARD_ONLY_ENV``), spawned by an
+    elevated restart or update, refuses to run when no desktop token can take it, and the marker
+    never outlives its boot. A fresh detached start in the same spot still runs as it is."""
+    import contextlib
+    import io
+    from types import SimpleNamespace
+
+    import gateway.runtime_bootstrap_windows as bootstrap
+    import hermes_dir_acl
+    from hermes_cli import gateway_windows_unelevated as unelevated
+
+    def leave(code):
+        raise SystemExit(code)
+
+    monkeypatch.setattr(unelevated, "sys", SimpleNamespace(platform="win32", orig_argv=["python", *_PLAIN[1:]],
+                                                           executable="python", stderr=io.StringIO(), exit=leave))
+    monkeypatch.setattr(hermes_dir_acl, "process_elevation", lambda pid=None: True)
+    monkeypatch.setattr(bootstrap, "_session_of", lambda pid: 1, raising=False)
+    monkeypatch.setattr(unelevated, "desktop_shell", lambda: contextlib.nullcontext(None))  # no Explorer to move to
+    diag = []
+    monkeypatch.setenv("HERMES_GATEWAY_DETACHED", "1")
+    monkeypatch.setenv(unelevated.STANDARD_ONLY_ENV, "1")
+    with pytest.raises(SystemExit) as refused:
+        unelevated.exit_if_handed_to_shell(lambda *a, **k: diag.append(k["outcome"]))
+    assert refused.value.code == 1 and diag[-1].startswith("refused")
+    assert unelevated.STANDARD_ONLY_ENV not in os.environ  # popped at boot: never inherited
+
+    unelevated.exit_if_handed_to_shell(lambda *a, **k: diag.append(k["outcome"]))  # a fresh start
+    assert diag[-1] == "runs elevated: no filtered desktop shell"
+
+    def refuse_spawn(*args, **kwargs):
+        raise OSError(5, "access denied")
+
+    desktop = ShellProcess(10, 1, True, False, handle=7)  # a filtered desktop the relaunch cannot reach
+    monkeypatch.setattr(unelevated, "desktop_shell", lambda: contextlib.nullcontext(desktop))
+    monkeypatch.setattr(unelevated, "spawn_as_child_of", refuse_spawn)
+    monkeypatch.setattr(unelevated, "_stdio_log", lambda: "gateway-stdio.log")
+    monkeypatch.setenv(unelevated.STANDARD_ONLY_ENV, "1")
+    with pytest.raises(SystemExit) as refused:
+        unelevated.exit_if_handed_to_shell(lambda *a, **k: diag.append(k["outcome"]))
+    assert refused.value.code == 1 and "relaunch failed" in diag[-1]
+
+
 def test_an_update_hands_each_paused_gateways_choice_to_the_child_that_relaunches_it(monkeypatch):
     """The pause reads each gateway's choice while it runs; the completion child (a fresh process:
     an empty record) adopts the parent's stdin handoff; the relaunch and its readiness check then
-    keep elevation for exactly those paused identities, once the gateways are gone. A recycled PID,
-    another pause, or no resume in progress falls back to the live read, which keeps nothing."""
+    follow that choice for exactly those paused identities, once the gateways are gone: keep (the
+    flag), standard only (the child's environment marker) or unspecified (neither). A recycled
+    PID, another pause, or no resume in progress falls back to the live read."""
     from types import SimpleNamespace
 
+    import hermes_dir_acl
     from hermes_cli import gateway_windows_unelevated as unelevated
 
     monkeypatch.setattr(unelevated, "sys", SimpleNamespace(platform="win32"))
-    monkeypatch.setattr(unelevated, "_kept_by_pause", {})
-    pause = {"pause_id": "p1", "identities": {"101": "ct:1.000", "202": "ct:2.000"}}
-    monkeypatch.setattr(unelevated, "target_keeps_elevation", lambda pid: pid == 101)  # live, at pause time
+    monkeypatch.setattr(hermes_dir_acl, "process_elevation", lambda pid=None: True)  # an elevated updater
+    monkeypatch.setattr(unelevated, "_choice_by_pause", {})
+    pause = {"pause_id": "p1", "identities": {"101": "ct:1.000", "202": "ct:2.000", "303": "ct:3.000",
+                                               "bad": None}}  # a malformed merged entry is skipped
+    live = {101: True, 202: False, 303: None}  # read live, at pause time
+    monkeypatch.setattr(unelevated, "target_elevation_choice", lambda pid: live.get(int(pid)))
     unelevated.remember_paused_elevation(pause)
     handoff = unelevated.paused_elevation_handoff(pause)
 
-    monkeypatch.setattr(unelevated, "_kept_by_pause", {})  # the completion child starts empty...
-    monkeypatch.setattr(unelevated, "target_keeps_elevation", lambda pid: False)  # ...the gateways are gone
+    monkeypatch.setattr(unelevated, "_choice_by_pause", {})  # the completion child starts empty...
+    live.clear()  # ...and the gateways are gone
     unelevated.adopt_paused_elevation(handoff)
     run = ["python.exe", "-m", "hermes_cli.main", "gateway", "run"]
+    marker = {unelevated.STANDARD_ONLY_ENV: "1"}
     with unelevated.resuming_paused_elevation(pause):
-        assert unelevated.replacement_argv(101, run) == [*run, KEEP_ELEVATION_FLAG]
-        assert unelevated.replacement_argv(202, [*run, KEEP_ELEVATION_FLAG]) == run  # a replayed flag is dropped
-    for other in ({"pause_id": "p1", "identities": {"101": "ct:9.000"}},   # same PID, another process
-                  {"pause_id": "p2", "identities": pause["identities"]}):  # another pause
+        assert (unelevated.replacement_argv(101, run), unelevated.replacement_env(101)) == ([*run, KEEP_ELEVATION_FLAG], {})
+        assert (unelevated.replacement_argv(202, [*run, KEEP_ELEVATION_FLAG]), unelevated.replacement_env(202)) == (run, marker)
+        assert (unelevated.replacement_argv(303, run), unelevated.replacement_env(303)) == (run, {})
+    for other in ({"pause_id": "p1", "identities": {"101": "ct:9.000", "202": "ct:9.000"}},  # same PIDs, other processes
+                  {"pause_id": "p2", "identities": pause["identities"]}):                  # another pause
         with unelevated.resuming_paused_elevation(other):
-            assert unelevated.replacement_argv(101, run) == run
-    assert unelevated.replacement_argv(101, run) == run  # outside a resume: the live read decides
+            assert [unelevated.replacement_argv(p, run) for p in (101, 202)] == [run, run]
+            assert unelevated.replacement_env(202) == {}
+    assert (unelevated.replacement_argv(101, run), unelevated.replacement_env(202)) == (run, {})  # no resume: live
     unelevated.adopt_paused_elevation("not json")  # a malformed handoff adds nothing
     assert unelevated.paused_elevation_handoff({"pause_id": "p2"}) == ""
+
+    # A CLI restart's choice reaches its detached spawn the same way, and only inside the command.
+    for choice, args, env in ((True, [KEEP_ELEVATION_FLAG], {}), (False, [], marker), (None, [], {})):
+        with unelevated.keeping_elevation(choice):
+            assert (unelevated.keep_elevation_args(), unelevated.standard_only_env()) == (args, env)
+    assert (unelevated.keep_elevation_args(), unelevated.standard_only_env()) == ([], {})
 
 
 def test_the_keep_flag_reaches_the_restart_and_the_respawned_run():

@@ -836,8 +836,9 @@ def _spawn_detached(script_path: Path | None = None, home: Path | None = None) -
     """
     _assert_windows()
     argv, working_dir, env_overlay = _build_gateway_argv(home)
-    from hermes_cli.gateway_windows_unelevated import keep_elevation_args  # a caller's chosen elevation
+    from hermes_cli.gateway_windows_unelevated import keep_elevation_args, standard_only_env  # restart's choice
     argv += keep_elevation_args()
+    env_overlay.update(standard_only_env())
     from terminal_backends.local import gateway_child_env
     # home=None is this process's own gateway, not a forced jump to the default root.
     # gateway_child_env overlays that home's secrets instead of os.environ.copy().

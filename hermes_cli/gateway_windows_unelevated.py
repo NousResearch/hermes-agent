@@ -73,16 +73,21 @@ KEEP_ELEVATION_FLAG = "--keep-elevation"
 #: This gateway process kept an elevated token its starter chose (set once at boot, in memory only).
 _elevation_kept = False
 
-#: This CLI command's decision for the gateway it starts: True keep its elevated token, False hand
-#: it to the desktop's normal token even in the foreground, None (unset) the gateway's own rule.
+#: Set (``"1"``) only in the environment of a gateway this process starts in place of one that ran
+#: with a standard token: the child must not run elevated. Popped at its boot, so never inherited.
+STANDARD_ONLY_ENV = "_HERMES_GATEWAY_STANDARD_ONLY"
+
+#: This command's decision for the gateway it starts (an *elevation choice*): True keep its elevated
+#: token, False it replaces a standard gateway (it must not run elevated), None a fresh start that
+#: follows the gateway's own rule (logon, install, Desktop).
 _keep_requested: ContextVar[bool | None] = ContextVar("hermes_keep_elevation", default=None)
 
-#: Per update pause (``pause_id``): the ``(pid, creation time)`` of each paused gateway that chose
-#: elevation (``remember_paused_elevation``). In memory, handed only to the completion child.
-_kept_by_pause: dict[str, set[tuple[str, str | None]]] = {}
+#: Per update pause (``pause_id``): ``{(pid, creation time): choice}`` for each paused gateway whose
+#: choice was known (``remember_paused_elevation``). In memory, handed only to the completion child.
+_choice_by_pause: dict[str, dict[tuple[str, str | None], bool]] = {}
 
-#: PIDs whose replacement keeps elevation while a paused set is resumed (``resuming_paused_elevation``).
-_resumed_kept: ContextVar[frozenset[int] | None] = ContextVar("hermes_resumed_kept_elevation", default=None)
+#: ``{pid: choice}`` while a paused set is resumed (``resuming_paused_elevation``).
+_resumed_choice: ContextVar[dict[int, bool] | None] = ContextVar("hermes_resumed_elevation", default=None)
 
 
 def kept_elevation() -> bool:
@@ -91,9 +96,9 @@ def kept_elevation() -> bool:
 
 
 @contextmanager
-def keeping_elevation(keep: bool) -> Iterator[None]:
-    """Within the block, gateways this process starts keep its token when *keep* (and elevated)."""
-    token = _keep_requested.set(bool(keep))
+def keeping_elevation(choice: bool | None) -> Iterator[None]:
+    """Within the block, gateways this process starts follow *choice* (an elevation choice)."""
+    token = _keep_requested.set(choice)
     try:
         yield
     finally:
@@ -112,6 +117,17 @@ def chose_elevation(*, elevated: bool | None, argv, environ) -> bool:
     if KEEP_ELEVATION_FLAG in argv:
         return True
     return environ is not None and {k.upper(): v for k, v in environ.items()}.get("HERMES_GATEWAY_DETACHED") != "1"
+
+
+def elevation_choice(*, elevated: bool | None, argv, environ) -> bool | None:
+    """A live gateway's elevation choice: True when it chose elevation, False only when its token
+    is known to be standard, None otherwise (unreadable, or elevated without choosing it: a logon
+    or install start, or every window on a desktop with nothing filtered)."""
+    if argv is None:
+        return None
+    if chose_elevation(elevated=elevated, argv=argv, environ=environ):
+        return True
+    return False if elevated is False else None
 
 
 def _live_runtime(pid: int) -> tuple[list[str] | None, dict | None]:
@@ -137,15 +153,17 @@ def _live_runtime(pid: int) -> tuple[list[str] | None, dict | None]:
         return argv, None
 
 
-def target_keeps_elevation(pid: int | None) -> bool:
-    """``chose_elevation`` for the live gateway *pid* (never this process), read from its token,
-    argv and environment."""
+def target_elevation_choice(pid: int | None) -> bool | None:
+    """``elevation_choice`` of the live gateway *pid* (never this process), from its token, argv
+    and environment."""
     if sys.platform != "win32" or not pid or pid == os.getpid():
-        return False
+        return None
     argv, environ = _live_runtime(pid)
+    if argv is None:
+        return None
     from hermes_dir_acl import process_elevation
 
-    return argv is not None and chose_elevation(elevated=process_elevation(pid), argv=argv, environ=environ)
+    return elevation_choice(elevated=process_elevation(pid), argv=argv, environ=environ)
 
 
 def caller_chose_elevation() -> bool:
@@ -159,14 +177,24 @@ def caller_chose_elevation() -> bool:
     return bool(process_elevation()) and _console_can_answer()
 
 
-def live_restart_keeps_elevation(live_pids: list[int]) -> bool:
-    """A restart's decision: the first live gateway's own (``target_keeps_elevation``), read before
-    it is stopped, so an administrator never upgrades a normal gateway; with none running (``/restart``
-    waits for its exit) the command's request (``--keep-elevation``, or typed at an admin console)."""
-    return target_keeps_elevation(live_pids[0]) if live_pids else bool(_keep_requested.get())
+def combined_choice(choices) -> bool | None:
+    """One elevation choice for replacing several live gateways: keep only when every one chose
+    elevation, standard-only when any one is standard (never promote it), else unspecified."""
+    choices = list(choices)
+    if choices and all(choice is True for choice in choices):
+        return True
+    return False if False in choices else None
 
 
-def _cli_restart_decision(args) -> bool:
+def live_restart_keeps_elevation(live_pids: list[int]) -> bool | None:
+    """A restart's elevation choice: the live gateways' own (``combined_choice``), read before they
+    are stopped, so an administrator never upgrades a standard gateway; with none running
+    (``/restart`` waits for its exit) the command's (``--keep-elevation``, typed at an admin
+    console, else unspecified)."""
+    return combined_choice(map(target_elevation_choice, live_pids)) if live_pids else _keep_requested.get()
+
+
+def _cli_restart_decision(args) -> bool | None:
     from gateway.status import get_running_pid
     from hermes_cli import gateway as gw
 
@@ -174,8 +202,8 @@ def _cli_restart_decision(args) -> bool:
     pids = [owner.pid] if owner else [p for p in (get_running_pid(), *gw.find_gateway_pids(
         all_profiles=bool(getattr(args, "all", False)))) if p and p != os.getpid()]
     if pids:
-        return target_keeps_elevation(pids[0])
-    return bool(getattr(args, "keep_elevation", False)) or caller_chose_elevation()
+        return combined_choice(map(target_elevation_choice, dict.fromkeys(pids)))
+    return True if getattr(args, "keep_elevation", False) or caller_chose_elevation() else None
 
 
 def deciding_restart_elevation(command):
@@ -193,45 +221,66 @@ def deciding_restart_elevation(command):
 
 def remember_paused_elevation(pause: dict) -> None:
     """``hermes update`` stops its gateways before relaunching them: record, while each is still
-    live, which ones chose elevation, by this pause's identity (``pause_id`` and each gateway's
+    live, its elevation choice, by this pause's identity (``pause_id`` and each gateway's
     ``(pid, creation time)`` from ``identities``). Process memory only: the completion child gets
     it through its stdin (``paused_elevation_handoff``), never the durable recovery record, so a
-    recovery by a later process relaunches them at the normal level."""
-    identities = pause.get("identities") or {}
-    _kept_by_pause[str(pause.get("pause_id"))] = {
-        (str(pid), ct) for pid, ct in identities.items() if target_keeps_elevation(int(pid))}
+    recovery by a later process relaunches them as fresh starts."""
+    choices = {(str(pid), ct): target_elevation_choice(_pid(pid)) for pid, ct in _identities(pause)}
+    _choice_by_pause[str(pause.get("pause_id"))] = {ident: c for ident, c in choices.items() if c is not None}
+
+
+def _pid(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _identities(token: dict) -> list[tuple[str, str | None]]:
+    """``(pid, creation time)`` pairs of a pause token, skipping malformed entries (a merged
+    record from another run): they keep nothing, and never abort the pause or the resume."""
+    identities = token.get("identities")
+    if not isinstance(identities, dict):
+        return []
+    return [(str(pid), None if ct is None else str(ct)) for pid, ct in identities.items() if _pid(pid) is not None]
 
 
 def paused_elevation_handoff(token: dict | None) -> str:
     """This process's record for *token*'s pause, as the text the completion child adopts; empty
-    when there is nothing to keep."""
+    when nothing is recorded."""
     pause_id = str((token or {}).get("pause_id"))
-    kept = sorted(_kept_by_pause.get(pause_id) or (), key=lambda ident: ident[0])
-    return json.dumps({"pause_id": pause_id, "kept": [list(ident) for ident in kept]}) if kept else ""
+    choices = sorted((_choice_by_pause.get(pause_id) or {}).items())
+    return json.dumps({"pause_id": pause_id, "choices": [[pid, ct, c] for (pid, ct), c in choices]}) if choices else ""
 
 
 def adopt_paused_elevation(text: str) -> None:
-    """Take over the parent's record from ``paused_elevation_handoff``; anything malformed keeps nothing."""
+    """Take over the parent's record from ``paused_elevation_handoff``; anything malformed adopts nothing."""
     try:
         data = json.loads(text) if text.strip() else {}
-        kept = {(str(pid), ct if ct is None else str(ct)) for pid, ct in data.get("kept") or ()}
+        choices = {(str(pid), ct if ct is None else str(ct)): c for pid, ct, c in data.get("choices") or ()
+                   if isinstance(c, bool)}
     except (ValueError, TypeError, AttributeError):
         return
-    if kept:
-        _kept_by_pause[str(data.get("pause_id"))] = kept
+    if choices:
+        _choice_by_pause[str(data.get("pause_id"))] = choices
 
 
 @contextmanager
 def resuming_paused_elevation(token: dict) -> Iterator[None]:
-    """While the block relaunches and verifies *token*'s paused gateways, each one keeps elevation
-    exactly when this pause recorded it for that same ``(pid, creation time)``."""
-    kept = _kept_by_pause.get(str(token.get("pause_id"))) or set()
-    pids = frozenset(int(pid) for pid, ct in (token.get("identities") or {}).items() if (str(pid), ct) in kept)
-    reset = _resumed_kept.set(pids)
+    """While the block relaunches and verifies *token*'s paused gateways, each follows the choice
+    this pause recorded for that same ``(pid, creation time)``; anything else is a fresh start."""
+    recorded = _choice_by_pause.get(str(token.get("pause_id"))) or {}
+    choices = {int(pid): recorded[(str(pid), ct)] for pid, ct in _identities(token) if (str(pid), ct) in recorded}
+    reset = _resumed_choice.set(choices)
     try:
         yield
     finally:
-        _resumed_kept.reset(reset)
+        _resumed_choice.reset(reset)
+
+
+def _replacement_choice(old_pid: int) -> bool | None:
+    resumed = _resumed_choice.get()
+    return resumed.get(_pid(old_pid)) if resumed is not None else target_elevation_choice(_pid(old_pid))
 
 
 def replacement_argv(old_pid: int, run_argv: list[str]) -> list[str]:
@@ -241,9 +290,15 @@ def replacement_argv(old_pid: int, run_argv: list[str]) -> list[str]:
     if sys.platform != "win32":
         return run_argv
     argv = [arg for arg in run_argv if arg != KEEP_ELEVATION_FLAG]
-    resumed = _resumed_kept.get()
-    kept = int(old_pid) in resumed if resumed is not None else target_keeps_elevation(old_pid)
-    return [*argv, KEEP_ELEVATION_FLAG] if kept else argv
+    return [*argv, KEEP_ELEVATION_FLAG] if _replacement_choice(old_pid) is True else argv
+
+
+def replacement_env(old_pid: int) -> dict[str, str]:
+    """Environment for the gateway replacing *old_pid*: ``STANDARD_ONLY_ENV`` when the old one ran
+    with a standard token and this (elevated) process would otherwise hand it an elevated one."""
+    if sys.platform != "win32" or _replacement_choice(old_pid) is not False:
+        return {}
+    return standard_only_env(choice=False)
 
 
 def keep_elevation_args() -> list[str]:
@@ -252,6 +307,15 @@ def keep_elevation_args() -> list[str]:
     from hermes_dir_acl import process_elevation
 
     return [KEEP_ELEVATION_FLAG] if _keep_requested.get() is True and process_elevation() else []
+
+
+def standard_only_env(*, choice: bool | None = None) -> dict[str, str]:
+    """Extra environment for a spawn that replaces a standard gateway (the choice is False, by
+    default ``keeping_elevation``'s) from an elevated process; empty otherwise."""
+    from hermes_dir_acl import process_elevation
+
+    choice = _keep_requested.get() if choice is None else choice
+    return {STANDARD_ONLY_ENV: "1"} if choice is False and process_elevation() else {}
 
 
 def should_hand_to_shell(*, own_elevated: bool, own_session: int | None, shell: ShellProcess | None) -> bool:
@@ -458,6 +522,8 @@ def exit_if_handed_to_shell(exit_diag) -> None:
 
     requested = _keep_requested.get()
     _keep_requested.set(None)  # this boot's decision: never this gateway's own later spawns
+    if os.environ.pop(STANDARD_ONLY_ENV, None) == "1" and requested is None:  # never inherited past boot
+        requested = False
     if not process_elevation():
         return
     if requested if requested is not None else chose_elevation(elevated=True, argv=sys.orig_argv, environ=os.environ):

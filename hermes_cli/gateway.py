@@ -1024,7 +1024,7 @@ def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: b
     (the watcher would die with the CLI console), so ``windows_detach_popen_kwargs()`` supplies flags."""
     if old_pid <= 0 or not run_argv:
         return False
-    from hermes_cli.gateway_windows_unelevated import replacement_argv  # keeps a chosen elevation only
+    from hermes_cli.gateway_windows_unelevated import replacement_argv, replacement_env  # the old one's elevation choice
     run_argv, host = settle_host_respawn(replacement_argv(old_pid, run_argv), host, pid=old_pid, home=home)
     from hermes_cli._subprocess_compat import windows_detach_flags_without_breakaway, windows_detach_popen_kwargs
 
@@ -1050,7 +1050,7 @@ def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: b
     devnull = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     # The watcher copies os.environ into the gateway child, so the child's env is the watcher's: a
     # host respawn gets the default root's secrets, a sibling profile's its own (never the launcher's).
-    popen_env = {"env": restart_watcher_env(run_argv, host=host, home=home)}
+    popen_env = {"env": {**restart_watcher_env(run_argv, host=host, home=home), **replacement_env(old_pid)}}
     # Same detach for the watcher itself, so closing the terminal doesn't kill it.
     try:
         subprocess.Popen(watcher_argv, **devnull, **popen_env, **windows_detach_popen_kwargs())  # detached-spawn: ok — restart watcher, must outlive the process that asked for the restart
@@ -5115,7 +5115,7 @@ def _cmd_start(args):
         backend = _service_backend()
         if backend is not None:
             from hermes_cli.gateway_windows_unelevated import caller_chose_elevation, keeping_elevation
-            with keeping_elevation(caller_chose_elevation()):  # Windows: typed at an administrator console
+            with keeping_elevation(caller_chose_elevation() or None):  # Windows: typed at an administrator console
                 _service_call(backend, "start", system)
         else:
             _handle_no_backend("start", wsl=True, s6=False)

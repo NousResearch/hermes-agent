@@ -576,7 +576,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.run import _interim_metadata, _non_conversational_metadata
         ctx = self._ctx
         release_evt = threading.Event()
-        pending: list[str] = []
+        pending: list[tuple[str, object]] = []
         pending_lock = threading.Lock()
 
         owner = self._approval_owner
@@ -607,10 +607,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             with pending_lock:
                 queued = list(pending)
                 pending.clear()
-            for message in queued:
-                deliver(message)
+            for message, changes in queued:
+                deliver(message, changes)
 
-        def send(message: str) -> None:
+        def send(message: str, changes=None) -> None:
             if local_viewer and owner is not None:
                 # The review fork reports from its own thread while the drain may still be
                 # settling this turn. Hold the row until the authority published the turn's
@@ -622,16 +622,16 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 while (live is not None and time.monotonic() < deadline
                        and live.event_stream.execution.get("execution_generation") == generation):
                     time.sleep(0.05)
-                deliver(message)
+                deliver(message, changes)
                 return
             if not self._status_live():
                 return
             if not release_evt.is_set():
                 with pending_lock:
                     if not release_evt.is_set():
-                        pending.append(message)
+                        pending.append((message, changes))
                         return
-            deliver(message)
+            deliver(message, changes)
 
         return send, release
 

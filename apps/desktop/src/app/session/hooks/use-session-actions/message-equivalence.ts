@@ -35,6 +35,8 @@ const COMPARED_FIELDS = [
   'asyncResult',
   'asyncResultKind',
   'pluginCard',
+  // The review row's diff drawer. A later event that attaches the writes must repaint.
+  'reviewChanges',
   'id',
   'role',
   'pending',
@@ -198,6 +200,23 @@ const replyTargetsDiffer = (a: ChatMessage, b: ChatMessage) =>
   (a.replyTo?.messageId ?? null) !== (b.replyTo?.messageId ?? null) ||
   (a.replyTo?.rowId ?? null) !== (b.replyTo?.rowId ?? null)
 
+function reviewChangesDiffer(a: ChatMessage['reviewChanges'], b: ChatMessage['reviewChanges']): boolean {
+  const left = a ?? []
+  const right = b ?? []
+
+  return (
+    left.length !== right.length ||
+    left.some(
+      (change, index) =>
+        change.name !== right[index]?.name ||
+        change.action !== right[index]?.action ||
+        change.file !== right[index]?.file ||
+        change.old !== right[index]?.old ||
+        change.new !== right[index]?.new
+    )
+  )
+}
+
 const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
   a.scheduledReport?.title !== b.scheduledReport?.title ||
   a.scheduledReport?.body !== b.scheduledReport?.body ||
@@ -208,6 +227,7 @@ const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
   // Safety-refused block: compare presence and notice.
   Boolean(a.contentRefused) !== Boolean(b.contentRefused) ||
   (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null) ||
+  reviewChangesDiffer(a.reviewChanges, b.reviewChanges) ||
   // Quote header: hydration hydrates a fresh object per replay, so compare the
   // rendered fields structurally; a missing rowId matches a missing one.
   replyTargetsDiffer(a, b)

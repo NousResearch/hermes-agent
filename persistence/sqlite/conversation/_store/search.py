@@ -19,6 +19,7 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
+from persistence.sqlite.conversation._store.uid_projection import search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like
 
@@ -166,18 +167,30 @@ def _flatten_text(decoded: Any) -> str:
     return decoded if isinstance(decoded, str) else ""
 
 
-def _search_select_sql(snippet_sql: str, from_sql: str, where: list[str], order_by: str, limit_sql: str) -> str:
-    """Result-row SELECT shared by the FTS and LIKE routes (SQL text is pinned)."""
+def _search_select_sql(snippet_sql: str, from_sql: str, where: list[str], order_by: str, limit_sql: str, conn=None) -> str:
+    """Display search orders by the projected timestamp; audit keeps physical clocks."""
+    tail = _SEARCH_SELECT_TAIL
+    if _displayed(where):
+        stamp, join = search_timestamp_sql(conn)
+        from_sql += join
+        tail = tail.replace("m.timestamp", f"{stamp} AS timestamp")
+        order_by = order_by.replace("m.timestamp", "timestamp")
     return f"""
             SELECT m.id, m.session_id, m.role,
                    {snippet_sql},
-                   {_SEARCH_SELECT_TAIL}
+                   {tail}
             FROM {from_sql}
             JOIN sessions s ON s.id = m.session_id
             WHERE {' AND '.join(where)}
             {order_by}
             {limit_sql}
         """
+
+
+def _displayed(where: list[str]) -> bool:
+    """A display-scoped search (live and compaction-archived rows): one hit per message uid. Audit
+    (``include_inactive``) and archive-scoped (``compacted_in_session``) reads stay raw."""
+    return "(m.active = 1 OR m.compacted = 1)" in where
 
 
 # A rewound row whose text survives nowhere else: compaction replaced it with a rewritten copy (same uid, different
@@ -457,15 +470,17 @@ def _describe_search_path(holder: StoreHolder, query: str) -> str:
 
 
 def _fts_match_sql(table: str, match_query: str, order_by_sql: str, *, limit: int, offset: int,
-                   **filters) -> tuple[str, list]:
+                   conn=None, **filters) -> tuple[str, list]:
     """MATCH query + params against one FTS5 index joined to messages/sessions."""
     where = [f"{table} MATCH ?"]
     params: list = [match_query]
     _search_filter_clauses(where, params, **filters)
+    if _displayed(where):  # one hit per message uid, before LIMIT
+        where.append(search_representative_sql(conn))
     params.extend([limit, offset])
     sql = _search_select_sql(
         f"snippet({table}, -1, '>>>', '<<<', '...', 40) AS snippet",
-        f"{table}\n            JOIN messages m ON m.id = {table}.rowid", where, order_by_sql, "LIMIT ? OFFSET ?",
+        f"{table}\n            JOIN messages m ON m.id = {table}.rowid", where, order_by_sql, "LIMIT ? OFFSET ?", conn,
     )
     return sql, params
 
@@ -512,9 +527,8 @@ def _fts_match_read(holder: StoreHolder, table: str, match_query: str, order_by_
     """One MATCH read whose corruption error is attributed inside ``_read_retrying_ioerr``'s callback,
     before the storage-health latch sees it (see ``_attribute_ranked_corruption``). A probe IOERR that
     outlasts the retry budget is published and raised here as the original, unattributed error."""
-    sql, params = _fts_match_sql(table, match_query, order_by_sql, **kwargs)
-
     def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+        sql, params = _fts_match_sql(table, match_query, order_by_sql, conn=conn, **kwargs)
         try:
             return conn.execute(sql, params).fetchall()
         except sqlite3.OperationalError:
@@ -576,8 +590,13 @@ def _match_rows(holder: StoreHolder, table: str, match_query: str, order_by_sql:
 
 def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by: str, limit_sql: str) -> list[dict[str, Any]]:
     """Canonical-table LIKE scan; ``params[0]`` is the snippet anchor term."""
-    sql = _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", where, order_by, limit_sql)
-    return [dict(row) for row in holder._read_all(sql, params)]
+
+    def read(conn):
+        terms = [*where, search_representative_sql(conn)] if _displayed(where) else where
+        sql = _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", terms, order_by, limit_sql, conn)
+        return conn.execute(sql, params).fetchall()
+
+    return [dict(row) for row in holder._read_retrying_ioerr(read)]
 
 
 def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[str]]:

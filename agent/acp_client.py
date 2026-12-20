@@ -78,7 +78,7 @@ def _acp_supported(command: str, args: list[str]) -> bool | None:
             # GBK/CP932 locales.
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=5,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, env=_build_subprocess_env(),  # the env the ACP child gets
             check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
@@ -108,12 +108,11 @@ def _build_subprocess_env() -> dict[str, str]:
     # Lazy: the env policy imports hermes_cli.config, and provider plugins import this module
     # while hermes_cli.config is still initializing (discovery runs from it).
     from hermes_constants import apply_subprocess_home_env
-    from terminal_backends.local import hermes_subprocess_env
+    from terminal_backends.local import served_model_cli_env
 
-    # An ACP agent drives a model and needs LLM provider credentials; the central helper still
-    # strips Tier-1 secrets (bot tokens, GitHub auth, infra).
-    # See #29157.
-    env = hermes_subprocess_env(inherit_credentials=True)
+    # An ACP agent drives a model and needs the served profile's LLM provider credentials; Tier-1
+    # secrets (bot tokens, GitHub auth, infra) are still stripped. See #29157.
+    env = served_model_cli_env()
     env["HOME"] = _resolve_home_dir()
     apply_subprocess_home_env(env)
     return env

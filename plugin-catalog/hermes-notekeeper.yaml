@@ -1,0 +1,49 @@
+name: hermes-notekeeper
+title: Hermes Notekeeper
+repo: https://github.com/zyishai/hermes-notekeeper
+sha: "a51b34529db87624bc71396a38274a39de25ce8c"
+version: "0.5.0"
+description: >-
+  Your existing Markdown or Obsidian vault, kept in git, becomes one memory that all your bots
+  share. Before each turn it searches the vault with qmd (vector and keyword) and adds a few
+  matching excerpts, marked as reference data. The bot can also search and read the vault and, if
+  you turn writing on, create, edit, move and delete notes, each saved as one git commit you can
+  revert. No Python dependencies; works alongside Hermes's built-in memory. Disclosure — reads the
+  Markdown files in the vault clone you set and adds matching excerpts to the conversation each
+  turn; calls the qmd daemon on localhost and runs the separately installed qmd command when the
+  daemon doesn't answer. Writing is off by default; when on, the model can create, edit, move and
+  delete notes without a per-change approval (capped at 20 moves, deletes or emptying edits a day,
+  each one a revertable git commit), and the plugin runs git to fetch from and push to your vault's
+  remote with an SSH key file you name, and runs gitleaks if you set it up. qmd, git and gitleaks
+  run with the Hermes process environment. Keeps a local log under the Hermes home with note paths
+  and the start of every tool's arguments, secrets redacted; sending that log to an OpenTelemetry
+  endpoint you set is opt-in. The optional deploy/install.sh (run by you as root) installs systemd
+  services for the qmd daemon and a vault sync job. No telemetry to the author.
+maintainer: zyishai
+tier: community
+category: memory
+requires_hermes: ">=1.0.2"
+docs_url: https://github.com/zyishai/hermes-notekeeper/blob/main/docs/INSTALL.md
+image: https://raw.githubusercontent.com/zyishai/hermes-notekeeper/a51b34529db87624bc71396a38274a39de25ce8c/assets/social.png
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+    - notes_search
+    - notes_read
+    - notes_create
+    - notes_edit
+    - notes_move
+    - notes_delete
+  provides_hooks:
+    - pre_llm_call
+    - post_tool_call
+    - post_llm_call
+    - post_api_request
+    - post_compaction
+    - on_session_finalize
+    - on_session_reset
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - Needs qmd 2.9 or newer and its own clone of your vault. Never point it at the folder you edit in.

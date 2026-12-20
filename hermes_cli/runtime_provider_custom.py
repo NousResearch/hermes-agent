@@ -118,7 +118,7 @@ def main_endpoint_probe_selection(model_cfg: Any, base_url: str) -> Optional[str
     try:
         return _main_endpoint_probe_key(_rp(), model_cfg, base_url)
     except ConfigBackendUnavailable:  # a SystemExit on purpose; an optional probe goes keyless instead
-        logger.debug("Config backend unavailable; probing %s without a key", base_url)
+        logger.debug("Config backend unavailable; probing the main endpoint without a key")
         return None
 
 
@@ -351,6 +351,29 @@ def _get_named_custom_provider(
     and skips credential reads; ordinary runtime callers keep their existing scoped resolution."""
     found = _select_named_custom_provider(requested_provider, config=config, resolve_credentials=resolve_credentials)
     return found[0] if found else None
+
+
+def unique_custom_pick(config: dict, slug: str, url: str | None, model: str) -> bool:
+    """A picker label is not an identity. Require one config path, even before display grouping."""
+    from hermes_cli.config_providers import _normalize_custom_provider_entry, is_provider_enabled
+
+    found = _select_named_custom_provider(slug, config=config, resolve_credentials=False)
+    if not found or not url or _route_key(found[0]["base_url"]) != _route_key(url):
+        return False
+    providers = config.get("providers")
+    legacy = config.get("custom_providers")
+    entries = [(('providers', k), _normalize_custom_provider_entry(v, provider_key=k))
+               for k, v in (providers.items() if isinstance(providers, dict) else ())
+               if isinstance(v, dict) and is_provider_enabled(v)]
+    entries.extend((('custom_providers', i), _normalize_custom_provider_entry(v))
+                   for i, v in enumerate(legacy if isinstance(legacy, list) else ()))
+    # A suffix invented for display may actually name a different server. Neither
+    # a second spelling of the same route nor another seller of this model is unique.
+    key = _normalize_custom_provider_name(slug)
+    candidates = [path for path, entry in entries if entry and (
+        key in custom_provider_aliases(entry["name"], entry.get("provider_key", ""))
+        or _entry_serves_model(entry, model.lower()))]
+    return candidates == [found[1]]
 
 
 def named_custom_provider_config_path(requested_provider: str, config: dict[str, Any]) -> Optional[tuple]:
@@ -709,7 +732,9 @@ def _owning_entry_credential(rp, base_url: str) -> tuple[bool, Any]:
     return True, _entry_credential(rp, entry, str(entry.get("name") or "custom"))
 
 
-def owned_config_url_credential(base_url: str, model_cfg: dict[str, Any], provider: str) -> tuple[bool, Any]:
+def owned_config_url_credential(
+    base_url: str, model_cfg: dict[str, Any], provider: str, *, declaration_only: bool = False,
+) -> tuple[bool, Any]:
     """:func:`_owning_entry_credential` for a built-in route running on ``model.base_url``: an entry
     that owns that URL and declares a credential supplies it, never the built-in's env/pool key.
     A built-in's own canonical endpoint is the exception: no ``providers:`` row owns that URL."""
@@ -724,7 +749,61 @@ def owned_config_url_credential(base_url: str, model_cfg: dict[str, Any], provid
     builtin = PROVIDER_REGISTRY.get(str(provider).strip().lower())
     if builtin and _clean(builtin.inference_base_url).rstrip("/") == cfg_url:
         return False, ""
+    if declaration_only:
+        # A preview must not resolve a key or construct a command token provider.
+        entry = _owning_entry(rp, base_url)
+        return entry is not None and entry_declares_credential(entry), ""
     return _owning_entry_credential(rp, base_url)
+
+
+def declared_endpoint_key(provider: str, base_url: str, config: dict[str, Any]) -> str | None:
+    """No declaration returns None. Ambiguous or unusable declarations veto automatic reads."""
+    from hermes_cli.config_providers import get_compatible_custom_providers
+    from hermes_cli.providers import _is_static_canonical
+
+    def destination(url: str) -> str:
+        if provider == "openai-codex":
+            from agent.account_usage import _codex_backend_urls
+            return _codex_backend_urls(url)[0]
+        return url.rstrip("/")
+
+    # Count owners before checking credentials or provider, using the same
+    # usage endpoint as the fetcher. Never select the first matching alias.
+    target = destination(base_url)
+    matches = [entry for entry in get_compatible_custom_providers(config)
+               if (url := _clean(entry.get("base_url"))) and _route_key(destination(url)) == _route_key(target)]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        return ""
+    entry = matches[0]
+    name = _clean(entry.get("name"))
+    # A retained chat, not the mutable default, names the adapter. A named
+    # built-in declaration may not be used as another adapter's mirror.
+    owner = normalize_provider(_clean(entry.get("provider_key")) or name, overlay_profiles=[])
+    if _is_static_canonical(owner) and owner != provider:
+        return ""
+    if _clean(entry.get("key_cmd")) or destination(_clean(entry.get("base_url"))) != target:
+        return ""
+    return _declared_usage_key(entry, name)
+
+
+def _declared_usage_key(entry: dict[str, Any], name: str) -> str:
+    from hermes_cli.config_providers import provider_declaration_current, provider_declaration_source
+    from hermes_cli.runtime_provider_backends import current_env_binding
+
+    source = provider_declaration_source(entry)
+    if source is None:
+        return ""
+    rp = _rp()
+    key = _entry_credential(rp, entry, name)
+    inline = rp.has_usable_secret(_clean(entry.get("api_key")))
+    if not key or not provider_declaration_current(source, entry, inline=inline, binding_current=current_env_binding):
+        return ""
+    if inline:
+        return key
+    variable = _clean(entry.get("key_env") or entry.get("api_key_env"))
+    return key if variable and current_env_binding(variable, key) else ""
 
 
 def _entry_credential(rp, entry: dict[str, Any], name: str) -> Any:
@@ -751,8 +830,8 @@ def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = Fa
         scope = {} if frozen is None else {"config": frozen}
         raw_keys = list(rp.custom_provider_pool_key_candidates(base_url, provider_name, **scope))
         owner = _owning_entry(rp, base_url, provider_name)
-    except Exception:  # an unreadable config or auth store leaves the route to its config credential
-        logger.debug("Custom pool lookup for %s failed", base_url, exc_info=True)
+    except Exception:  # health: allow BLE001 -- preserve config fallback; tracebacks can repeat endpoint secrets
+        logger.debug("Custom pool lookup failed")
         raw_keys, owner = [], None
     # Order-preserving dedupe of normalized keys.
     candidates = list(dict.fromkeys(k for k in (str(key or "").strip().lower() for key in raw_keys) if k))

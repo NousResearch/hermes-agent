@@ -318,6 +318,7 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
     installed, ``owed`` what is still to fetch (a failed install), ``raced`` the owed ones whose enable only
     lost to other writers of the plugin selection (only when there are any). One plugin's failure never raises."""
     from hermes_cli.left_core_migration.migrate import _first_cause, _install_into
+    from hermes_cli.observability.shared_metrics.install_origin import install_origin
     from hermes_cli.left_core_migration.homes import _placed as _left_core_placed
     from hermes_cli.memory_provider_migration import _home_label, _note_failure, _note_success, kept_off_sentence
     result: dict = {"installed": [], "owed": []}
@@ -354,7 +355,8 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
             if leftover is not None:
                 _placed(home, entry).unlink(missing_ok=True)
                 _left_core_placed(home, entry.name).unlink(missing_ok=True)
-            outcome = _invoke_install(install, entry.name, discard=leftover, on_step=on_step)
+            with install_origin("default"):  # outermost: the migrator's installer below says migration
+                outcome = _invoke_install(install, entry.name, discard=leftover, on_step=on_step)
         except Exception as exc:  # health: allow BLE001 -- network, uv or kill list: reported per plugin, never raised
             outcome = {"ok": False, "error": str(exc)}
         say(f"  · timing {entry.name}: {timing()} ({'ok' if outcome.get('ok') else 'failed'})")

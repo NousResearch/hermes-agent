@@ -12,11 +12,19 @@ from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.fences import ExecutionGeneration
 from persistence.core.identity import JsonValue, SessionId
 from persistence.workers.executions import WorkerExecutionId
+from persistence.workers.receipts import WorkerToolDispatch
 
 from .._authority import authority_state
 from . import receipt
 
-__all__ = ["InMemoryWorkerReceiptReads"]
+__all__ = ["InMemoryWorkerReceiptReads", "tool_dispatch_record"]
+
+
+def tool_dispatch_record(row: Mapping[str, Any]) -> WorkerToolDispatch:
+    """A stored ``tool_dispatch`` receipt result with its execution id, generation and sequence."""
+    return WorkerToolDispatch(execution_id=WorkerExecutionId(row["execution_id"]), session_id=SessionId(row["session_id"]),
+                              generation=ExecutionGeneration(row["generation"]), sequence=row["sequence"], tool_call_id=row["tool_call_id"],
+                              tool_name=row["tool_name"], dispatched_at=row["dispatched_at"])
 
 
 class InMemoryWorkerReceiptReads:
@@ -38,3 +46,10 @@ class InMemoryWorkerReceiptReads:
         tables = self._backend.scope_store(self._backend.scope)
         row = receipt.receipt_assignment(state.snapshot, tables, execution_id, session_id, generation, sequence, digest)
         return SessionId(row["session_id"])
+
+    def tool_dispatches(self, *, session_id: SessionId) -> tuple[WorkerToolDispatch, ...]:
+        snapshot = authority_state(self._backend, self._backend.scope).snapshot
+        workers = {eid: row for eid, row in snapshot["workers"].items() if row["session_id"] == session_id}
+        return tuple(tool_dispatch_record(dict(stored["result"]["tool_dispatch"], execution_id=eid, sequence=sequence, generation=workers[eid]["generation"]))
+                     for (eid, sequence), stored in sorted(snapshot["receipts"].items())
+                     if eid in workers and isinstance(stored["result"], dict) and isinstance(stored["result"].get("tool_dispatch"), dict))

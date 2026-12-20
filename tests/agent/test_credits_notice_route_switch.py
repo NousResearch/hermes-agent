@@ -100,6 +100,24 @@ def test_a_line_survives_a_rebuilt_nous_agent_that_does_not_reshow_it():
     assert cleared == ["credits.depleted"]
 
 
+def test_rebuilt_grant_agent_clears_depleted_once_after_top_up(depleted_nous_agent):
+    """The viewer outlives the agent. A top-up on the same session ends the account-wide warning."""
+    retired, _, _ = depleted_nous_agent
+    agent = _make_agent(provider="nous", base_url=NOUS_URL)
+    agent._credits_notices_enabled_cache = True
+    agent._credits_state = CreditsState(version=1, paid_access=True, captured_at=time.time(), from_header=True)
+    shown, cleared = _recording(agent)
+    agent.session_id = retired.session_id + "-other"
+    agent._emit_credits_notices()
+    assert not shown and not cleared
+
+    agent.session_id = retired.session_id
+    agent._emit_credits_notices()
+    agent._emit_credits_notices()
+    assert cleared == [("credits.depleted", "account")]
+    assert [n.key for n in shown] == ["credits.restored"]
+
+
 def test_a_replaced_line_is_still_remembered_as_shown():
     """A band change clears and re-shows ``credits.usage`` in one pass; the viewer still shows it afterwards."""
     from agent.credits_tracker import forget_session_notices, remember_shown_notices

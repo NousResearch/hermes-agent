@@ -79,7 +79,30 @@ def skin_etag(payload: dict) -> str:
 #: by convention — consumers serialise it.
 _skin_resolution: dict[tuple, tuple[dict, str]] = {}
 _skin_resolution_lock = threading.Lock()
-_SKIN_RESOLUTION_MAX = 64
+_SKIN_RESOLUTION_MAX = 512
+
+# Single-flight + TTL cache for ``resolve_served_profile_skins()`` so a burst of concurrent
+# WebSocket accepts (e.g., Desktop reconnecting across ~90 served profiles) scans once instead of
+# N times synchronously.
+_SERVED_SKINS_LOCK = threading.Lock()
+_SERVED_SKINS_TTL_S = 5.0
+_served_skins_cache: tuple[float, Path, Path, tuple[Path, ...], tuple, dict[str, dict]] | None = None
+
+
+def _invalidate_served_skins_cache() -> None:
+    global _served_skins_cache
+    _served_skins_cache = None
+
+
+def _served_skin_config_sig(roots: list[Path]) -> tuple:
+    entries = []
+    for root in roots:
+        try:
+            st = os.stat(root / "config.yaml")
+            entries.append((st.st_mtime_ns, st.st_ino, st.st_size))
+        except OSError:
+            entries.append(None)
+    return tuple(entries)
 
 
 # The signature of a snapshot whose skin kept moving under every read: real ones carry a name and a
@@ -312,32 +335,50 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
     took first sight of (served after the open host tabs connected) goes to those tabs here: the tick
     will see no change.
     """
+    global _served_skins_cache
     own = _resolve_path_cached(_watcher_home())
     launch = _launch_home()
     launch_resolved = _resolve_path_cached(launch)
-    open_tabs = _skin_transports()[1]  # this socket registers after its ready
-    served: dict[str, dict] = {}
-    for root in _served_skin_roots():
-        resolved = _resolve_path_cached(root)
-        with contextlib.suppress(Exception):
-            # The launch home's baseline is _last_skin_sig.
-            if resolved == own:
-                first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), own_sig)
-                if not first_sight:
+    roots = _served_skin_roots()
+    roots_key = tuple(_resolve_path_cached(root) for root in roots)
+    cfg_sig = _served_skin_config_sig(roots)
+    now = time.monotonic()
+    with _SERVED_SKINS_LOCK:
+        cached = _served_skins_cache
+        if (
+            cached is not None
+            and now - cached[0] < _SERVED_SKINS_TTL_S
+            and cached[1] == launch_resolved
+            and cached[2] == own
+            and cached[3] == roots_key
+            and cached[4] == cfg_sig
+        ):
+            if own != launch_resolved:
+                _seed_skin_baseline(str(own), own_sig)
+            return dict(cached[5])
+        open_tabs = _skin_transports()[1]  # this socket registers after its ready
+        served: dict[str, dict] = {}
+        for root, resolved in zip(roots, roots_key):
+            with contextlib.suppress(Exception):
+                # The launch home's baseline is _last_skin_sig.
+                if resolved == own:
+                    first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), own_sig)
+                    if not first_sight:
+                        continue
+                    payload, _etag = _under_home(str(root), resolve_skin_with_etag)
+                    if _off_stock(payload):
+                        _deliver_skin(root, payload, ({}, open_tabs), launch)
                     continue
-                payload, _etag = _under_home(str(root), resolve_skin_with_etag)
-                if _off_stock(payload):
+                payload, _etag, sig = _under_home(str(root), resolve_skin_snapshot)
+                first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), sig)
+                if not _off_stock(payload):
+                    continue
+                if first_sight:
                     _deliver_skin(root, payload, ({}, open_tabs), launch)
-                continue
-            payload, _etag, sig = _under_home(str(root), resolve_skin_snapshot)
-            first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), sig)
-            if not _off_stock(payload):
-                continue
-            if first_sight:
-                _deliver_skin(root, payload, ({}, open_tabs), launch)
-            profile_name = _profile_name_for_watched_home(root, launch, launch_resolved)
-            served[profile_name] = _skin_payload_for_profile(payload, profile_name)
-    return served
+                profile_name = _profile_name_for_watched_home(root, launch, launch_resolved)
+                served[profile_name] = _skin_payload_for_profile(payload, profile_name)
+        _served_skins_cache = (time.monotonic(), launch_resolved, own, roots_key, cfg_sig, dict(served))
+        return served
 
 
 def _broadcast_profile_skin(home: Path, payload: dict) -> None:
@@ -345,6 +386,7 @@ def _broadcast_profile_skin(home: Path, payload: dict) -> None:
     so session-less host-scoped Desktop/Webapp tabs and profile-bound TUIs repaint immediately).
     Runs inside the writing owner's scope, where ``_watcher_home()`` is that profile's home."""
     if isinstance(payload, dict) and payload:
+        _invalidate_served_skins_cache()
         _deliver_skin(home, payload, _skin_transports(), _launch_home())
 
 
@@ -365,6 +407,7 @@ def _broadcast_skin_if_changed() -> None:
         sig = _skin_sig()
         if sig != _last_skin_sig:
             _last_skin_sig = sig
+            _invalidate_served_skins_cache()
             _deliver_skin(launch, resolve_skin(), transports, launch)
 
     # Secondary homes: each profile-bound peer's, plus every served sibling for host-scoped peers.
@@ -385,6 +428,7 @@ def _broadcast_skin_if_changed() -> None:
             if sig == seen or (seen is None and not host_scoped):
                 continue  # first sight seeds: the attach's ready/describe already carried this skin
             payload = _under_home(home_str, resolve_skin)
+            _invalidate_served_skins_cache()
             if seen is not None:
                 _deliver_skin(Path(home_str), payload, transports, launch)
             elif _off_stock(payload):
@@ -593,6 +637,7 @@ def _reset_change_notice_state() -> None:
     _change_backoff.clear()
     _resolved_paths_cache.clear()
     _watched_homes_cache = None
+    _invalidate_served_skins_cache()
 
 
 def _sessions_sig():

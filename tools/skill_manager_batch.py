@@ -87,7 +87,7 @@ def _op_shape_error(action: str, args: dict):
     return None
 
 
-def _validate_batch_ops(operations, default_name, tool_error):
+def _validate_batch_ops(operations, default_name, tool_error, find_skill):
     """Shape checks with no side effects. Returns (names, None) or (None, error_json)."""
     from tools.skill_manager_guards import _background_review_preflight
     from tools.skill_manager_tool import _validate_category
@@ -119,7 +119,19 @@ def _validate_batch_ops(operations, default_name, tool_error):
             return None, json.dumps(preflight, ensure_ascii=False)
     # Clobber guard: a DESTRUCTIVE op (create/write_file/remove_file/full rewrite) on
     # a file an earlier op touched would SILENTLY discard its work — reject it.
-    # Additive patches are always legal. Paths are normalized against spelling variants.
+    # Additive patches are always legal. Paths and current skill aliases are normalized.
+    folders = {}
+
+    def folder(name):
+        # Bare, categorized and display spellings of one existing skill share a folder.
+        if name not in folders:
+            try:
+                found = find_skill(name)
+                folders[name] = os.path.normcase(os.path.realpath(found["path"])) if found else name
+            except (OSError, ValueError):
+                folders[name] = name
+        return folders[name]
+
     touched_files = set()
     for i, op in enumerate(operations):
         act, nm = op["action"], names[i]
@@ -128,7 +140,7 @@ def _validate_batch_ops(operations, default_name, tool_error):
         fp = (op.get("file_path") or "").strip()
         target = ("SKILL.md" if (act == "create" or full_rewrite or not fp)
                   else posixpath.normpath(fp.lstrip("/")))
-        key = (nm, target)
+        key = (folder(nm), target)
         if (act in ("create", "write_file", "remove_file") or full_rewrite) and key in touched_files:
             return fail(i, f": {act} on '{target}' of skill '{nm}' — an earlier op in this "
                            f"batch already touched that file, and this op would silently discard its work. "
@@ -281,7 +293,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             return tool_error("operations[0] (delete) needs a 'name'.", success=False)
         return _smt.skill_manage(action="delete", name=nm, task_id=task_id, session_id=session_id,
                                  absorbed_into=operations[0].get("absorbed_into"))
-    names, err = _validate_batch_ops(operations, default_name, tool_error)
+    names, err = _validate_batch_ops(operations, default_name, tool_error, _smt._find_skill)
     if err is not None:
         return err
     if not _smt._skill_gate_bypass.get():

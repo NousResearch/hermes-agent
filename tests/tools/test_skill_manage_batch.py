@@ -177,6 +177,23 @@ class TestSkillManageBatch(unittest.TestCase):
         ])
         self.assertTrue(r["success"], r)
 
+    def test_alias_cannot_clobber_an_earlier_write_but_can_patch_it(self):
+        from pathlib import Path
+
+        self.assertTrue(self._call("sample", [
+            {"action": "create", "category": "work", "content": SK.format(n="display")},
+        ])["success"])
+        first = {"action": "write_file", "file_path": "references/a.md", "file_content": "first"}
+        target = Path(self.home) / "skills/work/sample/references/a.md"
+        for alias in ("work/sample", "display"):
+            result = self._call("sample", [first, {**first, "name": alias, "file_content": "last"}])
+            self.assertFalse(result["success"], result)
+            self.assertFalse(target.exists())
+        result = self._call("sample", [first, {"action": "patch", "name": "display",
+            "file_path": first["file_path"], "old_string": "first", "new_string": "second"}])
+        self.assertTrue(result["success"], result)
+        self.assertEqual(target.read_text(), "second")
+
     def test_cross_skill_batch_and_rollback(self):
         """Ops may target DIFFERENT skills; a late failure rolls back
         every touched skill, including removing a batch-created one — but a dir

@@ -81,15 +81,14 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     return section if isinstance(section, dict) else {}
 
 
-# The ChatGPT sign-in's live model and voices (Codex's voice catalog; the API voices above are refused).
+# ChatGPT sign-in uses a separate voice allowlist from the API path.
 # The model is the one openai/codex sends (codex-rs/core/src/realtime_conversation.rs
 # DEFAULT_FRAMELESS_REALTIME_MODEL); Codex sends the same id on every plan.
 CHATGPT_LIVE_MODEL = "gpt-live-1.1-codex"
 CHATGPT_LIVE_VOICES = (
     "sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale",
-    # GPT-Live-1.1 added voices (English + the per-language pairs OpenAI ships with Live).
-    # The vendor validates the name server-side, so an unknown/unsupported one is refused
-    # there rather than silently downgraded to the default voice here.
+    # OpenAI ChatGPT Voice help: “Additional voices for Live”. Availability
+    # varies by account and region; this is not the Codex built-in catalog.
     "bubbie", "viola", "rio", "aube", "rivage", "sonna", "miko", "leher", "neer",
     "himari", "rindo", "haetsal", "hanul", "tinta", "arrullo",
 )
@@ -271,18 +270,17 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list],
     ``Location`` (``/v1/live/rtc_…``). Returned in the API's ``/live/sessions`` shape."""
     session = build_session_config(history)
     session["model"] = CHATGPT_LIVE_MODEL
-    voice = _chatgpt_voice(_live_section())
+    section = _live_section()
+    voice = _chatgpt_voice(section)
     if voice:
         session["audio"]["output"]["voice"] = voice
     else:
         session.pop("audio")
     if "input" in session:
         session["initial_items"] = session.pop("input")
-    # gpt-live-1.1-codex ignores the session's `instructions`: the persona only reaches the
-    # voice as a developer message in the seeded items (the same initial_items that carry
-    # the history). Without it the voice introduces itself as ChatGPT and knows nothing of
-    # the user. Codex allows the seeded items 8,192 estimated tokens in all.
-    persona = str(session.get("instructions") or "").strip()
+    # Repeating the full persona in history can suppress native delegation.
+    # Seed only an explicit GPT-Live card; keep the default history untouched.
+    persona = str(section.get("instructions") or "").strip()
     if persona:
         session["initial_items"] = [
             {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": persona}]},

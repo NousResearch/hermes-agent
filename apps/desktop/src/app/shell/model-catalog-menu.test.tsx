@@ -375,7 +375,9 @@ describe('persistent pooled usage (account_usage_policy display_mode: persistent
       const chip = await screen.findByText('74.6% remaining')
       fireEvent.click(chip)
       expect(await screen.findByText('25.4% used')).toBeTruthy()
-      const popover = screen.getByText('25.4% used').closest<HTMLElement>('[role="dialog"][data-model-picker-portal="true"]')!
+      const popover = screen
+        .getByText('25.4% used')
+        .closest<HTMLElement>('[role="dialog"][data-model-picker-portal="true"]')!
       expect(popover.className).toContain('pointer-events-auto')
       expect(within(popover).getByText('Share of usage by model')).toBeTruthy()
       expect(within(popover).getByText('60.0%')).toBeTruthy()
@@ -500,8 +502,17 @@ function renderMenu(current: Partial<ModelMenuController['current']> = {}, host:
 
 it.each(['click', 'keyboard'])('replaces expired models and favorites with a sign-in action via %s', async input => {
   $favoriteModels.set([favoriteModelKey('google-ai-ultra', 'gemini-3.1-pro')])
-  getGlobalModelOptions.mockResolvedValue({ providers: [{ models: ['gemini-3.1-pro'], name: 'Google AI Ultra plan',
-    reauth_email: 'test@gmail.com', reauth_required: true, slug: 'google-ai-ultra' }] })
+  getGlobalModelOptions.mockResolvedValue({
+    providers: [
+      {
+        models: ['gemini-3.1-pro'],
+        name: 'Google AI Ultra plan',
+        reauth_email: 'test@gmail.com',
+        reauth_required: true,
+        slug: 'google-ai-ultra'
+      }
+    ]
+  })
   const select = renderMenu()
   const action = await screen.findByRole('menuitem', { name: /Session expired.*Sign in again/ })
   expect(action.textContent).toContain('test@gmail.com')
@@ -514,7 +525,10 @@ it.each(['click', 'keyboard'])('replaces expired models and favorites with a sig
     fireEvent.keyDown(search, { key: 'Enter' })
   }
   expect(select).not.toHaveBeenCalled()
-  expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', expect.objectContaining({ profile: 'default' }))
+  expect(startManualProviderOAuth).toHaveBeenCalledWith(
+    'google-ai-ultra',
+    expect.objectContaining({ profile: 'default' })
+  )
 })
 
 // Curation is ONE global preference, so it belongs to the catalog rather than

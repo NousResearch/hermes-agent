@@ -14,6 +14,7 @@ class GatewayRuntimeInitMixin:
         self._service_tier = self._load_service_tier()
         self._show_reasoning = self._load_show_reasoning()
         self._busy_input_mode = self._load_busy_input_mode()
+        self._max_concurrent_tasks = self._load_max_concurrent_tasks()
         self._busy_text_mode = self._load_busy_text_mode()
         # Secondary-profile busy modes snapshotted at multiplex startup; handlers never reread config.
         self._busy_input_modes_by_profile: Dict[str, str] = {}
@@ -76,6 +77,18 @@ class GatewayRuntimeInitMixin:
         self._executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
         # Best-effort session housekeeping runs on its OWN pool; see _run_housekeeping_in_executor.
         self._housekeeping_executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        # Concurrent busy_input_mode tracking and dedicated executor sized to display.max_concurrent_tasks.
+        self._concurrent_tasks: Dict[str, List[asyncio.Task]] = {}
+        self._concurrent_tasks_ts: Dict[str, Dict[str, float]] = {}
+        self._concurrent_agents: Dict[str, Any] = {}
+        self._concurrent_counter: int = 0
+        self._busy_ack_ts: Dict[str, float] = {}
+        self._concurrent_executor: Optional[concurrent.futures.ThreadPoolExecutor] = (
+            concurrent.futures.ThreadPoolExecutor(
+                max_workers=self._max_concurrent_tasks,
+                thread_name_prefix="concurrent",
+            )
+        )
         # Set on gateway stop so the recreate-on-shutdown path can't resurrect the pool.
         self._executor_closing = False
         # ALL per-session state lives here (gateway/session_state.py); use _session_state / _peek_session_state.

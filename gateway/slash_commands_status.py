@@ -660,7 +660,18 @@ class GatewayStatusCommandsMixin:
         if delegations:
             lines += ["", t("gateway.agents.background_delegations", count=len(delegations))]
             lines += _capped_rows(delegations, _agents_delegation_lines)
-        if not (agent_rows or running_processes or background_tasks or delegations):
+        concurrent_info = self.get_concurrent_task_info() if hasattr(self, "get_concurrent_task_info") else {}
+        if concurrent_info:
+            total_concurrent = sum(info["count"] for info in concurrent_info.values())
+            lines += ["", f"**🔀 Concurrent tasks:** {total_concurrent}"]
+            for c_session_key, c_info in concurrent_info.items():
+                for task in c_info["tasks"]:
+                    elapsed = task.get("elapsed_seconds")
+                    elapsed_str = f" · {elapsed:.0f}s" if elapsed is not None else ""
+                    lines.append(
+                        f"- `{task['task_id']}` · session `{c_session_key}`{elapsed_str}"
+                    )
+        if not (agent_rows or running_processes or background_tasks or delegations or concurrent_info):
             lines += ["", t("gateway.agents.none")]
         return "\n".join(lines)
 

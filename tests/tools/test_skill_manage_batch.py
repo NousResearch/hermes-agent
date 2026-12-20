@@ -179,8 +179,10 @@ class TestSkillManageBatch(unittest.TestCase):
 
         with patch.object(Path, "unlink", locked):
             result = self._call("made", [dict(action="create", content=SK.format(n="made")),
+                                         dict(action="write_file", file_path="references/a", file_content="undo"),
                                          dict(action="patch", old_string="missing", new_string="unused")])
         self.assertTrue(marker.exists())
+        self.assertFalse((marker.parent / "references" / "a").exists())
         self.assertIn("ROLLBACK FAILED", result["error"])
         self.assertNotIn("all touched skills rolled back", result["error"])
 

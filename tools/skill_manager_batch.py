@@ -2,7 +2,7 @@
 (``skill_manage``/``_find_skill``/``_skill_gate_bypass``) is reached lazily
 through ``tools.skill_manager_tool`` so that module owns it."""
 
-from contextlib import suppress
+import errno
 import json
 import logging
 import os
@@ -205,23 +205,27 @@ def _keep_additions(aside, restored, written, prefix=Path()):
 
 
 def _restore_snapshot(pre_dir, snap, post_dir, written=()) -> None:
-    post_exists = post_dir is not None and post_dir.is_dir()
     if snap is None:
-        if not post_exists:
-            return
-        # Even a newly created folder may now contain unrelated files. Unlink exactly the files the
-        # batch wrote there, then rmdir() the now-empty dirs up to and including the skill dir.
-        # rmdir() fails on anything left, so a file that landed out-of-band survives.
+        # Never infer absence from is_dir(): it also returns False on EACCES.
+        # Try every owned file even if a sibling cannot be removed.
+        failures = []
         for rel in ("SKILL.md", *written):
-            # Permission errors must reach _rollback; only absence is success.
-            (post_dir / rel).unlink(missing_ok=True)
-        # A failed supporting write can have created empty parents before
-        # returning an error. Only remove empty directories, never their files.
+            try:
+                (post_dir / rel).unlink(missing_ok=True)
+            except OSError as exc:
+                failures.append(exc)
+        # A failed supporting write may have left empty parents. Nonempty
+        # folders may contain independent additions and must be left alone.
         for directory, _, _ in os.walk(post_dir, topdown=False):
-            with suppress(OSError):
+            try:
                 Path(directory).rmdir()
+            except OSError as exc:
+                if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                    failures.append(exc)
+        if failures:
+            raise OSError("; ".join(map(str, failures)))
         return
-    if not post_exists:
+    if post_dir is None or not post_dir.is_dir():
         shutil.copytree(snap, pre_dir, symlinks=True)
         return
     # A symlinked/junctioned skill dir must be restored at its target so rollback repairs the

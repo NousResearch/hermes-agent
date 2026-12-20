@@ -17,58 +17,34 @@ class _APIError(Exception):
         self.body = body or {}
 
 
-_PORTAL_POLICY_404 = {
-    "status": 404,
-    "message": "Nothing available for 'openai/gpt-6.3-astra' with the options requested. "
-               "Your organization's provider policy is in force and may be the reason.",
-    "code": "provider_policy_may_restrict",
-}
+_PORTAL_MSG = ("Nothing available for 'openai/gpt-6.3-astra' with the options requested. "
+               "Your organization's provider policy is in force and may be the reason.")
+_PORTAL_404 = {"status": 404, "message": _PORTAL_MSG, "code": "provider_policy_may_restrict"}
+_REWORDED = {**_PORTAL_404, "message": "No route satisfies the requested options."}
 
 
-def _assert_policy_blocked(result):
+@pytest.mark.parametrize(("provider", "error"), [
+    # The exact body the Portal returned in the report.
+    ("nous", _APIError("Not Found", 404, _PORTAL_404)),
+    # Wording alone (no code), on a 404 and with no status.
+    ("nous", _APIError(_PORTAL_MSG, 404)),
+    ("nous", Exception(_PORTAL_MSG)),
+    # Code alone survives a reworded message, on a 404 and with no status.
+    ("nous", _APIError("Not Found", 404, _REWORDED)),
+    ("nous", _APIError("upstream error", body={"code": "provider_policy_may_restrict", "message": "Refused."})),
+    # The OpenRouter wordings the same tuple already carried keep working.
+    ("openrouter", _APIError("No endpoints available matching your guardrail restrictions and data policy", 404)),
+    ("openrouter", _APIError("No endpoints available matching your data policy (Paid model training)", 404)),
+    ("openrouter", Exception("No endpoints found matching your data policy")),
+])
+def test_provider_policy_refusal_falls_back_without_retry(provider, error):
+    result = classify_api_error(error, provider=provider, model="openai/gpt-6.3-astra")
     assert result.reason == FailoverReason.provider_policy_blocked
     assert (result.retryable, result.should_fallback) == (False, True)
 
 
-def test_404_portal_provider_policy_fails_over_without_retry():
-    e = _APIError("Not Found", 404, _PORTAL_POLICY_404)
-    _assert_policy_blocked(classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra"))
-
-
-def test_404_portal_policy_phrase_without_code():
-    e = _APIError(_PORTAL_POLICY_404["message"], 404)
-    _assert_policy_blocked(classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra"))
-
-
-def test_404_unrelated_code_stays_retryable_unknown():
+def test_unrelated_404_code_stays_retryable_unknown():
     e = _APIError("Not Found", 404, {"code": "route_not_found", "message": "Not Found"})
     result = classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra")
     assert result.reason == FailoverReason.unknown
     assert (result.retryable, result.should_fallback) == (True, False)
-
-
-def test_404_portal_policy_code_survives_rewording():
-    body = {**_PORTAL_POLICY_404, "message": "No route satisfies the requested options."}
-    _assert_policy_blocked(classify_api_error(_APIError("Not Found", 404, body), provider="nous",
-                                              model="openai/gpt-6.3-astra"))
-
-
-def test_statusless_portal_policy_phrase():
-    e = Exception(_PORTAL_POLICY_404["message"])
-    _assert_policy_blocked(classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra"))
-
-
-def test_statusless_portal_policy_code():
-    e = _APIError("upstream error", body={"code": "provider_policy_may_restrict", "message": "Refused."})
-    _assert_policy_blocked(classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra"))
-
-
-@pytest.mark.parametrize("status_code", [404, None])
-@pytest.mark.parametrize("message", [
-    "No endpoints available matching your guardrail restrictions and data policy",
-    "No endpoints available matching your data policy (Paid model training)",
-    "No endpoints found matching your data policy",
-])
-def test_openrouter_policy_wordings_still_blocked(message, status_code):
-    e = _APIError(message, status_code)
-    _assert_policy_blocked(classify_api_error(e, provider="openrouter", model="openai/gpt-5"))

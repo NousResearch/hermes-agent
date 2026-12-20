@@ -46,6 +46,8 @@ from agent.image_token_cost import bind_image_token_cost
 from tools.connectors.data_use import record_data_use
 from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
+from approval.context import get_current_session_key
+from approval.repeat_denials import note_user_instruction
 
 logger = logging.getLogger(__name__)
 
@@ -798,6 +800,17 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
             scrubber.reset()
 
 
+def _note_person_instruction(agent: Any, display_kind: Optional[str], turn_author: Optional[dict[str, Any]]) -> None:
+    """A turn the person sent clears the refusals they gave before (``approval.repeat_denials``). A
+    synthesized turn (any display kind), a bot's message, a subagent's goal or a background fork is
+    not their instruction, so an identical operation they denied stays refused through it."""
+    if display_kind or (turn_author or {}).get("is_bot"):
+        return
+    if getattr(agent, "_delegate_depth", 0) or getattr(agent, "_turn_origin", None):
+        return
+    note_user_instruction(get_current_session_key())
+
+
 def _stage_turn_user_message(
     agent: Any, user_message: Any, persist_user_message: Any,
     persist_user_timestamp: Optional[float], persist_user_platform_id: Optional[str],
@@ -1399,6 +1412,7 @@ def build_turn_context(
         persist_user_timestamp, persist_user_platform_id,
     )
     _reset_per_turn_agent_state(agent)
+    _note_person_instruction(agent, persist_user_display_kind, turn_author)
 
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")

@@ -149,6 +149,9 @@ export interface CapturedPinEdits {
   superseded: () => boolean
 }
 
+/** The pre-request snapshot a late acknowledgement may drop pin journal entries against. */
+export type CapturedPinSync = Pick<CapturedPinEdits, 'intents' | 'matches'>
+
 function effectiveSidebarOwner(row: SessionInfo): PinOwnerTarget {
   const connectionId = trimmed(row.connection_id) || null
   const requestedProfile = normalizeProfileKey(row.profile)
@@ -958,13 +961,28 @@ export function resetSessionPinMirror(): void {
  * unpinning a pin whose session is gone, so the reconcile listener (fired
  * synchronously by `unpinSession`) doesn't re-PATCH the dead id — which would
  * produce exactly the 404 the prune exists to remove.
+ *
+ * `captured` bounds the journal clear to the edit observed before the request:
+ * the journal is shared across profiles, so a same-lineage-root edit made for
+ * another profile, or a newer revision written while the request was out, is
+ * not this deletion's to drop.
  */
-export function forgetPinSyncState(id: string): void {
+export function forgetPinSyncState(id: string, captured?: CapturedPinSync): void {
   mirrored.delete(id)
   pending.delete(id)
   unverified.delete(id)
   inflight.delete(id)
-  updatePinIntent(id, null)
+
+  if (captured) {
+    const edit = readPinIntents()[id]
+
+    if (edit && captured.intents[id]?.rev === edit.rev && captured.matches(edit)) {
+      updatePinIntent(id, null, { onlyRev: edit.rev })
+    }
+  } else {
+    updatePinIntent(id, null)
+  }
+
   unconfirmed.delete(id)
   // Dropped here, quietly: the prune's own removal that follows is no unpin to send.
   dropPinnedSession(id)

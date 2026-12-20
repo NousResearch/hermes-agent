@@ -198,3 +198,33 @@ def test_create_task_explicit_scratch_beats_board(fresh_home, tmp_path):
         assert (default.workspace_kind, default.project_id) == ("worktree", proj_id)
     finally:
         conn.close()
+
+def test_gateway_profile_path_resolves_projects_profile_name(fresh_home, tmp_path, monkeypatch):
+    """Gateway authorities carry profile_id as a home path, not a Projects profile key."""
+    profile_home = tmp_path / "hermes" / "profiles" / "alpha"
+    profile_home.mkdir(parents=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(profile_home))
+    try:
+        import hermes_constants
+        hermes_constants._cached_default_hermes_root = None  # type: ignore[attr-defined]
+    except (ImportError, AttributeError):
+        pass
+
+    with pdb.connect_closing() as pconn:
+        pdb.create_project(
+            pconn, name="Alpha Workspace", primary_path=str(repo), board_slug="alpha-workspace-board",
+        )
+    kb.create_board("alpha-workspace-board", name="Alpha Workspace Board")
+
+    # gateway/run_runtime.py sets authority.profile_id=str(home), while Projects
+    # rows store the canonical profile name ("alpha").
+    production_profile_id = str(profile_home)
+    profile_name = pdb.shared_projects_root(Path(production_profile_id))[1]
+    assert production_profile_id != profile_name
+    assert profile_name == "alpha"
+    assert kb.project_board_for_path(
+        str(repo), home=profile_home, profile=profile_name,
+    ) == "alpha-workspace-board"
+\n

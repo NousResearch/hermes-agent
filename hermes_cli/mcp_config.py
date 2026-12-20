@@ -348,6 +348,62 @@ def _save_bearer_auth_token(name: str, token: str) -> dict[str, str]:
     return _bearer_auth_headers(name)
 
 
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
+
+def _parse_header_assignments(raw_headers: Optional[list[str]]) -> dict[str, str]:
+    """Parse repeated ``--header "Name: value"`` strings into a header dict.
+
+    ``hermes mcp add --auth header`` only knows ``Authorization: Bearer <token>``; servers that want
+    another header name (``X-Workspace-slug``, ``X-API-Key``) or several headers need this. (#30320)
+    """
+    parsed: dict[str, str] = {}
+    seen: set[str] = set()
+    for item in raw_headers or []:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        if ":" not in text:
+            raise ValueError(f"Invalid --header value '{text}' (expected 'Name: value')")
+        header, value = text.split(":", 1)
+        header, value = header.strip(), value.strip()
+        if not _HEADER_NAME_RE.match(header):
+            raise ValueError(f"Invalid --header name '{header}'")
+        if not value:
+            raise ValueError(f"Invalid --header value for '{header}' (empty value)")
+        if "\r" in value or "\n" in value:
+            raise ValueError(f"Invalid --header value for '{header}' (line break)")
+        if header.lower() in seen:
+            raise ValueError(f"Duplicate --header '{header}'")
+        seen.add(header.lower())
+        parsed[header] = value
+    return parsed
+
+
+def _has_authorization_header(headers: Mapping[str, Any]) -> bool:
+    return any(str(key).lower() == "authorization" for key in headers)
+
+
+def _store_header_secrets(name: str, headers: dict[str, str]) -> dict[str, str]:
+    """Header dict for config.yaml: a credential header's literal value moves to ``.env``.
+
+    Credential-shaped headers (Authorization, API-key style, Cookie) keep only a ``${MCP_<NAME>_<HEADER>}``
+    reference in ``config.yaml``, like the bearer flow; a value that is already only ``${VAR}``
+    references and every non-credential header (``X-Workspace-slug``) is stored as given.
+    """
+    credential = re.compile(rf"^(?:{_credential_header_names()}|Cookie)$", re.IGNORECASE)
+    prefix = _env_key_for_server(name)[: -len("_API_KEY")]
+    out: dict[str, str] = {}
+    for header, value in headers.items():
+        if not credential.match(header) or _header_value_is_only_env_refs(value):
+            out[header] = value
+            continue
+        env_key = f"{prefix}_{re.sub(r'[^A-Za-z0-9_]', '_', header.upper()).strip('_')}"
+        save_env_value(env_key, value)
+        out[header] = f"${{{env_key}}}"
+    return out
+
+
 def _parse_env_assignments(raw_env: Optional[list[str]]) -> dict[str, str]:
     """Parse ``KEY=VALUE`` strings from CLI args into an env dict."""
     parsed: dict[str, str] = {}
@@ -886,17 +942,19 @@ def _configure_http_auth(
         return True
 
     _info(f"Connecting to {url}")
+    if _has_authorization_header(server_config.get("headers") or {}):
+        return True  # --header already supplies the credential
     needs_auth = _confirm("Does this server require authentication?", default=True)
     if needs_auth and (auth_type == "header" or not auth_type):
         env_key = _env_key_for_server(name)
         if get_env_value(env_key):
             _success(f"{env_key}: already configured")
-            server_config["headers"] = _bearer_auth_headers(name)
+            server_config.setdefault("headers", {}).update(_bearer_auth_headers(name))
         else:
             from hermes_cli.cli_output import prompt
             api_key = prompt("API key / Bearer token", default="", password=True)
             if api_key:
-                server_config["headers"] = _save_bearer_auth_token(name, api_key)
+                server_config.setdefault("headers", {}).update(_save_bearer_auth_token(name, api_key))
                 _success(f"Saved to {display_hermes_home()}/.env as {env_key}")
     return True
 
@@ -978,6 +1036,7 @@ def cmd_mcp_add(args):
     server_config: dict[str, Any] = {}
     try:
         explicit_env = _parse_env_assignments(getattr(args, "env", None))
+        explicit_headers = _parse_header_assignments(getattr(args, "header", None))
         url, command, cmd_args, _preset_applied = _apply_mcp_preset(
             name, preset_name=getattr(args, "preset", None), url=url, command=command,
             cmd_args=list(cmd_args), server_config=server_config)
@@ -987,6 +1046,9 @@ def cmd_mcp_add(args):
 
     if url and explicit_env:
         _error("--env is only supported for stdio MCP servers (--command or stdio presets)")
+        return
+    if explicit_headers and not url:
+        _error("--header is only supported for HTTP MCP servers (--url)")
         return
     if not url and not command:
         _error("Must specify --url <endpoint>, --command <cmd>, or --preset <name>")
@@ -1010,6 +1072,8 @@ def cmd_mcp_add(args):
 
     if url:
         server_config["url"] = url
+        if explicit_headers:
+            server_config.setdefault("headers", {}).update(_store_header_secrets(name, explicit_headers))
     else:
         server_config["command"] = command
         if cmd_args:

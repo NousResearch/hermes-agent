@@ -48,6 +48,7 @@ export interface McpServersController extends McpDraft, PublishedProbes {
   removeServer: (name: string) => Promise<boolean>
   saveDoc: () => Promise<void>
   saving: boolean
+  serverToggleDisabled: boolean
   servers: McpServers
   setServerEnabled: (name: string, enabled: boolean) => Promise<void>
   setServerTools: (
@@ -90,6 +91,9 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     dataUpdatedAt: configUpdatedAt,
     errorUpdatedAt: configErroredAt
   })
+
+  // Without config, a local server and a plugin-only server cannot be distinguished.
+  const serverToggleDisabled = !config || configFailed || profilePending
 
   const [saving, setSaving] = useState(false)
 
@@ -282,15 +286,15 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   }
 
   const setServerEnabled = async (serverName: string, enabled: boolean) => {
+    if (serverToggleDisabled) {
+      return
+    }
+
     if (serverName in servers) {
       if ((await writeEntry(serverName, entry => withEnabled(entry, enabled))) && enabled) {
         void fleet.runProbe(serverName)
       }
 
-      return
-    }
-
-    if (profilePending) {
       return
     }
 
@@ -426,6 +430,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     runProbe: fleet.runProbe,
     saveDoc,
     saving,
+    serverToggleDisabled,
     servers,
     setServerEnabled,
     setServerTools,

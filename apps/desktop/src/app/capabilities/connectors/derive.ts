@@ -138,7 +138,7 @@ function localFact(server: LocalServerInput, state: ConnectorState): ConnectorFa
     : { count: server.toolsOn, key: 'toolsOn' }
 }
 
-export function localWay(server: LocalServerInput): ConnectorWayLocal {
+export function localWay(server: LocalServerInput, serverToggleDisabled?: boolean): ConnectorWayLocal {
   const status: LocalServerStatus = server.enabled ? server.status : 'off'
   const phase = LOCAL_PHASES[status]
 
@@ -150,6 +150,7 @@ export function localWay(server: LocalServerInput): ConnectorWayLocal {
     reason: phase.reason ? { key: phase.reason } : undefined,
     serverEnabled: server.enabled,
     serverName: server.name,
+    serverToggleDisabled,
     state: phase.state,
     target: server.target,
     toolsFilter: server.toolsFilter,
@@ -236,6 +237,7 @@ export function localServerName(card: ConnectorCardModel): string {
 export interface DeriveCardsInput {
   hosted: readonly HostedConnectorInput[]
   local: readonly LocalServerInput[]
+  serverToggleDisabled?: boolean
   titles?: Readonly<Record<string, string>>
 }
 
@@ -247,7 +249,12 @@ export const cardKey = (card: ConnectorCardModel): string =>
   card.ways.hosted === null ? localCardKey(card.slug) : hostedCardKey(card.slug)
 
 // A configured server is its own card, keyed by its config name, so a deep link can still address it.
-export function deriveCards({ hosted, local, titles = {} }: DeriveCardsInput): ConnectorCardModel[] {
+export function deriveCards({
+  hosted,
+  local,
+  serverToggleDisabled,
+  titles = {}
+}: DeriveCardsInput): ConnectorCardModel[] {
   const cards = new Map<string, ConnectorCardModel>()
 
   for (const row of hosted) {
@@ -270,7 +277,7 @@ export function deriveCards({ hosted, local, titles = {} }: DeriveCardsInput): C
         inCatalog: false,
         name: titles[server.name] ?? server.title ?? connectorTitle(server.name),
         slug: server.name,
-        ways: { hosted: null, local: localWay(server) }
+        ways: { hosted: null, local: localWay(server, serverToggleDisabled) }
       })
     )
   }

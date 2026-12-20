@@ -129,11 +129,20 @@ export function ConnectorsTab({
       ...deriveCards({
         hosted: forgetAbandoned(hosted.rows, new Set(abandoned)),
         local: servers,
+        serverToggleDisabled: mcp.serverToggleDisabled,
         titles: hosted.titles
       }),
       ...providerApps.cards.map(card => ({ ...card, description: connectionsCopy.provider.descriptions[card.slug] }))
     ],
-    [abandoned, connectionsCopy.provider.descriptions, hosted.rows, hosted.titles, providerApps.cards, servers]
+    [
+      abandoned,
+      connectionsCopy.provider.descriptions,
+      hosted.rows,
+      hosted.titles,
+      mcp.serverToggleDisabled,
+      providerApps.cards,
+      servers
+    ]
   )
 
   useEffect(startConnectorPersistence, [])

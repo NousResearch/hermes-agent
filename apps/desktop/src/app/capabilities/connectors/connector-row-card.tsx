@@ -158,6 +158,7 @@ function CardLane({
         <Switch
           aria-label={server.serverEnabled ? copy.turnServerOff(card.name) : copy.turnServerOn(card.name)}
           checked={server.serverEnabled ?? false}
+          disabled={server.serverToggleDisabled}
           onCheckedChange={onServerToggle}
           size="xs"
         />

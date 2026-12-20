@@ -20,12 +20,13 @@ const ssh = (id: string, remoteProfile?: string) => ({
   ...(remoteProfile ? { remoteProfile } : {})
 })
 
-it('lists a pinned source as one agent carrying the pinned profile metadata', () => {
+it('lists a pinned source as one agent with one route, carrying the pinned profile metadata', () => {
   const botMeta = { display_name: 'Bot A', ui_meta: { 'hermes-bots': { title: 'Bot A' } } }
+  const source = ssh('box', 'bot-a')
 
   const roster = buildAgentRoster([
     {
-      connection: ssh('box', 'bot-a'),
+      connection: source,
       profiles: ['default', 'bot-a'],
       profileMetadata: { default: { display_name: 'Root' }, 'bot-a': botMeta }
     }
@@ -42,19 +43,12 @@ it('lists a pinned source as one agent carrying the pinned profile metadata', ()
       profileMetadata: botMeta
     }
   ])
+  // Its only published route is its own, so no other row can alias onto its bot.
+  expect(buildRegistryProfileRoutes({ agents: roster, sources: [source] })).toEqual([
+    { connectionId: 'box', mode: 'remote', profile: 'default', targetProfile: 'bot-a' }
+  ])
   // An unreachable pinned source still contributes no rows.
   expect(buildAgentRoster([{ connection: ssh('box', 'bot-a'), profiles: null, error: 'unreachable' }])).toEqual([])
-})
-
-it('publishes one route for a pinned source, so no other row can alias onto its bot', () => {
-  const source = ssh('box', 'bot-a')
-
-  const routes = buildRegistryProfileRoutes({
-    agents: buildAgentRoster([{ connection: source, profiles: ['default', 'bot-a'] }]),
-    sources: [source]
-  })
-
-  expect(routes).toEqual([{ connectionId: 'box', mode: 'remote', profile: 'default', targetProfile: 'bot-a' }])
 })
 
 it('collapses same-install rows by the profile the backend serves', () => {

@@ -34,6 +34,63 @@ test('validate-only admits real prepared inputs without launching tools and reje
   }
 })
 
+test('unsigned Windows dir builds remove stale staged winCodeSign while signed and non-Windows builds keep it', async () => {
+  const source = path.resolve(import.meta.dirname, '../../..')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'builder-staged-tools-'))
+  try {
+    const electron = path.join(root, 'electron')
+    fs.mkdirSync(electron)
+    fs.writeFileSync(path.join(electron, 'version'), 'v44.12.1')
+    const nativeDeps = path.join(root, 'native')
+    fs.mkdirSync(path.join(nativeDeps, 'node-pty'), { recursive: true })
+    fs.writeFileSync(path.join(nativeDeps, 'node-pty/package.json'), '{}')
+    recordNativeInputs({ source, out: nativeDeps, platform: 'win32', arch: 'x64' })
+    const preparedToolsDir = path.join(root, 'staged-tools')
+    const stagedKit = path.join(preparedToolsDir, 'winCodeSign')
+    fs.mkdirSync(stagedKit, { recursive: true })
+    fs.writeFileSync(path.join(stagedKit, 'signtool.exe'), 'stale')
+
+    const unsignedManifest = await publishPackagingInputs({
+      source, out: root, target: 'win32-x64', formats: ['dir'], electron, toolsets: {},
+    })
+    /** @type {Array<{ args: string[], env: NodeJS.ProcessEnv }>} */
+    const calls = []
+    const spawn = (_node, args, options) => { calls.push({ args, env: options.env }); return { status: 0 } }
+    assert.equal(runElectronBuilder(['--prepared', unsignedManifest, '--native-deps', nativeDeps, '--win', '--x64', '--dir'],
+      { spawn, preparedToolsDir }), 0)
+    assert.equal(fs.existsSync(stagedKit), false)
+    assert.equal(calls[0].args.some(arg => arg.startsWith('-c.toolsets.winCodeSign.url=')), false)
+    assert.equal(calls[0].env.DOTNET_ROOT, process.env.DOTNET_ROOT)
+
+    const kitSrc = path.join(root, 'kit-src')
+    const dotnetRoot = path.join(root, 'dotnet')
+    fs.mkdirSync(kitSrc)
+    fs.writeFileSync(path.join(kitSrc, 'signtool.exe'), 'fresh')
+    fs.mkdirSync(dotnetRoot)
+    const signedManifest = await publishPackagingInputs({
+      source, out: root, target: 'win32-x64', formats: ['dir'], electron, toolsets: { winCodeSign: kitSrc },
+      windows: { makeappx: 'makeappx.exe', signtool: 'signtool.exe', dlib: null, dotnetRoot },
+    })
+    assert.equal(runElectronBuilder(['--prepared', signedManifest, '--native-deps', nativeDeps, '--win', '--x64', '--dir'],
+      { spawn, preparedToolsDir }), 0)
+    assert.equal(fs.readFileSync(path.join(stagedKit, 'signtool.exe'), 'utf8'), 'fresh')
+    assert.equal(calls[1].env.DOTNET_ROOT, dotnetRoot)
+
+    const linuxNative = path.join(root, 'native-linux')
+    fs.mkdirSync(path.join(linuxNative, 'node-pty'), { recursive: true })
+    fs.writeFileSync(path.join(linuxNative, 'node-pty/package.json'), '{}')
+    recordNativeInputs({ source, out: linuxNative, platform: 'linux', arch: 'x64' })
+    const linuxManifest = await publishPackagingInputs({
+      source, out: root, target: 'linux-x64', formats: ['dir'], electron, toolsets: {},
+    })
+    assert.equal(runElectronBuilder(['--prepared', linuxManifest, '--native-deps', linuxNative, '--linux', '--x64', '--dir'],
+      { spawn, preparedToolsDir }), 0)
+    assert.equal(fs.readFileSync(path.join(stagedKit, 'signtool.exe'), 'utf8'), 'fresh')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('source multiarch prepares isolated native and packaging inputs before each strict invocation', () => {
   const calls = []
   const spawn = (_node, args) => { calls.push(args); return { status: 0 } }

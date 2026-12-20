@@ -61,8 +61,16 @@ test('prepared inputs are path-bound and reject changed or missing bytes without
   assert.throws(() => prepared.readPackagingInputs(manifest, inputs.source, 'linux-x64'), /run preparation again/i)
 })
 
-// Windows dir preparation still acquires the signing kit (winCodeSign), so only POSIX skips every download.
-test.runIf(process.platform !== 'win32')('an unpacked build prepares from the lock-pinned install with every release host unreachable', async () => {
+/** @param {NodeJS.ProcessEnv} base @returns {NodeJS.ProcessEnv} */
+function unsignedEnv(base = process.env) {
+  const env = { ...base }
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('AZURE_SIGN_') || key === 'CSC_LINK' || key === 'WIN_CSC_LINK') delete env[key]
+  }
+  return env
+}
+
+test('an unpacked build prepares from the lock-pinned install with every release host unreachable', async () => {
   const source = path.resolve(import.meta.dirname, '../../..')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prepared-dir-offline-'))
   roots.push(root)
@@ -74,25 +82,97 @@ test.runIf(process.platform !== 'win32')('an unpacked build prepares from the lo
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(undefined)))
   const mirror = `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}/`
-  try {
-    const out = path.join(root, 'packager')
+  const runPrepare = (out, extraArgs = []) => new Promise((resolveRun, rejectRun) => {
     const child = spawn(process.execPath, [path.join(import.meta.dirname, 'prepare-packaging-tools.mjs'),
-      '--source', source, '--out', out, '--cache', path.join(root, 'cache'), '--format', 'dir'], {
-      env: { ...process.env, ELECTRON_BUILDER_BINARIES_MIRROR: mirror, ELECTRON_BUILDER_DANGEROUSLY_ALLOW_HTTP: 'true',
+      '--source', source, '--out', out, '--cache', path.join(root, 'cache'), '--format', 'dir', ...extraArgs], {
+      env: { ...unsignedEnv(), ELECTRON_BUILDER_BINARIES_MIRROR: mirror, ELECTRON_BUILDER_DANGEROUSLY_ALLOW_HTTP: 'true',
         ELECTRON_MIRROR: mirror, HTTPS_PROXY: mirror, HTTP_PROXY: mirror, NO_PROXY: '' },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let stderr = ''
     child.stderr.on('data', chunk => { stderr += chunk })
-    const status = await new Promise(resolve => child.on('close', resolve))
-    assert.equal(status, 0, stderr)
+    child.on('error', rejectRun)
+    child.on('close', status => resolveRun({ status, stderr }))
+  })
+  try {
+    const out = path.join(root, 'packager')
+    if (process.platform === 'win32') {
+      fs.mkdirSync(path.join(out, 'winCodeSign'), { recursive: true })
+      fs.mkdirSync(path.join(out, 'dotnet'), { recursive: true })
+    }
+    const first = await runPrepare(out)
+    assert.equal(first.status, 0, first.stderr)
     assert.deepEqual(requests, [])
-    const inputs = prepared.readPackagingInputs(path.join(out, 'prepared.json'), source)
+    if (process.platform === 'win32') {
+      assert.equal(fs.existsSync(path.join(out, 'winCodeSign')), false)
+      assert.equal(fs.existsSync(path.join(out, 'dotnet')), false)
+    }
+    const manifestPath = path.join(out, 'prepared.json')
+    const inputs = prepared.readPackagingInputs(manifestPath, source)
     assert.deepEqual(inputs.toolsets, {})
-    assert.ok(fs.statSync(inputs.electron).isDirectory())
+    assert.equal(inputs.windows, null)
+    assert.ok(fs.lstatSync(inputs.electron).isDirectory())
+
+    const versionFile = path.join(inputs.electron, 'version')
+    const before = fs.statSync(versionFile)
+    const synced = await runPrepare(out)
+    assert.equal(synced.status, 0, synced.stderr)
+    assert.deepEqual(requests, [])
+    assert.equal(fs.statSync(versionFile).ino, before.ino)
+    assert.equal(fs.statSync(versionFile).mtimeMs, before.mtimeMs)
+    assert.equal(prepared.readPackagingInputs(manifestPath, source).electron, inputs.electron)
+
+    const originalVersion = fs.readFileSync(versionFile, 'utf8')
+    fs.writeFileSync(versionFile, 'tampered')
+    const repaired = await runPrepare(out)
+    assert.equal(repaired.status, 0, repaired.stderr)
+    assert.equal(fs.readFileSync(versionFile, 'utf8'), originalVersion)
   } finally {
     await new Promise(resolve => server.close(resolve))
   }
+})
+
+test('unpacked win32 dir manifests admit without Windows signing tools while packaged win32 formats still require them', async () => {
+  const inputs = fixture()
+  const dirManifest = await prepared.publishPackagingInputs({
+    source: inputs.source, out: inputs.out, target: 'win32-x64', formats: ['dir'],
+    electron: inputs.electron, toolsets: {},
+  })
+  const admitted = prepared.readPackagingInputs(dirManifest, inputs.source, 'win32-x64')
+  assert.deepEqual(admitted.toolsets, {})
+  assert.equal(admitted.windows, null)
+
+  const msixManifest = await prepared.publishPackagingInputs({
+    source: inputs.source, out: inputs.out, target: 'win32-x64', formats: ['msix'],
+    electron: inputs.electron, toolsets: { sevenZip: inputs.sevenZip, icons: inputs.icons },
+  })
+  assert.throws(() => prepared.readPackagingInputs(msixManifest, inputs.source, 'win32-x64'), /Missing Windows tool selection/)
+
+  const dotnet = path.join(inputs.out, 'dotnet')
+  const winCodeSign = path.join(inputs.out, 'winCodeSign')
+  fs.mkdirSync(dotnet, { recursive: true })
+  fs.mkdirSync(winCodeSign, { recursive: true })
+  fs.writeFileSync(path.join(dotnet, 'dotnet.exe'), 'runtime fixture')
+  const partialWindows = await prepared.publishPackagingInputs({
+    source: inputs.source, out: inputs.out, target: 'win32-x64', formats: ['dir'],
+    electron: inputs.electron, toolsets: {},
+    windows: { makeappx: 'makeappx.exe', signtool: 'signtool.exe', dlib: null, dotnetRoot: dotnet },
+  })
+  assert.throws(() => prepared.readPackagingInputs(partialWindows, inputs.source, 'win32-x64'), /Missing Windows tool selection/)
+
+  const withWindows = await prepared.publishPackagingInputs({
+    source: inputs.source, out: inputs.out, target: 'win32-x64', formats: ['dir'],
+    electron: inputs.electron, toolsets: { winCodeSign },
+    windows: { makeappx: 'makeappx.exe', signtool: 'signtool.exe', dlib: null, dotnetRoot: dotnet },
+  })
+  fs.writeFileSync(path.join(dotnet, 'dotnet.exe'), 'corrupt')
+  assert.throws(() => prepared.readPackagingInputs(withWindows, inputs.source, 'win32-x64'), /Missing or changed packaging input/)
+
+  const emptyFormats = await prepared.publishPackagingInputs({
+    source: inputs.source, out: inputs.out, target: 'win32-x64', formats: [],
+    electron: inputs.electron, toolsets: {},
+  })
+  assert.throws(() => prepared.readPackagingInputs(emptyFormats, inputs.source, 'win32-x64'), /Stale or foreign packaging inputs/)
 })
 
 test('packaged formats still require the archive and icon tools', async () => {

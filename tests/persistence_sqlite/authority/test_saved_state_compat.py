@@ -22,7 +22,11 @@ from tests.persistence_sqlite.conftest import store_for
 
 _ADMISSION = ("INSERT INTO session_admissions(admission_id, request_id, principal_id, target_session_id, lineage_json, "
               "payload_json, payload_digest, intent, status) VALUES(?, ?, 'p-1', 's-1', '[]', '{}', 'd', 'queue', 'queued')")
-_NEWER_STAMP = json.dumps({"version": "state-36+future", "schema_version": 36,
+# The "newer build" premise must hold at any SCHEMA_VERSION: derive the stamp from the running
+# release so a schema bump in this build never makes the stamp stale (it was pinned to 36 while
+# this build was at 35, and a PR landing schema 36 made source == target -> UNVERIFIED, not DOWNGRADE).
+_NEWER_SCHEMA = running_release().schema_version + 1
+_NEWER_STAMP = json.dumps({"version": f"state-{_NEWER_SCHEMA}+future", "schema_version": _NEWER_SCHEMA,
                            "features": sorted(STATE_FEATURES | {"detached_worker_hold"})})
 
 

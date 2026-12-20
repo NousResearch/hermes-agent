@@ -111,22 +111,36 @@ def test_approving_staged_background_write_still_scans(skills, monkeypatch):
     assert not (skills / "bg-skill" / "SKILL.md").exists()
 
 
-@pytest.mark.parametrize("origin", [BACKGROUND_REVIEW, "foreground"])
-def test_approved_consolidation_forwards_only_curator_jobs(skills, monkeypatch, origin):
+@pytest.mark.parametrize("origin, fail", [(BACKGROUND_REVIEW, False), (BACKGROUND_REVIEW, True),
+                                           ("foreground", False)])
+def test_approved_consolidation_forwards_only_curator_jobs(skills, monkeypatch, origin, fail):
     from approval import write_approval as wa
+    from cron import jobs
     from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.skill_usage import record_created
 
     _seed(skills)
-    calls = []
-    monkeypatch.setattr("cron.jobs.rewrite_skill_refs", lambda **kw: calls.append(kw))
-    payload = {"action": "delete", "name": "bg-skill", "absorbed_into": "guide"}
-    record = wa.stage_write(wa.SKILLS, payload, summary="merge", origin=origin)
-    approve = ["approve", record["id"]]
+    record_created("bg-skill", agent_created=True)
+    job_id = jobs.create_job(prompt="Check.", schedule="every 4h", skills=["bg-skill", "other", "guide"])["id"]
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"skills": {"write_approval": True}})
+    with _origin(origin):
+        proposal = _dispatch({"operations": [{"action": "delete", "name": "bg-skill", "absorbed_into": "guide"}]})
+    approve = ["approve", proposal["pending_id"]]
     assert handle_pending_subcommand(wa.SKILLS, approve).startswith("Approved 0")
-    assert not calls
-    assert _dispatch({"action": "create", "name": "guide", "content": VALID_SKILL_CONTENT})["success"]
-    assert handle_pending_subcommand(wa.SKILLS, approve).startswith("Approved 1")
-    assert calls == ([{"consolidated": {"bg-skill": "guide"}}] if origin == BACKGROUND_REVIEW else [])
+    assert jobs.get_job(job_id)["skill"] == "bg-skill"
+    guide = skills / "guide"
+    guide.mkdir()
+    (guide / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    if fail:
+        def fail_save(*args, **kwargs):
+            raise OSError("unavailable")
+        monkeypatch.setattr(jobs, "save_jobs", fail_save)
+    message = handle_pending_subcommand(wa.SKILLS, approve)
+    assert message.startswith("Approved 1") and not wa.get_pending(wa.SKILLS, proposal["pending_id"])
+    assert ("Check scheduled jobs" in message) == fail
+    job = jobs.get_job(job_id)
+    expected = ["guide", "other"] if origin == BACKGROUND_REVIEW and not fail else ["bg-skill", "other", "guide"]
+    assert job["skills"] == expected and job["skill"] == expected[0]
 
 
 def _seed_flagged(skills):

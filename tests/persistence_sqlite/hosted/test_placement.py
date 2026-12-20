@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import pytest
 
+import logging
 import sqlite3
 from pathlib import Path
 
 from persistence import PermanentStoreError, ProfileScope, StoreUnavailable
+from persistence.gateway.hosted_rooms import RoomConflictError
 from persistence.sqlite import SQLiteBackend, _registry
+from persistence.sqlite.gateway import _hosted_rooms_legacy_import as _legacy_import
 from tests.persistence_sqlite.hosted.conftest import NOW, dump, tables
 
 
@@ -137,6 +140,135 @@ def test_a_profile_state_db_never_imports(backend, scopes, root):
     store = backend.open(scopes["a"])
     assert store.hosted_rooms.list_rooms(placement="profile", include_disbanded=True) == []
     assert "hosted_room_legacy_imports" not in tables(scopes["a"].profile_dir / "state.db")
+
+
+LIVE_NAME_INDEX = "idx_hosted_rooms_live_name"
+
+
+def _indexes(path: Path) -> set[str]:
+    with sqlite3.connect(path) as conn:
+        return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+
+
+def test_a_source_holding_live_name_twins_imports_whole(scopes, root, caplog):
+    # A guard that costs the store its rooms on upgrade is worse than the drift it prevents: a
+    # #140805-family source comes across whole and earns the deferred index, not an empty list.
+    # The source's duplicate live names are landed out of band, as drift would be -- the verbs of
+    # a guarded store will not mint them.
+    stores = {scope.hermes_home_key: scope.profile_dir / "state.db" for scope in scopes.values()}
+    first = SQLiteBackend(stores)
+    try:
+        rooms = first.open(scopes["root"]).hosted_rooms
+        rooms.create_room(placement="profile", room_id="kept", name="Lounge", members=MEMBERS,
+                          authority_gateway_id="gw", now=NOW - 90)
+        with sqlite3.connect(scopes["root"].profile_dir / "state.db") as conn, conn:
+            conn.execute(f"DROP INDEX {LIVE_NAME_INDEX}")
+            conn.execute(
+                "INSERT INTO hosted_rooms (room_id, name, members_json, authority_gateway_id, authority_epoch,"
+                " next_seq, event_bytes, revision, created_at, updated_at, disbanded_at)"
+                " VALUES ('twin', 'Lounge', '[]', 'gw', 1, 1, 0, 1, ?, ?, NULL)", (NOW - 80, NOW - 80))
+        rooms.create_room(placement="profile", room_id="kitchen", name="Kitchen", members=MEMBERS,
+                          authority_gateway_id="gw", now=NOW - 70)
+    finally:
+        first.close()
+        _registry.close_all()
+
+    shared = root / "shared-state.db"
+    second = SQLiteBackend(stores)
+    try:
+        hosted = second.open(scopes["a"]).hosted_rooms
+        with caplog.at_level(logging.WARNING, logger="hermes_state"):
+            # All three rooms came across -- the guard yielded to the twins, not the other rooms.
+            assert {room["room_id"] for room in hosted.list_rooms(placement="shared")} == {"kept", "twin", "kitchen"}
+        assert LIVE_NAME_INDEX not in _indexes(shared)
+        # The imported store is the deferred shape: warned once (the drifted source file holds
+        # twins too and earns its own warning on its own verbs), fresh twins refused at the verb...
+        warnings = [record.getMessage() for record in caplog.records
+                    if record.levelno >= logging.WARNING and str(shared) in record.getMessage()]
+        assert len(warnings) == 1 and LIVE_NAME_INDEX in warnings[0]
+        with pytest.raises(RoomConflictError, match="a live room with this name already exists"):
+            hosted.create_room(placement="shared", room_id="taker", name="Lounge", members=MEMBERS,
+                               authority_gateway_id="gw", now=NOW)
+        # ...and self-healing once the operator disbands a twin: the next room verb builds the index.
+        hosted.disband_room(placement="shared", room_id="twin", expected_gateway_id="gw", expected_epoch=1,
+                            now=NOW + 1.0)
+        assert {room["room_id"] for room in hosted.list_rooms(placement="shared")} == {"kept", "kitchen"}
+        assert LIVE_NAME_INDEX in _indexes(shared)
+    finally:
+        second.close()
+        _registry.close_all()
+
+
+def test_a_source_colliding_with_a_room_the_target_already_holds_imports_whole(scopes, root, caplog):
+    # The collision can sit on either side and neither store holds twins: the shared store earned a
+    # room of the name while the import was still retrying (its source damaged on the first starts
+    # -- a file the store says it will retry on the next start), and the pre-isolation source holds
+    # its own room of that name. The copy must still yield the guard, not the data: every room
+    # across, the index deferred, fresh twins refused until the pair clears -- on either side.
+    stores = {scope.hermes_home_key: scope.profile_dir / "state.db" for scope in scopes.values()}
+    source, shared = root / "state.db", root / "shared-state.db"
+
+    # The pre-isolation source, holding its own 'Lounge' plus two more rooms.
+    first = SQLiteBackend(stores)
+    try:
+        rooms = first.open(scopes["root"]).hosted_rooms
+        rooms.create_room(placement="profile", room_id="old-lounge", name="Lounge", members=MEMBERS,
+                          authority_gateway_id="gw", now=NOW - 80)
+        rooms.create_room(placement="profile", room_id="kitchen", name="Kitchen", members=MEMBERS,
+                          authority_gateway_id="gw", now=NOW - 70)
+        rooms.create_room(placement="profile", room_id="study", name="Study", members=MEMBERS,
+                          authority_gateway_id="gw", now=NOW - 60)
+    finally:
+        first.close()
+        _registry.close_all()
+    intact = source.read_bytes()
+    for sidecar in ("state.db-wal", "state.db-shm"):
+        source.with_name(sidecar).unlink(missing_ok=True)
+    source.write_bytes(b"this is not a database file")
+
+    # Start 1: the source cannot be read, so the import gives up for the process and says it will
+    # retry -- and the user makes a room of the name in the shared store.
+    second = SQLiteBackend(stores)
+    try:
+        hosted = second.open(scopes["a"]).hosted_rooms
+        hosted.create_room(placement="shared", room_id="new-lounge", name="Lounge", members=MEMBERS,
+                           authority_gateway_id="gw", now=NOW - 90)
+    finally:
+        second.close()
+        _registry.close_all()
+    assert source in _legacy_import._failed_sources  # the give-up memo, as designed
+
+    # Start 2: the readable source is back and the process-wide give-up memo retires, as it does on
+    # a real restart; the import runs again -- now against a store that already holds the name.
+    source.write_bytes(intact)
+    _legacy_import._failed_sources.clear()
+    third = SQLiteBackend(stores)
+    try:
+        hosted = third.open(scopes["a"]).hosted_rooms
+        with caplog.at_level(logging.WARNING, logger="hermes_state"):
+            # Every room came across -- the held name yielded, it did not take the room list down.
+            assert {room["room_id"] for room in hosted.list_rooms(placement="shared")} == {
+                "new-lounge", "old-lounge", "kitchen", "study"}
+        assert LIVE_NAME_INDEX not in _indexes(shared)
+        with pytest.raises(RoomConflictError, match="a live room with this name already exists"):
+            hosted.create_room(placement="shared", room_id="taker", name="Lounge", members=MEMBERS,
+                               authority_gateway_id="gw", now=NOW)
+        # The merged store is the deferred shape: warned once -- the first probe that sees the
+        # deferral is the next room verb, the import's own open answers the list from a plain read
+        # connection (the give-up on the damaged start named the source, not this store) -- fresh
+        # twins refused at the verb...
+        warnings = [record.getMessage() for record in caplog.records
+                    if record.levelno >= logging.WARNING and str(shared) in record.getMessage()]
+        assert len(warnings) == 1 and LIVE_NAME_INDEX in warnings[0]
+        # ...and self-healing once the operator disbands one side of the collision.
+        hosted.disband_room(placement="shared", room_id="old-lounge", expected_gateway_id="gw",
+                            expected_epoch=1, now=NOW + 1.0)
+        assert {room["room_id"] for room in hosted.list_rooms(placement="shared")} == {
+            "new-lounge", "kitchen", "study"}
+        assert LIVE_NAME_INDEX in _indexes(shared)
+    finally:
+        third.close()
+        _registry.close_all()
 
 
 def _read_only(*scopes: ProfileScope) -> SQLiteBackend:

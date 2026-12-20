@@ -184,6 +184,8 @@ class SQLiteHostedRoomReplicaRepository:
                 raise RoomConflictError("room_id already exists in the local authoritative store")
             if conn.execute("SELECT 1 FROM hosted_room_retired_ids WHERE room_id=?", (room_id,)).fetchone():
                 raise RoomConflictError("room_id belongs to a disbanded room")
+            if conn.execute("SELECT 1 FROM hosted_rooms WHERE name=? AND disbanded_at IS NULL", (replica["name"],)).fetchone():
+                raise RoomConflictError("a live room with this name already exists")
             previous_gateway, previous_epoch = str(replica["authority_gateway_id"]), int(replica["authority_epoch"])
             target_epoch, claim_seq = previous_epoch + 1, int(replica["last_seq"]) + 1
             claim = _control_event("claimed", target_epoch, {

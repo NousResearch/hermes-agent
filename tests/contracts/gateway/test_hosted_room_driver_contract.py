@@ -32,8 +32,8 @@ MEMBERS = [{"member_id": "m1", "profile": "p1"}]
 ROOM = "room"
 
 
-def _room(store, *, placement: str = "profile", room_id: str = ROOM, owner: HostedOwnerClaim | None = None, now: float = 100.0):
-    return store.hosted_rooms.create_room(placement=placement, room_id=room_id, name="Room", members=MEMBERS, authority_gateway_id="gw", owner=owner, now=now)
+def _room(store, *, placement: str = "profile", room_id: str = ROOM, owner: HostedOwnerClaim | None = None, now: float = 100.0, name: str = "Room"):
+    return store.hosted_rooms.create_room(placement=placement, room_id=room_id, name=name, members=MEMBERS, authority_gateway_id="gw", owner=owner, now=now)
 
 
 def _identity(n: int = 1, room_id: str = ROOM) -> HostedTaskIdentity:
@@ -394,7 +394,7 @@ def test_room_change_rows_sign_each_live_room_and_leave_disbanded_rooms_out(back
     # CONTRACT: a placement holding no rooms answers no rows.
     assert dict(driver.room_change_rows(placement="profile")) == {}
     _room(store)
-    _room(store, room_id="gone")
+    _room(store, room_id="gone", name="Gone")
     lease = _lease(store)
     _admit(store, 1)
     _admit(store, 2, seq=2)

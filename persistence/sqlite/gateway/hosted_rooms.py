@@ -641,7 +641,9 @@ class SQLiteHostedRoomRepository:
 
     # ── writes on the placement's file ──────────────────────────────────────
 
-    # Creates a room or replays an identical one, adopting a room whose authority is ``legacy``; with ``owner``,
+    # Creates a room or replays an identical one, adopting a room whose authority is ``legacy``; a new room whose
+    # name another live room holds refuses ``RoomConflictError`` (the ``idx_hosted_rooms_live_name`` partial unique
+    # index backstops writes that skip the verb, once the store's history admits it); with ``owner``,
     # the owner claim commits in the same transaction.
     def create_room(self, *, placement: HostedPlacement, room_id: str, name: str, members: Sequence[Mapping[str, JsonValue]], authority_gateway_id: str, owner: HostedOwnerClaim | None = None, now: float | None = None) -> Mapping[str, JsonValue]:
         room_id = _room_id(room_id)
@@ -676,6 +678,8 @@ class SQLiteHostedRoomRepository:
             active = conn.execute("SELECT COUNT(*) FROM hosted_rooms WHERE disbanded_at IS NULL").fetchone()[0]
             if int(active) >= MAX_ACTIVE_ROOMS:
                 raise HostedRoomError("This host has too many active Group Chats. Delete one and try again.")
+            if conn.execute("SELECT 1 FROM hosted_rooms WHERE name=? AND disbanded_at IS NULL", (name,)).fetchone() is not None:
+                raise RoomConflictError("a live room with this name already exists")
             conn.execute(
                 f"""INSERT INTO hosted_rooms ({_ROOM_COLUMNS_WITH_BYTES})
                     VALUES (?, ?, ?, ?, 1, 1, 0, 1, ?, ?, NULL)""",
@@ -689,6 +693,8 @@ class SQLiteHostedRoomRepository:
             return self._files._hosted_write(placement, write, immediate=True)
 
     # Renames the room and logs ``room.renamed``; the same event id with the same name replays.
+    # A name another live room holds refuses ``RoomConflictError``, the same refusal as ``create_room``;
+    # the check reads the rows, not the index, so a store whose index is deferred refuses too.
     def rename_room(self, *, placement: HostedPlacement, room_id: str, event_id: str, name: str, now: float | None = None) -> Mapping[str, JsonValue]:
         now = _now(now)
         actor_json = _system_actor_json("room-control")
@@ -703,6 +709,9 @@ class SQLiteHostedRoomRepository:
                 if existing["kind"] != "room.renamed" or existing["payload_json"] != payload_json:
                     raise EventConflictError("event_id already exists with different immutable content")
                 return {**_room_from_row(room, idempotent=True), "event": _event_from_row(existing, idempotent=True)}
+            if conn.execute("SELECT 1 FROM hosted_rooms WHERE name=? AND disbanded_at IS NULL AND room_id<>?",
+                            (name, room_id)).fetchone() is not None:
+                raise RoomConflictError("a live room with this name already exists")
             seq = int(room["next_seq"])
             event_bytes = _prepare_event(conn, room, event_id, "room.renamed", actor_json, payload_json)
             # Rename updates the room row before inserting its event (order is load-bearing).

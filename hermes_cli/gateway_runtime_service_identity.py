@@ -14,7 +14,7 @@ import shlex
 import stat
 from typing import NoReturn
 
-from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX
+from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX, LauncherSpec
 
 
 SYSTEMD_IDENTITY_PROPERTIES = (
@@ -502,8 +502,7 @@ _ALLOWED_SPEC_ENV = frozenset({
 })
 
 
-def launcher_spec_identity(raw: bytes) -> tuple[str, list[str], str | None]:
-    """Validate a ``.launcher.json`` spec's ownership/policy and return ``(hermes_home, argv, requires)``."""
+def _verified_spec(raw: bytes) -> LauncherSpec:
     from hermes_cli.gateway_windows_launcher import parse_launcher_spec
 
     text = launcher_text(raw)
@@ -522,7 +521,25 @@ def launcher_spec_identity(raw: bytes) -> tuple[str, list[str], str | None]:
 
         if not is_own_gateway_alias(spec.requires):
             _unverified("the launcher requires a program that is not this install's gateway app execution alias")
+    return spec
+
+
+def launcher_spec_identity(raw: bytes) -> tuple[str, list[str], str | None]:
+    """Validate a ``.launcher.json`` spec's ownership/policy and return ``(hermes_home, argv, requires)``."""
+    spec = _verified_spec(raw)
     return spec.hermes_home, list(spec.argv), spec.requires
+
+
+def _preserved_source_launcher(script: Path, spec: LauncherSpec, *, store: bool) -> bool:
+    """Whether *script* is the exact ``gateway_windows_launcher.py`` under ``spec.pythonpath[0]``."""
+    if not store or not spec.pythonpath:
+        return False
+    root = _absolute(spec.pythonpath[0])
+    try:
+        expected = (root / "hermes_cli" / "gateway_windows_launcher.py").resolve()
+        return os.path.normcase(str(script)) == os.path.normcase(str(expected)) and script.is_file()
+    except OSError:
+        return False
 
 
 def _strip_outer_quotes(value: str) -> str:
@@ -583,7 +600,8 @@ def _verify_windows_exec_action(command_raw: str, args: str) -> tuple[str, list[
         spec = _absolute(match[2])
         if not spec.name.lower().endswith(LAUNCHER_SUFFIX):
             _unverified(f"the task runs {spec.name}, not a {LAUNCHER_SUFFIX} launcher")
-        configured, argv, requires = launcher_spec_identity(read_definition(spec))
+        parsed = _verified_spec(read_definition(spec))
+        configured, argv, requires = parsed.hermes_home, list(parsed.argv), parsed.requires
         launcher_py_matches = os.path.normcase(str(launcher_py)) == os.path.normcase(str(expected_py))
         command_matches = requires is None and _same_win_path(command, gui_python_for(argv[0]))
         if launcher_py_matches and command_matches:
@@ -591,7 +609,11 @@ def _verify_windows_exec_action(command_raw: str, args: str) -> tuple[str, list[
         command_stale = _needs_repair(command)
         if command_stale and (launcher_py_matches or _needs_repair(match[1])):
             return configured, argv, spec
-        if command_matches and is_packaged_program(match[1]):
+        # Store ensure falls back to unmanaged startup instead of running another install's task.
+        if command_matches and (
+            is_packaged_program(match[1])
+            or _preserved_source_launcher(launcher_py, parsed, store=is_packaged_program(gateway.get_python_path()))
+        ):
             return configured, argv, spec
         if not launcher_py_matches:
             _unverified("the task does not run this install's gateway_windows_launcher.py")

@@ -100,6 +100,36 @@ def _script_install(store, monkeypatch, tmp_path, python_exists=True):
     return name, gateway_windows.launcher_spec_path(cmd), str(script_python)
 
 
+def test_store_ensure_leaves_a_shared_source_task_to_its_owner(store, monkeypatch, tmp_path):
+    """Store ensure cold-starting against a shared home with a live source-install task must
+    fall back to unmanaged startup (None) without running or modifying the source task, while
+    still rejecting a task whose launcher script does not live under spec.pythonpath[0]."""
+    store.name, store.spec, python = _script_install(store, monkeypatch, tmp_path)
+    (tmp_path / "hermes-agent" / "venv" / "Scripts" / "pythonw.exe").touch()
+    with monkeypatch.context() as source:
+        from hermes_cli.gateway_windows_spec import launcher_script_path
+
+        source.setattr(gateway, "get_python_path", lambda: python)
+        real_launcher = launcher_script_path()
+        store.frozen_xml = gateway_windows._build_scheduled_task_xml(store.name, store.spec, "DESKTOP-1\\owner")
+        xml = _fake_schtasks(monkeypatch, task=store, use_frozen=True, allow_reregister=False)
+        assert service._windows(store.home, time.monotonic() + 5) is not None
+
+    before = store.spec.read_bytes()
+    monkeypatch.setattr(gateway, "PROJECT_ROOT", tmp_path / "store-payload" / "repo")
+    assert service._windows(store.home, time.monotonic() + 5) is None
+    assert store.spec.read_bytes() == before and xml[0] == store.frozen_xml
+
+    # A script outside spec.pythonpath[0] stays refused even under a Store install.
+    rogue = tmp_path / "rogue" / "gateway_windows_launcher.py"
+    rogue.parent.mkdir()
+    rogue.write_text("# rogue\n", encoding="utf-8")
+    assert real_launcher in store.frozen_xml
+    xml[0] = store.frozen_xml.replace(real_launcher, str(rogue))
+    with pytest.raises(service.RuntimeStartError):
+        service._windows(store.home, time.monotonic() + 5)
+
+
 @pytest.mark.parametrize("python_exists", [True, False])
 def test_a_store_install_leaves_a_script_install_s_launcher_alone(store, monkeypatch, tmp_path, python_exists):
     """Script install and Store app share one home: the script install's launcher is its own business."""

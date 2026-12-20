@@ -863,6 +863,8 @@ def _publish_success(action, name, result, *, file_path, absorbed_into, task_id,
             except Exception:
                 # The delete already committed; don't offer to apply it again.
                 logger.warning("Could not forward cron references for approved skill %s", name, exc_info=True)
+                result["cron_warning"] = (f"Check scheduled jobs: could not update skill references "
+                                          f"from '{name}' to '{destination}'.")
     # Curator telemetry: only the background review fork marks a skill agent-created
     # (foreground creates belong to the user). A recoverable curator archive keeps its
     # record as STATE_ARCHIVED (`hermes curator status`/`restore`); only a hard delete forgets.

@@ -107,6 +107,16 @@ def test_group_caller_cannot_select_another_profile(db, monkeypatch, config, ope
     assert (payload.get("success") is False) == (not opens_profile)
 
 
+@pytest.mark.parametrize("current, expected", [
+    ("bob_now", {"bob_group"}),  # a group caller stays scoped to its own sessions
+    (None, {"alice_group", "bob_group", "anon_group", "alice_dm", "bob_dm"}),  # CLI keeps today's recall
+])
+def test_unparseable_config_does_not_reopen_shared_group_recall(db, current, expected):
+    _set_config(SENDER + "  recall_operators: [unterminated\n")
+    assert _found(session_search(query="budget", limit=10, db=db, current_session_id=current,
+                                 persistence=db)) == expected
+
+
 def test_browse_hides_an_out_of_scope_compression_root_title(db):
     # Bob's live tip continues a compressed root nobody is stored as the sender of.
     seed_session(db, "anon_root", "telegram", title="alice launch codename", end_reason="compression", **GROUP)

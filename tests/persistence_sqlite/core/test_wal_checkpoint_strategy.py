@@ -99,18 +99,10 @@ class TestCloseUsesPassive:
 
     def test_close_uses_passive_mode(self, db):
         """close() checkpoints PASSIVE, never TRUNCATE."""
-        real_conn = db._conn
-        execute_calls = []
-
-        def tracking_execute(sql, *args, **kwargs):
-            execute_calls.append(sql)
-            return real_conn.execute(sql, *args, **kwargs)
-
-        mock_conn = MagicMock()
-        mock_conn.execute.side_effect = tracking_execute
-        db._conn = mock_conn
-
+        tracking = TrackingConnection(db._conn)
+        db._conn = tracking
         db.close()
+        execute_calls = tracking.execute_calls
 
         truncate_calls = [c for c in execute_calls if "wal_checkpoint(TRUNCATE)" in c]
         passive_calls = [c for c in execute_calls if "wal_checkpoint(PASSIVE)" in c]
@@ -125,7 +117,7 @@ class TestCloseUsesPassive:
         """close() is best-effort about the checkpoint: a failing PASSIVE at
         close must neither raise nor leave the handle open."""
         real_conn = db._conn
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(in_transaction=False)
         mock_conn.execute.side_effect = sqlite3.OperationalError("database is locked")
         db._conn = mock_conn
         try:
@@ -134,7 +126,16 @@ class TestCloseUsesPassive:
             real_conn.close()
 
         assert db._conn is None
+        mock_conn.execute.assert_any_call("PRAGMA wal_checkpoint(PASSIVE)")
         mock_conn.close.assert_called()
+
+    def test_close_skips_checkpoint_in_transaction(self, db):
+        tracking = TrackingConnection(db._conn)
+        db._conn = tracking
+        tracking.execute("BEGIN IMMEDIATE")
+        db.close()
+        assert not any("wal_checkpoint" in sql for sql in tracking.execute_calls)
+        assert db._conn is None
 
 
 

@@ -1590,14 +1590,15 @@ class StoreHolder:
                     "before restarting, then run `hermes sessions recover --source %s --inspect-only`.",
                     self.db_path, quarantine_reason, self.db_path,
                 )
-            elif not self.read_only and not generation_lost and not self._conn.in_transaction:  # PASSIVE, not TRUNCATE (see docstring)
+            elif not self.read_only and not generation_lost:  # PASSIVE, not TRUNCATE (see docstring)
                 try:
                     # Every cron run_agent opens+closes a transient store, so a TRUNCATE here fires
                     # a full WAL reset many times/hour, racing the gateway's long-lived writer on large
                     # WAL databases and tearing hot B-tree pages -- the #45383 corruption this class's
                     # own periodic checkpoint was already made PASSIVE to avoid. TRUNCATE belongs only
                     # on a sole-opener/quiescent connection.
-                    self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                    if not self._conn.in_transaction:
+                        self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 except Exception as exc:  # health: allow BLE001 -- a failed checkpoint at close is logged and the close goes on
                     logger.debug("WAL checkpoint (PASSIVE) at close failed: %s", exc)
             _lockguard.release(self._wal_lock_guard)  # before the close: see release()

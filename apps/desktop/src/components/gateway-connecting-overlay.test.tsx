@@ -102,7 +102,7 @@ describe('connecting overlay vs recovery surface', () => {
         fireEvent.click(screen.getByRole('button', { name: en.install.connectExistingTitle }))
         expect(screen.getByRole('button', { name: en.install.testConnection })).toBeTruthy()
         await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign in with Nous Portal' })) })
-        expect(screen.getByText('No cloud agents yet')).toBeTruthy()
+        expect(screen.getByText('No cloud machines yet')).toBeTruthy()
         expect(screen.queryByRole('button', { name: en.install.testConnection })).toBeNull()
         const toggle = screen.getByRole('button', { name: 'Switch account' })
         fireEvent.keyDown(toggle, { key: 'Enter' })

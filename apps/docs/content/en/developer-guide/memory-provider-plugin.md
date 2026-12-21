@@ -173,6 +173,18 @@ providers, change an existing Honcho session identity, or invalidate the cached
 system prompt. Provider initialization still receives the construction-time
 workspace; absent or empty cwd remains unpinned.
 
+## Session history
+
+Implement `bind_store(self, store: MemoryStore)` to receive a read-only session reader
+before `initialize` on a primary agent. Import `MemoryStore` from `agent.memory_provider`.
+`store.recent(20)` looks at the most recent 20 active rows of the current session and returns
+user and assistant text in chronological order. Each `MemoryMessage` has `role` and `text`.
+Tool output, structured content and display-only rows are excluded. The host applies the same
+redaction as for other memory callbacks. The limit must be between 1 and 100.
+
+The reader follows session switches. A missing store, a different profile or a closed
+manager yields no rows. Do not keep the reader across initializations.
+
 ## Required Methods
 
 ### Core Lifecycle
@@ -221,6 +233,23 @@ each operation's previous content reflects earlier operations in that batch.
 `old_text` is the caller's search text, not the identity of the changed entry.
 Older Hermes versions can omit `previous_content`. Providers that require exact
 identity should skip destructive mirroring when it is absent.
+
+An add whose entry is already in the store changes nothing and is not sent, so
+repeating the same write reaches your provider once. Staged (awaiting approval)
+and refused writes are never sent. `metadata["scope_version"]` is a content hash
+of the target's committed entries after the write: identical content has the
+same version in every process. A provider that consolidates in the background
+can record versions with `agent.memory_provider.CommittedScopeVersions`:
+
+```python
+self.versions.note(target, metadata["scope_version"])   # in on_memory_write
+examined = self.versions.pending()                       # before a review
+...                                                      # review those scopes
+self.versions.mark_examined(examined)                    # after it succeeds
+```
+
+`mark_examined` clears only the versions that review saw. A scope written again
+while the review ran stays pending for the next one.
 
 ### Oversized prefetch results
 

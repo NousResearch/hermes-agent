@@ -133,6 +133,7 @@ import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { createReconnectGate } from './reconnect-gate'
 import { redialMovedProfile } from './redial-moved-profile'
+import { restoreSameBackendTranscript, snapshotOpenChat } from './same-backend-transcript'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
 import { useLauncherTransitions } from './use-launcher-transitions'
@@ -946,7 +947,8 @@ export function useGatewayBoot({
       }
 
       let switchToken: null | ReturnType<typeof beginGatewaySwitch> = null
-
+      const previousProfile = normalizeProfileKey($activeGatewayProfile.get())
+      const openChat = snapshotOpenChat()
       try {
         // Barrier up + machine-context reset + session wipe, in one synchronous
         // step — the shared commit point of every connection switch. Keep this
@@ -997,12 +999,14 @@ export function useGatewayBoot({
         // A connection apply re-homes the primary: resolve the profile it
         // serves there first so connection and profile publish as one pair.
         const profileLookup = lookupPrimaryProfile(conn)
-        const primaryProfile = await profileLookup.catch(() => normalizeProfileKey(primaryProfileOverride(conn)))
+        const resolvedProfile = await profileLookup.catch(() => null)
+        const primaryProfile = resolvedProfile ?? normalizeProfileKey(primaryProfileOverride(conn))
 
         if (!ownsSwitch()) {
           return
         }
 
+        restoreSameBackendTranscript(primaryConnection, conn, resolvedProfile === previousProfile, openChat)
         publish(conn)
         recordPrimaryConnection(conn, primaryProfile)
 
@@ -1666,11 +1670,8 @@ export function useGatewayBoot({
           first.budgetMs,
           'Timed out connecting to Hermes backend',
           onChange => $desktopBoot.subscribe(onChange),
-          () => {
-            const { phase } = $desktopBoot.get()
-
-            return phase === 'bootstrap.choice' || phase === 'backend.default-plugins'
-          },
+          () =>
+            $desktopBoot.get().phase === 'bootstrap.choice' || $desktopBoot.get().phase === 'backend.default-plugins',
           undefined,
           bootAbort.signal
         )

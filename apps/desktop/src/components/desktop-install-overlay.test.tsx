@@ -228,11 +228,11 @@ describe('DesktopInstallOverlay first-run setup', () => {
     const { cloud } = lightSetup()
     cloud.status.mockResolvedValue({ signedIn: true })
     fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
-    await screen.findByText('No cloud agents yet')
+    await screen.findByText('No cloud machines yet')
     fireEvent.focus(window)
     expect(cloud.discover).toHaveBeenCalledOnce()
     fireEvent.click(screen.getByText('Refresh agent list'))
-    await screen.findByText('No cloud agents yet')
+    await screen.findByText('No cloud machines yet')
     expect(cloud.discover).toHaveBeenCalledTimes(2)
     cloud.discover.mockResolvedValue({
       agents: [{ id: 'a', name: 'Atlas', dashboardUrl: 'https://atlas.example', status: 'running', dashboardGatewayState: 'active' }]
@@ -321,7 +321,7 @@ describe('DesktopInstallOverlay first-run setup', () => {
     expect(cloud.discover).not.toHaveBeenCalled()
     cloud.status.mockResolvedValue({ signedIn: true })
     fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
-    expect(await screen.findByText('No cloud agents yet')).toBeTruthy()
+    expect(await screen.findByText('No cloud machines yet')).toBeTruthy()
     expect(cloud.login).toHaveBeenCalledOnce()
     expect(desktop.openExternal).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText('Open portal'))

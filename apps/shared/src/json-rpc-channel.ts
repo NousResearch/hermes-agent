@@ -151,6 +151,8 @@ export interface JsonRpcRequestChannelOptions {
    * against a crashed client (clarify blocks 3600s).
    */
   onRequestHandlerError?: (error: Error, request: { id: string; method: string; params: ServerRequestParams }) => void
+  /** Called when `clientActivity` or `clientActivityConnection` flips to `true` after a handshake answer. */
+  onCapabilitiesChange?: () => void
   /** An error frame with no request id (the backend's `-32700` parse-error reply): the owner logs it. */
   onUncorrelatedError?: (error: JsonRpcGatewayError) => void
   requestIdPrefix?: string
@@ -332,6 +334,7 @@ export class JsonRpcRequestChannel {
     Omit<
       JsonRpcRequestChannelOptions,
       | 'helloHandshake'
+      | 'onCapabilitiesChange'
       | 'onEvent'
       | 'onHeartbeatFailure'
       | 'onRequestHandlerError'
@@ -344,6 +347,7 @@ export class JsonRpcRequestChannel {
     Pick<
       JsonRpcRequestChannelOptions,
       | 'helloHandshake'
+      | 'onCapabilitiesChange'
       | 'onEvent'
       | 'onHeartbeatFailure'
       | 'onRequestHandlerError'
@@ -363,6 +367,7 @@ export class JsonRpcRequestChannel {
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
       heartbeatLiveness: options.heartbeatLiveness ?? 'response',
       helloHandshake: options.helloHandshake,
+      onCapabilitiesChange: options.onCapabilitiesChange,
       onEvent: options.onEvent,
       onHeartbeatFailure: options.onHeartbeatFailure,
       onRequestHandlerError: options.onRequestHandlerError,
@@ -456,6 +461,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
     this.backendDeviceAllowlist = false
+    this.announcedTo = null
     this.capabilitiesReady = null
     this.rejectAllPending(error)
   }
@@ -842,6 +848,8 @@ export class JsonRpcRequestChannel {
 
   /** Record what the bound generation's backend may send / keeps (either handshake path's answer). */
   private adoptCapabilities(result?: Partial<ClientCapabilitiesResult> | null): void {
+    const hadClientActivity = this.backendClientActivity
+    const hadClientActivityConnection = this.backendClientActivityConnection
     this.backendCountsDeclines = result?.declines_not_shown === true
     this.backendClarifyBatch = result?.canonical_clarify_batch === true
     this.backendClientActivity = result?.client_activity === true
@@ -854,6 +862,13 @@ export class JsonRpcRequestChannel {
 
     if (this.backendDeviceBridge) {
       this.redeclareDevice()
+    }
+
+    if (
+      (!hadClientActivity && this.backendClientActivity) ||
+      (!hadClientActivityConnection && this.backendClientActivityConnection)
+    ) {
+      this.options.onCapabilitiesChange?.()
     }
   }
 
@@ -908,14 +923,18 @@ export class JsonRpcRequestChannel {
    * its version, so it can follow other requests.
    */
   private announceClient(transport: JsonRpcTransport | null): void {
-    if (this.announcedTo === transport) {
+    if (!transport || this.announcedTo === transport) {
       return
     }
 
     this.announcedTo = transport
     void Promise.resolve(this.options.clientIdentity())
       .then(client => (client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined))
-      .catch(() => undefined)
+      .catch(() => {
+        if (this.announcedTo === transport) {
+          this.announcedTo = null
+        }
+      })
   }
 
   /**

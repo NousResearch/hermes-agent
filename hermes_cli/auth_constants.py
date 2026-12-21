@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import base64
 import json
+import math
+import time
 from typing import Any, Callable, Dict, Optional
 
 
@@ -185,3 +187,13 @@ def _decode_jwt_claims(token: Any) -> dict[str, Any]:
     except Exception:
         return {}
     return claims if isinstance(claims, dict) else {}
+
+
+def jwt_expiring(token: Any, skew_seconds: int = 0) -> bool:
+    """True when *token* is a JWT whose own ``exp`` falls within *skew_seconds* of now. An opaque
+    token, or a JWT without a numeric ``exp``, carries no expiry of its own and reads False; a
+    non-finite ``exp`` reads True."""
+    exp = _decode_jwt_claims(token).get("exp")
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        return False
+    return not math.isfinite(exp) or exp <= time.time() + skew_seconds

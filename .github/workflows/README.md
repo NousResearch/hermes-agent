@@ -454,7 +454,7 @@ Security notes:
   whatever the token request asks for. `auth` runs no PR code and passes the key only to the
   pinned `actions/create-github-app-token`. Adding Members: Read-only to the App also gives that
   read to every other workflow's token from that App (`catalog-core-imports.yml`,
-  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `skills-index.yml`,
+  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `skills-index.yml`,
   `skills-index-freshness.yml`); the org owner should know this before accepting it.
 - Each `auth` and `publish` run records a deployment in `trusted-automation` and
   `container-publish` next to the release deployments; nothing reads them.
@@ -564,6 +564,7 @@ merge:
 |---|---|---|
 | `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `oxlint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
 | `archive-inputs.yml`, **Archive pinned PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `scripts/termux/runtime_libs.json`, its script, itself; `workflow_dispatch`; `workflow_call(sha)` | Verifies every pinned HTTP input and archives it to R2 (env `release-signing`). The archive step is skipped with a notice when R2 secrets are missing. |
+| `sign-pm-inputs.yml`, **Sign pinned Windows PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `pm/signed-artifacts.json`, `apps/desktop/scripts/sign-pm-directory.mjs`, its script, itself; `workflow_dispatch(force)`; `workflow_call(sha)` | Signs on-demand Windows `llama.cpp` ZIPs on Windows with Azure Trusted Signing (env `release-signing`), uploads verified immutable copies to R2 `signed/sha256/`, and opens/replaces a `bot/signed-pm-artifacts` PR via `trusted-automation` after a public HEAD check. Skips with a notice when R2 or Azure signing credentials are missing. |
 | `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. `publish-catalog-feeds` (`release-signing`) runs on `push` and dispatch on `main` (not `release`), so the scheduled skills-index refresh reaches the mirror too; only the newest such run uploads. It mirrors `model-catalog.json`, `plugin-catalog.json`, `skills-index.json`, `plugins.json` and `plugin-stars.json` to R2 `api/`, then purges CDN77 with the release workflows' `cdn77 purge --since <run creation>`. Shared `pages` group, queued. |
 | `deploy-docs-vercel.yml`, **Deploy Docs (Vercel)** | `push: main` on `apps/docs/**`, itself; `workflow_dispatch` | Upstream `main` only (a branch dispatch is skipped before it can take the concurrency slot). Uploads `apps/docs` (no Git history, so no page dates) as the `hermes-docs` production deployment (`hermesagent.com/docs`) and lets Vercel build it, since Vercel's own builds receive the microfrontends routing and a CI token cannot read it. Signs in through the Vercel OIDC policy `hermes-agent-docs-main` (this repo's `main`, `hermes-docs` only). Fails when production does not serve the new deployment (usually an Instant Rollback) or the installation page does not answer 200. Job-level `docs-vercel-production` group; a newer pending run replaces an older one, since each deploys the tip of `main`. |
 | `skills-index.yml`, **Build Skills Index** | `schedule` 06:00 and 18:00 UTC; `push: main` on its script or itself; `workflow_dispatch` | `build-index` runs on the upstream repo only. `trigger-deploy` dispatches `deploy-site.yml` with the new index, and only on schedule or dispatch (not on the path push). |
@@ -571,6 +572,45 @@ merge:
 ---
 
 ## Scheduled monitors
+
+`language-packs-pin.yml` checks the public `NousResearch/hermes-language-packs` main
+manifest every eight hours. Enable `LANGUAGE_PACKS_PIN=on` in core only after the
+initial catalog entry lands and the packs are public. The main-only `trusted-automation`
+App opens or updates `i18n/pin-language-packs-<current-pin>` for review; it never merges. The job
+reads metadata only, not remote scripts. Preview against the local catalog with
+`python3 scripts/ci/language_packs_pin.py --dry-run` from the repository root; the dry run
+performs every check below and writes nothing.
+
+Before proposing, the job stages the exact candidate pin with core's own native helper
+(`scripts/bundles/language_packs.py`, the step native builds run). It fetches the pinned commit
+into a bare repository with hooks off and copies only allowlisted data, so pack files never
+run. A pin the helper rejects (an undeclared file, a new locale surface, a non-data manifest
+key) is never proposed. Until that helper is on `main` the job refuses to propose at all.
+
+Each run first closes proposals the pin has moved past, whether through a merged proposal or a
+manual bump. It closes a PR only when the PR is open against `main` from this repository's
+`i18n/pin-language-packs-<sha>` branch, `<sha>` is not the current pin, a bot opened it with
+the workflow's title, and its commits are all by that bot. Its diff must change exactly the
+`sha:` and `version:` lines of the catalog entry, starting from `<sha>`. Any PR a person edited
+stays open for a maintainer. Branches are left in place; the next proposal uses a new name.
+
+**Language pack handoff.** What a pin bump ships depends on the pack repository's sync, which
+this repository does not run:
+
+1. A core change adds or edits English strings on `main`.
+2. `language-packs-sync.yml` in `NousResearch/hermes-language-packs` translates what changed
+   since its `tools/language-packs/.source-sha` and pushes to the pack's `main`. Its
+   `LANGUAGE_PACKS_SYNC` variable controls when it runs: `on` runs every eight hours,
+   `manual` runs only on `workflow_dispatch`, and any other value runs nothing.
+3. This workflow proposes the new pack commit. The PR body names the core commit the
+   translations came from and links the English changes that are not yet synced.
+4. A maintainer reviews the upstream compare link and merges. Native builds stage that pin.
+
+Owner: when merging English changes, ask the pack maintainers to include them in the next sync.
+In `manual` mode a pack maintainer reviews the preview and dispatches the sync before a pin
+request (`gh workflow run language-packs-sync.yml -R NousResearch/hermes-language-packs`).
+Until then new strings use the English fallback. Pack repository admins own that variable. Changes to locales or `requires_hermes`
+are never proposed automatically; update `plugin-catalog/hermes-language-packs.yaml` by hand.
 
 | Workflow | Schedule (UTC) | Other triggers | What it does |
 |---|---|---|---|
@@ -832,6 +872,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `repo-guards.yml` | Repository guards | R | ci |
 | `rust-tests.yml` | Rust tests | R | ci |
 | `sandbox-image.yml` | Sandbox desktop image | PR (paths), workflow_run(Stable Release completed), cron weekly, dispatch | none |
+| `sign-pm-inputs.yml` | Sign pinned Windows PM inputs | main (paths), dispatch, call | none |
 | `skills-index-freshness.yml` | Skills Index Freshness Check | cron 4 h, dispatch | none |
 | `skills-index.yml` | Build Skills Index | cron 06:00/18:00, main (paths), dispatch | none |
 | `stable-release-publication.yml` | Stable Release Publication | workflow_run(Stable Release completed), dispatch | none |

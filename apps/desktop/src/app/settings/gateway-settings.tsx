@@ -999,7 +999,6 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
             <ManagedUpdatesSection />
           </>
         }
-        advancedCount={2}
         afterMachines={
           <>
             <ThisComputerSection />

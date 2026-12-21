@@ -798,6 +798,9 @@ export type TimelineDisplayMetadata =
       display_text?: string
     }
   | { display_text: string }
+  // The prompt this user turn replies to (HADESK-838); optional, older
+  // backends/clients simply carry no quote.
+  | { reply_to: { author: 'assistant' | 'user'; excerpt: string; message_id?: string; row_id?: number } }
   | { reactions: MessageReaction[] }
   | { tool_result_metadata: ToolResultMetadata }
   | { error?: string; error_surface?: unknown }
@@ -958,6 +961,7 @@ export interface SessionResumeResult {
     description?: string
     request_id?: string
     smart_denied?: boolean
+    why?: string
   }
   // Server→client requests still unanswered for this session (clarify, sudo,
   // vault prompts, …). The shared channel re-delivers them to the request
@@ -1257,6 +1261,7 @@ export interface ProjectInfo {
   archived: boolean
   created_at: number
   folders: ProjectFolder[]
+  agents?: null | string[]
 }
 
 export interface ProjectsPayload {

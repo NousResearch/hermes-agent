@@ -57,7 +57,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.chdir(repo)
 
     def configure(**lsp):
-        lsp = {"idle_timeout": 0, "wait_timeout": 5.0, "trusted_workspaces": [str(repo)], **lsp}
+        lsp = {"enabled": True, "idle_timeout": 0, "wait_timeout": 5.0, "trusted_workspaces": [str(repo)], **lsp}
         (home / "config.yaml").write_text(json.dumps({"lsp": lsp}), encoding="utf-8")
         svc = LSPService.create_from_config()
         assert svc is not None

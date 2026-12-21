@@ -164,7 +164,7 @@ describe('Hermes Cloud on the Machines page', () => {
     renderPanel([])
     expect(api).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with Nous Portal' }))
-    expect(await screen.findByText('No cloud agents yet')).toBeTruthy()
+    expect(await screen.findByText('No cloud machines yet')).toBeTruthy()
     expect(cloud.discover).toHaveBeenCalledOnce()
     expect(api).not.toHaveBeenCalled()
   })

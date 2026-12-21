@@ -1,14 +1,14 @@
 ---
 name: parallel-cli
 description: Agent-native web search, deep research, and enrichment.
-version: 1.1.0
+version: 1.2.0
 author: Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [Research, Web, Search, Deep-Research, Enrichment, CLI]
-    related_skills: [duckduckgo-search, mcporter]
+    related_skills: [mcporter]
 ---
 
 # Parallel CLI
@@ -349,6 +349,20 @@ Use this when the user wants recurring tracking of a page or source rather than 
 4. Poll for completion if needed
 5. Validate the output file before reporting success
 
+### Wide study (same questions across a fixed cohort)
+
+Use this when the user names a list of entities (companies, products, papers) and wants the same facts for each, whether the work runs through `parallel-cli enrich`/`research`, `delegate_task` children, or native `web_search` passes. Never total worker outputs directly: aliases double-count, failed lookups vanish, and thin rows pass as answers.
+
+1. Write the cohort first with `write_file`: one record per entity with a stable `id`, display `name` and known `aliases`; the `required_fields`; an ordered `maturity_levels` rubric if the study rates maturity; and the `evidence_floor` (minimum distinct source URLs per row). Shape: `scripts/cohort_table.py` docstring.
+2. Fan out. For every worker result, failures included, append one JSONL record to a results file: `{"entity", "status": "ok"|"failed", "fields", "maturity", "sources", "error"}`. `sources` is a list of the http(s) URLs the worker actually returned; the script refuses anything else rather than counting it.
+3. Reconcile before writing any total:
+   ```bash
+   python3 SKILL_DIR/scripts/cohort_table.py --cohort cohort.json --results results.jsonl --retry-out retry.json
+   ```
+   `SKILL_DIR` is the directory containing this SKILL.md; the script is stdlib-only Python. The table has one row per cohort entity, with aliases folded into the stable ID. A row is `complete` only with a successful result, every required field, a rubric maturity and enough sources. Blank text and empty lists count as missing (`0` and `false` are answers), padded URLs are trimmed before they are deduplicated, and a source without a valid host is refused. Otherwise it is flagged `not-run`, `failed`, `missing-data`, `below-evidence-floor` or `unrated`. Results that match no cohort entity are listed as off-cohort and not counted.
+4. If rows are unresolved, offer the user the targeted retry the script prints: it covers only the unresolved entities (`retry.json` carries each one's reason). After the retry, rerun step 3 with every results file (`--results first.jsonl --results retry-results.jsonl --retry-out retry.json`) so totals cover the whole cohort; a rubric-valid maturity from the retry replaces an off-rubric one, and `retry.json` is rewritten each run, so it is empty once every row is complete.
+5. Report the script's headline totals and table as-is, and name every row still unresolved. Never round an unresolved row up to an answer.
+
 ## Error handling and exit codes
 
 The CLI documents these exit codes:
@@ -388,4 +402,5 @@ parallel-cli config auto-update-check off
 - Prefer foreground execution for short tasks; do not overuse background processes.
 - For large result sets, save JSON to `~/.hermes/cache/scratch/*.json` (the Hermes scratch dir) instead of stuffing everything into context.
 - Do not silently choose Parallel when Hermes native tools are already sufficient.
+- In a wide study, do not count worker outputs as entities: reconcile with `scripts/cohort_table.py` first, or aliases double-count and failed lookups drop out of the denominator.
 - Remember this is a vendor workflow that usually requires account auth and paid usage beyond the free tier.

@@ -34,6 +34,10 @@ export interface ComposerScope {
   /** Owner profile of this scope's session (a Bot tile runs on the Bot's own
    *  profile). Voice playback synthesizes with it; undefined → active profile. */
   profile?: null | string
+  /** The durable chat key this composer is filed under (`queueSessionKey ??
+   *  runtime id`). Per-session presentation such as a pending reply keys on
+   *  it, so switching chats cannot leak one chat's quote into another. */
+  sessionKey?: null | string
   /** Focus-bus routing key (`'main'` | `'tile:<id>'`). */
   target: ComposerTarget
 }
@@ -62,3 +66,20 @@ const ComposerSurfaceContext = createContext<string | null>(null)
 export const ComposerSurfaceProvider = ComposerSurfaceContext.Provider
 
 export const useComposerSurfaceId = (): string | null => useContext(ComposerSurfaceContext)
+
+/** The session a composer belongs to, as its `composer.top` contributions see it. */
+export interface ComposerSessionInfo {
+  /** The session id the composer was mounted for (`null` on a fresh draft). */
+  sessionId: null | string
+  /** The durable id it is filed under — the runtime id mapped through the session store. */
+  storedSessionId: null | string
+}
+
+const ComposerSessionContext = createContext<ComposerSessionInfo>({ sessionId: null, storedSessionId: null })
+
+export const ComposerSessionProvider = ComposerSessionContext.Provider
+
+/** Which session this composer is for, read from inside a `composer.top` contribution. A tile's
+ *  composer and the main one answer for their OWN session, so a plugin banner never shows one
+ *  chat's state above another chat's input. */
+export const useComposerSession = (): ComposerSessionInfo => useContext(ComposerSessionContext)

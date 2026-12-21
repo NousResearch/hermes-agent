@@ -70,7 +70,7 @@ def _success() -> dict:
 
 
 def _interrupted() -> dict:
-    """``agent/turn_recovery.py::abort_turn_on_interrupt`` already persisted and cleared
+    """``agent/turn_interrupt_exit.py::abort_turn_on_interrupt`` already persisted and cleared
     the interrupt — re-entering the model would resurrect cancelled work."""
     return {**_failed(), "interrupted": True, "api_calls": 4}
 
@@ -490,10 +490,10 @@ def owner_worker(tmp_path, clear_kanban_env, monkeypatch):
             def __init__(self):
                 self._session_db = self
 
-            def get_messages_as_conversation(self, _sid):
+            def get_messages_as_conversation(self, _sid, **_kwargs):
                 return [{"role": "user", "content": "from-store"}]
 
-            def run_conversation(self, message, conversation_history=None):
+            def run_conversation(self, message, conversation_history=None, **_kwargs):
                 entered.append(message)
                 result = script() if callable(script) else script[seen["n"]]
                 seen["n"] += 1
@@ -585,6 +585,7 @@ def test_worker_client_reports_the_owner_exit_and_reply(owner_worker, monkeypatc
     """The dispatcher-spawned process is the client half: it exits with the code the owner
     booked for this exact attempt, ends its log with the attempt's reply, and writes the
     exit trailer the dead-worker sweep reads — so an exhausted wall still releases as 75."""
+    import asyncio
     from contextlib import asynccontextmanager
 
     from hermes_cli import gateway_client, kanban_worker_client
@@ -595,6 +596,8 @@ def test_worker_client_reports_the_owner_exit_and_reply(owner_worker, monkeypatc
     submitted = []
 
     class _Owner:
+        events: asyncio.Queue = asyncio.Queue()
+
         async def rpc(self, method, **params):
             submitted.append(method)
             assert method == "kanban.run" and params["task_id"] == context["task_id"]

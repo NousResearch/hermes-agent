@@ -14,6 +14,7 @@ from . import shared_metrics_contract as contract
 from .shared_metrics_contract import (
     MODEL_IDENTIFIER_MAX_LENGTH, PROVIDER_IDENTIFIER_MAX_LENGTH, _bucket, _metric_identifier, _norm,
 )
+from .shared_metrics.route import ROUTE_CLASSES, model_error_class
 from .shared_metrics_signals import user_created_skill
 
 _MINUTE_MS = 60_000
@@ -86,7 +87,7 @@ _USAGE_KEYS = {
 
 
 def model_token_fields(
-    usage: Any, *, model: Any, provider: Any, call_role: str, aux_task: Any = None,
+    usage: Any, *, model: Any, provider: Any, call_role: str, aux_task: Any = None, route_class: Any = "unknown",
 ) -> dict[str, Any] | None:
     """Token-usage mark data (dimensions + integer amounts); None when there is no usage."""
     if not isinstance(usage, dict):
@@ -104,6 +105,7 @@ def model_token_fields(
             model, provider_identifier(provider), max_length=MODEL_IDENTIFIER_MAX_LENGTH,
         ),
         "provider": provider_identifier(provider),
+        "route_class": route_class if route_class in ROUTE_CLASSES else "unknown",
         **amounts,
     }
 
@@ -120,7 +122,7 @@ _COMPRESSION_TRIGGERS = {
     **dict.fromkeys(("auto", "threshold", "preflight", "auto_threshold"), "auto"),
     # The attempt log's precise automatic triggers stay one coarse bucket here.
     **dict.fromkeys(
-        ("idle", "turn_start_threshold", "engine_preflight", "pre_api", "post_tool", "gateway_hygiene"), "auto",
+        ("idle", "turn_start_threshold", "engine_preflight", "pre_api", "post_tool", "gateway_hygiene", "cache_expiry"), "auto",
     ),
     **dict.fromkeys(("overflow", "context_overflow", "overflow_error", "error"), "overflow"),
     **dict.fromkeys(("manual", "user", "command", "slash"), "manual"),
@@ -174,7 +176,7 @@ def model_switch_fields(*, from_provider: Any, to_provider: Any, surface: Any) -
 def fallback_fields(*, from_provider: Any, to_provider: Any, reason: Any) -> dict[str, str]:
     value = getattr(reason, "value", reason)
     return {
-        "error_class": contract.model_error_class({"reason": value}),
+        "error_class": model_error_class({"reason": value}),
         "from_provider": provider_identifier(from_provider),
         "to_provider": provider_identifier(to_provider),
     }
@@ -192,6 +194,7 @@ def extension_install_fields(
     # ---- iuf c1 ----
     failure_class: Any = None, registry: Any = None, error: Any = None,
     # ---- end iuf c1 ----
+    origin: Any = None,
 ) -> dict[str, str] | None:
     kind_value = _norm(kind)
     if kind_value not in contract.EXTENSION_KINDS:
@@ -203,11 +206,22 @@ def extension_install_fields(
         "name": catalog.extension_metric_name(kind_value, name),
         "outcome": outcome_value,
         "source": source_value if source_value in contract.EXTENSION_SOURCES else "other",
+        "origin": extension_install_origin(origin),
         # ---- iuf c1 ----
         "failure_class": extension_failure_class(kind_value, outcome_value, failure_class, error),
         "registry": extension_registry(kind_value, registry),
         # ---- end iuf c1 ----
     }
+
+
+def extension_install_origin(origin: Any) -> str:
+    """Who asked for the install: the caller's *origin*, else the enclosing
+    ``shared_metrics.install_origin.install_origin`` block's, else ``unknown``."""
+    if origin is None:
+        from hermes_cli.observability.shared_metrics.install_origin import current_install_origin
+        origin = current_install_origin()
+    value = _norm(origin)
+    return value if value in contract.EXTENSION_INSTALL_ORIGINS else "unknown"
 
 
 # ---- iuf c1 ----

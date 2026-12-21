@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
-import { downloadGatewayMediaFile } from '@/lib/media'
+import { deferNetworkPreview, downloadGatewayMediaFile } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
 import { notifyError } from '@/store/notifications'
 import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/preview'
@@ -21,14 +21,21 @@ async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Prom
 
   // Only the Electron host's filesystem is knowable here; a remote backend's
   // paths are not on this machine, so they keep the gateway-backed actions.
-  if (!bridge?.normalizePreviewTarget || isDesktopFsRemoteMode()) {
+  // As with inline media, defer network shares to an explicit action.
+  if (!bridge?.normalizePreviewTarget || isDesktopFsRemoteMode() || deferNetworkPreview(rawTarget)) {
     return null
   }
 
   try {
-    const resolved = await bridge.normalizePreviewTarget(rawTarget, cwd || undefined)
+    const resolved = await bridge.normalizePreviewTarget(rawTarget, cwd || undefined, 'automatic')
 
-    if (!resolved || resolved.previewKind === 'missing') {
+    // A deferred automatic probe has no classification. Only a confirmed
+    // miss should disable the explicit preview action.
+    if (!resolved) {
+      return null
+    }
+
+    if (resolved.previewKind === 'missing') {
       return { type: 'missing' }
     }
 
@@ -50,7 +57,11 @@ export function PreviewAttachment({ target }: { target: string }) {
   const { t } = useI18n()
   // This link lives in one session's transcript; resolve it against THAT
   // session's cwd, not the primary chat's.
-  const cwd = useStore(useSessionView().$cwd)
+  const view = useSessionView()
+  const cwd = useStore(view.$cwd)
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
+  const sessionId = storedId || runtimeId || ''
   const openSources = useStore($previewTabSources)
   const [opening, setOpening] = useState(false)
   const [downloading, setDownloading] = useState(false)
@@ -66,7 +77,7 @@ export function PreviewAttachment({ target }: { target: string }) {
   cwdRef.current = cwd
   targetRef.current = target
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     mountedRef.current = true
 
@@ -76,7 +87,7 @@ export function PreviewAttachment({ target }: { target: string }) {
     }
   }, [])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     requestTokenRef.current += 1
     setOpening(false)
@@ -157,7 +168,12 @@ export function PreviewAttachment({ target }: { target: string }) {
     setOpening(true)
 
     try {
-      const preview = await normalizeOrLocalPreviewTarget(requestTarget, requestCwd || undefined)
+      const preview = await normalizeOrLocalPreviewTarget(
+        requestTarget,
+        requestCwd || undefined,
+        { sessionId },
+        { includeLocalDirectory: true }
+      )
 
       if (
         !mountedRef.current ||
@@ -170,6 +186,12 @@ export function PreviewAttachment({ target }: { target: string }) {
 
       if (!preview) {
         throw new Error(`Could not open preview target: ${requestTarget}`)
+      }
+
+      if (preview.previewKind === 'directory' && preview.path) {
+        await openInFileManager(preview.path, true)
+
+        return
       }
 
       openPreview(preview)
@@ -202,7 +224,7 @@ export function PreviewAttachment({ target }: { target: string }) {
       // Works in both modes: the Electron main process fetches the bytes
       // through the session's backend connection (local gateway or remote)
       // and prompts for a save location.
-      const result = await downloadGatewayMediaFile(target)
+      const result = await downloadGatewayMediaFile(target, sessionId ? { sessionId } : undefined)
 
       if (mountedRef.current && result.saved) {
         setDownloaded(true)

@@ -122,6 +122,8 @@ def _ssl_ctx(use_tls: bool) -> Optional[ssl.SSLContext]:
 class IRCAdapter(BasePlatformAdapter):
     """Async IRC adapter implementing the BasePlatformAdapter interface."""
 
+    serial_receive_loop = True  # the read loop awaits each PRIVMSG before reading the next line
+
     def __init__(self, config, **kwargs):
         super().__init__(config=config, platform=Platform("irc"))
         extra = getattr(config, "extra", {}) or {}
@@ -229,7 +231,8 @@ class IRCAdapter(BasePlatformAdapter):
 
     def _split_message(self, content: str, target: str) -> list[str]:
         """Split a long message into IRC-safe chunks (510-byte line limit minus PRIVMSG overhead)."""
-        paragraphs = [p for p in self._strip_markdown(content).split("\n") if p.strip()]
+        # Per-paragraph CR/NUL stripping, as in _standalone_send: a bare CR would end the line early.
+        paragraphs = [q for p in self._strip_markdown(content).split("\n") if (q := _strip_irc_control_chars(p)).strip()]
         return _split_lines(paragraphs, min(self.max_message_length, _privmsg_budget(target))) or [""]
 
     @staticmethod

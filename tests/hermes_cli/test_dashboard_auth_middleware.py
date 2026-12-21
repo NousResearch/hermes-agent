@@ -78,6 +78,23 @@ def test_empty_provider_login_page_is_safe_through_real_route(
     assert next_value not in response.text
 
 
+@pytest.mark.parametrize("path, expected", [
+    # A public page matches itself; the query string is not part of the path.
+    ("/api/auth/providers?lang=en", 200),
+    # Anything longer than a public page goes through the sign-in check.
+    ("/api/auth/providers-extra", 401),
+    ("/login/", 302),
+    ("/favicon.icox", 302),
+    # A ``/``-terminated entry still covers its children (404: no flow with that state).
+    ("/api/mcp/oauth/callback/example?state=expired", 404),
+])
+def test_public_pages_match_exactly_but_mounts_allow_children(gated_app, path, expected):
+    response = gated_app.get(path, follow_redirects=False)
+    assert response.status_code == expected
+    if expected == 302:  # Sent to sign in (one provider: straight to its login).
+        assert response.headers["location"].startswith("/auth/login")
+
+
 def test_gated_status_is_public(gated_app):
     """``/api/status`` MUST be public under the OAuth gate.
 
@@ -206,6 +223,7 @@ def test_gated_require_token_endpoint_accepts_cookie_session(gated_app):
     _complete_stub_login(gated_app)
     r = gated_app.post(
         "/api/dashboard/agent-plugins/install",
+        headers={"Origin": "https://fly-app.fly.dev"},
         json={"identifier": "definitely not a valid identifier",
               "force": False, "enable": False},
     )
@@ -218,6 +236,128 @@ def test_gated_require_token_endpoint_accepts_cookie_session(gated_app):
         f"Expected the install handler's 400 (bad identifier), got "
         f"{r.status_code}: {r.text}"
     )
+
+
+def _proxied_gate(monkeypatch, surface: str | None) -> TestClient:
+    """Gated all-interfaces bind reached through a proxy that is not in ``trusted_proxies``, with
+    no ``public_url``: the server sees ``http://127.0.0.1:9119`` whatever URL the browser addressed.
+    *surface* is the app's ``ui_surface`` (``None``: the standalone dashboard, as on main)."""
+    monkeypatch.delenv("HERMES_DASHBOARD_PUBLIC_URL", raising=False)
+    clear_providers()
+    register_provider(StubAuthProvider())
+    for key, value in (("bound_host", "0.0.0.0"), ("bound_port", 9119), ("auth_required", True),
+                       ("trusted_public_hosts", frozenset())):
+        monkeypatch.setattr(web_server.app.state, key, value, raising=False)
+    for key in ("ui_surface", "listener_public_url", "webapp_home"):
+        if hasattr(web_server.app.state, key):
+            monkeypatch.delattr(web_server.app.state, key)
+    if surface is not None:
+        monkeypatch.setattr(web_server.app.state, "ui_surface", surface, raising=False)
+        monkeypatch.setattr(web_server.app.state, "listener_public_url", "", raising=False)
+    return TestClient(web_server.app, base_url="http://127.0.0.1:9119")
+
+
+@pytest.fixture
+def proxied_gated_webapp(monkeypatch):
+    """The gateway's Webapp behind the sign-in gate, reached through such a proxy."""
+    yield _proxied_gate(monkeypatch, "webapp")
+    clear_providers()
+
+
+@pytest.fixture
+def proxied_gated_dashboard(monkeypatch):
+    """The standalone ``hermes dashboard`` behind the sign-in gate, reached through such a proxy."""
+    yield _proxied_gate(monkeypatch, None)
+    clear_providers()
+
+
+def test_webapp_cookie_write_trusts_the_browsers_same_origin_verdict_behind_a_proxy(
+        proxied_gated_webapp):
+    """The server's own URL cannot name the browser-facing origin behind such a proxy, so
+    the browser's unforgeable ``Sec-Fetch-Site`` decides: the Webapp's own page may write
+    with its cookie session, a sibling or foreign page may not."""
+    _complete_stub_login(proxied_gated_webapp)
+
+    own_page = proxied_gated_webapp.post("/api/auth/ws-ticket", headers={
+        "Origin": "https://dash.example.com", "Sec-Fetch-Site": "same-origin"})
+    assert own_page.status_code == 200, own_page.text
+
+    for origin, fetch_site in (("https://evil.example", "cross-site"),
+                               ("https://blog.example.com", "same-site")):
+        forged = proxied_gated_webapp.post("/api/auth/ws-ticket", headers={
+            "Origin": origin, "Sec-Fetch-Site": fetch_site})
+        assert forged.status_code == 403, (fetch_site, forged.text)
+        # Behind a reverse proxy the fix is the public URL the Webapp's listener reads.
+        assert "webapp.public_url" in forged.text and "dashboard.public_url" not in forged.text
+
+
+def test_webapp_sign_out_from_another_origin_is_refused(proxied_gated_webapp):
+    """On the Webapp a cookie sign-out is a cookie write like any other: a sibling page cannot
+    sign the browser out."""
+    _complete_stub_login(proxied_gated_webapp)
+
+    out = proxied_gated_webapp.post("/auth/logout", headers={
+        "Origin": "https://blog.example.com", "Sec-Fetch-Site": "same-site"}, follow_redirects=False)
+
+    assert out.status_code == 403, out.text
+
+
+@pytest.mark.parametrize("path", ["/api/auth/ws-ticket", "/auth/logout"])
+@pytest.mark.parametrize("origin", ["http://dash.lan", "http://127.0.0.1:8080"])
+def test_dashboard_cookie_write_requires_the_external_origin(proxied_gated_dashboard, path, origin):
+    client = proxied_gated_dashboard
+    _complete_stub_login(client)
+    refused = client.post(path, headers={"Origin": origin}, follow_redirects=False)
+    assert refused.status_code == 403, refused.text
+    assert "dashboard.public_url" in refused.text and "X-Forwarded-Host" in refused.text
+    assert client.cookies.get(SESSION_AT_COOKIE)
+
+    headers = {"Origin": "http://dash.lan", "X-Forwarded-Host": "dash.lan, upstream"}
+    accepted = client.post(path, headers=headers, follow_redirects=False)
+    assert accepted.status_code == (302 if path == "/auth/logout" else 200), accepted.text
+
+
+def test_dashboard_public_url_precedes_forwarded_origin_and_host(proxied_gated_dashboard, monkeypatch):
+    client = proxied_gated_dashboard
+    _complete_stub_login(client)
+    path = "/api/auth/ws-ticket"
+    direct = {"Origin": "http://127.0.0.1:9119"}
+    assert client.post(path, headers=direct).status_code == 200
+    proxy = {"X-Forwarded-Host": "dash.lan:8443, upstream", "X-Forwarded-Proto": "https, http"}
+    forwarded = {**proxy, "Origin": "https://dash.lan:8443"}
+    assert client.post(path, headers=forwarded).status_code == 200
+    assert client.post(path, headers={**proxy, **direct}).status_code == 403
+    assert client.post(path, headers={**proxy, "Origin": "http://dash.lan:8443"}).status_code == 403
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://public.example.com/prefix")
+    assert client.post(path, headers={**forwarded, "Sec-Fetch-Site": "same-origin"}).status_code == 403
+    assert client.post(path, headers={**proxy, "Origin": "https://public.example.com"}).status_code == 200
+
+
+@pytest.mark.parametrize(("origin", "fetch_site"), [
+    ("http://127.0.0.1:9119", "same-site"),
+    ("http://127.0.0.1:8080", "same-site"),
+    ("http://localhost:5173", "same-site"),
+    ("https://evil.example", "cross-site"),
+])
+def test_dashboard_refuses_cookie_writes_the_browser_marks_as_another_pages(
+        proxied_gated_dashboard, origin, fetch_site):
+    """``SameSite=Lax`` still sends the session cookies from a same-site sibling (another local
+    port or a sibling subdomain). The browser's own ``Sec-Fetch-Site`` verdict, which a page
+    cannot set, names such a write: the dashboard refuses it, sign-out included, and keeps the
+    session."""
+    _complete_stub_login(proxied_gated_dashboard)
+    headers = {"Origin": origin, "Sec-Fetch-Site": fetch_site}
+
+    write = proxied_gated_dashboard.post("/api/auth/ws-ticket", headers=headers)
+    assert write.status_code == 403, write.text
+
+    out = proxied_gated_dashboard.post("/auth/logout", headers=headers, follow_redirects=False)
+    assert out.status_code == 403, out.text
+    assert proxied_gated_dashboard.cookies.get(SESSION_AT_COOKIE)
+
+    own_page = proxied_gated_dashboard.post("/api/auth/ws-ticket", headers={
+        "Origin": "http://127.0.0.1:9119", "Sec-Fetch-Site": "same-origin"})
+    assert own_page.status_code == 200, own_page.text
 
 
 # A representative spread of the OTHER ``_require_token`` endpoints (there are
@@ -279,7 +419,7 @@ def test_callback_invalid_code_returns_400(gated_app):
 
 
 def test_invalid_cookie_returns_401_on_api(gated_app):
-    gated_app.cookies.set(SESSION_AT_COOKIE, "garbage-not-a-real-token")
+    gated_app.cookies.set(f"__Host-{SESSION_AT_COOKIE}", "garbage-not-a-real-token")
     r = gated_app.get("/api/sessions")
     assert r.status_code == 401
 
@@ -494,7 +634,7 @@ def test_all_providers_unreachable_returns_503(_gated_state):
     register_provider(_UnreachableProvider())
     client = _gated_state()
     # Any non-empty cookie — the unreachable provider raises before parsing.
-    client.cookies.set(SESSION_AT_COOKIE, "some-opaque-token")
+    client.cookies.set(f"__Host-{SESSION_AT_COOKIE}", "some-opaque-token")
     r = client.get("/api/auth/me")
     assert r.status_code == 503
     assert "unreachable" in r.text.lower()

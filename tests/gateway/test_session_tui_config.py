@@ -162,3 +162,63 @@ def test_personality_persists_to_the_profile_and_drives_the_next_turn(tmp_path):
                 assert result.get('result', {}).get('value') == 'none', result
                 assert _display(home)['personality'] == ''
         asyncio.run(probe())
+
+
+@pytest.mark.platforms("linux")
+def test_timestamps_toggle_persists_display_timestamps(tmp_path):
+    """T10: Ink's /timestamps writes ``display.timestamps`` (the classic CLI's key) through the
+    owner's config.set; on|off|toggle like the other display toggles."""
+    with owner(tmp_path) as (home, _peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                assert (await rpc(ws, 'config.set', key='timestamps', value='on'))['result'] == {
+                    'key': 'timestamps', 'value': 'on'}
+                assert _display(home)['timestamps'] is True
+                assert (await rpc(ws, 'config.set', key='timestamps', value=''))['result']['value'] == 'off'
+                assert _display(home)['timestamps'] is False
+                assert (await rpc(ws, 'config.set', key='timestamps', value='maybe'))['error']['message'] == 'invalid_params'
+        asyncio.run(probe())
+
+
+@pytest.mark.platforms("linux")
+def test_daybreak_is_a_profile_switch_read_back_and_validated(tmp_path):
+    with owner(tmp_path) as (home, peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                assert (await rpc(ws, 'config.get', key='daybreak'))['result'] == {'value': False}
+                assert (await rpc(ws, 'config.set', key='daybreak', value='on'))['result'] == {
+                    'key': 'daybreak', 'value': True}
+                agent_cfg = yaml.safe_load((home / 'config.yaml').read_text())['agent']
+                assert agent_cfg['daybreak'] is True
+                assert (await rpc(ws, 'config.get', key='daybreak'))['result'] == {'value': True}
+                assert (await rpc(ws, 'config.set', key='daybreak', value='maybe')).get(
+                    'error', {}).get('message') == 'invalid_params'
+                assert (await rpc(ws, 'config.set', key='daybreak', value=False))['result']['value'] is False
+                assert (await rpc(ws, 'config.get', key='daybreak'))['result'] == {'value': False}
+                assert not admissions(home) and not peer.requests
+        asyncio.run(probe())
+
+
+# Every key ``gateway/session_config.py::config_get`` answers; the session controls answer only for a
+# live session, so the sweep reads every key both without one and with one.
+_PROFILE_GET_KEYS = ('full', 'mtime', 'reasoning', 'fast', 'daybreak', 'skin', 'theme', 'indicator',
+                     'details_mode', 'approvals.mode', 'approval_mode', 'project', 'profile')
+_SESSION_GET_KEYS = ('busy', 'verbose', 'yolo', 'show_reasoning', 'service_tier', 'voice')
+
+
+@pytest.mark.platforms("linux")
+def test_every_config_get_reply_satisfies_the_contract_under_strict_checks(tmp_path):
+    # The marker turns the owner's contract checks strict: a reply the contract does not admit
+    # answers -32603 instead of a logged error.
+    with owner(tmp_path, {'agent': {'daybreak': True}}, env_extra={'HERMES_TEST_ISOLATION': '1'}) as (home, _peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                profile = {key: await rpc(ws, 'config.get', key=key) for key in _PROFILE_GET_KEYS}
+                sid = (await rpc(ws, 'session.create', request_id='sweep', source='tui', toolsets=[]))['result']['session_id']
+                session = {key: await rpc(ws, 'config.get', key=key, session_id=sid)
+                           for key in _PROFILE_GET_KEYS + _SESSION_GET_KEYS}
+                return profile, session
+        profile, session = asyncio.run(probe())
+    for replies in (profile, session):  # separately: the session sweep repeats every profile key
+        assert {key: reply['error'] for key, reply in replies.items() if 'error' in reply} == {}
+    assert profile['daybreak']['result'] == session['daybreak']['result'] == {'value': True}

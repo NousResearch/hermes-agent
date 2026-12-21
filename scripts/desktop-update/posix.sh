@@ -130,6 +130,19 @@ owed_followup_steps() { # $OUT -> the distinct owed steps, space-separated, in p
     | awk '!seen[$0]++' | tr '\n' ' ' | sed 's/ *$//'
 }
 
+update_output_tail() { # $OUT -> the updater's last non-empty output lines, one line each
+  # The shim window and the next-boot result dialog are the only surfaces a
+  # user can reach when the update failed; the exit code alone never names
+  # the failing layer (#137327). $OUT is the run's slice of the hand-off log,
+  # which interleaves our own log() lines (a leading ISO timestamp) with the
+  # updater's output — keep only the updater's, strip progress escapes (ANSI;
+  # of a CR-overwritten progress line only the final state the terminal
+  # showed), and bound it: three lines of at most 120 characters each.
+  printf '%s' "$OUT" | awk '{ sub(/\r+$/, ""); n = split($0, seg, "\r"); print seg[n] }' | sed "s/$(printf '\033')\[[0-9;?]*[A-Za-z]//g" \
+    | grep -v -e '^[[:space:]]*$' -e '^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}T' | tail -n 3 \
+    | while IFS= read -r _tail_line; do printf '%s\n' "${_tail_line:0:120}"; done
+}
+
 # The marker (contract C1/C2 + the A7 lock): parsing, identity, claim, delegate,
 # release and the Desktop's helper ops live in marker.sh.
 MY_PID=$$ MY_CT=""
@@ -280,12 +293,18 @@ update_committed_after_exit() { # -> 0 iff this run's receipt shows the commit p
   local root="$HERMES_HOME" f outcome
   # hermes_constants.get_default_hermes_root: a <root>/profiles/<name> home files under <root>
   [ "$(basename "$(dirname "$root")")" != profiles ] || root="$(dirname "$(dirname "$root")")"
-  f="$root/logs/update_receipts/latest.json"
-  [ -f "$f" ] && [ -n "$UPDATE_CORRELATION" ] || return 1
-  [ "$(receipt_json_field "$f" correlation_id)" = "$UPDATE_CORRELATION" ] || return 1
-  [ -n "$(receipt_json_field "$f" finished_at)" ] || return 1
-  outcome="$(receipt_json_field "$f" outcome)"
-  case "$outcome" in success|partial|interrupted) RECEIPT_OUTCOME="$outcome"; return 0 ;; esac
+  [ -n "$UPDATE_CORRELATION" ] || return 1
+  # The first pointer holding this run closed: latest.json when latest-update.json is missing or
+  # unreadable, or still shows the run open because a pre-PMF-01 parent closed it in latest.json.
+  for f in "$root/logs/update_receipts/latest-update.json" "$root/logs/update_receipts/latest.json"; do
+    [ -f "$f" ] || continue
+    [ "$(receipt_json_field "$f" correlation_id)" = "$UPDATE_CORRELATION" ] || continue
+    [ -n "$(receipt_json_field "$f" finished_at)" ] || continue
+    outcome="$(receipt_json_field "$f" outcome)"
+    [ -n "$outcome" ] || continue # cut off before its outcome: as unreadable as a missing file
+    case "$outcome" in success|partial|interrupted) RECEIPT_OUTCOME="$outcome"; return 0 ;; esac
+    return 1
+  done
   return 1
 }
 handoff_committed() { # -> 0 iff the update itself is committed (whatever happens to us now)
@@ -362,7 +381,12 @@ publish_stage() { # a long wait the orchestrator is already gating on. No poll
 
 publish() { # terminal event -- the page must render it before teardown
   write_status "$1" "$2"
-  [ -n "$UI_SERVER_PID" ] && sleep 1  # one poll beat to render the state
+  # Relaunch has already happened. Let the panel render success before teardown.
+  if [ -n "$UI_SERVER_PID" ] && [ "$1" = done ]; then
+    sleep 1.5  # 400ms progress poll plus the 900ms exit
+  elif [ -n "$UI_SERVER_PID" ] || { [ -n "$UI_PANEL_PID" ] && [ "$1" = done ]; }; then
+    sleep 1
+  fi
   [ -z "$UI_SERVER_PID" ] && notify_fallback "$1" "$2"
 }
 
@@ -417,7 +441,7 @@ start_status_panel() { # the macOS no-browser shim: osascript (JXA) panel.
   local py="$1" panel="$SCRIPT_DIR/update-panel.js"
   [ -n "$py" ] || py="/usr/bin/python3"  # unused by osascript; keeps the wrapper shape
   "$py" -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])' \
-    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" >>"$LOG" 2>&1 &
+    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" "$SCRIPT_DIR/ui.html" >>"$LOG" 2>&1 &
   UI_PANEL_PID=$!
   sleep 1
   kill -0 "$UI_PANEL_PID" 2>/dev/null || { UI_PANEL_PID=""; return; }
@@ -670,6 +694,20 @@ deliver_outcome() { # the truth-determining half: swap bundles / gate the relaun
   fi
 }
 
+restore_user_proxy_env() { # port of restoreUserProxyEnv (electron/updater/system-proxy-env.ts):
+  # the Desktop gave its system proxy to the update only; the relaunched app gets the user's own env.
+  local key saved keys
+  IFS=, read -r -a keys <<< "${HERMES_UPDATE_SYSTEM_PROXY:-}"
+  for key in ${keys[@]+"${keys[@]}"}; do
+    case "$key" in HTTPS_PROXY|https_proxy|HTTP_PROXY|http_proxy|NO_PROXY|no_proxy) unset "$key" ;; esac
+  done
+  for key in NO_PROXY no_proxy; do
+    saved="HERMES_UPDATE_USER_$key"
+    if printenv "$saved" >/dev/null; then export "$key=$(printenv "$saved")"; unset "$saved"; fi
+  done
+  unset HERMES_UPDATE_SYSTEM_PROXY
+}
+
 launch_app() { # attempted BEFORE the terminal event (launch acceptance is
   # part of the outcome — gille's review). Returns nonzero when a launch
   # was due but did not verifiably happen; caller downgrades to manual.
@@ -687,7 +725,7 @@ launch_app() { # attempted BEFORE the terminal event (launch acceptance is
     /usr/bin/xattr -dr com.apple.quarantine "$RELAUNCH_TARGET" 2>/dev/null || true
     # `open` talks to launchd and FAILS LOUDLY on a broken/unlaunchable
     # bundle — its exit code IS launch acceptance here.
-    /usr/bin/open "$RELAUNCH_TARGET" || { log "WARNING: open rejected the app"; return 1; }
+    ( restore_user_proxy_env; /usr/bin/open "$RELAUNCH_TARGET" ) || { log "WARNING: open rejected the app"; return 1; }
   elif [ "$GATE" = "relaunch" ]; then
     # setsid only proves the wrapper shell started, so verify acceptance:
     # spawn, then confirm the child is still alive shortly after — an
@@ -695,6 +733,7 @@ launch_app() { # attempted BEFORE the terminal event (launch acceptance is
     # within the window and downgrades to manual instead of lying.
     (cd "${RELAUNCH_CWD:-/}" 2>/dev/null || cd /
      # The relaunched app must not inherit the hand-off's update env.
+     restore_user_proxy_env
      env -u HERMES_UPDATE_STATUS_FILE -u HERMES_UPDATE_STARTED_AT -u HERMES_UPDATE_HANDOFF_PID -u PYTHONUNBUFFERED \
        setsid "$RELAUNCH_TARGET" ${RELAUNCH_ARGS[@]+"${RELAUNCH_ARGS[@]}"} >/dev/null 2>&1 &
      echo $! > "$STATUS.launchpid") || { log "WARNING: relaunch spawn failed"; return 1; }
@@ -996,6 +1035,9 @@ if [ "$HANDOFF_DAEMONIZED" -ne 1 ]; then
   /usr/bin/nohup /usr/bin/python3 -c '
 import os, signal, sys
 env = os.environ.copy()
+if sys.platform == "darwin":
+    # The /usr/bin/python3 shim can set SDKROOT even when Desktop removed it.
+    env.pop("SDKROOT", None)
 os.setsid()
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
 os.execve("/bin/bash", ["/bin/bash", sys.argv[1], *sys.argv[2:]], env)
@@ -1278,7 +1320,16 @@ if [ "$CODE" -eq 0 ]; then FINAL_CODE=0 FINAL_MSG="Update complete." UPDATE_COMM
   # end as a plain "Update complete." (review regression 1).
   OWED_STEPS="$(owed_followup_steps)"
   if [ -n "$OWED_STEPS" ]; then
+    # A gateway_restart owed only for serve/dashboard units (the reason then starts with
+    # "serve/dashboard ", hermes_cli/update_cmd_fleet_verify.SERVE_ONLY_REASON_PREFIX) names their own
+    # command in the log. The hint drops only when EVERY gateway_restart line is serve-only; any other
+    # reason, including a raw restart-phase error, keeps it (#141071).
     case " $OWED_STEPS " in *" gateway_restart "*) OWED_HINT=" Run hermes gateway restart to move the messaging gateway onto the new code now." ;; *) OWED_HINT="" ;; esac
+    GW_REASONS="$(printf '%s\n' "$OUT" | grep "Update follow-up 'gateway_restart' did not finish: ")"
+    if [ -n "$GW_REASONS" ] && ! printf '%s\n' "$GW_REASONS" | grep -vq "did not finish: serve/dashboard " \
+      && ! printf '%s\n' "$GW_REASONS" | grep -q "hermes gateway restart"; then
+      OWED_HINT=""
+    fi
     if [ -n "$DONE_NOTE" ]; then DONE_NOTE="$DONE_NOTE Follow-up steps still owed: $OWED_STEPS.$OWED_HINT"
     else DONE_NOTE="Hermes was updated, but some follow-up steps did not finish ($OWED_STEPS). The next launch or hermes update retries them; the update log has the details.$OWED_HINT"; fi
     add_warning "followup" "owed by the committed update: $OWED_STEPS"
@@ -1294,6 +1345,11 @@ elif [ "$CODE" -ne 2 ] && update_committed_after_exit; then
   add_warning "update" "hermes update exited $CODE after the commit point (receipt outcome: $RECEIPT_OUTCOME)"
 else
   FINAL_CODE="$CODE" FINAL_MSG="Update failed (exit $CODE). Run hermes debug share in a terminal to send a report."
+  # Name the failing layer where the user can see it: the updater's own tail
+  # rides the result file and the shim message (empty output keeps the
+  # original generic copy, byte-identical).
+  FAIL_EXCERPT="$(update_output_tail | tr '\n' ' ' | sed 's/ *$//')"
+  [ -z "$FAIL_EXCERPT" ] || FINAL_MSG="$FINAL_MSG Last output: $FAIL_EXCERPT"
   # The bricked-venv class is fixable and must not read as a generic exit 1:
   # a dead interpreter with a failed/impossible heal means retrying can never
   # succeed — tell the user what is actually wrong (#95759).

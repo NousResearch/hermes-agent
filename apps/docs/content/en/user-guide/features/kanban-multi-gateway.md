@@ -1,13 +1,13 @@
 ---
 title: "Kanban Multi-Gateway Deployment"
-description: "Running one kanban board across several per-agent gateways: single dispatcher, agent-owned delivery"
+description: "How one dispatcher serves a shared Kanban board and which gateway sends notifications"
 ---
 
 # Multi-gateway deployment
 
-Hermes supports multiple gateway processes running concurrently — one per agent
-(default, writer, admin, coder, researcher). Each gateway opens its own connection
-to platform APIs and delivers messages for its agent's subscribers.
+By default, **one gateway serves all agents on a machine**. If you have a writer and a reviewer, you do not need two services or separate dispatcher settings. The shared gateway dispatches work and delivers notifications for the agents it serves. See [multi-agent setup](../multi-profile-gateways.md).
+
+The separate-process instructions below apply only if you already operate independent gateways against the same board, for example with a legacy standalone agent. Do not disable dispatch for the agents on a shared gateway just because there are several of them.
 
 Task subscriptions also cover review feedback. A `changes_requested` review
 event is delivered as an actionable review-BLOCK notification. Subscriptions
@@ -31,7 +31,7 @@ processes.
 ## Configuration
 
 On the dispatch-owning gateway (typically the `default` agent), no change is
-needed. On every other agent's gateway, add to `~/.hermes/config.yaml`:
+needed. For each other independent gateway, add this to its own `config.yaml`:
 
 ```yaml
 kanban:

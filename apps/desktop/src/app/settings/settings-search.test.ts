@@ -45,6 +45,8 @@ describe('settings search index', () => {
     expect(entries.map(entry => entry.id)).toEqual([
       'config-field:display.personality',
       'config-field:tts.provider',
+      // Unset (autodetect) is still a provider choice the page draws, so search finds it.
+      'config-field:stt.provider',
       'config-field:tts.edge.voice'
     ])
     expect(entries[0]).toMatchObject({

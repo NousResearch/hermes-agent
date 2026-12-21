@@ -90,6 +90,8 @@ def parse_socket_ticket_batch(raw: bytes, default_socket: str = "") -> list[str]
         raise BatchTicketParseError(400, "Batch ticket body is not JSON") from exc
     if not isinstance(body, dict):
         raise BatchTicketParseError(400, "Batch ticket body must be an object")
+    if not body:  # Pre-batch clients post ``{}``; it still means the single-ticket request.
+        return None
     count, names = body.get("count"), body.get("sockets")
     if count is not None:
         if names is not None:
@@ -204,6 +206,20 @@ def validate_plugin_id(plugin: Optional[str]) -> Optional[str]:
 
 def authenticate_plugin_ws(ws) -> Optional[dict[str, Any]]:
     """The principal :func:`redeem_plugin_ws_ticket` stamped for this plugin socket, or None."""
+    return _plugin_ws_state(ws, "plugin_ws_ticket_principal")
+
+
+#: The ``scope["state"]`` key holding the principal ``PluginApiWebSocketGate`` admitted a plugin
+#: socket on behind the sign-in gate.
+GATE_PRINCIPAL = "plugin_ws_gate_principal"
+
+
+def gate_admitted_plugin_ws(ws) -> Optional[dict[str, Any]]:
+    """The principal the plugin gate admitted this ``/api/plugins/`` socket on, or None."""
+    return _plugin_ws_state(ws, GATE_PRINCIPAL)
+
+
+def _plugin_ws_state(ws, key: str) -> Optional[dict[str, Any]]:
     from starlette._utils import get_route_path
 
     scope = getattr(ws, "scope", None)
@@ -211,7 +227,7 @@ def authenticate_plugin_ws(ws) -> Optional[dict[str, Any]]:
     if not path.startswith("/api/plugins/"):
         return None
     state = getattr(ws, "state", None)
-    return getattr(state, "plugin_ws_ticket_principal", None) if state is not None else None
+    return getattr(state, key, None) if state is not None else None
 
 
 def _plugin_ticket_profile_matches(ws, profile_home: Optional[str]) -> bool:

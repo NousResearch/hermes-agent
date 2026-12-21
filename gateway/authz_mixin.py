@@ -12,7 +12,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from gateway.bot_loop_guard import BotLoopGuard
 from gateway.config import Platform
@@ -509,6 +509,45 @@ class GatewayAuthorizationMixin:
         registered, profile = self._owning_profile(adapter, platform)
         return (adapter, profile) if registered else None
 
+    async def _authorize_source_prepared(self, source: SessionSource, check=None) -> Any:
+        """``_is_user_authorized_for_source`` (or *check()*) for an async entry: the event waits while the
+        transport profile's scope is prepared off the loop, then meets the normal check (#152902)."""
+        from gateway.profile_scope_prefetch import authorize_prepared
+        return await authorize_prepared(self, source, check)
+
+    def _unready_authorization_homes(self, sources) -> list:
+        """The transport homes of *sources* that are not yet ready for a synchronous on-loop check."""
+        from gateway.profile_scope_prefetch import authorization_scope_ready
+        homes = dict.fromkeys(self._authorization_home_for_source(s) for s in sources)
+        return [home for home in homes if not authorization_scope_ready(home)]
+
+    async def _resume_candidates_when_prepared(self, homes, candidates) -> None:
+        """Startup auto-resume for owners whose allowlist was cold: prepare *homes* off the loop, then
+        run the usual synchronous pass over candidates whose homes succeeded and wait for their turns."""
+        import asyncio
+        from agent.prepared_scopes import remember_prepared
+        from gateway.profile_scope_prefetch import _clear_last_prepared, prepare_profile_scope
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+        tasks: list = []
+        failed_homes: set = set()
+        with contextlib.ExitStack() as stack:
+            for home in dict.fromkeys(h for h in homes if h is not None):
+                try:
+                    secrets, terminal, generation = await prepare_profile_scope(Path(home))
+                except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- skip failed home instead of hydrating inline or crashing loop
+                    _clear_last_prepared(home)
+                    failed_homes.add(home)
+                    logger.warning("Deferred startup auto-resume skipped for %s: scope preparation failed", home, exc_info=True)
+                    continue
+                stack.enter_context(remember_prepared(home, (secrets, terminal), generation))
+            runnable = [
+                e for e in candidates
+                if (src := self._restored_source(e)) is None or self._authorization_home_for_source(src) not in failed_homes
+            ] if failed_homes else candidates
+            if runnable:
+                self._schedule_resume_pending_sessions(candidates=runnable, started=tasks)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     def _authorization_home_for_source(self, source: SessionSource):
         """HERMES_HOME whose allowlist admits *source*: the identity's transport home (or the
         ingress-stamped one), else the home of the profile owning the adapter that delivers it.
@@ -628,10 +667,17 @@ class GatewayAuthorizationMixin:
         return isinstance(sender_allow, (list, tuple, set)) and any(str(item).strip() for item in sender_allow)
 
     def _pairing_store_for(self, source: SessionSource):
-        """Per-profile PairingStore for a source, else the global ``self.pairing_store``."""
+        """Per-profile PairingStore for a source; the global ``self.pairing_store`` serves unstamped
+        sources and the launch profile. Another named profile gets None until its own store is
+        registered (secondary adapters connect before that), so the launch profile's grants never
+        authorize it."""
         per_profile = getattr(self, "pairing_stores", None) or {}
         profile = getattr(source, "profile", None)
-        return per_profile[profile] if profile and profile in per_profile else getattr(self, "pairing_store", None)
+        if profile and profile in per_profile:
+            return per_profile[profile]
+        if profile and profile != (getattr(self, "_primary_profile_name", None) or "default"):
+            return None
+        return getattr(self, "pairing_store", None)
 
     def _adapter_extra_for_source(self, source) -> dict:
         return _adapter_config_extra(self._delivery_adapter_for(source))
@@ -704,6 +750,7 @@ class GatewayAuthorizationMixin:
             if not adapter_allow:
                 return False
             allowed = _coerce_allow_set(adapter_allow)
+            allowed |= self._adapter_allowlist_aliases(source, allowed)
             normalize = getattr(adapter, "normalize_user_id", None)
             if callable(normalize):
                 # Ids and entries may spell the same principal differently (Buzz hex vs npub).
@@ -736,6 +783,19 @@ class GatewayAuthorizationMixin:
         if not isinstance(resolved_ids, (set, frozenset, list, tuple)):
             return set()
         return {s for e in resolved_ids if isinstance(e, (str, int)) and (s := str(e).strip())}
+
+    def _adapter_allowlist_aliases(self, source, entries: set[str]) -> set[str]:
+        """User IDs the adapter's optional ``allowlist_user_id_alias`` hook reads out of *entries*
+        (Discord ``<@123>``, ``user:123`` or a connect-resolved username -> ``123``), as its intake
+        does. Added beside the raw entries: a wildcard grant stays a raw ``*``, never one read out of
+        a wrapper."""
+        adapter = None
+        with contextlib.suppress(Exception):
+            adapter = self._delivery_adapter_for(source)
+        alias = getattr(adapter, "allowlist_user_id_alias", None)
+        if not callable(alias):
+            return set()
+        return {a for e in entries if isinstance(a := alias(e), str) and a and a != "*"}
 
     def _chat_scoped_grant(self, source, adapter_profile, is_group: bool, allow_adapter_delegation: bool) -> bool:
         """Grants that need no ``user_id`` (checked before the no-user-id guard)."""
@@ -947,6 +1007,7 @@ class GatewayAuthorizationMixin:
         )
         if platform_allowlist:
             allowed_ids |= self._adapter_resolved_allowlist_ids(source)
+            allowed_ids |= self._adapter_allowlist_aliases(source, _coerce_allow_set(platform_allowlist))
         return "*" in allowed_ids or _principal_matches_allowlist(source, user_id, allowed_ids)
 
     def _get_unauthorized_dm_behavior(self, platform: Optional[Platform], *, profile: Optional[str] = None) -> str:

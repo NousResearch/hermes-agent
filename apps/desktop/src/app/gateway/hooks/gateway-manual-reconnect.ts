@@ -4,16 +4,17 @@ import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { triggerInPlaceBootRetry } from '@/store/boot'
 import type { GatewayReconnectOptions } from '@/store/gateway-reconnect'
 
-import type { WakeRecoveryCoordinator } from './wake-recovery'
+import { joinInFlightPrimaryReconnect, type WakeRecoveryCoordinator } from './wake-recovery'
 
 export interface GatewayReconnectDeps {
   activeProfile: () => string
-  attemptPrimaryManualReconnect: (profile: string) => Promise<void>
+  attemptPrimaryManualReconnect: (profile: string, opts?: { forceRevalidate?: boolean }) => Promise<void>
   clearBootRetryTimer: () => void
   clearReconnectTimer: () => void
   closeActiveSecondary: () => void
   closePrimaryManual: () => void
   ensureActiveSecondaryOpen: () => Promise<unknown>
+  gatewayActivationEpoch?: () => number
   gatewayOpen: () => boolean
   isBootCompleted: () => boolean
   isBootFailed: () => boolean
@@ -23,6 +24,7 @@ export interface GatewayReconnectDeps {
   resetBootstrap?: () => Promise<unknown>
   resetPrimaryReauth: () => void
   resetReconnectBackoff: () => void
+  revalidateSecondaryForced?: () => Promise<boolean>
   waitForActiveReconnect: () => Promise<void>
   wakeRecovery: WakeRecoveryCoordinator
 }
@@ -65,7 +67,9 @@ async function runRestartFollowthrough(deps: GatewayReconnectDeps): Promise<void
   deps.resetReconnectBackoff()
 
   if (deps.wakeRecovery.isReconnecting()) {
+    const activeDial = deps.wakeRecovery.awaitActiveDial()
     deps.wakeRecovery.noteWakeWhileReconnecting('manual')
+    await activeDial
 
     return
   }
@@ -73,11 +77,36 @@ async function runRestartFollowthrough(deps: GatewayReconnectDeps): Promise<void
   await deps.attemptPrimaryManualReconnect(deps.activeProfile())
 }
 
-async function runManualPrimaryReconnect(deps: GatewayReconnectDeps): Promise<void> {
+async function runManualPrimaryReconnect(
+  deps: GatewayReconnectDeps,
+  options?: GatewayReconnectOptions
+): Promise<void> {
   deps.resetPrimaryReauth()
-  deps.closePrimaryManual()
   deps.clearReconnectTimer()
   deps.resetReconnectBackoff()
+
+  if (options?.forceRevalidate) {
+    const targetEpoch = deps.gatewayActivationEpoch?.()
+    const next = await joinInFlightPrimaryReconnect(deps.wakeRecovery, {
+      forceRevalidate: true,
+      isCurrent: () =>
+        !deps.isCancelled() &&
+        !deps.isSwitching() &&
+        deps.isPrimaryActive() &&
+        (targetEpoch === undefined || deps.gatewayActivationEpoch?.() === targetEpoch)
+    })
+
+    if (next === 'done') {
+      return
+    }
+
+    deps.closePrimaryManual()
+    deps.clearReconnectTimer()
+    deps.resetReconnectBackoff()
+    await deps.attemptPrimaryManualReconnect(deps.activeProfile(), { forceRevalidate: true })
+
+    return
+  }
 
   if (deps.wakeRecovery.isReconnecting()) {
     deps.wakeRecovery.noteWakeWhileReconnecting('manual')
@@ -86,6 +115,9 @@ async function runManualPrimaryReconnect(deps: GatewayReconnectDeps): Promise<vo
     return
   }
 
+  deps.closePrimaryManual()
+  deps.clearReconnectTimer()
+  deps.resetReconnectBackoff()
   await deps.attemptPrimaryManualReconnect(deps.activeProfile())
 }
 
@@ -126,6 +158,12 @@ export async function executeGatewayReconnect(
   }
 
   if (!deps.isPrimaryActive()) {
+    if (options?.forceRevalidate && deps.revalidateSecondaryForced) {
+      if (!(await deps.revalidateSecondaryForced())) {
+        return
+      }
+    }
+
     deps.closeActiveSecondary()
 
     if (!(await deps.ensureActiveSecondaryOpen())) {
@@ -136,7 +174,7 @@ export async function executeGatewayReconnect(
   }
 
   if (isManual) {
-    await runManualPrimaryReconnect(deps)
+    await runManualPrimaryReconnect(deps, options)
 
     return
   }

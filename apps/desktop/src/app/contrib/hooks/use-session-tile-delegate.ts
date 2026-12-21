@@ -36,11 +36,13 @@ import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import {
   profileScopeForSessionOwner,
   requestForSessionProfile,
+  sessionOwnerMatchesRoute,
   type SessionOwnerScope
 } from '@/store/session-request-router'
 import {
   $sessionTiles,
   publishSessionState,
+  runtimeSessionOwner,
   type SessionTileDelegate,
   sessionTileOwnerRoute,
   setSessionTileDelegate
@@ -78,15 +80,45 @@ import type { GatewayRequester } from '../types'
 
 type SessionStateCache = ReturnType<typeof useSessionStateCache>
 
+function missingTileHistory(required?: boolean, refreshed?: number, resumed?: number) {
+  return required && !refreshed && !resumed
+}
+
+// Concurrent panes can share the resume RPC but finish separate history reads.
+// A late timeout must not fail a pane another reader already populated.
+function populatedTileOrThrow(
+  binding: string | undefined,
+  runtimeId: string,
+  storedSessionId: string,
+  state: ClientSessionState | undefined
+): string {
+  if (binding === runtimeId && state?.storedSessionId === storedSessionId && state.messages.length > 0) {
+    return runtimeId
+  }
+
+  throw new Error(translateNow('desktop.sessionReconnectFailed'))
+}
+
 /** Runtime a stored session is bound to: the primary reverse lookup, else a retained tile. */
 function boundTileRuntimeId(
   runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef'],
+  sessionStateByRuntimeIdRef: SessionStateCache['sessionStateByRuntimeIdRef'],
   storedSessionId: string
 ): string | undefined {
-  return (
-    runtimeIdByStoredSessionIdRef.current.get(storedSessionId) ??
-    $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
-  )
+  const mapped = runtimeIdByStoredSessionIdRef.current.get(storedSessionId)
+  const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+
+  // A sidebar row can have a same-id twin on another backend. The reverse
+  // lookup is keyed by id alone; don't paint that twin into a newly opened tile.
+  if (mapped && mapped !== tile?.runtimeId && tile?.ownerRoute) {
+    const owner = sessionStateByRuntimeIdRef.current.get(mapped)?.owner ?? runtimeSessionOwner(mapped)
+
+    if (!sessionOwnerMatchesRoute(owner, tile.ownerRoute)) {
+      return tile.runtimeId
+    }
+  }
+
+  return mapped ?? tile?.runtimeId
 }
 
 /** REST read scope for a tile's resolved owner (connection-scoped owners read their target profile). */
@@ -397,20 +429,20 @@ export function useSessionTileDelegate({
       branchSession: async storedSessionId => {
         await branchStoredSession(storedSessionId)
       },
-      branchSessionAtMessage: async (storedSessionId, runtimeId, messageId) => {
+      branchSessionAtMessage: async (storedSessionId, runtimeId, messageId, historyRowId) => {
         const state = sessionStateByRuntimeIdRef.current.get(runtimeId)
 
         // The tile can disappear between render and click. Without its live
-        // state we cannot prove the busy flag or the transcript boundary, so
-        // do not manufacture an empty, apparently-idle branch.
+        // state we cannot prove the transcript boundary, so do not manufacture
+        // an empty branch.
         if (!state) {
           return false
         }
 
         // The tile's own machine: its stored id may also exist elsewhere.
         return await branchLoadedSession({
-          busy: state.busy,
           cwd: state.cwd,
+          historyRowId,
           messageId,
           messages: state.messages,
           owner: sessionTileOwnerRoute(storedSessionId),
@@ -422,7 +454,7 @@ export function useSessionTileDelegate({
         await removeSession(storedSessionId)
       },
       executeSlash: async (rawCommand, sessionId, options) => {
-        await executeSlashCommand(rawCommand, { sessionId, ...options })
+        return await executeSlashCommand(rawCommand, { ...options, sessionId })
       },
       // The picker's wire (config.set model), always --session (never the profile default), with a
       // guarded target asked through the ONE shared confirm flow and awaited: true only once the switch
@@ -544,7 +576,7 @@ export function useSessionTileDelegate({
       resumeTile: async (storedSessionId, options) => {
         // A retained tile can still own its runtime after the primary view drops
         // its reverse lookup. Reconnect invalidates both bindings.
-        const existing = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
+        const existing = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
 
         const cached = existing ? sessionStateByRuntimeIdRef.current.get(existing) : undefined
         const resumeRequestBaselineMessages = cached?.messages ?? []
@@ -691,12 +723,19 @@ export function useSessionTileDelegate({
           restScope
         )
 
-        const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
+        const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
 
         // Another resume/rebind won while this request was in flight. Do not
         // publish the older response into the runtime the tile now owns.
         if (currentBinding && currentBinding !== existing && currentBinding !== runtimeId) {
           return currentBinding
+        }
+
+        // A reconnect clears the binding, not the old pane. Never trade that
+        // pane for an empty new runtime if REST timed out and the resume omitted
+        // history. The pane keeps its prior slice and offers its normal Retry.
+        if (missingTileHistory(options?.requireTranscript, refreshedTranscript?.length, resumed.messages?.length)) {
+          return populatedTileOrThrow(currentBinding, runtimeId, storedSessionId, sessionStateByRuntimeIdRef.current.get(runtimeId))
         }
 
         const info = resumed?.info
@@ -729,6 +768,7 @@ export function useSessionTileDelegate({
               // The deferred build reports the session's own effort later (#79807).
               ...markReasoningEffortPending(state),
               ...tileResumeRuntimeFields(info, state, runtimeId, owner),
+              owner: owner ?? state.owner,
               awaitingResponse: running && !resumed.inflight?.assistant,
               busy: running,
               turnLive: running,

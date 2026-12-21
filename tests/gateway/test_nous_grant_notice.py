@@ -59,8 +59,9 @@ def test_an_expiring_grant_warns_the_home_channel_once_a_day(tmp_path, monkeypat
 
 
 def test_the_portal_reported_horizon_decides_whether_to_warn(tmp_path, monkeypatch) -> None:
-    """A Portal horizon that slid past the fixed estimate keeps the gateway silent, and a sign-in
-    from before approval times were recorded is still warned once its reported horizon is near."""
+    """A Portal horizon that slid past the fixed estimate keeps the gateway silent, a sign-in
+    from before approval times were recorded is still warned once its reported horizon is near,
+    and a sign-in nearing the Portal's one-year cap is warned from a week out."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     runner = _Runner(tmp_path)
 
@@ -72,3 +73,12 @@ def test_the_portal_reported_horizon_decides_whether_to_warn(tmp_path, monkeypat
     asyncio.run(send_nous_grant_notices(runner))
     asyncio.run(send_nous_grant_notices(runner))
     assert len(runner.sent) == 1
+
+    # The Portal caps a sign-in one year after approval and reports the time left: the operator
+    # hears it a week ahead, not three days.
+    _sign_in(tmp_path, approved_days_ago=357, horizon_days=8)
+    asyncio.run(send_nous_grant_notices(runner))
+    assert len(runner.sent) == 1
+    _sign_in(tmp_path, approved_days_ago=358.5, horizon_days=6.5)
+    asyncio.run(send_nous_grant_notices(runner))
+    assert len(runner.sent) == 2 and "about 7 day(s)" in runner.sent[1]

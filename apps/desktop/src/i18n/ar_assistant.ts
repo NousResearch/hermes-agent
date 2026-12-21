@@ -6,6 +6,16 @@ export const arAssistant = {
     mcpSetup: {
       launchCommand: target => `يشغّل: ${target}`,
       launchRemote: target => `يتصل بـ: ${target}`,
+      updateTitle: 'تحديث خوادم MCP',
+      updated: server => `تم تحديث ${server}`,
+      disableTitle: 'تعطيل خوادم MCP',
+      removeTitle: 'إزالة خوادم MCP',
+      updateAction: 'تحديث',
+      disableAction: 'تعطيل',
+      removeAction: 'إزالة',
+      disabled: server => `تم تعطيل ${server}`,
+      removed: server => `تمت إزالة ${server}`,
+      launchPrevious: target => `سابقاً: ${target}`,
       launchEnv: keys => `متغيرات البيئة: ${keys}`,
       launchCwd: dir => `مجلد العمل: ${dir}`
     },
@@ -37,6 +47,14 @@ export const arAssistant = {
       showEarlier: 'عرض الرسائل الأقدم',
       showNewer: 'عرض الرسائل الأحدث',
       loadingResponse: 'جار تحميل الرد...',
+      waitingForModel: model => `بانتظار ${model}`,
+      waitingForResponse: 'بانتظار الرد',
+      waitingFirstToken: model => `بانتظار ${model} · الرمز الأول`,
+      waitingSlowModel: model => `بانتظار ${model} · يستغرق وقتاً أطول من المعتاد`,
+      waitingSlowResponse: 'يستغرق وقتاً أطول من المعتاد',
+      stillThinking: 'ما زال يفكّر',
+      reviewingToolOutput: 'مراجعة مخرجات الأداة',
+      continuingWithModel: model => `المتابعة مع ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1 ? 'سيُستأنف عند انتهاء المهمة الخلفية' : `سيُستأنف عند انتهاء ${count} مهام خلفية`,
       thinking: 'يفكر...',
@@ -46,6 +64,7 @@ export const arAssistant = {
       worked: 'عمل',
       workedFor: duration => `عمل لمدة ${duration}`,
       turnDuration: duration => `استغرقت هذه الجولة ${duration}`,
+      reviewGroup: count => `${count} مراجعات للتحسين الذاتي`,
       today: time => `اليوم ${time}`,
       yesterday: time => `أمس ${time}`,
       copy: 'نسخ',
@@ -53,6 +72,11 @@ export const arAssistant = {
       moreActions: 'إجراءات إضافية',
       branchNewChat: 'تفريع إلى محادثة جديدة',
       react: 'تفاعل',
+      reply: 'رد',
+      replyingTo: author => `الرد على ${author}`,
+      replyTargetUser: 'أنت',
+      replyTargetAgent: 'Hermes',
+      cancelReply: 'إلغاء الرد',
       dismissError: 'تجاهل الخطأ',
       errorLayers: {
         auth: 'خطأ في المصادقة',
@@ -251,6 +275,10 @@ export const arAssistant = {
       errorChooseModelLink: 'اختيار نموذج آخر',
       errorRetryAtResetShort: time => `إعادة المحاولة عند ${time}`,
       errorRateLimitResetBody: (provider, time) => `بلغت حد الطلبات في ${provider}. يُعاد ضبطه عند ${time}.`,
+      errorRateLimitQuotaTitle: provider => `بلغت حد الاستخدام في ${provider}`,
+      errorRateLimitQuotaResetBody: provider =>
+        `أُعيد ضبط حد الاستخدام في ${provider}. أعد المحاولة لإرساله مجددًا.`,
+      errorResolvedNote: title => `${title} · تم الحل، وصل رد لاحق.`,
       errorRetry: 'إعادة المحاولة',
       errorSwitchToModel: (model, note) => (note ? `التبديل إلى ${model} (${note})` : `التبديل إلى ${model}`),
       errorSwitchModelFailed: 'تعذر تبديل النموذج',
@@ -279,6 +307,8 @@ export const arAssistant = {
       filesChanged: count => `${count} ملفات تم تغييرها`,
       reviewChanges: 'مراجعة',
       readAloudFailed: 'فشلت القراءة بصوت عال',
+      saidAloud: 'قيل بصوت عال',
+      youSaid: 'قلت:',
       preparingAudio: 'جار تجهيز الصوت',
       stopReading: 'إيقاف القراءة',
       readAloud: 'قراءة بصوت عال',
@@ -342,13 +372,39 @@ export const arAssistant = {
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
       },
       device: {
-        title: 'هل تريد التشغيل على حاسوبك؟',
-        allowOnce: 'السماح مرة واحدة',
-        allowSession: 'السماح لهذه المحادثة',
-        deny: 'رفض',
         badge: 'حاسوبك',
         badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
-        sendFailed: 'تعذر إرسال إجابتك'
+        askTitle: (agent, machine) => `السماح لـ ${agent} على ${machine} باستخدام هذا الحاسوب؟`,
+        askBody:
+          'سيتمكن من تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات هنا، عبر موافقات الأوامر المعتادة. «عدم السماح» يوقف ذلك لهذا الوكيل؛ ويمكنك إعادة تشغيله من صفحته.',
+        allow: 'السماح',
+        deny: 'عدم السماح',
+        askFailed: 'تعذّر حفظ إجابتك'
+      },
+      runsOn: {
+        device: 'يعمل على حاسوبك',
+        deviceHint: 'عبر هذا التطبيق، خارج جهاز الوكيل أو بيئته المعزولة. وافق فقط على ما تريد تنفيذه على هذا الحاسوب.',
+        ssh: 'يعمل على مضيف SSH الخاص بالوكيل',
+        docker: 'يعمل في حاوية Docker الخاصة بالوكيل',
+        sandbox: 'يعمل في البيئة السحابية المعزولة للوكيل',
+        other: name => `يعمل في بيئة ${name} الخاصة بالوكيل`,
+        agentHint: 'قد تتأثر الملفات المثبّتة.'
+      },
+      boundary: {
+        hostLabel: 'أين',
+        toolHost: 'مضيف أدوات الوكيل',
+        device: 'حاسوبك',
+        availabilityLabel: 'التوفر',
+        availability: { verified: 'تم التحقق الآن', configured: 'مُعدّ، لم يُفحص بعد', unavailable: 'غير متاح', unknown: 'غير معروف' },
+        unavailableNotice: 'غير متاح الآن. لن يُنفَّذ هذا الأمر، ولن ينفّذه Hermes في مكان آخر بدلًا من ذلك.',
+        filesLabel: 'الملفات',
+        files: { host: 'ذلك الجهاز بالكامل', device: 'حاسوبك بالكامل', unknown: 'غير مُبلَّغ عنه' },
+        filesNone: 'لا مجلدات مركّبة',
+        filesMore: count => `+${count} أخرى`,
+        hostAccess: 'الوصول إلى المضيف مفعّل',
+        networkLabel: 'الشبكة',
+        network: { unrestricted: 'بلا قيود صندوق رمل', on: 'مفعّلة', off: 'معطّلة', unknown: 'غير مُبلَّغ عنه' },
+        source: { verified: 'تم التحقق', configured: 'مُعدّ', unknown: 'غير معروف' }
       }
     },
     clarify: {

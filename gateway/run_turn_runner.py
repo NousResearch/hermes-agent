@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import queue
 import re
 import threading
@@ -22,13 +23,17 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.replay_cleanup import canonicalize_replay_history
+from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
-from gateway.platforms.base import BasePlatformAdapter
-from gateway.platforms.base_exec_approval import ea_default_reason_text
+from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
+from gateway.platforms.base_exec_approval import card_reason_with_why, ea_default_reason_text
+from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
+from session_rules.recovery import trailing_tool_run_has_receipt
+from terminal_backends.terminal_scope import bind_terminal_task
 from utils import is_truthy_value
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -36,6 +41,17 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+
+async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | None) -> None:
+    """Wait up to 10s for run_sync's consumer; bind the task ID in the stream's separate context."""
+    for _ in range(200):
+        if (consumer := stream_consumer_holder[0]) is not None:
+            with bind_terminal_task(task_id):
+                await consumer.run()
+            return
+        await asyncio.sleep(0.05)
+
 
 # Consecutive turns a session's persisted transcript may lag its live cached history before
 # _load_turn_history escalates the lag line from WARNING to ERROR (#114266: 11 days of WARNING).
@@ -213,6 +229,7 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
+    from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     from persistence.core.errors import AuthorityRefusal
     auth_permanent = FailoverReason.auth_permanent.value
@@ -231,6 +248,13 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # Nothing is selected, so the generic "use /login" reply misleads a named profile whose login
         # is shared but whose provider choice is its own: the resolver's sentence names the fix (#88609).
         return f"⚠️ {no_provider}", auth_permanent, False
+    own_login = next((link for link in _cause_chain(exc)
+                      if isinstance(link, AuthError) and link.code in CLI_LOGIN_REFUSAL_CODES), None)
+    if own_login is not None:
+        # The provider's CLI isn't installed where the gateway runs (or a pinned path points nowhere), or every
+        # pooled login is signed out: "/login" fixes neither, and the resolver's sentence names the install or
+        # sign-in step.
+        return f"⚠️ {own_login}", auth_permanent, False
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.
@@ -276,6 +300,29 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
 
 
 
+def _reply_context_model_message(run_message, reply_to, persist_user_message=None):
+    """``(model input, persisted user message)`` for a Desktop quote-reply turn.
+
+    The quoted excerpt is folded into the text sent to the model only; the persisted user row
+    keeps the clean message (or unmodified multimodal parts), so the note never lands in the
+    transcript or the streamed history."""
+    from agent.reply_quote import reply_context_note, with_reply_context
+    if not reply_context_note(reply_to):
+        return run_message, persist_user_message
+    # A native-image model input is a content-parts list. Its persisted twin must be a LIST too:
+    # ``_override_replaces_content`` refuses a str override for list content, which would persist the
+    # framed note. Build the clean parts before prepending, with an authored text override replacing
+    # the leading text part when one was supplied.
+    if isinstance(run_message, list) and not isinstance(persist_user_message, list):
+        clean = [{**part} for part in run_message]
+        if isinstance(persist_user_message, str) and clean and clean[0].get("type") == "text":
+            clean[0]["text"] = persist_user_message
+        persist_user_message = clean
+    elif persist_user_message is None:
+        persist_user_message = run_message
+    return with_reply_context(run_message, reply_to), persist_user_message
+
+
 def _observed_turn_persist_message(run_message, override, live_text):
     """The durable user row for an observed-group turn: the clean text, or for a native image turn the
     pre-wrap content-part list (a str override cannot replace list content, so the wrapped list would be
@@ -295,6 +342,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     # adapters without a canonical session) publishes no execution events and takes no
     # controls snapshot. Class-level so every publish/snapshot seam can read it unconditionally.
     _approval_owner = None
+
+    # Live history before replay cleanup, for the restart-resume note; None = read the transcript instead.
+    _live_resume_history: list[dict] | None = None
 
     def __init__(self, runner: GatewayRunner, ctx: TurnContext) -> None:
         self._runner = runner
@@ -337,7 +387,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     def _setup_stream_consumer(self, platform_key):
         ctx = self._ctx
-        if ctx.mute_notification_reply:
+        # A voice-only Grok Voice hand-off: its text must never reach the bound channel, not even
+        # as a streamed draft or commentary (the final send alone is too late to hold it back).
+        if ctx.mute_notification_reply or getattr(ctx, "voice_consult_silent", False):
             return None, None, None, False
         stream_consumer = None
         # The streaming-TTS consumer is created on the outer loop thread before run_sync launches;
@@ -408,6 +460,18 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         stream_delta_cb = None
         local_viewer_route = getattr(ctx.source, "platform", None) == Platform.LOCAL
         segment_has_deltas = False
+        if local_viewer_route:
+            def seal_streamed_reply() -> None:
+                nonlocal segment_has_deltas
+                if (segment_has_deltas or ctx.queued_held_reply) and ctx._run_still_current():
+                    # The follow-up owns message.complete. Seal streamed text or show the released reply once.
+                    self._publish_execution("message.interim", {
+                        "text": "" if segment_has_deltas else ctx.queued_held_reply, "already_streamed": segment_has_deltas})
+                    segment_has_deltas = False
+                    ctx.queued_held_reply = ""
+
+            ctx.seal_streamed_reply = seal_streamed_reply
+
         if delta_sinks or self._approval_owner is not None:
             def stream_delta_cb(text: Optional[str]) -> None:
                 nonlocal segment_has_deltas
@@ -629,7 +693,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_surface import arm_surface_turn
         # auxiliary.voice_chat route (a voice note, or an admission committed as a voice turn) and
         # this turn's must-deliver notes; a managed worker arms its agent through the same helper.
-        arm_surface_turn(agent, runner._consume_pending_turn_sidecar_notes(ctx.session_key), voice_turn=ctx.voice_turn)
+        arm_surface_turn(agent, runner._consume_pending_turn_sidecar_notes(ctx.session_key), voice_turn=ctx.voice_turn,
+                         spoken_reply=runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text"))
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
         # Register the release hook on the adapter so base.py's finally block fires it after the
         # main response is delivered.
@@ -707,17 +772,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     async def _send_shared_clarify(self, entry, **kwargs):
         from gateway.run_turn_runner_clarify_delivery import (
-            await_clarify_context, clarify_card_still_wanted, withdrawn_result)
+            await_clarify_context, clarify_card_still_wanted, deliver_clarify, withdrawn_result)
         await await_clarify_context(self)
         if not clarify_card_still_wanted(self, entry):
             return withdrawn_result()  # cancelled or reset while the explanation was sending
-        result = await self._ctx._status_adapter.send_clarify(**kwargs)
-        if self._approval_owner is not None and result.success:
-            authority, session_id, generation = self._approval_owner
-            from gateway import local_viewer_events
-            authority.register_clarify(session_id, generation, entry,
-                                       timeout_s=local_viewer_events.prompt_timeout_s(self, "clarify"))
-        return result
+        return await deliver_clarify(self, entry, self._ctx._status_adapter.send_clarify(**kwargs))
 
     def _clarify_callback_sync(self, questions) -> dict:
         """Answer the clarify tool's questions (clarify_tool's synchronous contract): one card per
@@ -763,7 +822,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """One card: register, send, wait, then retire it (no answer) or re-arm (answer).
         Returns ``(response, answered)``; the caller decides what "no answer" means."""
         from gateway.run_turn_runner_clarify_delivery import (
-            UNDELIVERED_NO_SURFACE, _clarify_send_then_wait, text_fallback_coro)
+            UNDELIVERED_NO_SURFACE, _clarify_send_then_wait, deliver_clarify, text_fallback_coro)
         from approval import clarify_gateway as clarify_mod
         import uuid
         ctx = self._ctx
@@ -782,7 +841,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         def _text_fallback():
             """Schedule the plain-text prompt when the native card cannot render; None = no such path."""
             coro = text_fallback_coro(ctx._status_adapter, **send_kwargs)
-            return None if coro is None else self._schedule(coro, "Clarify text fallback failed to schedule")
+            if coro is None:
+                return None
+            sent = self._schedule(deliver_clarify(self, entry, coro), "Clarify text fallback failed to schedule")
+            if sent is None:
+                coro.close()  # the scheduler closed only the wrapper
+            return sent
         entry = clarify_mod.register(
             clarify_id=clarify_id, session_key=session_key, question=question, choices=choices,
             multi_select=bool(multi_select),
@@ -817,6 +881,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if self._approval_owner is not None:
             authority, session_id, generation = self._approval_owner
             authority.sessions[session_id].controls.snapshot(session_id, generation)
+            from gateway.session_prompt_restore import settle_prompt
+            settle_prompt(authority, session_id, clarify_id)  # the wait ended: a later owner must not restore it
         # Branch on the explicit flag, never on the text: a real answer can start with '[' (a
         # "[A] staging" label, "[urgent] ..." free text) and must not be mistaken for a sentinel.
         if not answered:
@@ -860,6 +926,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.run import _approval_send_outcome, _interim_metadata, _redact_approval_command
         from gateway.run_turn_runner_approval_settle import register_timeout_notice
         from gateway.run_turn_runner_approval_text import approval_text_prompt
+        from gateway.approval_actor import request_audience_line
         ctx = self._ctx
         adapter = ctx._status_adapter
         # Slack's assistant_threads_setStatus disables the compose box, so the user can't type
@@ -871,15 +938,24 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Redact credentials before display: the raw command string can carry secrets. Both the button and plain-text paths use this value.
         cmd = _redact_approval_command(approval_data.get("command", ""))
         desc = _redact_approval_command(approval_data.get("description")) or ea_default_reason_text()
+        # Which policy asked rides as the reason's tail, budgeted last on both renders: it is left out
+        # before the command preview is cut, so it can never make a prompt Deny-only.
+        why = _redact_approval_command(approval_data.get("why") or "")
+        # The user may be away from the screen while a realtime supervisor consult runs.
+        if getattr(getattr(self, "_runner", None), "_voice_realtime_controllers", None):
+            self._runner._notify_voice_realtime_blocked(ctx, "Hermes needs your approval in Discord.")
         flags = {k: approval_data.get(k, d) for k, d in (("allow_permanent", True), ("allow_session", True), ("smart_denied", False))}
+        audience = request_audience_line(ctx.session_key or "", approval_data.get("request_id"))
         # Check the *class*, not the instance — MagicMock auto-creates attributes in tests.
         if _renders_exec_approval_buttons(type(adapter)):
             try:
                 fut = self._schedule(
                     adapter.send_exec_approval(
                         chat_id=ctx._status_chat_id, command=cmd, session_key=ctx.session_key or "",
-                        description=desc, metadata=ctx._status_thread_metadata,
+                        description=card_reason_with_why(adapter, cmd, desc, why, flags["smart_denied"], audience),
+                        metadata=ctx._status_thread_metadata,
                         request_id=approval_data.get("request_id"), **flags,
+                        **({"audience": audience} if audience else {}),
                     ),
                     "send_exec_approval scheduling error",
                 )
@@ -944,7 +1020,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Plain-text prompt with the adapter's typed prefix (e.g. `!approve`): typed "/" is blocked
         # in Slack threads and reserved by Matrix clients.
         msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),
-                                   cmd, desc, getattr(adapter, "typed_command_prefix", "/"), **flags)
+                                   cmd, desc, getattr(adapter, "typed_command_prefix", "/"), why,
+                                   audience=audience, **flags)
         try:
             # Mark as approval prompt: WeCom routes it through the control lane and Telegram pushes it
             # in "important" mode (#132516). Never ``notify`` — A2A reads that as the turn-final reply.
@@ -981,15 +1058,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ctx = self._ctx
         from gateway.session_api_turn import api_execution
         api = api_execution.get()
+        self._live_resume_history = None
         if api is not None and api['history'] is not None:
             history = api['history']
-            tail = history[-1] if history else None
-            if api.get('resume_unanswered') and isinstance(tail, dict) and tail.get('role') == 'user':
-                # The door's re-run continues the row its failed attempt persisted (#115325). Only a
-                # bare user tail: a tool suffix is completed work the re-run must still see.
-                from agent.session_persistence import adopt_unanswered_turn
-                history = list(history)
-                adopt_unanswered_turn(history, api['content'], agent)
+            if api.get('resume_unanswered'):
+                from agent.session_persistence import resume_unanswered_history
+                history = resume_unanswered_history(list(history), api['content'], agent)
+            self._live_resume_history = history
             return history, None, _collect_history_media_paths(history)
         # Transcript rows ({role, content, timestamp}) lose timestamps; interrupt-path agent messages
         # (tool_calls/tool_call_id/reasoning) pass through intact so the API sees valid assistant→tool
@@ -1021,6 +1096,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     "; state.db is not receiving this session's writes and needs operator attention"
                     if streak >= _TRANSCRIPT_LAG_ESCALATION_TURNS else "",
                 )
+                # The resume note reads the uncanonicalized copy: canonicalization drops or rewrites
+                # unanswered calls.
+                self._live_resume_history = selected
                 # The live history bypassed _build_gateway_agent_history's cleanup — re-apply
                 # the full canonicalization so no replay transform can slip through.
                 agent_history = canonicalize_replay_history(selected)
@@ -1051,7 +1129,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """
         from gateway.run import (
             _auto_continue_freshness_window, _is_fresh_gateway_interruption,
-            _last_transcript_timestamp, _prepare_resume_pending_message, build_resume_recovery_note,
+            _last_transcript_timestamp, _prepare_resume_pending_message, _uses_telegram_observed_group_context, build_resume_recovery_note,
         )
         ctx = self._ctx
         persist_override: Optional[Any] = ctx.persist_user_message
@@ -1082,15 +1160,23 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         mark_is_fresh = resume_pending and _is_fresh_gateway_interruption(
             getattr(entry, "last_resume_marked_at", None), window_secs=window,
         )
+
+        def evidence() -> ResumeEvidence:
+            if self._live_resume_history is not None:
+                return ResumeEvidence(self._live_resume_history)
+            return resume_evidence_history(self._runner.session_store, entry, ctx, agent_history,
+                                           separate_observed=_uses_telegram_observed_group_context(ctx.channel_prompt))
+
         if resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.
             had_text = isinstance(ctx.message, str) and bool(ctx.message.strip())
             ctx.message, resumed_persist = _prepare_resume_pending_message(
-                resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=agent_history,
+                resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=evidence(),
+                shown=agent_history,
             )
             # Real text keeps the inbound durable form (e.g. image refs, not the vision note).
             persist_override = persist_override if had_text and persist_override is not None else resumed_persist
-        elif agent_history and agent_history[-1].get("role") == "tool" and interruption_is_fresh:
+        elif trailing_tool_run_has_receipt(agent_history) and interruption_is_fresh:
             persist_override = persist_override if persist_override is not None else ctx.message
             ctx.message = (
                 "[System note: A new message has arrived. The conversation "
@@ -1107,7 +1193,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # user turn. Restricted to resume_pending sessions so caption-less image turns are untouched.
         if isinstance(ctx.message, str) and not ctx.message.strip() and resume_pending:
             ctx.message = build_resume_recovery_note(
-                resume_reason, "", interactive=self._resume_note_interactive(), history=agent_history)
+                resume_reason, "", interactive=self._resume_note_interactive(), history=evidence(),
+                shown=agent_history)
         return persist_override, ctx.persist_user_timestamp
 
     def _native_image_run_message(self):
@@ -1120,6 +1207,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if api is not None and isinstance(api.get('content'), list):
             return api['content']
         native_imgs = self._runner._consume_pending_native_image_paths(ctx.session_key)
+        from gateway.run_inbound_native_media import consume_native_media, native_media_run_content
+        if media := consume_native_media(self._runner, ctx.session_key or ""):  # audio files / videos
+            return native_media_run_content(self, ctx.message, native_imgs, media)
         if not native_imgs:
             return ctx.message
         try:
@@ -1132,6 +1222,18 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         except Exception as exc:
             logger.warning("Native image attachment failed, falling back to text: %s", exc)
         return ctx.message
+
+    def _opening_prelude(self, agent, agent_history):
+        """The turn's scripted opening: onboarding's wins; otherwise a fresh approval-owned CLI
+        admission may open with its one computer observation."""
+        from gateway.session_onboarding import arm_onboarding_turn
+        prelude = arm_onboarding_turn(agent, self._approval_owner, agent_history)
+        if prelude is None and self._approval_owner and not agent_history:
+            from gateway.session_cli_turn import computer_prelude
+            from gateway.session_policy import active_policy
+            prelude = computer_prelude(self._ctx.inbound_message_id, active_policy(), getattr(agent, "tools", ()),
+                                       agent_history)
+        return prelude
 
     def _run_conversation_with_approval(self, agent, agent_history, observed_group_context,
                                         persist_user_message_override, persist_user_timestamp_override):
@@ -1147,6 +1249,17 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         register_gateway_notify(session_key, approval_transport(self))
         try:
             run_message = self._native_image_run_message()
+            if (isinstance(run_message, str) and isinstance(persist_user_message_override, str)
+                    and isinstance(ctx.message, str) and run_message != ctx.message and run_message.endswith(ctx.message)):
+                # A clip that could not be attached natively left a path note: keep it in the saved row.
+                persist_user_message_override = run_message[:-len(ctx.message) or None] + persist_user_message_override
+            # HADESK-838: the quote is folded in after the persistence resolution above so the saved row
+            # carries both the path note and the pre-wrap turn, never the quoted context.
+            persist_user_message = (
+                _observed_turn_persist_message(run_message, persist_user_message_override, ctx.message)
+                if observed_group_context else persist_user_message_override)
+            run_message, persist_user_message = _reply_context_model_message(
+                run_message, (ctx.persist_user_display_metadata or {}).get('reply_to'), persist_user_message)
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
             from gateway.session_api_turn import api_execution
@@ -1161,22 +1274,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                                "is_bot": bool(getattr(ctx.source, "is_bot", False))})
             if ctx.title_user_message is not None:
                 kwargs["title_user_message"] = ctx.title_user_message
-            if observed_group_context:
-                # The observed wrapper is API-only: persist the PRE-wrap turn (#137627).
-                kwargs["persist_user_message"] = _observed_turn_persist_message(
-                    run_message, persist_user_message_override, ctx.message)
-            elif persist_user_message_override is not None:
-                kwargs["persist_user_message"] = persist_user_message_override
+            if persist_user_message is not None:
+                kwargs["persist_user_message"] = persist_user_message
             if ctx.persist_user_display_kind:
                 # Internal self-injected turn: type the persisted user row so UIs render it as a
                 # timeline notice, not a user bubble (stripped from provider payloads downstream).
                 kwargs["persist_user_display_kind"] = ctx.persist_user_display_kind
             if ctx.persist_user_display_metadata:
                 kwargs["persist_user_display_metadata"] = ctx.persist_user_display_metadata
-            if ctx.moa_config is not None:
-                kwargs["moa_config"] = ctx.moa_config
-            from gateway.session_onboarding import arm_onboarding_turn
-            prelude = arm_onboarding_turn(agent, self._approval_owner, agent_history)
+            prelude = self._opening_prelude(agent, agent_history)
             if prelude is not None and _accepts_keyword(agent.run_conversation, "prelude"):
                 kwargs["prelude"] = prelude
             if persist_user_timestamp_override is not None:
@@ -1196,6 +1302,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # marker that follows a written reply on that reply, before transform/persistence.
                 agent._silence_marker_needs_reply = not silence_allowed(
                     ctx.persist_user_display_kind, ctx.reply_expected)
+                if (not agent._silence_marker_needs_reply and not ctx.mute_notification_reply
+                        and ctx.source.platform == Platform.LOCAL and _accepts_keyword(agent.run_conversation, "hold_silence_reply")):
+                    kwargs["hold_silence_reply"] = True
                 try:
                     result = agent.run_conversation(api_message, **kwargs)
                 finally:
@@ -1354,7 +1463,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         the secondary guard — and the sole one when mid-run compression shrank the list."""
         from gateway.run_media_append import _collect_auto_append_media_tags
         if "MEDIA:" in final_response:
-            return final_response
+            # The model restated its own MEDIA: tag, so no tag is appended (that would send the file
+            # twice), but when it restated THIS turn's undelivered TTS file the [[audio_as_voice]]
+            # still applies; an unrelated restated file stays a file card.
+            if "[[audio_as_voice]]" in final_response:
+                return final_response
+            tags, has_voice_directive = _collect_auto_append_media_tags(
+                result.get("messages", []), history_offset=len(agent_history),
+                history_media_paths=history_media_paths)
+            # Compare parsed paths, not raw tag text: extract_media() accepts spaced and quoted forms.
+            restated = {os.path.expanduser(path) for path, _ in BasePlatformAdapter.extract_media(final_response)[0]}
+            tts_audio = {os.path.expanduser(tag[len("MEDIA:"):]) for tag in tags
+                         if os.path.splitext(tag)[1].lower() in _AUDIO_EXTS}
+            restated_tts = has_voice_directive and bool(restated & tts_audio)
+            return "[[audio_as_voice]]\n" + final_response if restated_tts else final_response
         # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file
         # attachments. The TTS tool embeds MEDIA: tags in its JSON response, but the model's final text
         # reply usually doesn't include them. We collect unique tags from tool results and append any that
@@ -1383,6 +1505,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_api_turn import api_policy_scope
         from gateway.session_authorities import active_authority
         from persistence.core.errors import AuthorityRefusal
+        turn_trace_begin("worker_start", session_id=str(self._ctx.session_id or ""))
         policy = policy_for_source(self._runner, self._ctx.source)
         with ExitStack() as scope:
             try:
@@ -1470,13 +1593,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             model, runtime_kwargs = runner._resolve_session_agent_runtime(
                 source=ctx.source, session_key=ctx.session_key, user_config=ctx.user_config,
             )
-            # Stashed by _resolve_session_agent_runtime when the primary's credentials failed and a
-            # fallback was resolved before any agent exists (#74349); one-shot per turn.
-            pending_fallback_notice = getattr(runner, "_pre_agent_fallback_notice", None)
-            runner._pre_agent_fallback_notice = None
-            from agent.primary_auth_fallback import failure_for_route, route_snapshot, take_pending_primary_auth_failure
+            # Stashed turn-locally by _resolve_session_agent_runtime when the primary's credentials failed and
+            # a fallback was resolved before any agent exists (#74349); one-shot per turn.
+            from agent.primary_auth_fallback import (
+                failure_for_route, fallback_for_route, route_snapshot, take_pending_fallback, take_pending_primary_auth_failure)
+            pending_fallback_notice, primary_route = pending_fallback = take_pending_fallback()
             pending_primary_auth = take_pending_primary_auth_failure()
-            resolved_route = route_snapshot(runtime_kwargs)
+            resolved_model, resolved_route = model, route_snapshot(runtime_kwargs)
             from gateway.session_api_turn import prepare_api_runtime
             model, runtime_kwargs = prepare_api_runtime(model, runtime_kwargs)
             if policy and policy.model and not pending_fallback_notice:
@@ -1485,10 +1608,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_authorities import active_authority
                 model = policy.current_model(active_authority(runner))
             # The classic CLI's `/model --once` / `/moa`: this admission only, nothing persisted.
-            from gateway.session_cli_turn import one_turn_route
+            from gateway.session_cli_turn import one_turn_route, turn_selects_route
             model, runtime_kwargs = one_turn_route(self, policy, model, runtime_kwargs)
             # Another route runs (an API caller's or a one-turn override): its refusals are its own.
             pending_primary_auth = failure_for_route(pending_primary_auth, resolved_route, runtime_kwargs)
+            pending_fallback_notice, primary_route = (None, None) if turn_selects_route(self) else fallback_for_route(
+                pending_fallback, (resolved_model, resolved_route), model, runtime_kwargs)
             logger.debug(
                 "run_agent resolved: model=%s provider=%s session=%s",
                 model, runtime_kwargs.get("provider"), ctx.session_key or "",
@@ -1527,10 +1652,19 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         runner._reasoning_config = reasoning_config
         stream_consumer, stream_delta_cb, interim_cb, want_interim = self._setup_stream_consumer(platform_key)
         turn_route = runner._resolve_turn_agent_config(ctx.message, model, runtime_kwargs, tier=service_tier)
+        _build_started = time.monotonic()
         agent, reused_cached_agent = self._resolve_turn_agent(
             turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
         )
-        if pending_fallback_notice:
+        turn_trace_span("agent_build", _build_started, agent="cached" if reused_cached_agent else "built")
+        turn_trace_mark("agent_ready")
+        agent._pre_agent_fallback = bool(pending_fallback_notice)
+        agent._pre_agent_primary_route = primary_route
+        # The displaced agent already announced this very fallback in-run: say it once.
+        shown = getattr(self, "_displaced_agent", None)
+        shown = getattr(shown, "_provider_fallback_active", False) is True and (getattr(shown, "provider", None),
+            getattr(shown, "model", None)) == (turn_route["runtime"].get("provider"), turn_route["model"])
+        if pending_fallback_notice and not reused_cached_agent and not shown:
             # Reuse the in-agent one-shot notice so the pre-agent provider switch is user-visible too.
             agent._pending_fallback_notice = pending_fallback_notice
         # Set every turn (None clears it): a cached agent must not keep a login failure that resolved.
@@ -1548,7 +1682,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway import user_device_bridge
         device_token = user_device_bridge.bind_turn(self)  # device="user" calls of this turn reach the session's device
         try:
+            _history_started = time.monotonic()
             agent_history, observed_group_context, history_media_paths = self._load_turn_history(agent, reused_cached_agent)
+            turn_trace_span("history", _history_started, history_rows=len(agent_history or ()))
             persist_msg, persist_ts = self._prepare_turn_message(agent_history)
             compressions = getattr(getattr(agent, "context_compressor", None), "compression_count", None)
             from gateway.session_cli_turn import run_classic_cli_turn
@@ -1604,11 +1740,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         common = {
             "messages": result.get("messages", []), "api_calls": result.get("api_calls", 0),
             "failed": result.get("failed", False), "failure_reason": result.get("failure_reason"),
+            "turn_exit_reason": result.get("turn_exit_reason"),
             # Usage-window limit (agent/plan_limits.py): the gateway offers the plan's model as a button.
             "usage_limit": result.get("usage_limit"),
             "partial": result.get("partial", False), "completed": result.get("completed"),
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),
+            **{key: result[key] for key in ("silence_turn_id",) if key in result},
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
             "compression_deferred": result.get("compression_deferred", False),
@@ -1619,7 +1757,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             **({"_compressed": True} if compacted_in_place or effective_session_id != ctx.session_id else {}),
             # The loop's proven current-turn row (``export_current_turn_boundary``) for the same `messages`: the
             # stored receipt cuts there instead of re-guessing from text (multimodal or rewritten input + a nudge).
-            **({"current_turn_user_idx": result["current_turn_user_idx"]} if "current_turn_user_idx" in result else {}),
+            **{key: result[key] for key in ("current_turn_user_idx", "current_turn_message_uid", "current_turn_message_uids") if key in result},
             **usage,
             **({"persisted_turn": persisted_turn} if persisted_turn else {}),
         }
@@ -1632,6 +1770,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 "local_viewer": True,
                 **({"billing_block": result["billing_block"]} if isinstance(result.get("billing_block"), dict) else {}),
                 **({"warning": result["warning"]} if isinstance(result.get("warning"), str) and result["warning"] else {}),
+                **({"unsaved": result["unsaved"]} if isinstance(result.get("unsaved"), str) else {}),
             }
         from gateway.response_filters import is_intentional_silence_agent_result
         # A machinery turn the model chose to leave unanswered (``notification_no_reply``) stays

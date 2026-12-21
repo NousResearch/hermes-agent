@@ -4,11 +4,13 @@
 // before the separate release Python publisher can write an App Installer feed.
 // Usage: node scripts/stage-msixbundle.mjs --tag vX.Y.Z --candidate
 //        node scripts/stage-msixbundle.mjs --tag canary.YYYYMMDDTHHMMSSZ-vX.Y.Z
-import { execFileSync } from 'node:child_process'
+import { execFile as execFileCb } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
+import { parseArgs, promisify } from 'node:util'
+
+const execFileAsyncDefault = promisify(execFileCb)
 
 import {
   appIdentity,
@@ -79,7 +81,13 @@ function stageFile(src, dst) {
   }
 }
 
-function signBundle({ bundle, signtool, dlib, metaPath, signEnv, execFile }) {
+async function runProcess(execFile, command, args, options) {
+  const result = await execFile(command, args, options)
+  if (result?.stdout) process.stdout.write(result.stdout)
+  if (result?.stderr) process.stderr.write(result.stderr)
+}
+
+async function signBundle({ bundle, signtool, dlib, metaPath, signEnv, execFile }) {
   // MSIX/appx packages REQUIRE a timestamp — signtool silently exits 3 on
   // a .msixbundle sign without /tr (untimestamped appx is invalid). And
   // the /tr URL must be one the ATS dlib can speak: the dlib handles the
@@ -91,14 +99,14 @@ function signBundle({ bundle, signtool, dlib, metaPath, signEnv, execFile }) {
   // the whole sign — a retried sign beats a failed bundle, and signtool
   // replaces the signature on re-sign so a retry is safe.
   const sign = () =>
-    execFile(signtool, [
+    runProcess(execFile, signtool, [
       'sign', '/fd', 'SHA256', '/td', 'SHA256', '/tr', 'http://timestamp.acs.microsoft.com',
       '/dlib', dlib, '/dmdf', metaPath, bundle,
-    ], { stdio: 'inherit', env: signEnv })
+    ], { env: signEnv, maxBuffer: 16 * 1024 * 1024 })
   let attempt = 0
   for (;;) {
     try {
-      sign()
+      await sign()
       break
     } catch (err) {
       attempt += 1
@@ -106,14 +114,14 @@ function signBundle({ bundle, signtool, dlib, metaPath, signEnv, execFile }) {
       console.warn(`[stage-msixbundle] sign attempt ${attempt} failed for ${path.basename(bundle)}, retrying…`)
     }
   }
-  execFile(signtool, ['verify', '/pa', bundle], { stdio: 'inherit' })
+  await runProcess(execFile, signtool, ['verify', '/pa', bundle], { env: signEnv, maxBuffer: 16 * 1024 * 1024 })
 }
 
 /**
- * Assemble and optionally sign every planned .msixbundle from isolated staging
- * directories (Store-*.msix must never ride inside out-of-store bundles).
+ * Assemble and optionally sign every planned .msixbundle concurrently from
+ * isolated staging directories (Store-*.msix must never ride inside out-of-store bundles).
  */
-export function stageAndSignBundles({
+export async function stageAndSignBundles({
   plan,
   version,
   makeappx,
@@ -122,7 +130,7 @@ export function stageAndSignBundles({
   metaPath,
   signing,
   signEnv = process.env,
-  execFile = execFileSync,
+  execFile = execFileAsyncDefault,
 }) {
   const uniqueInputs = [...new Set(plan.flatMap(spec => spec.inputs))]
   const missing = uniqueInputs.filter(file => !fs.existsSync(file))
@@ -130,8 +138,7 @@ export function stageAndSignBundles({
     throw new Error(`[stage-msixbundle] need both per-arch msix to bundle, missing:\n  ${missing.join('\n  ')}`)
   }
 
-  const outputs = []
-  for (const spec of plan) {
+  return Promise.all(plan.map(async spec => {
     fs.rmSync(spec.stagingDir, { recursive: true, force: true })
     fs.mkdirSync(spec.stagingDir, { recursive: true })
     try {
@@ -139,16 +146,20 @@ export function stageAndSignBundles({
         stageFile(input, path.join(spec.stagingDir, path.basename(input)))
       }
       if (fs.existsSync(spec.out)) fs.rmSync(spec.out, { force: true })
-      execFile(makeappx, ['bundle', '/o', '/bv', version, '/d', spec.stagingDir, '/p', spec.out], { stdio: 'inherit' })
+      await runProcess(
+        execFile,
+        makeappx,
+        ['bundle', '/o', '/bv', version, '/d', spec.stagingDir, '/p', spec.out],
+        { env: signEnv, maxBuffer: 16 * 1024 * 1024 },
+      )
     } finally {
       fs.rmSync(spec.stagingDir, { recursive: true, force: true })
     }
     if (signing) {
-      signBundle({ bundle: spec.out, signtool, dlib, metaPath, signEnv, execFile })
+      await signBundle({ bundle: spec.out, signtool, dlib, metaPath, signEnv, execFile })
     }
-    outputs.push(spec.out)
-  }
-  return outputs
+    return spec.out
+  }))
 }
 
 async function main() {
@@ -243,7 +254,7 @@ async function main() {
     console.warn('[stage-msixbundle] AZURE_SIGN_* not set — bundles will be UNSIGNED')
   }
 
-  const outputs = stageAndSignBundles({
+  const outputs = await stageAndSignBundles({
     plan,
     version,
     makeappx,

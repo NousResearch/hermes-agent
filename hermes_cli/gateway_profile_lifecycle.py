@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from hermes_constants import get_hermes_home, get_default_hermes_root
+from hermes_cli import gateway_service_owner, gateway_service_writes
 from hermes_cli.profiles import parked_marker_path, profile_is_parked, profile_is_standalone, profiles_to_serve
 
 
@@ -64,8 +65,27 @@ def unserve_profile(host_home, name, *, settle: float = SETTLE_SECONDS):
                            settle=settle)
 
 
+def _planned_stop_note() -> str:
+    """What to do instead of root writing the planned-stop marker into another account's home. The
+    reinstall command keeps this unit's home selected after ``sudo`` (``repair_command``) and names the
+    account the service runs as, so it does not fall back to ``SUDO_USER``; ``--run-as-user`` takes a
+    name, so an account known only by uid (or not known) is left for the operator to supply."""
+    from hermes_cli import gateway as gw
+    from hermes_cli.gateway_systemd_unit_text import repair_command
+
+    account = gateway_service_writes.write_account_here()
+    command = None if not account or account == gateway_service_writes.UNKNOWN_ACCOUNT or account.isdigit() else (
+        repair_command(gw.get_systemd_unit_path(system=True), "install", "--system", "--force", "--run-as-user", account))
+    hook = (f"`{command}` adds it" if command
+            else "reinstalling it with `--system --force --run-as-user <account>` from its home adds it")
+    return ("No step needed: the unit's ExecStop= writes it as {account}. A unit without that hook has no safe "
+            "manual equivalent; " + hook.replace("{", "{{").replace("}", "}}") + ".")
+
+
 def mark_planned_stop(pid: int | None = None) -> None:
     """Best-effort planned-stop marker for ``pid`` (default: the recorded gateway PID)."""
+    if gateway_service_writes.skips_write("the planned-stop marker", _planned_stop_note()):
+        return
     try:
         from gateway.status import get_running_pid, write_planned_stop_marker
         if pid is None:
@@ -149,13 +169,38 @@ def restart_all_verb_scope(owner):
     """
     from gateway.restart_notice import write_planned_restart_marker
     with host_scope_for_all_verb(owner):
-        yield write_planned_restart_marker
+        yield lambda: gateway_service_writes.skips_write(
+            "the restart notice marker", "There is no safe manual equivalent: {account}'s gateway starts "
+            "without its online notice to home channels.") or write_planned_restart_marker()
+
+
+def _replace_listener(args) -> None:
+    from gateway.control_socket import identify_gateway, query_gateway_control
+
+    if any(getattr(args, flag, False) for flag in ("system", "all", "force", "interrupt", "detach", "platform")):
+        raise SystemExit("--listener-only cannot be combined with service restart options")
+    home = get_hermes_home()
+    owner = identify_gateway(home) or {}
+    pid = owner.get("pid")
+    if not pid or pid != owned_gateway_pid() or not owner.get("instance_id") or not owner.get("listener_pid"):
+        raise SystemExit("No isolated listener owned by this profile. Check webapp.isolate_listener and gateway status.")
+    params = {key: owner[key] for key in ("instance_id", "listener_pid")}
+    result = query_gateway_control(home, "replace-listener", params=params, timeout=10)
+    current = identify_gateway(home) or {}
+    if (not result or not result.get("listener_pid") or result["listener_pid"] == owner["listener_pid"]
+            or current.get("pid") != pid or current.get("instance_id") != owner["instance_id"]
+            or current.get("listener_pid") != result["listener_pid"]):
+        raise SystemExit("Listener replacement not confirmed. No service restart requested; check gateway status.")
+    print(f"Webapp listener {owner['listener_pid']} → {result['listener_pid']}; gateway {pid} kept running.")
 
 
 def profile_lifecycle(command: str, args) -> bool:
-    """True when a named-profile command was handled (including an unconfirmed request)."""
+    """True when a command was handled without a service-manager action."""
     from hermes_cli import gateway as gw
 
+    if command == "restart" and getattr(args, "listener_only", False):
+        _replace_listener(args)
+        return True
     name = gw._current_profile_name()
     if not name or name == "default" or getattr(args, "all", False) or getattr(args, "force", False):
         return False

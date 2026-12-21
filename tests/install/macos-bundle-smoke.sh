@@ -57,8 +57,10 @@ dmg_check_needed() {
     | "$node" -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).verifyMacDmg ? "1" : "0")')
 }
 dmg_verified=0
+artifact_source=
 case "$artifact" in
   *.dmg)
+    artifact_source=dmg
     dmg_check_needed
     if [[ $need_dmg_verify == 1 ]]; then
       "$node" "$metadata" verify-mac-dmg --dmg "$artifact" --out "$out/dmg-identity.json"
@@ -74,13 +76,16 @@ case "$artifact" in
     /usr/bin/hdiutil detach "$mountpoint"
     mountpoint=
     ;;
-  *.zip) /usr/bin/ditto -x -k --rsrc --extattr --acl "$artifact" "$work/install";;
+  *.zip)
+    artifact_source=zip
+    /usr/bin/ditto -x -k --rsrc --extattr --acl "$artifact" "$work/install"
+    ;;
   *) fail 'Expected a receipt-selected DMG or ZIP';;
 esac
 apps=("$work/install"/*.app)
 ((${#apps[@]} == 1)) || fail 'Installed artifact must contain exactly one top-level .app'
 [[ -d ${apps[0]} && ! -L ${apps[0]} ]] || fail 'Installed application must not be a link'
-"$node" "$metadata" verify-mac --app "${apps[0]}" --arch "$arch" "${identity_args[@]}" --out "$out/installed-identity.json"
+"$node" "$metadata" verify-mac --app "${apps[0]}" --arch "$arch" --source "$artifact_source" "${identity_args[@]}" --out "$out/installed-identity.json"
 if [[ $artifact == *.dmg ]]; then
   if ((dmg_verified == 0)); then
     dmg_check_needed --identity "$out/installed-identity.json"

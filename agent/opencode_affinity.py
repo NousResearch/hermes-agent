@@ -24,10 +24,19 @@ Every request — main turn on any transport, auxiliary calls — goes through
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from typing import Any, Optional
 
 OPENCODE_SESSION_HEADER = "x-opencode-session"
+COMMANDCODE_SESSION_HEADER = "CommandCode-Session-Id"
+_COMMANDCODE_PROVIDERS = frozenset({
+    "commandcode",
+    "commandcode-chat",
+    "commandcode-anthropic",
+    "commandcode-claude",
+})
+_COMMANDCODE_MAX_SESSION_ID_LEN = 256
 
 
 def opencode_transport(provider: Optional[str], model: Optional[str], base_url: Optional[str]) -> tuple[Optional[str], str]:
@@ -111,6 +120,55 @@ def opencode_session_headers(
     return {OPENCODE_SESSION_HEADER: key}
 
 
+def is_commandcode_target(provider: Optional[str], base_url: Optional[str]) -> bool:
+    """True when the request is going to CommandCode's API.
+
+    The destination decides: a ``base_url`` counts only when it is hosted on ``commandcode.ai``, whatever the
+    provider label says (a ``commandcode`` profile pointed at another endpoint must not leak the session id
+    there). With no ``base_url`` the built-in ``commandcode`` / ``commandcode-anthropic`` profiles (and their
+    aliases) count, since they resolve to CommandCode's own endpoint.
+    """
+    from utils import base_url_host_matches
+
+    if str(base_url or "").strip():
+        return base_url_host_matches(str(base_url), "commandcode.ai")
+    return str(provider or "").strip().lower() in _COMMANDCODE_PROVIDERS
+
+
+def _sanitize_commandcode_session_id(raw: str) -> str:
+    """CommandCode accepts any printable ASCII string up to 256 characters. An id that already is one is sent
+    as is; any other non-empty id (edge spaces, non-ASCII, control characters, too long) becomes a stable ``sid-<sha256>``
+    so the same conversation keeps the same header and two ids never collapse into one."""
+    if not raw:
+        return ""
+    # Edge spaces are illegal in an HTTP header value (h11 refuses the whole request), so such an id is encoded.
+    if (len(raw) <= _COMMANDCODE_MAX_SESSION_ID_LEN and raw == raw.strip()
+            and all(0x20 <= ord(ch) <= 0x7E for ch in raw)):
+        return raw
+    return "sid-" + hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def commandcode_session_headers(
+    provider: Optional[str],
+    base_url: Optional[str],
+    session_id: Optional[str] = None,
+) -> dict[str, str]:
+    """Return ``{"CommandCode-Session-Id": <key>}`` for CommandCode targets, else ``{}``.
+
+    CommandCode's Provider API requires ``CommandCode-Session-Id`` on every
+    ``/v1/chat/completions``, ``/v1/responses``, and ``/v1/messages`` request
+    (HTTP 400 ``session_id_required`` if omitted, #172231). When no ambient
+    conversation/session key resolves, fall back to an ephemeral ``oneshot-<hex>``
+    value so stateless auxiliary calls also succeed.
+    """
+    if not is_commandcode_target(provider, base_url):
+        return {}
+    key = _sanitize_commandcode_session_id(resolve_affinity_key(session_id))
+    if not key:
+        key = f"oneshot-{uuid.uuid4().hex[:16]}"
+    return {COMMANDCODE_SESSION_HEADER: key}
+
+
 def custom_provider_session_affinity_headers(
     base_url: Optional[str],
     session_id: Optional[str] = None,
@@ -140,11 +198,26 @@ def merge_session_affinity_headers(
     Targets with neither source configured are left untouched.
     """
     headers = opencode_session_headers(provider, base_url, session_id)
+    headers.update(commandcode_session_headers(provider, base_url, session_id))
     headers.update(custom_provider_session_affinity_headers(base_url, session_id))
     if headers:
         existing = kwargs.get("extra_headers")
         merged = dict(existing) if isinstance(existing, dict) else {}
+        existing_lower = {str(k).lower() for k in merged}
         for key, value in headers.items():
-            merged.setdefault(key, value)
+            if key.lower() not in existing_lower:
+                merged[key] = value
+                existing_lower.add(key.lower())
         kwargs["extra_headers"] = merged
     return kwargs
+
+
+def layer_caller_headers(kwargs: dict, extra_headers: Optional[dict]) -> None:
+    """Lay a caller's ``extra_headers`` over the ones ``_build_call_kwargs`` added. The caller wins per
+    header name (any casing), but the session-affinity headers the build added stay: CommandCode refuses
+    a request without its session id (#172231), OpenCode Go without ``x-opencode-session``."""
+    if not extra_headers:
+        return
+    caller = {str(k).lower() for k in extra_headers}
+    built = {k: v for k, v in (kwargs.get("extra_headers") or {}).items() if str(k).lower() not in caller}
+    kwargs["extra_headers"] = {**built, **extra_headers}

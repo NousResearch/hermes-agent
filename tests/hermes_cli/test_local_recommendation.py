@@ -56,8 +56,8 @@ def _unified(size_gb: float) -> HardwareBudget:
 #   VRAM | discrete                | unified
 #   -----+-------------------------+------------------------
 #     8  | (no recommendation)      | (none fits)
-#    16  | (no recommendation)      | (none fits)
-#    24  | qwen3.8-27b             | (none fits)
+#    16  | inkling-2-mini          | (none fits)
+#    24  | qwen3.8-27b             | (no recommendation)
 #    32  | qwen4-35b-a3b           | qwen4-35b-a3b
 #    48  | qwen4-35b-a3b           | qwen4-35b-a3b
 #    96  | qwen3.8-flash-next      | qwen3.8-flash-next
@@ -66,8 +66,12 @@ def _unified(size_gb: float) -> HardwareBudget:
 #   512  | qwen3.8-flash-next      | qwen3.8-flash-next
 #
 # Reading guide for reviewers:
-# - Discrete <=16 GB: nothing runs resident; no automatic recommendation.
+# - Discrete 8 GB: nothing runs resident; no automatic recommendation.
 #   Browse remains available for explicit spill choices.
+# - Discrete 16 GB: Inkling 2 Mini's 3-bit build runs resident at 64K with
+#   llama.cpp's default microbatch (13.8 GiB held on an RTX 5090 after a
+#   long prompt and an image, against 13.9 to 14.0 GiB usable). It ranks
+#   below every Q4 entry, so it is the pick only where none of them fits.
 # - Discrete 24 GB: the 27B is the flagship experience — dense reads
 #   at ~1 TB/s clear the floor easily, so quality decides.
 # - Discrete 32-48 GB: Qwen4 35B-A3B fits resident and ranks above the
@@ -85,14 +89,17 @@ def _unified(size_gb: float) -> HardwareBudget:
 #   floor (~44 tok/s predicted at UMA bandwidth). At 32 GB it holds 96K
 #   with the budget nearly full. Below about 31 GB only the 27B fits
 #   (~13 tok/s, below the pleasant floor), so there is no recommendation.
-# - Unified <=24 GB: no entry passes the physics check inside the UMA
+# - Unified <=16 GB: no entry passes the physics check inside the UMA
 #   budget (spilling is impossible on UMA by construction — the pool IS
-#   the RAM). The pane's browse flow is the path for those machines
-#   until a small catalog entry lands (revisit when one does).
+#   the RAM). The pane's browse flow is the path for those machines.
+# - Unified 24 GB: Inkling 2 Mini fits, and is priced as a dense model
+#   of its size (18 tok/s predicted, under the floor): its decode speed
+#   does not follow memory bandwidth, and it has run only on NVIDIA
+#   GPUs. The RTX Spark gets it as a product default instead.
 DECISION_TABLE = [
     (8, "discrete", None, None),
     (8, "unified", None, None),
-    (16, "discrete", None, None),
+    (16, "discrete", "inkling-2-mini", "best-quality-resident"),
     (16, "unified", None, None),
     (24, "discrete", "qwen3.8-27b", "best-quality-resident"),
     (24, "unified", None, None),
@@ -317,8 +324,11 @@ def test_the_rtx_spark_keeps_the_27b_where_qwen4_cannot_be_its_default():
 def test_the_derived_rule_decides_on_other_platforms_backends_and_when_no_default_is_eligible():
     from dataclasses import replace
 
+    from hermes_cli.local_runtime import catalog
+
     spark = replace(_unified(128), platform="win32", gpu_pci_id=_N1X_PCI_ID)
-    without_its_defaults = tuple(e for e in CATALOG if e.id not in ("qwen4-35b-a3b", "qwen3.8-27b"))
+    defaults = catalog._PRODUCT_DEFAULTS[("win32", "cuda", "NVIDIA RTX Spark N1X")]
+    without_its_defaults = tuple(e for e in CATALOG if e.id not in defaults)
     assert recommended_entry(spark, without_its_defaults)[1] != "product-default"
     assert recommended_entry(replace(spark, platform="linux"))[1] != "product-default"
     assert recommended_entry(spark, backend="vulkan")[1] != "product-default"

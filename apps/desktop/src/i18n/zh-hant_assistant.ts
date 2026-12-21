@@ -6,6 +6,16 @@ export const zhHantAssistant = {
     mcpSetup: {
       launchCommand: target => `將執行：${target}`,
       launchRemote: target => `將連線：${target}`,
+      updateTitle: '更新 MCP 伺服器',
+      updated: server => `已更新 ${server}`,
+      disableTitle: '停用 MCP 伺服器',
+      removeTitle: '移除 MCP 伺服器',
+      updateAction: '更新',
+      disableAction: '停用',
+      removeAction: '移除',
+      disabled: server => `已停用 ${server}`,
+      removed: server => `已移除 ${server}`,
+      launchPrevious: target => `先前：${target}`,
       launchEnv: keys => `環境變數：${keys}`,
       launchCwd: dir => `工作目錄：${dir}`
     },
@@ -37,6 +47,14 @@ export const zhHantAssistant = {
       showEarlier: '顯示較早的訊息',
       showNewer: '顯示較新的訊息',
       loadingResponse: 'Hermes 正在載入回覆',
+      waitingForModel: model => `正在等待 ${model}`,
+      waitingForResponse: '正在等待回覆',
+      waitingFirstToken: model => `正在等待 ${model} · 第一個權杖`,
+      waitingSlowModel: model => `正在等待 ${model} · 耗時較平時更長`,
+      waitingSlowResponse: '耗時較平時更長',
+      stillThinking: '仍在思考',
+      reviewingToolOutput: '正在檢視工具輸出',
+      continuingWithModel: model => `正在使用 ${model} 繼續`,
       resumeWhenBackgroundDone: count =>
         count === 1 ? '背景工作完成後將自動繼續' : `${count} 個背景工作完成後將自動繼續`,
       thinking: '思考中',
@@ -46,6 +64,7 @@ export const zhHantAssistant = {
       worked: '已工作',
       workedFor: duration => `工作了 ${duration}`,
       turnDuration: duration => `本輪耗時 ${duration}`,
+      reviewGroup: count => `${count} 次自我改進回顧`,
       today: time => `今天，${time}`,
       yesterday: time => `昨天，${time}`,
       copy: '複製',
@@ -53,6 +72,11 @@ export const zhHantAssistant = {
       moreActions: '更多動作',
       branchNewChat: '在新聊天中分支',
       react: '回應',
+      reply: '回覆',
+      replyingTo: author => `正在回覆 ${author}`,
+      replyTargetUser: '你',
+      replyTargetAgent: 'Hermes',
+      cancelReply: '取消回覆',
       dismissError: '關閉錯誤',
       errorGenericProvider: 'AI 服務',
       errorAuthKinds: {
@@ -77,6 +101,10 @@ export const zhHantAssistant = {
       errorChooseModelLink: '選擇其他模型',
       errorRetryAtResetShort: time => `${time} 重試`,
       errorRateLimitResetBody: (provider, time) => `你已達到 ${provider} 的速率限制，將於 ${time} 重設。`,
+      errorRateLimitQuotaTitle: provider => `已達到 ${provider} 使用上限`,
+      errorRateLimitQuotaResetBody: provider =>
+        `你的 ${provider} 使用上限已重設。重試即可再次傳送。`,
+      errorResolvedNote: title => `${title} · 已解決，後續回覆已成功送達。`,
       errorLayerBodies: {
         generic: 'Hermes 回覆時發生問題。請重試；若問題持續，請複製錯誤詳細資訊。',
         provider: 'AI 服務無法完成此請求。請稍後重試或切換服務商。',
@@ -286,6 +314,8 @@ export const zhHantAssistant = {
       filesChanged: count => `${count} 個檔案已變更`,
       reviewChanges: '檢視',
       readAloudFailed: '朗讀失敗',
+      saidAloud: '語音說出',
+      youSaid: '你說：',
       preparingAudio: '正在準備音訊...',
       stopReading: '停止朗讀',
       readAloud: '朗讀',
@@ -346,13 +376,39 @@ export const zhHantAssistant = {
         alwaysDescription: '此網站將加入此設定檔的允許網站。Hermes 在任何對話中都不會再詢問。'
       },
       device: {
-        title: '在你的電腦上執行？',
-        allowOnce: '允許一次',
-        allowSession: '在此對話中允許',
-        deny: '拒絕',
         badge: '你的電腦',
         badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。',
-        sendFailed: '無法傳送你的回答'
+        askTitle: (agent, machine) => `允許 ${machine} 上的 ${agent} 使用這台電腦嗎？`,
+        askBody:
+          '它可以在這裡執行命令、編輯檔案和使用應用程式，仍需經過你平常的命令核准。選擇「不允許」會為該代理關閉此功能；之後可在它的頁面重新開啟。',
+        allow: '允許',
+        deny: '不允許',
+        askFailed: '無法儲存你的選擇'
+      },
+      runsOn: {
+        device: '在你的電腦上執行',
+        deviceHint: '透過此應用程式執行，在代理自己的機器或沙盒之外。只核准你希望在這台電腦上執行的操作。',
+        ssh: '在代理的 SSH 主機上執行',
+        docker: '在代理的 Docker 容器中執行',
+        sandbox: '在代理的雲端沙盒中執行',
+        other: name => `在代理的 ${name} 環境中執行`,
+        agentHint: '可能影響掛載的檔案。'
+      },
+      boundary: {
+        hostLabel: '位置',
+        toolHost: '代理的工具主機',
+        device: '你的電腦',
+        availabilityLabel: '可用性',
+        availability: { verified: '剛剛已驗證', configured: '已設定，尚未檢查', unavailable: '無法使用', unknown: '未知' },
+        unavailableNotice: '目前無法使用。此命令不會執行，Hermes 也不會改在其他地方執行它。',
+        filesLabel: '檔案',
+        files: { host: '那台機器的全部', device: '你的整台電腦', unknown: '未回報' },
+        filesNone: '未掛載資料夾',
+        filesMore: count => `另有 ${count} 個`,
+        hostAccess: '已啟用主機存取',
+        networkLabel: '網路',
+        network: { unrestricted: '無沙盒限制', on: '開啟', off: '關閉', unknown: '未回報' },
+        source: { verified: '已驗證', configured: '已設定', unknown: '未知' }
       }
     },
     clarify: {

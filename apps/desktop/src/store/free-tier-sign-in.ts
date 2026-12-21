@@ -15,9 +15,10 @@ import { LONG_POLL_MIN_GAP_MS, pause, restOfLongPollGap } from '@/lib/long-poll'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import type { AppHandoffStatus, FreeTierStatus, OAuthPollResponse } from '@/types/hermes'
 
-import { type FreeTierRequester, NOUS_PROVIDER_ID, refreshFreeTierStatus } from './free-tier'
+import { $freeTierStatus, type FreeTierRequester, NOUS_PROVIDER_ID, refreshFreeTierStatus } from './free-tier'
 import { $localModelOfferPending } from './local-model-offer'
 import { onboardingSurfaceActive } from './onboarding-presence'
+import { captureOnboardingScope, type OnboardingScope } from './onboarding-scope'
 
 /** Why a sign-in ended without tokens. Each maps to one ruled screen:
  *  `busy` (the account service asked for a short wait — a busy account, a
@@ -125,6 +126,7 @@ let offerTimer: number | null = null
 let offerTimerFor: FreeTierStatus | null = null
 let offerTimerRoute: () => boolean = () => false
 let offerClaiming = false
+let heldOffer: { isCurrent: () => boolean; kind: FreeTierOfferKind } | null = null
 
 function clearOfferTimer() {
   if (offerTimer !== null) {
@@ -148,6 +150,7 @@ export const noteFreeTierAppConnected = noteFreeTierTurnComplete
 
 /** Stop a pending offer timer (the dialog owner unmounted). */
 export function stopFreeTierOffer() {
+  heldOffer = null
   clearOfferTimer()
 }
 
@@ -180,6 +183,11 @@ export function syncFreeTierOffer(status: FreeTierStatus | null, requestGateway:
   }
 
   clearOfferTimer()
+  // The backend already consumed the due time. Resume a held claim before checking for another.
+  if (showClaimedOffer(status)) {
+    return
+  }
+
   const due = dueOffer(status)
 
   if (due === null) {
@@ -217,12 +225,32 @@ const offerBlocked = () =>
   $localModelOfferPending.get() ||
   $freeTierSignIn.get().status !== 'closed'
 
+// The dialog owner re-syncs when the last app window closes. Explicit sign-in takes precedence.
+function showClaimedOffer(status: FreeTierStatus | null): boolean {
+  const identityGone = status && !status.available && !status.has_guest
+
+  if (identityGone || !heldOffer?.isCurrent() || $freeTierSignIn.get().status !== 'closed') {
+    heldOffer = null
+
+    return false
+  }
+
+  if (!offerBlocked()) {
+    const { kind } = heldOffer
+    heldOffer = null
+    set({ kind, status: 'offer' })
+  }
+
+  return true
+}
+
 async function claimFreeTierOffer(requestGateway: FreeTierRequester, kind: FreeTierOfferKind) {
   if (offerBlocked()) {
     return
   }
 
   const isCurrent = sameGatewayRoute()
+  const generation = attempt
   offerClaiming = true
   let claimed: boolean
 
@@ -241,8 +269,9 @@ async function claimFreeTierOffer(requestGateway: FreeTierRequester, kind: FreeT
     return
   }
 
-  if (claimed && $freeTierSignIn.get().status === 'closed') {
-    set({ kind, status: 'offer' })
+  if (claimed) {
+    heldOffer = { isCurrent: () => isCurrent() && generation === attempt, kind }
+    showClaimedOffer($freeTierStatus.get())
   }
 
   // The claim settled the offer either way; re-read so the cached due time drops.
@@ -399,6 +428,7 @@ async function pollUntilDone(sessionId: string, requestGateway: FreeTierRequeste
   try {
     for (;;) {
       const askedAt = Date.now()
+      const scope = captureOnboardingScope()
       const result = await pollOAuthSession(NOUS_PROVIDER_ID, sessionId, undefined, OAUTH_LONG_POLL_SECONDS)
 
       if (stale()) {
@@ -408,7 +438,7 @@ async function pollUntilDone(sessionId: string, requestGateway: FreeTierRequeste
       if (result.status !== 'pending') {
         clearTimers()
 
-        return await finishSignIn(result, requestGateway, mine)
+        return await finishSignIn(result, requestGateway, mine, scope)
       }
 
       await restOfLongPollGap(askedAt)
@@ -424,7 +454,12 @@ async function pollUntilDone(sessionId: string, requestGateway: FreeTierRequeste
   }
 }
 
-async function finishSignIn(result: OAuthPollResponse, requestGateway: FreeTierRequester, mine: number) {
+async function finishSignIn(
+  result: OAuthPollResponse,
+  requestGateway: FreeTierRequester,
+  mine: number,
+  scope: OnboardingScope
+) {
   if (result.status !== 'approved') {
     fail(signInFailureKind(result.reason), result.error_message ?? null, Number(result.retry_after) || 0)
 
@@ -448,7 +483,16 @@ async function finishSignIn(result: OAuthPollResponse, requestGateway: FreeTierR
   set({ email: result.account_email ?? null, handoff, model: result.model ?? null, status: 'completed' })
 
   if (handoff && handoffStillMoving(handoff)) {
-    const live = () => mine === attempt && $freeTierSignIn.get().status === 'completed'
+    const live = () => {
+      const active = captureOnboardingScope()
+
+      return (
+        mine === attempt &&
+        $freeTierSignIn.get().status === 'completed' &&
+        active.connectionId === scope.connectionId &&
+        active.profile === scope.profile
+      )
+    }
 
     const publish = (next: AppHandoffStatus) => {
       const screen = $freeTierSignIn.get()
@@ -458,7 +502,7 @@ async function finishSignIn(result: OAuthPollResponse, requestGateway: FreeTierR
       }
     }
 
-    void followHandoff(handoff, live, publish)
+    void followHandoff(handoff, live, publish, scope)
   }
 }
 
@@ -471,9 +515,8 @@ export function handoffStillMoving(handoff: AppHandoffStatus): boolean {
 // true either way: the move continues in the background whether or not this window hears about it.
 const HANDOFF_READ_RETRIES = 4
 
-/** Keep a shown handoff current while the move is retried, until it settles or `live` goes false
- *  (the screen showing it left). A failed read leaves the last answer up: it already says the move
- *  continues. A settled move changed the apps, so the cached connector reads are dropped. */
+/** Follow the move for the connector cache even after Done or Begin. Only publish to a live screen,
+ *  and never continue polling a different gateway route. */
 export async function followHandoff(
   shown: AppHandoffStatus,
   live: () => boolean,
@@ -483,11 +526,14 @@ export async function followHandoff(
   let current = shown
   let failures = 0
 
-  while (live() && handoffStillMoving(current)) {
+  // Multiple profiles can share one socket. Keep reading the original REST owner.
+  const owner = captureOnboardingScope(scope)
+
+  while (handoffStillMoving(current)) {
     const askedAt = Date.now()
 
     try {
-      current = await getNousHandoffStatus(current.updated_at ?? null, scope)
+      current = await getNousHandoffStatus(current.updated_at ?? null, owner)
       failures = 0
     } catch {
       if (++failures > HANDOFF_READ_RETRIES) {
@@ -500,11 +546,9 @@ export async function followHandoff(
       continue
     }
 
-    if (!live()) {
-      return
+    if (live()) {
+      publish(current)
     }
-
-    publish(current)
 
     if (!handoffStillMoving(current)) {
       invalidateAllConnectors()

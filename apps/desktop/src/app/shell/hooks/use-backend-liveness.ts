@@ -30,7 +30,7 @@ export function useBackendLiveness(
     const probe = window.hermesDesktop?.getBackendLiveness
 
     if (!probe) {
-      setLiveness(null)
+      setReading(null)
 
       return
     }

@@ -14,6 +14,7 @@ from typing import Any
 import json
 import logging
 import queue
+import re
 import threading
 import time
 import uuid
@@ -38,7 +39,7 @@ _RESULT_DEFAULTS = {
     "completed": True, "interrupted": False, "interrupt_message": None, "api_calls": 0,
     "pending_steer": None, "last_reasoning": None, "response_previewed": False,
     "response_transformed": False, "pre_transform_response": None, "billing_block": None,
-    "auxiliary_usage": {},
+    "auxiliary_usage": {}, "unsaved": None, "warning": None,
 }
 # ``session.usage`` / ``session.stats`` (wave_a2 contract, session-cumulative) → the agent attributes
 # main's status bar, spinner (``↓ N tok``) and /usage read off ``AIAgent``.
@@ -62,6 +63,67 @@ def _stats_from_snapshot_usage(usage) -> dict | None:
     if isinstance(usage.get("compressions"), int):
         stats["compression_count"] = usage["compressions"]
     return stats
+
+
+class ClipRefused(ValueError):
+    """An attached clip ``_stage_clip`` will not read (missing, not a regular file, over the cap)."""
+
+
+_CLIP_HINT_RE = re.compile(r"^\[(Audio|Video) attached at: (.+?)(?: \| [^\]\n]*)?\]$")
+
+
+def _split_clip_parts(parts, trusted=()):
+    """``(clip_paths, remaining_parts)``: the audio/video files the user attached (*trusted*: the CLI's own
+    attachment list, never the prompt text) whose hint lines appear in the text parts, and the parts
+    without those hints and without each clip's pre-built parts (``input_audio`` parts; a video's group =
+    its ``[Video frames from …]`` label and the parts after it up to the next text part). A hint line
+    naming any other path is the user's own text: it stays and nothing is staged for it."""
+    from agent.media_input import AUDIO_PART_TYPES, VIDEO_GROUP_LABEL_PREFIX
+    trusted = {str(p) for p in trusted or ()}
+    clips, kept, in_group = [], [], False
+
+    def attached(line):
+        m = _CLIP_HINT_RE.match(line)
+        return m[2] if m and m[2] in trusted else None
+
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        kind = part.get("type")
+        if kind == "text":
+            text = str(part.get("text") or "")
+            in_group = text.startswith(VIDEO_GROUP_LABEL_PREFIX)
+            if in_group:
+                continue
+            lines = text.splitlines()
+            clips += [p for p in map(attached, lines) if p and p not in clips]
+            part = {**part, "text": "\n".join(ln for ln in lines if not attached(ln))}
+        elif in_group or kind in AUDIO_PART_TYPES:
+            continue
+        kept.append(part)
+    return clips, kept
+
+
+def _stage_clip(connection, session_id, path):
+    """One clip file staged on the owner as ``{path, mime}`` (bytes read here, locally). Only a regular,
+    readable file under the owner's media cap is read; anything else is a failed turn, not an upload."""
+    import base64
+    import os
+    import stat
+    from pathlib import Path
+    from tui_gateway.prompt_attachments import _MEDIA_ATTACH_BYTES_MAX_BYTES
+    clip = Path(path)
+    try:
+        info = os.stat(clip)
+    except OSError as exc:
+        raise ClipRefused(f"attached file {clip.name} cannot be read: {exc.strerror or exc}") from None
+    if not stat.S_ISREG(info.st_mode) or not os.access(clip, os.R_OK):
+        raise ClipRefused(f"attached file {clip.name} is not a readable regular file")
+    if info.st_size > _MEDIA_ATTACH_BYTES_MAX_BYTES:
+        raise ClipRefused(f"attached file {clip.name} is over the {_MEDIA_ATTACH_BYTES_MAX_BYTES // 2**20} MiB limit")
+    staged = connection.call("media.attach_bytes", session_id=session_id, filename=clip.name,
+                             content_base64=base64.b64encode(clip.read_bytes()).decode("ascii"))
+    return {"path": staged["path"], "mime": staged["mime"]}
 
 
 class _CompressorView:
@@ -170,6 +232,9 @@ class GatewayAgent:
         # input or its cache timer, so a frame landing between turns (a background compaction's new
         # size and cold cache) otherwise stays unseen until the next keypress.
         self.usage_update_callback = None
+        # Set by the CLI: repaints the idle composer when this session's next-prompt suggestion arrives
+        # (after the turn's pump returned, so only the loop thread sees it in time).
+        self.prompt_suggestion_callback = None
         self.suppress_status_output = False
         self._print_fn = None
         # Inert private attributes main's CLI writes (CALLMAP §3.2).
@@ -180,6 +245,9 @@ class GatewayAgent:
         self._persist_user_message_timestamp = None
         self._pending_cli_user_message = None
         self._voice_turn_pending = False
+        # The client surface of the next turn (``"voice-live"`` for a CLI Grok Voice hand-off),
+        # set by the CLI each turn and sent as ``prompt.submit``'s ``surface``.
+        self._client_surface_pending: str | None = None
         self._auto_load_skills_result = None
         self._auto_load_skills_resolved = False
         self._session_db_created = True
@@ -246,6 +314,7 @@ class GatewayAgent:
         self.prompt_cache_warm_until = state.cache_warm_until
         state.usage_listeners.append(self.apply_session_usage)
         state.request_listeners.append(self._on_request_withdrawn)
+        state.suggestion_listeners.append(self._on_prompt_suggestion)
         self._adopt_attach_usage(state)
 
     # -- session-scope settings ------------------------------------------------------------------
@@ -420,6 +489,8 @@ class GatewayAgent:
             left.usage_listeners.remove(self.apply_session_usage)
         with suppress(ValueError):
             left.request_listeners.remove(self._on_request_withdrawn)
+        with suppress(ValueError):
+            left.suggestion_listeners.remove(self._on_prompt_suggestion)
         store = self._session_db
         if store is not None and hasattr(store, "attach"):
             try:
@@ -436,6 +507,8 @@ class GatewayAgent:
             state.usage_listeners.append(self.apply_session_usage)
         if self._on_request_withdrawn not in state.request_listeners:
             state.request_listeners.append(self._on_request_withdrawn)
+        if self._on_prompt_suggestion not in state.suggestion_listeners:
+            state.suggestion_listeners.append(self._on_prompt_suggestion)
         self._apply_info(state.info)
         self._adopt_attach_usage(state)
         self._sync_show_reasoning()
@@ -738,6 +811,8 @@ class GatewayAgent:
             params["turn_author"] = turn_author
         if self._voice_turn_pending:
             params["voice_turn"] = True
+        if self._client_surface_pending:
+            params["surface"] = self._client_surface_pending
         staged = self._pending_cli_user_message
         if isinstance(staged, dict) and staged.get("display_kind"):
             params["display_kind"] = staged["display_kind"]
@@ -775,15 +850,31 @@ class GatewayAgent:
         return {**pending, **({"reasoning": reasoning} if reasoning else {})}
 
     def _give_back_turn_route(self):
+        """Nothing was admitted: what building this submit consumed (the ``/model --once`` pick, the
+        opening observation) is still owed to the resend."""
         taken, self._taken_turn_route = getattr(self, "_taken_turn_route", None), None
         if taken and self._turn_route is None:
             self._turn_route, self._turn_reasoning = taken
+        if getattr(self, "_taken_observation", False):
+            self._taken_observation, self._observe_computer = False, True
+
+    def set_turn_attachments(self, paths):
+        """The local files the user attached to the next turn (main's composer / ``--image`` list): the
+        only files ``_stage_content_parts`` may read and upload. Replaced on every turn main builds."""
+        self._turn_attachment_paths = tuple(str(p) for p in paths or ())
 
     def _stage_content_parts(self, parts):
-        """``[{type: text}, {type: image_url, image_url: {url: data:...}}]`` -> (text, attachments): each
+        """``[{type: text}, {type: image_url, image_url: {url: data:...}}, ...]`` -> (text, attachments): each
         image is staged on the owner with ``image.attach_bytes`` (bytes read here, locally, by main's
         ``build_native_content_parts``); main's ``[Image attached at: <local path>]`` hints are dropped
-        because the gateway names its own staged copies."""
+        because the gateway names its own staged copies.
+
+        An audio file or video (``[Audio|Video attached at: <path> | …]`` hint) is staged as the original
+        FILE with ``media.attach_bytes``: the owner's native-media route builds frames + soundtrack from
+        it. Its pre-built parts (an ``input_audio`` part; a video's labelled group) are not sent. Only a
+        file main attached this turn (``set_turn_attachments``) is staged: a hint line typed in the prompt
+        is text, never an upload."""
+        clips, parts = _split_clip_parts(parts, getattr(self, "_turn_attachment_paths", ()))
         texts, attachments = [], []
         for part in parts:
             if not isinstance(part, dict):
@@ -796,6 +887,7 @@ class GatewayAgent:
                 if isinstance(url, str) and url.startswith("data:image/"):
                     staged = self.connection.call("image.attach_bytes", session_id=self.session_id, content_base64=url)
                     attachments.append({"path": staged["path"], "mime": staged["mime"]})
+        attachments += [_stage_clip(self.connection, self.session_id, path) for path in clips]
         return "\n\n".join(t for t in texts if t), attachments
 
     def run_conversation(self, user_message, conversation_history=None, stream_callback=None,
@@ -819,6 +911,7 @@ class GatewayAgent:
         else:
             self._drain_stale()
             self._taken_turn_route = None
+            self._taken_observation = False
             try:
                 # Inside the try: staging an image is a gateway call, and its failure is a failed turn.
                 # Building the params consumes a ``/model --once`` pick (``_take_turn_route``).
@@ -826,22 +919,24 @@ class GatewayAgent:
                 if notice:
                     return self._unadmitted(history, user_message, notice)
                 params = self._submit_params(user_message, persist_user_message, turn_author)
+                if not history and getattr(self, "_observe_computer", False) and not params.get("finite"):
+                    params["observe_computer"] = self._taken_observation = True
+                    self._observe_computer = False  # spent unless the owner provably never admitted it
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
                 self._state().mark_own(params["submission_id"])
                 receipt = self.connection.call("prompt.submit", **{**params, "session_id": turn.session_id})
             except CallStopped:  # main moved on (a later turn, /new, Ctrl-C's bound) before the submit
-                self._give_back_turn_route()  # nothing was sent: the pick is still owed
-                return self._failed(history, user_message, "Stopped before the prompt was sent; nothing was sent.")
+                return self._unadmitted(history, user_message, "Stopped before the prompt was sent; nothing was sent.",
+                                        failure_reason=None)
+            except ClipRefused as exc:  # an attached clip _stage_clip refused to read; nothing was sent
+                return self._unadmitted(history, user_message, f"{exc}; nothing was sent.")
             except GatewayRPCError as exc:
                 # The owner answered and refused: not a lost connection. Only its own site code
                 # (session_busy: send again) is a verdict; any other refusal stays unclassified.
-                busy = str(exc) == "session_busy"
-                if busy:
-                    # Nothing was admitted: the resend carries the pick (the CLI keeps its restore).
-                    self._give_back_turn_route()
-                return self._failed(history, user_message, str(exc),
-                                    failure_reason="session_busy" if busy else None, retryable=busy)
+                if str(exc) == "session_busy":
+                    return self._unadmitted(history, user_message, str(exc), failure_reason="session_busy", retryable=True)
+                return self._failed(history, user_message, str(exc))
             except GatewayClientError as exc:
                 if str(exc) == NOT_SENT:
                     return self._unadmitted(history, user_message, str(exc))
@@ -1080,7 +1175,8 @@ class GatewayAgent:
             self._refresh_stats()
         if self.tool_progress_callback is not None:
             from agent.display import build_tool_preview
-            self.tool_progress_callback("tool.started", name, build_tool_preview(name, args), args)
+            self.tool_progress_callback("tool.started", name, build_tool_preview(name, args), args,
+                                        tool_call_id=call_id or None)
         # No tool_start_callback: main's snapshots the local FS for inline diffs; the gateway
         # snapshots before its tool writes and ships ``tool.complete.inline_diff`` instead.
 
@@ -1095,7 +1191,8 @@ class GatewayAgent:
             duration = (time.monotonic() - started) if started is not None else 0.0
         if self.tool_progress_callback is not None:
             self.tool_progress_callback("tool.completed", name, None, None, duration=duration,
-                                        is_error=bool(payload.get("is_error")), result=result)
+                                        is_error=bool(payload.get("is_error")), result=result,
+                                        tool_call_id=call_id or None)
         self._usage_stale = True
         from hermes_cli.gateway_tools import mark_dirty
         mark_dirty()  # a terminal/process call may have started or stopped a background process
@@ -1180,6 +1277,7 @@ class GatewayAgent:
         (self._print_fn or print)(text)
 
     def _on_approval(self, payload, stream_callback, starts):
+        from approval.prompt import callback_accepts
         from tools.terminal_tool import _get_approval_callback
         callback = _get_approval_callback()
         choices = list(payload.get("choices") or [])
@@ -1188,7 +1286,9 @@ class GatewayAgent:
             try:
                 choice = callback(payload.get("command") or "", payload.get("description") or "",
                                   allow_permanent="always" in choices, allow_session="session" in choices,
-                                  smart_denied=False)
+                                  smart_denied=False,
+                                  **({"why": payload["why"]}
+                                     if payload.get("why") and callback_accepts(callback, "why") else {}))
             except TypeError:
                 choice = callback(payload.get("command") or "", payload.get("description") or "")
         if choice not in choices:
@@ -1265,6 +1365,10 @@ class GatewayAgent:
             self.connection.reply(frame["id"], answer)
         else:
             self.connection.reply(frame["id"], {"value": answer if isinstance(answer, str) else ""})
+
+    def _on_prompt_suggestion(self):
+        if self.prompt_suggestion_callback is not None:
+            self.prompt_suggestion_callback()
 
     def _on_request_withdrawn(self, payload):
         """``request.cancel`` (connection loop thread): the gateway settled or withdrew a request. When
@@ -1351,11 +1455,11 @@ class GatewayAgent:
         self._emit_print(t("cli.voice.stop_phrase_typed"))
         return {**_RESULT_DEFAULTS, "messages": list(history), "voice_stopped": True, "session_id": self.session_id}
 
-    def _unadmitted(self, history, user_message, error):
-        """A turn the owner never saw (a pre-submit notice, or a submit that was never sent): the CLI
+    def _unadmitted(self, history, user_message, error, *, failure_reason="gateway_connection", retryable=False):
+        """A turn the owner definitively did not admit: the CLI
         keeps its local state (no history row, the ``/model --once`` pick and notes) for the resend."""
         self._give_back_turn_route()
-        return {**self._failed(history, user_message, error, failure_reason="gateway_connection"),
+        return {**self._failed(history, user_message, error, failure_reason=failure_reason, retryable=retryable),
                 "messages": history, "admitted": False}
 
     def _failed(self, history, user_message, error, *, failure_reason=None, retryable=False):
@@ -1381,6 +1485,8 @@ class GatewayAgent:
         usage = dict(receipt.get("usage") or {})
         status = (complete or {}).get("status") or (complete or {}).get("outcome")
         out = {**_RESULT_DEFAULTS, **stored}
+        for key in ("unsaved", "warning"):  # live frame first: a full disk may keep the stored result from landing
+            out[key] = (complete or {}).get(key) or out[key]
         if "final_response" not in stored:
             out["final_response"] = (complete or {}).get("text") or (complete or {}).get("content") or ""
         if status in {"interrupted", "cancelled"} or (complete or {}).get("outcome") == "cancelled":
@@ -1588,6 +1694,12 @@ _SERVER_REQUESTS = {
     "vault.code": GatewayAgent._ask_vault_code,
     "clarify": GatewayAgent._ask_clarify,
 }
+
+
+def terminal_answers(method: str) -> bool:
+    """Whether a terminal chat answers the server request *method* (its prompts); any other is a window's."""
+    return method in _SERVER_REQUESTS
+
 
 _HANDLERS = {
     "message.delta": GatewayAgent._on_delta,

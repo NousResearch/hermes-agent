@@ -203,6 +203,30 @@ async def test_a_sqlite_failure_keeps_the_wire_error_and_logs_its_cause(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_a_full_disk_is_named_beside_the_retryable_wire_error(tmp_path):
+    """``storage_unavailable`` alone made the CLI blame the model connection. The reason stays (clients
+    retry on it); ``cause`` tells them what to say."""
+    db = storage_handle(tmp_path)
+    try:
+        epoch = db.runtime.begin_epoch(instance_id='test')
+        authority = SessionAuthority(SimpleNamespace(), profile_id='test', instance_id='test',
+                                     persistence=db, epoch=epoch)
+
+        class Connection(AuthorityConnection):
+            def handlers(self):
+                async def write(ref, params):
+                    raise sqlite3.OperationalError('database or disk is full')
+                return {'session.full_disk_probe': write}
+
+        connection = Connection(authority, object(), {'user_id': 'human'})
+        reply = await connection.dispatch({'id': 9, 'method': 'session.full_disk_probe', 'params': {}})
+        assert reply['error'] == {'code': 5001, 'message': 'storage_unavailable',
+                                  'data': {'reason': 'storage_unavailable', 'cause': 'disk_full'}}
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
 async def test_a_retrying_client_cannot_flood_the_log_with_storage_failures(tmp_path, caplog):
     """Clients retry on ``storage_unavailable``: each failure keeps one short line, the traceback comes
     once per method and error class, and a client-sized ``session_id`` is never copied whole."""
@@ -230,3 +254,41 @@ async def test_a_retrying_client_cannot_flood_the_log_with_storage_failures(tmp_
         assert all('database is locked' in record.getMessage() for record in failures)
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_retired_authority_refuses_instead_of_reading_its_closed_store(tmp_path):
+    """#166557: retirement closes the store reference; a socket still bound to it must get a typed
+    refusal, not 'persistence handle used after close' on every session.list poll."""
+    db = storage_handle(tmp_path)
+    epoch = db.runtime.begin_epoch(instance_id='test')
+    authority = SessionAuthority(SimpleNamespace(), profile_id='test', instance_id='test', epoch=epoch, persistence=db)
+    viewer = AuthorityConnection(authority, object(), {'user_id': 'human'})
+    request = {'id': 1, 'method': 'session.list', 'params': {'title': 'Bot Chat'}}
+    assert 'result' in await viewer.dispatch(request)
+    authority.retired = True
+    db.close()
+    reply = await viewer.dispatch(request)
+    assert reply['error']['data'] == {'reason': 'runtime_retired'}, reply
+
+
+@pytest.mark.asyncio
+async def test_a_request_waiting_on_owner_scope_refuses_when_retired_mid_wait(tmp_path, monkeypatch):
+    """If retirement closes the store while async_owner_scope prepares in a worker, dispatch rechecks."""
+    from contextlib import asynccontextmanager
+    import gateway.session_authorities as authorities
+
+    db = storage_handle(tmp_path)
+    epoch = db.runtime.begin_epoch(instance_id='test')
+    authority = SessionAuthority(SimpleNamespace(), profile_id='test', instance_id='test', epoch=epoch, persistence=db)
+    viewer = AuthorityConnection(authority, object(), {'user_id': 'human'})
+
+    @asynccontextmanager
+    async def retire_during_scope(_auth):
+        authority.retired = True
+        db.close()
+        yield
+
+    monkeypatch.setattr(authorities, 'async_owner_scope', retire_during_scope)
+    reply = await viewer.dispatch({'id': 2, 'method': 'session.list', 'params': {'title': 'Bot Chat'}})
+    assert reply['error']['data'] == {'reason': 'runtime_retired'}, reply

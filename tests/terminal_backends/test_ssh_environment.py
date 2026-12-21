@@ -4,7 +4,7 @@ import json
 import os
 import shlex
 import subprocess
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -221,7 +221,49 @@ class TestControlSocketPath:
 
 
 class TestTerminalToolConfig:
+    @pytest.mark.parametrize("scoped", [False, True])
+    @pytest.mark.parametrize("settings, sync, forward", [
+        ("", True, True),
+        ("  ssh_sync_files: false", False, True),
+        ("  ssh_passthrough_env: false", True, False),
+        ("  ssh_sync_files: false\n  ssh_passthrough_env: false", False, False),
+    ])
+    def test_ssh_transfer_settings(self, tmp_path, monkeypatch, _mock_ssh_runtime, scoped, settings, sync, forward):
+        from hermes_cli.config import apply_terminal_config_to_env
+        from terminal_backends.lifecycle import _create_configured_env
+        from terminal_backends.terminal_scope import install_and_reset_profile_terminal_scope
+        from tools import terminal_tool
 
+        home = tmp_path / "profile"
+        home.mkdir()
+        (home / "config.yaml").write_text(
+            f"terminal:\n  backend: ssh\n  ssh_host: example.invalid\n  ssh_user: alice\n{settings}\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(terminal_tool, "_terminal_config_bridge_attempted", True)
+        resolver = MagicMock(return_value=({}, set()))
+        monkeypatch.setattr(ssh_env, "resolve_passthrough_env", resolver)
+        monkeypatch.setattr(ssh_env, "_popen_bash", MagicMock())
+        with patch.dict(os.environ, HERMES_HOME=str(home)):
+            os.environ.pop("TERMINAL_SSH_SYNC_FILES", None)
+            os.environ.pop("TERMINAL_SSH_PASSTHROUGH_ENV", None)
+            if scoped:
+                with install_and_reset_profile_terminal_scope(home):
+                    config = terminal_tool._get_env_config()
+            else:
+                apply_terminal_config_to_env()
+                config = terminal_tool._get_env_config()
+        env = _create_configured_env(config, "ssh", image="", cwd="~", timeout=30,
+                                     task_id="ssh-settings", host_cwd=None)
+        try:
+            env._before_execute()
+            env._run_bash("true")
+        finally:
+            env.cleanup()
+        manager = _mock_ssh_runtime["sync_factory"].return_value
+        assert manager.sync.called is sync
+        assert manager.sync_back.called is sync
+        assert resolver.called is forward
 
     def test_ssh_persistent_respects_config(self, monkeypatch):
         """TERMINAL_PERSISTENT_SHELL=false disables SSH persistent by default."""
@@ -467,7 +509,7 @@ class TestRealSSHBackend:
         assert r["output"].strip() == "p=through-sendenv q=unset"
 
     def test_file_tools_write_and_read_on_the_remote(self):
-        from tools.file_tools import read_file_tool, write_file_tool
+        from tools.builtin.files.tool import read_file_tool, write_file_tool
 
         home = _run("pwd")["output"].strip()
         path = f"{home}/notes/remote.txt"

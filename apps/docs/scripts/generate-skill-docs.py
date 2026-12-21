@@ -26,7 +26,7 @@ sys.path.insert(0, str(REPO))
 # The sibling converter module (hyphenated script names are not importable).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hermes_yaml as yaml
-from normalize_content_syntax import normalize_fumadocs_syntax
+from normalize_content_syntax import iter_fence_aware_lines, normalize_fumadocs_syntax
 
 DOCS = REPO / "apps" / "docs" / "content" / "en"
 SKILLS_PAGES = DOCS / "user-guide" / "skills"
@@ -238,8 +238,10 @@ def rewrite_relative_links(body: str, meta: dict[str, Any]) -> str:
     base = f"https://github.com/NousResearch/hermes-agent/blob/main/{source_dir}/{meta['rel_path']}"
 
     def sub_link(m: re.Match) -> str:
-        text = m.group(1)
-        url = m.group(2).strip()
+        if m.group("ticks"):
+            return m.group(0)
+        text = m.group("label")
+        url = m.group("url").strip()
         # Skip URLs that already start with a scheme or //
         if re.match(r"^[a-z]+://", url) or url.startswith("#") or url.startswith("/"):
             return m.group(0)
@@ -251,7 +253,15 @@ def rewrite_relative_links(body: str, meta: dict[str, Any]) -> str:
         full = f"{base}/{url_clean}"
         return f"[{text}]({full})"
 
-    return re.sub(r"\[([^\]]+)\]\(([^)]+)\)", sub_link, body)
+    # Consume inline code before looking for links inside literal examples.
+    pattern = re.compile(
+        r"(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
+        r"|\[(?P<label>[^\]]+)\]\((?P<url>[^)]+)\)"
+    )
+    return "\n".join(
+        line if fenced else pattern.sub(sub_link, line)
+        for fenced, line in iter_fence_aware_lines(body)
+    )
 
 
 def parse_skill_md(path: Path) -> dict[str, Any]:

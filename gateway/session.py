@@ -904,6 +904,16 @@ class _RouteDecision:
         self.prev_session_id = ended.session_id
 
 
+@dataclass(frozen=True)
+class SessionStoreCall:
+    """One bound store operation. Background callers always use the default executor."""
+
+    sync: Any
+
+    async def __call__(self, *args, **kwargs):
+        return await asyncio.to_thread(self.sync, *args, **kwargs)
+
+
 class AsyncSessionStore:
     """Async boundary for the synchronous, thread-safe SessionStore."""
 
@@ -912,13 +922,7 @@ class AsyncSessionStore:
 
     def __getattr__(self, name: str):
         attr = getattr(self._store, name)
-        if not callable(attr):
-            return attr
-
-        async def _offloaded(*args, **kwargs) -> Any:
-            return await asyncio.to_thread(attr, *args, **kwargs)
-
-        return _offloaded
+        return SessionStoreCall(attr) if callable(attr) else attr
 
 
 class SessionStore(

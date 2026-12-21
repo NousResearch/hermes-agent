@@ -20,10 +20,12 @@ from agent.i18n import t
 from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
+from gateway.run_compression_hold import compression_active_for_decision
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
+from gateway.turn_setup_io import run_setup_io
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
@@ -696,8 +698,8 @@ class GatewayBusySessionMixin:
             return True
 
         try:
-            session_id = await asyncio.to_thread(
-                self._lookup_session_id_under_store_lock, session_store, session_key
+            session_id = await run_setup_io(
+                self, self._lookup_session_id_under_store_lock, session_store, session_key
             )
         except (AttributeError, TypeError):
             return False
@@ -707,7 +709,9 @@ class GatewayBusySessionMixin:
         if not session_id or store is None:
             return False
         try:
-            holder = await asyncio.to_thread(store.coordination.get_compression_lock_holder, session_id=str(session_id))
+            holder = await run_setup_io(
+                self, store.coordination.get_compression_lock_holder, session_id=str(session_id)
+            )
             # Production returns Optional[str]. Reject non-strings so a MagicMock auto-attr (or any
             # unexpected truthy) cannot look like a held lock and skip hygiene.
             # See #96953.
@@ -969,7 +973,7 @@ class GatewayBusySessionMixin:
         if demoted_for_subagents:
             effective_mode = self._demote_interrupt(session_key, "the running agent has active subagents (#30170)")
         demoted_for_compression = (
-            effective_mode == "interrupt" and await self._session_has_compression_in_flight(session_key)
+            effective_mode == "interrupt" and await compression_active_for_decision(self, session_key)
         )
         if demoted_for_compression:
             effective_mode = self._demote_interrupt(session_key, "context compression is in flight (#56391)")

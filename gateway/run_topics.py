@@ -67,7 +67,7 @@ class GatewayTopicThreadsMixin:
 
     @staticmethod
     def _is_telegram_dm(source: SessionSource) -> bool:
-        return source.platform == Platform.TELEGRAM and source.chat_type == "dm"
+        return getattr(source, "platform", None) == Platform.TELEGRAM and getattr(source, "chat_type", None) == "dm"
 
     def _telegram_topic_mode_enabled(self, source: SessionSource) -> bool:
         """Return whether Telegram DM topic mode is active for this chat."""

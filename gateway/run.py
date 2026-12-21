@@ -69,6 +69,7 @@ _TELEGRAM_INITIAL_CONNECT_TIMEOUT_SECS_DEFAULT = 45.0
 _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT = 5.0
 # Size of the separate pool for best-effort session HOUSEKEEPING; why it is separate: _run_housekeeping_in_executor.
 _HOUSEKEEPING_MAX_WORKERS = 4
+_TURN_SETUP_MAX_WORKERS = 8
 
 # End reasons meaning the USER deliberately closed this thread. Shared by _classify_completion_target and
 # _resolve_async_delegation_session so they never disagree (else a "delivered" reason is acked, then lost).
@@ -1976,6 +1977,7 @@ from gateway.slash_commands import GatewaySlashCommandsMixin
 from gateway.run_voice import GatewayVoiceMixin
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
 from gateway.run_topics import GatewayTopicThreadsMixin
+from gateway.turn_setup_io import run_pool_io
 from gateway.run_turn import GatewayTurnMixin
 from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 from gateway.run_shutdown import GatewayShutdownMixin, _resolve_gateway_exit_verdict
@@ -3693,9 +3695,7 @@ class GatewayRunner(
 
     async def _run_in_executor_with_context(self, func, *args):
         """Run blocking work in the thread pool while preserving session contextvars."""
-        loop = asyncio.get_running_loop()
-        ctx = copy_context()
-        return await loop.run_in_executor(self._get_executor(), ctx.run, func, *args)
+        return await run_pool_io(self._get_executor(), func, *args)
 
     async def _run_housekeeping_in_executor(self, func, *args):
         """Run best-effort session housekeeping off the TURN pool.
@@ -3708,12 +3708,10 @@ class GatewayRunner(
         housekeeping grow threads without limit. Housekeeping therefore gets its own bounded pool;
         exhausting that one delays only more housekeeping, which is best-effort by construction.
         """
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            self._get_housekeeping_executor(), copy_context().run, func, *args)
+        return await run_pool_io(self._get_housekeeping_executor(), func, *args)
 
     def _get_or_create_pool(self, attr: str, make_pool: Callable[[], concurrent.futures.Executor]) -> concurrent.futures.Executor:
-        """Return (creating under ``_executor_lock``) the pool at ``attr``; one lock + closing flag fences both."""
+        """Return (creating under ``_executor_lock``) the pool at ``attr``; one lock + closing flag fences all pools."""
         lock = getattr(self, "_executor_lock", None)
         if lock is None:
             lock = threading.Lock()
@@ -3746,6 +3744,12 @@ class GatewayRunner(
             lambda: concurrent.futures.ThreadPoolExecutor(
                 max_workers=_HOUSEKEEPING_MAX_WORKERS, thread_name_prefix="hermes-gateway-hk"))
 
+    def _get_turn_setup_executor(self) -> concurrent.futures.Executor:
+        return GatewayRunner._get_or_create_pool(
+            self, "_turn_setup_executor",
+            lambda: concurrent.futures.ThreadPoolExecutor(
+                max_workers=_TURN_SETUP_MAX_WORKERS, thread_name_prefix="hermes-gateway-setup"))
+
     @staticmethod
     def _stop_pool(executor) -> list:
         """Shut ``executor`` down without waiting; return its threads to join (`_threads` absent on test doubles)."""
@@ -3758,25 +3762,17 @@ class GatewayRunner(
         return list(getattr(executor, "_threads", None) or ())
 
     def _shutdown_executor(self, drain_timeout: float = 0.0) -> int:
-        """Stop the gateway-owned pools; returns the number of worker threads still running.
-        ``drain_timeout=0`` is fire-and-forget; shutdown passes a bounded budget so blocking DB work
-        cannot outlive ``SessionDB.close()``. ``cancel_futures`` only drops unstarted work and cancelling
-        a ``run_in_executor`` awaitable does not stop its thread, so running workers are joined — on
-        the turn pool AND the housekeeping pool, both of which write to SessionDB."""
+        """Drain all pools under one deadline; any live worker can still be using SessionDB."""
         lock = getattr(self, "_executor_lock", None)
         if lock is None:
             return 0
         with lock:
             self._executor_closing = True
-            executor = getattr(self, "_executor", None)
-            self._executor = None
-            housekeeping = getattr(self, "_housekeeping_executor", None)
-            self._housekeeping_executor = None
-        # Housekeeping workers run SessionDB writes too (session finalize, agent cleanup), so a wedged
-        # one is exactly the mid-write worker the #101093 skip-close heuristic exists for. Both pools
-        # are therefore joined under the SAME drain deadline and both contribute to the live count.
-        # Class-qualified: run_shutdown and tests invoke these unbound on a duck-typed `self`.
-        workers = GatewayRunner._stop_pool(executor) + GatewayRunner._stop_pool(housekeeping)
+            names = ("_executor", "_housekeeping_executor", "_turn_setup_executor")
+            pools = [getattr(self, name, None) for name in names]
+            for name in names:
+                setattr(self, name, None)
+        workers = [w for pool in pools for w in GatewayRunner._stop_pool(pool)]
         deadline = time.monotonic() + max(float(drain_timeout or 0.0), 0.0)
         for worker in workers:
             remaining = deadline - time.monotonic()

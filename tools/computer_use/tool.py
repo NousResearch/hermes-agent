@@ -1283,6 +1283,10 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
     if res.effect == "unverifiable":
         return {"decision": "verify_fresh_state", "hint": ("Input was delivered but not confirmed. Re-capture and check the "
                 "result BEFORE any retry — do not repeat the input on an escalation recommendation alone.")}
+    if res.code == "stale_element":  # refused before any input: the capture no longer describes the window
+        return {"decision": "verify_fresh_state", "hint": (
+            "No input was sent: the element changed since the capture. Capture again and act on the new index; "
+            "do not retry at the old coordinates or with another delivery mode.")}
     if res.effect == "suspected_noop" or not res.ok or res.code is not None:
         meta = res.meta if isinstance(res.meta, dict) else {}
         delivered, requested = meta.get("delivered_chars"), meta.get("requested_chars")

@@ -157,14 +157,6 @@ def _has_reply_target(display_metadata: object) -> bool:
     return isinstance(display_metadata, dict) and bool(display_metadata.get(REPLY_METADATA_KEY))
 
 
-def _runs_alone(display_metadata: object) -> bool:
-    """Whether a queued envelope must drain as its own turn: a quote target, or a live-voice delegation
-    whose spoken transcript (voice note and stored record) a merged batch would drop."""
-    from session_rules.turns import VOICE_TRANSCRIPT_METADATA_KEY
-    return _has_reply_target(display_metadata) or (
-        isinstance(display_metadata, dict) and VOICE_TRANSCRIPT_METADATA_KEY in display_metadata)
-
-
 def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[str] | None = None,
                     turn_author: dict | None = None,
                     display_metadata: dict | None = None, automatic: bool = False,
@@ -454,13 +446,13 @@ def _ac_claim_batch(session: dict) -> list[dict]:
     (the batch's display metadata would otherwise land on an unrelated prompt), so either change ends
     the batch and the rest stays queued for the next pop. Caller holds turn admission."""
     entries = [e for e in ([session.get("queued_prompt")] + list(session.get("queued_prompts") or [])) if e]
-    if entries and _runs_alone(entries[0].get("_queued_display_metadata")):
+    if entries and _has_reply_target(entries[0].get("_queued_display_metadata")):
         batch = entries[:1]
     else:
         author = entries[0].get("turn_author") if entries else None
         cut = next((i for i, e in enumerate(entries)
                     if e.get("turn_author") != author
-                    or _runs_alone(e.get("_queued_display_metadata"))), len(entries))
+                    or _has_reply_target(e.get("_queued_display_metadata"))), len(entries))
         batch = entries[:cut]
     _ac_set_queue(session, entries[len(batch):])
     return batch
@@ -657,9 +649,9 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     kwargs["goal_reply"] = tuple(part for e in batch for part in e.get("_goal_replies", ()))
     if image_paths := [p for e in batch for p in (e.get("image_paths") or [])]:
         kwargs["image_paths"] = image_paths
-    metadata = [e["_queued_display_metadata"] for e in batch if e.get("_queued_display_metadata")]
-    if metadata and all(entry == metadata[0] for entry in metadata):
-        kwargs["display_metadata"] = metadata[0]
+    from session_rules.turns import merged_batch_display_metadata
+    if metadata := merged_batch_display_metadata([e.get("_queued_display_metadata") for e in batch]):
+        kwargs["display_metadata"] = metadata
     # Re-place the accept-time rows (if any) at the transcript END before the turn's rows follow
     # them, and slot the dispatching batch's fresh row for adoption. EVERY still-queued envelope is
     # re-placed in acceptance order: a later-accepted prompt's row must never sit behind while an
@@ -717,7 +709,8 @@ def _inflight_snapshot(session: dict) -> dict | None:
     if isinstance(display_kind := turn.get("display_kind"), str) and display_kind:
         snapshot["display_kind"] = display_kind
     if isinstance(display_metadata := turn.get("display_metadata"), dict):
-        snapshot["display_metadata"] = dict(display_metadata)
+        from tui_gateway.display_bounds import bounded_display_metadata  # model-only speech stays off resume
+        snapshot["display_metadata"] = bounded_display_metadata(display_metadata)
     raw_offsets = turn.get("correction_offsets") or []
     correction_pairs = [(str(c), raw_offsets[i] if i < len(raw_offsets) else None)
                         for i, c in enumerate(turn.get("corrections") or []) if str(c).strip()]

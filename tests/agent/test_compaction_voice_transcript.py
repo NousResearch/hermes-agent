@@ -96,8 +96,18 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
     queued = [session["queued_prompt"], *session.get("queued_prompts", [])]
     assert [(e.get("_queued_display_metadata") or {}).get(_KEY) for e in queued] == [
         "User: aisle seat\nUser: book it", "User: near the beach\nUser: and a hotel", None]
-    # A drain never merges a voice envelope with another: its transcript is the turn's own.
-    assert [len(server._ac_claim_batch({**session, "queued_prompt": queued[0], "queued_prompts": queued[1:]}))] == [1]
+    # One FIFO drain answers the whole backlog (as on main); its single record and voice note hold every
+    # envelope's transcript in submission order. A resume snapshot of the running turn never shows it.
+    dispatched = []
+    monkeypatch.setattr(server, "_run_prompt_submit", lambda rid, sid, s, text, **kw: dispatched.append((text, kw)) or True)
+    session["running"] = False
+    assert server._drain_queued_prompt("r4", "sid", session) and len(dispatched) == 1 and not session.get("queued_prompt")
+    merged = dispatched[0][1]["display_metadata"]
+    assert merged[_KEY] == "User: aisle seat\nUser: book it\nUser: near the beach\nUser: and a hotel"
+    note = server._hud_surface_note(session, merged[_KEY])
+    assert note.index("User: aisle seat") < note.index("User: near the beach")
+    session["inflight_turn"] = {"user": "book it", "streaming": True, "display_metadata": merged}
+    assert _KEY not in server._inflight_snapshot(session)["display_metadata"]
     assert "User: aisle seat" in server._hud_surface_note(session, queued[0]["_queued_display_metadata"][_KEY])
     session["client_surface"], session["voice_live_context"] = "voice-live", "User: stale words"
     assert server._hud_surface_note(session, None) == ""  # an internal turn inherits nothing

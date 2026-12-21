@@ -828,6 +828,20 @@ def without_voice_transcript(message: Any) -> Any:
     return {**message, "display_metadata": {k: v for k, v in metadata.items() if k != VOICE_TRANSCRIPT_METADATA_KEY}}
 
 
+def merged_batch_display_metadata(envelopes: list[Any]) -> Optional[dict[str, Any]]:
+    """The display metadata of one turn that drains several queued envelopes (in submission order): their
+    shared metadata when it agrees (else none, so no prompt inherits another's reply target), with every
+    live-voice envelope's spoken transcript combined in that order into the turn's single record (its
+    voice note reads the same record)."""
+    metadata = [m for m in envelopes if isinstance(m, dict) and m]
+    spoken = [m[VOICE_TRANSCRIPT_METADATA_KEY] for m in metadata if isinstance(m.get(VOICE_TRANSCRIPT_METADATA_KEY), str)]
+    rest = [r for r in (without_voice_transcript({"display_metadata": m})["display_metadata"] for m in metadata) if r]
+    merged = dict(rest[0]) if rest and all(entry == rest[0] for entry in rest) else {}
+    if spoken:
+        merged[VOICE_TRANSCRIPT_METADATA_KEY] = "\n".join(s for s in spoken if s.strip())
+    return merged or None
+
+
 def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: Optional[set[str]] = None) -> Any:
     """A row's ``content`` (or ``text``) plus what a GPT-Live delegation said aloud before it: the model
     saw that only in the row's voice note (#160155), and the row records it under

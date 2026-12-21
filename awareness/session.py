@@ -228,14 +228,17 @@ def post_to_main_chat(store: Any, text: str, *, headline: str, source: str, reas
     from awareness import queue
 
     home = get_hermes_home().resolve()
+    bound = queue.post_target(post_id) if post_id else ""
     # Marked before the post is admitted: a reply to the alert must already find the chat carrying
     # awareness data (``awareness.outward``), even when the producer stops right after admission.
-    # The admission identity is per chat: the row is pinned to the chat it first went to (before admission),
-    # and every retry goes there, so a rename of the Bot Chat in between never doubles the post.
+    # The admission identity is per chat: the row is bound to its chat just before submitting, and a
+    # retry goes there while it exists, so a title moved in between never doubles the post.
+    binding = {}
+    if post_id:
+        binding = {"target": bound or None, "pin": lambda chat: queue.pin_post_target(post_id, chat, expected=bound),
+                   "unpin": lambda chat: queue.unpin_post_target(post_id, chat)}
     error, chat_id = post_to_bot_chat(home, text, request_id=f"awareness-post:{post_id}" if post_id else None,
-                                      before_post=lambda chat: mark_awareness_chat(store, chat),
-                                      target=queue.post_target(post_id) if post_id else None,
-                                      pin=(lambda chat: queue.pin_post_target(post_id, chat)) if post_id else None)
+                                      before_post=lambda chat: mark_awareness_chat(store, chat), **binding)
     if error is not None:
         return error
     record_message(home, chat_title=BOT_CHAT_TITLE, session_id=chat_id, anchor_text=text, headline=headline,

@@ -216,6 +216,8 @@ def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
     from gateway.session_api_media import restore_api_images
     api = restore_api_images([{"type": "text", "text": "compare"},
                               {"type": "text", "text": "[screenshot]"}, mixed[-1]], [])
+    api.extend([{"type": "text", "text": "[screenshot]"},
+                {"type": "text", "text": "[Image attached: https://example.org/quoted.png]"}])
     assert [ref for _, _, ref in native_image_handles(api)] == ["https://example.org/remote.png"]
     assert len(alias.stem.split("-")) == 4 and first.read_bytes() == b"another attachment"
     first.unlink()  # an occupied name becoming free must not change a previously published path

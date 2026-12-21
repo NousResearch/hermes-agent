@@ -164,6 +164,9 @@ def assemble_api_request(
     except Exception:
         logger.debug("sanitizer heal notice delivery failed", exc_info=True)
 
+    # Pair each turn's own hints and media before merging destroys its part boundaries.
+    shorten_attachment_notes(api_messages)
+
     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.
     # Off the Codex wire (e.g. after a reasoning-only stall fell over to a Chat Completions
@@ -185,7 +188,6 @@ def assemble_api_request(
     # Strip lone surrogates (U+D800-U+DFFF) that some Ollama-served models emit;
     # they crash json.dumps() inside the OpenAI SDK and trigger the 3-retry cycle.
     _sanitize_messages_surrogates(api_messages)
-    shorten_attachment_notes(api_messages)
 
     _empty_retry_suffix = add_empty_response_retry_hint(agent, api_messages)
 

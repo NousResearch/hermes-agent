@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Mapping, Optional
 
+from awareness.accounts import AccountGone, confirm_addressed, readable
 from awareness.consent import WatchAccount
 from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, caught_up
 from awareness.people_signals import sent_from_watcher
@@ -86,7 +87,9 @@ class _Reader:
                               account=self.account.account, mcp=mcp)
         try:
             response = connector_read(request, connect_mcp=True).get("response")
-        except ConnectorReadError as exc:
+            # Every read, not once per reader: the name may have moved to another connection mid-way.
+            confirm_addressed(self.account)
+        except (ConnectorReadError, AccountGone) as exc:
             raise WatcherBroken(exc.failure, str(exc)) from exc
         note_read(self.account.key)
         return response
@@ -97,8 +100,6 @@ def account_reader(account: WatchAccount) -> tuple[str, Callable[[str, Mapping[s
     read-only gate, an MCP server connected under the job's profile), for ``awareness.people_signals``
     and a pushed change's event read. The account is resolved first (``awareness.accounts.readable``:
     its connection, on for this agent, addressed by a name that reaches only it), like a watcher tick."""
-    from awareness.accounts import AccountGone, readable
-
     try:
         account = readable(account)
     except AccountGone as exc:

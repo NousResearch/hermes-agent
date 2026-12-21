@@ -183,7 +183,7 @@ def post_to_main_chat(store: Any, text: str, *, headline: str, source: str, post
         return error
     mark_awareness_chat(store, chat_id)
     record_message(home, chat_title=BOT_CHAT_TITLE, session_id=chat_id, anchor_text=text, headline=headline,
-                   source=source)
+                   source=source, delivery_id=f"awareness-post:{post_id}" if post_id else "")
     return None
 
 

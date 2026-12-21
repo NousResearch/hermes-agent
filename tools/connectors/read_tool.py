@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from awareness.accounts import AccountGone, readable
+from awareness.accounts import AccountGone, confirm_addressed, readable
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.pull import note_read
 from awareness.sender_checks import label_read
@@ -97,6 +97,10 @@ def handle_connector_read(args: Any, **kw: Any) -> str:
             raise_failure(Failure.refused, str(refusal))
         result = connector_read(request, connect_mcp=request.mcp, task_id=kw.get("task_id"),
                                 session_id=kw.get("session_id"))
+        try:
+            confirm_addressed(account)  # the name still reaches the watched connection: the read did too
+        except AccountGone as exc:
+            raise_failure(exc.failure, str(exc))
         note_read(account.key)  # per-account evidence: a read of it worked
     except ConnectorReadError as exc:
         return error_payload(exc)

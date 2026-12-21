@@ -84,13 +84,17 @@ def headline_of(text: str) -> str:
 
 def record_message(home: Path, *, chat_title: str, session_id: str, anchor_text: str, headline: str,
                    source: str, anchor_role: str = "assistant", message_uid: str = "",
-                   message_ts: float = 0.0) -> str:
-    """Index one posted message as unread; returns its record id. The oldest past ``_KEEP`` go."""
-    record_id = uuid.uuid4().hex
+                   message_ts: float = 0.0, delivery_id: str = "") -> str:
+    """Index one posted message as unread; returns its record id. The oldest past ``_KEEP`` go.
+
+    ``delivery_id`` is the post's stable identity (an awareness post's row id): indexing the same
+    delivery again (a replayed post whose first answer was lost) returns its existing record as it is,
+    read state included, never a second record."""
+    record_id = uuid.uuid5(uuid.NAMESPACE_URL, f"hermes-inbox:{delivery_id}").hex if delivery_id else uuid.uuid4().hex
     with _db(home) as conn:
         conn.execute(
-            "INSERT INTO inbox_messages (record_id, chat_title, session_id, message_uid, message_ts, anchor_text,"
-            " anchor_role, headline, source, delivered_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO inbox_messages (record_id, chat_title, session_id, message_uid, message_ts,"
+            " anchor_text, anchor_role, headline, source, delivered_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (record_id, chat_title, session_id, message_uid, float(message_ts), anchor_text, anchor_role,
              headline_of(headline), source, time.time()))
         conn.execute("DELETE FROM inbox_messages WHERE record_id NOT IN (SELECT record_id FROM inbox_messages"

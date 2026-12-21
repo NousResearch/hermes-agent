@@ -87,12 +87,14 @@ class _Attempts:
     headers, bearer and guard), which sets ``uncertain_before_last`` from ``maybe_ran`` (each
     transmission so far is now earlier than the one being prepared) and clears ``last_unresolved``.
     The transmission's outcome then updates only ``maybe_ran`` and ``last_unresolved``
-    (:meth:`answered`, :meth:`failed`, :meth:`unreadable`). So when the request ends:
+    (:meth:`answered`, :meth:`failed`, :meth:`unreadable`, :meth:`concluded`). So when the request ends:
 
     - after a transmission, ``uncertain_before_last`` covers the transmissions before it, and
-      ``last_unresolved`` says whether that one may have run with no answer Hermes could read (its
-      answer cut off, its 2xx body unreadable): an answer read whole (a returned failure, a miss, a
-      rejected form, a 4xx or 5xx) is authoritative for it and leaves the flag clear;
+      ``last_unresolved`` says whether that one may have run with no answer saying how it ended (its
+      answer cut off, its 2xx body unreadable, or a failure read whole that does not settle the call,
+      such as an intermediary 504 or a redirect); a settling answer (a 4xx, a miss, a rejected form,
+      a product or provider failure) leaves the flag clear, and :meth:`settle` classifies a returned
+      failure, per legacy slot too;
     - while preparing the next one (no bearer, a header provider that raised, a refused guard),
       nothing more left, and ``uncertain_before_last`` covers every transmission sent.
 
@@ -112,9 +114,10 @@ class _Attempts:
     # refused or failed only its own transmission: it licenses no fresh-key fallback
     # (:func:`refuse_fresh_request`), and the request's failure renders as an unknown outcome.
     uncertain_before_last: bool = False
-    # Whether the latest transmission may have run the call and no answer to it could be read: it
+    # Whether the latest transmission may have run the call and no answer to it said how it ended: it
     # failed in transport after it may have connected, its status (anything but 4xx) arrived and the
-    # rest was lost, or its 2xx body did not parse. Its failure then renders as an unknown outcome too.
+    # rest was lost, its 2xx body did not parse, or its raised failure does not settle the call (a
+    # whole 3xx or 5xx without a settled failure). Its failure then renders as an unknown outcome too.
     last_unresolved: bool = False
 
     def preparing(self) -> None:
@@ -156,17 +159,30 @@ class _Attempts:
         the call, and nothing says how it ended."""
         self.last_unresolved = True
 
+    def concluded(self, settled: bool) -> None:
+        """The latest transmission's failure answer was read whole and ends the request. Unless it
+        *settled* the call (:func:`~tools.connectors.gateway.wire.failure_settles_call`), it says only
+        that no upstream outcome reached Hermes (a 504, a ``PROVIDER_TIMEOUT``, a redirect): the call
+        may have run, as if that answer had been lost."""
+        if not settled:
+            self.maybe_ran = True
+            self.last_unresolved = True
+
     def settle(self, results: list[dict[str, Any]], traces: Sequence[CallTrace]) -> list[dict[str, Any]]:
         """*results* unchanged; the trace of each call whose result failed records whether an earlier
-        transmission may have run it. A call the answer left without a result (a short legacy array)
-        also records that the final transmission, a parsed 2xx, may have run it unreported."""
+        transmission may have run it. A call the answer left without a result (a short legacy array),
+        or whose failure does not settle it (a ``PROVIDER_TIMEOUT``, single-call or in a legacy slot:
+        :func:`~tools.connectors.gateway.wire.failure_settles_call`), also records that the final
+        transmission may have run it unreported."""
         for slot, trace in enumerate(traces):
             result = results[slot] if slot < len(results) else None
             if not isinstance(result, Mapping):
                 trace.earlier_may_have_run = self.uncertain_before_last
                 trace.final_unresolved = True
-            elif result.get("error") is not None:
+            elif isinstance(error := result.get("error"), Mapping):
                 trace.earlier_may_have_run = self.uncertain_before_last
+                trace.final_unresolved = self.last_unresolved or not wire.failure_settles_call(
+                    str(error.get("code") or ""), error.get("family"), error.get("status"))
         return results
 
     def settle_raise(self, exc: Exception, traces: Sequence[CallTrace]) -> None:
@@ -567,7 +583,9 @@ class ConnectorClient:
                     self._sleep(wait)
                 continue
             if failure is None:
-                raise parse_gateway_error(status, payload, headers)
+                error = parse_gateway_error(status, payload, headers)
+                attempts.concluded(wire.failure_settles_call(error.code, None, status))
+                raise error
             return {"data": None, "error": _error_dict(failure, status=status, request_id=request_id)}
         raise attempts.failure("connector execute retries exhausted")
 
@@ -701,6 +719,7 @@ class ConnectorClient:
                     status,
                 )
                 continue
+            attempts.concluded(wire.failure_settles_call(error.code, None, status))
             raise error
         raise attempts.failure("connector request retries exhausted")
 

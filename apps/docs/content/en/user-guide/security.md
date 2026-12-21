@@ -362,11 +362,15 @@ another error, or a refused sign-in) or cannot be sent at all (the sign-in is no
 the result is `OUTCOME_UNKNOWN`, written by Hermes whatever the gateway's answer says, and it keeps
 only what repairs the connection (the reconnect link or card), never an instruction to send the call
 again. The result is also `OUTCOME_UNKNOWN` when the last request Hermes sent may have run the call
-and its answer was lost or unreadable (the connection dropped after it may have connected, a success
-reply was cut off, or the reply could not be read or held no result for the call), even when every
-earlier request was proven never to reach the gateway. A success reply read whole is always kept, and
-a failure read whole after requests proven never to reach the gateway keeps its own guidance. A redirect
-from the gateway is not followed, so it cannot resend the call past that check; a redirect counts as an answer even when its body never arrives.
+and no answer to it showed how it ended, even when every earlier request was proven never to reach the
+gateway: its answer was lost or unreadable (the connection dropped after it may have connected, a
+success reply was cut off, or the reply could not be read or held no result for the call), or it
+arrived whole without the call's outcome (a timeout, whether the gateway's `PROVIDER_TIMEOUT` or a
+proxy's 504 page, a bad-gateway page or other 5xx, a gateway failure, or a redirect). A success reply
+read whole is always kept. A failure that settles the call (the request or its arguments rejected,
+the app not connected, the provider's own error or rate limit, the policy check unavailable), read
+whole after requests proven never to reach the gateway, keeps its own guidance. A redirect from the
+gateway is not followed, so it cannot resend the call past that check.
 Attachments staged before that check may already be in the gateway's file storage.
 This checks Hermes's own record, not the app: a change Hermes has not been told about, or one made
 after the call is sent, is not caught.

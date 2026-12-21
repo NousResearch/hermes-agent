@@ -110,10 +110,11 @@ EARLIER_SEND_UNCERTAIN_MESSAGE = (
     "STOPPED: an earlier attempt of this call was already sent and its outcome is unknown: the action may "
     "have completed. Hermes's automatic retry of it then failed{failed}, which does not show whether the "
     "earlier attempt ran. Do NOT retry or resubmit it.")
-# A request whose final transmission may have run the call and whose answer to it could not be read.
+# A request whose final transmission may have run the call and got no answer saying how it ended.
 FINAL_SEND_UNCERTAIN_MESSAGE = (
-    "STOPPED: this call was sent, but its answer was lost or could not be read{failed}, so its outcome is "
-    "unknown: the action may have completed. Do NOT retry or resubmit it.")
+    "STOPPED: this call was sent, but no answer showed how it ended{failed}: the reply was lost or "
+    "unreadable, or carried no result for the call (a timeout, a gateway failure or a redirect). Its "
+    "outcome is unknown: the action may have completed. Do NOT retry or resubmit it.")
 
 
 def refuse_fresh_request(guard: Optional[Callable[[], Optional[str]]], *, earlier_may_have_run: bool) -> None:
@@ -276,7 +277,7 @@ def uncertain_outcome(error: Mapping[str, Any], *, surface: str = LINK, final: b
     """The one model-facing shape of a failed call a transmission of whose request may have run it,
     whatever the failure (returned or raised, single-call or legacy, link or not): the outcome is
     unknown, and nothing in it asks for the call again. *final* says the request's last transmission
-    is one whose answer could not be read (:data:`FINAL_SEND_UNCERTAIN_MESSAGE`); otherwise only an
+    got no answer saying how it ended (:data:`FINAL_SEND_UNCERTAIN_MESSAGE`); otherwise only an
     earlier one may have run it (:data:`EARLIER_SEND_UNCERTAIN_MESSAGE`). The failure's message, hint, details and
     retry flags are dropped, since a "retry the call" was written for a request that never ran; only
     its plain code is quoted. A connection failure keeps what repairs the connection (the connector,

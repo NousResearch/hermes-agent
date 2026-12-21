@@ -138,15 +138,17 @@ export class LiveHandOffs {
     }
   }
 
-  /** A paused reply: no record is retried or counted from here (the pause itself stays). */
-  dropRecords(): void {
-    this.records = []
+  /** A paused reply: its unheard hand-offs go (their sentences are unsaid again) and nothing is
+   *  retried; the heard ones stay, so what was heard is never "not heard yet". */
+  dropUnheard(): void {
+    this.records = this.records.filter(record => record.state === 'heard')
     this.stopRetry()
   }
 
   /** A newer request or a new call: no reply state of the one before is kept. */
   clear(): void {
-    this.dropRecords()
+    this.records = []
+    this.stopRetry()
     this.paused = false
     this.userSpoke = false
   }

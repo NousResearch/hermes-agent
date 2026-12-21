@@ -525,6 +525,30 @@ it('every hand-off gets its own retry, and the next request hears of every sente
   })
   await wait(400)
   expect(onSubmit.mock.calls.length).toBe(submits)
+
+  // A refused Stop keeps what was heard: a follow-up before the restored answer is said lists only
+  // the sentences not heard.
+  act(() => {
+    void handlers.onDelegation('d10', [{ endMs: 101, speaker: 'user', startMs: 100, text: 'list my trips' }])
+  })
+  hook.rerender({ busy: true })
+  await wait(3_000)
+  state.reply = voiceReply(true, ['a-100', 'Trip one is long. Trip two'])
+  await wait(400)
+  act(() => handlers.onSpeechHeard?.(idOf(session.speak, 'Trip one is long.')))
+  state.reply = { ...voiceReply(false, ['a-100', 'Trip one is long. Trip two']), stopped: true }
+  hook.rerender({ busy: false })
+  await wait(400)
+  act(() => handlers.onUserSpeaking?.(true))
+  state.reply = voiceReply(false, ['a-100', 'Trip one is long. Trip two is short.'])
+  await wait(400)
+  act(() => {
+    void handlers.onDelegation('d11', [{ endMs: 111, speaker: 'user', startMs: 110, text: 'and my hotels?' }])
+  })
+  await wait(400)
+  const heardContext = String(onSubmit.mock.calls.at(-1)?.[1])
+  expect(heardContext).toContain('Not heard yet')
+  expect(heardContext).not.toContain('Trip one is long.')
 })
 
 it('a finished answer of several paragraphs ending without punctuation is handed over once, whole', async () => {

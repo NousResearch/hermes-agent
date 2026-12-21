@@ -468,6 +468,14 @@ def _clone_at_reviewed_commit(tmp_clone: Path, git_url: str, requested_revision:
     return head
 
 
+def _install_name(manifest: dict, git_url: str, subdir: Optional[str]) -> str:
+    name = manifest.get("name")
+    if name is not None and (not isinstance(name, str) or name != name.strip()):
+        raise _pc().PluginOperationError("Plugin name must be text without surrounding whitespace.",
+                                         failure_class="manifest_invalid")
+    return name or (subdir.rstrip("/").rsplit("/", 1)[-1] if subdir else _pc()._repo_name_from_url(git_url))
+
+
 def _install_plugin_core(
     identifier: str,
     *,
@@ -539,8 +547,7 @@ def _install_plugin_core(
         if capability_consent is not None:
             from hermes_cli.plugin_capabilities import validate_install_consent
             validate_install_consent(manifest, installed_revision, capability_consent)
-        plugin_name = manifest.get("name") or (
-            subdir.rstrip("/").rsplit("/", 1)[-1] if subdir else _pc()._repo_name_from_url(git_url))
+        plugin_name = _install_name(manifest, git_url, subdir)
         if not allow_removed:  # every install surface lands here, before any dependency is resolved
             from hermes_cli.plugins_cmd_catalog import raise_if_removed
             raise_if_removed(identifier, git_url, str(plugin_name), *((catalog["name"],) if catalog else ()))

@@ -3,6 +3,18 @@
   "doc": "Which halves a plugin folder ships. Both inspectors read these cases: the gateway's (hermes_cli/plugins_cmd_inspect.py detect_components) and native Desktop's (apps/desktop/electron/desktop-plugin-install.ts detectPluginComponents). A rule changed in one must change in both, and here. Each case is a folder named 'root' holding 'files'; agent_name falls back to that folder's name.",
   "cases": [
     {
+      "name": "a flow mapping names the package",
+      "root": "folder-name",
+      "files": { "plugin.yaml": "{name: notes, version: 1.0.0}\n", "__init__.py": "" },
+      "expect": { "agent": true, "desktop": false, "agent_name": "notes" }
+    },
+    {
+      "name": "a nameless native manifest takes precedence over a portable name",
+      "root": "folder-name",
+      "files": { "plugin.yml": "version: 1.0.0\n", "plugin.json": "{\"name\": \"portable\"}" },
+      "expect": { "agent": true, "desktop": false, "agent_name": "folder-name" }
+    },
+    {
       "name": "yaml manifest with a package is an agent half named by the manifest",
       "root": "folder-name",
       "files": { "plugin.yaml": "name: from-manifest\nversion: 1.0.0\n", "__init__.py": "" },

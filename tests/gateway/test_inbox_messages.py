@@ -51,7 +51,7 @@ async def test_an_older_client_sees_only_runs_and_a_new_one_gets_the_message_at_
 
 @pytest.mark.asyncio
 async def test_after_compression_the_row_opens_the_live_tip_and_says_when_the_message_is_gone(owner):
-    """The record names the chat by title, so a compressed chat is opened at its continuation; a message
+    """The record names the chat it was posted in, so a compressed chat is opened at its continuation; a message
     compression folded away has no row there (Desktop opens the chat at the bottom and says so)."""
     from gateway.session_inbox import list_items
     from persistence.conversation.lineage import CompressionChild
@@ -66,6 +66,39 @@ async def test_after_compression_the_row_opens_the_live_tip_and_says_when_the_me
         [NewMessage.from_live({'role': 'user', 'content': '[summary of earlier turns]'})], require_compression_lease=False)
     [item] = (await list_items(_connection(owner), None, {'kinds': ['message']}))['items']
     assert (item['session_id'], item['message_id']) == ('bot-chat-2', None)
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_chat_keeps_its_items_when_a_new_bot_chat_takes_the_title(owner):
+    """The record's saved session wins over its title: once the user renames the chat (and compression
+    continues it) and a new Bot Chat takes the title, the old item still opens its own chat's live tip at
+    its row, never the replacement. Only a record with no saved session is found by title."""
+    from cron.inbox_messages import record_message
+    from gateway.session_inbox import list_items
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession, SessionId
+    store = owner.persistence
+    _bot_chat(owner, 'Hey, Dana needs you.')
+    await list_items(_connection(owner), None, {'kinds': ['message']})  # anchored to its uid and turn time
+    store.lineage.publish_compression_child(
+        'bot-chat', CompressionChild(session_id=SessionId('bot-chat-2'), source='local'),
+        [NewMessage.from_live({'role': 'user', 'content': '[summary of earlier turns]'})], require_compression_lease=False)
+    kept = int(store.messages.append('bot-chat-2', NewMessage.from_live({'role': 'assistant', 'content': 'Kept.'})))
+    record_message(store.scope.profile_dir, chat_title='Bot Chat', session_id='bot-chat', anchor_text='Kept.',
+                   headline='kept after compression', source='From Gmail')
+    store.sessions.set_title(store.sessions.get_by_title('Bot Chat').session_id, 'Planning notes')  # the user's rename
+    store.sessions.create(NewSession(session_id=SessionId('replacement'), source='local'))
+    store.sessions.set_title('replacement', 'Bot Chat')
+    fresh = int(store.messages.append('replacement', NewMessage.from_live({'role': 'assistant', 'content': 'Fresh.'})))
+    record_message(store.scope.profile_dir, chat_title='Bot Chat', session_id='', anchor_text='Fresh.',
+                   headline='no saved session', source='From Gmail')
+
+    items = (await list_items(_connection(owner), None, {'kinds': ['message']}))['items']
+    found = {item['headline']: (item['session_id'], item['message_id']) for item in items}
+    assert found == {'Dana needs your signature by 5pm': ('bot-chat-2', None),
+                     'kept after compression': ('bot-chat-2', kept),
+                     'no saved session': ('replacement', fresh)}
 
 
 @pytest.mark.asyncio

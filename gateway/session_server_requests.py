@@ -137,6 +137,7 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
             pending.declined.add(transport)
             if not _all_declined(pending):
                 return True
+            pending.ended = "declined"
         _open.pop(frame["id"], None)
         locked = dict(pending.locked) if pending.qids is not None else None
     result = frame.get("result") if "error" not in frame else None

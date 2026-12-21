@@ -208,7 +208,8 @@ def test_expired_portal_intake_withdraws_its_prompt_and_never_posts_a_late_answe
 
 
 @pytest.mark.parametrize('ending, status, delivered', [
-    ('timeout', 'timed_out', True), ('no_viewer', 'no_viewer', False), ('stop', 'cancelled', True)])
+    ('timeout', 'timed_out', True), ('no_viewer', 'no_viewer', False), ('stop', 'cancelled', True),
+    ('declined', 'no_viewer', False), ('unsupported', 'no_viewer', False)])
 def test_portal_intake_reports_how_an_unanswered_prompt_ended(portal, monkeypatch, ending, status, delivered):
     import gateway.session_portal_secret_intake as intake
     from gateway.session_server_requests import open_requests
@@ -225,6 +226,11 @@ def test_portal_intake_reports_how_an_unanswered_prompt_ended(portal, monkeypatc
         worker = threading.Thread(target=propagate_context_to_thread(
             lambda: out.update(intake.deliver_portal_secret_intake(payload, env_name='OPENAI_API_KEY'))), daemon=True)
         worker.start()
+        if ending in ('declined', 'unsupported'):
+            from gateway.session_server_requests import NOT_SHOWN_CODE, resolve
+            _wait_for(lambda: peer.frames)
+            code = NOT_SHOWN_CODE if ending == 'declined' else -32601
+            assert resolve({'id': peer.frames[0]['id'], 'error': {'code': code}}, transport=peer)
         if ending == 'stop':
             _wait_for(lambda: open_requests(events, 's1'))
             agent._interrupt_requested = True

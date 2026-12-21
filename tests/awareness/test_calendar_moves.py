@@ -1043,8 +1043,7 @@ def test_a_sparse_cancellation_is_named_by_the_title_last_seen(cal, portal, via)
     assert titles[f"weekly_1:{seen['updated']}"] == "Weekly"
     assert titles[f"weekly_9:{sibling['updated']}"] == "Weekly"
     assert titles[f"solo:{solo['updated']}"] == "Budget review"
-    unseen = titles[f"ghost_5:{ghost['updated']}"]
-    assert "Cancelled meeting" in unseen and cal.at(5)[:10] in unseen
+    assert titles[f"ghost_5:{ghost['updated']}"] == _unavailable(cal.at(5))
     row = next(c for c in list_changes(None, limit=500) if c.item_id == f"weekly_1:{seen['updated']}")
     assert row.summary["start"] == cal.at(1)  # the slot is still told beside the name
 
@@ -1058,8 +1057,101 @@ def test_kept_titles_are_bounded_by_the_kept_events(cal, portal, monkeypatch):
     cal.set("late", 100)
     _tick()
     raw = read_state(f"event_series:{KEY}")[0]
-    titles = json.loads(raw)[":titles"]["by_id"]
+    titles = json.loads(raw)[":titles"]
     kept = set(_stored())
-    assert kept == {"weekly_1"} and titles == {"weekly_1": "Weekly", "weekly": "Weekly"}  # "late" was dropped
+    assert kept == {"weekly_1"} and titles["by_id"] == {"weekly_1": "Weekly"}  # "late" was dropped
+    assert set(titles["series"]) == {"weekly"} and titles["series"]["weekly"][0] == "Weekly"
     _known, occurrences = queue._load_starts(read_state(event_starts_key(KEY))[0], raw)
     assert ":titles" not in occurrences and all(len(v) <= 3 for v in _stored().values())
+
+
+def _unavailable(start: str) -> str:
+    """The fallback name: when it was, with its offset kept."""
+    return f"Cancelled meeting at {datetime.fromisoformat(start).isoformat(timespec='minutes').replace('T', ' ')}" \
+        " (title unavailable)"
+
+
+def _rename_series(cal: Cal, series_id: str, title: str) -> str:
+    """A rename of the whole series: its own item and every regular occurrence, one revision."""
+    updated = cal.stamp()
+    cal.series[series_id] = {**cal.series[series_id], "summary": title, "updated": updated}
+    for key, event in cal.events.items():
+        if event.get("recurringEventId") == series_id and event["status"] != "cancelled" and not event.get("_moved"):
+            cal.events[key] = {**event, "summary": title, "updated": updated}
+    return updated
+
+
+def _sibling(cal: Cal, series: str, event_id: str, at: float) -> dict:
+    """A stub of an occurrence never listed, readable by the pull too."""
+    stub = _sparse(cal, event_id, series, {"dateTime": cal.at(at)})
+    cal.events[event_id] = {**stub, "_bound_start": cal.at(at), "_bound_end": cal.at(at + 0.5)}
+    return stub
+
+
+@pytest.mark.parametrize("via", ["pull", "push"])
+def test_an_unseen_sibling_is_named_by_the_series_as_renamed(cal, portal, via):
+    """The series' name is its current one: a rename after the first sighting names a later stub of an
+    occurrence never seen, and an older revision delivered late (stale) never takes the name back."""
+    cal.set_series("daily", 1, count=5, every=24)
+    _tick()
+    old_occurrence = dict(cal.events["daily_25"])
+    _rename_series(cal, "daily", "Standup v2")
+    _tick()
+    assert _push(portal, old_occurrence) == 0  # stale: never the series' name again
+    stub = _sibling(cal, "daily", "daily_9", 9)
+    if via == "pull":
+        assert _tick().queued == 1
+    else:
+        assert _push(portal, stub) == 1
+    assert _cancelled_titles() == {f"daily_9:{stub['updated']}": "Standup v2"}
+
+
+@pytest.mark.parametrize("via", ["pull", "push"])
+def test_a_custom_exception_names_only_itself(cal, portal, via):
+    """An occurrence given its own title (kept at its slot, or moved) names itself, never its siblings:
+    an unseen sibling is named by what the series' regular occurrences agree on."""
+    cal.set_series("daily", 1, count=5, every=24)
+    # Listed first (the fake lists by id, descending): the first title seen is the exception's own.
+    cal.events["daily_97"] = dict(cal.events["daily_97"], summary="Offsite edition", updated=cal.stamp())
+    cal.events["daily_73"] = dict(cal.events["daily_73"], summary="Moved and renamed", updated=cal.stamp(),
+                                  _moved=True, start={"dateTime": cal.at(80)}, end={"dateTime": cal.at(81)})
+    _tick()
+    own, moved = _cancel_occurrence(cal, "daily_97"), _cancel_occurrence(cal, "daily_73")
+    stub = _sibling(cal, "daily", "daily_9", 9)
+    if via == "pull":
+        assert _tick().queued == 3
+    else:
+        assert _push(portal, own, moved, stub) == 3
+    assert _cancelled_titles() == {f"daily_97:{own['updated']}": "Offsite edition",
+                                   f"daily_73:{moved['updated']}": "Moved and renamed",
+                                   f"daily_9:{stub['updated']}": "Weekly"}
+
+
+def test_ambiguous_series_evidence_names_no_sibling():
+    """Regular occurrences of one revision that disagree on the title are no evidence: never a guess."""
+    known, occurrences, titles = {}, {}, queue._Titles()
+    at = "2030-01-0{}T10:00:00+00:00"
+    revisions = [queue.EventRevision(event_id=f"s_{n}", start=at.format(n), updated="2029-12-01T00:00:00Z",
+                                     series="s", original_start=at.format(n), title=title)
+                 for n, title in ((1, "A"), (2, "B"), (3, "A"))]
+    queue._judge_revisions(known, occurrences, revisions, "2029-12-02T00:00:00+00:00", set(), titles)
+    assert titles.name("s_9", "s") == "" and titles.name("s_2", "s") == "B"  # never a guess; its own kept
+    titles.series["s"] = ("A", "2029-11-01T00:00:00Z", False)  # an older name, as saved
+    queue._judge_revisions({}, {}, revisions, "2029-12-02T00:00:00+00:00", set(), titles)
+    assert titles.name("s_9", "s") == ""  # the newer disagreement clears it
+
+
+def test_a_legacy_or_blank_title_falls_back_to_when_it_was(cal, portal):
+    """Retention saved before titles were kept, or a title of whitespace only, names the cancellation by
+    its slot (offset kept) as unavailable, never blank."""
+    cal.set("old", 4)
+    cal.set("blank", 6, summary="   ")
+    _tick()
+    raw = json.loads(read_state(f"event_series:{KEY}")[0])
+    raw.pop(":titles", None)  # as an earlier version saved it
+    queue.write_state(f"event_series:{KEY}", json.dumps(raw))
+    old = {"id": "old", "status": "cancelled", "updated": cal.stamp()}
+    blank = {"id": "blank", "status": "cancelled", "updated": cal.stamp(), "summary": "  "}
+    assert _push(portal, old, blank) == 2
+    assert _cancelled_titles() == {f"old:{old['updated']}": _unavailable(cal.at(4)),
+                                   f"blank:{blank['updated']}": _unavailable(cal.at(6))}

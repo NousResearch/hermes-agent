@@ -312,13 +312,18 @@ def _any_plugin_provider_available(registry_module: str) -> bool:
 
 def _configure_tool_category(ts_key: str, cat: dict, config: dict, *, force_fresh: bool = True, reconfigure: bool = False):
     """Provider selection for a tool category, then API-key setup for the chosen row.
-    ``reconfigure`` ("Reconfigure an existing tool"): no setup note / skip row / Nous marker, and the
+    ``reconfigure`` ("Reconfigure an existing tool"): no setup note / Nous marker; skip only for a parked backend, and the
     chosen provider goes through the key-update prompts instead of the new-enable prompts."""
     from hermes_cli.tools_config import _prompt_choice, _provider_env_ready, get_nous_subscription_features
 
     name = cat["name"]
     providers = _visible_providers(cat, config, force_fresh=force_fresh)
-    single = len(providers) == 1
+    # A disabled backend is absent from the picker. Neither the single-row shortcut nor
+    # cancelling the prompt should replace it and run another driver's setup.
+    backend = cfg_get(config, "computer_use", "backend") if ts_key == "computer_use" else None
+    parked = isinstance(backend, str) and bool(backend.strip()) and not any(
+        p.get("computer_use_backend") == backend.strip() for p in providers)
+    single = len(providers) == 1 and not parked
     title = "Choose a provider" if reconfigure else cat.get("setup_title", "Choose a provider")
 
     print()
@@ -357,10 +362,13 @@ def _configure_tool_category(ts_key: str, cat: dict, config: dict, *, force_fres
             sub_marker = "  ★ Included with your Nous subscription" if _nous_logged_in else "  ★ via Nous Portal (login on select)"
         provider_choices.append(f"{p['name']}{badge}{tag}{configured}{sub_marker}")
 
-    if not reconfigure:
-        provider_choices.append("Skip — keep defaults / configure later")
-
-    default_idx = _detect_active_provider_index(providers, config, force_fresh=force_fresh)
+    if parked:
+        provider_choices.append("Skip — keep the current backend")
+        default_idx = len(providers)
+    else:
+        if not reconfigure:
+            provider_choices.append("Skip — keep defaults / configure later")
+        default_idx = _detect_active_provider_index(providers, config, force_fresh=force_fresh)
     question = "  Select provider:" if reconfigure else f"  {title}:"
     provider_idx = _prompt_choice(question, provider_choices, default_idx)
     if provider_idx >= len(providers):

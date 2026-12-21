@@ -1,0 +1,26 @@
+name: koi-provider
+title: Koi
+repo: https://github.com/OssifBaigel/hermes-koi
+sha: ea8c0361994afe383ba68c76aaecc63a3d06652f
+version: "1.0.0"
+description: >-
+  Koi as a Hermes model provider (`--provider koi`, or Koi in `hermes model`): open models by the
+  token (Kimi, GLM and DeepSeek) through one OpenAI-compatible API, on prepaid credit. The picker
+  reads Koi's live model list, and `koi/best`, `koi/fast` and `koi/cheap` follow its lineup.
+  Disclosure: registers one model provider at import and nothing else (no tools, hooks, middleware,
+  commands, background work, file access or telemetry). Hermes sends prompts, conversation history,
+  tool definitions, tool results and attached images to https://api.koicompute.co/v1 (or
+  KOI_BASE_URL) with KOI_API_KEY, and reads the model list from the same address. Usage is billed
+  to your Koi account.
+maintainer: Koi
+tier: community
+category: models
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/OssifBaigel/hermes-koi#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - KOI_API_KEY

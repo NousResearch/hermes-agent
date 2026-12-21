@@ -17,7 +17,8 @@ from typing import Any, Callable, Mapping, Optional
 
 from awareness.watchers import path_get
 
-__all__ = ["CATCH_UP", "FILTERS", "GMAIL_BULK_TABS", "GMAIL_DROP_LABELS", "TickContext", "automated_mail", "caught_up"]
+__all__ = ["CATCH_UP", "FILTERS", "GMAIL_BULK_TABS", "GMAIL_DROP_LABELS", "TickContext", "automated_mail",
+           "calendar_moved_out", "caught_up"]
 
 GMAIL_DROP_LABELS = frozenset({"SPAM", "TRASH", "SENT", "DRAFT"})
 # Gmail's bulk tabs: dropped unless the mail is a reply in a thread. CATEGORY_UPDATES is not among
@@ -77,17 +78,37 @@ def _gmail(item: Mapping[str, Any], ctx: TickContext) -> Optional[str]:
     return None if automated_mail(item) else "email"
 
 
-def _calendar(item: Mapping[str, Any], ctx: TickContext) -> Optional[str]:
+def _calendar_times(item: Mapping[str, Any], ctx: TickContext) -> Optional[tuple[datetime, datetime]]:
+    """``(start, end)`` of an event someone else organizes, or None (the user's own, or no start)."""
     if path_get(item, ("organizer", "self")) is True or path_get(item, ("creator", "self")) is True:
         return None
     tz = ctx.now.tzinfo
     start = _parse_time(path_get(item, ("start", "dateTime")) or path_get(item, ("start", "date")), tz)
     end = _parse_time(path_get(item, ("end", "dateTime")) or path_get(item, ("end", "date")), tz) or start
-    if start is None:
+    return None if start is None else (start, end or start)
+
+
+def _calendar(item: Mapping[str, Any], ctx: TickContext) -> Optional[str]:
+    times = _calendar_times(item, ctx)
+    if times is None:
         return None
-    if start > ctx.now + timedelta(days=ctx.window_days) or (end is not None and end < ctx.now):
+    start, end = times
+    if start > ctx.now + timedelta(days=ctx.window_days) or end < ctx.now:
         return None
     return "event_cancelled" if item.get("status") == "cancelled" else "event"
+
+
+def calendar_moved_out(item: Mapping[str, Any], ctx: TickContext) -> Optional[str]:
+    """The window's end (ISO) when ``_calendar`` dropped ``item`` only because its NEW start is past the
+    window (someone else's live event), else None. Such an event is queued only if, where Hermes last saw
+    it, it started inside the window: today's meeting postponed three weeks is news; a distant event
+    first seen, or moved between two distant starts, is not. That earlier start is known only where the
+    rows commit (``queue.commit_tick``), for the pull and the push alike."""
+    times = _calendar_times(item, ctx)
+    if times is None or item.get("status") == "cancelled":
+        return None
+    horizon = ctx.now + timedelta(days=ctx.window_days)
+    return horizon.isoformat() if times[0] > horizon else None
 
 
 def _parse_time(value: Any, tz: Any) -> Optional[datetime]:

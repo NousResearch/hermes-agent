@@ -23,7 +23,7 @@ from datetime import timedelta
 from typing import Any, Callable, Iterator, Mapping, Optional
 
 from awareness.consent import WatchAccount, watched_accounts
-from awareness.filters import FILTERS, TickContext
+from awareness.filters import FILTERS, TickContext, calendar_moved_out
 from awareness.pull import WatcherBroken, account_reader, detail_arguments, event_revision, item_key, settled, summarize
 from awareness.queue import (Change, ChangeSource, EventRevision, advance_cursor, claim_interval, commit_tick, delete_state,
                              known_item_ids, read_cursor, read_state, state_keys, write_state)
@@ -530,7 +530,7 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str], reads: Option
     now = _hermes_now()
     reads = reads if reads is not None else _Reads(running)
     by_account: dict[str, dict[str, Change]] = {}
-    revisions: dict[str, list[tuple[dict, str]]] = {}
+    revisions: dict[str, list[tuple[dict, str, str]]] = {}
     for event in events:
         app, data = str(event["connector"]), event.get("data")
         key = f"{app}@{event['connectionId']}"
@@ -549,9 +549,11 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str], reads: Option
         summary = summarize(definition, item)
         ctx = TickContext(now=now, window_days=definition.window_days, cursor=read_cursor(key))
         kind = FILTERS[app](item, ctx)
+        out = calendar_moved_out(item, ctx) if app == "googlecalendar" and not kind else None
+        kind = kind or ("event" if out else None)  # queued only if it moved out of the window (commit_tick)
         if app == "googlecalendar":
             # Noted even when filtered; stale revisions and moves are judged where the rows commit.
-            revisions.setdefault(key, []).append((item, item_id if kind else ""))
+            revisions.setdefault(key, []).append((item, item_id if kind else "", out or ""))
         if "dmarc_pass" in definition.summary and "dmarc_pass" not in summary:
             # The sender check was not made (no headers read): never queued unchecked; the pull reads it.
             continue
@@ -564,8 +566,8 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str], reads: Option
                for key in {**by_account, **revisions} if key in still)
 
 
-def _event_revisions(seen: list[tuple[dict, str]]) -> list[EventRevision]:
-    return [r for r in (event_revision(item, item_id or None) for item, item_id in seen) if r is not None]
+def _event_revisions(seen: list[tuple[dict, str, str]]) -> list[EventRevision]:
+    return [r for r in (event_revision(item, item_id or None, out) for item, item_id, out in seen) if r is not None]
 
 
 def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:

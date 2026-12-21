@@ -327,3 +327,38 @@ def test_a_filtered_baseline_note_is_judged_in_the_same_transaction(cal, portal,
                                      end={"dateTime": cal.at(4)})
     _tick()
     assert _moved()[f"far:{later['updated']}"] == cal.at(1)
+
+
+FAR = 20 * 24  # hours: past the calendar watcher's 14-day window
+
+
+@pytest.mark.parametrize("via", ["pull", "push"])
+def test_an_upcoming_meeting_moved_past_the_window_still_reaches_triage(cal, portal, via):
+    """Today's meeting postponed three weeks: its new start alone is outside the window, but it was
+    upcoming where Hermes last saw it, so the change is queued saying where it was (judged against the
+    start saved at commit, for the pull and the push alike)."""
+    cal.set("e1", 0)
+    _tick()
+    revision = cal.set("e1", FAR)
+    if via == "pull":
+        _tick()
+    else:
+        assert _push(portal, {"event_id": "e1", "updated_at": revision["updated"]}) == 1
+    assert _moved() == {f"e1:{revision['updated']}": cal.at(0)}
+    assert _stored()["e1"][0] == cal.at(FAR)
+
+
+@pytest.mark.parametrize("via", ["pull", "push"])
+def test_distant_events_that_were_never_upcoming_stay_filtered(cal, portal, via):
+    """Only a move out of the window is let through: a distant event first seen, or one moved between two
+    distant starts, is still dropped (its revision is noted for a later move)."""
+    cal.set("far", FAR)
+    _tick()
+    moved, new = cal.set("far", FAR + 48), cal.set("new", FAR)
+    if via == "pull":
+        _tick()
+    else:
+        assert _push(portal, {"event_id": "far", "updated_at": moved["updated"]},
+                     {"event_id": "new", "updated_at": new["updated"]}) == 0
+    assert _moved() == {}
+    assert _stored()["far"][0] == cal.at(FAR + 48) and _stored()["new"][0] == cal.at(FAR)

@@ -15,10 +15,10 @@ describe('keepsPaintedResume', () => {
     const states = new Map([['rt-1', { owner: { connectionId: 'other', profile: 'other' } }]]) as never
 
     expect(
-      keepsPaintedResume(
-        false, 'stored-1', 'stored-1', 4, 'rt-1', undefined, states,
-        { connectionId: 'primary', profile: 'default' } as never
-      )
+      keepsPaintedResume(false, 'stored-1', 'stored-1', 4, 'rt-1', undefined, states, {
+        connectionId: 'primary',
+        profile: 'default'
+      } as never)
     ).toBe(false)
   })
 

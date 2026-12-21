@@ -317,9 +317,12 @@ export const arSettings = {
         description: 'ما تخبر به هذه النافذة Hermes عن وجودك هنا. يقرّر مكوّن إشعارات الهاتف ما يفعله بذلك.',
         unsupported: 'لا تتأثر إشعارات الهاتف بنشاطك على هذه الواجهة الخلفية.',
         disconnected: 'غير متصل.',
-        watchingComputer: (time: string) => `ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذا الحاسوب. آخر إدخال قبل ${time}.`,
-        watchingWindow: (time: string) => `ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذه النافذة. آخر إدخال قبل ${time}.`,
-        watchingWindowNoInput: 'ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذه النافذة. لم يُرصَد أي إدخال بعد.'
+        watchingComputer: (time: string) =>
+          `ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذا الحاسوب. آخر إدخال قبل ${time}.`,
+        watchingWindow: (time: string) =>
+          `ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذه النافذة. آخر إدخال قبل ${time}.`,
+        watchingWindowNoInput:
+          'ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذه النافذة. لم يُرصَد أي إدخال بعد.'
       },
       test: 'إرسال إشعار تجريبي',
       testTitle: 'Hermes',
@@ -412,7 +415,8 @@ export const arSettings = {
       backdropTitle: 'خلفية النافذة',
       backdropDesc: 'اختيار مقدار مزج خلفية سطح المكتب مع سطح Hermes.',
       edgeHoverRevealTitle: 'إظهار الأشرطة الجانبية المخفية عند التحويم على الحافة',
-      edgeHoverRevealDesc: 'التحويم عند حافة النافذة يُظهر الشريط الجانبي أو لوحة الملفات المخفية. عند الإيقاف تبقى مغلقة حتى تستخدم زر التبديل أو اختصار لوحة المفاتيح.',
+      edgeHoverRevealDesc:
+        'التحويم عند حافة النافذة يُظهر الشريط الجانبي أو لوحة الملفات المخفية. عند الإيقاف تبقى مغلقة حتى تستخدم زر التبديل أو اختصار لوحة المفاتيح.',
       composerAutopredictTitle: 'التنبؤ التلقائي في حقل الكتابة',
       composerAutopredictDesc: 'إظهار إكمالات نصية شبحية من الطلبات السابقة واقتراحات الرسالة التالية أثناء الكتابة.',
       userBubbleTitle: 'فقاعة الرسالة',
@@ -669,15 +673,19 @@ export const arSettings = {
       'auxiliary.compression.timeout':
         'عدد الثواني لانتظار نموذج الضغط المساعد في كل استدعاء (الافتراضي 120). ارفعه للنماذج المحلية البطيئة.',
       'voice.autoTts': 'ينطق ردود المساعد تلقائياً.',
-      'voice.instructions': 'كيف يتحدث Hermes معك في كل محادثة صوتية، بكلماتك أنت (اللغة، مستوى التفصيل، النطق). تُرسل مع كل دور منطوق وتُضاف إلى شخصية GPT-Live؛ لا تراها الرسائل المكتوبة.',
-      'voice.conciseResponses': 'يطلب بضع جمل قصيرة سهلة النطق (بلا جداول أو كتل شيفرة) عندما تُقرأ الإجابة بصوت عالٍ. أوقفه لمعاملة الإملاء الصوتي كإدخال مكتوب.',
+      'voice.instructions':
+        'كيف يتحدث Hermes معك في كل محادثة صوتية، بكلماتك أنت (اللغة، مستوى التفصيل، النطق). تُرسل مع كل دور منطوق وتُضاف إلى شخصية GPT-Live؛ لا تراها الرسائل المكتوبة.',
+      'voice.conciseResponses':
+        'يطلب بضع جمل قصيرة سهلة النطق (بلا جداول أو كتل شيفرة) عندما تُقرأ الإجابة بصوت عالٍ. أوقفه لمعاملة الإملاء الصوتي كإدخال مكتوب.',
       'voice.greeting': 'يقول الصوت المباشر تحية قصيرة («مرحبًا، كيف أساعدك؟») فور اتصال المكالمة.',
       'voice.grokLive.model': 'نموذج الصوت الفوري من xAI المستخدم في المحادثة الصوتية المباشرة.',
       'voice.grokLive.voice': 'الصوت المستخدم لوضع Grok Voice.',
-      'voice.grokLive.instructions': 'جمل إضافية لشخصية Grok Voice (النبرة والسرعة واللغة). يحتفظ Hermes بموجه النظام الخاص به.',
+      'voice.grokLive.instructions':
+        'جمل إضافية لشخصية Grok Voice (النبرة والسرعة واللغة). يحتفظ Hermes بموجه النظام الخاص به.',
       'voice.elevenlabsLive.model': 'نموذج ElevenLabs Realtime: ‏Mini الأسرع والأرخص، وMax يفكّر قبل أن يجيب.',
       'voice.elevenlabsLive.voice': 'الصوت لوضع ElevenLabs Realtime (اسم صوت من ElevenLabs Realtime).',
-      'voice.elevenlabsLive.instructions': 'جمل إضافية لشخصية صوت ElevenLabs (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
+      'voice.elevenlabsLive.instructions':
+        'جمل إضافية لشخصية صوت ElevenLabs (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
       'voice.geminiLive.model': 'نموذج الصوت الأصلي لـ Gemini Live المستخدم في المحادثة الصوتية المباشرة.',
       'voice.geminiLive.voice': 'الصوت المستخدم لوضع Gemini Live.',
       'voice.geminiLive.instructions':
@@ -689,7 +697,8 @@ export const arSettings = {
       'tts.neutts.device': 'جهاز الاستدلال المحلي لـ NeuTTS.',
       'stt.enabled': 'يفعل التفريغ الصوتي المحلي أو عبر مزود.',
       'stt.elevenlabs.languageCode': 'رمز لغة ISO-639-3 اختياري. اتركه فارغاً للاكتشاف التلقائي.',
-      'stt.language': 'اللغة التي تتحدث بها، تُرسل إلى كل مزود تفريغ كتلميح (en، es، …). اتركها فارغة ليكتشفها المزود تلقائيًا.',
+      'stt.language':
+        'اللغة التي تتحدث بها، تُرسل إلى كل مزود تفريغ كتلميح (en، es، …). اتركها فارغة ليكتشفها المزود تلقائيًا.',
       'updates.nonInteractiveLocalChanges':
         'عندما يحدّث Hermes نفسه من التطبيق دون موجه طرفية، احتفظ بتعديلات المصدر المحلية أو تجاهلها.'
     },
@@ -790,7 +799,8 @@ export const arSettings = {
       windowExpired: 'قائمة النوافذ قديمة. ابحث مرة أخرى.',
       windowPermission: 'اسمح لـ Hermes بتسجيل الشاشة لالتقاط نافذة تطبيق آخر.',
       windowOwnerUnavailable: 'تعذّر تحديد التطبيق المالك لهذه النوافذ. اختر نافذة في تطبيق آخر.',
-      windowX11FrameUnavailable: 'تعذّر التحقّق من إطارات نوافذ X11. استخدم مدير نوافذ يخصّص إطارًا لكل نافذة أو أرسل النص فقط.',
+      windowX11FrameUnavailable:
+        'تعذّر التحقّق من إطارات نوافذ X11. استخدم مدير نوافذ يخصّص إطارًا لكل نافذة أو أرسل النص فقط.',
       windowX11Unavailable: 'تعذّر عرض النوافذ. تأكد من تشغيل X11 أو XWayland وتثبيت xprop وxwininfo.',
       windowListFailed: 'تعذر عرض النوافذ المفتوحة.',
       windowReattach: 'لم تُرسل صورة النافذة. أرفق النافذة مرة أخرى لتضمينها.'
@@ -942,8 +952,7 @@ export const arSettings = {
           'اسمح لهذا الوكيل الذي يعمل على جهاز آخر بتشغيل الأوامر وقراءة الملفات وتعديلها واستخدام التطبيقات على هذا الحاسوب. لكل وكيل إعداده الخاص. تظل موافقات الأوامر في Hermes سارية.',
         overviewDescription: 'تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات على هذا الحاسوب',
         status: (os, shell) => `${os} · ${shell}`,
-        noGitBash:
-          'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',
+        noGitBash: 'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',
         computerUseOn: 'التحكم في الحاسوب متاح.',
         computerUseOff: 'التحكم في الحاسوب غير مثبّت على هذا الحاسوب.',
         failed: 'تعذر تغيير هذا الإعداد',
@@ -994,8 +1003,7 @@ export const arSettings = {
       deepLinkTitle: 'إضافة خادم MCP؟',
       deepLinkDescription:
         'طلب رابط إضافة خادم MCP هذا إلى Hermes. راجع الإعدادات الكاملة أدناه — فهي قادمة من الرابط وليست من Hermes.',
-      deepLinkStdioWarning:
-        'سيشغّل هذا الخادم عملية محلية على جهازك بالأمر الموضح أدناه. لا تتابع إلا إذا كنت تثق بمصدره.',
+      deepLinkStdioWarning: 'سيشغّل هذا الخادم عملية محلية على جهازك بالأمر الموضح أدناه. لا تتابع إلا إذا كنت تثق بمصدره.',
       deepLinkConfirm: 'إضافة الخادم',
       deepLinkNameInvalid: 'الأسماء من 1-64 حرفا أو رقما أو نقطة أو شرطة أو شرطة سفلية.',
       deepLinkNameConflict: name => `يوجد خادم باسم ${name} بالفعل — اختر اسما مختلفا أو ألغِ العملية.`,
@@ -1141,7 +1149,8 @@ export const arSettings = {
       removedMessage: provider => `تمت إزالة ${provider}.`,
       revokeFailedTitle: 'تمت إزالة بيانات الاعتماد المحلية — فشل الإلغاء عن بُعد',
       revokeFailedMessage: provider => `تمت إزالة تسجيل الدخول المحلي إلى ${provider}، لكن فشل إلغاء الوصول عن بُعد.`,
-      revokeFailedMessageWithUrl: (provider, url) => `تمت إزالة تسجيل الدخول المحلي إلى ${provider}، لكن فشل إلغاء الوصول عن بُعد. ألغِ الوصول من ${url}.`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `تمت إزالة تسجيل الدخول المحلي إلى ${provider}، لكن فشل إلغاء الوصول عن بُعد. ألغِ الوصول من ${url}.`,
       manageConnections: 'إدارة التطبيقات المرتبطة',
       signOutLocal: 'تسجيل الخروج على هذا الجهاز',
       disconnectAccount: 'فصل الحساب',
@@ -1187,7 +1196,8 @@ export const arSettings = {
     backup: {
       sourceChanged: 'تغيّر عنوان المصدر أو تعذّر التحقق منه. ابدأ من جديد لتأكيد المصدر قبل النقل.',
       allowAccessTitle: 'السماح بالوصول إلى أجهزة Hermes Cloud الخاصة بك',
-      allowAccessHelp: 'أنت مسجّل الدخول إلى Nous Portal. اسمح لـ Hermes هذا مرة واحدة بفتح أجهزة Hermes Cloud الخاصة بك، وستظهر هنا.',
+      allowAccessHelp:
+        'أنت مسجّل الدخول إلى Nous Portal. اسمح لـ Hermes هذا مرة واحدة بفتح أجهزة Hermes Cloud الخاصة بك، وستظهر هنا.',
       allowAccess: 'السماح بالوصول إلى أجهزة Hermes Cloud الخاصة بك',
       machinesNotListed: 'تعذّر عرض أجهزتك السحابية حتى الآن.',
       newAgentTitle: 'جهاز سحابي جديد',
@@ -1205,7 +1215,8 @@ export const arSettings = {
       renameLabel: agent => `اسم جديد لـ ${agent}`,
       copyAgents: (count, cloud) => `نسخ ${count} من الوكلاء إلى ${cloud}`,
       doneAgents: (count, cloud) => `أصبح ${count} من الوكلاء على ${cloud}، بجانب الموجودين هناك.`,
-      signInsAgain: (providers, cloud) => `سجّل الدخول مجددًا على ${cloud} إلى ${providers}: بيانات تسجيل الدخول لا تغادر هذا الحاسوب أبدًا.`,
+      signInsAgain: (providers, cloud) =>
+        `سجّل الدخول مجددًا على ${cloud} إلى ${providers}: بيانات تسجيل الدخول لا تغادر هذا الحاسوب أبدًا.`,
       notAdded: (name, error) => `لم تتم الإضافة: ${name}. ${error}`,
       unavailableHere:
         'غير متاح لهذا الوكيل: إعداداته محفوظة في تهيئة عن بُعد بدلًا من ملف إعدادات على جهازه، والنسخ الاحتياطي والنقل ينسخان ذلك الملف.'

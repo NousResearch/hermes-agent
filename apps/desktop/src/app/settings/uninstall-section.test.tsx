@@ -90,7 +90,8 @@ it('keeps owned-install removal modes and confirms the selected mode', async ():
   expect(
     screen
       .getByRole('button', { name: 'Cancel' })
-      .compareDocumentPosition(screen.getByRole('button', { name: 'Yes, uninstall' })) & Node.DOCUMENT_POSITION_FOLLOWING
+      .compareDocumentPosition(screen.getByRole('button', { name: 'Yes, uninstall' })) &
+      Node.DOCUMENT_POSITION_FOLLOWING
   ).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Yes, uninstall' }))
   await waitFor((): void => {

@@ -111,11 +111,13 @@ describe('sanitizing a delivery', () => {
   })
 
   it('keeps internal routes and marks external actions', () => {
-    expect(sanitizeEditorialNotice(notice({ cta: { destination: '/routines', label: 'Open routines' } }))?.cta).toEqual({
-      destination: '/routines',
-      external: false,
-      label: 'Open routines'
-    })
+    expect(sanitizeEditorialNotice(notice({ cta: { destination: '/routines', label: 'Open routines' } }))?.cta).toEqual(
+      {
+        destination: '/routines',
+        external: false,
+        label: 'Open routines'
+      }
+    )
     expect(
       sanitizeEditorialNotice(
         notice({ cta: { destination: 'https://hermesagent.com/blog/guide', external: true, label: 'Read' } })

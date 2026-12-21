@@ -2,7 +2,13 @@ import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { $freshDraftKey, clearSessionDraft, mainComposerScope, rotateFreshDraftKey, takeSessionDraft } from '@/store/composer'
+import {
+  $freshDraftKey,
+  clearSessionDraft,
+  mainComposerScope,
+  rotateFreshDraftKey,
+  takeSessionDraft
+} from '@/store/composer'
 import { readDraftRetry } from '@/store/composer-draft-retry'
 import { clearReplyTarget, type ReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 
@@ -68,16 +74,23 @@ function Harness({ scope }: { scope: string }) {
   })
 
   const drop = useComposerDrop({
-    cwd: null, fileGeneration: draft.fileGeneration, inputDisabled: false, insertInlineRefs: () => false,
-    queueEntryId: undefined, recordUndoPoint: vi.fn(), requestMainFocus: vi.fn(), sessionKey: scope,
-    onAttachDroppedItems: ([file], isCurrent) => new Promise<boolean>(resolve => {
-      finishDrop = () => {
-        if (isCurrent?.()) {
-          mainComposerScope.$attachments.set([{ id: 'next-file', kind: 'file', label: file!.file!.name }])
+    cwd: null,
+    fileGeneration: draft.fileGeneration,
+    inputDisabled: false,
+    insertInlineRefs: () => false,
+    queueEntryId: undefined,
+    recordUndoPoint: vi.fn(),
+    requestMainFocus: vi.fn(),
+    sessionKey: scope,
+    onAttachDroppedItems: ([file], isCurrent) =>
+      new Promise<boolean>(resolve => {
+        finishDrop = () => {
+          if (isCurrent?.()) {
+            mainComposerScope.$attachments.set([{ id: 'next-file', kind: 'file', label: file!.file!.name }])
+          }
+          resolve(true)
         }
-        resolve(true)
-      }
-    })
+      })
   })
   const submit = useComposerSubmit({
     ...draft,
@@ -259,7 +272,9 @@ it('keeps a rejected send separate from a pending drop before its chip appears',
   act(() => submitDraft())
   const sentId = lastSubmissionId
   const file = new File(['clip'], 'next.mp4', { type: 'video/mp4' })
-  fireEvent.drop(editor, { dataTransfer: { types: ['Files'], files: { length: 1, item: () => file }, items: [], getData: () => '' } })
+  fireEvent.drop(editor, {
+    dataTransfer: { types: ['Files'], files: { length: 1, item: () => file }, items: [], getData: () => '' }
+  })
   await act(async () => accept(false))
   expect(composerPlainText(editor).trim()).toBe('')
   const chip = { id: 'next-file', kind: 'file' as const, label: 'next.mp4' }

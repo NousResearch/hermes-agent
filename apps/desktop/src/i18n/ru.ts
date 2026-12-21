@@ -749,6 +749,7 @@ export const ruOverrides = {
     },
     fieldLabels: defineFieldCopy({
       'voice.voiceChatMode': 'Тип звонка',
+      'voice.gptLive.model': 'Модель GPT-Live',
       'voice.gptLive.voice': 'Голос GPT-Live',
       'voice.gptLive.instructions': 'Персона GPT-Live',
       'voice.clientDirect': 'Обращаться к голосовым провайдерам напрямую',
@@ -956,6 +957,8 @@ export const ruOverrides = {
         'Показывает текст, пока вы говорите (OpenAI, xAI, ElevenLabs). При любой ошибке используется запись.',
       'voice.gptLive.instructions':
         'Дополнительные предложения для персоны живого голоса (тон, темп, язык). Hermes сохраняет свой системный промпт.',
+      'voice.gptLive.model':
+        'Живая голосовая модель OpenAI. Оставьте пустым, чтобы использовать gpt-live-1.2 на кредитах Nous и gpt-live-1.1 с ключом API OpenAI; вход через ChatGPT всегда использует собственную модель. gpt-live-1 устарела.',
       'voice.gptLive.voice': 'Голос для режима GPT-Live. Можно указать ID собственного голоса.',
       'voice.voiceChatMode':
         '«Авто» выбирает первый живой голос ниже, который может запуститься (GPT-Live, затем Grok Voice, затем Gemini Live), иначе — цепочку. Цепочка превращает вашу речь в текст для Hermes, а ответ зачитывает через провайдеров ниже. GPT-Live, Grok Voice и Gemini Live разговаривают через одну живую голосовую модель, которая передаёт настоящие задачи Hermes. GPT-Live работает по входу ChatGPT или по API-ключу OpenAI ($0.05 в минуту за голосовой слой), Grok Voice — по входу SuperGrok / X Premium+ или по API-ключу xAI, Gemini Live — по API-ключу Gemini; аккаунты ниже определяют, что использует каждый. ElevenLabs Realtime включается только вручную: он использует ваш API-ключ ElevenLabs и кредиты плана ($0.08 в минуту плюс токены модели).',

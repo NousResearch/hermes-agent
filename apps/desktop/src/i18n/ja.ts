@@ -801,6 +801,7 @@ export const jaOverrides = {
     },
     fieldLabels: defineFieldCopy({
       'voice.voiceChatMode': '通話の種類',
+      'voice.gptLive.model': 'GPT-Live モデル',
       'voice.gptLive.voice': 'GPT-Live の音声',
       'voice.gptLive.instructions': 'GPT-Live ペルソナ',
       'voice.clientDirect': '音声プロバイダーに直接接続',
@@ -1014,6 +1015,8 @@ export const jaOverrides = {
       'tts.xai.voiceId': 'xAI の音声 ID（例: eve）またはカスタム音声 ID。',
       'voice.gptLive.instructions':
         'ライブ音声ペルソナに追加する文（口調、速さ、言語）。Hermes は独自のシステムプロンプトを維持します。',
+      'voice.gptLive.model':
+        'OpenAI のライブ音声モデル。空欄のままにすると、Nous クレジットでは gpt-live-1.2、OpenAI API キーでは gpt-live-1.1 を使います。ChatGPT でのサインインは常に独自のモデルを使います。gpt-live-1 は非推奨です。',
       'voice.gptLive.voice': 'GPT-Live モードの音声。カスタム音声 ID も使えます。',
       'voice.voiceChatMode':
         '「自動」は、下のライブ音声のうち開始できる最初のもの（GPT-Live、次に Grok Voice、次に Gemini Live）を選び、どれも使えなければチェーン方式にします。チェーン方式は話した内容を文字にして Hermes に渡し、返答を下のプロバイダーで読み上げます。GPT-Live、Grok Voice、Gemini Live は 1 つのライブ音声モデルと会話し、実際の作業は Hermes に任せます。GPT-Live は ChatGPT のサインインか OpenAI API キー（音声レイヤーは 1 分あたり $0.05）、Grok Voice は SuperGrok / X Premium+ のサインインか xAI API キー、Gemini Live は Gemini API キーで動作し、どれを使うかは下のアカウント欄で選べます。ElevenLabs Realtime は自分で選んだときだけ使われ、ElevenLabs API キーとプランのクレジット（1 分あたり $0.08 とモデルのトークン）を使います。',

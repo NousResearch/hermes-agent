@@ -384,18 +384,18 @@ def _delivery_outcome_label(outcome: Optional[str]) -> str:
 def _quiet_reasons(records: list[dict], outcomes: dict) -> dict[str, str]:
     """Execution id -> why a completed run that sent nothing stayed quiet, as the run recorded it."""
     from cron.jobs import _job_output_dir
-    from cron.scheduler_quiet import quiet_reason
-    reasons: dict[str, str] = {}
+    from cron.scheduler_quiet import quiet_reasons
+    by_job: dict[str, list[str]] = {}
     for record in records:
-        if record.get("status") != "completed" or outcomes.get(record["id"]) != "suppressed":
-            continue
+        if record.get("status") == "completed" and outcomes.get(record["id"]) == "suppressed":
+            by_job.setdefault(str(record.get("job_id") or ""), []).append(str(record["id"]))
+    reasons: dict[str, str] = {}
+    for job_id, execution_ids in by_job.items():
         try:
-            output_dir = _job_output_dir(str(record.get("job_id") or ""))
+            output_dir = _job_output_dir(job_id)
         except ValueError:
             continue
-        reason = quiet_reason(output_dir, str(record["id"]))
-        if reason:
-            reasons[record["id"]] = reason
+        reasons.update(quiet_reasons(output_dir, execution_ids))
     return reasons
 
 

@@ -64,7 +64,7 @@ def test_reason_comes_only_from_the_runs_own_stamp(tmp_path):
         # A doc written before this change carries no stamp.
         (directory / "2026-12-07_07-00-00.md").write_text(
             "# Cron Job: w\n**Status:** no_change (agent run suppressed)\n", encoding="utf-8")
-        # The adjacent run's doc, written in the same second, keeps its own reason.
+        # A neighbouring run's doc keeps its own reason.
         _save("abc", "e" * 32, "# Cron Job: w\n**Status:** silent (wakeAgent=false)\n", "script_gate",
               stem="2026-12-07_08-00-05")
         assert quiet_reason(directory, "b" * 32) is None
@@ -72,6 +72,32 @@ def test_reason_comes_only_from_the_runs_own_stamp(tmp_path):
         assert quiet_reason(directory, "d" * 32) is None
         assert quiet_reason(directory, "f" * 32) is None
         assert quiet_reason(directory, "e" * 32) == "script gate returned wakeAgent=false"
+
+
+def test_a_doc_replaced_after_the_scan_never_lends_its_note_to_another_run(tmp_path, monkeypatch):
+    import cron.scheduler_quiet as quiet
+
+    with jobs.use_cron_store(tmp_path):
+        directory = jobs.get_cron_output_dir() / "abc"
+        path = _save("abc", "a" * 32, _agent_doc("[SILENT] note from A"), "agent_silent", stem="2026-12-07_08-00-00")
+        job_b = {"id": "abc", "execution_id": "b" * 32}
+        note_quiet(job_b, "agent_silent")
+        replacement = stamp_output(job_b, _agent_doc("[SILENT] note from B"), success=True)
+        scan = quiet._trailer
+
+        def scan_then_replace(candidate):
+            stamp = scan(candidate)
+            (directory / "next.tmp").write_text(replacement, encoding="utf-8")
+            (directory / "next.tmp").replace(candidate)  # the next run's atomic write, same second
+            return stamp
+        monkeypatch.setattr(quiet, "_trailer", scan_then_replace)
+
+        assert quiet.quiet_reasons(directory, ["a" * 32]) == {}
+        monkeypatch.setattr(quiet, "_trailer", scan)
+        # Same-second filenames are one file: the newer run's reason survives, the older one's is gone.
+        assert quiet.quiet_reasons(directory, ["a" * 32, "b" * 32]) == {
+            "b" * 32: "agent replied [SILENT]: note from B"}
+        assert path.exists()
 
 
 def test_stamped_silent_docs_leave_continuity_unchanged(tmp_path):

@@ -589,7 +589,10 @@ shown too, with terminal control codes removed, secrets redacted and at most
 200 characters. Only completed runs that sent nothing get a `quiet:` line;
 failed runs show their error instead. Runs from before this feature, runs whose
 output file was already pruned (`cron.output_retention`), and any run that
-cannot be matched to exactly one output file show no `quiet:` line.
+cannot be matched to exactly one output file show no `quiet:` line. Output
+files are named by the second they were saved, so when two runs of one job save
+in the same second the later file replaces the earlier one: the later run keeps
+its reason and the earlier run shows none.
 
 Scheduled attempts also record their exact scheduled instant, separately from
 the time they were claimed. If an old `jobs.json` snapshot re-arms an occurrence

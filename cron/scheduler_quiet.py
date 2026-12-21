@@ -118,24 +118,41 @@ def _agent_note(doc: str) -> str:
     return note
 
 
-def quiet_reason(output_dir: Path, execution_id: str) -> Optional[str]:
-    """Why run *execution_id* stayed quiet, from the one output doc it stamped; else None."""
+def quiet_reasons(output_dir: Path, execution_ids) -> dict[str, str]:
+    """Execution id -> why that run stayed quiet, for ids named by exactly one doc in *output_dir*.
+
+    One scan of the job's docs; each answer then comes from ONE full read of that doc, whose own
+    trailer must still name the same run. A doc replaced in between (the next run writing the same
+    second's filename) yields no reason, never the other run's."""
+    wanted = {str(execution_id) for execution_id in execution_ids}
     try:
         docs = [path for path in output_dir.glob("*.md") if path.is_file()]
     except OSError:
-        return None
-    found = [(path, stamp[1]) for path in docs
-             if (stamp := _trailer(path)) is not None and stamp[0] == execution_id]
-    if len(found) != 1:
-        return None
-    path, code = found[0]
-    reason = QUIET_REASONS.get(code)
-    if code != "agent_silent" or reason is None:
-        return reason
-    try:
-        doc = path.read_text(encoding="utf-8-sig", errors="replace")
-    except OSError:
-        return reason
-    match = _TRAILER_RE.search(doc)
-    note = _agent_note(doc[: match.start() + 1]) if match else ""
-    return f"{reason}: {note}" if note else reason
+        return {}
+    claims: dict[str, list[Path]] = {}
+    for path in docs:
+        stamp = _trailer(path)
+        if stamp is not None and stamp[0] in wanted:
+            claims.setdefault(stamp[0], []).append(path)
+    reasons: dict[str, str] = {}
+    for execution_id, paths in claims.items():
+        if len(paths) != 1:
+            continue  # two docs claim one run: ambiguous
+        try:
+            doc = paths[0].read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        match = _TRAILER_RE.search(doc)
+        if match is None or match.group(1) != execution_id or match.group(2) not in QUIET_REASONS:
+            continue  # replaced since the scan
+        reason = QUIET_REASONS[match.group(2)]
+        if match.group(2) == "agent_silent":
+            note = _agent_note(doc[: match.start() + 1])
+            reason = f"{reason}: {note}" if note else reason
+        reasons[execution_id] = reason
+    return reasons
+
+
+def quiet_reason(output_dir: Path, execution_id: str) -> Optional[str]:
+    """Single-run form of :func:`quiet_reasons`."""
+    return quiet_reasons(output_dir, [execution_id]).get(str(execution_id))

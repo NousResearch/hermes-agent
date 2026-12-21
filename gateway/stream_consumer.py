@@ -592,8 +592,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         """The poll interval between drains; ``finish()`` cuts one short. The wake is consumed, so a
         loop that keeps polling after it (a drain that could not finish) sleeps again, never spins.
         No sleep while ``_DONE`` is still queued behind a control item the last drain stopped at."""
-        if self._done_queued:
+        if self._done_queued and not self._queue.empty():
+            # Only with something left to drain, and always yielding: a flag that outlived its _DONE
+            # falls through to the wake wait (finish() sets the wake after its put), never a spin.
             self._done_wake.clear()
+            await asyncio.sleep(0)
             return
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(_DRAIN_POLL_S):

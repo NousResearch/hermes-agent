@@ -1977,7 +1977,7 @@ from gateway.slash_commands import GatewaySlashCommandsMixin
 from gateway.run_voice import GatewayVoiceMixin
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
 from gateway.run_topics import GatewayTopicThreadsMixin
-from gateway.turn_setup_io import ExecutorShutdownError, compression_pool, hold_budget_pool, run_pool_io
+from gateway.turn_setup_io import GATEWAY_POOL_ATTRS, ExecutorShutdownError, compression_pool, hold_budget_pool, run_pool_io
 from gateway.run_turn import GatewayTurnMixin
 from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 from gateway.run_shutdown import GatewayShutdownMixin, _resolve_gateway_exit_verdict
@@ -3775,10 +3775,7 @@ class GatewayRunner(
             return 0
         with lock:
             self._executor_closing = True
-            names = (
-                "_executor", "_housekeeping_executor", "_turn_setup_executor",
-                "_compression_probe_executor", "_compression_decision_executor", "_hold_budget_executor",
-            )
+            names = GATEWAY_POOL_ATTRS
             pools = [getattr(self, name, None) for name in names]
             for name in names:
                 setattr(self, name, None)

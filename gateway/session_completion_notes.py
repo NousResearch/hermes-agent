@@ -16,7 +16,7 @@ A result the parent carries on from (``resumes_parent``: an async delegation's f
 background process's exit) runs as a turn with no viewer too. A viewer going away is not the user
 ending the work: a laptop asleep, a dropped socket or a closed browser tab leaves the session's plan
 mid-flight, and the parent dispatched that work to carry on when it finished. Only a chat the user
-closed (exit, /new, a resume or branch switch) keeps its results as notes. An async delegation whose
+closed (exit, /new, a resume or branch switch, or a deliberate archive) keeps its results as notes. An async delegation whose
 final result has a failed child (``wakes_parent``) is a resume too, bounded: at most
 ``UNATTENDED_WAKE_LIMIT`` failed-result wakes in a row while nobody watches. Only failed delegations
 spend that limit: successful results and process exits, whatever their exit code, are not counted.
@@ -77,7 +77,9 @@ def _closed_by_user(authority, session_id):
     from gateway.session_persistence import authority_persistence
     from persistence.conversation.sessions import RECOVERABLE_END_REASONS
     row = authority_persistence(authority).sessions.get(_physical_target(authority, session_id))
-    return row is not None and bool(row.ended_at) and row.end_reason not in RECOVERABLE_END_REASONS
+    # A deliberate archive (not the idle sweep's ``auto_archived``) is the user's close too (#173667).
+    return row is not None and ((bool(row.ended_at) and row.end_reason not in RECOVERABLE_END_REASONS)
+                                or (row.archived and not row.auto_archived))
 
 
 def _wakes_unviewed_parent(authority, session_id, live, descriptor):

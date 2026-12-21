@@ -100,6 +100,24 @@ async def test_result_in_a_chat_the_user_closed_stays_a_note(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_result_in_a_chat_the_user_archived_stays_a_note(tmp_path, monkeypatch):
+    """#173667: an archived chat is the user ending its work too. Its background results are kept as
+    notes; a turn would replay the whole stored history for a chat nobody looks at any more."""
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        authority.persistence.sessions.set_archived(target, True)
+        seen = _turns(runner, authority, target, 'proc_archived')
+        evt = _process_event(authority, ref, target, 'proc_archived')
+        assert await runner._deliver_completion_notification('[finished] RESULT_proc_archived', evt) is True
+        await authority._drain(ref)
+        assert seen == [] and len(_notes(authority, target, 'proc_archived')) == 1
+        assert session_row(authority.persistence, target)['archived'], 'the note leaves the chat archived'
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
 async def test_successful_manual_cron_run_stays_a_note(tmp_path, monkeypatch):
     """``cronjob(action='run')``'s outcome is finished text, as a scheduled run's is."""
     runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)

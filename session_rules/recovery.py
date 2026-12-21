@@ -665,7 +665,15 @@ def _resolve_turn_wire_ids(raw_tcs, g_vars, g_uids, g_pids, g_names, group_membe
         allow_name_disambig=allow_name_disambig,
     )
     used_wire_ids: set[str] = {v for vs in g_vars for v in vs}
-    group_final_wire_ids = list(g_pids)
+    group_final_wire_ids = [
+        (
+            raw_tcs[members[0]]["id"]
+            if members and isinstance(raw_tcs[members[0]], dict)
+            and isinstance(raw_tcs[members[0]].get("id"), str) and raw_tcs[members[0]]["id"]
+            else g_pids[g_idx]
+        )
+        for g_idx, members in enumerate(group_members)
+    ]
     retagged_groups: set[int] = set()
     new_tcs = list(raw_tcs)
     msg_changed = False
@@ -676,6 +684,7 @@ def _resolve_turn_wire_ids(raw_tcs, g_vars, g_uids, g_pids, g_names, group_membe
             # distinct so variant-based sanitization preserves both calls in either order.
             for c_idx in members:
                 new_tcs[c_idx] = _retag_tool_call(raw_tcs[c_idx], pid)
+            group_final_wire_ids[g_idx] = pid
             retagged_groups.add(g_idx)
             msg_changed = True
     for pid, g_list in by_primary.items():
@@ -691,6 +700,7 @@ def _resolve_turn_wire_ids(raw_tcs, g_vars, g_uids, g_pids, g_names, group_membe
                 if any(group_variant_owners[v] > 1 for v in g_vars[g_idx] if v != pid):
                     for c_idx in group_members[g_idx]:
                         new_tcs[c_idx] = _retag_tool_call(raw_tcs[c_idx], pid)
+                    group_final_wire_ids[g_idx] = pid
                     retagged_groups.add(g_idx)
                     msg_changed = True
                 continue

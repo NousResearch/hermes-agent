@@ -393,8 +393,8 @@ def _append_messages_in_transaction(holder: StoreHolder, conn, session_id, messa
         conn, session_id, messages, encode_content_fn=_encode_content, decode_content_fn=_decode_content,
         serialize_message_fn=lambda msg, timestamp: _serialized_message_row(holder, session_id, msg, timestamp),
         decode_row_fn=partial(_decoded_repair_row, holder))
-    inserted, tool_calls_total = _insert_message_rows(
-        holder, conn, session_id, inserted_rows, batch_index=batch_index, seed_tail=seed_tail)
+    inserted, tool_calls_total = (_insert_message_rows(holder, conn, session_id, inserted_rows)
+        if batch_index is None and seed_tail is None else _insert_message_rows(holder, conn, session_id, inserted_rows, batch_index=batch_index, seed_tail=seed_tail))
     for msg in inserted_rows:
         _new_occurrence_slot(conn, msg["_row_id"])
     _bump_session_counters(conn, session_id, inserted, tool_calls_total, unit=False)

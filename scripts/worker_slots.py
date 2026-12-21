@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Machine-wide pool of test-worker slots shared by every checkout and worktree.
 
-Each test runner (vitest, via scripts/vitest-worker-slots.mjs) sizes its worker pool to the whole
-machine. One run at a time is what CI does and what that sizing is for; several sessions running
+Each test runner (vitest, via scripts/vitest-worker-slots.mjs, and the Python runner
+scripts/run_tests_parallel.py) sizes its worker pool to the whole machine. One run at a time is what CI does and what that sizing is for; several sessions running
 tests at once multiply it, and on a workstation that exhausts RAM, pushes into swap and can stall
 the NVMe controller. The pool caps the total: one slot per hardware thread, one worker per slot,
 held for the whole run.
@@ -18,6 +18,10 @@ slots go back the moment the caller exits (a helper still waiting exits then too
 else running it takes ``--max`` slots, the runner's usual size; when other runs hold slots it takes
 what is free up to half the pool, at least one, and waits only while every slot is taken. A run
 keeps what it took until it ends: a runner sizes its workers once, at start.
+
+The Python runner imports this module instead and calls ``acquire`` for one slot around each
+pytest process it starts (``stdin_fd=None``, ``report=False``), so concurrent runs share the pool
+file by file rather than each keeping a fixed share.
 
 Stdlib only and runnable on the system python3: callers must not need a provisioned environment.
 POSIX only (fcntl, pwd: the `windows-footgun: ok` marks); callers skip the pool on Windows.
@@ -139,8 +143,11 @@ def _scan(pool_dir: Path, size: int, ceiling: int, owner: str) -> list[int]:
     return held[:keep]
 
 
-def _pause(stdin_fd: int) -> None:
+def _pause(stdin_fd: int | None) -> None:
     """Sleep one poll interval; raise CallerGone when the caller's end of stdin closed."""
+    if stdin_fd is None:  # an in-process caller: its own exit drops the locks
+        time.sleep(POLL_SECONDS)
+        return
     readable, _, _ = select.select([stdin_fd], [], [], POLL_SECONDS)
     if readable and not os.read(stdin_fd, 4096):
         raise CallerGone
@@ -158,9 +165,19 @@ def _report_waiting(pool_dir: Path, size: int, hint: str) -> None:
 
 
 def acquire(
-    pool_dir: Path, size: int, ceiling: int, owner: str, hint: str, stdin_fd: int
+    pool_dir: Path,
+    size: int,
+    ceiling: int,
+    owner: str,
+    hint: str,
+    stdin_fd: int | None,
+    report: bool = True,
 ) -> list[int]:
-    """Lock this run's share of the pool, waiting while every slot is held. Returns the fds."""
+    """Lock this run's share of the pool, waiting while every slot is held. Returns the fds.
+
+    The fds are not inheritable, so a child process never keeps a slot its parent took.
+    ``report=False`` waits silently (a caller acquiring per process reports on its own).
+    """
     turn = None
     reported = None
     started = time.monotonic()
@@ -175,7 +192,7 @@ def acquire(
             now = time.monotonic()
             # Without the turn lock this run has not seen the pool yet.
             quiet = turn is None and now - started < CONTENDED_GRACE_SECONDS
-            if not quiet and (reported is None or now - reported >= REPORT_SECONDS):
+            if report and not quiet and (reported is None or now - reported >= REPORT_SECONDS):
                 reported = now
                 _report_waiting(pool_dir, size, hint)
             _pause(stdin_fd)

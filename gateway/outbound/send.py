@@ -181,7 +181,7 @@ def _handle_send(args):
     media_files, cleaned_message = BasePlatformAdapter.extract_media(message)
     media_dropped: list = []
     media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=media_dropped)
-    mirror_text = cleaned_message.strip() or _describe_media_for_mirror(media_files)
+    unpinned: set[str] = set()
     used_home_channel = not chat_id
     if used_home_channel:
         chat_id, home_thread_id, err = _home_chat_id(config, platform, platform_name)
@@ -222,7 +222,9 @@ def _handle_send(args):
             handler_args["mentions"] = [mentions] if isinstance(mentions, str) else list(mentions)
         result = run_async(_send_pinned_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
                                                     media_files=media_files, force_document=force_document_attachments,
-                                                    **handler_args))
+                                                    dropped_paths=unpinned, **handler_args))
+        media_files = _record_staging_losses(media_files, unpinned, media_dropped)
+        mirror_text = cleaned_message.strip() or _describe_media_for_mirror(media_files)
         if isinstance(result, dict) and result.get("success"):
             if used_home_channel:
                 result["note"] = f"Sent to {platform_name} home channel (chat_id: {chat_id})"
@@ -678,12 +680,22 @@ _MEDIA_VIA_ADAPTER_ROUTE = (True, None, _via_adapter_route)
 _MEDIA_PLATFORMS_NOTE = "telegram, discord, matrix, weixin, signal, feishu, whatsapp and slack"
 
 
-async def _send_pinned_to_platform(platform, pconfig, chat_id, message, *, media_files, **kwargs):
+def _record_staging_losses(media_files, unpinned, media_dropped):
+    """Keep the mirror on original paths, excluding files that never reached the sender."""
+    if not unpinned:
+        return media_files
+    # Report the filename, not the gateway's resolved host directory.
+    media_dropped.extend({"path": os.path.basename(path), "reason": "changed after validation"}
+                         for path, _ in media_files if path in unpinned)
+    return [media for media in media_files if media[0] not in unpinned]
+
+
+async def _send_pinned_to_platform(platform, pconfig, chat_id, message, *, media_files, dropped_paths=None, **kwargs):
     """``_send_to_platform`` with each Docker attachment swapped for a copy pinned where validation
     resolved it (the container can relink its mounts until the upload opens the file); the copies
     last until the send returns."""
     async with contextlib.AsyncExitStack() as cleanup:
-        pinned, _ = await stage_docker_media(media_files, [], cleanup)
+        pinned, _ = await stage_docker_media(media_files, [], cleanup, dropped_paths=dropped_paths)
         result = await _send_to_platform(platform, pconfig, chat_id, message, media_files=pinned, **kwargs)
     if len(pinned) < len(media_files) and isinstance(result, dict) and result.get("success"):
         result["warnings"] = [*result.get("warnings", []), f"{len(media_files) - len(pinned)} attachment(s) "

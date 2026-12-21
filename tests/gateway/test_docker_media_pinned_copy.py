@@ -143,9 +143,8 @@ def standalone_uploads(workspace, monkeypatch):
     return uploaded
 
 
-def test_send_message_uploads_the_approved_file(standalone_uploads):
+def _send_report(message="done\nMEDIA:/workspace/out/report.txt"):
     import asyncio
-    import json
     from types import SimpleNamespace
     from unittest.mock import patch
     from gateway.outbound.send import send_message_tool
@@ -155,10 +154,43 @@ def test_send_message_uploads_the_approved_file(standalone_uploads):
             patch("tools.context.is_interrupted", return_value=False), \
             patch("gateway.outbound.send.run_async", side_effect=asyncio.run), \
             patch("gateway.mirror.mirror_to_session", return_value=True):
-        result = json.loads(send_message_tool(
-            {"action": "send", "target": "telegram:12345", "message": "done\nMEDIA:/workspace/out/report.txt"}))
+        return send_message_tool(
+            {"action": "send", "target": "telegram:12345", "message": message})
+
+
+def test_send_message_uploads_the_approved_file(standalone_uploads):
+    import json
+    result = json.loads(_send_report())
     assert result["success"] is True
     assert standalone_uploads == ["workspace-copy"]
+
+
+@pytest.mark.parametrize("media_only", [False, True])
+def test_send_reports_attachment_lost_after_validation(standalone_uploads, monkeypatch, media_only):
+    import json
+    from hermes_cli.send_cmd import _emit_result
+    validate = BasePlatformAdapter.filter_media_delivery_paths
+
+    def remove_report(*args, **kwargs):
+        kept = validate(*args, **kwargs)
+        Path(kept[0][0]).unlink()
+        return kept
+
+    if media_only:
+        Path(_approved()).with_name("other.txt").write_text("remaining")
+    monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths", staticmethod(remove_report))
+    mirror = []
+    monkeypatch.setattr("gateway.outbound.send._mirror_sent_message", lambda _, __, text, ___: mirror.append(text))
+    if media_only:
+        raw = _send_report("MEDIA:/workspace/out/report.txt\nMEDIA:/workspace/out/other.txt")
+    else:
+        raw = _send_report()
+    result = json.loads(raw)
+    assert mirror == (["[Sent document attachment]"] if media_only else ["done"])
+    assert _emit_result(raw, json_mode=False, quiet=False) == 1
+    assert standalone_uploads == (["remaining"] if media_only else [])
+    assert result["success"] is False and result["partial_success"] is True
+    assert result["media_dropped"] == [{"path": "report.txt", "reason": "changed after validation"}]
 
 
 def test_cron_standalone_lane_uploads_the_approved_file(standalone_uploads):

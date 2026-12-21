@@ -264,6 +264,7 @@ def docker_media_mounts(
 
 async def stage_docker_media(
     media_files: list, local_files: list, cleanup: contextlib.ExitStack | contextlib.AsyncExitStack | None,
+    *, dropped_paths: set[str] | None = None,
 ) -> tuple[list, list]:
     """Keep validation and history on original paths; only the transport sees private copies.
     The container can relink its mounts while the final text is sent, so on Linux a path that
@@ -292,6 +293,8 @@ async def stage_docker_media(
         except (OSError, subprocess.TimeoutExpired) as e:
             logger.debug("Docker MEDIA staging failed: %s", e)
     if unpinned := must_pin.difference(staged):
+        if dropped_paths is not None:
+            dropped_paths.update(unpinned)
         logger.warning("Skipping %d attachment(s) that changed after validation", len(unpinned))
     if staged:
         paths = BasePlatformAdapter.staged_media_paths

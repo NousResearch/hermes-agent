@@ -10,8 +10,10 @@ from gateway.runtime_footer import (
     _home_relative_cwd,
     _model_short,
     build_footer_line,
+    footer_turn_usage_delta,
     format_runtime_footer,
     resolve_footer_config,
+    snapshot_footer_turn_usage,
 )
 
 
@@ -279,3 +281,167 @@ def test_format_footer_served_model_is_opt_in_and_skips_same_model():
     assert format_runtime_footer(
         model="gpt-5.4", context_tokens=0, context_length=None, cwd="/x",
         served_model=None, fields=["served_model"]) == ""
+
+
+# ---------------------------------------------------------------------------
+# per-turn usage fields: tokens / cost / api_calls
+# ---------------------------------------------------------------------------
+
+def _usage_fields(**overrides):
+    """A fully-accounted turn: 1234 in / 567 out / 89 reasoning, 3 calls, priced $0.0123."""
+    fields = dict(input_tokens=1234, output_tokens=567, reasoning_tokens=89,
+                  api_calls=3, cost_usd=0.0123, cost_status="estimated")
+    fields.update(overrides)
+    return fields
+
+
+def test_tokens_field_renders_in_out_and_reasoning():
+    out = format_runtime_footer(model="zai/glm-5.4", context_tokens=0, context_length=None,
+                                fields=("tokens",), **_usage_fields())
+    assert out == "↑1.2k ↓567 💭89"
+
+
+def test_tokens_field_hides_reasoning_when_zero():
+    out = format_runtime_footer(model="zai/glm-5.4", context_tokens=0, context_length=None,
+                                fields=("tokens",), **_usage_fields(reasoning_tokens=0))
+    assert out == "↑1.2k ↓567"
+
+
+def test_tokens_field_compact_thousands():
+    out = format_runtime_footer(model="m", context_tokens=0, context_length=None, fields=("tokens",),
+                                input_tokens=12345, output_tokens=1200000, reasoning_tokens=0)
+    assert out == "↑12.3k ↓1.2m"
+
+
+def test_tokens_field_skipped_when_turn_reported_no_usage():
+    """A turn whose deltas are 0/0 (usage-less provider path) shows nothing: ``↑0 ↓0`` reads as
+    broken data, and the rest of the footer must not gain a dead field."""
+    out = format_runtime_footer(model="m", context_tokens=0, context_length=None, fields=("tokens",),
+                                input_tokens=0, output_tokens=0, reasoning_tokens=0)
+    assert out == ""
+
+
+def test_tokens_field_skipped_without_snapshot():
+    out = format_runtime_footer(model="m", context_tokens=0, context_length=None, fields=("tokens",))
+    assert out == ""
+
+
+def test_cost_field_renders_priced_turn():
+    out = format_runtime_footer(model="m", context_tokens=0, context_length=None, fields=("cost",), **_usage_fields())
+    assert out == "$0.0123"
+
+
+@pytest.mark.parametrize("status", ["unknown", "none", "", None])
+def test_cost_field_hidden_without_known_status(status):
+    out = format_runtime_footer(model="m", context_tokens=0, context_length=None, fields=("cost",),
+                                cost_usd=0.0123, cost_status=status)
+    assert out == ""
+
+
+def test_cost_field_hidden_at_zero_and_without_snapshot():
+    assert format_runtime_footer(model="m", context_tokens=0, context_length=None, fields=("cost",),
+                                 cost_usd=0.0, cost_status="estimated") == ""
+    assert format_runtime_footer(model="m", context_tokens=0, context_length=None, fields=("cost",)) == ""
+
+
+def test_api_calls_field_hidden_at_one_call_and_below():
+    assert format_runtime_footer(model="m", context_tokens=0, context_length=None, fields=("api_calls",),
+                                 api_calls=1) == ""
+    assert format_runtime_footer(model="m", context_tokens=0, context_length=None, fields=("api_calls",)) == ""
+
+
+def test_api_calls_field_renders_multi_call_turn():
+    out = format_runtime_footer(model="m", context_tokens=0, context_length=None, fields=("api_calls",),
+                                api_calls=7)
+    assert out == "7 calls"
+
+
+def test_usage_fields_join_in_field_order():
+    out = format_runtime_footer(model="zai/glm-5.4", context_tokens=0, context_length=None, cwd="/tmp",
+                                fields=("model", "tokens", "cost", "api_calls", "cwd"),
+                                **_usage_fields())
+    assert out == "glm-5.4 · ↑1.2k ↓567 💭89 · $0.0123 · 3 calls · /tmp"
+
+
+def test_default_fields_unchanged_by_usage_kwargs():
+    """Existing callers (and an unset ``fields``) render exactly as before the usage fields existed."""
+    out = format_runtime_footer(model="openai/gpt-5.4", context_tokens=68000, context_length=100000,
+                                cwd="/tmp", **_usage_fields())
+    assert out == "gpt-5.4 · 68% · /tmp"
+
+
+def test_build_footer_line_threads_usage_kwargs(monkeypatch, tmp_path):
+    monkeypatch.setattr("gateway.runtime_footer._env_cwd", lambda: "/tmp")
+    cfg = {"display": {"runtime_footer": {"enabled": True,
+                                          "fields": ["model", "tokens", "cost", "api_calls"]}}}
+    out = build_footer_line(user_config=cfg, platform_key="feishu_card2", model="zai/glm-5.4",
+                            context_tokens=0, context_length=None, **_usage_fields())
+    assert out == "glm-5.4 · ↑1.2k ↓567 💭89 · $0.0123 · 3 calls"
+
+
+# ---------------------------------------------------------------------------
+# snapshot_footer_turn_usage / footer_turn_usage_delta
+# ---------------------------------------------------------------------------
+
+class _FakeAgent:
+    session_input_tokens = 1500
+    session_output_tokens = 700
+    session_reasoning_tokens = 90
+    session_api_calls = 4
+    session_estimated_cost_usd = 0.05
+    session_cost_status = "estimated"
+    session_cost_source = "models_dev"
+
+
+def test_snapshot_takes_all_cumulative_counters():
+    snap = snapshot_footer_turn_usage(_FakeAgent())
+    assert snap == {"session_input_tokens": 1500, "session_output_tokens": 700,
+                    "session_reasoning_tokens": 90, "session_api_calls": 4,
+                    "session_estimated_cost_usd": 0.05}
+
+
+def test_snapshot_none_without_agent():
+    assert snapshot_footer_turn_usage(None) is None
+
+
+def test_delta_computes_per_turn_deltas_and_end_cost_status():
+    base = snapshot_footer_turn_usage(_FakeAgent())
+    agent = _FakeAgent()
+    agent.session_input_tokens = 2500
+    agent.session_output_tokens = 1700
+    agent.session_reasoning_tokens = 250
+    agent.session_api_calls = 6
+    agent.session_estimated_cost_usd = 0.14
+    delta = footer_turn_usage_delta(agent, base)
+    assert delta == {"input_tokens": 1000, "output_tokens": 1000, "reasoning_tokens": 160,
+                     "api_calls": 2, "cost_usd": pytest.approx(0.09),
+                     "cost_status": "estimated", "cost_source": "models_dev"}
+
+
+def test_delta_clamps_negatives_to_zero():
+    """A mid-turn agent swap or counter reset must not show negative deltas."""
+    base = {"session_input_tokens": 5000, "session_output_tokens": 2000, "session_reasoning_tokens": 100,
+            "session_api_calls": 9, "session_estimated_cost_usd": 0.5}
+    agent = _FakeAgent()
+    agent.session_input_tokens = 10
+    agent.session_estimated_cost_usd = 0.01
+    delta = footer_turn_usage_delta(agent, base)
+    assert delta["input_tokens"] == 0
+    assert delta["output_tokens"] == 0
+    assert delta["api_calls"] == 0
+    assert delta["cost_usd"] == 0.0
+
+
+def test_delta_none_without_snapshot():
+    assert footer_turn_usage_delta(_FakeAgent(), None) is None
+
+
+def test_delta_of_zero_turn_shows_no_usage_fields():
+    """A usage-less turn on a fresh agent folds nothing and renders no usage fields (zai path)."""
+    agent = _FakeAgent()
+    base = snapshot_footer_turn_usage(agent)
+    delta = footer_turn_usage_delta(agent, base)
+    delta.pop("cost_source")  # the renderer takes the six footer kwargs, not the diagnostic source
+    out = format_runtime_footer(model="zai/glm-5.4", context_tokens=0, context_length=None,
+                                fields=("tokens", "cost", "api_calls"), **delta)
+    assert out == ""

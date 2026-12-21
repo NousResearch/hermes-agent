@@ -305,6 +305,12 @@ class GatewayTurnPersistenceMixin:
         # A bot peer gets the model's words only: a streamed reply sends the footer as its own message.
         if finite_turn_required() is True or not automatic_notices_allowed(source):
             return ""
+        # Per-turn usage deltas the turn runner snapshotted onto this turn's captured execution
+        # result (gateway/run_turn_runner.py); popped so a re-build can never reuse a stale one.
+        from gateway.session_results import execution_result as _execution_result
+        _captured = _execution_result.get()
+        _turn_usage = _captured.pop("_footer_turn_usage", None) if isinstance(_captured, dict) else None
+        _usage = _turn_usage if isinstance(_turn_usage, dict) else {}
         try:
             from gateway.runtime_footer import build_footer_line as _bfl
             return _bfl(
@@ -315,6 +321,12 @@ class GatewayTurnPersistenceMixin:
                 cwd=_terminal_scope_cwd(""), turn_seconds=_turn_seconds,
                 requested_model=agent_result.get("requested_model"),
                 served_model=agent_result.get("served_model"),
+                input_tokens=_usage.get("input_tokens"),
+                output_tokens=_usage.get("output_tokens"),
+                reasoning_tokens=_usage.get("reasoning_tokens"),
+                api_calls=_usage.get("api_calls"),
+                cost_usd=_usage.get("cost_usd"),
+                cost_status=_usage.get("cost_status"),
             )
         except Exception as _footer_err:
             logger.debug("runtime_footer build failed: %s", _footer_err)

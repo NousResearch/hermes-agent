@@ -1671,6 +1671,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from agent.primary_auth_fallback import attach_primary_auth_failure
         attach_primary_auth_failure(agent, pending_primary_auth)
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
+        # Per-turn usage baseline for the runtime footer's tokens/cost/api_calls deltas: snapshotted
+        # for EVERY turn (messaging platforms render the footer, not just local viewers), handed to
+        # the footer builder through the turn's own captured execution result. A turn-local variable,
+        # not an agent attribute — nothing to reset, and a stale base can never leak into the next
+        # turn (the existing ``TURN_BASE_ATTR`` below keeps its local-viewer semantics untouched).
+        from gateway.runtime_footer import record_turn_usage_delta, turn_usage_baseline
+        _footer_captured, _footer_turn_base = turn_usage_baseline(agent)
         from gateway.run_turn_progress import local_viewer_turn
         local_sinks = None
         if local_viewer_turn(self) and not ctx.mute_notification_reply:
@@ -1703,6 +1710,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 publish_usage(self, agent, record=True)  # turn end: the final API call's counters
                 from gateway.session_local_inventory import publish_settled_info
                 publish_settled_info(self, agent)
+            record_turn_usage_delta(agent, _footer_captured, _footer_turn_base)
         persisted_turn = _persisted_turn(agent, agent_history, result, compressions)
         self._finish_stream_consumer(result, agent_history, stream_consumer)
         if _finite_viewer_turn() and getattr(agent, "_codex_session", None) is not None:

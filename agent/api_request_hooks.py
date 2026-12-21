@@ -131,13 +131,26 @@ class ApiRequestHooksMixin:
             "_truncated": True, "original_type": type(value).__name__, "preview": encoded[:limit]
         }
 
+    # The keys that *are* the prompt. Everything else in a request body is a small setting a hook
+    # reads for routing (model, reasoning_effort, service_tier, temperature, …).
+    _PROMPT_REQUEST_KEYS = frozenset({"messages", "input", "instructions", "system", "tools", "functions"})
+
     def _api_request_payload_for_hook(self, api_kwargs: Optional[dict[str, Any]]) -> dict[str, Any]:
         body = {
             key: value
             for key, value in (api_kwargs or {}).items()
             if key not in {"timeout", "http_client"}
         }
-        return self._sanitize_hook_payload({"method": "POST", "body": body})
+        payload = self._sanitize_hook_payload({"method": "POST", "body": body})
+        # The prompt keys lead the body, so once the size cap trips the whole payload collapses to a
+        # string preview and subscribers lose model/reasoning_effort/service_tier with it — the
+        # per-call effort a metrics plugin records would silently be "unknown" on every large
+        # request. The settings are a handful of scalars: carry them beside the preview so a large
+        # request reports the same routing fields as a small one.
+        if isinstance(payload, dict) and payload.get("_truncated"):
+            settings = {key: value for key, value in body.items() if key not in self._PROMPT_REQUEST_KEYS}
+            payload["settings"] = self._sanitize_hook_payload(settings)
+        return payload
 
     def _api_response_payload_for_hook(
         self, response: Any, assistant_message: Any, *, finish_reason: Optional[str]

@@ -129,6 +129,24 @@ function saveBlocker(
 }
 
 /**
+ * Sends a dialog's text with the goal title it was opened against. A gateway from before
+ * `subgoal.add` took `expected_title` refuses the key itself (a bare `invalid_params`, no detail; a
+ * replaced goal always carries one), so Add criterion retries once without it: the dialog already
+ * checked that the owner's loaded goal is still this one, only the server-side race check is lost.
+ */
+async function sendGoalDialog(runtimeId: string, action: 'goal.edit' | 'subgoal.add', text: string, expected: string) {
+  try {
+    return await runSessionControlAction(runtimeId, action, { text, expected_title: expected })
+  } catch (error) {
+    if (action === 'subgoal.add' && error instanceof Error && error.message === 'invalid_params') {
+      return runSessionControlAction(runtimeId, action, { text })
+    }
+
+    throw error
+  }
+}
+
+/**
  * The goal card's Edit goal and Add criterion dialogs, mounted above the transient goal card. The
  * card disappears whenever the chat's runtime is unbound (a dropped connection, a cold resume) and
  * returns under a new runtime id; these dialogs stay mounted, focused and editable the whole time,
@@ -156,7 +174,7 @@ export function GoalDialogsHost({ runtimeId, storedSessionId }: GoalDialogsHostP
     saveBlocker(machine, runtimeId, entry, title, t.desktop.chatUpdatesPaused, ctrl.goalChangedReopen)
 
   const run = (action: 'goal.edit' | 'subgoal.add', text: string, expected: string) =>
-    runSessionControlAction(runtimeId ?? '', action, { text, expected_title: expected })
+    sendGoalDialog(runtimeId ?? '', action, text, expected)
 
   const edit = drafts?.edit
   const criterion = drafts?.criterion

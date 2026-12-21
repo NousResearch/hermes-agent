@@ -80,6 +80,7 @@ import {
   $subagentPopoverTarget,
   isSubagentPopoverEligible,
   noteSubagentPopoverPointer,
+  refreshSubagentPopoverTitle,
   releaseSubagentPopoverAnchor,
   scheduleSubagentPopoverHide,
   scheduleSubagentPopoverOpen,
@@ -776,6 +777,13 @@ function StoredSessionRow({
 
     return el && el.scrollWidth > el.clientWidth + 2 ? title : undefined
   }
+
+  useEffect(() => {
+    if (popoverEligible) {
+      refreshSubagentPopoverTitle(row.id, truncatedTitle())
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-measure only when the shown title changes.
+  }, [title, popoverEligible, row.id])
 
   const titleSpan = (
     <span

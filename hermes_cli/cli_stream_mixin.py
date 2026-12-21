@@ -570,20 +570,21 @@ class CLIStreamMixin:
 
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
         # (display.answer_wrap: word, see _emit_stream_line) or, with "terminal", left for the
-        # terminal to soft-wrap. For TTFT perception, mirror
-        # the tail of a long unfinished paragraph into the status-bar spinner.
+        # terminal to soft-wrap. For TTFT perception, mirror the unfinished line's tail into the
+        # status-bar spinner from its first token, and paint that first preview at once (the
+        # repaint throttle would hold it up to 0.25 s).
         if (
-            self._stream_buf
+            self._stream_buf.strip()
             and not self._in_stream_table
-            and not self._stream_buf.lstrip().startswith("|")
-            and len(self._stream_buf) >= 80):
+            and not self._stream_buf.lstrip().startswith("|")):
             preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
             cut = preview.find(" ")
-            if 0 < cut < len(preview) - 1:
-                preview = preview[cut + 1:]
+            if len(self._stream_buf) > len(preview) and 0 < cut < len(preview) - 1:
+                preview = preview[cut + 1:]  # drop the word the window cut in half
             try:
-                self._spinner_text = f"… {preview}"
-                self._invalidate()
+                first = not str(getattr(self, "_spinner_text", "") or "").startswith("…")
+                self._spinner_text = f"… {preview.lstrip()}"
+                self._invalidate(min_interval=0.0 if first else 0.25)
             except Exception:
                 pass
 

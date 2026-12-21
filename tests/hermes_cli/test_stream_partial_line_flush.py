@@ -102,3 +102,14 @@ class TestLogicalLineStreaming:
             _strip_ansi(e) for e in emitted if "x" in _strip_ansi(e)
         ]
         assert len(content) == 1, "unbreakable run was hard-wrapped"
+
+
+    def test_first_token_reaches_the_spinner_at_once(self, cli_stub):
+        """The first words show while the line is still short, painted past the repaint throttle."""
+        cli, _emitted = cli_stub
+        paints = []
+        cli._invalidate = lambda min_interval=0.25: paints.append(min_interval)
+        cli._stream_delta("Hello")
+        assert (cli._spinner_text, paints) == ("… Hello", [0.0])
+        cli._stream_delta(" world")
+        assert (cli._spinner_text, paints) == ("… Hello world", [0.0, 0.25])

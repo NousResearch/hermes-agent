@@ -46,9 +46,26 @@ it('blocks reconnect while cleanup leaves the original credentials and permits r
   deps.clear.mockImplementationOnce(() => {})
   await expect(logins.logout(url, deps)).resolves.toMatchObject({ connected: true, replaced: false })
   expect(deps.load()).toBe(tokens)
+  expect(logins.connected(url, false)).toBe(true)
   expect(() => logins.dial(url, 'late')).toThrow()
   await expect(logins.logout(url, deps)).resolves.toMatchObject({ connected: false })
   expect(deps.load()).toBeNull()
+})
+
+it('reopens Settings for cookie cleanup without adopting a replacement', async () => {
+  const { logins, deps } = setup()
+  deps.load.mockReturnValue(null)
+  logins.capture(url)
+  deps.clearCookies.mockResolvedValueOnce(false)
+  deps.liveCookies.mockResolvedValueOnce(true)
+  await expect(logins.logout(url, deps)).resolves.toMatchObject({ connected: true })
+  expect(logins.connected(url, true)).toBe(true)
+  expect(() => logins.dial(url, 'late')).toThrow()
+  deps.load.mockReturnValue(tokens)
+  expect(logins.connected(url, true)).toBe(false)
+  deps.load.mockReturnValue(null)
+  await expect(logins.logout(url, deps)).resolves.toMatchObject({ connected: false })
+  expect(logins.connected(url, true)).toBe(false)
 })
 
 it('stops only the selected login before waiting for a gateway reply', async () => {

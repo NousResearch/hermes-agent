@@ -6,12 +6,12 @@ import { nativeLoginKey, nativeRefreshUrl, type NativeTokenSet } from './native-
 
 // One instance per WebContents. A cache reload is not a sign-in in this window.
 export class RemoteLogins {
-  private readonly slots = new Map<string, { id: string; tokens: NativeTokenSet | null; ended: boolean; usedCookie: boolean }>()
+  private readonly slots = new Map<string, { id: string; tokens: NativeTokenSet | null; ended: boolean; usedCookie: boolean; retryCleanup: boolean }>()
 
   constructor(private readonly closeChats: (id: string) => void, private readonly cache: LoginCache) {}
 
   signIn(url: string, tokens = this.cache.load(url)) {
-    const slot = { id: randomUUID(), tokens, ended: false, usedCookie: false }
+    const slot = { id: randomUUID(), tokens, ended: false, usedCookie: false, retryCleanup: false }
     this.slots.set(normalizeRemoteBaseUrl(url), slot)
     return slot
   }
@@ -23,7 +23,11 @@ export class RemoteLogins {
   connected(url: string, cookies: boolean) {
     const slot = this.capture(url)
     const saved = this.cache.load(url)
-    return !slot.ended && (saved ? nativeLoginKey(slot.tokens) === nativeLoginKey(saved) : cookies)
+    // Pending cleanup keeps Sign out available without allowing another dial.
+    if (slot.ended && !slot.retryCleanup) {
+      return false
+    }
+    return saved ? nativeLoginKey(slot.tokens) === nativeLoginKey(saved) : cookies && (!slot.ended || !slot.tokens || slot.usedCookie)
   }
 
   private current(url: string, mintedFor?: string) {
@@ -91,6 +95,9 @@ export class RemoteLogins {
     const replaced = remaining && !cloud && (this.slots.get(key) !== slot || Boolean(saved && nativeLoginKey(saved) !== nativeLoginKey(tokens)))
     // Keep retry available for failed cleanup, not for a login selected only elsewhere.
     const connected = replaced ? this.slots.has(key) && this.connected(key, cookies) : remaining
+    if (slot && !cloud) {
+      slot.retryCleanup = connected && !replaced
+    }
     return { ok: true, connected, remoteConfirmed, replaced }
   }
 }

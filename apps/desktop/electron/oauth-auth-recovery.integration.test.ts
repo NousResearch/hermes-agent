@@ -253,6 +253,8 @@ test.each(['primary', 'registry'])('%s retries failed cookie removal after a 503
     })
     await expect(logout()).resolves.toMatchObject({ connected: true, replaced: false })
     expect(loadNativeTokenSet(f.baseUrl, f.io)).toBeNull()
+    expect(win.connected(f.baseUrl, f.state.cookie)).toBe(true)
+    await expect(mintTicket(f.baseUrl)).rejects.toMatchObject({ needsOauthLogin: true })
     await expect(logout()).resolves.toMatchObject({ connected: false })
     expect(f.state.cookie).toBe(false)
     expect(attempts).toBe(2)

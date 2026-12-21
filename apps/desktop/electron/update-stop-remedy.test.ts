@@ -120,6 +120,30 @@ test('the downgrade refusal names the channel that unblocks it', () => {
   assert.match(explained.detail, /nothing was changed/)
 })
 
+test('saved-state compatibility stops explain the refusal and point to the rollback guide', () => {
+  const incompatible = explainUpdateStop('incompatible_saved_state')
+
+  assert.ok(incompatible)
+  assert.match(incompatible.message, /kept your install/)
+  assert.match(incompatible.detail, /Nothing was changed/)
+  assert.match(incompatible.detail, /#rolling-back-to-an-older-release/)
+
+  const unverified = explainUpdateStop('state_compat_unverified')
+
+  assert.ok(unverified)
+  assert.match(unverified.message, /kept your install/)
+  assert.match(unverified.detail, /Nothing was changed/)
+  assert.match(unverified.detail, /--check-state-compat/)
+  assert.match(unverified.detail, /#rolling-back-to-an-older-release/)
+
+  for (const stopClass of ['incompatible_saved_state', 'state_compat_unverified']) {
+    const root = home()
+
+    writeReceipt(root, { ...REFUSED, stop_class: stopClass })
+    assert.deepEqual(readStoppedRun(root, 'posix-1-2-3'), { stopClass, outcome: 'failed' })
+  }
+})
+
 test('a stop with no explanation keeps the generic failure dialog', () => {
   assert.equal(explainUpdateStop(null), null)
   assert.equal(explainUpdateStop('git_timeout'), null)

@@ -880,6 +880,8 @@ export interface SubmitTextOptions {
    *  (queue drain, steer, external submit requests): the check is a no-op
    *  without it. */
   composerScope?: string | null
+  /** The mounted composer’s scroll target while its runtime is unresolved. */
+  composerScrollSurface?: string
   /** This submit's fresh draft acquired a stored key. Never fired for navigation. */
   onComposerScopeAssigned?: (scope: string) => void
   /** What the transcript shows for this send, when it differs from the text

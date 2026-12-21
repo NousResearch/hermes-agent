@@ -199,6 +199,8 @@ class _CuaDriverSession:
     # See #74799.
     _timeout_suspect = False
 
+    notebook_start = False
+
     def __init__(self, bridge: _AsyncBridge, embedded_daemon: Optional[Any] = None) -> None:
         self._bridge, self._embedded_daemon, self._session = bridge, embedded_daemon, None
         self._lock, self._started = threading.Lock(), False
@@ -255,6 +257,8 @@ class _CuaDriverSession:
                 self._startup_phase = "standard-daemon"
                 start_failure = await asyncio.to_thread(_daemon.start_standard_daemon, driver_cmd)
                 (command, args), child_env = _driver._resolve_mcp_invocation(driver_cmd), _cb.cua_driver_child_env()
+                if self.notebook_start:
+                    child_env.setdefault("CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS", "0")
             _t_manifest = _time.monotonic()
             # Telemetry policy first (default: disabled), then strip Hermes secrets.
             params = StdioServerParameters(command=command, args=args, env=_sanitize_subprocess_env(child_env))

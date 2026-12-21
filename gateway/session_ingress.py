@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
+from gateway.run_turn_setup_guard import TURN_MARKER_ATTRS
 from gateway.session_envelope import restore_native
 from gateway.session_identity import replace_source
 from gateway.session_producer_lifecycle import (
@@ -132,9 +133,6 @@ def _marker_adopters(authority):
     return adopters
 
 
-_MARKER_FIELDS = ('_gateway_active_turn_session_key', '_gateway_active_turn_token')
-
-
 async def _hand_over_turn_marker(authority, admission_id, event):
     """The executed turn's durable active-turn marker outlives the handler, as the in-process
     turn's does on main, and is released only once its reply is in the delivery ledger (or nothing
@@ -168,7 +166,7 @@ def _hand_back_delivery_choice(event, adopter):
 
 
 def _move_marker(source, target):
-    for name in _MARKER_FIELDS:
+    for name in TURN_MARKER_ATTRS:
         if hasattr(source, name):
             setattr(target, name, getattr(source, name))
             delattr(source, name)

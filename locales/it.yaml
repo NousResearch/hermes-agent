@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Scelta [o/D]: "
   smart_deny_once_inputs: "o,once,volta,unavolta"
   smart_deny_deny_inputs: "d,deny,n,nega"
+  why:
+    manual: "Richiesto perché le approvazioni sono impostate su Manuale e nessuna approvazione salvata per questa chat o questo profilo lo copre. Un'approvazione di sessione copre solo la chat in cui è stata data."
+    smart_escalated: "Richiesto perché la revisione intelligente non ha potuto approvarlo da sola e nessuna approvazione salvata per questa chat o questo profilo lo copre. Un'approvazione di sessione copre solo la chat in cui è stata data."
+    smart_denied: "Richiesto perché la revisione intelligente lo ha giudicato rischioso, quindi è disponibile solo una risposta singola."
+    one_run: "Richiesto perché questo tipo di comando si approva un'esecuzione alla volta, quindi le approvazioni salvate non lo coprono mai."
+    partial: "Un'approvazione salvata copre già {covered}, ma non {pending}."
+    near_rule: "La regola salvata `{rule}` di questo profilo non corrisponde esattamente a questo comando."
+    chained: "La regola salvata `{rule}` di questo profilo non può corrispondere: le regole di comando salvate non si applicano mai a comandi uniti da operatori di shell."
+    scope_session: "approvazione di sessione, solo questa chat"
+    scope_permanent: "approvazione Sempre, questo profilo"
   timeout: "      ⏱ Nessuna risposta entro {waited} — il comando non è stato eseguito. Richiedi di nuovo per riprovare, oppure aumenta il limite: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Consentito una volta"
   allowed_session: "      ✓ Consentito per questa sessione"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "Impossibile recapitare la richiesta di approvazione — nessuna esecuzione per {noun}."
     cancelled: "La richiesta di approvazione è stata ritirata o non ti ha mai raggiunto — nessuna esecuzione per {noun}."
     blocked: "In una sessione non presidiata non è possibile autorizzare {noun} — nessuna esecuzione."
+    preapproved: "Questa chat esegue solo azioni preapprovate: {noun} è stato saltato."
     default: "Nessuna esecuzione per {noun}."
   noun:
     command: "il comando"
@@ -2493,6 +2504,7 @@ cli:
     failed: "Indirizzamento non riuscito: {error}"
     queued: "⏩ Indirizzamento in coda — arriverà dopo la prossima chiamata a uno strumento: {preview}"
     rejected_empty: "Indirizzamento rifiutato (contenuto vuoto)."
+    unconfirmed: "Impossibile confermare la consegna della correzione; non è stata reinviata per evitare duplicati. Premi Freccia su per richiamare il testo se necessario."
     no_agent_queued: "Nessun agente in esecuzione; messo in coda come prossimo turno: {preview}"
   title:
     session_id: "ID sessione: {session_id}"

@@ -1074,7 +1074,7 @@ class SessionAuthority:
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
                 'voice_turn', 'voice_aside', 'display_kind', 'title_preview', 'reply_to', 'turn_author', 'api_text', 'goal_resume', 'model_override',
-                'clarify_batch', 'client'}
+                'clarify_batch', 'observe_computer', 'client'}
                 or not isinstance(request.payload['text'], str)):
             raise AuthorityRefusal('invalid_params')
         from gateway.session_ingress_media import admit_attachments
@@ -1131,14 +1131,14 @@ class SessionAuthority:
             session_queue_hold.retire(self, request.ref, request.request_id)
             return self._wake_full_fifo(request.ref, exc)
         stops = self.sessions[request.ref.session_id].hold_stops  # a Stop after this enqueue outranks this input
-        return await tracked_write(self, admit, then=admitted, ordered=True,
+        # A refused media capture can run filesystem collection; keep that path off the store pool.
+        hop = None if payload.get('attachments_v1', {}).get('media') else store.aio.call
+        return await tracked_write(self, admit, then=admitted, ordered=True, runner=hop,
                                    after=partial(self._schedule_admitted, request.ref), refused=refused)
 
     def _release_refused_capture(self, request, payload):
-        """A refused submission's captured bytes have no owner unless another admission holds the
-        same bytes. They become durable retirement candidates (collected again by delete/prune if
-        this pass fails), then a holder-aware release runs. Its failure is logged and never replaces
-        the refusal the client must see (e.g. ``admission_conflict``)."""
+        """Retire refused captures without deleting shared bytes or masking the original refusal.
+        Failed collection is retried by delete/prune."""
         media = payload.get('attachments_v1', {}).get('media', [])
         if not media:
             return
@@ -1346,7 +1346,7 @@ class SessionAuthority:
             row = admission_row(await authority_persistence(self).aio.admissions.get(admission_id=requested))
         return self._receipt(row)
 
-    async def interrupt(self, actor, ref, generation):
+    async def interrupt(self, actor, ref, generation, *, on_stopped=None):
         self.authorize(actor, ref, 'session:control')
         handle = self._handle(ref)
         if handle.execution_generation != generation:
@@ -1355,8 +1355,7 @@ class SessionAuthority:
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
         if handle.execution_state == 'running':
-            # Latches are written under the lock adopt_agent takes on the executor thread, BEFORE the
-            # agent is called: an adoption racing the call consumes them. The agent is called outside it.
+            # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
                 if adopted_generation != generation:
@@ -1371,15 +1370,17 @@ class SessionAuthority:
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
-            from gateway.session_managed_worker import wait_for_hold_stop
-            await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it
-        # Stop hard-cancels this turn (aborts compression too). Background delegations are not the
-        # turn: they keep running and report back; `/stop` and session close/reset end them.
+        # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
         from agent.interrupt_compat import request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
+        if on_stopped is not None:
+            on_stopped()  # after Stop is latched/delivered, strictly before wait_for_hold_stop awaits
+        if handle.execution_state == 'running':
+            from gateway.session_managed_worker import wait_for_hold_stop
+            await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it
         return self._handle(ref)
 
     async def _classic_turn_holds(self, route):
@@ -1688,7 +1689,7 @@ class SessionAuthority:
             # it for the drain's retry of this exact refusal (or an explicit cancel) to pay.
             self.cancel_obligations.add(admission_id)
         try:
-            row = await tracked_write(self, partial(store.admissions.cancel, epoch=self.epoch, admission_id=admission_id))
+            row = await tracked_write(self, partial(store.admissions.cancel, epoch=self.epoch, admission_id=admission_id), runner=store.aio.call)
         except AuthorityRefusal:
             self.cancel_obligations.discard(admission_id)
             return False

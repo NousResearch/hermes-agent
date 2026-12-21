@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      選擇 [o/D]: "
   smart_deny_once_inputs: "o,once,一次"
   smart_deny_deny_inputs: "d,deny,拒絕"
+  why:
+    manual: "之所以詢問，是因為審批設為手動，且此聊天或設定檔沒有已儲存的審批涵蓋此項。工作階段審批只適用於給出它的那個聊天。"
+    smart_escalated: "之所以詢問，是因為智慧審查無法自行放行，且此聊天或設定檔沒有已儲存的審批涵蓋它。工作階段審批只適用於給出它的那個聊天。"
+    smart_denied: "之所以詢問，是因為智慧審查判定其有風險，因此只提供一次性回答。"
+    one_run: "之所以詢問，是因為此類指令每次執行都需單獨審批，已儲存的審批永遠不會涵蓋它。"
+    partial: "已儲存的審批已涵蓋 {covered}，但不涵蓋 {pending}。"
+    near_rule: "此設定檔已儲存的規則 `{rule}` 與此指令不完全相符。"
+    chained: "此設定檔已儲存的規則 `{rule}` 無法相符：已儲存的指令規則永遠不適用於以 shell 運算子串接的指令。"
+    scope_session: "工作階段審批，僅限此聊天"
+    scope_permanent: "永遠允許審批，此設定檔"
   timeout: "      ⏱ {waited} 內沒有回應——未執行該指令。再次要求即可重試，或提高上限：hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ 本次允許"
   allowed_session: "      ✓ 本次工作階段內允許"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "批准請求無法送達 — 此{noun}並未執行。"
     cancelled: "批准提示已撤回或從未送達給你 — 此{noun}並未執行。"
     blocked: "無人看管的工作階段中不允許此{noun} — 它並未執行。"
+    preapproved: "此對話只執行預先核准的操作 — 已略過此{noun}。"
     default: "此{noun}並未執行。"
   noun:
     command: "指令"
@@ -2493,6 +2504,7 @@ cli:
     failed: "引導失敗：{error}"
     queued: "⏩ 引導已排入佇列 — 將在下一次工具呼叫後送達：{preview}"
     rejected_empty: "引導已拒絕（內容為空）。"
+    unconfirmed: "無法確認該調整是否已送達；為避免重複未重新傳送。如需取回文字，請按上方向鍵。"
     no_agent_queued: "沒有執行中的代理；已排入下一輪：{preview}"
   title:
     session_id: "工作階段 ID：{session_id}"

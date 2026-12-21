@@ -1,12 +1,11 @@
 """Transcript rows: append with the write guards, replace, compact, single-row edits, reactions and the transcript reads."""
 
-
 from __future__ import annotations
 import hashlib
 import json
 import sqlite3
 import time
-from typing import Any, Optional
+from typing import Any, MutableMapping, Optional
 from session_rules.checkpoints import newest_checkpoint_carrier as _newest_checkpoint_carrier, without_checkpoints
 from session_rules.tool_call_uids import tool_call_uid_map
 from session_rules.turns import (
@@ -35,7 +34,7 @@ from persistence.sqlite.conversation._store.replayed_user import ReplayUserIndex
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
 from persistence.sqlite.conversation._store.identity import (
     _absorbed_uids_json, _restore_identity_columns, _stable_tool_key, _tool_call_uid_map, _tool_call_uid_or_none,
-    _tool_call_uids_json, _uid_list,
+    _tool_call_uids_json, _uid_list, _uid_map,
 )
 from persistence.sqlite.conversation._store.messages_sql import (
     DISPLAY_VISIBLE_SQL, _ACTIVE_IDS_SQL, _ARCHIVE_ACTIVE_SQL, _BUMP_GENERATION_SQL, _DELETE_COMPRESSION_LOCK_SQL,
@@ -234,24 +233,23 @@ def _message_row_params(holder: StoreHolder, session_id: str, role: str, msg: di
         _tool_call_uids_json(msg), _tool_call_uid_or_none(msg))
 
 
-def _stamp_tool_call_uids(msg: dict[str, Any], tool_calls: Any, batch_index: dict[str, str]) -> None:
-    """Per-occurrence tool-call identity at insert: an assistant row gets a uid for every tool call that
-    has none yet (``_tool_call_uids``, keyed by the effective provider id, which stays untouched); a
-    tool-result row that has none is resolved through *batch_index*, the calls the same batch's
-    assistant rows named. A result flushed in a later batch is resolved from the live list by the flush
-    (``tool_call_uid_from_history``) or, on restore, from the preceding assistant row."""
+def _stamp_tool_call_uids(msg: dict[str, Any], tool_calls: Any, batch_index: MutableMapping[str, Any]) -> None:
+    """Mint ``_tool_call_uids`` on assistant rows and resolve missing tool UIDs through *batch_index*."""
     role = msg.get("role")
-    if role == "assistant" and tool_calls:
-        uids = tool_call_uid_map(_tool_call_uid_map(msg), tool_calls)
-        if uids:
-            msg[TOOL_CALL_UIDS] = uids
-        index_tool_call_uids(batch_index, msg)  # this row's ids shadow any earlier occurrence's
+    if role == "assistant":
+        if tool_calls:
+            if uids := tool_call_uid_map(_tool_call_uid_map(msg), tool_calls):
+                msg[TOOL_CALL_UIDS] = uids
+            index_tool_call_uids(batch_index, msg, extend=("" in batch_index))
     elif role == "user":
-        batch_index.clear()  # a result never pairs across a user turn
-    elif role == "tool" and _tool_call_uid_or_none(msg) is None:
-        uid = resolve_tool_call_uid(batch_index, msg.get("tool_call_id"))
-        if uid:
-            msg[TOOL_CALL_UID] = uid
+        batch_index.clear()
+    elif role == "tool":
+        batch_index.pop("", None)
+        if _tool_call_uid_or_none(msg) is None:
+            if uid := resolve_tool_call_uid(batch_index, msg.get("tool_call_id"), tool_name=msg.get("tool_name")):
+                msg[TOOL_CALL_UID] = uid
+    else:
+        batch_index.pop("", None)
 
 
 def _serialized_message_row(
@@ -360,45 +358,43 @@ def append_message(
     return holder._execute_write(_do, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 
+def _needs_tail_seed(messages) -> bool:
+    return any(m.get("role") == "tool" and _tool_call_uid_or_none(m) is None for m in messages)
+
+
 def append_messages_batch(
     holder: StoreHolder, session_id: str, messages: list[dict[str, Any]], compression_lock_holder: Optional[str] = None,
-    turn_lease_holder: Optional[str] = None, chunk_rows: Optional[int] = None,
-    turn_lease_ttl_seconds: float = 300.0) -> int:
-    """Append *messages* in ONE write txn (all rows land or none, guards run once); returns the inserted
-    count. ``chunk_rows`` bounds txn size for LARGE copies (branch seeds; FTS triggers run per row)."""
-    if not messages:
-        return 0
+    turn_lease_holder: Optional[str] = None, chunk_rows: Optional[int] = None, turn_lease_ttl_seconds: float = 300.0,
+    _batch_index: Optional[MutableMapping[str, Any]] = None, _seed_tail: Optional[bool] = None) -> int:
+    """Append *messages* in ONE write txn; ``chunk_rows`` bounds txn size for large copies."""
+    if not messages: return 0
     if chunk_rows is not None and len(messages) > chunk_rows:
-        tool_uid_index: dict[str, str] = {}
-        for msg in messages:  # each chunk indexes only its own rows: pair results across chunk boundaries
-            _stamp_tool_call_uids(msg, _parse_tool_calls(msg.get("tool_calls")), tool_uid_index)
+        shared_index = {}
+        needs_seed = _needs_tail_seed(messages)
         return sum(append_messages_batch(holder, session_id, messages[start:start + chunk_rows],
                 compression_lock_holder=compression_lock_holder, turn_lease_holder=turn_lease_holder,
-                turn_lease_ttl_seconds=turn_lease_ttl_seconds)
+                turn_lease_ttl_seconds=turn_lease_ttl_seconds,
+                _batch_index=shared_index, _seed_tail=(start == 0 and needs_seed))
             for start in range(0, len(messages), chunk_rows))
     return _execute_transcript_write(holder, lambda conn: _append_messages_in_transaction(holder,
         conn, session_id, messages, compression_lock_holder=compression_lock_holder,
-        turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds),
+        turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds,
+        batch_index=_batch_index, seed_tail=_seed_tail),
         messages, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 
 def _append_messages_in_transaction(holder: StoreHolder, conn, session_id, messages, *,
-        compression_lock_holder=None, turn_lease_holder=None, turn_lease_ttl_seconds=300.0):
+        compression_lock_holder=None, turn_lease_holder=None, turn_lease_ttl_seconds=300.0,
+        batch_index: Optional[MutableMapping[str, Any]] = None, seed_tail: Optional[bool] = None):
     _check_transcript_write_guards(holder, conn, session_id, compression_lock_holder,
         turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds)
     from persistence.sqlite.conversation._store.transcript_repair import resolve_and_repair_transcript_batch
     inserted_rows = resolve_and_repair_transcript_batch(
-        conn,
-        session_id,
-        messages,
-        encode_content_fn=_encode_content,
-        decode_content_fn=_decode_content,
-        serialize_message_fn=lambda msg, timestamp: _serialized_message_row(holder,
-            session_id, msg, timestamp
-        ),
-        decode_row_fn=partial(_decoded_repair_row, holder),
-    )
-    inserted, tool_calls_total = _insert_message_rows(holder, conn, session_id, inserted_rows)
+        conn, session_id, messages, encode_content_fn=_encode_content, decode_content_fn=_decode_content,
+        serialize_message_fn=lambda msg, timestamp: _serialized_message_row(holder, session_id, msg, timestamp),
+        decode_row_fn=partial(_decoded_repair_row, holder))
+    inserted, tool_calls_total = (_insert_message_rows(holder, conn, session_id, inserted_rows)
+        if batch_index is None and seed_tail is None else _insert_message_rows(holder, conn, session_id, inserted_rows, batch_index=batch_index, seed_tail=seed_tail))
     for msg in inserted_rows:
         _new_occurrence_slot(conn, msg["_row_id"])
     _bump_session_counters(conn, session_id, inserted, tool_calls_total, unit=False)
@@ -569,30 +565,35 @@ def get_message_role(holder: StoreHolder, session_id: str, row_id: int) -> Optio
 
 
 def _insert_message_rows(holder: StoreHolder, conn, session_id: str, messages: list[dict[str, Any]], *,
-                         originals: Optional[dict] = None, prune_checkpoints: bool = True) -> tuple[int, int]:
+                         originals: Optional[dict] = None, prune_checkpoints: bool = True,
+                         batch_index: Optional[MutableMapping[str, Any]] = None,
+                         seed_tail: Optional[bool] = None) -> tuple[int, int]:
     """Insert *messages* as fresh active rows in the caller's txn -> ``(inserted, tool_call_count)``.
     Never touches sessions.* counters (callers reconcile differently); reasoning kept for assistant rows.
     A caller that re-archives some rows afterwards passes ``prune_checkpoints=False`` and prunes once they
     are archived again (:meth:`_prune_shadowed_checkpoints`)."""
     now_ts = time.time()
     inserted = tool_calls_total = 0
-    batch_tool_index: dict[str, str] = {}
+    batch_tool_index = {} if batch_index is None else batch_index
+    if _needs_tail_seed(messages) if seed_tail is None else seed_tail:
+        tail_rows = conn.execute(
+            "SELECT tool_calls, tool_call_uids FROM messages WHERE session_id = ? AND active = 1 AND role = 'assistant'"
+            " AND id > COALESCE((SELECT MAX(id) FROM messages WHERE session_id = ? AND active = 1 AND role != 'assistant'), 0)"
+            " ORDER BY id ASC",
+            (session_id, session_id)).fetchall()
+        for tr in tail_rows:
+            if tc := _parse_tool_calls(tr["tool_calls"]):
+                index_tool_call_uids(batch_tool_index, {"tool_calls": tc, TOOL_CALL_UIDS: _uid_map(tr["tool_call_uids"])},
+                                     extend=("" in batch_tool_index))
     for msg in messages:
         role = msg.get("role", "unknown")
         tool_calls = _parse_tool_calls(msg.get("tool_calls"))
         message_timestamp = _coerce_timestamp(msg.get("timestamp"), now_ts)
-        # The durable per-message id: kept when the dict carries one (a copy of an already-stored
-        # message), minted and stamped on the dict otherwise. Stamped BEFORE the bind so the row and
-        # the live dict never disagree. Tool calls get their per-occurrence ids the same way.
         stamp_message_uid(msg)
         _stamp_tool_call_uids(msg, tool_calls, batch_tool_index)
         stored = durable_copy(msg, originals, message_timestamp) if originals else msg
         cur = conn.execute(_INSERT_MESSAGE_SQL, _message_row_params(holder,
             session_id, role, stored, tool_calls, message_timestamp, keep_reasoning=role == "assistant"))
-        # Keep the caller's live row aligned with the durable identity. Rows created without an explicit
-        # timestamp (notably mid-turn steers) may be carried through several compaction generations; if
-        # the generated timestamp exists only in SQLite, every copy receives a new identity and renders
-        # as another logical message.
         msg["timestamp"] = message_timestamp
         if cur.lastrowid is not None:
             msg["_row_id"] = cur.lastrowid
@@ -1637,10 +1638,9 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
     stamp_snapshot = repair_alternation and not include_row_ids
     messages = []
     replay_index = ReplayUserIndex() if include_ancestors else None
-    tool_uid_index: dict[str, str] = {}  # pairing-id variant -> uid, from the assistant rows indexed so far
-    # Assistant rows since the last user row not yet indexed: only a result without a stored uid (an older
-    # build's) needs the index, so rows this build wrote never pay for it. Indexed in order: same shadowing.
-    unindexed_tool_owners: list[dict[str, Any]] = []
+    tool_uid_index = {}  # pairing-id variant -> candidates, from the assistant rows indexed so far
+    unindexed_tool_owners: list[tuple[dict[str, Any], bool]] = []
+    run_has_tool_owner = False
     shape: list[str] | None = None
     indexable = False
     for row in rows:
@@ -1672,20 +1672,20 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
         _restore_optional_columns(row, msg, include_summary_markers)
         if role == "assistant":
             if msg.get("tool_calls"):
-                unindexed_tool_owners.append(msg)
+                unindexed_tool_owners.append((msg, run_has_tool_owner))
+                run_has_tool_owner = True
         elif role == "user":
             tool_uid_index.clear()  # a result never pairs across a user turn
             unindexed_tool_owners.clear()
-        elif role == "tool" and not row["tool_call_uid"] and row["tool_call_id"]:
-            # No stored uid (a result appended by an older build or a lone append): the one its assistant
-            # row named. Rows are read in id order, so the call always precedes its result. Provider ids
-            # repeat: a later row's calls shadow an earlier occurrence's, and a row without a map (an older
-            # writer's) leaves its results unpaired rather than mispaired.
-            for owner in unindexed_tool_owners:
-                index_tool_call_uids(tool_uid_index, owner)
-            unindexed_tool_owners.clear()
-            if tool_uid := resolve_tool_call_uid(tool_uid_index, row["tool_call_id"]):
-                msg[TOOL_CALL_UID] = tool_uid
+            run_has_tool_owner = False
+        else:
+            run_has_tool_owner = False
+            if role == "tool" and not row["tool_call_uid"] and row["tool_call_id"]:
+                for owner, contiguous in unindexed_tool_owners:
+                    index_tool_call_uids(tool_uid_index, owner, extend=contiguous)
+                unindexed_tool_owners.clear()
+                if tool_uid := resolve_tool_call_uid(tool_uid_index, row["tool_call_id"], tool_name=row["tool_name"]):
+                    msg[TOOL_CALL_UID] = tool_uid
         if replay_index is not None and replay_index.skip(messages, msg):
             continue
         messages.append(msg)
@@ -1694,7 +1694,7 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
     messages = _strip_stale_tool_call_markers(_strip_background_review_harness(messages))
     if repair_alternation and messages:
         from session_rules.turns import repair_message_sequence
-        repaired = repair_message_sequence(None, messages)
+        repaired = repair_message_sequence(None, messages, store_read=True)
         if repaired:
             logger.info("Repaired %d message-alternation violation(s) while "
                 "restoring session %s — durable transcript kept them, "

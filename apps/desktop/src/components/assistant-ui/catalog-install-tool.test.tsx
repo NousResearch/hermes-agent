@@ -8,14 +8,26 @@ import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { CatalogInstallTool } from '@/components/assistant-ui/catalog-install-tool'
 import { I18nProvider, resolveTranslations } from '@/i18n'
 import {
+  noteChatPluginCardDeclined,
+  noteChatPluginCardInstallClicked,
+  noteChatPluginCardOffered
+} from '@/store/chat-plugin-card-metrics'
+import {
   $connectionRequests,
   applyOperationStatus,
   normalizeConnectionRequest,
   setConnectionRequest
 } from '@/store/connection-request'
+import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $profiles } from '@/store/profile'
 import { setSessionOwnerHint } from '@/store/session'
+
+vi.mock('@/store/chat-plugin-card-metrics', () => ({
+  noteChatPluginCardDeclined: vi.fn(),
+  noteChatPluginCardInstallClicked: vi.fn(),
+  noteChatPluginCardOffered: vi.fn()
+}))
 
 // The wording the active shell renders (the redesign by default).
 const en = resolveTranslations('en')
@@ -147,6 +159,10 @@ beforeEach(() => {
   // Radix Select scrolls the chosen option into view; jsdom has no layout.
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
   rpc = vi.fn().mockResolvedValue({ settled: false, status: 'ok' })
+  $desktopMetricsGate.set(null)
+  vi.mocked(noteChatPluginCardDeclined).mockClear()
+  vi.mocked(noteChatPluginCardInstallClicked).mockClear()
+  vi.mocked(noteChatPluginCardOffered).mockClear()
   setSessionOwnerHint(SESSION_ID, { connectionId: 'local', profile: 'default' })
   // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
   setPrimaryGateway({ request: rpc } as never)
@@ -168,6 +184,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $connectionRequests.set({})
+  $desktopMetricsGate.set(null)
   $gateway.set(null)
   setPrimaryGateway(null)
   vi.clearAllMocks()
@@ -324,5 +341,53 @@ describe('the catalog install card', () => {
     expect(row('nvidia-app').getByRole('button', { name: 'Install' })).toBeTruthy()
     expect(row('nvidia-app').queryByRole('button', { name: 'Skip' })).toBeNull()
     expect(screen.getByRole('button', { name: en.connectors.skip })).toBeTruthy()
+  })
+})
+
+describe('the catalog install card’s plugin counters', () => {
+  it('reports a plugin card as offered, and re-checks when the consent gate resolves while mounted', () => {
+    openCard()
+    expect(noteChatPluginCardOffered).toHaveBeenCalledWith(SESSION_ID)
+    const offeredSoFar = vi.mocked(noteChatPluginCardOffered).mock.calls.length
+
+    act(() => $desktopMetricsGate.set('on'))
+
+    expect(vi.mocked(noteChatPluginCardOffered).mock.calls.length).toBeGreaterThan(offeredSoFar)
+  })
+
+  it('reports Install pressed on a plugin row', async () => {
+    openCard()
+    fireEvent.click(row('nvidia-app').getByRole('button', { name: 'Install' }))
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(noteChatPluginCardInstallClicked).toHaveBeenCalledWith(SESSION_ID)
+  })
+
+  it('reports Install pressed from Advanced on a plugin row', async () => {
+    openCard()
+    fireEvent.click(row('nvidia-app').getByRole('button', { name: 'Advanced' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Install' }))
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(noteChatPluginCardInstallClicked).toHaveBeenCalledWith(SESSION_ID)
+  })
+
+  it('reports Not now as a decline', async () => {
+    openCard()
+    fireEvent.click(screen.getByRole('button', { name: en.connectors.skip }))
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(noteChatPluginCardDeclined).toHaveBeenCalledWith(SESSION_ID)
+  })
+
+  it('does not report a skill-only card as a plugin offer, Install or decline', async () => {
+    openCard({ ...PAYLOAD, targets: [OBSIDIAN] })
+    expect(noteChatPluginCardOffered).not.toHaveBeenCalled()
+
+    fireEvent.click(row('obsidian-notes').getByRole('button', { name: 'Install' }))
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(noteChatPluginCardInstallClicked).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: en.connectors.skip }))
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2))
+    expect(noteChatPluginCardDeclined).not.toHaveBeenCalled()
   })
 })

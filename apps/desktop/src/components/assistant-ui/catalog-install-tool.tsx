@@ -1,6 +1,6 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { CatalogAdvancedDialog } from '@/components/assistant-ui/catalog-advanced-dialog'
@@ -15,6 +15,11 @@ import { Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { type AgentPluginInstallResult, installAgentPlugin } from '@/store/agent-plugins'
 import {
+  noteChatPluginCardDeclined,
+  noteChatPluginCardInstallClicked,
+  noteChatPluginCardOffered
+} from '@/store/chat-plugin-card-metrics'
+import {
   type CatalogEntry,
   connectionOpOf,
   connectionOwnerFor,
@@ -24,9 +29,11 @@ import {
   respondToConnectionRequest,
   toolConnectionRequest
 } from '@/store/connection-request'
+import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { profileLabel } from '@/store/profile'
+import { $recordsIaMetrics } from '@/store/shell-policy'
 
 type CatalogCopy = ReturnType<typeof useI18n>['t']['assistant']['catalogInstall']
 type CatalogTarget = ConnectionTarget & { catalog: CatalogEntry; kind: 'plugin' | 'skill' }
@@ -126,6 +133,20 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
   const anyResolved = rows.some(target => target.catalog.resolved)
   const profile = rows[0]?.catalog.targetProfile
 
+  // A plugin card is the offer. The effect re-runs when the consent gate resolves after mount, so a
+  // card drawn before the answer still counts; the module's per-session latch keeps a remount from
+  // counting it again.
+  const metricsGate = useStore($desktopMetricsGate)
+  const recordsIaMetrics = useStore($recordsIaMetrics)
+  const sessionKey = request.sessionId || request.opId
+  const hasPlugin = rows.some(target => target.kind === 'plugin')
+
+  useEffect(() => {
+    if (hasPlugin && !request.settled) {
+      noteChatPluginCardOffered(sessionKey)
+    }
+  }, [hasPlugin, metricsGate, recordsIaMetrics, request.settled, sessionKey])
+
   useConnectorFocusHandoff(request.targets, cardRef)
 
   return (
@@ -140,7 +161,13 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
         {unresolved && !request.settled ? (
           <Button
             className="connector-skip"
-            onClick={() => void continueConnectionRequest(request)}
+            onClick={() => {
+              if (hasPlugin) {
+                noteChatPluginCardDeclined(sessionKey)
+              }
+
+              void continueConnectionRequest(request)
+            }}
             size="xs"
             variant="secondary"
           >
@@ -177,8 +204,13 @@ export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowPr
   // plugin already on disk). The settled operation is frozen, so the row draws that install's result.
   const [retry, setRetry] = useState<null | { row: CatalogTarget; status: 'done' } | { status: 'running' }>(null)
   const sending = (sentAt?.opId === request.opId && request.seq <= sentAt.seq) || retry?.status === 'running'
+  const sessionKey = request.sessionId || request.opId
 
   const answer = async (status: 'approved' | 'skipped', env: Record<string, string> | null = null) => {
+    if (status === 'approved' && target.kind === 'plugin') {
+      noteChatPluginCardInstallClicked(sessionKey)
+    }
+
     setSentAt({ opId: request.opId, seq: request.seq })
 
     try {
@@ -194,6 +226,10 @@ export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowPr
   }
 
   const retrySettled = async () => {
+    if (target.kind === 'plugin') {
+      noteChatPluginCardInstallClicked(sessionKey)
+    }
+
     setRetry({ status: 'running' })
     const owner = request.sessionId ? await connectionOwnerFor(request.sessionId, 'plugins.manage') : null
 

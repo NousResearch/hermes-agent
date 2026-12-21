@@ -17,4 +17,16 @@ describe('rowRunningStatusText', () => {
     expect(rowRunningStatusText('working', 0, 'advanced', r)).toBe(r.statusWorking)
     expect(rowRunningStatusText('background', 0, 'advanced', r)).toBe(r.statusWorking)
   })
+
+  it('uses simple-mode and singular copy', () => {
+    expect(rowRunningStatusText('working', 2, 'simple', r)).toBe('2 running')
+    expect(rowRunningStatusText('delegating', 1, 'advanced', r)).toBe('1 subagent')
+    expect(rowRunningStatusText('stalled', 0, 'simple', r)).toBe(r.statusWorking)
+  })
+
+  it('says nothing for rows that are not running, whatever the count', () => {
+    for (const state of ['idle', 'unread', 'draft', 'needs-input'] as const) {
+      expect(rowRunningStatusText(state, 3, 'advanced', r)).toBeNull()
+    }
+  })
 })

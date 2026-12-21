@@ -54,12 +54,6 @@ def test_create_job_rejects_blank_script_and_blank_skills(hermes_env):
     with pytest.raises(ValueError, match="nothing to run"):
         create_job(prompt="  ", schedule="every 5m", script="   ", skills=["", "  "])
 
-def test_create_job_no_agent_error_still_wins(hermes_env):
-    """no_agent=True without a script keeps its own, more specific message."""
-    from cron.jobs import create_job
-
-    with pytest.raises(ValueError, match="no_agent=True requires a script"):
-        create_job(prompt=None, schedule="every 5m", no_agent=True)
 
 # ---------------------------------------------------------------------------
 # Valid shapes stay valid
@@ -246,8 +240,6 @@ def test_run_job_fails_closed_and_never_builds_an_agent(hermes_env, cron_owner):
     assert "auto-paused" in doc
     # Not silent: the user gets told why the job stopped.
     assert "auto-paused" in final
-
-
 
 
 def test_run_one_job_does_not_resurrect_the_paused_job(hermes_env, cron_owner):

@@ -127,6 +127,7 @@ import { useComposerScope, useComposerSurfaceId } from './scope'
 import { SendTargetHint } from './send-target-hint'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
+import { useStatusBinding } from './status-stack/durable-status'
 import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
 import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
@@ -238,8 +239,13 @@ function ComposerAboveStrip({
 }) {
   return (
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
-      {connection?.notice && (
-        <ComposerConnectionNotice machine={connection.connectionName} message={connection.notice} onRetry={connection.retry} />
+      {connection?.banner && (
+        <ComposerConnectionNotice
+          machine={connection.connectionName}
+          message={connection.banner}
+          onRetry={connection.retry}
+          reconnecting={connection.reconnecting}
+        />
       )}
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
@@ -561,7 +567,8 @@ export function ChatBar({
 
   // Coarse edge: re-renders ChatBar only when the stack shows/hides, NOT on
   // every per-item status mutation or other sessions' churn (see the hook).
-  const statusPresent = useSessionStatusPresence(statusSessionId, busy, queueSessionKey)
+  const statusBinding = useStatusBinding(statusSessionId)
+  const statusPresent = useSessionStatusPresence(statusBinding.displaySessionId, busy, queueSessionKey)
 
   // Publishes contributed micro actions for this session; the status stack
   // renders them as the pill strip at the top of the overlay lane.
@@ -717,6 +724,9 @@ export function ChatBar({
   // only trace). Interrupts that exist to advance the queue (send-now-while-
   // busy) call the raw onCancel and keep draining on settle. Parked entries
   // stay in the panel until resumed, sent, edited, or deleted.
+  // A live voice call's in-flight requests (set once the voice engine below is mounted).
+  const cancelVoicePendingRef = useRef<(() => void) | undefined>(undefined)
+
   const haltRun = useCallback(() => {
     if (sessionLoading) {
       return
@@ -725,6 +735,9 @@ export function ChatBar({
     // Every explicit halt says so once, whether it came from the Stop button or an Escape.
     announceComposer(t.composer.stopAnnouncement)
     parkQueuedPrompts(activeQueueSessionKeyRef.current)
+    // A steer or note the voice still has in flight is cancelled with the run (its refusal never
+    // resubmits it), and its waiting requests are retired.
+    cancelVoicePendingRef.current?.()
 
     return onCancel()
   }, [activeQueueSessionKeyRef, announceComposer, onCancel, sessionLoading, t.composer.stopAnnouncement])
@@ -1420,6 +1433,7 @@ export function ChatBar({
 
   const {
     cancelDictation,
+    cancelVoicePending,
     conversation,
     dictate,
     endConversation,
@@ -1431,6 +1445,8 @@ export function ChatBar({
     voiceStatus
   } = useComposerVoice({
     busy,
+    busyInputMode,
+    requestGateway: requestBusyConfig,
     clearDraft,
     disabled: composerControlsDisabled,
     focusInput,
@@ -1467,6 +1483,7 @@ export function ChatBar({
     sessionHandoff: newSessionDraftAnnouncedFor(activeQueueSessionKey),
     target: scope.target
   })
+  cancelVoicePendingRef.current = cancelVoicePending
 
   // Global Esc-to-cancel when the chat (not the composer input) has focus. A recording
   // dictation owns Escape first; otherwise this is the Stop-button halt (parks the queue).

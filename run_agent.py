@@ -341,9 +341,13 @@ class AIAgent(
                 profile_for_session = None
             # Carry the gateway routing identity: when the gateway SessionStore degraded to JSONL (corrupt
             # state.db) this lazy create is the ONLY durable write, and an identity-less row is unrecoverable.
+            # Read the session's own model and system prompt through session_runtime_view so a lazy
+            # retry mid-voice-turn never stamps the temporary voice route's identity onto the row.
+            from agent.voice_turn_route import session_runtime_view
+            view = session_runtime_view(self)
             row = dict(
-                session_id=self.session_id, source=source, model=self.model,
-                model_config=self._session_row_model_config(), system_prompt=self._cached_system_prompt,
+                session_id=self.session_id, source=source, model=view.model,
+                model_config=self._session_row_model_config(), system_prompt=view._cached_system_prompt,
                 user_id=getattr(self, "_user_id", None), session_key=getattr(self, "_gateway_session_key", None),
                 chat_id=getattr(self, "_chat_id", None), chat_type=getattr(self, "_chat_type", None),
                 thread_id=getattr(self, "_thread_id", None),
@@ -410,8 +414,10 @@ class AIAgent(
         full transition lifecycle instead of a bare reset.
         """
         from agent.prompt_cache_lifecycle import reset_prompt_cache_session, session_totals_lock
+        from agent.turn_usage import flush_pending_moa_usage
 
-        with session_totals_lock(self):  # a keep-alive in flight adds to these under the same lock
+        flush_pending_moa_usage(self, session_id=old_session_id)
+        with session_totals_lock(self):  # a keep-alive or late MoA callback adds under the same lock
             reset_prompt_cache_session(self)  # a fresh session: an old keep-alive miss no longer stops warming
             for counter in (
                 "session_total_tokens", "session_input_tokens", "session_output_tokens", "session_prompt_tokens",
@@ -1052,6 +1058,8 @@ class AIAgent(
         # them.
         client = getattr(self, "client", None)
         if client is not None:
+            from agent.turn_usage import retire_moa_facade
+            retire_moa_facade(self, client, None)
             close_fn(client)
             self.client = None
 

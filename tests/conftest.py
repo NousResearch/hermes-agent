@@ -634,28 +634,51 @@ def _close_leaked_session_dbs():
             pass
 
 
+# ``GatewayRunner._get_executor`` builds ``_UnboundedThreadExecutor(thread_name_prefix="hermes-gateway")``.
+_RUNNER_POOL_STARTER = "hermes-gateway_starter"
+
+
+def _shut_down_quietly(executor) -> None:
+    try:
+        executor.shutdown(wait=False, cancel_futures=True)  # parked workers exit; busy ones finish
+    except Exception:
+        pass  # teardown must never fail a passing test
+
+
 @pytest.fixture(autouse=True)
 def _shut_down_leaked_turn_executors():
-    """Shut down the gateway turn pools a test created but never shut down.
+    """Shut down the per-runner gateway turn pools a test created but never shut down.
 
     Most gateway tests build a runner (``object.__new__(GatewayRunner)`` or ``GatewayRunner(...)``)
     and never call ``_shutdown_executor``. Its ``_UnboundedThreadExecutor`` keeps a starter thread
     blocked on its queue forever (the bound-method target pins the executor, so GC never frees it)
     plus a parked worker per finished item, so every such test left 2+ threads for the rest of the
     worker process. Found by thread scan, not by runner: no import, and it covers every way a test
-    builds one. Executors whose starter predates the test (wider-scoped fixtures) are left alone.
+    builds one.
+
+    Only RUNNER-owned pools (``GatewayRunner._get_executor``'s ``hermes-gateway`` prefix) are shut:
+    a runner pool dies with its runner. Process-wide lazy singletons (``api_server_runs``'
+    ``hermes-api-turn`` pool) outlive any one test and a later test reuses them, so shutting one
+    here poisons it ("cannot schedule new futures after shutdown"); their own fixtures retire them.
+    Thread OBJECTS are snapshotted (not idents, which the OS recycles) so pools started before the
+    test (wider-scoped fixtures) are left alone. ``shutdown`` joins the starter without a timeout,
+    so it runs on a helper thread with a bounded wait: a starter a test wedged cannot hang teardown.
     """
-    before = {thread.ident for thread in threading.enumerate()}
+    before = set(threading.enumerate())
     yield
     for thread in threading.enumerate():
         target = getattr(thread, "_target", None)
-        if thread.ident in before or getattr(target, "__name__", "") != "_start_workers":
+        if (
+            thread in before
+            or thread.name != _RUNNER_POOL_STARTER
+            or getattr(target, "__name__", "") != "_start_workers"
+        ):
             continue
-        executor = getattr(target, "__self__", None)
-        try:
-            executor.shutdown(wait=False, cancel_futures=True)  # parked workers exit; busy ones finish
-        except Exception:
-            pass  # teardown must never fail a passing test
+        stopper = threading.Thread(
+            target=_shut_down_quietly, args=(target.__self__,), name="leaked-turn-pool-shutdown", daemon=True,
+        )
+        stopper.start()
+        stopper.join(timeout=5)
 
 
 @pytest.fixture(autouse=True)

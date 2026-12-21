@@ -37,6 +37,7 @@ from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
+from agent.prompt_cache_clock import record_chat_stream
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
 from agent.wire_projection import project_tool_calls
@@ -776,12 +777,10 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
             api_kwargs.pop("_moa_prepared_request", None)
         return agent.client.chat.completions.create(**api_kwargs)
     request_client = make_client("chat_completion_request")
-    # #93650: keep the bulk wire-format payload out of the SDK's GIL-holding
-    # request transform. No-op unless this really is the OpenAI SDK, so the
-    # MoA facade above and the suite's stand-in clients are unaffected.
+    record_chat_stream(agent, api_kwargs)
+    # #93650: skip the GIL-holding request transform for bulk payloads on the real OpenAI SDK.
     api_kwargs = bypass_chat_sdk_request_transform(api_kwargs, request_client)
     return _chat_completion_capturing_headers(agent, request_client, api_kwargs)
-
 
 
 def should_use_direct_api_call(agent) -> bool:
@@ -2835,6 +2834,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _open_chat_stream(self, stream_kwargs: dict[str, Any]):
         apply_stream_policy(stream_kwargs, self.agent)
+        record_chat_stream(self.agent, stream_kwargs)
         request_client = self._attempt_request_client = self.clients.set_client(
             self.agent._create_request_openai_client(reason="chat_completion_stream_request", api_kwargs=stream_kwargs))
         self.last_chunk_time["t"] = time.time()

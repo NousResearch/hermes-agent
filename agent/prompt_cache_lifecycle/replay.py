@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
+
 #: Wires the warmer can replay a request on.
 WARMABLE_API_MODES = frozenset({"anthropic_messages", "chat_completions"})
 
@@ -77,13 +79,34 @@ _EXTRA_BODY_OUTPUT_CAPS = ("max_tokens", "max_completion_tokens", "max_output_to
 
 def bounded_chat_replay(api_kwargs: dict[str, Any], model: str) -> dict[str, Any]:
     """The Chat Completions keep-alive: the same prompt with the smallest output cap ``model`` accepts
-    (:func:`replay_output_cap`), not streamed, and no ``extra_body`` field that could lift that cap."""
+    (:func:`replay_output_cap`) and no ``extra_body`` field that could lift that cap. The warmer restores
+    negotiated streaming parameters only where changing them affects the cached prefix."""
     kwargs = {k: v for k, v in api_kwargs.items() if k not in ("stream", "stream_options")}
     kwargs["max_completion_tokens" if "max_completion_tokens" in kwargs else "max_tokens"] = replay_output_cap(model)
     extra = kwargs.get("extra_body")
     if isinstance(extra, dict) and any(k in extra for k in _EXTRA_BODY_OUTPUT_CAPS):
         kwargs["extra_body"] = {k: v for k, v in extra.items() if k not in _EXTRA_BODY_OUTPUT_CAPS}
     return kwargs
+
+
+def send_chat_replay(client: Any, kwargs: dict[str, Any], timeout: float) -> Any:
+    """Collect a streamed refresh inside its auxiliary hooks, including the final usage-only chunk.
+    Never retry a rejected stream as a plain request: that can write a different prefix."""
+    if not kwargs.get("stream"):
+        return client.chat.completions.create(**kwargs)
+
+    from agent.auxiliary_client import _ChatStreamAccumulator
+
+    request = bypass_chat_sdk_request_transform(kwargs, client)
+    acc = _ChatStreamAccumulator(model=kwargs["model"], total_ceiling=timeout)
+    provider = None
+    with client.chat.completions.create(**request) as chunks:
+        for chunk in chunks:
+            provider = provider or getattr(chunk, "provider", None)
+            acc.feed(chunk)
+    response = acc.finish()
+    response.provider = provider
+    return response
 
 
 def _sdk_client_types(api_mode: str) -> tuple[type, ...]:

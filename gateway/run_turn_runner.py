@@ -1671,7 +1671,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         shown = getattr(self, "_displaced_agent", None)
         shown = getattr(shown, "_provider_fallback_active", False) is True and (getattr(shown, "provider", None),
             getattr(shown, "model", None)) == (turn_route["runtime"].get("provider"), turn_route["model"])
-        if pending_fallback_notice and not reused_cached_agent and not shown:
+        fresh = not reused_cached_agent or getattr(self, "_agent_origin", None) == "prewarmed"
+        if pending_fallback_notice and fresh and not shown:
             # Reuse the in-agent one-shot notice so the pre-agent provider switch is user-visible too.
             agent._pending_fallback_notice = pending_fallback_notice
         # Set every turn (None clears it): a cached agent must not keep a login failure that resolved.

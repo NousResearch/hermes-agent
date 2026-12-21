@@ -28,8 +28,6 @@ logger = logging.getLogger(__name__)
 _OPEN_DELAY_S = 0.25
 # After a turn: its settlement and any queued follow-up claim first.
 _AFTER_TURN_DELAY_S = 1.0
-# A turn waits at most this long for a prewarm already building its agent, then builds its own.
-_TURN_WAIT_S = 30.0
 _SURFACES = frozenset({"cli", "tui", "gui"})
 _TASKS: dict = {}
 _BUILDING: set = set()  # keys of prewarms past their delay, building or warming
@@ -111,8 +109,11 @@ def _local_chat(authority: Any, ref: Any) -> Any:
     live = authority.sessions.get(ref.session_id)
     if live is None or getattr(live.source, "platform", None) != Platform.LOCAL:
         return None
+    from gateway.session_managed_worker import policy_if_managed
     policy = policy_for_source(authority.runner, live.source)
-    return live if policy is not None and policy.source in _SURFACES else None
+    if policy is None or policy.source not in _SURFACES or policy_if_managed(policy) is not None:
+        return None  # a safe / config-only / managed session executes out of process: nothing to warm here
+    return live
 
 
 def _idle_local(authority: Any, ref: Any) -> Any:
@@ -136,8 +137,9 @@ def schedule_prewarm(authority: Any, ref: Any, *, after_turn: bool = False) -> N
 
 
 async def settle_prewarm(ref: Any) -> None:
-    """Before a turn resolves its agent: drop a prewarm not yet building, or wait (bounded) for one
-    that is, so the turn takes its agent instead of building a second one beside it."""
+    """Before a turn resolves its agent: drop a prewarm not yet building, or wait for one that is (its
+    build is the one the turn would run), so the turn never races a half-prepared agent or has its own
+    cached agent replaced by a late prewarm."""
     key = (getattr(ref, "profile_id", None), getattr(ref, "session_id", None))
     task = _TASKS.get(key)
     if task is None or task.done():
@@ -145,7 +147,7 @@ async def settle_prewarm(ref: Any) -> None:
     if key not in _BUILDING:
         task.cancel()
         return
-    await asyncio.wait({task}, timeout=_TURN_WAIT_S)
+    await asyncio.wait({task})
 
 
 async def _prewarm(authority: Any, ref: Any, delay: float) -> None:

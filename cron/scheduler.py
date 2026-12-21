@@ -2013,6 +2013,15 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
                 "Job '%s': abnormal empty turn (%s) — suppressing explainer for cron delivery",
                 job_id, turn_exit_reason)
             final_response = ""
+    if max_iteration_summary:
+        # Keep the fallback summary deliverable, but make the incomplete turn visible to
+        # cron's failure path so status, streaks, incidents, and notifications are honest.
+        return (
+            f"{CRON_FAILURE_MARKER}\n"
+            f"Cron run reached the iteration limit ({turn_exit_reason or 'max_iterations_reached'}) "
+            "before finishing. Partial fallback summary:\n"
+            f"{final_response}"
+        )
     return final_response
 
 

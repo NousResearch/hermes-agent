@@ -8,7 +8,7 @@ parsing the exit reason independently.
 import pytest
 
 from agent.turn_failure_copy import is_max_iteration_handoff
-from cron.scheduler import _final_response_from_result
+from cron.scheduler import _apply_agent_failure_marker, _final_response_from_result
 
 _HANDOFF = {
     "final_response": "checkpoint: two of three steps done",
@@ -35,7 +35,33 @@ def test_only_a_non_failed_capped_turn_with_a_summary_is_a_handoff(override, exp
     assert is_max_iteration_handoff({**_HANDOFF, **override}) is expected
 
 
+def test_cron_marks_the_handoff_incomplete_while_preserving_the_summary():
+    reply = _final_response_from_result(dict(_HANDOFF), "j", "job", object)
+    assert reply.startswith("[CRON_FAILURE]\n")
+    assert "iteration limit (max_iterations_reached(3/3))" in reply
+    assert _HANDOFF["final_response"] in reply
+    success, error, agent_declared = _apply_agent_failure_marker(
+        {"id": "j", "name": "job"}, True, None, reply
+    )
+    assert success is False
+    assert agent_declared is True
+    assert "iteration limit" in error
+    assert _HANDOFF["final_response"] in error
+
+
+def test_completed_turn_on_the_last_allowed_iteration_stays_successful():
+    completed = {
+        **_HANDOFF,
+        "completed": True,
+        "turn_exit_reason": "max_iterations_reached(3/3)",
+    }
+    reply = _final_response_from_result(completed, "j", "job", object)
+    assert reply == _HANDOFF["final_response"]
+    assert _apply_agent_failure_marker({"id": "j", "name": "job"}, True, None, reply) == (
+        True, None, False
+    )
+
+
 def test_cron_delivers_exactly_the_handoffs_the_predicate_accepts():
-    assert _final_response_from_result(dict(_HANDOFF), "j", "job", object) == _HANDOFF["final_response"]
     with pytest.raises(RuntimeError):
         _final_response_from_result({**_HANDOFF, "failed": True}, "j", "job", object)

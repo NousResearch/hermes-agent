@@ -45,8 +45,11 @@ describe('trackTerminalCwd', () => {
     tracker.probe()
     answers[0]('/moved')
 
-    // The click decides on its own fresh answer; the newer probe records when it lands.
     await expect(click).resolves.toBe('/moved')
+    // The newer probe failing does not block the click's answer from being recorded.
+    answers[1]('')
+    await Promise.resolve()
+    expect(onChange.mock.calls).toEqual([['/moved']])
   })
 
   it('falls back to the OSC cwd only when the cwd was never readable', async () => {

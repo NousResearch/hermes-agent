@@ -117,21 +117,28 @@ describe('terminal file links', () => {
     expect((await linksAt(2)).map(link => link.text)).toEqual(['./a.ts'])
   })
 
-  it('opens nothing when the shell left the cwd a relative link resolved against', async () => {
-    // A quick `cd /other` the throttled probe has not reported yet.
-    const { linksAt } = await terminalWith('./README.md', { liveCwd: async () => '/other' })
-    const [link] = await linksAt(1)
+  it('opens a relative link only while the shell is confirmed in its directory', async () => {
+    const pathKind = vi.mocked(window.hermesDesktop.pathKind!)
 
-    link.activate(new MouseEvent('click', { metaKey: true }), link.text)
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect($previewTabs.get()).toHaveLength(0)
+    for (const [live, opens] of [['/other', false], [null, false], ['/repo', true]] as const) {
+      closeRightRail()
+      const liveCwd = vi.fn(async () => live)
+      const { linksAt } = await terminalWith('./README.md', { liveCwd })
+      const [link] = await linksAt(1)
+      const lookups = pathKind.mock.calls.length
 
-    // A cwd that can't be confirmed right now opens nothing either.
-    const unknown = await terminalWith('./README.md', { liveCwd: async () => null })
-    const [plain] = await unknown.linksAt(1)
-    plain.activate(new MouseEvent('click', { metaKey: true }), plain.text)
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect($previewTabs.get()).toHaveLength(0)
+      link.activate(new MouseEvent('click', { metaKey: true }), link.text)
+      await vi.waitFor(() => expect(liveCwd).toHaveBeenCalled())
+
+      if (opens) {
+        await vi.waitFor(() => expect($previewTabs.get().at(-1)?.target.path).toBe('/repo/README.md'))
+      } else {
+        // Moved (`cd /other` the throttled probe missed) or unconfirmed: no lookup, no preview.
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(pathKind.mock.calls.length).toBe(lookups)
+        expect($previewTabs.get()).toHaveLength(0)
+      }
+    }
   })
 
   it('opens a ⌘-clicked file in the preview and shows a folder; a bare click or an SSH shell opens nothing', async () => {
@@ -144,12 +151,23 @@ describe('terminal file links', () => {
     // Deleted since the hover: the click opens nothing rather than a near-name.
     FILES.delete('/repo/src/app.ts')
     file.activate(new MouseEvent('click', { metaKey: true }), file.text)
+    await vi.waitFor(() => expect(window.hermesDesktop.pathKind).toHaveBeenLastCalledWith('src/app.ts', '/repo'))
     await new Promise(resolve => setTimeout(resolve, 20))
     expect($previewTabs.get()).toHaveLength(0)
     FILES.add('/repo/src/app.ts')
 
     file.activate(new MouseEvent('click', { metaKey: true }), file.text)
     await vi.waitFor(() => expect($previewTabs.get().at(-1)?.target.path).toBe('/repo/src/app.ts'))
+
+    // The preview resolver answered for a different name (it trims and retries): nothing opens.
+    const normalize = vi.mocked(window.hermesDesktop.normalizePreviewTarget)
+    const exact = normalize.getMockImplementation()!
+    normalize.mockImplementationOnce(async (raw, base) => ({ ...(await exact(raw, base))!, path: `${raw}x` }))
+    const shown = $previewTabs.get().length
+    file.activate(new MouseEvent('click', { metaKey: true }), file.text)
+    await vi.waitFor(() => expect(normalize).toHaveBeenCalledTimes(2))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect($previewTabs.get()).toHaveLength(shown)
 
     // The printed path now leads elsewhere (a symlink repointed after hover): the click follows it.
     const pathKind = vi.mocked(window.hermesDesktop.pathKind!)

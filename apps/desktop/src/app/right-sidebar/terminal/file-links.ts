@@ -266,9 +266,10 @@ async function openPrinted(path: string, base: string) {
     return
   }
 
+  // The preview resolver trims and retries names; open it only for this exact file.
   const target = await normalizeOrLocalPreviewTarget(now.path)
 
-  if (target) {
+  if (target?.path === now.path) {
     openPreview(target)
   }
 }

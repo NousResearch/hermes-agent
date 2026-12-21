@@ -11,7 +11,7 @@ const { calls } = vi.hoisted(() => ({
   calls: [] as { method: string; params: Record<string, unknown>; profile: string }[]
 }))
 
-let respond: (profile: string, method: string) => Promise<unknown> = async () => ({})
+let respond: (profile: string, method: string, params?: Record<string, unknown>) => Promise<unknown> = async () => ({})
 
 vi.mock('@/store/gateway', async importActual => ({
   ...(await importActual<Record<string, unknown>>()),
@@ -23,7 +23,7 @@ vi.mock('@/store/gateway', async importActual => ({
   ) => {
     calls.push({ method, params: params ?? {}, profile })
 
-    return respond(profile, method)
+    return respond(profile, method, params)
   }
 }))
 vi.mock('@/lib/haptics', () => ({ triggerHaptic: vi.fn() }))
@@ -74,8 +74,14 @@ beforeEach(() => {
   queryClient.clear()
   $activeGatewayProfile.set('default')
   $gatewayState.set('open')
-  respond = async (_profile, method) =>
-    method === 'vault.sources' ? { sources } : method === 'vault.list' ? { items: [] } : { ok: true }
+  respond = async (_profile, method, params) => {
+    if (method === 'vault.unlock' && !params?.password) {
+      // No manager-app integration: the password-less probe fails and the dialog opens.
+      throw new Error('master password is required')
+    }
+
+    return method === 'vault.sources' ? { sources } : method === 'vault.list' ? { items: [] } : { ok: true }
+  }
 })
 
 afterEach(() => {
@@ -86,12 +92,13 @@ afterEach(() => {
 it('a master-password draft is wiped on a profile switch and never submitted to the new owner', async () => {
   mount()
   fireEvent.click(await screen.findByRole('button', { name: 'Unlock' }))
-  fireEvent.change(screen.getByPlaceholderText('Master password'), { target: { value: 'password-for-A' } })
+  fireEvent.change(await screen.findByPlaceholderText('Master password'), { target: { value: 'password-for-A' } })
 
   act(() => $activeGatewayProfile.set('other-profile'))
 
   await waitFor(() => expect(screen.queryByPlaceholderText('Master password')).toBeNull())
-  expect(calls.filter(c => c.method === 'vault.unlock')).toHaveLength(0)
+  // Only the password-less probe went out; no master password was ever sent.
+  expect(calls.filter(c => c.method === 'vault.unlock' && 'password' in c.params)).toHaveLength(0)
   // Reads for the new owner target the new profile, not the old one.
   await waitFor(() => expect(calls.some(c => c.profile === 'other-profile' && c.method === 'vault.list')).toBe(true))
 })
@@ -166,4 +173,30 @@ it('vault.add secrets never enter the mutation cache', async () => {
         .map(m => m.state.variables)
     )
   ).not.toContain('fixture-retained-password')
+})
+
+it('a manager that authenticates through its own app unlocks without the master-password dialog', async () => {
+  respond = async (_profile, method) =>
+    method === 'vault.sources' ? { sources } : method === 'vault.list' ? { items: [] } : { name: 'onepassword', unlocked: true }
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Unlock' }))
+
+  await waitFor(() => expect(calls.filter(c => c.method === 'vault.unlock')).toHaveLength(1))
+  expect(calls.find(c => c.method === 'vault.unlock')!.params).not.toHaveProperty('password')
+  expect(screen.queryByPlaceholderText('Master password')).toBeNull()
+})
+
+it('a refusal from the manager app is reported, never answered with a master-password dialog', async () => {
+  respond = async (_profile, method) =>
+    method === 'vault.sources'
+      ? { sources }
+      : method === 'vault.list'
+        ? { items: [] }
+        : { error: 'Approve Hermes in the 1Password app', name: 'onepassword', unlocked: false }
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Unlock' }))
+
+  await waitFor(() => expect(calls.filter(c => c.method === 'vault.unlock')).toHaveLength(1))
+  await act(async () => {})
+  expect(screen.queryByPlaceholderText('Master password')).toBeNull()
 })

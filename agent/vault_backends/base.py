@@ -26,6 +26,12 @@ class UnlockRequired(Exception):
         self.backend = backend
 
 
+class ManagerApprovalPending(RuntimeError):
+    """The manager authenticates through its own desktop app (1Password app integration), and that app's
+    approval was not given: it timed out, was dismissed, or the app is locked. A Hermes master-password
+    prompt cannot help (the CLI ignores it in that mode), so surfaces report this instead of prompting."""
+
+
 class LoginBackend(ABC):
     name: str                # config key: local | onepassword | bitwarden
     display_name: str        # user-facing
@@ -37,6 +43,12 @@ class LoginBackend(ABC):
 
     def is_unlocked(self) -> bool:
         return True
+
+    def try_unlock_without_prompt(self) -> bool:
+        """Unlock via the manager's own auth (e.g. a desktop-app integration) without asking Hermes'
+        master-password prompt. True when the backend is now unlocked; False means prompt as usual.
+        Raises ``ManagerApprovalPending`` when the manager's app owns auth but did not approve."""
+        return False
 
     def fill_context(self) -> AbstractContextManager:
         """Optional profile-exclusive context, entered after the origin pre-check: covers the in-context

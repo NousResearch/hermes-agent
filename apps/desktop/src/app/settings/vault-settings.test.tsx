@@ -368,7 +368,7 @@ describe('VaultSettings', () => {
       }
     ]
 
-    requestGateway.mockImplementation(async (method: string) => {
+    requestGateway.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
       if (method === 'vault.list') {
         // A locked manager lists nothing; an external item has no delete affordance once it shows.
         const items = [{ ...LOGIN_ITEM, id: 'op:xyz', label: 'GitHub via 1Password', backend: 'onepassword' }]
@@ -381,6 +381,11 @@ describe('VaultSettings', () => {
       }
 
       if (method === 'vault.unlock') {
+        // No manager-app integration here: the password-less probe fails and the dialog opens.
+        if (!params?.password) {
+          throw new Error('master password is required')
+        }
+
         sources[0] = { ...sources[0], unlocked: true }
 
         return { unlocked: true }

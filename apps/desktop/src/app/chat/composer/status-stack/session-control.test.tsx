@@ -41,6 +41,7 @@ import {
   $gatewayState,
   $selectedStoredSessionId,
   $sessionResumeRequest,
+  $sessions,
   forgetSessionOwnerHintsForSession,
   requestSessionResume,
   setSelectedStoredSessionId,
@@ -162,6 +163,7 @@ describe('ComposerStatusStack session-control UI', () => {
     vi.clearAllMocks()
     $gatewayState.set('open')
     $goalDialogDrafts.set({})
+    $sessions.set([])
     $selectedStoredSessionId.set(null)
     $goalsBySession.set({})
     $sessionControlBySession.set({})
@@ -953,5 +955,23 @@ describe('ComposerStatusStack session-control UI', () => {
         text: 'Docs updated'
       })
     )
+  })
+
+  it('keeps the open editor through compression and drops it once the owner reports the goal cleared', () => {
+    $selectedStoredSessionId.set('tip-1')
+    $sessionControlBySession.set({ 'rt-1': mockEntry() })
+    render(stackAt('rt-1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox')
+    fireEvent.change(editor, { target: { value: 'Unsaved wording' } })
+
+    // The sessions list learns this chat is a compression tip of lineage root-1: same dialog, same text.
+    act(() => $sessions.set([{ _lineage_root_id: 'root-1', id: 'tip-1' } as never]))
+    expect(screen.getByRole('textbox')).toBe(editor)
+    expect(editor.value).toBe('Unsaved wording')
+
+    act(() => $sessionControlBySession.set({ 'rt-1': mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) }))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect($goalDialogDrafts.get()).toEqual({})
   })
 })

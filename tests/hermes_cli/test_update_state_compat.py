@@ -1221,6 +1221,64 @@ def test_merge_config_checked_on_branch_switch_detached_and_fork_sync(profile_en
     assert branch_err.value.stop_class == "state_compat_unverified" and not armed
 
 
+@pytest.mark.parametrize("argv", [
+    ["update", "--check-state-compat"],
+    ["-p", "work", "update", "--check-state-compat"],
+    ["update", "--branch", "main", "--check-state-compat"],
+])
+@pytest.mark.parametrize(("current", "has_pending"), [(True, True), (False, False), (False, True)])
+def test_check_state_compat_skips_launch_completion_and_lazy_sync(tmp_path, monkeypatch, argv, current, has_pending):
+    import pm
+
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / ".git").mkdir()
+    (root / "pyproject.toml").write_text("[project]\nname='example'\n", encoding="utf-8")
+    (root / "install-stamp.json").write_text(json.dumps({"updateMechanism": "self"}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.delenv("HERMES_SUPERVISED_CHILD", raising=False)
+    monkeypatch.delenv("HERMES_S6_SUPERVISED_CHILD", raising=False)
+    pending = venv_sync.arm_completion(root) if has_pending else venv_sync.completion_pending_path(root)
+
+    monkeypatch.setattr(venv_sync, "_launch_venv_is_current", lambda _r: pytest.fail("probed venv currency"))
+    monkeypatch.setattr(venv_sync, "_finish_source_update", lambda *a, **k: pytest.fail("ran _finish_source_update"))
+    monkeypatch.setattr(pm, "venv_is_current", lambda **_kw: current)
+    monkeypatch.setattr(pm, "sync_venv", lambda *a, **k: pytest.fail("ran sync_venv"))
+
+    assert venv_sync.prepare_launch(root, argv) is None
+    assert pending.is_file() is has_pending
+
+
+def test_check_state_compat_escape_is_narrow_and_skips_adoption(tmp_path, monkeypatch):
+    from hermes_cli import post_update
+
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / ".git").mkdir()
+    (root / "pyproject.toml").write_text("[project]\nname='example'\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+
+    adopted, probed = [], []
+    monkeypatch.setattr(post_update, "step_adopt_blessed_checkout", lambda r: adopted.append(r))
+    monkeypatch.setattr(venv_sync, "_launch_venv_is_current", lambda r: probed.append(r) or True)
+    monkeypatch.setattr(venv_sync, "_finish_source_update", lambda *a, **k: None)
+
+    assert venv_sync.prepare_launch(root, ["update", "--check-state-compat"]) is None
+    assert adopted == [] and probed == []
+
+    # `--check`, tokens after `--`, and other subcommands still enter prepare_launch.
+    (root / "install-stamp.json").write_text(json.dumps({"updateMechanism": "self"}), encoding="utf-8")
+    monkeypatch.setattr("hermes_cli._launchers.resolve_store_python", lambda *_a, **_k: Path(sys.executable))
+    for non_probe in (["update", "--check"], ["update", "--", "--check-state-compat"], ["chat", "--check-state-compat"]):
+        probed.clear()
+        venv_sync.prepare_launch(root, non_probe)
+        assert len(probed) == 1, non_probe
+
+
 def test_branch_update_pins_checked_commit_against_concurrent_ref_move(profile_env, tmp_path, monkeypatch):
     origin = _init_repo(tmp_path / "origin")
     _write_compat_tree(origin, schema_version=35, features=STATE_FEATURES)

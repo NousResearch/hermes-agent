@@ -238,6 +238,13 @@ def test_policy_judges_the_coerced_args_the_handler_receives(list_probe, monkeyp
 
 _TYPO = "model: [unterminated\n"
 _MCP_TOOLS = "mcp_servers:\n  gh:\n    command: gh-mcp\n    tools:\n      include: [list_issues]\n"
+# A fuller stock layout: quoted args, a trailing and a full-line comment naming tools, a block scalar.
+_MCP_STOCK = (
+    "---\napprovals:\n  mode: manual\nagent:\n  system_prompt: |\n    Use tools: sparingly, don't [guess.\n"
+    "mcp_servers:\n  gh:\n    command: npx  # tools: see below\n    args: [\"-y\", \"@scope/gh-mcp\"]\n"
+    "    # tools: only the read ones\n    tools:\n      include: [list_issues]\n"
+    "tools:\n  tool_search:\n    enabled: auto\n"
+)
 
 
 @pytest.mark.parametrize(("config_text", "allowed"), [
@@ -255,6 +262,16 @@ _MCP_TOOLS = "mcp_servers:\n  gh:\n    command: gh-mcp\n    tools:\n      includ
     (f"policy: &p {{tools: {{{_TOOL}: deny}}}}\napprovals:\n  <<: *p\n" + _TYPO, False),  # merge key
     (f"\"approvals.tools\": {{{_TOOL}: deny}}\n" + _TYPO, False),                  # dotted
     ("approvals:\n  deny: ['rm *']\n" + _MCP_TOOLS + _TYPO, False),               # deny rules
+    # #173731 Astra: shapes the line view cannot settle stay fail-closed, as on base.
+    (f"approvals:\n  ? tools\n  :\n    {_TOOL}: deny\n" + _TYPO, False),           # explicit key, colon apart
+    (f"\"appr\\x6fvals\":\n  tools:\n    {_TOOL}: deny\n" + _TYPO, False),         # escaped parent key
+    (f"{{approvals: {{\ntools: {{{_TOOL}: deny}}}}}}\n" + _TYPO, False),             # flow over lines
+    (f"{{a: 1,\nb: 2, approvals: {{tools: {{{_TOOL}: deny}}}}}}\n" + _TYPO, False),  # ...past a plain key
+    (f"approvals:\n  note: \"abc\nx: 1\"\n  tools:\n    {_TOOL}: deny\n" + _TYPO, False),  # quoted over lines
+    (f"  approvals:\n    tools:\n      {_TOOL}: deny\n" + _TYPO, False),           # indented root
+    (f"approvals:\r\n  tools:\r\n    {_TOOL}: deny\r\n" + _TYPO, False),           # CRLF
+    # ...while ordinary MCP and Tool Search layouts keep running.
+    (_MCP_STOCK + _TYPO, True),
 ])
 def test_broken_config_fails_closed_only_when_it_could_declare_a_tool_policy(probe, monkeypatch, config_text, allowed):
     import hermes_yaml

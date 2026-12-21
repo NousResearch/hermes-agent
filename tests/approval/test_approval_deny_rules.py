@@ -440,6 +440,32 @@ class TestDenyRulesSurviveUnreadableConfig:
         for result in self._verdict("ls -la"):
             assert result["approved"] is False and result["user_deny"] is True
 
+    @pytest.mark.parametrize("text", (
+        "approvals:\n  ? tools\n  :\n    terminal: deny\n",        # explicit key, colon on its own line
+        '"appr\\x6fvals":\n  tools:\n    terminal: deny\n',        # escaped parent key
+        '"appr\\u006fvals":\n  tools:\n    terminal: deny\n',
+        "{approvals: {\ntools: {terminal: deny}}}\n",              # flow collection over lines
+        "{a: 1,\nb: 2, approvals: {tools: {terminal: deny}}}\n",   # ...whose next line reads as a plain key
+        'approvals:\n  note: "abc\nx: 1"\n  tools:\n    terminal: deny\n',  # quoted scalar over lines
+        "  approvals:\n    tools:\n      terminal: deny\n",        # indented root
+        "x: 1\u2028approvals:\u2028  tools:\u2028    terminal: deny\n",  # a YAML 1.1 line break
+    ))
+    def test_unparseable_config_with_uncertain_tool_rules_still_blocks(self, config_file, text):
+        """#173731 Astra: every ``tools`` key base blocked on that the line view cannot place outside
+        ``approvals`` still blocks both terminal guards."""
+        config_file.write_text(text + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    def test_unparseable_config_with_a_full_stock_layout_stays_usable(self, config_file):
+        config_file.write_text(
+            "---\napprovals:\n  mode: manual\nagent:\n  system_prompt: |\n    Use tools: sparingly, don't [guess.\n"
+            "mcp_servers:\n  gh:\n    command: npx  # tools: see below\n    args: [\"-y\", \"@scope/gh-mcp\"]\n"
+            "    # tools: only the read ones\n    tools:\n      include: [list_issues]\n"
+            "tools:\n  tool_search:\n    enabled: auto\n" + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is True
+
     def test_non_file_backend_cannot_rule_out_rules(self, config_file, monkeypatch):
         """A local file is not the user layer of a non-file backend, so its text proves nothing."""
         config_file.write_text("display:\n  skin: default\n" + self.TYPO, encoding="utf-8")

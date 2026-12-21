@@ -395,38 +395,77 @@ def _get_approval_config() -> dict:
 # failure leaves only the raw text, and a false hit costs a block until the file is fixed. Escaped
 # double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key followed by a comment are missed.
 _DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?deny["']?\s*:""")
-# The same for ``tools``, also a stock top-level key (Tool Search) and an MCP server's include list: it
-# counts only where it could sit in the ``approvals`` mapping (:func:`_may_declare_tool_rules`).
+# The same for ``tools``, also a stock top-level key (Tool Search) and an MCP server's include list: a hit
+# is cleared only when it provably sits under another top-level key (:func:`_may_declare_tool_rules`).
 _TOOLS_KEY_RE = re.compile(r"""(?<![\w-])["']?tools["']?\s*:""")
-# A plain block-mapping ``approvals:`` key line: its value is exactly the more-indented lines below it.
-_APPROVALS_BLOCK_KEY_RE = re.compile(r"""( *)["']?approvals["']?[ \t]*:[ \t]*(?:#.*)?""")
-# An alias or merge key, which pulls in content from elsewhere in the file.
-_ALIAS_RE = re.compile(r"""(?:^|[\s\[{,:-])\*[^\s\[\]{},]|<<\s*:""")
+# Every YAML line break (1.1 included), so the line view below is the parser's.
+_LINE_BREAK_RE = re.compile(r"\r\n?|[\x85\u2028\u2029]")
+# A plain top-level mapping key: unquoted or simply quoted, no escapes, tags, ``?`` or anchors.
+_TOP_KEY_RE = re.compile(r"""(["']?)([A-Za-z0-9_.-]+)\1[ \t]*:(?=[ \t]|$)""")
+# A quoted scalar starting where a scalar can start (``Bob's`` is no quote); single-line only.
+_QUOTED_SCALAR_RE = re.compile(r"""(?<![^\s\[{,:])(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*(?:''[^']*)*')""")
+_STRAY_QUOTE_RE = re.compile(r"""(?<![^\s\[{,:])["']""")
+_COMMENT_RE = re.compile(r"(?:^|(?<=\s))#.*")
+# An anchor, which lets an alias or merge key elsewhere graft this content under ``approvals``.
+_ANCHOR_RE = re.compile(r"(?<![^\s\[{,:])&[^\s\[\]{},&]")
+_BLOCK_SCALAR_RE = re.compile(r"(?:^\s*(?:-\s+)?|:\s+)[|>][-+0-9]*\s*$")
 
 
 def _may_declare_tool_rules(text: str) -> bool:
-    """Whether raw config text could declare ``approvals.tools``: a ``tools`` key, alias or merge key
-    inside a block ``approvals:`` mapping (blank, comment and tab-indented lines included), or a ``tools``
-    key anywhere once ``approvals`` appears in any other shape (flow, anchor, inline value, dotted key,
-    comment). A ``tools`` key in a file that never names ``approvals`` cannot be one. One pass over the
-    lines, and never true without a ``tools`` key, so it only narrows what that key alone would block."""
-    if "approvals" not in text or _TOOLS_KEY_RE.search(text) is None:
+    """Whether raw config text could declare ``approvals.tools``. Every ``tools`` key the plain key check
+    finds counts unless the line view proves it belongs to another top-level key (``tools:`` itself for Tool
+    Search, ``mcp_servers:`` for an MCP server's list); comment lines and block-scalar text are no keys.
+    Anything the line view cannot settle counts: a key split from its colon (``? tools`` / ``:``), a
+    top-level key that is not a plain name (escaped ``"appr\\x6fvals"``, tagged, explicit ``?``, a root
+    indented under nothing), a name containing ``approvals``, and every line after a tab indent, an open
+    flow collection or an unclosed quote; an anchor anywhere counts every hit. Never true without a hit,
+    so it only narrows what the ``tools`` key alone blocked. One pass over the lines."""
+    text = _LINE_BREAK_RE.sub("\n", text)
+    hits = list(_TOOLS_KEY_RE.finditer(text))
+    if not hits:
         return False
-    block_indent: int | None = None
-    for line in text.splitlines():
+    if any("\n" in hit.group() for hit in hits):
+        return True
+    hit_lines, line_no, pos = set(), 0, 0
+    for hit in hits:
+        line_no += text.count("\n", pos, hit.start())
+        pos = hit.start()
+        hit_lines.add(line_no)
+    uncertain = False
+    top_key: str | None = None
+    scalar_indent: int | None = None
+    anchored = False
+    for index, line in enumerate(text.split("\n")):
         body = line.lstrip(" ")
-        if block_indent is not None:
-            if not body or body[0] == "#" or body[0].isspace() or len(line) - len(body) > block_indent:
-                if _TOOLS_KEY_RE.search(line) or _ALIAS_RE.search(line):
-                    return True
-                continue
-            block_indent = None
-        if "approvals" in line:
-            key = _APPROVALS_BLOCK_KEY_RE.fullmatch(line)
-            if key is None:
-                return True
-            block_indent = len(key.group(1))
-    return False
+        indent = len(line) - len(body)
+        if scalar_indent is not None:
+            if not body.strip() or indent > scalar_indent:
+                continue  # block-scalar text: a string, never a key
+            scalar_indent = None
+        if not body.strip() or body[0] == "#":
+            continue
+        if body[0].isspace():
+            uncertain = True  # a tab (or other) indent: the nesting is unknown from here on
+        if indent == 0 and not uncertain:
+            key = _TOP_KEY_RE.match(line)
+            top_key = key.group(2).lower() if key else None
+        if index in hit_lines and (uncertain or top_key is None or "approvals" in top_key):
+            return True
+        bare = _QUOTED_SCALAR_RE.sub('""', line)
+        if _STRAY_QUOTE_RE.search(_COMMENT_RE.sub("", bare.replace('""', ""))):
+            uncertain = True  # a quoted scalar continues on later lines
+        bare = _COMMENT_RE.sub("", bare)
+        anchored = anchored or _ANCHOR_RE.search(bare) is not None
+        depth = 0
+        for ch in bare:
+            depth += (ch in "[{") - (ch in "]}")
+            if depth < 0:
+                break
+        if depth:
+            uncertain = True  # a flow collection spans lines
+        if _BLOCK_SCALAR_RE.search(bare):
+            scalar_indent = indent
+    return anchored
 
 
 def _deny_rules_unverifiable(config) -> bool:

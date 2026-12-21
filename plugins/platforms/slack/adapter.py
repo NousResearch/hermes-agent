@@ -57,7 +57,8 @@ from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt,
     SendResult, SUPPORTED_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, _TEXT_INJECT_EXTENSIONS,
     is_host_excluded_by_no_proxy, resolve_proxy_url, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
-    cache_document_from_bytes_async, cache_video_from_bytes_async, read_httpx_body_with_limit,
+    cache_document_from_bytes_async, cache_video_from_bytes_async, get_inbound_media_max_bytes,
+    read_httpx_body_with_limit,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 
@@ -940,6 +941,15 @@ _SLACK_EXT_TO_AUDIO_MIME = {
 
 
 _SLACK_MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+
+
+def _slack_attachment_limit(kind: str) -> int:
+    """Byte limit for one inbound file of ``kind``: ``gateway.max_inbound_media_bytes`` (``0`` = no
+    cap), and for documents also Slack's 20 MB bot upload cap."""
+    media_cap = max(0, get_inbound_media_max_bytes())
+    if kind != "document":
+        return media_cap
+    return min(media_cap, _SLACK_MAX_DOCUMENT_BYTES) if media_cap else _SLACK_MAX_DOCUMENT_BYTES
 
 
 def _resolve_slack_audio_ext(file_obj: dict[str, Any], mimetype: str) -> str:
@@ -4895,7 +4905,13 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         self, kind: str, f: dict[str, Any], url: str, mimetype: str, team_id: str
     ) -> Optional[tuple[str, str, str]]:
         """Download+cache one inbound file; ``(cached_path, media_type, text_injection)``
-        or None when skipped (oversized/unknown-size document)."""
+        or None when its reported size is over the limit (unknown size: documents only) — skipped
+        before the download opens; a missing or understated size is still capped while streaming."""
+        size, limit = f.get("size"), _slack_attachment_limit(kind)
+        known = isinstance(size, int) and not isinstance(size, bool) and size >= 0
+        if (kind == "document" and not size) or (known and limit and size > limit):
+            logger.warning("[Slack] Skipping %s over the %s-byte limit (size: %s)", kind, limit, size)
+            return None
         if kind == "image":
             ext = "." + mimetype.split("/")[-1].split(";")[0]
             if ext not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
@@ -4931,11 +4947,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not ext and mimetype:
             mime_to_ext = {v: k for k, v in SUPPORTED_DOCUMENT_TYPES.items()}
             ext = mime_to_ext.get(mimetype, "")
-        # Any extension accepted (authorization is the gate); Slack bot upload cap is 20 MB.
-        file_size = f.get("size", 0)
-        if not file_size or file_size > _SLACK_MAX_DOCUMENT_BYTES:
-            logger.warning("[Slack] Document too large or unknown size: %s", file_size)
-            return None
         raw_bytes = await self._download_slack_file_bytes(url, team_id=team_id)
         cached_path = await cache_document_from_bytes_async(
             raw_bytes, original_filename or f"document{ext or '.bin'}")
@@ -4978,9 +4989,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             kind = self._slack_file_kind(f, mimetype)
             try:
                 cached = await self._cache_slack_file(kind, f, url, mimetype, team_id)
-                if cached is None:  # skipped by the document size gate
+                if cached is None:  # skipped by the size gate
                     notices.append(skipped_attachment_notice(
-                        "Slack", attachment_label(f), f.get("size"), _SLACK_MAX_DOCUMENT_BYTES, mimetype))
+                        "Slack", attachment_label(f), f.get("size"), _slack_attachment_limit(kind), mimetype))
                     continue
                 cached_path, media_type, injection = cached
                 if not_senders(i, f):  # forwarded, or shared from another member: path note only
@@ -6163,8 +6174,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 if not mimetype.startswith("image/") or not url:
                     continue
                 try:
-                    cached_path, media_type, _ = await self._cache_slack_file(
-                        "image", f, url, mimetype, team_id)
+                    cached = await self._cache_slack_file("image", f, url, mimetype, team_id)
+                    if cached is None:  # over the size limit; the root's text marker remains
+                        continue
+                    cached_path, media_type, _ = cached
                     media_urls.append(cached_path)
                     media_types.append(media_type)
                 except Exception as exc:

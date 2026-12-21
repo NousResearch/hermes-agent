@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gateway.config import PlatformConfig
-from tests.gateway.test_slack import SlackAdapter
+from tests.gateway.test_slack import SlackAdapter, _slack_mod
 
 
 @pytest.fixture()
@@ -58,3 +58,33 @@ async def test_a_failed_attachments_name_carries_no_reference(adapter):
     msg_event = adapter.handle_message.call_args[0][0]
     assert "Slack attachment access failed" in msg_event.text
     assert "@file:" not in msg_event.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mimetype, name, size, downloaded", [
+    ("image/png", "big.png", 4096, False),
+    ("video/mp4", "clip.mp4", 4096, False),
+    ("application/pdf", "doc.pdf", 4096, False),  # under Slack's 20 MB, over the media cap
+    ("image/png", "edge.png", 1024, True),
+])
+async def test_file_over_the_media_cap_is_skipped_before_download_and_named(
+        adapter, monkeypatch, mimetype, name, size, downloaded):
+    """``gateway.max_inbound_media_bytes`` gates every Slack file kind on its reported size before
+    the download opens, and the turn names the skipped file and the limit that applied."""
+    monkeypatch.setattr(_slack_mod, "get_inbound_media_max_bytes", lambda: 1024)
+    event = {
+        "text": "see attached", "user": "U_USER", "channel": "D123", "channel_type": "im",
+        "ts": "1234567890.000003", "blocks": [], "attachments": [],
+        "files": [{"mimetype": mimetype, "name": name, "size": size,
+                   "url_private_download": f"https://files.slack.com/{name}"}],
+    }
+    with patch.object(adapter, "_download_slack_file_bytes", new_callable=AsyncMock,
+                      return_value=b"x" * size) as dl, \
+            patch.object(adapter, "_download_slack_file", new_callable=AsyncMock,
+                         return_value="/cache/edge.png") as dl_media:
+        await adapter._handle_slack_message(event)
+
+    assert (dl.called or dl_media.called) is downloaded
+    text = adapter.handle_message.call_args[0][0].text
+    assert (f"{name} (4.0 KB, {mimetype}) was not downloaded: it is over the 1.0 KB attachment limit"
+            in text) is not downloaded

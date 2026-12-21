@@ -436,6 +436,7 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
   // scrubbed line: React escapes it. The backend never cuts the line, so it wraps in full; a very
   // long one scrolls inside a bounded box, and every argument stays reachable without hover.
   const launch = target.launch && !phase.resolved ? target.launch : null
+  const mark = target.state === 'initiated' ? 'waiting' : phase.mark
 
   return (
     <>
@@ -443,20 +444,21 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
         action={verb === 'none' ? undefined : ACTIONS[verb]}
         connector={{ name: server, title: displayServer }}
         cue={rowCue}
-        mark={phase.mark}
-        markLabel={MARK_LABEL[phase.mark](t.connectors)}
-      />
-      {launch ? (
-        <p
-          className="-mt-1 max-h-40 overflow-y-auto break-all whitespace-pre-wrap pl-[3.375rem] font-mono text-[0.6875rem] leading-4 text-(--ui-text-tertiary)"
-          data-slot="mcp-launch-target"
-        >
-          {LAUNCH_LINE[launch.kind](copy, launch.target)}
-          {launch.previous_target ? <span className="block">{copy.launchPrevious(launch.previous_target)}</span> : null}
-          {launch.cwd ? <span className="block">{copy.launchCwd(launch.cwd)}</span> : null}
-          {launch.env?.length ? <span className="block">{copy.launchEnv(launch.env.join(', '))}</span> : null}
-        </p>
-      ) : null}
+        mark={mark}
+        markLabel={MARK_LABEL[mark](t.connectors)}
+      >
+        {launch ? (
+          <p
+            className="max-h-40 overflow-y-auto break-all whitespace-pre-wrap pl-[2.125rem] font-mono text-[0.6875rem] leading-4 text-(--ui-text-tertiary)"
+            data-slot="mcp-launch-target"
+          >
+            {LAUNCH_LINE[launch.kind](copy, launch.target)}
+            {launch.previous_target ? <span className="block">{copy.launchPrevious(launch.previous_target)}</span> : null}
+            {launch.cwd ? <span className="block">{copy.launchCwd(launch.cwd)}</span> : null}
+            {launch.env?.length ? <span className="block">{copy.launchEnv(launch.env.join(', '))}</span> : null}
+          </p>
+        ) : null}
+      </ConnectorRow>
       <SetupFormDialog
         copy={{
           cancel: t.connectors.setupCancel,

@@ -29,6 +29,8 @@ export interface ConnectorRowAction {
 export interface ConnectorRowProps {
   /** Absent once the row is resolved: there is nothing left to offer. */
   action?: ConnectorRowAction
+  /** Optional secondary detail line kept inside the row so sibling dividers and padding stay intact. */
+  children?: ReactNode
   connector: ConnectorLogoSubject
   /** The one quiet line after the name; the waiting row's "in your browser" cue. */
   cue?: string
@@ -64,7 +66,7 @@ export function ConnectorCard({ children, title }: { children: ReactNode; title:
   )
 }
 
-export function ConnectorRow({ action, connector, cue, mark, markLabel }: ConnectorRowProps) {
+export function ConnectorRow({ action, children, connector, cue, mark, markLabel }: ConnectorRowProps) {
   // The mark and the cue are one live region, so a row that flips is announced instead of only seen.
   // The cue often repeats the mark's own word; then it is said once.
   const announcement = cue && cue !== markLabel ? `${markLabel}. ${cue}` : markLabel
@@ -99,6 +101,7 @@ export function ConnectorRow({ action, connector, cue, mark, markLabel }: Connec
               <>
                 <PixelIcon className="size-4 shrink-0 text-ds-success" name="check" />
                 <span>{markLabel}</span>
+                {cue && cue !== markLabel ? <span className="sr-only">. {cue}</span> : null}
               </>
             ) : (
               announcement
@@ -120,6 +123,7 @@ export function ConnectorRow({ action, connector, cue, mark, markLabel }: Connec
           ) : null}
         </span>
       </div>
+      {children}
     </div>
   )
 }

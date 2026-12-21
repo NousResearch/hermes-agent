@@ -351,4 +351,34 @@ describe('the MCP setup card', () => {
     )
     expect(screen.getByText('Set up Linear')).toBeTruthy()
   })
+
+  it('keeps the waiting mark on initiated MCP rows, keeps launch details inside the row, and announces discoveryError on confirmed rows', () => {
+    setConnectionRequest({
+      ...REQUEST,
+      targets: [
+        {
+          ...LINEAR,
+          connectUrl: 'https://linear.app/oauth',
+          launch: { cwd: null, env: [], kind: 'remote', target: 'https://mcp.linear.app/sse' },
+          state: 'initiated'
+        },
+        {
+          ...LINEAR,
+          discoveryError: 'tools/list timed out',
+          name: 'github',
+          state: 'connected'
+        }
+      ]
+    })
+    const { container } = renderTool()
+
+    const linearRow = container.querySelector('[data-connector-row="linear"]')!
+    expect(linearRow.querySelector('[data-slot="mcp-launch-target"]')).toBeTruthy()
+    expect(linearRow.querySelector('svg.animate-spin')).toBeTruthy()
+    expect(linearRow.querySelector('[role="status"]')?.textContent).toBe('Waiting for your browser…')
+
+    const githubRow = container.querySelector('[data-connector-row="github"]')!
+    expect(githubRow.querySelector('[role="status"]')?.textContent).toContain('Connected')
+    expect(githubRow.querySelector('[role="status"]')?.textContent).toContain('Authorized. Tools unavailable.')
+  })
 })

@@ -317,4 +317,12 @@ describe('the catalog install card', () => {
       ...respondedWith([{ env: null, name: 'nvidia-broadcast', status: 'approved' }])
     )
   })
+
+  it('hides the redundant per-row Skip button on a single-item card while keeping footer Not now', () => {
+    openCard({ ...PAYLOAD, targets: [NVIDIA_APP] })
+
+    expect(row('nvidia-app').getByRole('button', { name: 'Install' })).toBeTruthy()
+    expect(row('nvidia-app').queryByRole('button', { name: 'Skip' })).toBeNull()
+    expect(screen.getByRole('button', { name: en.connectors.skip })).toBeTruthy()
+  })
 })

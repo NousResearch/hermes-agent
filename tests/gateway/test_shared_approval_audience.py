@@ -306,3 +306,46 @@ def test_turn_runner_passes_the_audience_to_the_card_and_the_text_fallback(card_
         assert adapter.texts == []
     else:
         assert len(adapter.texts) == 1 and AUDIENCE in adapter.texts[0]
+
+
+@pytest.mark.parametrize("keeps_always", [True, False], ids=["default", "shared_chat_always-off"])
+def test_turn_runner_teams_card_shows_the_audience_and_the_shared_chat_choices(keeps_always, monkeypatch):
+    """End to end through Teams' own renderer, which builds its Adaptive Card from the prompt fields
+    and never reads the shared text: the pinned audience line and the shared chat's choice set both land."""
+    import sys
+    from unittest.mock import patch
+
+    from gateway import run_turn_runner_approval_settle
+    from gateway.run_turn_runner import TurnRunner
+    from tests.gateway.test_teams import TeamsAdapter, _make_config  # installs the Teams SDK stand-in
+
+    _write_approvals(approvers=[], **({} if keeps_always else {"shared_chat_always": False}))
+    monkeypatch.setattr(run_turn_runner_approval_settle, "register_timeout_notice", lambda *_a, **_k: None)
+    entry = _pending("sess-teams", allow_permanent=keeps_always)
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    adapter._app, adapter._send_card = object(), AsyncMock()
+    texts, buttons = [], []
+    module = sys.modules[TeamsAdapter.__module__]
+    loop = asyncio.new_event_loop()
+    turn = object.__new__(TurnRunner)
+    turn._ctx = SimpleNamespace(_status_adapter=adapter, _status_chat_id="19:group@thread.v2", session_key="sess-teams",
+                                _status_thread_metadata=None, _run_still_current=lambda: True)
+
+    def schedule(coro, _message):
+        done = concurrent.futures.Future()
+        done.set_result(loop.run_until_complete(coro))
+        return done
+    turn._schedule = schedule
+    turn._close_native_stream_boundary = lambda *_a, **_k: True
+    try:
+        with patch.object(module, "ExecuteAction", lambda **kw: buttons.append(kw) or kw), \
+                patch.object(module, "TextBlock", lambda text="", **kw: texts.append(text) or text):
+            turn._render_approval_sync({"command": "rm -rf build", "description": "recursive delete",
+                                        "request_id": entry.data["request_id"], "allow_permanent": keeps_always})
+    finally:
+        loop.close()
+
+    assert adapter._send_card.await_count == 1
+    assert AUDIENCE in texts
+    offered = [b["data"]["hermes_action"] for b in buttons]
+    assert ("approve_always" in offered) is keeps_always and "approve_once" in offered and "deny" in offered

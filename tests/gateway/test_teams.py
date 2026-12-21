@@ -1638,3 +1638,48 @@ async def test_shortened_card_preview_says_where_the_full_command_is():
         await adapter.send_exec_approval(chat_id="c1", command="echo " + "C" * 5000, session_key="s1")
     card_text = " ".join(texts)
     assert "Preview shortened" in card_text and "5005" in card_text
+
+
+_AUDIENCE = "Who can answer: Alice, a listed approver or an admin."
+
+
+async def _teams_card(**kwargs):
+    """The text blocks and button actions of the Adaptive Card ``send_exec_approval`` builds."""
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    adapter._app, adapter._send_card = object(), AsyncMock()
+    texts, buttons = [], []
+    module = sys.modules[TeamsAdapter.__module__]
+    with patch.object(module, "ExecuteAction", lambda **kw: buttons.append(kw) or kw), \
+            patch.object(module, "TextBlock", lambda text="", **kw: texts.append(text) or text):
+        result = await adapter.send_exec_approval(chat_id="c1", command="rm -rf build", session_key="s1",
+                                                  description="recursive delete", **kwargs)
+    assert result.success
+    return texts, [b["data"]["hermes_action"] for b in buttons]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("allow_permanent", "actions"), [
+    (True, ["approve_once", "approve_session", "approve_always", "deny"]),
+    # approvals.shared_chat_always: false in a shared chat withholds Always; the line still shows.
+    (False, ["approve_once", "approve_session", "deny"]),
+])
+async def test_shared_chat_card_names_who_can_answer_after_the_deadline(allow_permanent, actions):
+    """Teams builds its Adaptive Card from the prompt fields, not ``prompt.text``: the audience line
+    must still reach it, after the deadline as on every other card, with the shared-chat choice set."""
+    from gateway.platforms.base_exec_approval import approval_timeout_seconds, format_approval_deadline_line
+
+    texts, offered = await _teams_card(audience=_AUDIENCE, allow_permanent=allow_permanent)
+    assert offered == actions
+    deadline = format_approval_deadline_line(approval_timeout_seconds())
+    assert texts.count(_AUDIENCE) == 1 and texts.index(_AUDIENCE) == texts.index(deadline) + 1
+    # Negative control: a direct or default chat (no audience) gets no extra line.
+    plain, _ = await _teams_card(allow_permanent=allow_permanent)
+    assert plain == [t for t in texts if t != _AUDIENCE]
+
+
+@pytest.mark.anyio
+async def test_smart_denied_card_keeps_the_audience_before_the_smart_deny_line():
+    texts, _ = await _teams_card(audience=_AUDIENCE, smart_denied=True)
+    # The smart-deny line stays last, right after the audience, as in the shared text.
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    assert texts[-2:] == [_AUDIENCE, adapter._EA_SMART_DENY_LINE.strip()]

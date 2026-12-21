@@ -52,17 +52,16 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       await expect(nav).toBeVisible()
       await nav.getByRole('button', { name: 'Hermes Market', exact: true }).tap()
       await expect(page).toHaveURL(/#\/capabilities/)
+      const market = page.locator('[data-capabilities-v2]')
+      await expect(market.getByRole('heading', { name: 'Hermes Market', exact: true })).toBeVisible()
 
       if (compact) {
-        // Picking Market closes the chat sheet. The loading frame has a workspace menu
-        // until Market's sticky bar takes over, and both frames say “Hermes Market”.
+        // Picking Market closes the compact sheet; the settled Market page's compact nav reopens it.
         await expect(nav).toBeHidden()
         await page.locator('[data-slot="compact-nav-toggle"]').filter({ visible: true }).tap()
       }
 
       await expect(nav).toBeVisible()
-      const market = page.locator('[data-capabilities-v2]')
-      await expect(market.getByRole('heading', { name: 'Hermes Market', exact: true })).toBeVisible()
       await nav.getByRole('button', { name: 'Chats', exact: true }).tap()
       await expect(composer(page)).toBeVisible()
       const sidebar = page.locator('.portal-sidebar')

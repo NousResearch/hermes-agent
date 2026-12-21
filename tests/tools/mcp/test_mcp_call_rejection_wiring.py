@@ -95,7 +95,7 @@ async def _record_then_raise(status: int, *, rpc_body: bool) -> None:
     raise (_RpcError("insufficient scope") if rpc_body else _OpaqueError("Server returned an error response"))
 
 
-def _wire_tool_call(monkeypatch, attempts: list) -> None:
+def _wire_tool_call(monkeypatch, attempts: list, *, write: bool = False) -> None:
     """The real tools/call handler and _dispatch; each attempt runs the next scripted coroutine."""
     @asynccontextmanager
     async def _noop_scope(*_args, **_kwargs):
@@ -111,8 +111,8 @@ def _wire_tool_call(monkeypatch, attempts: list) -> None:
     monkeypatch.setattr(handlers, "_tool_call_scope", _noop_scope)
     monkeypatch.setattr(handlers, "_track_inflight_rpc", _noop_scope)
     monkeypatch.setattr(handlers, "_call_tool_racing_stdio_death", _call_tool)
-    monkeypatch.setattr(handlers, "classify_retry_safety",
-                        lambda *_a, **_k: handlers.RetrySafety.SAFE_READ_ONLY)
+    safety = handlers.RetrySafety.UNSAFE_NO_REPLAY if write else handlers.RetrySafety.SAFE_READ_ONLY
+    monkeypatch.setattr(handlers, "classify_retry_safety", lambda *_a, **_k: safety)
     monkeypatch.setattr(handlers, "_lookup_reconnectable_server", lambda *_a, **_k: server)
     monkeypatch.setattr(handlers._loop, "_signal_reconnect_and_wait", lambda *_a, **_k: True)
     monkeypatch.setattr(mcp_models, "_bump_server_error", lambda name: None)
@@ -189,3 +189,56 @@ def test_an_oauth_retry_failure_is_not_handed_to_the_session_recoverer(monkeypat
     _wire_tool_call(monkeypatch, [_auth_401, _refused, _third])
     payload = json.loads(handlers._make_tool_handler("quota", "search", 5.0)({}))
     assert payload.get("http_status") == 403 and sent == ["retry"]
+
+
+class _ConnectionClosed(Exception):
+    """What the SDK raises when a request's stream ends without a response (no HTTP status)."""
+
+    error = SimpleNamespace(code=-32000)
+
+
+async def _lost() -> None:
+    raise _ConnectionClosed("SSE stream ended without a response")
+
+
+async def _ts_session_gate() -> None:
+    """Same -32000 code, but the server answered: HTTP 400 is recorded."""
+    request = httpx.Request("POST", "https://mcp.example.com/mcp",
+                            json={"jsonrpc": "2.0", "id": 3, "method": "tools/call"})
+    await _make_http_rejection_recorder({})(httpx.Response(400, request=request, content=b'{"error": "bad"}'))
+    raise _ConnectionClosed("Bad Request: No valid session ID provided")
+
+
+@pytest.mark.parametrize(("write", "retry", "expected"), [
+    (True, _lost, {"outcome_uncertain": True}),
+    (False, _lost, {"outcome_uncertain": None}),
+    (True, _ts_session_gate, {"outcome_uncertain": None, "http_status": 400}),
+    (True, lambda: _record_then_raise(403, rpc_body=False), {"outcome_uncertain": None, "http_status": 403}),
+    (True, lambda: _record_then_raise(503, rpc_body=True), {"outcome_uncertain": None, "http_status": 503}),
+], ids=["write-lost", "read-lost", "write-ts-gate-400", "write-403", "write-503-json-rpc"])
+def test_a_write_whose_recovery_retry_loses_its_answer_is_uncertain(monkeypatch, run_inline, write, retry,
+                                                                    expected) -> None:
+    """OAuth recovered and the retry went out, but its answer was lost: for a write the outcome is
+    unknown (outcome_uncertain) and the call is not sent a third time. A recorded HTTP status is the
+    server's answer and keeps its class; a read reports the lost answer as an ordinary failure."""
+    _oauth_recovers(monkeypatch)
+    sent: list[str] = []
+
+    async def _retry():
+        sent.append("retry")
+        await retry()
+
+    async def _third():
+        sent.append("third")
+    _wire_tool_call(monkeypatch, [_auth_401, _retry, _third], write=write)
+    payload = json.loads(handlers._make_tool_handler("quota", "search", 5.0)({}))
+    assert {k: payload.get(k) for k in expected} == expected
+    assert sent == ["retry"] and "error" in payload
+
+
+def test_a_write_lost_on_its_first_attempt_keeps_the_ordinary_failure(monkeypatch, run_inline) -> None:
+    """Scope: only a recovery's retry is reported uncertain here; a first attempt that loses its answer
+    keeps today's error (no recovery ran, nothing was re-sent)."""
+    _wire_tool_call(monkeypatch, [_lost], write=True)
+    payload = json.loads(handlers._make_tool_handler("quota", "search", 5.0)({}))
+    assert payload.get("outcome_uncertain") is None and "SSE stream ended" in payload["error"]

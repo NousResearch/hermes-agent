@@ -899,11 +899,17 @@ function useTileMenuRow(storedSessionId: string): {
 
   const subscribe = useCallback((onChange: () => void) => {
     const offSessions = $sessions.listen(onChange)
+    const offCron = $cronSessions.listen(onChange)
+    const offMessaging = $messagingSessions.listen(onChange)
+    const offUnlisted = $unlistedSessionOwnerRows.listen(onChange)
     const offTree = $projectTree.listen(onChange)
     const offTiles = $sessionTiles.listen(onChange)
 
     return () => {
       offSessions()
+      offCron()
+      offMessaging()
+      offUnlisted()
       offTree()
       offTiles()
     }
@@ -918,7 +924,7 @@ function useTileMenuRow(storedSessionId: string): {
     // The tab's owner, resolved the way the pane's own RPCs are: without it the
     // menu's project submenu reads the ambient (local) connection's projects,
     // which is empty for a session owned by a remote machine.
-    const ownerRoute = tileOwnerRoute($sessionTiles.get(), ownerLookupSessionRows(), storedSessionId)
+    const ownerRoute = tileOwnerRoute($sessionTiles.get(), stored ? [stored] : [], storedSessionId)
 
     const key = [
       pinId,

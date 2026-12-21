@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { $sessions, _resetSessionOwnerHintsForTests } from '@/store/session'
+import { $projectTree } from '@/store/projects'
+import { $messagingSessions, $sessions, _resetSessionOwnerHintsForTests } from '@/store/session'
 import { $sessionTiles, type SessionTile } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -56,5 +57,32 @@ describe('useSessionTabActions owner route', () => {
     const { result } = renderHook(() => useSessionTabActions(tab('s1')))
 
     expect(result.current.ownerRoute).toBeUndefined()
+  })
+
+  it('picks up the owner of a row that arrives after mount in a secondary list', () => {
+    const { result } = renderHook(() => useSessionTabActions(tab('s1')))
+
+    expect(result.current.ownerRoute).toBeUndefined()
+
+    act(() => {
+      $messagingSessions.set([row({ connection_id: 'remote-b', id: 's1', profile: 'research' })])
+    })
+
+    expect(result.current.ownerRoute).toEqual({ connectionId: 'remote-b', profile: 'research' })
+    act(() => $messagingSessions.set([]))
+  })
+
+  it('resolves the owner of a row that only exists in the project tree', () => {
+    $projectTree.set([
+      {
+        previewSessions: [row({ connection_id: 'remote-b', id: 's1', profile: 'research' })],
+        repos: []
+      } as never
+    ])
+
+    const { result } = renderHook(() => useSessionTabActions(tab('s1')))
+
+    expect(result.current.ownerRoute).toEqual({ connectionId: 'remote-b', profile: 'research' })
+    $projectTree.set([])
   })
 })

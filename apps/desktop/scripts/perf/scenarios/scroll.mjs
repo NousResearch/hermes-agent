@@ -11,7 +11,7 @@
 //   node scripts/perf/run.mjs scroll --spawn [--turns 80] [--steps 24]
 
 import { SELECTORS, sleep } from '../lib/cdp.mjs'
-import { percentile } from '../lib/stats.mjs'
+import { median, percentile } from '../lib/stats.mjs'
 
 const COMPOSER_COMPONENTS = ['ChatBar', 'PortalComposer', 'ComposerStatusStack', 'ClassicComposerBody']
 
@@ -182,13 +182,25 @@ export default {
         throw new Error(`scroll timing pass failed: ${timing.error}`)
       }
 
-      // Pass 2: attribution (render counter ON).
-      const attr = JSON.parse(await cdp.eval(SWEEP(steps, true)))
+      // Pass 2: attribution (render counter ON). Take the median of 3 short
+      // sweeps so an unrelated periodic background poll landing inside one
+      // sweep cannot inflate scroll_renders while real scroll regressions hit
+      // every sweep.
+      const attrSteps = Math.min(steps, 12)
+      const sweeps = []
 
-      if (attr.error) {
-        throw new Error(`scroll attribution pass failed: ${attr.error}`)
+      for (let i = 0; i < 3; i++) {
+        const sample = JSON.parse(await cdp.eval(SWEEP(attrSteps, true)))
+
+        if (sample.error) {
+          throw new Error(`scroll attribution pass failed: ${sample.error}`)
+        }
+
+        sweeps.push(sample)
       }
 
+      const sortedByRenders = [...sweeps].sort((a, b) => a.totalRenders - b.totalRenders)
+      const medianSweep = sortedByRenders[1]
       const round = n => Math.round(n * 10) / 10
       const maxLongtask = timing.longtasks.length ? Math.max(...timing.longtasks) : 0
 
@@ -199,17 +211,17 @@ export default {
           slow_frames_33: timing.frames.filter(f => f > 33).length,
           longtasks_n: timing.longtasks.length,
           longtask_max_ms: round(maxLongtask),
-          scroll_commits: attr.commits,
-          scroll_renders: attr.totalRenders,
-          scroll_wasted_renders: attr.wastedRenders,
-          scroll_mounts: attr.totalMounts,
-          composer_renders: attr.composerRenders
+          scroll_commits: Math.round(median(sweeps.map(s => s.commits))),
+          scroll_renders: Math.round(median(sweeps.map(s => s.totalRenders))),
+          scroll_wasted_renders: Math.round(median(sweeps.map(s => s.wastedRenders))),
+          scroll_mounts: Math.round(median(sweeps.map(s => s.totalMounts))),
+          composer_renders: Math.round(median(sweeps.map(s => s.composerRenders)))
         },
         detail: {
           frames: timing.frames.length,
           maxScroll: timing.maxScroll,
           sweepRange: timing.sweepRange,
-          top: attr.top,
+          top: medianSweep.top,
           turns
         }
       }

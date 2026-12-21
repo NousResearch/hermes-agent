@@ -514,17 +514,17 @@ def get_inbound_media_max_bytes() -> int:
 
 def validate_inbound_media_size(
     size: int, *, media_type: str = "media", max_bytes: Optional[int] = None) -> None:
-    """Raise ``ValueError`` if an inbound payload exceeds the cap (``max_bytes`` of ``0``
+    """Raise ``ValueError`` if an inbound payload exceeds the cap (``max_bytes`` of ``0`` or below
     disables it; pass it explicitly to resolve the limit once across an incremental read)."""
     limit = get_inbound_media_max_bytes() if max_bytes is None else max_bytes
-    if limit and size > limit:
+    if limit > 0 and size > limit:
         raise ValueError(f"Inbound {media_type} payload is too large ({size} bytes > {limit} bytes)")
 
 
-async def read_httpx_body_with_limit(response, *, media_type: str, body=None) -> bytes:
-    """Read an httpx streaming body (aiohttp: ``body=resp.content.iter_chunked(n)``) under the media
-    cap: reject an oversized ``Content-Length`` early, then re-check the running total per chunk."""
-    max_bytes = get_inbound_media_max_bytes()
+async def read_httpx_body_with_limit(response, *, media_type: str, body=None, max_bytes: Optional[int] = None) -> bytes:
+    """Read an httpx streaming body (aiohttp: ``body=resp.content.iter_chunked(n)``) under ``max_bytes``
+    (default: the media cap): reject an oversized ``Content-Length`` early, then re-check per chunk."""
+    max_bytes = get_inbound_media_max_bytes() if max_bytes is None else max_bytes
     content_length = response.headers.get("content-length")
     if content_length:
         try:

@@ -135,12 +135,18 @@ TASK_FIRST_CLAUSE = (
     "actually asked for. "
 )
 
-PLAIN_INTRO_NOTE = (
-    "[System note: This is the user's very first message ever. "
-    + TASK_FIRST_CLAUSE
-    + "What this note asks: briefly introduce yourself and mention that /help shows "
-    "available commands, in one or two sentences.]"
-)
+
+def _plain_intro_note(slash_commands: bool = True) -> str:
+    # A spoken surface has no slash commands to point at.
+    help_clause = " and mention that /help shows available commands" if slash_commands else ""
+    return (
+        "[System note: This is the user's very first message ever. "
+        + TASK_FIRST_CLAUSE
+        + "What this note asks: briefly introduce yourself" + help_clause + ", in one or two sentences.]"
+    )
+
+
+PLAIN_INTRO_NOTE = _plain_intro_note()
 
 
 def first_contact_turn_note(
@@ -150,6 +156,7 @@ def first_contact_turn_note(
     session_history_empty: bool,
     install_has_prior_sessions: bool,
     onboarding_run_active: bool = False,
+    slash_commands: bool = True,
 ) -> Optional[str]:
     """Return a one-shot sidecar note for the install's first-ever message.
 
@@ -159,6 +166,7 @@ def first_contact_turn_note(
     return the plain intro note. Returns ``None`` when this is not the first
     contact (non-empty session history or prior sessions exist on the install).
     ``onboarding_run_active``: the chat is running first-run onboarding, whose opening replaces this note.
+    ``slash_commands``: False on a spoken surface (live voice), which drops the /help mention.
     """
     if not session_history_empty or install_has_prior_sessions or onboarding_run_active:
         return None
@@ -168,25 +176,26 @@ def first_contact_turn_note(
             and not is_seen(config, PROFILE_BUILD_FLAG)
         ):
             mark_seen(config_path, PROFILE_BUILD_FLAG)
-            return profile_build_directive().strip()
-        return PLAIN_INTRO_NOTE
+            return profile_build_directive(slash_commands=slash_commands).strip()
+        return _plain_intro_note(slash_commands)
     except Exception as e:
         logger.debug("first_contact_turn_note failed, using plain intro: %s", e)
-        return PLAIN_INTRO_NOTE
+        return _plain_intro_note(slash_commands)
 
 
-def profile_build_directive() -> str:
+def profile_build_directive(*, slash_commands: bool = True) -> str:
     """System-note directive appended to the very first message ever.
 
     Short opt-in profile-build flow persisting to the user-profile memory store;
     phrased so the agent ASKS before any lookup and never silently reads
-    connected accounts.
+    connected accounts. ``slash_commands=False`` drops the /help mention (spoken surface).
     """
+    help_clause = " (mention /help shows commands)" if slash_commands else ""
     return (
         "\n\n"
         "[System note: This is the user's very first message ever. " + TASK_FIRST_CLAUSE
-        + "What this note asks: after a one-sentence introduction (mention /help "
-        "shows commands), OFFER — do not assume — to build a short profile of them so you can be more useful, and "
+        + "What this note asks: after a one-sentence introduction" + help_clause
+        + ", OFFER — do not assume — to build a short profile of them so you can be more useful, and "
         "explain they can decline or do it later. If and ONLY IF they accept:\n"
         "  1. Ask for whatever they're comfortable sharing (name, what they do, how they like you to work). "
         "Volunteered facts come first.\n"

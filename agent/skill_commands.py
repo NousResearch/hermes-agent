@@ -296,6 +296,8 @@ def _build_skill_message(
     setup_note = _setup_note(loaded_skill)
     if setup_note:
         parts += ["", f"[Skill setup note: {setup_note}]"]
+    if skipped := loaded_skill.get("env_passthrough_skipped"):
+        parts += ["", f"[Skill environment note: {skipped}]"]
     supporting = _supporting_files(loaded_skill, skill_dir)
     if supporting and skill_dir:
         try:

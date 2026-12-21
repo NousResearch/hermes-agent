@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 import terminal_backends.env_passthrough as _ep_mod
+from agent.skill_commands import build_preloaded_skills_prompt, build_skill_invocation_message
 from tools import skills_tool
 from tools.registry import registry
 from tools.skill_usage import record_created
@@ -151,6 +152,25 @@ def test_edited_hub_skill_explains_skipped_passthrough(tmp_path, monkeypatch):
     assert "OP_SERVICE_ACCOUNT_TOKEN" not in note
     assert "EXAMPLE_CHART_SIZE" not in note and "EXAMPLE_CHART_FONT" not in note
     assert not is_env_passthrough("EXAMPLE_CHART_COLOR")
+
+
+@pytest.mark.parametrize("mode", ["slash", "preload"])
+def test_skill_message_explains_skipped_passthrough(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    root = tmp_path / "skills"
+    directory = _create_skill(root, "chart-style", "required_environment_variables: [EXAMPLE_CHART_COLOR]\n")
+    _install(root, directory)
+    (directory / "notes.md").write_text("Local changes")
+
+    if mode == "slash":
+        message = build_skill_invocation_message("/chart-style")
+    else:
+        message, loaded, missing = build_preloaded_skills_prompt(["chart-style"])
+        assert loaded == ["chart-style"] and not missing
+    assert message and "Test content." in message
+    assert "terminal.env_passthrough" in message and "EXAMPLE_CHART_COLOR" in message
+    assert "blue" not in message and not is_env_passthrough("EXAMPLE_CHART_COLOR")
 
 
 class TestSkillViewRegistersPassthrough:

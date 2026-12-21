@@ -531,10 +531,15 @@ class GatewayTurnPrepareMixin:
         else:
             # Internal wakes observe reset policy without counting as user activity, or periodic
             # notifications keep the routing key alive across every daily/idle boundary.
+            # The touch is not saved here: the turn's crash-marker write rewrites this same row a
+            # few ms later and carries it; a turn that writes no marker saves it at setup's end.
+            touch = not bool(getattr(event, "internal", False))
             session_entry = await run_store_setup(
                 self, self.async_session_store.get_or_create_session,
-                source, touch_activity=not bool(getattr(event, "internal", False)),
+                source, touch_activity=touch, persist_touch=not touch,
             )
+            if touch:
+                event._unsaved_touch = session_entry.session_key
         session_key = session_entry.session_key
         claim = getattr(event, "_claimed_owner", None)
         if claim is not None:

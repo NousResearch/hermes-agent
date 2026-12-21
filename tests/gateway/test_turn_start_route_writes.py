@@ -1,0 +1,91 @@
+"""Invariant: a turn's session resolve does not commit the route row on its own when the turn's crash
+marker rewrites that same row moments later. The marker write carries resolve's activity touch, so
+the row is written once before the agent runs; a turn that writes no marker still persists the touch
+before the agent runs.
+
+Real ``GatewayRunner`` and real SQLite session store; only the agent run is stubbed.
+"""
+import asyncio
+import json
+from datetime import timedelta
+
+import pytest
+
+from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.base import BasePlatformAdapter, SendResult
+from gateway.platforms.event import MessageEvent, MessageType
+from gateway.run import GatewayRunner, _AGENT_PENDING_SENTINEL
+from gateway.session import SessionSource
+from persistence.sqlite.gateway.routing import SQLiteRoutingRepository
+
+
+class _Adapter(BasePlatformAdapter):
+    def __init__(self):
+        super().__init__(PlatformConfig(enabled=True, token="x"), Platform.TELEGRAM)
+
+    @property
+    def name(self):
+        return "telegram"
+
+    async def connect(self, *, is_reconnect=False):
+        return True
+
+    async def disconnect(self):
+        pass
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        return SendResult(success=True)
+
+    async def get_chat_info(self, chat_id):
+        return {"id": chat_id, "type": "private"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("private_reply", [False, True])
+async def test_turn_start_writes_the_route_row_once_with_the_touch(monkeypatch, private_reply):
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "u1")
+    runner = GatewayRunner(config=GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="x")}))
+    adapter = _Adapter()
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="c1", chat_type="dm", user_id="u1", user_name="tester")
+    event = MessageEvent(text="hello", message_type=MessageType.TEXT, source=source, message_id="m1")
+    store = runner.session_store
+    entry = store.get_or_create_session(source)  # an existing chat
+    key = entry.session_key
+    with store._lock:
+        store._entries[key].updated_at -= timedelta(hours=2)
+        stale = store._entries[key].updated_at
+    store._save_entry(key)
+
+    writes = []
+    real_upsert = SQLiteRoutingRepository.upsert_routing_entry
+
+    def upsert(self, session_key, entry_json, *, routing_scope=""):
+        if session_key == key:
+            writes.append(json.loads(entry_json))
+        return real_upsert(self, session_key, entry_json, routing_scope=routing_scope)
+
+    monkeypatch.setattr(SQLiteRoutingRepository, "upsert_routing_entry", upsert)
+    monkeypatch.setattr(GatewayRunner, "_reply_is_private", lambda self, ev: private_reply)
+    at_agent = {}
+
+    async def _run_agent(**_kwargs):
+        rows = store._routing_persistence.routing.load_routing_entries(routing_scope=store._routing_scope())
+        at_agent["row"], at_agent["writes"] = json.loads(rows[key]), list(writes)
+        return {"final_response": "answer", "messages": [], "api_calls": 1}
+
+    runner._run_agent = _run_agent
+    runner._session_state(key).turn.agent = _AGENT_PENDING_SENTINEL
+    generation = runner._begin_session_run_generation(key)
+    try:
+        await asyncio.wait_for(runner._handle_message_with_agent(event, source, key, generation), 30)
+    except Exception:
+        pass  # post-run bookkeeping on the stub result is not under test
+    assert at_agent, "the agent never ran"
+    # The touch is durable before the agent runs, marker or not.
+    assert at_agent["row"]["updated_at"] > stale.isoformat()
+    if private_reply:
+        assert not at_agent["row"].get("active_turn_token")
+    else:
+        # Every route write before the agent carries the turn's crash marker: none is a touch-only commit.
+        assert at_agent["writes"] and all(w.get("active_turn_token") for w in at_agent["writes"])

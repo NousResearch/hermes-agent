@@ -1035,10 +1035,13 @@ class SessionStore(
 
     def get_or_create_session(
         self, source: SessionSource, force_new: bool = False, touch_activity: bool = True,
+        persist_touch: bool = True,
     ) -> SessionEntry:
         """Single-flight session lookup/create per routing key: overlapping calls for one key (even
         concurrent ``force_new``) share the owner's result so only one transition and SQLite row is
-        created. ``touch_activity=False`` (internal events) preserves the user-activity clock."""
+        created. ``touch_activity=False`` (internal events) preserves the user-activity clock.
+        ``persist_touch=False`` applies a plain activity touch in memory only: the caller's next
+        write of this route (a turn's crash marker) carries it, or the caller saves it."""
         if detached_route_of(source):
             from gateway.session_detached import detached_entry
             return detached_entry(self, source)
@@ -1063,7 +1066,7 @@ class SessionStore(
 
         try:
             slot.result = self._get_or_create_session_impl(
-                source, force_new=force_new, touch_activity=touch_activity,
+                source, force_new=force_new, touch_activity=touch_activity, persist_touch=persist_touch,
             )
             return slot.result
         except BaseException as exc:
@@ -1076,6 +1079,7 @@ class SessionStore(
 
     def _get_or_create_session_impl(
         self, source: SessionSource, force_new: bool = False, touch_activity: bool = True,
+        persist_touch: bool = True,
     ) -> SessionEntry:
         """One routing transition for the single-flight owner. All blocking I/O (SQLite SELECTs,
         index rewrite + fsync, recovery queries) runs *outside* ``self._lock``, which protects
@@ -1114,6 +1118,8 @@ class SessionStore(
             )
         # Phase 2 (lock): apply the decisions to _entries.
         decision = self._apply_route_checks(session_key, checks, force_new, touch_activity, now, source)
+        if decision.metadata_only_save and not persist_touch:
+            decision.needs_save = decision.metadata_only_save = False
 
         # Phase 3 (no lock): recovery + create + save + DB ops.
         if decision.restore_owner is not None:

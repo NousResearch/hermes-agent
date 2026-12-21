@@ -155,6 +155,16 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
     a person's message is never dropped silently; a /stop or /new answers for itself."""
     turn_trace_begin("inbound")  # the turn's own task: the trace rides into the agent run
     event._setup_ended = False
+    try:
+        result = await _run_preagent_setup(runner, event, source, quick_key, run_generation)
+    except BaseException:
+        await save_unsaved_touch(runner, event, wait=False)
+        raise
+    await save_unsaved_touch(runner, event, wait=not event._setup_ended)
+    return result
+
+
+async def _run_preagent_setup(runner, event, source, quick_key: str, run_generation: int) -> tuple[Optional[tuple], Any]:
     session_entry = None
     try:
         async with preagent_setup_guard(runner, quick_key):
@@ -288,9 +298,31 @@ async def mark_durable_active_turn(
             delattr(event, "_gateway_marker_cancel")
     if token:
         event._gateway_active_turn_token = token
+        if getattr(event, "_unsaved_touch", None) == session_key:
+            event._unsaved_touch = None  # the marker row carried resolve's activity touch
         return True
     drop_turn_marker_attrs(event)
     return False
+
+
+async def save_unsaved_touch(runner: Any, event: Any, *, wait: bool) -> None:
+    """Persist resolve's activity touch when no crash marker carried it (no marker, or setup ended
+    first): the same single-row save resolve used to make. ``wait=False`` (setup ended by a timeout
+    or Stop) saves in a tracked background task, so a wedged store never holds the turn's unwind."""
+    key = getattr(event, "_unsaved_touch", None)
+    if not key:
+        return
+    event._unsaved_touch = None
+
+    async def _save() -> None:
+        try:
+            await run_store_setup(runner, runner.async_session_store._save_entry, key)
+        except Exception as exc:
+            logger.warning("Could not persist the activity touch for %s: %s", key, exc)
+    if wait:
+        await _save()
+    else:
+        runner._retain_background_task(asyncio.ensure_future(_save()))
 
 
 # Bound how long /stop, /new, and turn finalizers wait on a tracked durable CAS cleanup task

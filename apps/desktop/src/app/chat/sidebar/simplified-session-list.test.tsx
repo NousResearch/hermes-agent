@@ -343,22 +343,22 @@ describe('active running indicators (HADESK-284)', () => {
 
     expect(bgRow.querySelector('.arc-border.arc-row')).toBeNull()
     expect(bgRow.querySelector('.portal-row-mark[data-state="background"] [data-glyph="orbit"]')).not.toBeNull()
-    expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Running')
+    expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Working')
 
     // A running row's accessible name repeats its status label; a waiting one says what every
     // status dot says.
     expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
-    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Running' })).toBeTruthy()
+    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Working' })).toBeTruthy()
 
     act(() => setInterfaceMode('advanced'))
     expect(waitRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
       'Needs input'
     )
     expect(bgRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
-      'Background job'
+      'Working'
     )
     expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
-    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Background job' })).toBeTruthy()
+    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Working' })).toBeTruthy()
   })
 
   it('names a delegating row by the count its status label shows', () => {
@@ -509,7 +509,7 @@ describe('active running indicators (HADESK-284)', () => {
       expect(screen.queryByRole('tooltip')).toBeNull()
 
       // Keyboard focus opens with zero delay and sets aria-describedby.
-      const rowButton = within(delegatedRow).getByRole('button', { name: 'Refactor auth middleware, Working' })
+      const rowButton = within(delegatedRow).getByRole('button', { name: 'Refactor auth middleware, 1 subagent' })
       fireEvent.focus(rowButton)
       const focusedPopover = screen.getByRole('tooltip')
       expect(rowButton.getAttribute('aria-describedby')).toBe(focusedPopover.id)
@@ -602,7 +602,7 @@ describe('active running indicators (HADESK-284)', () => {
           el.textContent?.includes(`Chat ${id}`)
         )!
 
-        return { row, rowButton: within(row).getByRole('button', { name: `Chat ${id}, Working` }) }
+        return { row, rowButton: within(row).getByRole('button', { name: new RegExp(`^Chat ${id}, \\d+ running$`) }) }
       }
 
       return { controls, rowOf }

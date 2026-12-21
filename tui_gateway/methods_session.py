@@ -95,7 +95,7 @@ def _cwd_info(session: dict, cwd: str, branch=None) -> dict:
         return _session_info(agent, session)
     return {"cwd": cwd, "branch": git_probe.branch(cwd) if branch is None else branch,
             "project": _project_info_for_cwd(cwd), "lazy": True,
-            "desktop_contract": DESKTOP_BACKEND_CONTRACT}
+            "stored_session_id": str(session.get("session_key") or ""), "desktop_contract": DESKTOP_BACKEND_CONTRACT}
 
 
 def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=None, persistence=None) -> dict:
@@ -267,7 +267,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
                         **({"messages_omitted": True} if copy_parent_history
                            else {"messages": _history_to_messages(history, profile_home=session.get("profile_home"))}),
                         "info": {**_lazy_info_route(session, override), "tools": {}, "skills": {}, "cwd": session["cwd"], "branch": git_probe.branch(session["cwd"]),
-                                 "project": _project_info_for_cwd(session["cwd"]), "lazy": True,
+                                 "project": _project_info_for_cwd(session["cwd"]), "lazy": True, "stored_session_id": session["session_key"],
                                  "desktop_contract": DESKTOP_BACKEND_CONTRACT,
                                  "profile_name": _response_profile_name(profile)}})
                 # The session was closed between the original create and the retry —
@@ -377,7 +377,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
         "session_id": sid, "stored_session_id": key, "message_count": len(messages),
         **({"messages_omitted": True} if copy_parent_history else {"messages": messages}),
         "info": {**_lazy_info_route(_sessions[sid], override), "tools": {}, "skills": {}, "cwd": cwd, "branch": git_probe.branch(cwd),
-                 "project": _project_info_for_cwd(cwd), "lazy": True, "desktop_contract": DESKTOP_BACKEND_CONTRACT,
+                 "project": _project_info_for_cwd(cwd), "lazy": True, "stored_session_id": key, "desktop_contract": DESKTOP_BACKEND_CONTRACT,
                  "profile_name": _response_profile_name(profile)}})
 
 
@@ -567,7 +567,7 @@ class _Resume:
 
     def info(self, cwd: str, overrides: dict) -> dict:
         return _lazy_resume_info(cwd, model=(overrides.get("model_override") or {}).get("model") or "",
-                                 provider=overrides.get("provider_override") or "", profile=self.profile)
+                                 provider=overrides.get("provider_override") or "", profile=self.profile, stored_session_id=self.target)
 
     def child_history(self, repair: bool) -> list:
         """The child's OWN conversation (no ancestors), row ids included."""
@@ -619,11 +619,11 @@ def _resume_live_unpersisted(ctx: _Resume, live_sid: str, live: dict) -> dict:
     messages = ctx.messages(live.get("history") or [])  # count the wire, as every other resume path does
     # The chat's own pick, not the profile default: a warm reattach that reported `_resolve_model()` flipped the
     # Desktop picker on every reload while the session was still live, and back once it had been dropped.
-    model, provider = _live_session_identity(live)
+    model, provider, stored_sid = *_live_session_identity(live), str(live.get("session_key") or "")
     return _ok(ctx.rid, _attach_todo_state({
-        "session_id": live_sid, "stored_session_id": str(live.get("session_key") or ""),
+        "session_id": live_sid, "stored_session_id": stored_sid,
         "message_count": len(messages), "messages": messages,
-        "info": {"model": model, "provider": provider, "lazy": True,
+        "info": {"model": model, "provider": provider, "lazy": True, "stored_session_id": stored_sid,
                  "desktop_contract": DESKTOP_BACKEND_CONTRACT,
                  "profile_name": profile_name_for_home(live.get("profile_home")) or _response_profile_name(ctx.profile)}}, live))
 
@@ -829,8 +829,8 @@ def _resume_lazy(ctx: _Resume) -> dict:
         display = ctx.child_history(repair=False)
     except Exception:
         logger.debug("child-watch display projection read failed", exc_info=True)
-    return _resume_response(ctx, sid, record, info=_lazy_resume_info(cwd, profile=ctx.profile), display=display,
-                            count_source=display, running=running, status="streaming" if running else "idle")
+    return _resume_response(ctx, sid, record, info=_lazy_resume_info(cwd, profile=ctx.profile, stored_session_id=ctx.target),
+                            display=display, count_source=display, running=running, status="streaming" if running else "idle")
 
 
 def _resume_deferred(ctx: _Resume) -> dict:

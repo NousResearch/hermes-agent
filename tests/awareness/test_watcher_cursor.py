@@ -255,3 +255,39 @@ def test_a_watcher_run_paused_mid_read_is_a_silent_run_not_a_broken_one(monkeypa
     monkeypatch.setattr("awareness.watch_jobs.ensure_mirrored", lambda account: None)
     assert run_watch_job(job, "gmail") == (True, "")
     assert tools == ["GMAIL_LIST_HISTORY"] and read_cursor("gmail") == "0"
+
+
+def test_a_paused_tick_resolves_the_account_once_and_looks_up_no_executions(monkeypatch):
+    """Ending a paused tick never resolves the account again (an MCP connect, or an error, after the
+    user said stop), and the per-read pause check reads the jobs alone, never their run history."""
+    from cron import executions
+
+    account, _job, tools = _pausing_feed(monkeypatch, pause_after=1)
+    resolved: list[str] = []
+    real = pull.definition_for
+    monkeypatch.setattr(pull, "definition_for", lambda a: resolved.append(a.key) or real(a))
+    looked_up: list[str] = []
+    for name in ("latest_executions", "live_executions"):
+        monkeypatch.setattr(executions, name, lambda ids, _n=name: looked_up.append(_n) or {})
+    result = pull.run_watch_tick(account)
+    assert tools == ["GMAIL_LIST_HISTORY"] and looked_up == []
+    assert resolved == ["gmail"] and result.app == "gmail" and result.cursor == "0"
+
+
+def test_the_pause_check_reads_only_this_accounts_job(monkeypatch):
+    """Paused means this account's own watcher job is paused or disabled; no job (a direct call) or
+    another account's paused job is not, and a manual run (re-enabled) reads."""
+    from cron.jobs import pause_job, trigger_job, update_job
+
+    from awareness.watch_jobs import ensure_watcher_job
+
+    assert not pull.paused("gmail")  # no job: a direct call reads
+    gmail = ensure_watcher_job(WatchAccount.parse("gmail"))
+    slack = ensure_watcher_job(WatchAccount.parse("slack"))
+    pause_job(slack["id"])
+    assert not pull.paused("gmail") and pull.paused("slack")
+    update_job(gmail["id"], {"enabled": False})
+    assert pull.paused("gmail")
+    trigger_job(gmail["id"])
+    trigger_job(slack["id"])
+    assert not pull.paused("gmail") and not pull.paused("slack")

@@ -26,7 +26,7 @@ from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventRevision, commit
                              prune, read_cursor, read_state, record_event, resume_key, watch_generation,
                              write_state)
 from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
-from cron.builtin_jobs import check_run
+from cron.builtin_jobs import builtin_script, check_run
 from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
@@ -54,10 +54,16 @@ READ_OK = "read_ok:"  # awareness_state: when a read of the account (key) last w
 def paused(key: str) -> bool:
     """Whether the user paused (or disabled) the watcher job of ``key``: the switch for every background
     read of the account. An account with no watcher job (a direct call, a test) is not paused; a manual
-    run (``cron.jobs.trigger_job``) re-enables the job, so it reads. Local only."""
-    from awareness.watch_jobs import stopped_watches  # health: allow PLC0415 -- awareness.watch_jobs imports this module
+    run (``cron.jobs.trigger_job``) re-enables the job, so it reads. Checked before every read, so it
+    reads the job records alone (``load_jobs``, never the run history ``list_jobs`` adds) and matches
+    this account's job by its exact script, as ``watch_jobs.stopped_watches`` judges a job. Local only."""
+    from cron.jobs import effective_job_state, load_jobs  # health: allow PLC0415 -- cron.jobs is heavy; loaded only when a run reads
 
-    return key in stopped_watches()
+    from awareness.watch_jobs import WATCH_RUNNER  # health: allow PLC0415 -- awareness.watch_jobs imports this module
+
+    script = builtin_script(WATCH_RUNNER, key)
+    return any(job.get("script") == script and (not job.get("enabled", True) or effective_job_state(job) == "paused")
+               for job in load_jobs())
 
 
 @contextmanager
@@ -96,8 +102,9 @@ class WatchPaused(WatcherBroken):
     """The user paused the account's watcher while a run read it: nothing more is read or kept. Not
     broken: :func:`run_watch_tick` ends the tick quietly; other readers treat it as a skipped read."""
 
-    def __init__(self, key: str) -> None:
+    def __init__(self, key: str, app: str) -> None:
         super().__init__(Failure.refused, f"Watcher for {key} was paused.")
+        self.app = app  # the app the run already resolved: ending the tick resolves nothing again
 
 
 class NoFeed(WatcherBroken):
@@ -127,7 +134,7 @@ class _Reader:
     def read(self, call: Call, values: Mapping[str, Optional[str]], extra: Optional[Mapping[str, Any]] = None) -> Any:
         check_run()
         if paused(self.account.key):  # paused since the run began: no further read of the account
-            raise WatchPaused(self.account.key)
+            raise WatchPaused(self.account.key, self.app)
         mcp = self.account.mcp_server is not None
         request = ReadRequest(app=self.account.mcp_server if mcp else self.app, tool=call.tool,
                               arguments={**_fill(call.args, values), **(extra or {})},
@@ -565,10 +572,9 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     further read (:class:`WatchPaused`, checked before each one) and keeps nothing of the tick."""
     try:
         return _run_watch_tick(account, now=now)
-    except WatchPaused:
+    except WatchPaused as exc:
         logger.info("Watcher %s: paused while it read; reading and keeping nothing more", account.key)
-        return TickResult(app=definition_for(account).app, seen=0, queued=0, filtered=0,
-                          cursor=read_cursor(account.key))
+        return TickResult(app=exc.app, seen=0, queued=0, filtered=0, cursor=read_cursor(account.key))
 
 
 def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> TickResult:

@@ -450,10 +450,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # re-resolving to a different element. Cleared whenever a fresh capture overwrites the snapshot
         # context.
         self._snapshot_tokens: dict[int, str] = {}
-        # The capture's rows by index plus the AX query that produced them: foreground pointer input re-reads
-        # the same projection and refuses when an addressed control moved (cua_backend_input).
+        # The capture's rows by index plus the exact get_window_state request that produced them: foreground
+        # element input repeats that request and refuses when an addressed control changed (cua_backend_input).
         self._snapshot_elements: dict[int, UIElement] = {}
-        self._snapshot_query: Optional[str] = None
+        self._snapshot_read: Optional[tuple[dict[str, Any], Any]] = None  # (request, the window_bounds it saw)
 
     def _set_active_target(self, target: dict[str, Any]) -> None:
         if hasattr(self, "notebook"):
@@ -461,7 +461,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._active_pid = target["pid"]
         self._active_window_id = target["window_id"]
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
-        self._snapshot_elements, self._snapshot_query = {}, None
+        self._snapshot_elements, self._snapshot_read = {}, None
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
     def _local_x11(self) -> Optional[dict[str, str]]:

@@ -371,7 +371,7 @@ class _CaptureMixin:
             self._last_app = result.capture.app
             self._snapshot_tokens = {e.index: e.element_token for e in result.capture.elements if e.element_token}
             self._snapshot_elements = {e.index: e for e in result.capture.elements}
-            self._snapshot_query = query
+            self._snapshot_read = args, (out.get("structuredContent") or {}).get("window_bounds")
         return result
 
     def _capture_vision(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
@@ -404,8 +404,9 @@ class _CaptureMixin:
         """AX tree + screenshot. Returns ``(png_b64, mime, elements, window_title)``."""
         # A flaky bridge can return a degenerate result (no screenshot AND no parseable tree) WITHOUT raising
         # — a silent 0x0 to the model. Distinct from the EAGAIN path handled in call_tool: here MCP "succeeded".
+        gws_args = self._gws_args()
         gws_out = self._fetch_or_refetch(
-            "get_window_state", self._gws_args(), 30.0, "get_window_state", _gws_is_empty,
+            "get_window_state", gws_args, 30.0, "get_window_state", _gws_is_empty,
             "cua-driver get_window_state returned an empty result over MCP (pid=%s window_id=%s); re-fetching via CLI "
             "transport", self._active_pid, self._active_window_id)
         tree, window_title = _tree_and_title(gws_out)
@@ -423,6 +424,7 @@ class _CaptureMixin:
         # Tokens are tied to this snapshot: overwrite the whole map (and clear it when the new capture carries none).
         self._snapshot_tokens = {e.index: e.element_token for e in elements if e.element_token}
         self._snapshot_elements = {e.index: e for e in elements}
+        self._snapshot_read = gws_args, (gws_out.get("structuredContent") or {}).get("window_bounds")
         return *_image_from_tool_result(gws_out), elements, window_title
 
     def capture(self, mode: str = "som", app: Optional[str] = None, pid: Optional[int] = None,

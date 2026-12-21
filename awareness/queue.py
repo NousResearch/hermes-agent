@@ -1085,6 +1085,24 @@ def rekey_account(old: str, new: str) -> None:
         for prefix in (_WATCH_SINCE, "checkin_through:"):
             conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (prefix + new, prefix + old))
             conn.execute("DELETE FROM awareness_state WHERE key=?", (prefix + old,))
+        _rekey_agenda(conn, old, new)
+
+
+def _rekey_agenda(conn: sqlite3.Connection, old: str, new: str) -> None:
+    """The rebuild's agenda entries read from ``old`` name ``new``, so the account's queued rows still
+    match them (``triage._agenda`` matches account and event id). Every other entry (another
+    account's, one saved without an account, anything not an entry) is kept as it is; an agenda that
+    is not a JSON list is left alone."""
+    row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (STATE_AGENDA,)).fetchone()
+    try:
+        entries = json.loads(row["value"]) if row is not None else None
+    except (TypeError, ValueError):
+        return
+    if not isinstance(entries, list):
+        return
+    moved = [{**e, "account": new} if isinstance(e, dict) and e.get("account") == old else e for e in entries]
+    if moved != entries:
+        conn.execute("UPDATE awareness_state SET value=? WHERE key=?", (json.dumps(moved), STATE_AGENDA))
 
 
 def retire_account(account: str) -> int:

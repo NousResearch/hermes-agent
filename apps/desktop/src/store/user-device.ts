@@ -1,19 +1,20 @@
 /**
  * "Execution on this computer" in the renderer: each agent's setting as Electron
- * main reports it (an agent nobody set is on, Ask every time), the declaration
- * each remote connection sends, and the consent cards `device.authorize` parks
- * in Ask mode.
+ * main reports it, the declaration each remote connection sends, and the
+ * first-use card.
  *
- * Main is the authority (electron/user-device/): it persists the modes, mints
- * every grant and refuses `device.exec` without one. The renderer only relays
- * the four `device.*` requests and asks main for a grant after the user
- * allows a card. The Webapp has no bridge, so it never declares.
+ * An agent nobody answered for is offered this computer like an On one; its first
+ * `device.authorize` parks a card in its chat (Allow saves On, Don't allow saves
+ * Off, which withdraws the computer from that agent). Main is the authority
+ * (electron/user-device/): it persists the answers, mints every grant and refuses
+ * `device.exec` without one. After the answer, whether a command runs is the
+ * backend's command approvals, as for any other. The Webapp has no bridge, so it
+ * never declares.
  */
 
 import {
   agentUserDeviceMode,
   type DeviceAuthorizeResult,
-  type DeviceGrantScope,
   type UserDeviceAgent,
   type UserDeviceDeclaration,
   userDeviceDeclaration,
@@ -26,6 +27,7 @@ import { hostHas } from '@/lib/host-capabilities'
 
 import type { UserDeviceBridge } from '../../electron/user-device/bridge-types'
 
+import { $deviceConsents, type DeviceConsentRequest } from './device-consents'
 import { respondToServerRequest } from './server-requests'
 
 export const $userDevice = atom<UserDeviceState | null>(null)
@@ -60,7 +62,7 @@ function adopt(state: UserDeviceState) {
 
   if (previous && JSON.stringify(previous.agents) !== JSON.stringify(state.agents)) {
     redeclareAll()
-    denyConsents(request => agentUserDeviceMode(state, request.agent) === 'off', 'off')
+    settleAnswered()
   }
 }
 
@@ -133,68 +135,101 @@ export function isThisDevice(deviceId: unknown): boolean {
   return Boolean(state && state.descriptor.device_id === deviceId)
 }
 
-// Consent cards (Ask every time).
+// The first-use card: an agent not asked yet reaching for this computer.
 
-export interface DeviceConsentRequest {
-  /** The agent asking: its setting decides, and main mints the grant for it alone. */
-  agent: UserDeviceAgent
-  requestId: string
-  sessionId: string
-  tool: string
-  summary: string
-  detail: string
-  toolCallId: null | string
-}
-
-export type DeviceConsentChoice = 'deny' | DeviceGrantScope
-
-export const $deviceConsents = atom<DeviceConsentRequest[]>([])
+export { $deviceConsents, type DeviceConsentRequest }
 
 export function parkDeviceConsent(request: DeviceConsentRequest): void {
   $deviceConsents.set([...$deviceConsents.get().filter(item => item.requestId !== request.requestId), request])
 }
 
+/** Drop a card whose request was withdrawn; nothing is saved. True when there was one. */
 export function clearDeviceConsent(requestId: string): boolean {
   const current = $deviceConsents.get()
-  const next = current.filter(item => item.requestId !== requestId)
+  const card = current.find(item => item.requestId === requestId)
 
-  $deviceConsents.set(next)
-
-  return next.length !== current.length
-}
-
-/** Answer and drop the open cards *match* picks (an agent whose setting went Off). */
-function denyConsents(match: (request: DeviceConsentRequest) => boolean, reason: string) {
-  const denied = $deviceConsents.get().filter(match)
-
-  for (const request of denied) {
-    respondToServerRequest(request.requestId, { denied: true, reason })
+  if (card) {
+    $deviceConsents.set(current.filter(item => item !== card))
+    card.settled()
   }
 
-  if (denied.length) {
-    $deviceConsents.set($deviceConsents.get().filter(request => !match(request)))
-  }
+  return Boolean(card)
 }
 
-/** Answer a card: Deny, or ask main to mint a grant and hand it to the agent. False when nothing was sent. */
-export async function answerDeviceConsent(
-  request: DeviceConsentRequest,
-  choice: DeviceConsentChoice
-): Promise<boolean> {
+/**
+ * Answer the request: a grant from main when *allowed*, else the Off refusal the agent reads. A chat stopped
+ * (or a request withdrawn) while main was minting never receives the grant, which is given back. A reply
+ * that could not be sent (socket dropped) leaves the request open: the reconnect replays it, and main then
+ * answers it from the setting just saved (a backend that names no agent asks again).
+ */
+async function answer(card: DeviceConsentRequest, allowed: boolean): Promise<void> {
   const bridge = userDeviceBridge()
-  let result: DeviceAuthorizeResult = { denied: true, reason: 'user' }
+  let result: DeviceAuthorizeResult = { denied: true, reason: 'off' }
 
-  if (choice !== 'deny' && bridge) {
-    const answer = await bridge.grant(request.agent, request.sessionId, choice)
-
-    result = answer.ok ? answer.result : { denied: true, reason: answer.message }
+  if (card.gone()) {
+    return
   }
 
-  const sent = respondToServerRequest(request.requestId, { ...result })
+  if (allowed && bridge) {
+    const granted = await bridge
+      .authorize(card.params, card.agent, true)
+      .catch((error: unknown) => ({ code: 0, message: String(error), ok: false }) as const)
 
-  if (sent) {
-    clearDeviceConsent(request.requestId)
+    if (card.gone()) {
+      if (granted.ok && granted.result.grant) {
+        // `profile` names the agent the grant was minted for: main releases only that agent's grant.
+        const { device_id, profile, session_id } = card.params
+
+        void bridge.release({ device_id, grant: granted.result.grant, profile, session_id }, card.agent)
+      }
+
+      return
+    }
+
+    result = granted.ok ? granted.result : { denied: true, reason: granted.message }
   }
 
-  return sent
+  respondToServerRequest(card.requestId, { ...result }) // forgets the request once sent
+}
+
+/**
+ * An answer (on a card, on the agent's page, or in another window) settles every open card of an agent that
+ * now has one: each is answered by that agent's saved setting.
+ */
+function settleAnswered() {
+  const state = $userDevice.get()
+
+  if (!state) {
+    return
+  }
+
+  const settled = $deviceConsents.get().filter(request => agentUserDeviceMode(state, request.agent) !== 'unset')
+
+  if (!settled.length) {
+    return
+  }
+
+  $deviceConsents.set($deviceConsents.get().filter(request => !settled.includes(request)))
+
+  for (const card of settled) {
+    card.settled()
+    void answer(card, agentUserDeviceMode(state, card.agent) === 'on').catch(() => undefined)
+  }
+}
+
+/**
+ * The user's answer on a card. A named agent's answer is saved (On or Off), which settles every open card of
+ * that agent; one whose backend did not name it is answered for this request alone.
+ */
+export async function answerDeviceConsent(card: DeviceConsentRequest, allowed: boolean): Promise<void> {
+  if (card.agent.profile) {
+    await setUserDeviceMode(card.agent, allowed ? 'on' : 'off')
+    settleAnswered() // already saved that way (no change to broadcast): still answer this card
+
+    return
+  }
+
+  if (clearDeviceConsent(card.requestId)) {
+    await answer(card, allowed)
+  }
 }

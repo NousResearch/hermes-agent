@@ -24,7 +24,7 @@ Lanes:
   suites run only on a release run or a manual dispatch.
 * ``frontend``    — TS typecheck matrix + desktop build, and the WhatsApp
   bridge's ``node --test`` suites.
-* ``site``        — docs app (Next static export) + generated skill docs.
+* ``site``        — docs app (Next.js server build) + generated skill docs.
 * ``scan``        — supply-chain scan (Python files, .pth, setup hooks).
 * ``deps``        — pyproject.toml dependency bounds check.
 * ``uv_lock``     — ``PM lock check``. Re-resolves the whole graph against
@@ -79,8 +79,8 @@ must never skip one a change could break:
   Client ID Metadata Document that ``tests/tools/mcp/test_mcp_cimd.py`` checks
   against the pinned callback ports in ``tools/mcp/oauth.py``.
 * ``apps/docs/content/`` and ``apps/docs/scripts/`` are python-relevant for
-  the same reason: the docs tree generates ``llms.txt``, and
-  ``tests/docs_site/test_generate_llms_txt.py`` asserts every page reaches it.
+  the same reason: ``tests/docs_site/`` checks the generated skill pages,
+  cross-page links and content syntax against them.
 * The docs app under ``apps/docs/`` runs its OWN lane (``site`` →
   docs-site-checks.yml), never the whole-product ``frontend`` matrix: that
   lane builds desktop/TUI/web and cannot fail on a docs change. The legacy
@@ -147,11 +147,9 @@ _PY_SKIP = ("docs/", "website/", "apps/docs/") + _FRONTEND
 # callback ports in tools/mcp/oauth.py, so editing it alone must still run the
 # Python lane — otherwise dropping a redirect URI goes green here and breaks
 # every CIMD login on main.
-# apps/docs/content/ and apps/docs/scripts/ are asserted about the same way. The
-# docs tree generates llms.txt — the index every LLM (Hermes included, via the
-# hermes-agent skill) reads to learn what Hermes can do — and
-# tests/docs_site/test_generate_llms_txt.py holds every page to appearing in it.
-# Skipping Python on a docs-only PR is how the index drifted to 53% coverage.
+# apps/docs/content/ and apps/docs/scripts/ are asserted about the same way:
+# tests/docs_site/ checks the generated skill pages, cross-page links and
+# content syntax against them.
 _PY_RELEVANT_SITE = (
     "apps/docs/public/oauth/",
     "apps/docs/content/",
@@ -352,6 +350,7 @@ _UPDATE_PIPELINE = (
     "hermes_cli/dashboard_procs.py",
     "hermes_cli/desktop_update",  # desktop_update_verify
     "hermes_cli/gateway.py",  # fleet restart / verify
+    "hermes_cli/gateway_systemd_unit_text.py",  # the unit text gateway.py generates
     "hermes_cli/gateway_windows",  # Windows pause / resume
     "hermes_cli/gateway_launchd.py",
     "hermes_cli/gateway_migrate",
@@ -369,6 +368,7 @@ _UPDATE_PIPELINE = (
     "gateway/code_skew.py",
     "gateway/host_rendezvous.py",
     "gateway/shutdown_forensics.py",
+    "gateway/shutdown_watchdog.py",  # Windows pause waits for gateway teardown after Force
     "gateway/restart.py",
     "gateway/host_topology.py",  # update --force: the served homes of a host multiplexer
     "gateway/systemd_scope.py",  # update --force: stops the scopes of a killed gateway's children
@@ -440,6 +440,7 @@ _UPDATE_DEPENDENCIES = (
     "gateway/runtime_ownership.py",  # the guard holds the maintenance reservation across copy + restore
     original_path("sqlite_support.py"),  # the guard opens the restored state.db read-only to check its tables
     "hermes_cli/config_backend.py",  # update_channel writes the channel key through the seam
+    "hermes_cli/config_backend_selection.py",  # venv_sync's launch check names the config backend
     "hermes_cli/env_loader.py",  # update_proxy_env keeps proxy keys a .env load wrote
     "agent/proxy_bypass.py",  # update_proxy_env reads NO_PROXY entries with it
     "hermes_cli/relay_plugin_migrate.py",
@@ -542,6 +543,7 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "persistence/sqlite/_schema_ddl.py",
         "hermes_cli/_old_updater",
         "hermes_cli/post_update",
+        "hermes_cli/plugin_deps_rebuild.py",  # post_update's Store plugin-package rebuild step
         "hermes_cli/config_migrations",
         "hermes_cli/subcommands/update",
         "hermes_cli/install_",
@@ -557,6 +559,8 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "hermes_cli/profiles_run_elsewhere.py",
         # The same notice reads dashboard.sessions through the session relay's switch.
         "hermes_cli/web_server_session_relay.py",
+        # The drain report (hermes_cli/update_cmd_drain_report.py) asks whose service home it names.
+        "hermes_cli/gateway_service_owner.py",
         *_UPDATE_PIPELINE,
         *_UPDATE_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,
@@ -577,6 +581,10 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "apps/desktop/src/app/chat/sidebar/fleet-",
         # reconnect-turn-state.spec.ts: the lost-turn card and Discard live in the queue panel.
         "apps/desktop/src/app/chat/composer/queue-",
+        # A painted chat holds Send while its runtime binds, without flashing Retry.
+        "apps/desktop/src/app/chat/composer/index.tsx",
+        "apps/desktop/src/app/chat/connection-status.ts",
+        "apps/desktop/src/components/assistant-ui/thread/use-delayed-loading.ts",
     ),
     "e2e_desktop_update": (
         *_DESKTOP_E2E_SHARED,

@@ -16,7 +16,7 @@ Hermes never authenticates on your behalf and never downloads `op`: it shells ou
 `op` supports two non-interactive-friendly modes; Hermes works with either:
 
 - **Service accounts** (recommended for servers/CI): create a service account in 1Password, grant it read access to the relevant vault, and export its token as `OP_SERVICE_ACCOUNT_TOKEN` in `~/.hermes/.env`. The token is the credential — treat it like any other bearer token.
-- **Desktop / interactive sessions** (laptops): run `op signin` (or enable CLI integration in the 1Password app). Hermes passes your `OP_SESSION_*` variables through to the `op` child process. The 1Password cache key includes those session variables, so signing into a different account never serves a value cached under the previous identity.
+- **Desktop / interactive sessions** (laptops): run `op signin` (or enable CLI integration in the 1Password app). Hermes passes your `OP_SESSION_*` variables through to the `op` child process; commands the model runs (terminal, `execute_code`, MCP servers) do not inherit them. The 1Password cache key includes those session variables, so signing into a different account never serves a value cached under the previous identity.
 
 ## Bootstrap token
 

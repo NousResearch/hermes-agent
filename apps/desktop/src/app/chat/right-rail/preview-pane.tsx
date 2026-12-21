@@ -13,6 +13,7 @@ import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
 import { browserUiScale } from '@/lib/browser-zoom'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { hostHas } from '@/lib/host-capabilities'
 import { isLoopbackPreviewUrl, openPreviewTargetInBrowser } from '@/lib/local-preview'
@@ -125,6 +126,45 @@ function guestPage(webview: PreviewWebview | null | undefined, fallbackUrl = '')
   } catch {
     return { title: '', url: fallbackUrl }
   }
+}
+
+/** Steer the live surface to `url`. A `<webview>` refuses until its guest
+ *  attaches (same rule as above) and drops a `src` write made in that window,
+ *  so a steer that lands early waits for `dom-ready`. Superseding a navigation
+ *  invalidates both its address lookup and this one-shot listener. */
+function steerPreview(
+  surface: PreviewNavigationSurface,
+  url: string,
+  signal: AbortSignal,
+  onError: (error: unknown) => void
+) {
+  const load = () => {
+    try {
+      void surface.loadURL?.(url)?.catch(onError)
+    } catch {
+      const guest = surface as Partial<PreviewWebview>
+      guest.addEventListener?.('dom-ready', load, { once: true, signal })
+    }
+  }
+
+  load()
+}
+
+/** Escape only claims the key when the guest can actually go back. */
+function stepHistory(webview: PreviewWebview | null, direction: 'back' | 'forward'): boolean {
+  try {
+    if (direction === 'back' && webview?.canGoBack?.()) {
+      webview.goBack?.()
+      return true
+    }
+    if (direction === 'forward' && webview?.canGoForward?.()) {
+      webview.goForward?.()
+      return true
+    }
+  } catch {
+    // Electron refuses history commands until the guest attaches.
+  }
+  return false
 }
 
 /** The live surface a web preview mounts: Electron's `<webview>`, or a plain
@@ -286,6 +326,25 @@ export function PreviewLoadError({
   )
 }
 
+function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtmlPreviewData>; title: string }) {
+  const { t } = useI18n()
+
+  if (!html.document) {
+    return <PreviewEmptyState body={title} title={html.fullRead ? t.preview.unavailable : t.preview.loading} />
+  }
+
+  return (
+    <PreviewDocumentFrame
+      className="absolute inset-0 size-full border-0 bg-white"
+      key={html.scripts ? 'interactive' : 'static'}
+      referrerPolicy="no-referrer"
+      sandbox={html.scripts ? 'allow-scripts' : ''}
+      srcDoc={html.document}
+      title={title}
+    />
+  )
+}
+
 /** The body of a tab that is not a web page: a generated artifact or a file. */
 function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
   return props.target.kind === 'artifact' ? (
@@ -383,6 +442,7 @@ export function PreviewPane({
   const lastReloadRequestRef = useRef(reloadRequest)
   const lastRestartEventRef = useRef('')
   const navigationRef = useRef<PreviewNavigationSurface | null>(null)
+  const steerRef = useRef<AbortController | null>(null)
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
   const noteGuestReady = usePreviewGuestOffscreen(webviewRef, tabId)
@@ -420,14 +480,9 @@ export function PreviewPane({
   const isRemoteHtmlTarget =
     target.kind === 'file' && target.previewKind === 'html' && Boolean(target.dataUrl || target.transient)
 
-  // The mode lives on the store tab, so only a tab-backed pane can flip it. A
-  // remote HTML file whose data URL failed validation arrives as a source-only
-  // transient target; it has no rendered path to offer.
-  const canRenderHtmlFile =
-    Boolean(tabId) &&
-    target.kind === 'file' &&
-    target.previewKind === 'html' &&
-    (!target.transient || Boolean(target.dataUrl))
+  // Transient remote files have no inline data URL. The warning offers
+  // Preview explicitly; selecting it must never navigate a native webview.
+  const canRenderHtmlFile = Boolean(tabId) && target.kind === 'file' && target.previewKind === 'html'
 
   const selectRenderMode = (next: PreviewRenderMode) => {
     if (tabId) {
@@ -456,7 +511,7 @@ export function PreviewPane({
     }
   }, [tabId, target.kind])
 
-  const isRemoteHtml = isRemoteHtmlTarget && renderMode !== 'source' && Boolean(target.dataUrl)
+  const isRemoteHtml = isRemoteHtmlTarget && renderMode !== 'source'
 
   const webSurface = webPreviewSurface(isWebPreview, isRemoteHtml)
   const usesBrowserIframe = webSurface === 'iframe'
@@ -797,64 +852,53 @@ export function PreviewPane({
   const toggleDevTools = useCallback(() => {
     const webview = webviewRef.current
 
-    if (!webview?.openDevTools) {
-      return
+    try {
+      if (webview?.isDevToolsOpened?.()) {
+        webview.closeDevTools?.()
+      } else {
+        webview?.openDevTools?.()
+      }
+    } catch {
+      // No DevTools to toggle until the guest attaches.
     }
-
-    if (webview.isDevToolsOpened?.()) {
-      webview.closeDevTools?.()
-
-      return
-    }
-
-    webview.openDevTools()
   }, [])
 
   const navigateTo = useCallback(
-    (url: string) => {
+    (url: string, source: 'address' | 'target' = 'address') => {
+      const navigation = navigationRef.current
+      if (!navigation) {
+        return
+      }
+
+      steerRef.current?.abort()
+      const steer = new AbortController()
+      steerRef.current = steer
       setLoadError(null)
-      // The reach probe below is a round-trip of its own, and `did-start-loading`
-      // can't fire until it resolves — so own the loading state from the moment
-      // we accept the address, or the bar sits idle over a request in flight.
+      // Show progress during the reach probe, before `did-start-loading` can fire.
       setLoading(true)
-      // Typed addresses get the same loopback reach as agent-opened ones — on a
-      // remote gateway `localhost:5173` is usually the dev server the user is
-      // there to look at, not something on their own laptop.
-      void reachablePreviewUrl(url)
-        .then(reached =>
-          // loadURL, not a `src` swap: `src` only reloads when the value CHANGES,
-          // so re-entering the address you're already on would do nothing. A
-          // rejected load is a real navigation failure the user has to see —
-          // `did-fail-load` doesn't fire for every rejection (a bad scheme
-          // rejects outright).
-          navigationRef.current?.loadURL?.(reached)
-        )
-        .catch((error: unknown) => {
-          setLoadError({
-            description: error instanceof Error ? error.message : copy.unreachableDescription,
-            url
-          })
-          setLoading(false)
-        })
+      const onError = (error: unknown) => {
+        setLoadError({ description: error instanceof Error ? error.message : copy.unreachableDescription, url })
+        setLoading(false)
+      }
+
+      const load = (reached: string) => {
+        if (!steer.signal.aborted && navigationRef.current === navigation) {
+          steerPreview(navigation, reached, steer.signal, onError)
+        }
+      }
+
+      // Only typed addresses still need the remote loopback check.
+      if (source === 'address') {
+        void reachablePreviewUrl(url).then(load, onError)
+      } else {
+        load(url)
+      }
     },
     [copy.unreachableDescription]
   )
 
-  const goBack = useCallback(() => {
-    const webview = webviewRef.current
-
-    if (webview?.canGoBack?.()) {
-      webview.goBack?.()
-    }
-  }, [])
-
-  const goForward = useCallback(() => {
-    const webview = webviewRef.current
-
-    if (webview?.canGoForward?.()) {
-      webview.goForward?.()
-    }
-  }, [])
+  const goBack = useCallback(() => stepHistory(webviewRef.current, 'back'), [])
+  const goForward = useCallback(() => stepHistory(webviewRef.current, 'forward'), [])
 
   // Escape is the universal "leave where I am" key, and a preview webview that
   // navigated away from the original page (a report's in-page links) is a
@@ -876,15 +920,10 @@ export function PreviewPane({
       return
     }
 
-    const webview = webviewRef.current
-
-    if (!webview?.canGoBack?.()) {
-      return
+    if (goBack()) {
+      event.preventDefault()
     }
-
-    event.preventDefault()
-    webview.goBack?.()
-  }, [])
+  }, [goBack])
 
   // Gestures that land on the app's chrome (⌘R from the address bar, a mouse
   // button over the frame). A gesture made INSIDE the page is answered by main
@@ -1049,6 +1088,7 @@ export function PreviewPane({
     host.replaceChildren()
     navigationRef.current = null
     webviewRef.current = null
+    liveUrlRef.current = initialUrl
     setCurrentUrl(initialUrl)
     setDevtoolsOpen(false)
     setHistory({ back: false, forward: false })
@@ -1323,6 +1363,7 @@ export function PreviewPane({
     webviewRef.current = webview
 
     return () => {
+      steerRef.current?.abort()
       annotateLoopRef.current?.abort()
 
       if (navigationRef.current === webview) {
@@ -1363,34 +1404,21 @@ export function PreviewPane({
       return
     }
 
-    const navigation = navigationRef.current
-
-    if (!navigation?.loadURL) {
-      return
-    }
-
     const nextUrl = targetUrlRef.current
 
-    if (liveUrlRef.current === nextUrl) {
+    if (!navigationRef.current?.loadURL || liveUrlRef.current === nextUrl) {
+      steerRef.current?.abort()
       return
     }
 
     annotateLoopRef.current?.abort()
     setDraftNote('')
     setAnnotate(emptyAnnotateSession())
-    setLoadError(null)
     consoleState.reset()
     setHistory({ back: false, forward: false })
-    setLoading(true)
     setCurrentUrl(nextUrl)
-    void navigation.loadURL?.(nextUrl)?.catch((error: unknown) => {
-      setLoadError({
-        description: error instanceof Error ? error.message : copy.unreachableDescription,
-        url: nextUrl
-      })
-      setLoading(false)
-    })
-  }, [consoleState, copy.unreachableDescription, isRemoteHtml, isWebPreview, target.url])
+    navigateTo(nextUrl, 'target')
+  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, target.url])
 
   return (
     <aside
@@ -1423,12 +1451,19 @@ export function PreviewPane({
                 <a
                   className="pointer-events-auto inline max-w-full truncate text-left text-xs font-medium text-foreground underline-offset-4 decoration-current/20 transition-colors hover:text-primary hover:underline"
                   href={isRemoteHtmlTarget ? undefined : currentUrl}
+                  onAuxClick={event => {
+                    if (!isRemoteHtmlTarget) {
+                      handleExternalAnchorAuxClick(event, currentUrl)
+                    }
+                  }}
                   onClick={event => {
                     if (isRemoteHtmlTarget) {
                       event.preventDefault()
                       void openPreviewTargetInBrowser(
                         remoteHtml.dataUrl ? { ...target, dataUrl: remoteHtml.dataUrl } : target
                       ).catch(error => notifyError(error, t.preview.unavailable))
+                    } else {
+                      handleExternalAnchorClick(event, currentUrl)
                     }
                   }}
                   rel="noreferrer"
@@ -1496,18 +1531,11 @@ export function PreviewPane({
             )}
             ref={hostRef}
           />
-          {isRemoteHtml && (
-            <PreviewDocumentFrame
-              className="absolute inset-0 size-full border-0 bg-white"
-              referrerPolicy="no-referrer"
-              sandbox=""
-              srcDoc={remoteHtml.document || ''}
-              title={target.label || copy.fallbackTitle}
-            />
-          )}
+          {isRemoteHtml && <RemoteHtmlBody html={remoteHtml} title={target.label || copy.fallbackTitle} />}
           {!isWebPreview && (
             <PreviewDocumentBody
               autoReloadKey={reloads.localAutoReloadKey}
+              initialSource={remoteHtml.fullRead}
               onClose={onClose}
               onSelectRendered={canRenderHtmlFile ? () => selectRenderMode('preview') : undefined}
               reloadKey={reloads.localReloadKey}

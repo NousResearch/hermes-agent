@@ -41,7 +41,7 @@ class _ScriptedModel:
     def __call__(self, **kw):
         from hermes_constants import get_hermes_home
 
-        child = MagicMock()
+        child = MagicMock(_delegate_continue_history=None)
         child.session_id = kw.get("session_id") or f"child-sess-{len(self.builds)}"
         child.model, child.provider = kw.get("model"), kw.get("provider")
         child._parent_session_id = kw.get("parent_session_id")  # the ownership spine, as AIAgent stamps it
@@ -187,6 +187,26 @@ def test_an_inherited_route_refuses_once_the_parent_switched_provider():
         _completion(out["delegation_id"])
     assert (model.builds[1]["provider"], model.builds[1]["base_url"]) == ("openrouter", "https://openrouter.ai/api/v1")
 
+
+def test_a_continue_refused_at_admission_can_be_continued_again():
+    from agent.subagents.spawn import delegate_task
+    from agent.subagents.registry import _recent_subagents
+
+    model = _ScriptedModel()
+    parent = _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "write the parser")
+        with patch("agent.subagents.background._persist_dispatch", side_effect=OSError("disk full")):
+            out = json.loads(delegate_task(action="continue", subagent_id=sid, message="more", background=True,
+                                           parent_agent=parent))
+        assert out.get("reason") == "admission_failed", out
+        assert len(model.turns) == 1 and "resume" in _recent_subagents[sid]  # never ran, nothing consumed
+
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="more", background=True,
+                                       parent_agent=parent))
+        assert out.get("status") == "dispatched", out
+        _completion(out["delegation_id"])
+    assert [turn["message"] for turn in model.turns][1:] == ["more"]
 
 def test_continue_on_a_running_child_points_to_steer():
     from agent.subagents.spawn import _register_subagent, _unregister_subagent, delegate_task

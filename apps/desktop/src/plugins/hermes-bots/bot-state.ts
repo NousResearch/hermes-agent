@@ -1,7 +1,6 @@
 /**
  * The window-local state Bot Mode's surfaces share: which roster row is
- * selected, which owner's chat is on screen, and the per-bot activity
- * watermarks the unread poll compares against.
+ * selected, which owner's chat is on screen, and the last preview toasted.
  *
  * A leaf by design. The roster, the routines tile, the create dialog and the
  * delete path all read and write this, and it reads none of them — so no
@@ -13,10 +12,6 @@ import { atom, host } from '@hermes/plugin-sdk'
 import { botRosterKey, botSelectionKey } from './data'
 import { getPluginCtx } from './shared'
 import type { RosterRow } from './types'
-
-// last_active watermark per source-qualified bot, seeded on first poll so a
-// fresh mount doesn't mark ancient history unread.
-export const rosterWatermarks = new Map<string, number>()
 
 // Last preview text we actually surfaced (toasted) per bot, used to suppress
 // duplicate activity toasts when last_active keeps advancing (a busy bridge
@@ -51,7 +46,12 @@ export const $botsPaneVisible = atom(false)
  *  that came back to the bot's already-open tabs (only openedSessionId set — no
  *  canonical chat was resolved). This transient view observation is never an
  *  identity preference. */
-export const $openBotChat = atom<{ key: string; openedRegistryId: string; openedSessionId?: string } | null>(null)
+export const $openBotChat = atom<{
+  key: string
+  unreadKey?: string
+  openedRegistryId: string
+  openedSessionId?: string
+} | null>(null)
 export { $pendingBotOpen } from './shared'
 /** A session owns the main workspace. The roster highlight and the Cronjobs
  *  lifecycle both key off this rather than reading host.state conditionally
@@ -114,14 +114,14 @@ const $focusedBotProfile = host.state.focusedSessionProfile || host.state.profil
 
 /** Profile that owns the chat currently on screen. Bot Mode opens another
  *  profile's session without moving the gateway socket, so mention filtering
- *  and sender identity must follow focus rather than host.state.profile. */
+ *  and sender identity must follow focus rather than host.state.gatewayProfile. */
 export function focusedMentionProfile() {
   return String($focusedBotProfile.get?.() || '').trim() || 'default'
 }
 
 function fallbackFocusedBotOwner(profile: string = $focusedBotProfile.get?.()) {
   const focusedProfile = String(profile || 'default').trim() || 'default'
-  const activeProfile = String(host.state.profile?.get?.() || 'default').trim() || 'default'
+  const activeProfile = String(host.state.gatewayProfile?.get?.() || 'default').trim() || 'default'
 
   // focusedSessionProfile without focusedSessionOwner is a legacy half-shape:
   // it carries no source identity. Only reuse the active connection when the

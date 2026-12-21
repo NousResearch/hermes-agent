@@ -10,6 +10,7 @@ import pytest
 from persistence import AuthorityEpoch, ExecutionGeneration, SessionId
 from persistence.conversation.sessions import NewSession
 from persistence.workers.executions import WorkerExecutionId
+from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
 from tests.contracts.conftest import require_capability, require_failpoints
@@ -55,7 +56,7 @@ def test_pre_store_checks_and_the_strict_sequence_are_invalid_params(backend, sc
         with refused("invalid_params"):
             _append(store, AuthorityEpoch(99), "x", sequence=sequence)
     with refused("invalid_params"):
-        store.worker_executions.set_session_system_prompt(**ident(epoch, sequence=1), system_prompt="x" * (4 * 1024 * 1024 + 1))
+        store.worker_executions.set_session_system_prompt(**ident(epoch, sequence=1), system_prompt="x" * (RECEIPT_PAYLOAD_MAX_BYTES + 1))
     with refused("invalid_params"):  # not the strict successor of 0
         _append(store, epoch, "x", sequence=2)
     assert store.messages.read_transcript(SESSION) == ()

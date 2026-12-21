@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import logging
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import AbstractSet, Iterable, Iterator, Optional, Set, Tuple
+
+from utils.path_containment import is_within
 
 logger = logging.getLogger("agent.lsp.workspace")
 
@@ -56,13 +59,16 @@ def _walk_up(start: Path) -> Iterator[Path]:
 
 
 def find_git_worktree(start: str) -> Optional[str]:
-    """Return the nearest ancestor dir containing ``.git`` (file or dir — worktrees count), else ``None``."""
+    """Return the nearest Git root unless it is a shared directory (never a project)."""
     start_path = _start_dir(start)
     if start_path is None:
         return None
     cached = _workspace_cache.get(str(start_path))
     if cached is not None:
-        return cached[0]
+        if not is_shared_root(cached[0]):
+            return cached[0]
+        # A newly created profile or a moved symlink made the old root shared.
+        _workspace_cache.pop(str(start_path), None)
     resolved = None
     for cur in _walk_up(start_path):
         try:
@@ -71,7 +77,11 @@ def find_git_worktree(start: str) -> Optional[str]:
                 break
         except OSError:
             break  # permission error on a parent dir — bail out cleanly
-    _workspace_cache[str(start_path)] = (resolved, resolved is not None)
+    # A task may initialize a checkout after its first edit. Do not pin a miss or
+    # a rejected parent for the lifetime of the gateway.
+    if resolved is None or is_shared_root(resolved):
+        return None
+    _workspace_cache[str(start_path)] = (resolved, True)
     if len(_workspace_cache) > _WORKSPACE_CACHE_CAP:
         _workspace_cache.clear()  # a stat cache: resetting is a few re-stats, and one atomic op is thread-safe
     return resolved
@@ -81,15 +91,7 @@ def is_inside_workspace(path: str, workspace_root: str) -> bool:
     """True iff ``path`` is inside (or equal to) ``workspace_root``.  Symlinks are not resolved: a
     symlink pointing outside still counts as outside, matching servers that reject didOpen for
     unrelated files."""
-    p = normalize_path(path)
-    root = normalize_path(workspace_root)
-    if p == root:
-        return True
-    # commonpath handles case-insensitive filesystems on macOS/Windows.
-    try:
-        return os.path.commonpath([p, root]) == root
-    except ValueError:
-        return False  # different drives on Windows
+    return is_within(normalize_path(path), normalize_path(workspace_root))
 
 
 def nearest_root(
@@ -132,6 +134,53 @@ def nearest_root(
         if ceiling_path is not None and cur == ceiling_path:
             return None
     return None
+
+
+@lru_cache(maxsize=8)
+def _profile_paths(profiles: Path, names: tuple[str, ...]) -> tuple[Path, ...]:
+    """Reuse validated paths for an unchanged listing, never their symlink targets."""
+    from hermes_constants import named_profile_home
+
+    entries = (profiles / name for name in names)
+    return tuple(entry for entry in entries if named_profile_home(entry) is not None)
+
+
+def _root_identity(path: Path) -> tuple[int, int] | Path | None:
+    # stat follows the entire link chain in one syscall, even when cache or scratch
+    # was just redirected. Use paths on filesystems without usable file IDs.
+    try:
+        info = path.stat()
+        if info.st_ino:
+            return info.st_dev, info.st_ino
+    except FileNotFoundError:
+        return None  # most profiles have no scratch directory yet
+    except OSError:
+        pass
+    return Path(os.path.realpath(path))
+
+
+def is_shared_root(root: str) -> bool:
+    """Reject exactly the shared roots, including aliases belonging to inactive profiles."""
+    from hermes_constants import get_default_hermes_root, get_hermes_home, named_profile_home
+
+    candidate = Path(os.path.realpath(root))
+    home = Path(os.path.realpath(Path.home()))
+    if candidate == home or candidate in home.parents:
+        return True
+    default = get_default_hermes_root()
+    bases = {get_hermes_home(), default}
+    profiles = default / "profiles"
+    try:
+        # A new profile can share the previous listing's mtime and ctime.
+        # Read names once; only rebuild Path objects when the listing changes.
+        bases.update(_profile_paths(profiles, tuple(os.listdir(profiles))))
+    except OSError:
+        # A confined backend may know the path but lack permission to list its parent.
+        if (owner := named_profile_home(candidate)) is not None:
+            bases.add(owner)
+    shared = {_root_identity(path) for base in bases for path in (base, base / "cache", base / "cache" / "scratch")}
+    identity = _root_identity(candidate)
+    return identity is not None and identity in shared
 
 
 def resolve_workspace_for_file(file_path: str, *, cwd: Optional[str] = None) -> tuple[Optional[str], bool]:
@@ -196,6 +245,7 @@ def is_trusted_workspace(root: str, trusted_roots: Iterable[str], operator_roots
 def clear_cache() -> None:
     """Clear the workspace-resolution cache (on service shutdown, so re-init doesn't see stale results)."""
     _workspace_cache.clear()
+    _profile_paths.cache_clear()
 
 
 __all__ = [

@@ -120,6 +120,14 @@ or `gateway.platforms` block, managed overlay) and is applied at activation time
 Restart the gateway after changing it; an open relay socket is not torn down.
 `hermes gateway enroll` remains available while runtime relay is disabled.
 
+The connector URL must use `wss://` or `https://`. Plaintext `ws://` and `http://`
+are accepted only for a connector on the same machine (a loopback address such as
+`localhost`, `127.0.0.1` or `::1`), and those requests skip any configured HTTP proxy.
+For any other host, `hermes gateway enroll` stops with an error, and the
+gateway skips self-provisioning, the relevance policy and the authenticated
+WebSocket dial, because each of them would send a token or the relay secret
+unencrypted. A connector redirect to such a plaintext URL is refused the same way.
+
 | Setting | Where | Meaning |
 |---------|-------|---------|
 | `GATEWAY_RELAY_URL` | env (`~/.hermes/.env`) | Connector relay WebSocket URL. Enables relay unless explicitly disabled in platform configuration. |

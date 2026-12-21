@@ -43,13 +43,6 @@ def test_a_run_from_inside_the_old_unit_is_blocked_and_pointed_at_detach(home, c
     assert "--detach" in blocker
 
 
-@pytest.mark.parametrize(("flags", "message"), [({"dry_run": True, "address": "nope"}, "--address must be HOST:PORT")])
-def test_the_cli_refuses_a_malformed_address(flags, message, capsys):
-    with pytest.raises(SystemExit) as exit_info:
-        engine.cmd_backends(_args(**flags))
-    assert exit_info.value.code == 2 and message in capsys.readouterr().err
-
-
 @pytest.mark.parametrize(("bind", "expected"), [("0.0.0.0", "0.0.0.0"), ("127.0.0.1", "127.0.0.1"),
                                                 ("192.168.7.20", "192.168.7.20"), ("example.lan", None)])
 def test_never_widens_exposure(home, bind, expected):
@@ -553,31 +546,28 @@ class _TwoBackendsHost(FakeHost):
         return [first[0], second] if self.old["active"] else first
 
 
-def test_several_backends_for_this_home_block_even_when_address_picks_one(home, capsys):
+def test_several_backends_for_this_home_block_until_only_one_remains(home, capsys):
     host = _TwoBackendsHost(home)
     before = _config_files(home)
 
     assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
     assert host.calls == [] and _config_files(home) == before and not engine.manifest_path(home).exists()
-    assert "--address" in capsys.readouterr().out
-
-    capsys.readouterr()
-    # Picking one does not make the other one go away: it would stay a second session owner.
-    assert engine.cmd_apply(host, _args(address="0.0.0.0:9119")) == engine.EXIT_BLOCKED
     out = capsys.readouterr().out
-    assert "Another old backend also serves this home: systemd hermes-serve.service" in out
-    assert host.calls == [] and _config_files(home) == before and not engine.manifest_path(home).exists()
+    assert "stop and disable" in out and "--address" not in out
 
 
-def test_a_webapp_already_enabled_elsewhere_blocks_and_explains_keep_webapp_address(home, capsys):
+def test_an_enabled_webapp_moves_to_the_retiring_address_and_restores(home, capsys):
     (home / "config.yaml").write_text("webapp:\n  enabled: true\n  host: 127.0.0.1\n  port: 9120\n", encoding="utf-8")
-    host = FakeHost(home)
+    host = FakeHost(home, gateway_installed=True, gateway_active=True)
     before = _config_files(home)
-
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
-
-    assert host.calls == [] and _config_files(home) == before and not engine.manifest_path(home).exists()
-    assert "--keep-webapp-address" in capsys.readouterr().out
+    code, out = _plan(host, capsys)
+    assert code == engine.EXIT_OK and out["plan"]["keep_webapp_address"] is False
+    assert "from 127.0.0.1:9120 to 0.0.0.0:9119" in " ".join(out["plan"]["notices"])
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
+    settings = host.webapp_settings()
+    assert (settings.enabled, settings.host, settings.port) == (True, "0.0.0.0", 9119)
+    assert engine.restore(host, yes=True) == engine.EXIT_OK
+    assert _config_files(home) == before
 
 
 # --------------------------------------------------------------------------- rollback undoes only what it changed
@@ -1702,8 +1692,8 @@ def test_a_run_killed_after_publishing_config_yaml_is_never_reported_rolled_back
     host = FakeHost(home)
     real_publish = hostmod._publish
 
-    def killed_after_the_config_rename(staged, path):
-        data = real_publish(staged, path)
+    def killed_after_the_config_rename(staged, path, checked):
+        data = real_publish(staged, path, checked)
         if path.name == "config.yaml":
             raise Killed()
         return data

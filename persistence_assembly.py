@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 from persistence import ProfileScope, StorageHealth
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
 from persistence.core.backend import PersistenceStore
+from persistence.core.context import _canonical_dir
 
 __all__ = [
     "Persistence",
@@ -41,10 +42,18 @@ __all__ = [
     "store_home_key",
     "store_location",
     "store_owner_name",
+    "store_schema_version",
     "transcript_write_patience_s",
 ]
 
 _KNOWN_PROVIDERS = ("sqlite",)
+
+
+def store_schema_version() -> int | None:
+    """Return the active store backend's integer schema version, or None if unavailable."""
+    from persistence.sqlite._schema_ddl import SCHEMA_VERSION
+
+    return int(SCHEMA_VERSION)
 
 
 def transcript_write_patience_s() -> float:
@@ -133,7 +142,7 @@ def profile_scope(profile: Optional[str] = None, *, home: Optional[Path] = None)
         target = get_default_hermes_root()
     else:
         target = get_hermes_home()
-    canonical = target.expanduser().resolve(strict=False)
+    canonical = _canonical_dir(target)  # the scope's own memoised resolve: this runs per watcher tick
     name = profile_name_for_home(canonical)
     if name is not None and name != "default" and (named_profile_home(canonical) or canonical) == canonical:
         return ProfileScope(profile_dir=canonical, name=name)
@@ -311,8 +320,11 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
         return
     from persistence.sqlite.long_read import side_reader
 
-    with side_reader(path, lambda: open_persistence_reader(path, patience_s=patience_s,
-                                                           record_init_error=False)) as reader:
+    with side_reader(
+        path,
+        lambda: open_persistence_reader(path, patience_s=patience_s, record_init_error=False),
+        lambda r: r._bound_store(),
+    ) as reader:
         yield db if reader is None else reader
 
 

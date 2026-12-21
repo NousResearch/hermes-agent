@@ -27,7 +27,7 @@ delegate_task(
 
 ## 并行批处理
 
-默认最多 3 个并发子智能体（可配置，无硬性上限）：
+默认最多 10 个并发子智能体（可配置，无硬性上限）：
 
 ```python
 delegate_task(tasks=[
@@ -207,11 +207,18 @@ auxiliary:
 `delegate_task` 不接受面向模型的 `toolsets` 参数。每个子智能体都会继承父智能体已启用的工具集，因此模型无法授予子智能体父智能体本身没有的能力。如果委派任务需要其他能力，请在开始对话前配置父智能体的工具。
 
 即使父智能体拥有某些工具，以下工具仍会对子智能体屏蔽：
-- `delegation` — 对叶子子智能体屏蔽（默认）。`role="orchestrator"` 的子智能体可保留，受 `max_spawn_depth` 约束——参见下方[深度限制与嵌套编排](#depth-limit-and-nested-orchestration)。
+- `delegation` — 对叶子子智能体屏蔽（默认）。深度小于上限的子智能体可保留，受 `max_spawn_depth` 约束——参见下方[深度限制与嵌套编排](#depth-limit-and-nested-orchestration)。
 - `clarify` — 子智能体无法与用户交互
 - `memory` — 不可写入共享持久内存
-- `code_execution` — 子智能体应逐步推理
+- `cronjob_manage` — 不可代替父智能体安排任务
+- `desktop_project` — 不可更改父会话的工作目录
 - `send_message` — 无跨平台副作用（例如发送 Telegram 消息）
+
+### 子智能体权限与结果
+
+- 集成限制子智能体工具集时，`delegation.inherit_mcp_toolsets` 默认仍保留父智能体的 MCP 工具集；设为 `false` 则不额外加入。
+- `delegation.subagent_auto_approve` 默认关闭。非交互式工作线程的审批回调默认拒绝需要审批的命令，开启后会自动允许，不是转发审批给用户。对于不可信任务请保持关闭。
+- `delegation.max_summary_chars` 默认最多返回 24,000 个字符，父智能体的上下文预算可能进一步缩短摘要。设为 0 仅移除固定上限。长结果应保存到文件并返回路径。
 
 ## 最大迭代次数
 
@@ -270,19 +277,14 @@ TUI 提供 `/agents` 浮层（别名 `/tasks`），将递归 `delegate_task` 扇
 
 默认情况下，委派是**扁平的**：父智能体（深度 0）生成子智能体（深度 1），而这些子智能体无法进一步委派。这可防止失控的递归委派。
 
-对于多阶段工作流（研究 → 综合，或对子问题进行并行编排），父智能体可以生成**编排者**子智能体，这些子智能体*可以*委派自己的工作线程：
+对于需要分层委派的工作流，可以提高 `delegation.max_spawn_depth`：
 
-```python
-delegate_task(
-    goal="Survey three code review approaches and recommend one",
-    role="orchestrator",  # Allows this child to spawn its own workers
-    context="...",
-)
+```yaml
+delegation:
+  max_spawn_depth: 2   # 第一层可以委派，第二层是叶子节点
 ```
 
-- `role="leaf"`（默认）：子智能体无法进一步委派——与扁平委派行为相同。
-- `role="orchestrator"`：子智能体保留 `delegation` 工具集。受 `delegation.max_spawn_depth` 约束（默认 **1** = 扁平，因此在默认设置下 `role="orchestrator"` 无效）。将 `max_spawn_depth` 提高到 2 可允许编排者子智能体生成叶子孙智能体；设为 3 则允许三层（上限）。
-- `delegation.orchestrator_enabled: false`：全局开关，无论 `role` 参数如何，强制所有子智能体为 `leaf`。
+运行时根据深度决定权限，`delegate_task` 不提供 `role` 参数，旧调用传入的值会被忽略。`max_spawn_depth` 最小值和默认值均为 1，没有固定上限。设为 `2` 允许两层委派。设置 `delegation.orchestrator_enabled: false` 可禁止所有子智能体继续委派。
 
 **费用警告：** 在 `max_spawn_depth: 3` 和 `max_concurrent_children: 3` 的情况下，树可达到 3×3×3 = 27 个并发叶子智能体。每增加一层都会成倍增加开销——请谨慎提高 `max_spawn_depth`。
 
@@ -307,8 +309,8 @@ delegate_task(
 
 - 每个子智能体获得其**独立的终端会话**（与父智能体分离）
 - 子智能体继承父智能体已启用的工具集；模型无法按调用选择或扩大这些工具集
-- **嵌套委派为可选项**——只有 `role="orchestrator"` 的子智能体可以进一步委派，且仅在 `max_spawn_depth` 从默认值 1（扁平）提高后才生效。可通过 `orchestrator_enabled: false` 全局禁用。
-- 叶子子智能体**不能**调用：`delegate_task`、`clarify`、`memory`、`send_message`、`execute_code`。编排者子智能体保留 `delegate_task`，但仍不能使用其他四个。
+- **嵌套委派为可选项**——运行时根据深度决定能否进一步委派，且仅在 `max_spawn_depth` 从默认值 1（扁平）提高后才生效。可通过 `orchestrator_enabled: false` 全局禁用。
+- 叶子子智能体**不能**调用：`delegate_task`、`clarify`、`memory`、`send_message`、`cronjob_manage`、`desktop_project`。编排者子智能体保留 `delegate_task`，但仍受其他限制。两种角色均可继承 `execute_code`。
 - **取消遵循所有权**——`/stop` 或关闭/重置所属会话会取消其后台子智能体；编排者下的同步后代会跟随父智能体的中断状态
 - 只有最终摘要进入父智能体的上下文，保持 token 使用高效
 - 子智能体继承父智能体的 **API 密钥、provider 配置和凭据池**（支持在速率限制时轮换密钥）
@@ -320,7 +322,7 @@ delegate_task(
 | **推理** | 完整 LLM 推理循环 | 仅 Python 代码执行 |
 | **上下文** | 全新隔离对话 | 无对话，仅脚本 |
 | **工具访问** | 所有非屏蔽工具，具备推理能力 | 通过 RPC 访问 7 个工具，无推理 |
-| **并行性** | 默认 3 个并发子智能体（可配置） | 单脚本 |
+| **并行性** | 默认 10 个并发子智能体（可配置） | 单脚本 |
 | **最适合** | 需要判断力的复杂任务 | 机械式多步骤流水线 |
 | **Token 费用** | 较高（完整 LLM 循环） | 较低（仅返回 stdout） |
 | **用户交互** | 无（子智能体无法澄清） | 无 |
@@ -333,8 +335,8 @@ delegate_task(
 # In ~/.hermes/config.yaml
 delegation:
   # max_iterations: null                    # Max turns per child (default: null = unlimited; a positive int caps)
-  # max_concurrent_children: 3              # Parallel children per batch (default: 3)
-  # max_spawn_depth: 1                      # Tree depth (1-3, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
+  # max_concurrent_children: 10             # 每批并发子智能体数（默认 10）
+  # max_spawn_depth: 1                      # Tree depth (minimum 1, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.
   model: "google/gemini-3-flash-preview"             # Optional provider/model override
   provider: "openrouter"                             # Optional built-in provider

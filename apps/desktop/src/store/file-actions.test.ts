@@ -12,7 +12,6 @@ import {
   cancelInlineRename,
   downloadRemoteFile,
   executeFileRename,
-  shouldOfferLocalReveal,
   shouldOfferRemoteFileDownload
 } from './file-actions'
 
@@ -22,20 +21,6 @@ describe('shouldOfferRemoteFileDownload', () => {
     expect(shouldOfferRemoteFileDownload(true, true)).toBe(false)
     expect(shouldOfferRemoteFileDownload(false, false)).toBe(false)
     expect(shouldOfferRemoteFileDownload(true, false)).toBe(false)
-  })
-})
-
-describe('shouldOfferLocalReveal', () => {
-  // The OS file manager can only show what is on this computer (#115167): the
-  // focused row's backend decides; the primary's mode only when it is untagged.
-  it.each([
-    ['', false, true],
-    ['', true, false],
-    ['local', true, true],
-    ['mini', false, false],
-    [undefined, true, false]
-  ])('connection %s with primaryRemote=%s -> %s', (connectionId, primaryRemote, expected) => {
-    expect(shouldOfferLocalReveal(connectionId, primaryRemote)).toBe(expected)
   })
 })
 

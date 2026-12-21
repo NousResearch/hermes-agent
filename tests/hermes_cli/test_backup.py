@@ -1130,7 +1130,7 @@ class TestImportAtomicWrites:
         # And the aborted write must not litter the directory it staged in.
         assert list(hermes_home.glob(".config.yaml.*")) == []
 
-    def test_failed_external_member_leaves_existing_file_intact(self, tmp_path, monkeypatch):
+    def test_failed_external_member_leaves_existing_file_intact(self, tmp_path, monkeypatch, install_memory_provider):
         """Same invariant on the `_external/` branch, which writes outside HERMES_HOME."""
         dst_home = tmp_path / "dst"
         dst_home.mkdir()
@@ -1138,6 +1138,7 @@ class TestImportAtomicWrites:
         hermes_home.mkdir()
         honcho = dst_home / ".honcho"
         honcho.mkdir()
+        install_memory_provider(hermes_home, ".honcho")
         original = '{"peer":"original"}'
         (honcho / "config.json").write_text(original)
 
@@ -1187,12 +1188,13 @@ class TestImportAtomicWrites:
         assert real.read_text() == "model: restored\n"
 
     @pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks")
-    def test_symlinked_external_target_keeps_its_symlink(self, tmp_path, monkeypatch):
+    def test_symlinked_external_target_keeps_its_symlink(self, tmp_path, monkeypatch, install_memory_provider):
         """Same guard on the `_external/` branch — the realistic dotfiles case."""
         dst_home = tmp_path / "dst"
         dst_home.mkdir()
         hermes_home = dst_home / ".hermes"
         hermes_home.mkdir()
+        install_memory_provider(hermes_home, ".honcho")
         dotfiles = dst_home / "dotfiles"
         dotfiles.mkdir()
         real = dotfiles / "honcho.json"
@@ -2459,82 +2461,6 @@ class TestRestoreConfigModelSettingsIfRewritten:
         assert restore_config_model_settings_if_rewritten(
             "", hermes_home=tmp_path / ".hermes"
         ) is None
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Memory-provider external paths (~/.honcho, ~/.hindsight, ...) — captured via
-# MemoryProvider.backup_paths() and restored to their original home-relative
-# location, NOT under HERMES_HOME. (backup/import cycle data-loss fix)
-# ---------------------------------------------------------------------------
-
-class TestMemoryProviderExternalPaths:
-    def _make_min_tree(self, hermes_home: Path) -> None:
-        hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "config.yaml").write_text("model:\n  provider: openrouter\n")
-        (hermes_home / ".env").write_text("OPENROUTER_API_KEY=sk-test\n")
-        (hermes_home / "state.db").write_bytes(b"x")
-
-
-    def test_backup_skips_external_paths_outside_home(self, tmp_path, monkeypatch):
-        """A declared path outside the home dir is not portable and must be
-        skipped, never archived."""
-        hermes_home = tmp_path / ".hermes"
-        self._make_min_tree(hermes_home)
-        outside = tmp_path.parent / "outside-home-secret"
-        outside.mkdir(exist_ok=True)
-        (outside / "leak.json").write_text('{"secret":1}')
-
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-
-        import hermes_cli.backup as backup_mod
-        monkeypatch.setattr(
-            backup_mod, "_collect_memory_provider_external_paths", lambda: [outside]
-        )
-
-        out_zip = tmp_path / "backup.zip"
-        backup_mod.run_backup(Namespace(output=str(out_zip)))
-
-        with zipfile.ZipFile(out_zip) as zf:
-            names = set(zf.namelist())
-        assert not any(n.startswith("_external/") for n in names)
-        assert not any("leak.json" in n for n in names)
-        (outside / "leak.json").unlink()
-        outside.rmdir()
-
-    def test_import_restores_external_to_home_relative_location(self, tmp_path, monkeypatch):
-        """_external/ members restore to ~/<relpath>, not under HERMES_HOME,
-        and credential-shaped files get 0600."""
-        dst_home = tmp_path / "dst"
-        dst_home.mkdir()
-        hermes_home = dst_home / ".hermes"
-        hermes_home.mkdir()
-
-        zip_path = tmp_path / "backup.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.writestr("config.yaml", "model: {}\n")
-            zf.writestr(".env", "X=1\n")
-            zf.writestr("state.db", "")
-            zf.writestr("_external/.honcho/config.json", '{"peer":"bob"}')
-
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.setattr(Path, "home", lambda: dst_home)
-
-        from hermes_cli.backup import run_import
-        run_import(Namespace(zipfile=str(zip_path), force=True))
-
-        restored = dst_home / ".honcho" / "config.json"
-        assert restored.exists()
-        assert restored.read_text() == '{"peer":"bob"}'
-        # Credential-shaped file tightened.
-        assert (restored.stat().st_mode & 0o777) == 0o600
-        # External state did NOT leak into HERMES_HOME.
-        assert not (hermes_home / "_external").exists()
 
 
 # ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
-import { ExternalLink } from '@/lib/icons'
+import { ExternalLink } from '@/lib/external-link'
 import { SHARED_METRICS_DOCS_URL, type SharedMetricsChoice } from '@/store/shared-metrics'
 
 import { useUsageStatsCopy } from './usage-stats-copy'
@@ -72,22 +72,21 @@ export function UsageStatsDialog({ choose, onClose, reask, saving }: UsageStatsD
           <p>{copy.sending}</p>
           <p>
             <Button asChild size="inline" variant="link">
-              <a href={SHARED_METRICS_DOCS_URL} rel="noreferrer" target="_blank">
+              <ExternalLink href={SHARED_METRICS_DOCS_URL} native showExternalIcon>
                 {copy.seeShared}
-                <ExternalLink />
-              </a>
+              </ExternalLink>
             </Button>
           </p>
         </div>
         <DialogFooter>
+          <Button className="sm:me-auto" onClick={onClose} type="button" variant="ghost">
+            {copy.notNow}
+          </Button>
           <Button disabled={saving} onClick={() => void choose('share')} type="button" variant="secondary">
             {copy.share}
           </Button>
           <Button disabled={saving} onClick={() => void choose('off')} type="button" variant="secondary">
             {cardCopy.decline}
-          </Button>
-          <Button onClick={onClose} type="button" variant="ghost">
-            {copy.notNow}
           </Button>
         </DialogFooter>
       </DialogContent>

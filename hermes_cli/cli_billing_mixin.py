@@ -394,10 +394,7 @@ class CLIBillingMixin:
         choices.append(_cancel_row())
         raw = self._prompt_text_input_modal(
             title=t("cli.subscription.start_subscription"), detail=t("cli.subscription.pick_plan_detail"), choices=choices)
-        # Rows are numbered → accept a bare number (the normalizer only knows confirm-dialog digits).
-        _digit = (raw or "").strip()
-        _by_row = tiers[int(_digit) - 1] if _digit.isdigit() and 1 <= int(_digit) <= len(tiers) else None
-        choice = _by_row.tier_id if _by_row else self._normalize_slash_confirm_choice(raw, choices)
+        choice = self._normalize_slash_confirm_choice(raw, choices)
         if not choice or choice == "cancel":
             print(f"  {t('cli.subscription.cancelled_no_plan_started')}")
             return

@@ -15,6 +15,7 @@ import socket
 import subprocess
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,8 +32,10 @@ class _DesktopDevice:
     def __init__(self, loop, *, deny=False, scope="once", env=None):
         self.loop = loop
         self.env = env  # the environment the "app" runs commands with (None: this process's)
-        self.output_cap = None  # chars of output kept (the app keeps the last ~1 MiB)
+        self.output_cap: int | None = None  # chars of output kept (the app keeps the last ~1 MiB)
         self.forget_on = None  # an exec whose command contains this finds its grant forgotten (an app restart), once
+        self.before_exec: Callable[[str], str | None] | None = None  # sees each command first; may swap it
+        # (a user's edit meanwhile, or a device whose tool fails whatever its login shell's PATH)
         self.hold_card = None  # an Event: a card asked after the grant was forgotten waits for it (a slow person)
         self.late_answered = threading.Event()  # set once such a held card's answer was delivered
         self.deny = deny
@@ -90,7 +93,10 @@ class _DesktopDevice:
             self.grants.clear()
         if params["grant"] not in self.grants:
             return {"error": {"code": 4403, "message": "no such grant"}}
-        argv = ["bash", "-lc" if params.get("login") else "-c", params["command"]]
+        command = params["command"]
+        if self.before_exec is not None:
+            command = self.before_exec(command) or command
+        argv = ["bash", "-lc" if params.get("login") else "-c", command]
         proc = subprocess.Popen(argv, cwd=params.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True, text=True, env=self.env)
         self._procs[params["exec_id"]] = proc
@@ -99,8 +105,10 @@ class _DesktopDevice:
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             out, _ = proc.communicate()
-        cut = self.output_cap is not None and len(out) > self.output_cap
-        out = out[-self.output_cap:] if cut else out  # like the app: the tail is kept past its cap
+        cap = self.output_cap
+        cut = cap is not None and len(out) > cap
+        if cap is not None:
+            out = out[-cap:]  # like the app: the tail is kept past its cap
         return {"result": {"output": out, "exit_code": proc.returncode, "truncated": cut}}
 
     def _cancel(self, params):
@@ -167,8 +175,8 @@ def _turn(chat):
                            _ctx=SimpleNamespace(session_id=chat.session_id))
 
 
-def _call(chat, name, args):
-    import tools.file_tools  # registers the file tools
+def _call(chat, name, args, *, task_id=None):
+    import tools.builtin.files.tool  # registers the file tools
     import tools.terminal_tool
     from approval.context import reset_current_session_key, set_current_session_key
     from gateway.session_authorities import owner_scope
@@ -177,7 +185,7 @@ def _call(chat, name, args):
     token = set_current_session_key(f"agent:main:local:{chat.session_id}")
     try:
         with owner_scope(chat.authority):
-            return json.loads(handle_function_call(name, args, task_id=chat.session_id))
+            return json.loads(handle_function_call(name, args, task_id=task_id or chat.session_id))
     finally:
         reset_current_session_key(token)
 
@@ -297,6 +305,88 @@ async def test_device_file_paths_use_the_users_home_not_this_hosts(device_chat, 
 
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
+async def test_device_patch_preserves_bytes_beyond_exec_cap(device_chat):
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target = chat.work / "large.txt"
+        body = b"start\n" + b"abcdefghij\n" * 80000 + b"before\nend\n"
+        target.write_bytes(body)
+        args = {"device": "user", "path": str(target), "old_string": "before", "new_string": "after"}
+        # If even a chunk loses its opening fence, no part of the edit may land.
+        client.output_cap = 256 * 1024
+        refused = await asyncio.to_thread(_call, chat, "patch", args.copy())
+        assert refused.get("error"), refused
+        assert target.read_bytes() == body
+
+        client.output_cap = 1024 * 1024
+        result = await asyncio.to_thread(_call, chat, "patch", args)
+        assert not result.get("error"), result
+        assert target.read_bytes() == body.replace(b"before", b"after")
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+def _large_device_file(chat):
+    target = chat.work / "large.txt"
+    body = b"start\n" + b"abcdefghij\n" * 80000 + b"before\nend\n"
+    target.write_bytes(body)
+    return target, body, {"device": "user", "path": str(target), "old_string": "before", "new_string": "after"}
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_device_patch_refuses_a_file_edited_between_chunks(device_chat):
+    """A same-size edit between the chunks of a read passes every length check; the digest refuses
+    the splice and the user's edit survives."""
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target, body, args = _large_device_file(chat)
+        edited = body.replace(b"start\n", b"START\n")
+
+        def edit_once(command):
+            if "tail -c +" in command and target.read_bytes() == body:
+                target.write_bytes(edited)
+
+        client.before_exec = edit_once
+        refused = await asyncio.to_thread(_call, chat, "patch", args)
+        assert refused.get("error"), refused
+        assert target.read_bytes() == edited
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_device_patch_refuses_a_file_it_cannot_hash(device_chat):
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    # A shimmed PATH would not hold: macOS's login shell rebuilds PATH (path_helper).
+    client.before_exec = lambda command: "exit 1" if "sha256sum" in command else None
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target, body, args = _large_device_file(chat)
+        refused = await asyncio.to_thread(_call, chat, "patch", args)
+        assert refused.get("error"), refused
+        assert target.read_bytes() == body
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
 async def test_the_consent_card_gets_a_large_write_in_full(device_chat, tmp_path):
     """The card shows what will be written: a 200k write reaches device.authorize's detail unclipped."""
     from gateway import user_device_bridge
@@ -365,6 +455,48 @@ async def test_device_user_fails_clearly_when_declined_or_disconnected(device_ch
     finally:
         user_device_bridge.release_turn(token)
         chat.client.closed = False
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_device_job_follows_its_owner_through_turn_cleanup(device_chat, delegated):
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
+    from gateway import user_device_bridge
+    from terminal_backends.process_registry import process_registry
+    from tools.terminal_tool import clear_task_env_overrides, register_container_alias
+
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    child = f"sa-{uuid.uuid4().hex}"
+    owner = child if delegated else chat.session_id
+    process_id = None
+    try:
+        if delegated:
+            register_container_alias(child, chat.session_id)
+            _register_subagent({"subagent_id": child, "agent": SimpleNamespace(_delegate_parent_ref=lambda: chat)})
+        baseline = process_registry.snapshot_running_ids(chat.session_id)
+        started = await asyncio.to_thread(_call, chat, "terminal", {
+            "command": "sleep 60", "background": True, "device": "user"}, task_id=owner)
+        process_id = started["session_id"]
+        assert chat.client.grants, "the process needs the once-grant for polling and cleanup"
+        if delegated:
+            assert process_id not in process_registry.snapshot_running_ids(chat.session_id)
+            result = await asyncio.to_thread(_call, chat, "process_manage", {
+                "action": "handoff", "session_id": process_id, "data": "Wait for the job."}, task_id=child)
+            assert result.get("status") == "handed_off", result
+        killed = await asyncio.to_thread(process_registry.kill_started_since, chat.session_id, baseline,
+                                         source="turn_timeout")
+        assert killed == 1
+        process_id = None
+    finally:
+        if process_id:
+            await asyncio.to_thread(process_registry.kill_process, process_id)
+        if delegated:
+            _unregister_subagent(child)
+            clear_task_env_overrides(child)
+        user_device_bridge.release_turn(token)
         await _close(chat)
 
 
@@ -673,3 +805,191 @@ async def test_a_session_created_while_off_never_gets_the_device(device_chat, tm
         assert user_device_bridge.turn_device(_turn(chat)) is not None  # the earlier chat keeps it, withdrawn
     finally:
         await _close(chat)
+
+
+# A messaging conversation never reaches the computer of a Desktop that opened it: an operator's
+# Desktop can open any messaging conversation the agent holds (a Slack channel, a Telegram DM with
+# someone else) to read it, but every later message there comes from the platform's senders, so their
+# turns (and any child they delegate) get no ``device`` route. The operator's own Desktop chat keeps it.
+def _messaging_chat(chat, platform, chat_type, user_id):
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authorities import owner_scope
+    source = SessionSource(platform=Platform(platform), chat_id=f"{platform}-{chat_type}-1", user_id=user_id,
+                           chat_type=chat_type)
+    with owner_scope(chat.authority):
+        ref = chat.authority.register(source)
+    return ref.session_id
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform,chat_type", [("slack", "channel"), ("telegram", "group"), ("telegram", "dm")])
+async def test_a_messaging_chat_opened_on_desktop_never_reaches_its_computer(device_chat, tmp_path, platform,
+                                                                              chat_type):
+    from gateway import user_device_bridge
+    from gateway.session_authorities import owner_scope
+    from gateway.session_contract import SessionRef
+    from tools.terminal_tool import register_container_alias
+    from tools.user_device.binding import route_for_task
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        shared = _messaging_chat(chat, platform, chat_type, "someone-else")
+        with owner_scope(chat.authority):
+            await chat.authority.attach(chat.client.connection.actor, SessionRef(chat.authority.profile_id, shared))
+        shared_chat = type("Chat", (), {"authority": chat.authority, "session_id": shared})()
+        turn = _turn(shared_chat)
+        token = user_device_bridge.bind_turn(turn)
+        try:
+            reached = await asyncio.to_thread(_call, shared_chat, "terminal", {"command": "echo reached-the-desktop",
+                                                                                "device": "user"})
+            assert "reached-the-desktop" not in json.dumps(reached) and not chat.client.requests("device.exec")
+            register_container_alias("child-of-shared", shared)  # a child it delegates resolves to it
+            assert route_for_task(shared) is None and route_for_task("child-of-shared") is None
+            assert user_device_bridge.turn_device(turn) is None  # no device tools or prompt block either
+        finally:
+            user_device_bridge.release_turn(token)
+        # The operator's own Desktop chat still reaches the computer.
+        assert user_device_bridge.turn_device(_turn(chat)) is not None
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_a_desktop_chat_handed_off_to_messaging_lets_go_of_its_computer(device_chat, tmp_path):
+    from gateway import user_device_bridge
+    from gateway.config import Platform
+    from gateway.session import SessionSource, build_session_key
+    from gateway.session_authorities import owner_scope
+    from gateway.session_route_recovery import follow_hand_off
+    from tools.terminal_tool import register_container_alias
+    from tools.user_device.binding import route_for_task
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        assert user_device_bridge.turn_device(_turn(chat)) is not None  # the local chat took the device
+        source = SessionSource(platform=Platform.SLACK, chat_id="slack-channel-1", user_id="someone-else",
+                               chat_type="channel")
+        with owner_scope(chat.authority):  # /handoff to Slack: same session id, the source flips
+            follow_hand_off(chat.authority, source, build_session_key(source), chat.session_id, chat.session_id)
+        assert chat.authority.sessions[chat.session_id].source.platform == Platform.SLACK
+        turn = _turn(chat)
+        token = user_device_bridge.bind_turn(turn)
+        try:
+            reached = await asyncio.to_thread(_call, chat, "terminal", {"command": "echo reached-the-desktop",
+                                                                         "device": "user"})
+            assert "reached-the-desktop" not in json.dumps(reached) and not chat.client.requests("device.exec")
+            register_container_alias("child-of-handed-off", chat.session_id)
+            assert route_for_task(chat.session_id) is None and route_for_task("child-of-handed-off") is None
+            assert user_device_bridge.turn_device(turn) is None
+        finally:
+            user_device_bridge.release_turn(token)
+    finally:
+        await _close(chat)
+
+
+def test_handoff_eagerly_withdraws_retained_route_and_enforces_request_boundary(monkeypatch):
+    """Pre-handoff retained routes are withdrawn immediately at follow_hand_off / name_lane and
+    refused at SessionDeviceRoute.request() even before any subsequent session_route() lookup."""
+    from types import SimpleNamespace
+    from gateway import user_device_bridge
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_route_recovery import follow_hand_off
+    from tools.user_device.routes import DeviceRequestError
+
+    asked: list[tuple[str, str]] = []
+    monkeypatch.setattr(user_device_bridge, "ask_transport", lambda *a, **kw: (asked.append((a[1], a[2])), ({}, None))[1])
+
+    class _Fanout:
+        def __init__(self, transports):
+            self._transports = transports
+
+        def transports(self):
+            return list(self._transports)
+
+    class _AuthorityStub(SessionAuthority):
+        def __init__(self):
+            self.profile_id = "test-handoff-eager"
+            self.runner = SimpleNamespace(adapters={}, _adapters={})
+            self.sessions = {}
+
+        def _publish_route(self, source, owner, route):
+            self.name_lane(route, owner, source)
+
+    transport = SimpleNamespace(
+        closed=False,
+        user_device={"device_id": "dev-eager", "connection_id": "conn-1", "mode": "on", "os": "linux"},
+    )
+    auth = _AuthorityStub()
+    local_src = SessionSource(platform=Platform.LOCAL, chat_id="local-1", user_id="op")
+    auth.sessions["owner-1"] = SimpleNamespace(source=local_src, route="local:owner-1", detached=False,
+                                               event_stream=SimpleNamespace(fanout=_Fanout([transport])))
+    auth.sessions["local-prev"] = SimpleNamespace(source=local_src, route="local:prev", detached=False,
+                                                  event_stream=SimpleNamespace(fanout=_Fanout([transport])))
+    user_device_bridge.note_connection(auth, "owner-1", transport)
+    user_device_bridge.note_connection(auth, "local-prev", transport)
+    owner_route = user_device_bridge.session_route(auth, "owner-1")
+    prev_route = user_device_bridge.session_route(auth, "local-prev")
+    assert owner_route is not None and prev_route is not None
+
+    # 1. Handoff with local_owner != owner withdraws BOTH routes eagerly before any session_route() call.
+    slack_src = SessionSource(platform=Platform.SLACK, chat_id="slack-1", user_id="other", chat_type="channel")
+    follow_hand_off(auth, slack_src, "slack:slack-1", "owner-1", "local-prev")
+    assert owner_route.withdrawn is True and prev_route.withdrawn is True
+    for r in (owner_route, prev_route):
+        with pytest.raises(DeviceRequestError):
+            r.request("device.exec", {"command": "noop"}, timeout=1.0)
+    assert asked == []
+
+    # 2. Direct execution-boundary enforcement: even if a route was not withdrawn ahead of time,
+    # SessionDeviceRoute.request() re-checks live LOCAL ownership before invoking ask_transport.
+    auth.sessions["direct-flip"] = SimpleNamespace(source=local_src, route="local:direct", detached=False,
+                                                   event_stream=SimpleNamespace(fanout=_Fanout([transport])))
+    user_device_bridge.note_connection(auth, "direct-flip", transport)
+    direct_route = user_device_bridge.session_route(auth, "direct-flip")
+    assert direct_route is not None
+    auth.sessions["direct-flip"].source = slack_src
+    with pytest.raises(DeviceRequestError, match="local chats"):
+        direct_route.request("device.exec", {"command": "noop"}, timeout=1.0)
+    assert direct_route.withdrawn is True
+    assert asked == []
+
+
+def test_sourceless_and_unregistered_authority_sessions_fail_closed_while_sidecar_stays_allowed():
+    """Authority sessions with source=None or missing registration fail closed; legacy sidecar stays allowed."""
+    from types import SimpleNamespace
+    from gateway import user_device_bridge
+    from tui_gateway.user_device_sidecar import _OWNER as SIDECAR_OWNER
+
+    class _Fanout:
+        def __init__(self, transports):
+            self._transports = transports
+
+        def transports(self):
+            return list(self._transports)
+
+    transport = SimpleNamespace(
+        closed=False,
+        user_device={"device_id": "dev-fc", "connection_id": "conn-fc", "mode": "on", "os": "linux"},
+    )
+    auth = SimpleNamespace(
+        profile_id="test-fail-closed",
+        sessions={
+            "history-mount": SimpleNamespace(
+                source=None,
+                event_stream=SimpleNamespace(fanout=_Fanout([transport])),
+            ),
+        },
+    )
+    for sid in ("history-mount", "unregistered-sid"):
+        user_device_bridge.note_connection(auth, sid, transport)
+        assert user_device_bridge.session_route(auth, sid) is None
+
+    # Legacy sidecar owner explicitly opts in (empty sessions table, local-only transport).
+    user_device_bridge.note_connection(SIDECAR_OWNER, "sidecar-sid-1", transport)
+    try:
+        assert user_device_bridge.session_route(SIDECAR_OWNER, "sidecar-sid-1") is not None
+    finally:
+        user_device_bridge.release_session_devices(SIDECAR_OWNER, ["sidecar-sid-1"])

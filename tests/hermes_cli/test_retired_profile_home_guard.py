@@ -237,6 +237,21 @@ def test_an_existing_home_still_gets_eexist_from_an_exist_ok_mkdir(root):
         home.mkdir()
 
 
+def test_a_custom_root_home_spelled_with_dotdot_guards_its_real_root(tmp_path, monkeypatch):
+    """HERMES_HOME=<root>/profiles/x/../w is a profile of <root>, so <root>'s retired homes stay retired."""
+    custom_root = tmp_path / "deployment"
+    (custom_root / "profiles" / "x").mkdir(parents=True)
+    (custom_root / "profiles" / "w").mkdir()
+    (custom_root / "config.yaml").write_text("")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+    monkeypatch.setenv("HERMES_HOME", f"{custom_root}/profiles/x/../w")
+    dead = custom_root / "profiles" / "dead"
+    mark_named_profile_deleted(dead)
+    with pytest.raises(FileNotFoundError):
+        os.mkdir(dead)
+    assert not dead.exists()
+
+
 def test_the_guard_is_installed_once_however_often_the_module_is_reloaded(tmp_path):
     """Test files reload hermes_constants; a reload adds no second hook, and the guard still refuses a
     retired home (and leaves a live path alone) after the reloads."""

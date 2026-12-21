@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 /** The redesign's usage-stats offer (Figma 1335:32952, 1365:34379): the sidebar card, its short
@@ -45,7 +46,8 @@ const en: UsageStatsCopy = {
   dialog: {
     title: 'Help improve Hermes',
     intro: 'Share usage stats so we can find bugs and see what works. Your chats and files are never shared.',
-    sending: 'Sent once a day with a random ID. Turn it off anytime in Settings.',
+    sending:
+      'Includes your Desktop layout, sidebar style and spacing, even at defaults. Sent once a day with a random ID. Turn it off anytime in Settings.',
     seeShared: 'See what’s shared',
     share: 'Share stats',
     notNow: 'Not now'
@@ -72,7 +74,7 @@ const fr: UsageStatsCopy = {
     intro:
       'Partagez les statistiques d’utilisation pour nous aider à trouver les bugs et voir ce qui fonctionne. Vos discussions et vos fichiers ne sont jamais partagés.',
     sending:
-      'Envoyées une fois par jour avec un identifiant aléatoire. Désactivez-les à tout moment dans les Réglages.',
+      'Inclut la disposition, le style du panneau latéral et l’espacement, même par défaut. Envoyées une fois par jour avec un identifiant aléatoire. Désactivez-les à tout moment dans les Réglages.',
     seeShared: 'Voir ce qui est partagé',
     share: 'Partager les statistiques',
     notNow: 'Pas maintenant'
@@ -98,7 +100,8 @@ const de: UsageStatsCopy = {
     title: 'Hermes verbessern',
     intro:
       'Teilen Sie Nutzungsstatistiken, damit wir Fehler finden und sehen, was funktioniert. Ihre Chats und Dateien werden nie geteilt.',
-    sending: 'Einmal täglich mit einer zufälligen ID gesendet. Jederzeit in den Einstellungen abschaltbar.',
+    sending:
+      'Enthält Desktop-Layout, Seitenleistenstil und Abstände, auch bei Standardwerten. Einmal täglich mit einer zufälligen ID gesendet. Jederzeit in den Einstellungen abschaltbar.',
     seeShared: 'Sehen, was geteilt wird',
     share: 'Statistiken teilen',
     notNow: 'Nicht jetzt'
@@ -124,7 +127,8 @@ const es: UsageStatsCopy = {
     title: 'Ayuda a mejorar Hermes',
     intro:
       'Comparte estadísticas de uso para que podamos encontrar errores y ver qué funciona. Tus chats y archivos nunca se comparten.',
-    sending: 'Se envían una vez al día con un ID aleatorio. Desactívalo cuando quieras en Ajustes.',
+    sending:
+      'Incluye el diseño, el estilo de la barra lateral y el espaciado, incluso los predeterminados. Se envían una vez al día con un ID aleatorio. Desactívalo cuando quieras en Ajustes.',
     seeShared: 'Ver qué se comparte',
     share: 'Compartir estadísticas',
     notNow: 'Ahora no'
@@ -150,7 +154,8 @@ const ja: UsageStatsCopy = {
     title: 'Hermes の改善にご協力ください',
     intro:
       '利用統計を共有いただくと、不具合の発見や効果の確認に役立ちます。チャットやファイルが共有されることはありません。',
-    sending: '1 日 1 回、ランダムな ID で送信されます。設定からいつでもオフにできます。',
+    sending:
+      'デスクトップのレイアウト、サイドバーのスタイル、間隔は初期設定のままでも含まれます。1 日 1 回、ランダムな ID で送信されます。設定からいつでもオフにできます。',
     seeShared: '共有される内容を見る',
     share: '統計を共有する',
     notNow: '今はしない'
@@ -175,7 +180,8 @@ const zh: UsageStatsCopy = {
   dialog: {
     title: '帮助改进 Hermes',
     intro: '分享使用统计，帮助我们发现问题、了解哪些功能有效。你的对话和文件绝不会被分享。',
-    sending: '每天发送一次，使用随机 ID。可随时在设置中关闭。',
+    sending:
+      '包括桌面布局、侧边栏样式和间距，即使使用默认设置。每天发送一次，使用随机 ID。可随时在设置中关闭。',
     seeShared: '查看分享的内容',
     share: '分享统计',
     notNow: '暂不'
@@ -200,7 +206,8 @@ const zhHant: UsageStatsCopy = {
   dialog: {
     title: '協助改善 Hermes',
     intro: '分享使用統計，協助我們找出問題、了解哪些功能有效。你的對話和檔案絕不會被分享。',
-    sending: '每天傳送一次，使用隨機 ID。可隨時在設定中關閉。',
+    sending:
+      '包括桌面配置、側邊欄樣式及間距，即使使用預設值。每天傳送一次，使用隨機 ID。可隨時在設定中關閉。',
     seeShared: '查看分享的內容',
     share: '分享統計',
     notNow: '暫不'
@@ -226,7 +233,8 @@ const ru: UsageStatsCopy = {
     title: 'Помогите улучшить Hermes',
     intro:
       'Делитесь статистикой использования, чтобы мы находили ошибки и видели, что работает. Ваши чаты и файлы никогда не передаются.',
-    sending: 'Отправляется раз в день со случайным ID. Отключить можно в любой момент в настройках.',
+    sending:
+      'Включает вид приложения, стиль боковой панели и интервалы, даже по умолчанию. Отправляется раз в день со случайным ID. Отключить можно в любой момент в настройках.',
     seeShared: 'Что именно передаётся',
     share: 'Делиться статистикой',
     notNow: 'Не сейчас'
@@ -251,7 +259,8 @@ const ar: UsageStatsCopy = {
   dialog: {
     title: 'ساعد في تحسين Hermes',
     intro: 'شارك إحصاءات الاستخدام لنكتشف الأخطاء ونعرف ما الذي ينجح. لا تتم مشاركة محادثاتك وملفاتك أبدًا.',
-    sending: 'تُرسل مرة يوميًا مع معرّف عشوائي. يمكنك إيقافها في أي وقت من الإعدادات.',
+    sending:
+      'تشمل تخطيط سطح المكتب ونمط الشريط الجانبي والتباعد، حتى مع الإعدادات الافتراضية. تُرسل مرة يوميًا مع معرّف عشوائي. يمكنك إيقافها في أي وقت من الإعدادات.',
     seeShared: 'اطّلع على ما تتم مشاركته',
     share: 'مشاركة الإحصاءات',
     notNow: 'ليس الآن'
@@ -266,9 +275,7 @@ const ar: UsageStatsCopy = {
 
 const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
-export function usageStatsCopy(locale: string): UsageStatsCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const usageStatsCopy = redesignCopy('usageStats', COPY)
 
 export function useUsageStatsCopy(): UsageStatsCopy {
   return usageStatsCopy(useI18n().locale)

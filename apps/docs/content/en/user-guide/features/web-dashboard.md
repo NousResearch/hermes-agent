@@ -14,7 +14,7 @@ instead, and configure remote sign-in with [Webapp Authentication](./webapp-auth
 `hermes webapp password`).
 
 To migrate an existing dashboard backend to the gateway, preview the move with
-`hermes gateway migrate --backends --apply --dry-run` (see
+`hermes gateway migrate --backends` (see
 [Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway)). `hermes serve` is also
 deprecated for hosting chats: the gateway is the supported backend for Hermes Desktop, the Webapp, and the mobile apps.
 :::
@@ -180,7 +180,7 @@ The **Chat** tab embeds the full Hermes TUI (the same interface you get from `he
 
 **Session switcher (right rail):** the Chat tab carries its own ChatGPT-style conversation list in a thin right rail beside the terminal, so you can swap conversations without leaving the page. The rail stacks the model picker on top and the session list directly below it; the terminal takes up most of the screen. The list shows your most recent sessions for the active agent — title (falling back to a message preview), relative last-active time, message count, and the source channel for non-CLI sessions. Click any row to resume it in place (the terminal respawns with that conversation's history); the active session is highlighted. **New chat** starts a fresh session, and a refresh control re-pulls the list. The rail is read-only for switching — delete, rename, export, and bulk cleanup still live on the **Sessions** tab. On narrow screens it folds into a slide-over panel.
 
-**Workspace picker:** a fresh chat starts wherever the dashboard process was launched — useless when you are driving Hermes from a phone and want it in `~/code/foo`. The rail's **workspace** selector lists the same directories the Desktop sidebar knows: your explicit projects (`hermes projects`) and every discovered git repository (session-derived plus the `desktop.repo_scan_roots` scan), most recently active first, with an **Other path…** entry for anything else. The choice is remembered per agent and applies to the next **New chat** (a resumed session keeps its own working directory); the rescan button re-walks the discovery roots on the host, so a repo you just cloned over SSH shows up without a restart. A path that no longer exists is refused with an error instead of silently starting in the launch directory. Backed by `GET /api/chat/workspaces` and the `cwd` parameter of the `/api/pty` WebSocket.
+**Workspace picker:** a fresh chat starts wherever the dashboard process was launched — useless when you are driving Hermes from a phone and want it in `~/code/foo`. The rail's **workspace** selector lists the same directories the Desktop sidebar knows: your explicit projects (`hermes project`) and every discovered git repository (session-derived plus the `desktop.repo_scan_roots` scan), most recently active first, with an **Other path…** entry for anything else. The choice is remembered per agent and applies to the next **New chat** (a resumed session keeps its own working directory); the rescan button re-walks the discovery roots on the host, so a repo you just cloned over SSH shows up without a restart. A path that no longer exists is refused with an error instead of silently starting in the launch directory. Backed by `GET /api/chat/workspaces` and the `cwd` parameter of the `/api/pty` WebSocket.
 
 **Prerequisites:**
 
@@ -474,41 +474,28 @@ The web dashboard reads and writes your `.env` file, which contains API keys and
 Hermes never installs a service for `hermes dashboard` or `hermes serve`, so any that run in the
 background were set up by hand: a systemd unit copied from this page, a launchd plist, the Nix
 `hermes-backend` unit, the Docker image's `dashboard` slot or Compose sidecar, or a Desktop SSH
-backend. To list them and their current ownership:
-
-```bash
-hermes gateway migrate --backends --dry-run          # human-readable report
-hermes gateway migrate --backends --dry-run --json   # the same report as JSON
-```
-
-For each backend the report shows its supervisor (systemd unit name, scope and unit file; launchd
-label and plist; Nix-managed; s6 slot; container; Desktop; detached process; or unknown), the
-`HERMES_HOME` it serves, and its ownership. The report itself changes nothing; when one of them
-serves this home, the report ends with the command that shows the plan for moving it (see
-[Planning a move to the gateway](#planning-a-move-to-the-gateway-dry-run)). The report never
-stops, restarts or kills anything, never edits or writes a service file, unit, plist or ledger, and opens no network
-connection; it exits 0 even when a scan fails. Normal Hermes startup still runs first, as for any
+backend. Run `hermes gateway migrate --backends` to see what Hermes finds for the current home
+and [preview the move](#planning-a-move-to-the-gateway-dry-run). The preview does not stop or
+restart services or edit their configuration. Normal Hermes startup still runs first, as for any
 `hermes` command: it creates the `HERMES_HOME` layout and a default `SOUL.md` if missing, records the
 install under `HERMES_HOME/installs/`, opens `logs/agent.log` and `logs/errors.log`, and prunes
 `cache/scratch`. Running backends are found by what they run, whatever the unit is called; units
 that are enabled but not running are listed only when they are named `hermes-serve*`,
 `hermes-dashboard*` or `hermes-backend*`. On macOS a backend started through the install's `hermes`
-launcher is found too, and its `runs:` line shows the launcher's inline source as
-`'<inline launcher source>'`.
+launcher is found too.
 
-### Planning a move to the gateway (dry run)
+### Previewing a move to the gateway [#planning-a-move-to-the-gateway-dry-run]
 
 ```bash
-hermes gateway migrate --backends --apply --dry-run          # the plan and every blocker
-hermes gateway migrate --backends --apply --dry-run --json   # the same plan as JSON
+hermes gateway migrate --backends
 ```
 
 The dry run prints what moving this home's old `hermes dashboard` / `hermes serve` backend onto the
 gateway's Webapp would do. The command itself changes nothing: no file, unit, plist, config, `.env` or
 process. It reads `GET /api/health` and, when sign-in is required, `GET /api/auth/providers` for
 interactive sign-in choices. A failed provider-list read leaves those choices unknown. A backend from Hermes before v2026.7.30 has no `/api/health`: the dry run then
-stops and says to restart that backend with the updated hermes, then run the dry run again. Without
-`--dry-run`, `--apply` makes the move (see
+stops and says to restart that backend with the updated hermes, then preview the move again. Add
+`--apply` to make the move (see
 [Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway)).
 
 The plan names the old backend (its supervisor, pid and address) and the address the Webapp would
@@ -531,14 +518,11 @@ internet), the
 state of the gateway service and the
 Webapp bundle, how many turns are running on the old backend, and the steps in order. To find this
 out it probes the old backend on its address as above and reads `systemctl show` / `launchctl`
-and `/proc`; normal Hermes startup runs first, as for the report. Options: `--address HOST:PORT` (plan
-for one backend when several serve this home), `--keep-webapp-address` (keep an already enabled Webapp
-where it is), `--force-interrupt` (plan the move although a turn is running or a gateway runs outside its
-service), `--json`.
+and `/proc`.
 
 Exit codes: 0 the move could run, or no old backend serves this home; 2 invalid invocation; 3 blocked
-(the blockers are listed, for example a running turn, an address that matches no backend, a bind the
-gateway would refuse, a public URL it would refuse, or the Webapp already enabled on another address);
+(the preview lists the reasons, such as a running turn, multiple backends serving the same home,
+or a bind address or public URL the gateway would refuse);
 6 this kind of backend cannot be migrated automatically (Nix, s6 or another container, a systemd
 system unit, Windows, or a host where the gateway cannot be a service). Exit 6 prints the steps to do
 it by hand, one per line, each `hermes` command naming this home (`hermes -p PROFILE ...`; for the default
@@ -548,7 +532,7 @@ Hermes root other than the standard one they also set it, e.g. `HERMES_HOME=/srv
 gateway status` prints (the steps quote it), and end with `hermes webapp --status`. A gateway that has just
 started takes a few seconds to serve the address; until then that prints "The gateway is not running", so
 wait a few seconds and run it again. A by-hand move passes the same checks as an automatic one: an address the gateway
-would refuse, a Webapp already enabled elsewhere, or a `webapp:` block the gateway would still refuse
+would refuse or a `webapp:` block the gateway would still refuse
 after the move blocks it (exit 3) with no steps printed. A named agent whose gateway is another home's (the live host gateway serves it) is not
 planned: the dry run names that gateway and stops. When it cannot tell which gateway serves the agent
 (no service of its own and no running gateway serving it), it blocks and asks you to identify it. For a system unit only one line, `sudo
@@ -577,11 +561,23 @@ LaunchAgent is planned like a systemd user unit.
 ### Moving a dashboard backend to the gateway [#moving-a-dashboard-backend-to-the-gateway]
 
 ```bash
-hermes gateway migrate --backends --apply --dry-run   # the plan and every blocker; changes nothing
-hermes gateway migrate --backends --apply [--yes]     # migrate (asks on a terminal without --yes)
-hermes gateway migrate --backends --restore [--yes]   # undo a finished migration
-hermes gateway migrate --backends --status [--json]   # state of the last or ongoing run
+hermes gateway migrate --backends           # preview the move and check for blockers
+hermes gateway migrate --backends --apply   # make the move after reviewing the plan
 ```
+
+The gateway's Webapp takes over the **existing address** of `hermes dashboard` or `hermes serve`.
+If the dashboard runs on `:9119` and the Webapp already runs on `:9120`, the Webapp moves to
+`:9119`. If you chose a custom host or port for the old backend, the Webapp uses that instead.
+New installs that never ran either backend default to `:9120` and need no migration.
+
+Automatic migration preserves **Nous OAuth** sign-in. If the dashboard's OAuth client in `.env`
+already works on `:9119`, Hermes sets aside any stale Webapp registration for `:9120` and uses
+that client. Otherwise it uses the Web Access registration. A rollback or `--restore` restores the
+previous Webapp settings and any registration Hermes set aside.
+
+Use `hermes gateway migrate --backends --status` to check the current or last run, or
+`hermes gateway migrate --backends --restore` to undo a finished move. Add `-y`/`--yes` to skip
+confirmation. `--dry-run` prevents changes even with `--apply`; the preview needs neither flag.
 
 #### What changes in the browser [#what-changes-in-the-browser]
 
@@ -602,7 +598,7 @@ How you get in afterwards depends on the address (details in
 The dry run's last lines and the **Move** card with its confirmation say this before anything changes.
 The `hermes update` notice says that the address will serve the Webapp and points at the dry run.
 
-An agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) is never moved: the dry run, `--apply` (also with `--force-interrupt`) and the **Move** card answer "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here." and change nothing (exit 6); `--restore` and `--status` work as usual.
+An agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) is never moved: the dry run, `--apply` and the **Move** card answer "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here." and change nothing (exit 6); `--restore` and `--status` work as usual.
 
 #### Keeping or restoring the dashboard [#keeping-or-restoring-the-dashboard]
 
@@ -618,12 +614,10 @@ An agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) is
   server of its own: a second copy of Hermes that runs its own chats, apart from the gateway, and
   `hermes update` names a running one as an old backend again. The old unit stays stopped and disabled,
   so such a dashboard needs its own launcher.
-- **`--keep-webapp-address`** and a Webapp already enabled on another address decide where the *Webapp*
-  serves, not whether the dashboard keeps running. With the Webapp already enabled on an address other
-  than the old backend's, the plan stops and names `--keep-webapp-address`; with that option the Webapp
-  stays where it is and the old backend's address stops answering. When the two addresses are the same,
-  the Webapp stays on that address and the Web Dashboard's pages are not served there. Either way the
-  move stops the old backend.
+- **If an earlier migration left the Webapp on its own port** and the old dashboard address no
+  longer answers, run `hermes gateway migrate --backends --restore` first. Then preview with
+  `hermes gateway migrate --backends` and reapply with `hermes gateway migrate --backends --apply`
+  to use the old backend's address.
 
 The gateway does not serve the dashboard's pages itself, at the moved address or beside the Webapp.
 
@@ -647,7 +641,7 @@ went down) is rolled back by the next `--apply` or `--restore` before anything e
 forward. `--restore` also removes the drop-in.
 
 Nothing is changed (exit 3) while another old backend for this home is running, enabled or (on macOS)
-loaded (also when `--address` picks one of them), when the old unit's enablement could not be put back
+loaded, when the old unit's enablement could not be put back
 exactly (for example a `linked` unit), when a hand-started backend's start time cannot be read, when
 `config.yaml` or `.env` is a symbolic link (replace it with a copy first), when `backend_migration/` or
 `backend_migration.json` is a symbolic link (also for `--restore` and the rollback of an unfinished run: the
@@ -655,8 +649,7 @@ backups would land outside the home; put a real folder or file in its place), wh
 LaunchAgent of the same name belongs to another Hermes home, when a legacy `hermes.service` cannot be
 replaced (a system-wide one, or one that serves another home or whose home cannot be read: remove it from the
 home it serves first), when a config backend other than the file one is selected
-(`HERMES_CONFIG_BACKEND`, for example `remote`: the backups and the undo cover `config.yaml` only; `--apply
---detach` checks it before it starts the background run), when the
+(`HERMES_CONFIG_BACKEND`, for example `remote`: the backups and the undo cover `config.yaml` only), when the
 old backend requires sign-in but its `/api/auth/providers` list cannot be read (the check after the move compares
 it), when an administrator's managed config (`HERMES_MANAGED_DIR` or `/etc/hermes`) sets a `webapp.*` key
 that would keep the gateway's Webapp off or elsewhere after the move (the gateway applies it last), when a
@@ -679,10 +672,9 @@ listed as done, a file kept for its edits is never copied over or removed (the s
 merge the lines you need by hand before starting the old backend), and a missing backup is never copied. When the rollback cannot prove the gateway is off the old
 address, the old backend stays down and the run ends with manual steps (exit 5). A run that ends
 incomplete before it reached the old backend's stop says the old backend was not stopped, and its steps do
-not enable, start or bootstrap the old backend. A `--detach` run never
-starts a backend you started by hand again (its transient unit would stop it when the run ends): `--restore
---detach` refuses before it starts a background run (exit 3, under systemd), and a background rollback leaves it down (exit 5) and prints the
-`--restore` command to run from a terminal, which starts it again as it ran.
+not enable, start or bootstrap the old backend. On systemd, a background rollback cannot restart a backend you
+started by hand: its temporary unit would stop the backend when the run ends. Instead it leaves the
+backend down (exit 5) and prints the `--restore` command to run from a terminal.
 On macOS the old backend's LaunchAgent is booted out, disabled (`launchctl disable gui/UID/LABEL`) and its plist
 renamed to `.disabled`, so neither the next login nor a later `launchctl bootstrap` starts it; `--restore` and a
 rollback undo all three.
@@ -704,33 +696,18 @@ backend:
   cron job or background work; the gateway is asked, not its state file) needs no consent: stopping it
   interrupts nobody, and an open chat window reconnects to the gateway service. One with a chat or other work
   running, one whose activity cannot be read, and one started by hand need consent like a running turn:
-  without `--force-interrupt` it blocks (exit 3), and one that starts, or work that starts on an idle one,
-  after the check holds the old backend's stop (exit 4, nothing stopped). Work that starts while the old
-  backend is being stopped keeps its gateway: the move is rolled back.
+  wait for work to finish or stop the gateway first. If work starts after the check, the move stops
+  before shutting down the old backend (exit 4). Work that starts while the old backend is being
+  stopped keeps its gateway: the move is rolled back.
 
-The dashboard's **Move** button is not held by what consent clears (running turns, unreadable turn
-activity, a gateway outside its service that is not idle): its confirmation lists what is stopped, and confirming sends the
-move with `--force-interrupt`. Every other blocker still holds the button.
+The dashboard's **Move** confirmation lists any replies or gateways it would stop. Confirming the
+move allows those interruptions. Other blockers still disable the button. If the old backend changes
+between the check and the move, preview again before retrying.
 
-Options: `--address HOST:PORT` (pick one backend when several serve this home), `--keep-webapp-address`
-(retire the old backend but keep an already enabled Webapp where it is), `--force-interrupt` (proceed
-although a turn is running on the old backend, its turn activity cannot be read, or a gateway of this home runs
-outside its service, which is then stopped; without it each
-blocks with exit 3, and a forced move past unreadable activity says so before it starts; a turn that starts,
-or activity that becomes unreadable, after that check and before the old backend is stopped rolls the move back
-with exit 4, the old backend never stopped; so does an old backend whose process changed since the check, for
-example a unit restarted or started meanwhile: run the command again), `--detach` (with
-`--apply` or `--restore`: run in the background, outside the caller's systemd unit; a background run that
-refuses to start is reported by `--status` as `failed` with the reason; where the move is manual steps
-only, such as Windows or a system unit, `--apply --detach` starts nothing and prints them with exit 6; exit 7, JSON `"outcome":
-"unconfirmed"`, when it was started but did not confirm in time), `--expect TOKEN` (change nothing, exit 8
-with JSON `"plan_changed": true`, unless the backend found now is the one whose `expect_token` the
-`--dry-run --json` plan printed; a unit restarting keeps its token, a hand-started process replaced on the
-same port does not), `--json`. Commands the engine prints
-name this agent (`hermes -p NAME ...`). `--status --json`
-includes `manual_steps` when a rollback was incomplete. Only one run (apply, restore, or the rollback of an
+Commands printed by the migration name this agent (`hermes -p NAME ...`). `--status` lists any
+manual steps needed after an incomplete rollback. Only one run (apply, restore, or the rollback of an
 interrupted run) can change a home at a time: a second one started meanwhile exits 3 with "already
-running" and changes nothing (the dashboard's buttons answer 409); `--status` and `--dry-run` never wait for it.
+running" and changes nothing (the dashboard's buttons answer 409); `--status` and the preview never wait for it.
 
 Exit codes: 0 done or nothing to do, 2 invalid invocation, 3 blocked (nothing changed), 4 failed and
 rolled back, 5 rollback incomplete (numbered manual steps printed), 6 this kind of backend cannot be
@@ -738,18 +715,16 @@ migrated automatically (Nix, s6/containers, a systemd system unit, Windows; the 
 command per line, and for a system unit only one of them, `sudo systemctl disable --now UNIT`, needs
 root). On Windows the report names the Task Scheduler task or Startup-folder entry that starts the old
 backend, and the steps end and disable that task (`schtasks /End`, `schtasks /Change ... /DISABLE`) or set
-the entry aside before `hermes gateway install`; they run as typed in PowerShell or Command Prompt. Every
-browser signs in once more afterwards.
+the entry aside before `hermes gateway install`; they run as typed in PowerShell or Command Prompt.
 
 The dashboard's **System** page offers the same move as a **Move to a single Hermes** card. The card
 appears only when an older server serves the home of the agent the dashboard manages, or when the
 last run needs reporting (rolled back, failed or still running); otherwise the page looks as before. It
 says what was found and what the move changes, shows the blockers in plain words, and asks for a
-confirmation before it starts `hermes -p PROFILE gateway migrate --backends --apply --yes --detach` for
-that agent. The move is bound to the backend and address you confirmed: if the server now finds a
-different one, nothing starts, and the card shows what it found and asks you to confirm again. **Move
-anyway** appears only when the sole blockers are running replies, which the move then interrupts. While
-the move runs, the card follows `--status` across the switch. When the dashboard that served the page
+confirmation before it starts the move in the background for that agent. The move is bound to the
+backend and address you confirmed: if the server now finds a different one, nothing starts, and the
+card shows what it found and asks you to confirm again. While the move runs, the card follows
+`--status` across the switch. When the dashboard that served the page
 stops, the same address answers from the gateway and asks you to sign in again (on a loopback address
 with no sign-in it opens only through `hermes webapp`, and the card names that command instead). Before
 you confirm, the card and its confirmation say that the address will serve the Webapp instead of this
@@ -766,23 +741,23 @@ starting a move or an undo always scans again.
 
 The card uses four routes, which other clients (Hermes Desktop's Web Access banner) use too:
 `GET /api/gateway/migrate/backends/plan`, `POST .../apply`, `POST .../restore` and `GET .../status`.
-Each takes `?profile=NAME` and acts on that agent's home, or on the server's own home without it. A
+Each takes `?profile=NAME` and acts on that agent's home, or on the server's own home without it. An
 agent this server does not have gets a 404 with `"error": "unknown_profile"` and never falls back to
 another home. They need the same sign-in as the dashboard's other routes, and `apply` and `restore`
-count as writes. `apply` and `restore` answer 200 when the background run confirmed it holds the home's
+count as writes. The card sends the plan's `expect_token` as `expect` in the `apply` request and includes
+`force_interrupt: true` only when you agree to interruptions. There is no need to send an address.
+`apply` and `restore` answer 200 when the background run confirmed it holds the home's
 run lock, and 202 with `"confirmed": false` when nothing confirmed it either way. A run already going or
 unfinished, a home already migrated, and a run that could not be started outside this server
 (`not_started`) get a 409, and so does an `apply` whose `expect` (the plan's opaque `expect_token`) no longer
-matches the server's fresh plan (`plan_changed`, with that plan); the background run gets the same token
-as `--expect` and checks it again before it changes anything. A `running` status also says whether the run's process is still
+matches the server's fresh plan (`plan_changed`, with that plan); the background run checks the token again before it changes anything. A `running` status also says whether the run's process is still
 `alive`. Commands in the answers name the agent, spelled as the CLI prints them (an agent outside
 the standard root keeps its `HERMES_HOME=…` pin; plan and status carry the status and restore commands
 as `commands`), and no answer carries a URL's user name or password.
 
 Where the command exits 6, the move is done by hand: [Docker and Compose](../docker.md#moving-a-dashboard-backend-to-the-gateway),
 [Nix](../../getting-started/nix-setup.md#moving-the-backend-to-the-gateway),
-[Windows](../windows-native.md#moving-a-dashboard-backend-to-the-gateway). There `--apply --detach` starts nothing
-either: it prints the same steps and exits 6. When the command exits 3 instead, something blocks the move and it
+[Windows](../windows-native.md#moving-a-dashboard-backend-to-the-gateway). There `--apply` prints the same steps and exits 6. When the command exits 3 instead, something blocks the move and it
 prints no steps: fix what it names and run it again. After an update, `hermes update` names an old backend that
 still serves this agent and points at the dry run; it changes nothing itself. A backend still running a Hermes
 older than v2026.7.30 has no `/api/health`, so the dry run stops and says to restart that backend with the updated
@@ -1049,7 +1024,7 @@ same auth gate as the rest of `/api/`.
 | `POST /api/cloud/agents/{id}/connect` | Reconnect one previously disconnected machine without waking it (`?account=`): clears its `disconnectedCloudMachines` entry and re-saves its connection atomically (re-listing if cached state is cold, errored, or not yet connectable), returning the refreshed `/api/cloud/machines` snapshot (`404 agent_not_found` / `409 not_connectable` / `409 busy` keep suppression intact) |
 | `POST /api/cloud/agents/{id}/token` | A machine pass from the account's sign-in (`?account=`; RFC 8693 exchange; `Cache-Control: no-store`), reused from the relay's pass cache until about 60 s before it expires, so repeat calls cost one portal exchange; body `{rejectedToken}` names a pass the machine just refused, which is re-minted instead of returned. Only for a machine the account's listing names (re-listed once when it does not) → else `404 invalid_target`; a re-list the portal fails is `502`, never `invalid_target`. A portal that does not allow it → `409 exchange_unsupported` |
 | `POST /api/ops/prompt-size` · `/dump` · `/config-migrate` | Diagnostics (backgrounded) |
-| `POST /api/ops/debug-share` | Upload the allowlisted debug summary (no log lines or message text) to a public paste and return the URL (synchronous). Body: `{consent: true, redact?, lines?}`; without `"consent": true` it returns `400` and uploads nothing |
+| `POST /api/ops/debug-share` | `hermes debug share --nous` for the scoped profile: upload the redacted report and full logs privately to Nous diagnostics storage (never a public paste) and return `{destination: "nous", view_url, upload_id, expires_at}` (synchronous). Body: `{nous_consent: true, lines?}`; without `"nous_consent": true` (including a legacy `consent: true`) it returns `400` and uploads nothing |
 | `PUT /api/webhooks/{name}/enabled` | Enable / disable a webhook route |
 | `POST /api/skills/hub/install` · `/uninstall` · `/update` | Skills hub actions (backgrounded) |
 | `GET /api/skills/hub/search` | Search the skill hub across all sources |

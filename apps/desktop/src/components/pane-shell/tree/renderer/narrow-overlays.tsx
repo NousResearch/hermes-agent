@@ -19,6 +19,7 @@ import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape
 import { hostHas } from '@/lib/host-capabilities'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
+import { $edgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $paneStates } from '@/store/panes'
 import { $userSessionOpenRevision, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
@@ -90,16 +91,18 @@ export function overlayStyle({
     }
   }
 
-  const width = `min(${overlayWidth ?? '18rem'}, 85vw)`
-
   // The redesign's right sheet gets its top padding from CSS: the band inset normally, and the
   // 34px self-drawn window-control bar under [data-window-controls-end] (portal-shell.css). The
-  // global/developer rails take space outside this overlay's layout root.
+  // global/developer rails take space outside this overlay's layout root. Its viewport cap is in
+  // screen px, so Webapp zoom > 100% divides it by the UI scale like the left sheet's.
   if (portal) {
-    return { maxWidth: 'var(--portal-sheet-end-max-width, 100%)', width }
+    return {
+      maxWidth: 'var(--portal-sheet-end-max-width, 100%)',
+      width: `min(${overlayWidth ?? '18rem'}, calc(85vw / var(--browser-ui-scale, 1)))`
+    }
   }
 
-  return { paddingTop: underBand ? titlebarHeight : controlsTop, width }
+  return { paddingTop: underBand ? titlebarHeight : controlsTop, width: `min(${overlayWidth ?? '18rem'}, 85vw)` }
 }
 
 /** A touch screen has no hover to leave the overlay by, so the browser host closes it on a tap
@@ -109,13 +112,15 @@ const dismissesOnTapOutside = (portal: boolean) => portal || hostHas('tapOutside
 
 /** A touch screen synthesizes mouse enters on every tap, so in the redesign, where the band's menu
  *  opens the sheet, a tap near the edge would re-open a sheet the user just closed. */
-const revealsOnHover = (portal: boolean, touch: boolean) => !(portal && touch)
+export const revealsOnHover = (portal: boolean, touch: boolean, edgeHoverReveal: boolean) =>
+  edgeHoverReveal && !(portal && touch)
 
 /** Hover-intent strips on each edge that has a collapsed pane. */
 function EdgeStrips({ onEnter, sides }: { onEnter: (side: string) => void; sides: readonly string[] }) {
   return sides.map(side => (
     <div
       className={cn('absolute inset-y-0 z-30 w-1.5', side === 'left' ? 'left-0' : 'right-0')}
+      data-narrow-overlay-edge={side}
       key={side}
       onMouseEnter={() => onEnter(side)}
     />
@@ -128,6 +133,7 @@ export function NarrowOverlays() {
   // scrim that a tap dismisses, the panel starting under the band, sized by its sheet token.
   const portal = usePortalShell()
   const touchPointer = useStore($touchPointer)
+  const edgeHoverReveal = useStore($edgeHoverReveal)
   const narrow = useStore($narrowViewport)
   const solo = useStore($chatOnboardingSolo)
   const tree = useStore($layoutTree)
@@ -369,7 +375,7 @@ export function NarrowOverlays() {
           }}
         />
       )}
-      {revealsOnHover(portal, touchPointer) && (
+      {revealsOnHover(portal, touchPointer, edgeHoverReveal) && (
         <EdgeStrips
           onEnter={side => {
             const first = collapsibles.find(p => sideOf(p) === side)

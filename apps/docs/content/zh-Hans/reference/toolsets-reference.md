@@ -55,7 +55,7 @@ hermes tools                            # curses UI to enable/disable per platfo
 | `browser` | `browser_cdp`、`browser_dialog`、`browser_exec`、`browser_vault` | 核心浏览器自动化。`browser_exec` 通过运行预导入辅助函数的 Python 驱动浏览器（仅提供给同时拥有 `terminal` 的会话）；`browser_cdp`、`browser_dialog` 和 `browser_vault` 作用于同一个浏览器会话。`browser_vault` 随浏览器一起用于凭据表单，默认延迟到工具搜索后加载。禁用此工具集即可关闭浏览功能。快速查询属于 `web`/`search` 工具集——`web_search` 刻意不是其成员，因此 `disabled_toolsets: [browser]` 不会移除它。 |
 | `clarify` | `clarify` | 当 agent 需要澄清时向用户提问。 |
 | `code_execution` | `execute_code` | 运行以编程方式调用 Hermes 工具的 Python 脚本。 |
-| `cronjob` | `cronjob` | 调度和管理周期性任务。 |
+| `cronjob` | `cronjob_manage` | 调度和管理周期性任务。 |
 | `debugging` | 复合（`file` + `terminal` + `web`） | 调试套件——文件、进程/终端、网页提取/搜索。 |
 | `delegation` | `delegate_task` | 生成隔离的子 agent 实例以并行执行工作。 |
 | `discord` | `discord` | 核心 Discord 文本/嵌入/私信操作（仅限 gateway）。在 `hermes-discord` 工具集上激活。 |
@@ -64,15 +64,15 @@ hermes tools                            # curses UI to enable/disable per platfo
 | `computer_use` | `computer_use` | 通过 cua-driver 进行后台 macOS 桌面控制——不抢占光标/焦点。适用于任何支持工具调用的模型。仅限 macOS；需要 `cua-driver` 在 `$PATH` 中。 |
 | `image_gen` | `image_generate` | 通过 FAL.ai 进行文本生成图像（支持可选的 OpenAI / xAI 后端）。 |
 | `video_gen` | `video_generate` | 通过插件注册的后端（xAI Grok-Imagine、FAL.ai Veo 3.1 / Pixverse v6 / Kling O3）进行文本生成视频和图像生成视频。传入 `image_url` 可对图像进行动画化；省略则为文本生成视频。 |
-| `kanban` | `kanban_block`, `kanban_comment`, `kanban_complete`, `kanban_create`, `kanban_heartbeat`, `kanban_link`, `kanban_list`, `kanban_show`, `kanban_unblock` | 多 agent 协调工具。为调度器生成的任务工作者（`HERMES_KANBAN_TASK`）以及显式启用 `kanban` 工具集的智能体注册。工作者可标记任务完成、阻塞、心跳、评论以及创建/关联后续任务；编排器智能体还额外获得看板路由工具，如 list/unblock。 |
+| `kanban` | `kanban_block`, `kanban_comment`, `kanban_complete`, `kanban_create`, `kanban_heartbeat`, `kanban_link`, `kanban_list`, `kanban_schedule`, `kanban_show`, `kanban_unblock` | 多 agent 协调工具。为调度器生成的任务工作者（`HERMES_KANBAN_TASK`）以及显式启用 `kanban` 工具集的智能体注册。工作者可标记任务完成、阻塞、心跳、评论以及创建/关联后续任务；编排器智能体还额外获得看板路由工具，如 list/unblock。 |
 | `memory` | `memory` | 持久化跨会话记忆管理。 |
 | `messaging` | `send_message` | 在会话中向其他平台（Telegram、Discord 等）发送消息。 |
 | `safe` | `image_generate`, `vision_analyze`, `web_extract`, `web_search`（通过 `includes`） | 只读研究 + 媒体生成。无文件写入、无终端、无代码执行。 |
 | `search` | `web_search` | 仅网页搜索（不含提取）。 |
 | `session_search` | `session_search` | 搜索历史会话记录。 |
 | `skills` | `skill_manage`, `skill_view`, `skills_list` | 技能的增删改查与浏览。 |
-| `terminal` | `process`, `terminal` | Shell 命令执行和后台进程管理。 |
-| `todo` | `todo` | 会话内任务列表管理。 |
+| `terminal` | `process_manage`, `terminal` | Shell 命令执行和后台进程管理。 |
+| `todo` | `todo_list` | 会话内任务列表管理。 |
 | `tts` | `text_to_speech` | 文本转语音音频生成。 |
 | `vision` | `vision_analyze` | 通过视觉能力模型进行图像分析。 |
 | `video` | `video_analyze` | 视频分析与理解工具（需手动启用，不在默认工具集中——通过 `--toolsets` 显式添加）。 |
@@ -124,21 +124,24 @@ mcp_servers:
 
 插件可在初始化期间通过 `ctx.register_tool()` 注册自己的工具集。这些工具集与内置工具集并列显示，可以用相同方式启用/禁用。
 
+默认安装的 Hermes Mobile 插件会添加 `mobile_device` 工具集：16 个工具，在用户于手机上授权后可访问已配对的手机。参见 [`mobile_device` 工具集](./tools-reference.md#mobile_device-toolset-hermes-mobile-plugin)。
+
+`connections` 工具集（`manage_connections`）可连接托管连接器账户，并在用户批准每次更改后安装、启用、禁用、移除和授权 `mcp_servers` 中的普通 MCP 服务器；由插件提供的 MCP 服务器需通过插件管理。参见 [`connections` 工具集](./tools-reference.md#connections-工具集)。
+
+### 内部工具集
+
+有两个工具集供 Hermes 自身使用，不应手动启用：`onboarding`（`setup_beat`，仅出现在桌面应用的首次运行引导聊天中）和 `bot_room`（不含工具，用于标记群聊中的纯文本回合）。
+
 ### 自定义工具集
 
-在 `config.yaml` 中定义自定义工具集，以创建项目专属的工具集合：
+`config.yaml` 中没有用于定义命名工具集组合的键。要为项目指定一组工具，请直接列出所需的工具集：按会话使用 `--toolsets`，或按平台在 `platform_toolsets` 下配置：
 
 ```yaml
-toolsets:
-  - hermes-cli
-custom_toolsets:
-  data-science:
-    - file
-    - terminal
-    - code_execution
-    - web
-    - vision
+platform_toolsets:
+  cli: [file, terminal, code_execution, web, vision]
 ```
+
+插件可以在代码中通过 `ctx.register_tool()` 将工具注册到某个工具集名称下，从而创建新的工具集（参见[插件工具集](#插件工具集)）。
 
 ### 通配符
 

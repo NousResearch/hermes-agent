@@ -966,7 +966,10 @@ def _execute_plan(backend, args, target, steps, state, output, fence, session_id
 
 def _unique_wait_label(rows: list[UIElement], label: str) -> bool:
     # This check sees the complete native rows, before notebook clipping or label shortening.
-    return len(rows) <= _NOTEBOOK_ROWS and sum(row.label == label for row in rows) == 1
+    if len(rows) > _NOTEBOOK_ROWS:
+        return False
+    matches = [row.label for row in rows if row.label[:_MAX_ELEMENT_LABEL_CHARS] == label]
+    return matches == [label]
 
 
 def _wait_projection(backend, target, anchor, label, fence):

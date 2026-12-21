@@ -123,6 +123,10 @@ def test_wait_never_infers_uniqueness_from_a_notebook_prefix():
     assert not _unique_wait_label(rows + [UIElement(len(rows), "button", "Other")], "Ready")
     rows[-1].label = "Ready"
     assert not _unique_wait_label(rows, "Ready")
+    label = "A" * 120
+    rows[0].label, rows[-1].label = label + " extra", label
+    assert not _unique_wait_label(rows, label)
+    assert _unique_wait_label(rows[-1:], label)
 
 
 def test_wait_label_belongs_only_to_its_yield(notebook):

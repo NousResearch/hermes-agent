@@ -18,15 +18,19 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 
 @pytest.fixture
 def overflow(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
-    db = storage_handle(tmp_path)
-    seed_session(db, "s", "cli")
     rows = [{"role": "user", "content": "Sum the record counts in these four reports."}]
     for i in range(4):
         call = {"id": f"c{i}", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"report"}'}}
         rows.append({"role": "assistant", "content": "", "tool_calls": [call]})
         rows.append({"role": "tool", "tool_call_id": call["id"], "content": "a" * 41000 + str(i) + "b" * 41000})
+    return _seed_recovery(tmp_path, monkeypatch, rows)
+
+
+def _seed_recovery(tmp_path, monkeypatch, rows):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
+    db = storage_handle(tmp_path)
+    seed_session(db, "s", "cli")
     seed_messages(db, "s", *rows)
     messages = conversation(db, "s", ConversationRequest(include_row_ids=True))
     st = _recovery(attempts=0, messages=messages)
@@ -69,6 +73,35 @@ def test_overflow_retries_with_recoverable_results_before_summarizing(overflow, 
 
     _recover_context_length(st, TurnRetryState(), "prompt is too long: 82000 tokens")
     st.agent._compress_context.assert_called_once()
+
+
+def test_followup_compaction_keeps_the_original_read_accessible(tmp_path, monkeypatch):
+    """A summary can omit every pointer. The archived read must survive even if its source changes."""
+    from tests.agent.test_compaction_archive_once import _no_pointer_summary, _transcript
+    from tools.builtin.files.tool import read_file_tool
+    from tools.results import pruned_archive_refs
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    source = tmp_path / "report.txt"
+    source.write_text("line of data\n" * 900 + "RECORDS=381\n" + "line of data\n" * 899)
+    rows = _transcript(n=24, chars=14000)
+    rows[4]["tool_calls"][0]["function"]["arguments"] = json.dumps({"path": str(source)})
+    rows[5]["content"] = read_file_tool(str(source), task_id="original-read")
+    source.write_text("RECORDS=999\n")
+    st, _, _ = _seed_recovery(tmp_path, monkeypatch, rows)
+    engine = st.agent.context_compressor
+    engine.protect_first_n, engine.protect_last_n = 2, 4
+    _recover_context_length(st, TurnRetryState(), "prompt is too long: 88000 tokens")
+    assert st.agent._compress_context.call_count == 0
+    target, = pruned_archive_refs([st.messages[5]])
+    refs = pruned_archive_refs(st.messages)
+    with _no_pointer_summary() as summarize:
+        compacted = engine.compress(st.messages, current_tokens=engine.threshold_tokens + 1, force=True)
+    assert summarize.called and len(compacted) < len(st.messages)
+    assert refs <= pruned_archive_refs(compacted)
+    assert target in pruned_archive_refs([m for m in compacted if m["role"] != "tool"])
+    recovered = read_file_tool(str(tmp_path / target), task_id="archive-read")
+    assert "RECORDS=381" in recovered and "RECORDS=999" not in recovered
 
 
 @pytest.mark.parametrize("reason", ["archive", "checkpoint", "system", "tools", "output", "no_read", "last_attempt"])

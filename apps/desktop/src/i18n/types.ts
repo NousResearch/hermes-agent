@@ -3085,6 +3085,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     row: {
       pin: string
       unpin: string
+      setDefaultChat: string
+      clearDefaultChat: string
+      defaultChatSet: string
+      defaultChatCleared: string
       markUnread: string
       markRead: string
       unreadFailed: string

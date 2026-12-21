@@ -8,6 +8,7 @@ import { ConfirmHost } from '@/components/confirm-host'
 import { $narrowViewport } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/hermes'
 import { $confirmRequest } from '@/store/confirm'
+import { getDefaultChat } from '@/store/default-chat'
 import { notify } from '@/store/notifications'
 import {
   $portalAgentProjects,
@@ -118,6 +119,10 @@ vi.mock('@/i18n', () => ({
           hideTabBar: 'Hide tab bar',
           markRead: 'Mark as read',
           pin: 'Pin',
+          setDefaultChat: 'Set as default chat',
+          clearDefaultChat: 'Clear default chat',
+          defaultChatSet: 'This chat will open when Hermes starts.',
+          defaultChatCleared: 'Hermes will no longer open this chat on start.',
           rename: 'Rename',
           renameDesc: 'Leave empty to clear.',
           renameFailed: 'Rename failed',
@@ -318,6 +323,33 @@ describe('SessionActionsMenu', () => {
     await screen.findByRole('menu')
     expect(screen.queryByRole('menuitem', { name: /open in new tab/i })).toBeNull()
     expect(screen.getByRole('menuitem', { name: 'New window' })).toBeTruthy()
+  })
+
+  it('sets the row as the default chat from the menu, and clears it again', async () => {
+    window.localStorage.clear()
+    vi.mocked(notify).mockClear()
+    renderMenu()
+
+    const open = () => {
+      const trigger = screen.getByRole('button', { name: 'Session actions' })
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.click(trigger)
+    }
+
+    open()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Set as default chat' }))
+
+    expect(getDefaultChat()).toEqual({ id: 's1', owner: { connectionId: 'local', profile: 'default' } })
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'success', message: 'This chat will open when Hermes starts.' })
+    )
+
+    open()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear default chat' }))
+
+    expect(getDefaultChat()).toBeNull()
+    window.localStorage.clear()
   })
 
   it('opens the rename dialog focused on its input, not the row trigger', async () => {

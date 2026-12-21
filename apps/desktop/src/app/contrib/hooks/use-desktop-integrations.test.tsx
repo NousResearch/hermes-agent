@@ -7,7 +7,7 @@ import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
+import { activeConnectionScopeSuffix, activeGatewayScopeSuffix } from '@/lib/connection-scoped'
 import { adoptNewSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -1069,6 +1069,98 @@ describe('useDesktopIntegrations', () => {
       expect(navigate).toHaveBeenCalledWith('/twin', { replace: true })
       expect(getSessionOwnerHint('twin', { connectionId: 'local', profile: 'work' })).toBeDefined()
       expect(getSessionOwnerHint('twin', { connectionId: 'local', profile: 'default' })).toBeUndefined()
+    })
+  })
+
+  describe('the default chat opened on launch', () => {
+    const workChat = () => session({ connection_id: 'local', id: 'work-chat', profile: 'work' })
+    const defaultChat = () => session({ connection_id: 'local', id: 'default-chat', profile: 'default' })
+    const defaultKey = () => `hermes.desktop.defaultChat${activeGatewayScopeSuffix()}`
+
+    it('opens the chosen chat ahead of the last chat on screen, through its own agent', () => {
+      const sessions = [defaultChat(), workChat()]
+      window.localStorage.setItem(
+        defaultKey(),
+        JSON.stringify({ id: 'work-chat', owner: { connectionId: 'local', profile: 'work' } })
+      )
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      render({ activeProfile: 'default', profileReady: true, sessions })
+
+      expect(navigate).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith('/work-chat', { replace: true })
+      expect(getSessionOwnerHint('work-chat')).toMatchObject({ connectionId: 'local', profile: 'work' })
+    })
+
+    it('opens the default chat even when reopening the last chat is turned off', () => {
+      window.localStorage.setItem(
+        defaultKey(),
+        JSON.stringify({ id: 'default-chat', owner: { connectionId: 'local', profile: 'default' } })
+      )
+
+      render({ activeProfile: 'default', profileReady: true, resumeLastSession: false, sessions: [defaultChat()] })
+
+      expect(navigate).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+    })
+
+    it('clears a default chat that was deleted and falls back to the remembered chat', () => {
+      window.localStorage.setItem(
+        defaultKey(),
+        JSON.stringify({ id: 'gone-chat', owner: { connectionId: 'local', profile: 'work' } })
+      )
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+
+      expect(navigate).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      expect(window.localStorage.getItem(defaultKey())).toBeNull()
+    })
+
+    it('waits for a slower agent to list the default chat instead of clearing it', () => {
+      const remoteChat = session({ connection_id: 'remote-1', id: 'remote-chat', profile: 'work' })
+      window.localStorage.setItem(
+        defaultKey(),
+        JSON.stringify({ id: 'remote-chat', owner: { connectionId: 'remote-1', profile: 'work' } })
+      )
+
+      const view = render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat()] })
+
+      expect(navigate).not.toHaveBeenCalled()
+
+      view.rerender({
+        activeProfile: 'default',
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions: [defaultChat(), remoteChat]
+      })
+
+      expect(navigate).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith('/remote-chat', { replace: true })
+      expect(window.localStorage.getItem(defaultKey())).toContain('remote-chat')
+    })
+
+    it("leaves a window pinned to another agent to that agent's own restore", () => {
+      const previous = window.location.href
+      window.history.replaceState(null, '', '/?profile=work')
+      window.localStorage.setItem(
+        defaultKey(),
+        JSON.stringify({ id: 'default-chat', owner: { connectionId: 'local', profile: 'default' } })
+      )
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.work', 'work-chat')
+
+      try {
+        render({ activeProfile: 'work', profileReady: true, sessions: [defaultChat(), workChat()] })
+
+        expect(navigate).toHaveBeenCalledWith('/work-chat', { replace: true })
+        expect(navigate).not.toHaveBeenCalledWith('/default-chat', { replace: true })
+      } finally {
+        window.history.replaceState(null, '', previous)
+      }
     })
   })
 

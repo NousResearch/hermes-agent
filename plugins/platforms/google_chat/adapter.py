@@ -145,6 +145,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 logger = logging.getLogger("gateway.platforms.google_chat")
 
 _SUBSCRIPTION_PATH_RE = re.compile(r"^projects/(?P<project>[^/]+)/subscriptions/(?P<sub>[^/]+)$")
+_SUBSCRIPTION_NOT_FOUND = ("subscription_not_found", "Pub/Sub subscription not found at configured path")
 # chat.bot covers the bot's own messaging ops; it CANNOT call media.upload
 # (user OAuth required — see ``oauth.py``).
 _CHAT_SCOPES = ["https://www.googleapis.com/auth/chat.bot", "https://www.googleapis.com/auth/pubsub"]
@@ -649,14 +650,14 @@ class GoogleChatAdapter(BasePlatformAdapter):
     async def _check_subscription(self, subscription_path: str, credentials: Any) -> bool:
         """Create the subscriber and verify the subscription exists / SA has access."""
         fatals = {
-            gax_exceptions.NotFound: ("subscription_not_found", "Pub/Sub subscription not found at configured path"),
+            gax_exceptions.NotFound: _SUBSCRIPTION_NOT_FOUND,
             gax_exceptions.PermissionDenied: (
                 "subscription_permission", "Service Account lacks roles/pubsub.subscriber on the subscription"),
         }
         self._subscriber = pubsub_v1.SubscriberClient(credentials=credentials)
         try:
             await asyncio.to_thread(lambda: self._subscriber.get_subscription(request={"subscription": subscription_path}))
-        except (gax_exceptions.NotFound, gax_exceptions.PermissionDenied) as exc:
+        except tuple(fatals) as exc:
             code, message = fatals[type(exc)]
             self._set_fatal_error(code=code, message=message, retryable=False)
             return False
@@ -735,6 +736,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         """Run streaming_pull with exponential backoff + full jitter; fatal after N attempts.
         ``subscribe()`` returns a Future that resolves when the stream dies."""
         pubsub_fatals = {
+            gax_exceptions.NotFound: _SUBSCRIPTION_NOT_FOUND,
             gax_exceptions.Unauthenticated: (
                 "pubsub_auth",
                 "Pub/Sub authentication failed; check service-account credentials and gateway logs",
@@ -756,7 +758,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
                     return
             except asyncio.CancelledError:
                 return
-            except (gax_exceptions.Unauthenticated, gax_exceptions.PermissionDenied) as exc:
+            except tuple(pubsub_fatals) as exc:
                 code, message = pubsub_fatals[type(exc)]
                 self._set_fatal_error(code=code, message=message, retryable=False)
                 return

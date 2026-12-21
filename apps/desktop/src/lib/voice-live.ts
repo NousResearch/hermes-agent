@@ -454,7 +454,9 @@ export function chunkForCommentary(text: string, limit = APPEND_CHAR_LIMIT): str
   return chunks
 }
 
-/** Seed history for a new Live session from the chat transcript (text turns only). */
+/** Seed history for a new Live session from the chat transcript (text turns only):
+ *  the newest turns that fit the budget. A turn too long for what is left is
+ *  skipped, not the end of the seed, so older turns still fill the rest. */
 export function toLiveHistory(
   turns: Array<{ role: 'assistant' | 'user'; text: string }>,
   maxMessages = 24,
@@ -466,12 +468,12 @@ export function toLiveHistory(
   for (const turn of [...turns].reverse()) {
     const text = turn.text.replace(/\s+/g, ' ').trim().slice(0, 1_200)
 
-    if (!text) {
-      continue
+    if (out.length >= maxMessages) {
+      break
     }
 
-    if (out.length >= maxMessages || budget - text.length < 0) {
-      break
+    if (!text || text.length > budget) {
+      continue
     }
 
     budget -= text.length

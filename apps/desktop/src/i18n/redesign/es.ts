@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const esRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'Esta bandeja de entrada muestra los resultados que las rutinas de este agente envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una rutina en Rutinas.',
+      'Mensajes de Hermes y de tus agentes, y resultados que tus rutinas envían aquí. Revisa la entrega y las ejecuciones recientes de una rutina en Rutinas.',
     newResultsTitle: (count: number) => `${count} resultados nuevos de rutinas`
   },
   sharedMetrics: {

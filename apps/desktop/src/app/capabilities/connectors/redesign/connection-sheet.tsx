@@ -32,6 +32,7 @@ import {
 } from './connection-sheet-parts'
 import { useRemovalIntents } from './connection-sheet-removal'
 import { useConnectionsCopy } from './connections-copy'
+import { useWatchingLocalServer, WatchCard } from './watch-card'
 
 const NO_ACCOUNTS: readonly AccountRow[] = []
 
@@ -128,6 +129,7 @@ export function ConnectionSheet({
   const operation = accountOperationFor(operations, card.slug, profile)
   const hostedConnected = hostedWay?.connected === true
   const localInstalled = local !== null
+  const watching = useWatchingLocalServer(card, profile, local !== null)
   const localMode = !hostedConnected && localInstalled
   const tools = useConnectorTools(
     profile,
@@ -327,6 +329,15 @@ export function ConnectionSheet({
                 renameAccountId={renameAccountId}
                 retrying={retrying}
                 waiting={waiting}
+                watching={watching}
+              />
+
+              <WatchCard
+                accounts={accounts}
+                canReconnect={canReconnectLocal}
+                card={card}
+                onReconnect={reconnect}
+                profile={profile}
               />
 
               <ToolPermissionsCard

@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const arRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام الروتينية لهذا الوكيل إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام الروتينية.',
+      'رسائل من Hermes ووكلائك، والنتائج التي ترسلها مهامك الروتينية إلى هنا. راجع إعدادات التسليم وآخر التشغيلات في المهام الروتينية.',
     newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام الروتينية`
   },
   sharedMetrics: {

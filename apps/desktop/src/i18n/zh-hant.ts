@@ -4,6 +4,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import { zhHantArtifacts } from './zh-hant_artifacts'
 import { zhHantAssistant } from './zh-hant_assistant'
+import { zhHantAwareness } from './zh-hant_awareness'
 import { zhHantBoot } from './zh-hant_boot'
 import { zhHantCapabilities } from './zh-hant_capabilities'
 import { zhHantChat } from './zh-hant_chat'
@@ -17,6 +18,7 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  awareness: zhHantAwareness,
   githubPrLink: {
     stateMerged: '已合併',
     stateOpen: '開放',

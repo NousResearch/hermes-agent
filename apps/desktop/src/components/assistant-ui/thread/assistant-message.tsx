@@ -345,6 +345,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
         collapsedNotice && 'pb-(--conversation-turn-gap)'
       )}
       data-approval-activity-only={approval && activityOnly ? '' : undefined}
+      // The Inbox reveals a posted message by it (use-message-reveal).
       data-message-id={messageId}
       {...(canReply
         ? {

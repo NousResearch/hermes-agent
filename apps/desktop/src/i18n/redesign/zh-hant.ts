@@ -3,7 +3,8 @@ import type { RedesignOverlay } from './types'
 // Traditional Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhHantRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '此收件匣顯示此智慧體的例行任務傳送到這裡的結果。可在「例行任務」中查看例行任務的傳送設定與最近執行。',
+    emptyDesc:
+      '來自 Hermes 和你的智能體的訊息，以及例行程序傳送到這裡的結果。可在「例行程序」中查看投遞設定和最近執行。',
     newResultsTitle: (count: number) => `${count} 則新的例行任務結果`
   },
   sharedMetrics: {

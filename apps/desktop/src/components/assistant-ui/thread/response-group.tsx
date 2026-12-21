@@ -54,11 +54,13 @@ interface ResponseMessagesProps {
   ids: readonly string[]
 }
 
-interface ResponseRow {
+export interface ResponseRow {
   id: string
   role: string
   hasText: boolean
   rows: number[]
+  /** A delivery Hermes opened as its own turn (ChatMessage.turnStart): a new section, timed from itself. */
+  turnStart?: boolean
   /** A self-improvement review notice (SystemMessage's `review:` row). */
   review?: boolean
   /** A prompt's voice turn id: the turn its spoken lines (`VoiceSpokenLines`) belong to. A
@@ -67,7 +69,7 @@ interface ResponseRow {
   voiceAsides?: number
 }
 
-interface ResponseSection {
+export interface ResponseSection {
   key: string
   ids: string[]
   assistantIds: string[]
@@ -133,6 +135,57 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
   a === b || (a.length === b.length && a.every((id, index) => id === b[index]))
 
 /**
+ * The transcript rows as response sections: a run of replies (and background deliveries) answering
+ * one prompt is one section; a delivery Hermes opened as its own turn (`turnStart`) starts a new one.
+ */
+export function responseSections(rows: readonly ResponseRow[]): ResponseSection[] {
+  const result: ResponseSection[] = []
+  let promptId: string | undefined
+
+  for (const row of rows) {
+    if (row.role === 'user') {
+      promptId = row.id
+    }
+
+    const response = row.role === 'assistant' || row.role === 'background'
+    const previous = result.at(-1)
+
+    if (row.turnStart) {
+      promptId = undefined
+    }
+
+    // Back-to-back review notices share one line (ReviewNoteGroup), like responses share a section.
+    const section: ResponseSection =
+      (response && previous?.response && !row.turnStart) || (row.review && previous?.review)
+        ? previous!
+        : {
+            key: row.id,
+            ids: [],
+            assistantIds: [],
+            rows: [],
+            response,
+            promptId,
+            review: row.review,
+            voiceAsides: row.voiceAsides,
+            voiceTurn: row.voiceTurn
+          }
+
+    if (section !== previous) {
+      result.push(section)
+    }
+
+    section.ids.push(row.id)
+    section.rows.push(...row.rows)
+
+    if (row.role === 'assistant' && row.hasText) {
+      section.assistantIds.push(row.id)
+    }
+  }
+
+  return result
+}
+
+/**
  * Keep message runtimes intact; only their visual container and footer are shared.
  *
  * memo() on the ids themselves: the list rebuilds its groups whenever the transcript changes
@@ -160,6 +213,7 @@ export const ResponseMessages = memo(
                   role: responseMessageRole(message),
                   hasText: contentHasVisibleText(message.content),
                   rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])],
+                  ...(message.metadata?.custom?.turnStart === true ? { turnStart: true } : {}),
                   ...(message.role === 'system' &&
                     REVIEW_NOTICE_RE.test(messageContentText(message.content)) && { review: true }),
                   ...(message.role === 'user' && voiceSlot(s.thread.messages, message))
@@ -170,49 +224,7 @@ export const ResponseMessages = memo(
       )
     })
 
-    const sections = useMemo(() => {
-      const rows = JSON.parse(signature) as ResponseRow[]
-      const result: ResponseSection[] = []
-      let promptId: string | undefined
-
-      for (const row of rows) {
-        if (row.role === 'user') {
-          promptId = row.id
-        }
-
-        const response = row.role === 'assistant' || row.role === 'background'
-        const previous = result.at(-1)
-
-        // Back-to-back review notices share one line (ReviewNoteGroup), like responses share a section.
-        const section: ResponseSection =
-          (response && previous?.response) || (row.review && previous?.review)
-            ? previous!
-            : {
-                key: row.id,
-                ids: [],
-                assistantIds: [],
-                rows: [],
-                response,
-                promptId,
-                review: row.review,
-                voiceAsides: row.voiceAsides,
-                voiceTurn: row.voiceTurn
-              }
-
-        if (section !== previous) {
-          result.push(section)
-        }
-
-        section.ids.push(row.id)
-        section.rows.push(...row.rows)
-
-        if (row.role === 'assistant' && row.hasText) {
-          section.assistantIds.push(row.id)
-        }
-      }
-
-      return result
-    }, [signature])
+    const sections = useMemo(() => responseSections(JSON.parse(signature) as ResponseRow[]), [signature])
 
     // Voice Chat's spoken lines (not its answer) sit under the prompt (or the voice aside) they
     // followed, and the ones said after the answer close the turn.

@@ -10,13 +10,13 @@ const { dispatchNativeNotification, notify, requestGatewayForAgent } = vi.hoiste
 vi.mock('@/app/routes', () => ({ INBOX_ROUTE: '/inbox' }))
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom<null | string>('local') }))
 vi.mock('@/store/gateway', () => ({ requestGatewayForAgent }))
-vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default') }))
+vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default'), $profiles: atom([]) }))
 vi.mock('@/store/session', () => ({ $gatewayState: atom('open') }))
 vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification }))
 vi.mock('@/store/notifications', () => ({ notify }))
 
 import { $activeConnectionId as activeConnectionId } from '@/store/connections'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles as profilesAtom } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 
 import {
@@ -34,6 +34,7 @@ import {
 
 // The real atom is read-only; the mock above is writable so tests can switch source.
 const $activeConnectionId = activeConnectionId as WritableAtom<null | string>
+const $profiles = profilesAtom as unknown as WritableAtom<{ name: string }[]>
 
 const item = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
   delivered_at: 1_700_000_000,
@@ -58,6 +59,7 @@ beforeEach(() => {
   $activeGatewayProfile.set('default')
   $gatewayState.set('open')
   _resetInboxForTests()
+  $profiles.set([])
   dispatchNativeNotification.mockReset()
   notify.mockReset()
   requestGatewayForAgent.mockReset()
@@ -159,7 +161,10 @@ describe('inbox store', () => {
     requestGatewayForAgent.mockResolvedValueOnce({})
     await markInboxItemRead('a')
 
-    expect(requestGatewayForAgent).toHaveBeenNthCalledWith(1, 'homelab', 'marina', 'inbox.list', { limit: 200 })
+    expect(requestGatewayForAgent).toHaveBeenNthCalledWith(1, 'homelab', 'marina', 'inbox.list', {
+      kinds: ['run', 'message'],
+      limit: 200
+    })
     expect(requestGatewayForAgent).toHaveBeenNthCalledWith(2, 'homelab', 'marina', 'inbox.read', {
       read: true,
       session_id: 'a'
@@ -196,7 +201,10 @@ describe('inbox store', () => {
     serveList([item('a')])
     await refreshInbox()
 
-    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'default', 'inbox.list', { limit: 200 })
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'default', 'inbox.list', {
+      kinds: ['run', 'message'],
+      limit: 200
+    })
   })
 
   it('flags a failed first load (not a missing method) and clears it once a list lands', async () => {
@@ -217,5 +225,58 @@ describe('inbox store', () => {
     await refreshInbox()
     expect($inboxLoadError.get()).toBe(false)
     expect($inboxItems.get()).toHaveLength(1)
+  })
+
+  it("lists every profile's messages beside the active runs, each read through its own profile", async () => {
+    // Main Hermes posted a wake into its chat; a bot's routine result landed in its Bot Chat.
+    $profiles.set([{ name: 'default' }, { name: 'weatherbot' }])
+    const wake = item('bot-chat', {
+      delivered_at: 1_700_000_300,
+      headline: 'Dana needs your signature by 5pm',
+      job_name: 'Dana needs your signature by 5pm',
+      kind: 'message',
+      message_id: 42,
+      record_id: 'r1',
+      source: 'Watching gmail'
+    })
+    const routine = item('wb-chat', { delivered_at: 1_700_000_200, kind: 'message', message_id: 7, record_id: 'r2' })
+    requestGatewayForAgent.mockImplementation(async (_connection, profile, _method, params) =>
+      profile === 'default'
+        ? { items: [item('run-1'), wake], unread_count: 2 }
+        : { items: (params as { kinds: string[] }).kinds.includes('message') ? [routine] : [], unread_count: 1 }
+    )
+    await refreshInbox()
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'weatherbot', 'inbox.list', { kinds: ['message'], limit: 50 })
+    expect($inboxItems.get().map(entry => [entry.kind ?? 'run', entry.profile, entry.session_id])).toEqual([
+      ['message', 'default', 'bot-chat'],
+      ['message', 'weatherbot', 'wb-chat'],
+      ['run', undefined, 'run-1']
+    ])
+    expect($inboxUnreadCount.get()).toBe(3)
+
+    requestGatewayForAgent.mockReset()
+    requestGatewayForAgent.mockResolvedValue({ record_id: 'r2', session_id: 'wb-chat', unread: false })
+    await markInboxItemRead($inboxItems.get()[1])
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'weatherbot', 'inbox.read', {
+      kind: 'message',
+      read: true,
+      record_id: 'r2',
+      session_id: 'wb-chat'
+    })
+    expect($inboxUnreadCount.get()).toBe(2)
+  })
+
+  it('lists runs exactly as before on an older backend that refuses kinds', async () => {
+    $profiles.set([{ name: 'default' }, { name: 'weatherbot' }])
+    requestGatewayForAgent.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('invalid_params: kinds'), { code: 4001 })
+    })
+    serveList([item('run-1')])
+    await refreshInbox()
+
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.list', { limit: 200 })
+    expect(requestGatewayForAgent).toHaveBeenCalledTimes(2) // never asks the other profiles
+    expect($inboxItems.get().map(entry => entry.session_id)).toEqual(['run-1'])
   })
 })

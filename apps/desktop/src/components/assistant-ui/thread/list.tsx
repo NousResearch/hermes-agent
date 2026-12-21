@@ -59,6 +59,7 @@ import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContex
 import { holdSessionSwitching } from './session-switching'
 import { TranscriptOpening } from './transcript-opening'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
+import { useMessageReveal } from './use-message-reveal'
 import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
 import { type ReaderHold, useReaderHold } from './use-reader-hold'
@@ -1755,7 +1756,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     requestToLatest,
     onNewerRequested: pinFirstMountedRow
   })
-
+  useMessageReveal(scrollRef, !sessionLoading && groups.length > 0)
   useTimelineReveal({
     viewport: scrollRef,
     groups: weightedGroups,

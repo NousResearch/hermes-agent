@@ -372,7 +372,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             # not function_args, which a middleware may have edited in place.
             if approved is not None and (refusal := approved.changed_by(next_args)):
                 return tool_error(refusal)
-            return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
+            return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id,
+                                           approved=approved)
         if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
             from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
             if parked_server := lookup_parked_mcp_tool(function_name):

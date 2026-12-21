@@ -27,6 +27,7 @@ import { useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { CompactMarkdown } from '@/components/chat/compact-markdown'
+import { FILE_EDIT_SHELL_CLASS } from '@/components/chat/file-edit-card'
 import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { DisclosureRow } from '@/components/chat/disclosure-row'
 import {
@@ -131,7 +132,7 @@ const TOOL_SECTION_LABEL_CLASS = 'mb-1 text-[length:calc(0.65rem*var(--conversat
 const TOOL_SECTION_SURFACE_CLASS =
   'max-h-20 max-w-full overflow-auto bg-transparent px-2 py-1.5 text-(--ui-text-secondary)'
 
-const TOOL_EXPANDED_SHELL_CLASS = 'rounded-[0.3125rem] border border-(--ui-stroke-tertiary)'
+const TOOL_EXPANDED_SHELL_CLASS = FILE_EDIT_SHELL_CLASS
 
 const TOOL_SECTION_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed')
 

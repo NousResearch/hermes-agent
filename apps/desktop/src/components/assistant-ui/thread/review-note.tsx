@@ -3,7 +3,7 @@ import './review-note.css'
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
 import { type CSSProperties, type FC, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import { FileDiffPanel } from '@/components/chat/diff-lines'
+import { FileEditCard } from '@/components/chat/file-edit-card'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { claimReviewEntrance, REVIEW_ENTRANCE_DURATION_MS, settleReviewEntrance } from '@/lib/review-entrance'
@@ -207,11 +207,11 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail, changes }) => {
           }
 
           return (
-            <FileDiffPanel
-              className="mx-0 mb-0"
+            <FileEditCard
               diff={diff}
               key={`${change.name}-${change.file ?? ''}-${index}`}
               path={change.file || 'SKILL.md'}
+              title={change.file || change.name}
             />
           )
         })}

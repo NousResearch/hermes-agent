@@ -1314,6 +1314,37 @@ pub(crate) fn ensure_session(
     Ok(session)
 }
 
+/// Approximate the persisted size of one transcript row using the same
+/// accounting as `hermes-storage` bounded message paging.
+fn message_storage_bytes(message: &Message) -> usize {
+    let tool_bytes = message
+        .tool_calls
+        .iter()
+        .map(|call| {
+            call.id
+                .len()
+                .saturating_add(call.name.len())
+                .saturating_add(call.arguments.to_string().len())
+        })
+        .fold(0_usize, usize::saturating_add);
+    let image_bytes = message.images.iter().fold(0_usize, |total, image| {
+        total
+            .saturating_add(image.media_type.len())
+            .saturating_add(image.data_base64.len())
+            .saturating_add(image.detail.as_ref().map_or(0, String::len))
+    });
+    message
+        .content
+        .len()
+        .saturating_add(message.reasoning.as_ref().map_or(0, String::len))
+        .saturating_add(message.tool_call_id.as_ref().map_or(0, String::len))
+        .saturating_add(message.name.as_ref().map_or(0, String::len))
+        .saturating_add(message.uid.as_ref().map_or(0, String::len))
+        .saturating_add(message.display_kind.as_ref().map_or(0, String::len))
+        .saturating_add(tool_bytes)
+        .saturating_add(image_bytes)
+}
+
 /// Load one complete interactive transcript only when both hard limits admit it.
 fn load_tui_messages_bounded(
     store: &StateStore,
@@ -1322,7 +1353,15 @@ fn load_tui_messages_bounded(
     byte_limit: usize,
 ) -> HermesResult<Vec<Message>> {
     let page = store.load_messages_page_bounded(session_id, None, 0, message_limit, byte_limit)?;
-    if page.has_more {
+    // `load_messages_page_bounded` always retains the first row so cursor
+    // pagination can advance; re-check the accounting total here so a single
+    // oversized message cannot bypass the TUI's hard byte cap.
+    let total_bytes = page
+        .messages
+        .iter()
+        .map(message_storage_bytes)
+        .fold(0_usize, usize::saturating_add);
+    if page.has_more || total_bytes > byte_limit {
         return Err(HermesError::Validation(
             "session transcript exceeds the interactive history limit".to_owned(),
         ));
@@ -2520,6 +2559,28 @@ mod tests {
             assert!(matches!(&error, HermesError::Validation(_)), "{error}");
             assert!(error.to_string().contains("interactive history limit"));
         }
+    }
+
+    #[test]
+    fn tui_history_loading_rejects_single_message_exceeding_byte_limit() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session_metadata("oversized-history");
+        store.create_session(&session).unwrap();
+        store
+            .append_message(&session.id, &Message::user("x".repeat(256)))
+            .unwrap();
+
+        // The storage pager retains the first oversized row so cursor
+        // pagination can advance; the TUI loader must still fail closed.
+        let page = store
+            .load_messages_page_bounded(&session.id, None, 0, 10, 64)
+            .unwrap();
+        assert_eq!(page.messages.len(), 1);
+        assert!(!page.has_more);
+
+        let error = super::load_tui_messages_bounded(&store, &session.id, 10, 64).unwrap_err();
+        assert!(matches!(&error, HermesError::Validation(_)), "{error}");
+        assert!(error.to_string().contains("interactive history limit"));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hermes_core::{
     AgentEvent, ApprovalAudience, ApprovalChoice, ApprovalMode, HermesConfig, HermesError,
@@ -42,7 +42,7 @@ use hermes_tools::deferred::TOOL_CALL_NAME;
 use hermes_tools::registry::ToolRegistry;
 use hermes_tools::trait_def::{SubagentCallback, ToolContext, ToolResult};
 use time::OffsetDateTime;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 
 use crate::checkpoints::{CheckpointDiff, CheckpointInfo, CheckpointManager};
 use crate::compressor::{
@@ -146,6 +146,11 @@ const DEFAULT_MAX_DELEGATION_DEPTH: usize = 3;
 
 /// Maximum older tool-result size retained verbatim during proactive pruning.
 const MAX_PRUNABLE_TOOL_RESULT_BYTES: usize = 16 * 1024;
+
+/// Maximum time spent notifying each `after_tool_call` interceptor when a tool
+/// call is cancelled, so a hung observer cannot strand `ToolStarted` or block
+/// turn cancellation.
+const CANCEL_AFTER_HOOK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Static dependencies and environment for one [`AIAgent`].
 #[derive(Debug, Clone)]
@@ -273,12 +278,13 @@ fn format_turn_failed_error(redacted: String, notice: Option<&str>) -> String {
     }
 }
 
-/// Tracks active turns and in-flight checkpoint rollbacks keyed by session ID.
+/// Tracks active turns, in-flight fork snapshots, and checkpoint rollbacks keyed by session ID.
 #[derive(Default)]
 struct SessionActivity {
     active_turns: HashMap<SessionId, usize>,
     completed_histories: HashMap<SessionId, Vec<Option<Vec<Message>>>>,
     rolling_back: HashSet<SessionId>,
+    forking: HashMap<SessionId, usize>,
 }
 
 struct SessionTurnGuard {
@@ -288,18 +294,69 @@ struct SessionTurnGuard {
 }
 
 impl SessionTurnGuard {
+    #[cfg(test)]
     fn acquire(
         activity: &Arc<Mutex<SessionActivity>>,
         sessions: Vec<SessionId>,
     ) -> HermesResult<Self> {
-        let mut state = match activity.lock() {
+        let state = match activity.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        Self::acquire_from_state(state, activity, sessions)
+    }
+
+    /// Wait for any in-flight fork snapshot on the turn's lineage to finish,
+    /// then register the active turn atomically. A new turn must not mutate
+    /// storage while an idle `fork_session` is copying the transcript.
+    async fn acquire_waiting_forks(
+        activity: &Arc<Mutex<SessionActivity>>,
+        notify: &Notify,
+        sessions: Vec<SessionId>,
+    ) -> HermesResult<Self> {
+        loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            // Register for the wakeup before checking state so a fork that
+            // finishes between the check and `.await` cannot be missed.
+            let _ = notified.as_mut().enable();
+            let wait_for_fork = {
+                let state = match activity.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if sessions
+                    .iter()
+                    .any(|id| state.forking.get(id).copied().unwrap_or(0) > 0)
+                {
+                    true
+                } else {
+                    return Self::acquire_from_state(state, activity, sessions);
+                }
+            };
+            if wait_for_fork {
+                notified.await;
+            }
+        }
+    }
+
+    fn acquire_from_state(
+        mut state: std::sync::MutexGuard<'_, SessionActivity>,
+        activity: &Arc<Mutex<SessionActivity>>,
+        sessions: Vec<SessionId>,
+    ) -> HermesResult<Self> {
         if sessions.iter().any(|id| state.rolling_back.contains(id)) {
             return Err(HermesError::Conflict(
                 "cannot start turn while a checkpoint rollback is active for this session"
                     .to_owned(),
+            ));
+        }
+        if sessions
+            .iter()
+            .any(|id| state.forking.get(id).copied().unwrap_or(0) > 0)
+        {
+            return Err(HermesError::Conflict(
+                "cannot start turn while a session fork is in progress for this session".to_owned(),
             ));
         }
         for id in &sessions {
@@ -325,6 +382,31 @@ impl SessionTurnGuard {
             .entry(session_id.clone())
             .or_default()
             .push(history);
+    }
+}
+
+/// Keeps a session marked as forking until its storage snapshot completes so
+/// newly starting turns wait instead of injecting a partial turn.
+struct SessionForkGuard {
+    activity: Arc<Mutex<SessionActivity>>,
+    notify: Arc<Notify>,
+    session_id: SessionId,
+}
+
+impl Drop for SessionForkGuard {
+    fn drop(&mut self) {
+        let mut state = match self.activity.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(count) = state.forking.get_mut(&self.session_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                state.forking.remove(&self.session_id);
+            }
+        }
+        drop(state);
+        self.notify.notify_waiters();
     }
 }
 
@@ -380,7 +462,8 @@ impl SessionRollbackGuard {
             Err(poisoned) => poisoned.into_inner(),
         };
         let active = state.active_turns.get(session_id).copied().unwrap_or(0);
-        if active > 0 || state.rolling_back.contains(session_id) {
+        let forking = state.forking.get(session_id).copied().unwrap_or(0);
+        if active > 0 || forking > 0 || state.rolling_back.contains(session_id) {
             return Err(HermesError::Conflict(conflict_reason.to_owned()));
         }
         state.rolling_back.insert(session_id.clone());
@@ -505,6 +588,15 @@ struct RuntimeToolPolicy {
 /// Serializes read-modify-write cycles that persist permanent approvals.
 static ALWAYS_PERSIST_LOCK: Mutex<()> = Mutex::new(());
 
+/// Test-only gate that holds checkpoint capture open so a test can cancel the
+/// turn while checkpoint capture is still in flight.
+#[cfg(test)]
+#[derive(Clone)]
+struct CheckpointCaptureHook {
+    started: Arc<Notify>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
 /// Mutable state shared by every clone of an [`AIAgent`].
 ///
 /// This type is public only to satisfy the public [`Deref`] implementation;
@@ -561,8 +653,13 @@ pub struct AgentInner {
     session_events: Mutex<HashMap<SessionId, Vec<mpsc::Sender<AgentEvent>>>>,
     /// Live delegated-child lineage and parent-delivery synchronization.
     delegations: Arc<DelegateRegistry>,
-    /// Active turn counts and in-flight checkpoint rollbacks keyed by session ID.
+    /// Active turn counts, in-flight forks, and checkpoint rollbacks keyed by session ID.
     session_activity: Arc<Mutex<SessionActivity>>,
+    /// Wakes turns waiting for an in-flight session fork snapshot to finish.
+    session_fork_notify: Arc<Notify>,
+    /// Test-only pause point for checkpoint capture cancellation coverage.
+    #[cfg(test)]
+    checkpoint_capture_hook: Mutex<Option<CheckpointCaptureHook>>,
     /// Next monotonic identifier for ticketed steering instructions.
     next_steer_ticket_id: AtomicU64,
     /// Ticketed session-scoped steering instructions with explicit lifecycle state.
@@ -725,6 +822,9 @@ impl AIAgent {
                 session_events: Mutex::new(HashMap::new()),
                 delegations: Arc::new(DelegateRegistry::default()),
                 session_activity: Arc::new(Mutex::new(SessionActivity::default())),
+                session_fork_notify: Arc::new(Notify::new()),
+                #[cfg(test)]
+                checkpoint_capture_hook: Mutex::new(None),
                 next_steer_ticket_id: AtomicU64::new(1),
                 steer_tickets: Mutex::new(HashMap::new()),
                 steer_queue: Mutex::new(HashMap::new()),
@@ -1206,13 +1306,15 @@ impl AIAgent {
 
     /// Copy a session into a new root session.
     ///
-    /// An active turn does not prevent forking. Its completed-history boundary is captured before
-    /// the new prompt is persisted, so later appends and compression cannot widen the child. A
-    /// concurrent workspace rollback is rejected, and a `SessionTurnGuard` is held across the
-    /// storage fork so `rollback_checkpoint`, `rewind_to_turn`, or a newly starting turn cannot
-    /// race between reading `session_activity` and reading storage. Acquiring the guard works
-    /// both when no turn is active and when the source already runs a turn (its count simply
-    /// increments); the guard itself records no completed history.
+    /// An active turn does not prevent forking. Its completed-history boundary is captured
+    /// atomically with the fork registration, so the fork proceeds immediately from that snapshot
+    /// without waiting for the active turn and later appends or compression cannot widen the
+    /// child. A concurrent workspace rollback is rejected.
+    ///
+    /// When no turn is active, the fork keeps a per-session fork registration across the storage
+    /// copy; newly starting turns wait for that registration to clear before touching storage, so
+    /// an idle fork can never copy a prompt or tool call from a turn that started after the
+    /// activity check.
     ///
     /// # Errors
     ///
@@ -1224,57 +1326,76 @@ impl AIAgent {
         source_id: &SessionId,
         title: Option<&str>,
     ) -> HermesResult<SessionMetadata> {
-        {
-            let state = match self.session_activity.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if state.rolling_back.contains(source_id) {
-                return Err(HermesError::Conflict(
-                    "cannot fork session while a checkpoint rollback is active for this session"
-                        .to_owned(),
-                ));
-            }
-        }
-        // Hold a turn guard across the storage fork so `rollback_checkpoint`,
-        // `rewind_to_turn`, or a newly starting turn cannot race between
-        // reading `session_activity` and reading storage. Acquiring works both
-        // when no turn is active and when the source already runs a turn (its
-        // count simply increments); the guard records no completed history.
-        let _fork_guard =
-            SessionTurnGuard::acquire(&self.session_activity, vec![source_id.clone()])?;
-        let history = {
-            let state = match self.session_activity.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            // The fork guard itself counts as one active turn; a real turn on
-            // the source must exceed it.
-            if state.active_turns.get(source_id).copied().unwrap_or(0) > 1 {
-                Some(
-                    state
-                        .completed_histories
-                        .get(source_id)
-                        .and_then(|histories| histories.last())
-                        .cloned()
-                        .flatten()
-                        .ok_or_else(|| {
-                            HermesError::Conflict(
-                                "cannot fork session until its latest completed history is available"
-                                    .to_owned(),
-                            )
-                        })?,
-                )
-            } else {
-                None
-            }
+        let (fork_guard, completed_history) = self.begin_fork_snapshot(source_id)?;
+        self.finish_fork_snapshot(fork_guard, source_id, title, completed_history)
+    }
+
+    /// Register an in-flight fork for `source_id` and capture the active turn's
+    /// completed-history boundary, if any, in one lock acquisition.
+    fn begin_fork_snapshot(
+        &self,
+        source_id: &SessionId,
+    ) -> HermesResult<(SessionForkGuard, Option<Vec<Message>>)> {
+        let mut state = match self.session_activity.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(history) = history {
-            self.store
-                .fork_session_from_history(source_id, title, &history)
-        } else {
-            self.store.fork_session(source_id, title)
+        if state.rolling_back.contains(source_id) {
+            return Err(HermesError::Conflict(
+                "cannot fork session while a checkpoint rollback is active for this session"
+                    .to_owned(),
+            ));
         }
+        let active = state.active_turns.get(source_id).copied().unwrap_or(0);
+        let completed_history = if active > 0 {
+            Some(
+                state
+                    .completed_histories
+                    .get(source_id)
+                    .and_then(|histories| histories.last())
+                    .cloned()
+                    .flatten()
+                    .ok_or_else(|| {
+                        HermesError::Conflict(
+                            "cannot fork session until its latest completed history is available"
+                                .to_owned(),
+                        )
+                    })?,
+            )
+        } else {
+            None
+        };
+        let count = state.forking.entry(source_id.clone()).or_insert(0);
+        *count = count.saturating_add(1);
+        drop(state);
+        Ok((
+            SessionForkGuard {
+                activity: Arc::clone(&self.session_activity),
+                notify: Arc::clone(&self.session_fork_notify),
+                session_id: source_id.clone(),
+            },
+            completed_history,
+        ))
+    }
+
+    /// Copy the registered fork snapshot into storage and release the fork
+    /// registration afterwards, waking any turns waiting to start.
+    fn finish_fork_snapshot(
+        &self,
+        fork_guard: SessionForkGuard,
+        source_id: &SessionId,
+        title: Option<&str>,
+        completed_history: Option<Vec<Message>>,
+    ) -> HermesResult<SessionMetadata> {
+        let result = match completed_history {
+            Some(history) => self
+                .store
+                .fork_session_from_history(source_id, title, &history),
+            None => self.store.fork_session(source_id, title),
+        };
+        // Release the fork registration only after the storage copy finished.
+        drop(fork_guard);
+        result
     }
 
     /// Restore an optional checkpoint and delete transcript messages after a sequence number.
@@ -2190,7 +2311,13 @@ impl AIAgent {
     ) -> HermesResult<TurnOutcome> {
         Self::ensure_not_cancelled(&cancel)?;
         let lineage = self.session_lineage(session_id, delegation_depth > 0)?;
-        let mut turn_guard = SessionTurnGuard::acquire(&self.session_activity, lineage)?;
+        let mut turn_guard = SessionTurnGuard::acquire_waiting_forks(
+            &self.session_activity,
+            &self.session_fork_notify,
+            lineage,
+        )
+        .await?;
+        Self::ensure_not_cancelled(&cancel)?;
         if let Some(entry_gate) = entry_gate {
             // A new explicit turn opens fresh delegation admission only when no
             // stop raced between turn entry and initialization. Older tokens
@@ -3298,6 +3425,52 @@ impl AIAgent {
         message
     }
 
+    /// Pair an already-emitted `ToolStarted` with a failure `ToolCompleted` on
+    /// cancellation and notify `after_tool_call` interceptors under a bounded
+    /// timeout so a hung observer can never strand cancellation.
+    async fn finish_cancelled_tool_call(
+        &self,
+        session_id: &SessionId,
+        call: &ToolCall,
+        interceptor_call: &ToolCall,
+        started: Instant,
+        error: &HermesError,
+    ) {
+        let cancelled_output =
+            Redactor::redact_text(&error.to_string(), Some(self.secrets.as_ref()));
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.emit_for_session(
+            session_id,
+            AgentEvent::ToolCompleted {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                ok: false,
+                duration_ms,
+                preview: truncate_head_tail(&cancelled_output, 240),
+            },
+        );
+        if !self.interceptors.is_empty() {
+            let cancelled_result = ToolResult::err(cancelled_output);
+            for interceptor in &self.interceptors {
+                if tokio::time::timeout(
+                    CANCEL_AFTER_HOOK_TIMEOUT,
+                    interceptor.after_tool_call(interceptor_call, &cancelled_result, session_id),
+                )
+                .await
+                .is_err()
+                {
+                    tracing::warn!(
+                        tool = %call.name,
+                        call_id = %call.id,
+                        session_id = %session_id,
+                        timeout_secs = CANCEL_AFTER_HOOK_TIMEOUT.as_secs(),
+                        "after_tool_call interceptor timed out during cancellation"
+                    );
+                }
+            }
+        }
+    }
+
     /// Evaluate approval, invoke interceptors, and execute one tool call.
     async fn execute_tool_call(
         &self,
@@ -3382,32 +3555,14 @@ impl AIAgent {
         let result = match outcome {
             Ok(result) => result,
             Err(error @ HermesError::Cancelled(_)) => {
-                // A stopped delegation must not turn its retained late outcome
-                // into a successful parent tool result and another model call.
-                // Pair the already-emitted `ToolStarted` with a failure
-                // completion and notify interceptors with a cancelled tool
-                // result so observers never see a stranded tool call.
-                let cancelled_output =
-                    Redactor::redact_text(&error.to_string(), Some(self.secrets.as_ref()));
-                if !self.interceptors.is_empty() {
-                    let cancelled_result = ToolResult::err(cancelled_output.clone());
-                    for interceptor in &self.interceptors {
-                        interceptor
-                            .after_tool_call(interceptor_call, &cancelled_result, session_id)
-                            .await;
-                    }
-                }
-                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                self.emit_for_session(
+                self.finish_cancelled_tool_call(
                     session_id,
-                    AgentEvent::ToolCompleted {
-                        call_id: call.id.clone(),
-                        name: call.name.clone(),
-                        ok: false,
-                        duration_ms,
-                        preview: truncate_head_tail(&cancelled_output, 240),
-                    },
-                );
+                    call,
+                    interceptor_call,
+                    started,
+                    &error,
+                )
+                .await;
                 return Err(error);
             }
             Err(error) => ToolResult::err(error.to_string()),
@@ -3546,7 +3701,7 @@ impl AIAgent {
                     delegation_depth,
                     max_delegation_depth,
                     cancel,
-                    approved,
+                    approved.as_ref(),
                     checkpoint_state,
                 )
                 .await;
@@ -3594,7 +3749,7 @@ impl AIAgent {
                     delegation_depth,
                     max_delegation_depth,
                     cancel,
-                    approved,
+                    approved.as_ref(),
                     checkpoint_state,
                 )
                 .await
@@ -3694,7 +3849,7 @@ impl AIAgent {
             delegation_depth,
             max_delegation_depth,
             cancel,
-            approved,
+            approved.as_ref(),
             checkpoint_state,
         )
         .await
@@ -3781,7 +3936,7 @@ impl AIAgent {
             delegation_depth,
             max_delegation_depth,
             cancel,
-            approved,
+            approved.as_ref(),
             checkpoint_state,
         )
         .await
@@ -3865,6 +4020,21 @@ impl AIAgent {
                 serde_json::Value::String(effect.digest()),
             );
         }
+        // Deep-redact prepared summary metadata (every key and value) before
+        // it reaches external approval handlers, Debug output, or logs;
+        // execution still consumes the original arguments and prepared fields.
+        let mut metadata_value = serde_json::Value::Object(summary_fields);
+        redact_json_value(&mut metadata_value, Some(self.secrets.as_ref()));
+        let summary_fields = if let serde_json::Value::Object(fields) = metadata_value {
+            fields
+        } else {
+            let mut fail_closed = serde_json::Map::new();
+            fail_closed.insert(
+                "approval_metadata".to_owned(),
+                serde_json::Value::String("[REDACTED]".to_owned()),
+            );
+            fail_closed
+        };
         let audience = self.approval_audience_for(session_id);
         let (allow_always, allow_session) = approval_grant_tiers(
             call,
@@ -3880,11 +4050,12 @@ impl AIAgent {
             self.config.config.approval.shared_chat_always,
             Some(self.secrets.as_ref()),
         );
-        // The external approval handler never receives raw secrets: the
-        // arguments are redacted before the request leaves the engine, while
-        // tool execution below still consumes the original `call.arguments`.
-        // Non-secret strings are preserved untouched, and the verified
-        // hashes/preview remain available through `request.metadata`.
+        // The external approval handler never receives raw secrets: both the
+        // arguments and prepared metadata are redacted before the request
+        // leaves the engine, while tool execution below still consumes the
+        // original `call.arguments`. Non-secret strings are preserved
+        // untouched, and the verified hashes/preview remain available through
+        // `request.metadata`.
         let mut redacted_args = call.arguments.clone();
         redact_json_value(&mut redacted_args, Some(self.secrets.as_ref()));
         let request = ApprovalRequest::new(
@@ -4066,28 +4237,12 @@ impl AIAgent {
         delegation_depth: usize,
         max_delegation_depth: usize,
         cancel: &watch::Receiver<bool>,
-        connector_approval: Option<ConnectorExecutionApproval>,
+        connector_approval: Option<&ConnectorExecutionApproval>,
         checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<ToolResult> {
         // Cancellation wins over one-shot grant consumption: a call that is
         // already dead must never burn a connector grant or prepared approval.
         Self::ensure_not_cancelled(cancel)?;
-        let _connector_grant = match connector_approval {
-            Some(approved) => {
-                let verification = verify_post_approval_effect(
-                    &call.name,
-                    &call.arguments,
-                    &approved.effect,
-                    Some(self.secrets.as_ref()),
-                )
-                .and_then(|()| approved.grant.consume_once());
-                if let Err(error) = verification {
-                    return Ok(ToolResult::err(error.to_string()));
-                }
-                Some(approved.grant)
-            }
-            None => None,
-        };
         let context = self.build_tool_context(
             session_id,
             call,
@@ -4104,6 +4259,21 @@ impl AIAgent {
         )
         .await?;
         Self::ensure_not_cancelled(cancel)?;
+        // Consume the one-shot connector grant only after checkpoint capture
+        // has completed and cancellation did not abort the call: a stop during
+        // checkpointing must never burn the grant without executing the tool.
+        if let Some(approved) = connector_approval {
+            let verification = verify_post_approval_effect(
+                &call.name,
+                &call.arguments,
+                &approved.effect,
+                Some(self.secrets.as_ref()),
+            )
+            .and_then(|()| approved.grant.consume_once());
+            if let Err(error) = verification {
+                return Ok(ToolResult::err(error.to_string()));
+            }
+        }
         let mut cancel = cancel.clone();
         let execution = self
             .tools
@@ -4202,6 +4372,19 @@ impl AIAgent {
         call: &ToolCall,
         state: &mut TurnCheckpointState<'_>,
     ) {
+        #[cfg(test)]
+        let checkpoint_capture_hook = self
+            .checkpoint_capture_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        #[cfg(test)]
+        if let Some(hook) = checkpoint_capture_hook {
+            hook.started.notify_one();
+            let Ok(_permit) = hook.release.acquire().await else {
+                return;
+            };
+        }
         if *state.attempted || !is_mutating_tool(&call.name) {
             return;
         }
@@ -4884,13 +5067,51 @@ fn is_sensitive_json_key(key: &str) -> bool {
         "authorization",
         "cookie",
     ];
+    // Plural credential stems match as the whole key, after a non-alphanumeric
+    // separator (`access_tokens`, `user_passwords`, `api_keys`), or across a
+    // camelCase boundary (`oauth2Tokens`, `apiKeys`).
+    const PLURAL_STEMS: &[&str] = &[
+        "passwords",
+        "secrets",
+        "keys",
+        "credentials",
+        "passphrases",
+        "cookies",
+        "jwts",
+        "bearers",
+        "apikeys",
+        "privatekeys",
+    ];
+    // Usage metrics count tokens rather than carrying credentials; only these
+    // exact names (normalized for case and separators, covering camelCase
+    // equivalents) stay visible when they end with the `tokens` plural stem.
+    const BENIGN_TOKEN_METRICS: &[&str] = &[
+        "prompttokens",
+        "completiontokens",
+        "maxtokens",
+        "inputtokens",
+        "outputtokens",
+        "totaltokens",
+        "reasoningtokens",
+        "cachereadtokens",
+        "cachewritetokens",
+        "cachedtokens",
+        "contexttokens",
+        "budgettokens",
+        "usedtokens",
+        "remainingtokens",
+        "estimatedtokens",
+        "billedtokens",
+        "windowtokens",
+    ];
     let trimmed = key.trim();
     let lower = trimmed.to_ascii_lowercase();
-    // A keyword matches as the whole key, after a non-alphanumeric separator
-    // (`my-token`, `user_password`), or across a camelCase boundary whose
-    // preceding character is a lowercase letter or an ASCII digit
-    // (`oauth2Token`, `v1Secret`).
-    let matches_keyword = |subject: &str, keyword: &str| match subject.strip_suffix(keyword) {
+    // A subject (full key or singular stem) matches a keyword as the whole
+    // key, after a non-alphanumeric separator (`my-token`, `user_password`,
+    // `access_tokens`), or across a camelCase boundary whose preceding
+    // character is a lowercase letter or an ASCII digit (`oauth2Token`,
+    // `v1Secret`).
+    let matches_bounded = |subject: &str, keyword: &str| match subject.strip_suffix(keyword) {
         None => false,
         Some(prefix) => {
             if prefix.is_empty() {
@@ -4911,34 +5132,38 @@ fn is_sensitive_json_key(key: &str) -> bool {
                 })
         }
     };
-    // A plural stem matches only as the bare keyword (`tokens`, `api_keys`)
-    // or across the same camelCase boundary (`oauth2Tokens`,
-    // `userPasswords`); separator-prefixed plurals stay visible so count
-    // metrics such as `prompt_tokens` and `max_tokens` are never redacted.
-    let matches_plural_stem = |stem: &str, keyword: &str| match stem.strip_suffix(keyword) {
-        None => false,
-        Some(prefix) => {
-            if prefix.is_empty() {
-                return true;
-            }
-            trimmed
-                .get(prefix.len()..)
-                .and_then(|tail| tail.chars().next())
-                .is_some_and(|next| {
-                    next.is_ascii_uppercase()
-                        && prefix
-                            .chars()
-                            .next_back()
-                            .is_some_and(|prev| prev.is_ascii_lowercase() || prev.is_ascii_digit())
-                })
-        }
+    let normalized_metric = lower
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>();
+    let benign_token_metric = BENIGN_TOKEN_METRICS.contains(&normalized_metric.as_str());
+    let keyword_allowed = |keyword: &&str| *keyword != "token" || !benign_token_metric;
+    if KEYWORDS
+        .iter()
+        .copied()
+        .filter(keyword_allowed)
+        .any(|keyword| matches_bounded(&lower, keyword))
+    {
+        return true;
+    }
+    if PLURAL_STEMS
+        .iter()
+        .copied()
+        .any(|stem| matches_bounded(&lower, stem))
+    {
+        return true;
+    }
+    // Singular keyword plus a trailing `s` covers `tokens`, `passwords`,
+    // `cookies`, `apikeys`, `privatekeys`, and every separator-prefixed plural.
+    let Some(stem) = lower.strip_suffix('s') else {
+        return false;
     };
-    KEYWORDS.iter().any(|keyword| {
-        matches_keyword(&lower, keyword)
-            || lower
-                .strip_suffix('s')
-                .is_some_and(|stem| matches_plural_stem(stem, keyword))
-    })
+    !stem.is_empty()
+        && KEYWORDS
+            .iter()
+            .copied()
+            .filter(keyword_allowed)
+            .any(|keyword| matches_bounded(stem, keyword))
 }
 
 /// Escape regex metacharacters without adding a direct `regex` dependency.
@@ -5529,6 +5754,124 @@ mod tests {
             "{}",
             results[0].output
         );
+    }
+
+    #[tokio::test]
+    async fn cancellation_bounds_hung_after_tool_call_interceptor_and_pairs_events() {
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "write_file",
+            calls: Arc::clone(&invocations),
+        }));
+        let approval_started = Arc::new(Notify::new());
+        let after_entered = Arc::new(AtomicUsize::new(0));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (cancel_sender, cancel_receiver) = watch::channel(false);
+        let agent = AIAgent::new(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace,
+                home,
+            },
+            Arc::new(MockProvider::new(Vec::new())),
+            Arc::new(registry),
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            Arc::new(SkillManager::new(
+                &HermesHome::new(dir.path().join("home"), "default").unwrap(),
+                Vec::new(),
+            )),
+            Arc::new(SecretScope::in_memory()),
+            Arc::new(HangingApproval {
+                started: Arc::clone(&approval_started),
+            }),
+            Arc::new(NullTerminal),
+            Arc::new(BackgroundProcessRegistry::new(dir.path().join("workspace"))),
+            vec![Arc::new(HangingAfterInterceptor {
+                entered: Arc::clone(&after_entered),
+            })],
+        )
+        .unwrap();
+        let session = agent.new_session("cancelled hung hook", "cli").unwrap();
+        let mut receiver = agent.subscribe_session(session.id.clone());
+        let call = ToolCall {
+            id: "cancelled-hung-hook-call".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({"path": "a.txt"}),
+        };
+        let task_agent = agent.clone();
+        let session_id = session.id.clone();
+        let task = tokio::spawn(async move {
+            let mut attempted = false;
+            let mut checkpoint = None;
+            let mut checkpoint_state = super::TurnCheckpointState {
+                turn: 1,
+                attempted: &mut attempted,
+                checkpoint: &mut checkpoint,
+            };
+            task_agent
+                .execute_tool_call(
+                    &session_id,
+                    &call,
+                    0,
+                    2,
+                    cancel_receiver,
+                    &mut checkpoint_state,
+                )
+                .await
+        });
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            approval_started.notified(),
+        )
+        .await
+        .unwrap();
+        cancel_sender.send(true).unwrap();
+
+        // The paired failure completion must arrive promptly, before the hung
+        // after_tool_call hook times out.
+        let mut saw_started = false;
+        let completed_ok = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                match receiver.recv().await {
+                    Some(super::AgentEvent::ToolStarted { call_id, .. })
+                        if call_id == "cancelled-hung-hook-call" =>
+                    {
+                        saw_started = true;
+                    }
+                    Some(super::AgentEvent::ToolCompleted { call_id, ok, .. })
+                        if call_id == "cancelled-hung-hook-call" =>
+                    {
+                        return ok;
+                    }
+                    Some(_) => {}
+                    None => panic!("event channel closed before ToolCompleted"),
+                }
+            }
+        })
+        .await
+        .expect("ToolCompleted must be emitted before awaiting a hung after_tool_call hook");
+        assert!(saw_started, "cancelled tool call must emit ToolStarted");
+        assert!(!completed_ok);
+
+        // The hung hook is bounded by CANCEL_AFTER_HOOK_TIMEOUT, so the call
+        // still returns promptly instead of waiting forever.
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("cancelled tool call must return within the bounded hook timeout")
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+        assert_eq!(after_entered.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -6249,6 +6592,20 @@ mod tests {
             "oauth2Tokens",
             "userPasswords",
             "apiKeys",
+            "access_tokens",
+            "refresh_tokens",
+            "auth_tokens",
+            "session_tokens",
+            "user_passwords",
+            "client_secrets",
+            "private_keys",
+            "user_credentials",
+            "auth_cookies",
+            "signing_keys",
+            "auth_jwts",
+            "auth_bearers",
+            "app_apikeys",
+            "app_privatekeys",
         ] {
             assert!(super::is_sensitive_json_key(key), "expected {key}");
         }
@@ -6259,12 +6616,79 @@ mod tests {
             "input_tokens",
             "output_tokens",
             "max_tokens",
+            "reasoning_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+            "cached_tokens",
+            "context_tokens",
+            "budget_tokens",
+            "used_tokens",
+            "remaining_tokens",
+            "estimated_tokens",
+            "billed_tokens",
+            "window_tokens",
+            "promptTokens",
+            "completionTokens",
+            "maxTokens",
+            "inputTokens",
+            "outputTokens",
+            "totalTokens",
+            "reasoningTokens",
+            "cacheReadTokens",
+            "cacheWriteTokens",
+            "cachedTokens",
+            "contextTokens",
+            "budgetTokens",
+            "usedTokens",
+            "remainingTokens",
+            "estimatedTokens",
+            "billedTokens",
+            "windowTokens",
             "public",
             "notes",
             "status",
             "results",
         ] {
             assert!(!super::is_sensitive_json_key(key), "unexpected {key}");
+        }
+    }
+
+    #[test]
+    fn redact_json_value_redacts_plural_credential_keys_and_keeps_token_metrics() {
+        let mut value = serde_json::json!({
+            "access_tokens": ["opaque-access"],
+            "user_passwords": "hunter2",
+            "api_keys": ["key-1"],
+            "client_secrets": "client-shh",
+            "refresh_tokens": "refresh",
+            "private_keys": {"pem": "private-material"},
+            "prompt_tokens": 11,
+            "completion_tokens": 22,
+            "max_tokens": 4096,
+            "cache_read_tokens": 33,
+            "total_tokens": 44,
+            "promptTokens": 55,
+            "cacheReadTokens": 66,
+        });
+
+        super::redact_json_value(&mut value, None);
+
+        assert_eq!(value["access_tokens"], serde_json::json!(["[REDACTED]"]));
+        assert_eq!(value["user_passwords"], "[REDACTED]");
+        assert_eq!(value["api_keys"], serde_json::json!(["[REDACTED]"]));
+        assert_eq!(value["client_secrets"], "[REDACTED]");
+        assert_eq!(value["refresh_tokens"], "[REDACTED]");
+        assert_eq!(value["private_keys"]["pem"], "[REDACTED]");
+        for (key, expected) in [
+            ("prompt_tokens", 11),
+            ("completion_tokens", 22),
+            ("max_tokens", 4096),
+            ("cache_read_tokens", 33),
+            ("total_tokens", 44),
+            ("promptTokens", 55),
+            ("cacheReadTokens", 66),
+        ] {
+            assert_eq!(value[key], serde_json::json!(expected), "{key}");
         }
     }
 
@@ -7728,6 +8152,25 @@ mod tests {
         }
     }
 
+    /// Interceptor whose `after_tool_call` never settles, modelling a hung
+    /// observer that must not block cancellation or strand `ToolStarted`.
+    struct HangingAfterInterceptor {
+        entered: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::interceptor::ToolInterceptor for HangingAfterInterceptor {
+        async fn after_tool_call(
+            &self,
+            _call: &ToolCall,
+            _result: &ToolResult,
+            _session_id: &SessionId,
+        ) {
+            self.entered.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// Approval handler that flips the cancel flag before answering, modelling
     /// a stop arriving while the human prompt is on screen.
     struct CancellingApprovalHandler {
@@ -7846,6 +8289,92 @@ mod tests {
         );
     }
 
+    #[test]
+    fn prepared_approval_metadata_redacts_scoped_secrets_and_debug_output() {
+        let secret = concat!("prepared-summary-", "opaque-998877");
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("PREPARED_SUMMARY_SECRET", secret).unwrap();
+        let (agent, _dir) = agent_with_tools_and_handler(
+            HermesConfig::default(),
+            ToolRegistry::new(),
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+            secrets,
+        );
+        let session = SessionId("prepared-metadata-redaction".to_owned());
+        let call = ToolCall {
+            id: "prepared-metadata-call".to_owned(),
+            name: "browser".to_owned(),
+            arguments: serde_json::json!({
+                "action": "evaluate",
+                "script": format!("document.cookie = '{secret}'"),
+            }),
+        };
+        let prepared = PreparedApproval {
+            summary_fields: serde_json::Map::from_iter([
+                (
+                    "script_args".to_owned(),
+                    serde_json::json!(format!("run --secret {secret}")),
+                ),
+                (
+                    "password".to_owned(),
+                    serde_json::json!("hunter2-plain-value"),
+                ),
+                (format!("header_{secret}"), serde_json::json!("visible")),
+                (
+                    "nested".to_owned(),
+                    serde_json::json!({
+                        "note": format!("Bearer {secret}"),
+                        "label": "visible",
+                    }),
+                ),
+            ]),
+            grant: Box::new(RecordingApproval {
+                issued: Arc::new(AtomicUsize::new(0)),
+                revoked: Arc::new(AtomicUsize::new(0)),
+            }),
+        };
+
+        let request = agent.emit_approval_request(
+            &session,
+            "browser",
+            &call,
+            "test",
+            super::RiskLevel::Medium,
+            false,
+            Some(&prepared),
+            false,
+        );
+
+        let metadata = serde_json::Value::Object(request.metadata.clone()).to_string();
+        let debug = format!("{request:?}");
+        assert!(!metadata.contains(secret), "{metadata}");
+        assert!(!debug.contains(secret), "{debug}");
+        assert!(metadata.contains("[REDACTED]"), "{metadata}");
+        assert!(debug.contains("[REDACTED]"), "{debug}");
+        assert_eq!(request.metadata["password"], "[REDACTED]");
+        assert_eq!(request.metadata["nested"]["label"], "visible");
+        assert!(
+            request.metadata["nested"]["note"]
+                .as_str()
+                .is_some_and(|value| value.contains("[REDACTED]")),
+            "{metadata}"
+        );
+        assert!(
+            prepared.summary_fields["script_args"]
+                .as_str()
+                .is_some_and(|value| value.contains(secret)),
+            "execution inputs must stay untouched"
+        );
+        assert!(
+            prepared
+                .summary_fields
+                .keys()
+                .any(|key| key.contains(secret)),
+            "original prepared metadata must stay untouched"
+        );
+    }
+
     #[tokio::test]
     async fn allow_decision_still_verifies_connector_one_shot_grants() {
         let invocations = Arc::new(AtomicUsize::new(0));
@@ -7889,6 +8418,107 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, HermesError::Security(_)), "{error}");
+        assert_eq!(invocations.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_checkpoint_capture_does_not_consume_connector_grant() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "connectors__gmail__GMAIL_SEND_EMAIL",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let (agent, _dir) = agent_with_tools(config, registry, Vec::new());
+        let session = agent
+            .new_session("connector-cancel-checkpoint", "test")
+            .unwrap();
+        let call = ToolCall {
+            id: "connector-cancel-checkpoint-call".to_owned(),
+            name: "connectors__gmail__GMAIL_SEND_EMAIL".to_owned(),
+            arguments: serde_json::json!({
+                "to_email": connector_test_address("ana"),
+                "account": connector_test_address("me"),
+                "body": "hello",
+            }),
+        };
+        let effect = agent.connector_effect(&call).unwrap();
+        let approval_id = format!(
+            "{}:{}{}",
+            session.id.as_str().len(),
+            session.id.as_str(),
+            call.id
+        );
+        let grant = agent
+            .connector_approvals
+            .issue_once(&approval_id, &effect)
+            .unwrap();
+        let approval = Arc::new(super::ConnectorExecutionApproval { effect, grant });
+        let approval_for_task = Arc::clone(&approval);
+
+        // Pause checkpoint capture so the cancellation arrives while capture
+        // is still awaiting.
+        let hook = super::CheckpointCaptureHook {
+            started: Arc::new(Notify::new()),
+            release: Arc::new(tokio::sync::Semaphore::new(0)),
+        };
+        *agent.checkpoint_capture_hook.lock().unwrap() = Some(hook.clone());
+
+        let (cancel_sender, cancel_receiver) = watch::channel(false);
+        let running_agent = agent.clone();
+        let session_id = session.id.clone();
+        let call_for_task = call.clone();
+        let task = tokio::spawn(async move {
+            let mut attempted = false;
+            let mut checkpoint = None;
+            let mut state = super::TurnCheckpointState {
+                turn: 1,
+                attempted: &mut attempted,
+                checkpoint: &mut checkpoint,
+            };
+            running_agent
+                .run_registered_tool(
+                    &session_id,
+                    &call_for_task,
+                    0,
+                    2,
+                    &cancel_receiver,
+                    Some(approval_for_task.as_ref()),
+                    &mut state,
+                )
+                .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), hook.started.notified())
+            .await
+            .unwrap();
+        cancel_sender.send(true).unwrap();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+        // The one-shot grant must still be Pending, never burned by a
+        // cancelled call that did not execute.
+        assert!(
+            approval.grant.consume_once().is_ok(),
+            "cancellation during checkpoint capture consumed the one-shot connector grant"
+        );
+
+        // The flow must remain usable for a fresh call id once checkpoint
+        // capture is no longer paused.
+        *agent.checkpoint_capture_hook.lock().unwrap() = None;
+        let retry_call = ToolCall {
+            id: "connector-cancel-checkpoint-call-retry".to_owned(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+        };
+        let retry = execute_with_approval_for_test(&agent, &session.id, &retry_call).await;
+        assert!(!retry.is_error, "{}", retry.output);
         assert_eq!(invocations.load(Ordering::SeqCst), 1);
     }
 
@@ -9495,6 +10125,149 @@ mod tests {
                 .active_turns
                 .contains_key(&session.id),
             "fork guard must be released"
+        );
+    }
+
+    #[test]
+    fn active_turn_fork_uses_completed_history_without_waiting() {
+        let (agent, _dir) =
+            agent_with_tools(HermesConfig::default(), ToolRegistry::new(), Vec::new());
+        let session = agent.new_session("active fork source", "test").unwrap();
+        agent
+            .store
+            .append_message(&session.id, &Message::user("completed prompt"))
+            .unwrap();
+        agent
+            .store
+            .append_message(
+                &session.id,
+                &Message::assistant("completed answer", None, Vec::new()),
+            )
+            .unwrap();
+        let completed_history = agent.store.load_messages(&session.id).unwrap();
+        // Simulate an active turn that already persisted a partial prompt.
+        agent
+            .store
+            .append_message(&session.id, &Message::user("in-progress prompt"))
+            .unwrap();
+
+        let mut active_turn =
+            super::SessionTurnGuard::acquire(&agent.session_activity, vec![session.id.clone()])
+                .unwrap();
+        active_turn.record_completed_history(&session.id, Some(completed_history.clone()));
+
+        // An active-turn fork must proceed immediately from the completed
+        // history boundary instead of waiting for the turn to finish.
+        let forked = agent
+            .fork_session(&session.id, Some("active fork child"))
+            .unwrap();
+        let child = agent.store.load_messages(&forked.id).unwrap();
+        assert_eq!(child.len(), completed_history.len());
+        assert!(
+            child
+                .iter()
+                .any(|message| message.content == "completed answer")
+        );
+        assert!(
+            child
+                .iter()
+                .all(|message| message.content != "in-progress prompt"),
+            "active-turn fork must use the completed-history boundary"
+        );
+
+        drop(active_turn);
+        let state = agent.session_activity.lock().unwrap();
+        assert!(state.active_turns.is_empty());
+        assert!(state.forking.is_empty());
+    }
+
+    #[tokio::test]
+    async fn concurrent_turn_start_cannot_inject_partial_turn_into_idle_fork() {
+        let (agent, _dir) = agent_with_tools(
+            HermesConfig::default(),
+            ToolRegistry::new(),
+            vec![stop_response()],
+        );
+        let session = agent.new_session("idle fork race", "test").unwrap();
+        agent
+            .store
+            .append_message(&session.id, &Message::user("completed turn"))
+            .unwrap();
+        agent
+            .store
+            .append_message(
+                &session.id,
+                &Message::assistant("completed reply", None, Vec::new()),
+            )
+            .unwrap();
+
+        // Register the fork snapshot and pause before storage copies the idle
+        // transcript.
+        let (fork_guard, completed_history) = agent.begin_fork_snapshot(&session.id).unwrap();
+        assert!(
+            completed_history.is_none(),
+            "idle session must copy from storage"
+        );
+
+        let turn_agent = agent.clone();
+        let turn_session_id = session.id.clone();
+        let turn = tokio::spawn(async move {
+            turn_agent
+                .run_turn(&turn_session_id, "racing prompt", watch::channel(false).1)
+                .await
+        });
+
+        // The newly starting turn must park on the fork gate without mutating
+        // storage while the idle snapshot is still in flight.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !turn.is_finished(),
+            "turn must wait for the in-flight fork snapshot"
+        );
+        let source_during_fork = agent.store.load_messages(&session.id).unwrap();
+        assert!(
+            source_during_fork
+                .iter()
+                .all(|message| message.content != "racing prompt"),
+            "new turn mutated storage while an idle fork was snapshotting"
+        );
+
+        // Complete the idle fork while the turn remains gated. The child must
+        // contain only the pre-fork transcript.
+        let forked = agent
+            .finish_fork_snapshot(
+                fork_guard,
+                &session.id,
+                Some("idle fork"),
+                completed_history,
+            )
+            .unwrap();
+        let child_messages = agent.store.load_messages(&forked.id).unwrap();
+        assert!(
+            child_messages
+                .iter()
+                .any(|message| message.content == "completed turn")
+        );
+        assert!(
+            child_messages
+                .iter()
+                .all(|message| message.content != "racing prompt"),
+            "fork copied a partial turn from a racing turn start"
+        );
+
+        // Releasing the fork guard wakes the parked turn, which then runs to
+        // completion on the source session.
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), turn)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome.final_response, "done");
+        let source_after = agent.store.load_messages(&session.id).unwrap();
+        assert!(
+            source_after
+                .iter()
+                .any(|message| message.content == "racing prompt")
         );
     }
 

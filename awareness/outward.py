@@ -36,12 +36,7 @@ def in_awareness_chat() -> bool:
     (``carries_awareness_data``: the chat or any compression ancestor), or in a subagent it delegated to: lineage keeps a delegate a separate conversation (its ``_delegate_from``
     marker), but the child works over the same mail, so the rule follows the marker up."""
     from agent.runtime_session_store import is_worker_process
-    from awareness.consent import watched_accounts
 
-    if not watched_accounts():
-        # Nothing watched (a named profile never watches): no awareness mail to steer an action, and
-        # no database open or fail-closed card on every write tool for a profile that never opted in.
-        return False
     if is_worker_process():
         return _worker_turn_carries_awareness_data()
     session_id = get_current_session_id()

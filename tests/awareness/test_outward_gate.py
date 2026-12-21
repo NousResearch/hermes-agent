@@ -11,15 +11,6 @@ from tools.mcp.models import get_runtime_store
 from tools.mcp.policy import _trust_gate_check
 
 SEND_ARGS = {"recipient_email": "dana@acme.example", "body": "That's all good, thanks!"}
-WATCHED = "gmail/work@conn_1"
-
-
-@pytest.fixture(autouse=True)
-def watching():
-    """The profile watches an account: only then can a chat carry watched-account mail."""
-    from awareness.consent import WatchAccount, set_watching
-
-    set_watching(WatchAccount.parse(WATCHED), True)
 
 
 @pytest.fixture
@@ -189,30 +180,46 @@ def test_a_subagent_delegated_from_an_awareness_chat_carries_the_mark_into_its_o
     assert config == {"awareness_data": True}
 
 
-def test_a_profile_watching_nothing_never_asks_or_opens_the_database(mail_server, cards, monkeypatch):
-    """Nothing watched (never opted in, or a named profile): no chat can carry watched mail, so a write
-    tool runs without a card in a chat, in a managed worker whose store is not bound yet (an unattended
-    cron or Kanban run could never answer one), and its subagents carry no mark."""
+def test_a_chat_that_holds_mail_keeps_asking_after_the_last_watch_is_removed(mail_server, cards, monkeypatch):
+    """Unwatching every account stops new mail, but the chat's history still holds what was posted:
+    its outward actions keep asking, in the chat itself and in a managed worker serving it, and a
+    subagent it delegates is still marked. A chat no wake reached stays free."""
     from agent import runtime_session_store
     from agent.subagents import worker_ledger
     from awareness import outward
-    from awareness.consent import WatchAccount, set_watching
+    from awareness.consent import WatchAccount, set_watching, watched_accounts
+    from awareness.session import mark_awareness_chat
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
 
-    set_watching(WatchAccount.parse(WATCHED), False)
+    account = WatchAccount.parse("gmail/work@conn_1")
+    set_watching(account, True)
+    handle = open_store()
+    for sid in ("bot-chat", "plain-chat"):
+        handle.sessions.create(NewSession(session_id=SessionId(sid), source="local"))
+    mark_awareness_chat(handle, "bot-chat")
+    handle.close()
+    set_watching(account, False)
+    assert watched_accounts() == []
 
-    def no_open():
-        raise AssertionError("the outward check opened the database with nothing watched")
-
-    monkeypatch.setattr(outward, "open_store", no_open)
-    for worker in (False, True):
-        monkeypatch.setattr(runtime_session_store, "_worker_process", worker)
-        monkeypatch.setattr(worker_ledger, "_store", None)
-        tokens = _in_session(AWARENESS_SESSION_ID)
+    for sid, asks in (("bot-chat", True), ("plain-chat", False)):
+        tokens = _in_session(sid)
         try:
-            assert _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is None
+            before = len(cards)
+            assert (_trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is not None) == asks
+            assert len(cards) == before + int(asks)
+            config: dict = {}
+            outward.mark_delegate(config)
+            assert config == ({"awareness_data": True} if asks else {})
         finally:
             reset_current_observability_context(tokens)
-        config: dict = {}
-        outward.mark_delegate(config)
-        assert config == {}
-    assert cards == []
+
+    class WorkerStore:  # the worker's own store for the chat it serves (reads go to the owner)
+        scope = {"session_id": "bot-chat", "pid": __import__("os").getpid()}
+
+        def get_session_model_config_value(self, session_id, key, default=None):
+            return True if key == "awareness_data" else default
+
+    monkeypatch.setattr(runtime_session_store, "_worker_process", True)
+    monkeypatch.setattr(worker_ledger, "_store", WorkerStore())
+    assert outward.in_awareness_chat() is True

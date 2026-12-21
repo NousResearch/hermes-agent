@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVar, overload
 
 from hermes_constants import mkdir_under_hermes_home
+from persistence.core.context import foreground_write
 from persistence.core.io_guard import check_storage_io
 from persistence.sqlite._state.common import (
     escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
@@ -54,7 +55,9 @@ from persistence.sqlite._state.readpool import (
 from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
 from persistence.sqlite._state.lockowners import log_write_lock_holders
-from persistence.sqlite._state.write import FairFifoLock, WriterMutexTimeout, read_site, write_site, writer_mutex_until
+from persistence.sqlite._state.write import (
+    FairFifoLock, WriterMutexTimeout, begin_write, read_site, write_site, writer_mutex_until, writer_read_lock,
+)
 from persistence.sqlite._state.dbfile import (
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
     _read_sqlite_application_id, _stat_sqlite_sidecar_identity,
@@ -846,7 +849,7 @@ class StoreHolder:
             yield None
             return
         site = read_site()
-        if not self._lock.acquire(timeout=_READ_WRITER_LOCK_TIMEOUT_S):
+        if not self._lock.acquire(timeout=_READ_WRITER_LOCK_TIMEOUT_S, foreground=foreground_write()):
             # Degraded read path (no pooled reader: DELETE mode, a read-only handle or a full pool).
             # Waiting unbounded here pinned request threads behind a wedged writer; contention is
             # transient, so the caller's retry policy can act on it.
@@ -904,7 +907,7 @@ class StoreHolder:
         """What any committed or pending write moves: the writer connection (a reopen is a new one), its
         ``total_changes`` (this process's writes, all on it) and its ``PRAGMA data_version`` (every
         other connection's commits). A closed store has none: an object equal to nothing."""
-        with self._lock:
+        with writer_read_lock(self._lock):
             conn = self._conn
             if conn is None:
                 return object()
@@ -1028,7 +1031,7 @@ class StoreHolder:
                 with writer_mutex_until(self._lock, deadline, db=self, site=write_site(fn)):
                     self._raise_if_db_replaced()
                     conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="write")
-                    conn.execute("BEGIN IMMEDIATE")
+                    begin_write(conn, self._wal_active, deadline)
                     try:
                         fn_started = True
                         result = fn(conn)
@@ -1073,7 +1076,9 @@ class StoreHolder:
                 err_msg = str(exc).lower()
                 if isinstance(exc, sqlite3.OperationalError):
                     if is_sqlite_lock_error(exc):
-                        if self._sleep_before_write_retry(deadline, patience_s):
+                        if self._sleep_before_write_retry(
+                            deadline, patience_s, wal_begin=self._wal_active and not fn_started,
+                        ):
                             continue
                         # Say what actually happened, not disk/permission damage. The holder goes to
                         # the log, not the message: classify_persistence_error() buckets by phrase and
@@ -1439,17 +1444,21 @@ class StoreHolder:
                 "database disk image is malformed (reported earlier in this process: "
                 f"{storage_corrupt_reason(self.db_path)})"))
 
-    def _sleep_before_write_retry(self, deadline: float, patience_s: float) -> bool:
+    def _sleep_before_write_retry(self, deadline: float, patience_s: float, *, wal_begin: bool = False) -> bool:
         """Sleep one jitter interval if the budget allows; True = retry, False = deadline passed. Small
         jitter for the first _WRITE_RETRY_SLOW_AFTER_S, then slow; never overshoots the deadline."""
         now = time.monotonic()
         if now >= deadline:
             return False
         slow = now - (deadline - patience_s) >= self._WRITE_RETRY_SLOW_AFTER_S
-        jitter = random.uniform(*(
-            (self._WRITE_RETRY_SLOW_MIN_S, self._WRITE_RETRY_SLOW_MAX_S) if slow
-            else (self._WRITE_RETRY_MIN_S, self._WRITE_RETRY_MAX_S)
-        ))
+        # A sliced WAL BEGIN already waited inside SQLite. Yield briefly outside the
+        # mutex, not another 20-150ms after a sibling may already have committed.
+        if slow:
+            jitter = random.uniform(self._WRITE_RETRY_SLOW_MIN_S, self._WRITE_RETRY_SLOW_MAX_S)
+        elif wal_begin:
+            jitter = random.uniform(0.002, 0.008)
+        else:
+            jitter = random.uniform(self._WRITE_RETRY_MIN_S, self._WRITE_RETRY_MAX_S)
         time.sleep(min(jitter, max(deadline - now, 0.001)))
         return True
 
@@ -1633,7 +1642,7 @@ class StoreHolder:
     def get_meta(self, key: str) -> Optional[str]:
         """Read state_meta[key] on self._lock (not _read_ctx): fts_rebuild_step reads progress before its
         write transaction and a WAL reader would not see it."""
-        with self._lock:
+        with writer_read_lock(self._lock):
             conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="meta read")
             row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
         return None if row is None else row[0]

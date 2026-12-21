@@ -1,0 +1,74 @@
+"""A different process owns the WAL write slot, not the local reader's mutex."""
+
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from multiprocessing import get_context
+
+import pytest
+
+from persistence.core.context import foreground
+from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._state.write import begin_write
+
+
+def _own_wal(path, ready, release):
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ready.set()
+        assert release.wait(30)
+        conn.rollback()
+
+
+def test_foreign_writer_yields_local_mutex_before_retry(tmp_path):
+    ctx = get_context("spawn")
+    ready, release, started = ctx.Event(), ctx.Event(), ctx.Event()
+    with closing(StoreHolder(tmp_path / "state.db")) as db, ThreadPoolExecutor(1) as pool:
+        if not db._wal_active:
+            pytest.skip("needs WAL")
+        db.set_meta("phase", "before")
+        assert db._conn is not None
+        db._conn.execute("PRAGMA busy_timeout=10000")
+        child = ctx.Process(target=_own_wal, args=(db.db_path, ready, release))
+        child.start()
+        calls = []
+
+        def update(conn):
+            calls.append(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+            conn.execute("UPDATE state_meta SET value='after' WHERE key='phase'")
+
+        try:
+            assert ready.wait(10)
+            db._conn.set_trace_callback(lambda sql: started.set() if sql == "BEGIN IMMEDIATE" else None)
+            pending = pool.submit(db._execute_write, update)
+            assert started.wait(5)
+            assert db._lock.acquire(timeout=3), "sibling write monopolized local mutex"
+            try:
+                assert db._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 10000
+            finally:
+                db._lock.release()
+            assert foreground(db.get_meta)("phase") == "before"
+            assert not pending.done() and not calls
+        finally:
+            release.set()
+            child.join(5)
+            if child.is_alive():
+                child.kill()
+                child.join(5)
+        assert child.exitcode == 0
+        pending.result(timeout=5)
+        assert calls == [10000]
+        assert db.get_meta("phase") == "after"
+
+
+@pytest.mark.parametrize("wal, timeout", [(True, 0), (False, 1000)])
+def test_begin_keeps_nowait_and_rollback_journal_policy(wal, timeout):
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute(f"PRAGMA busy_timeout={timeout}")
+        statements = []
+        conn.set_trace_callback(statements.append)
+        begin_write(conn, wal, 0)
+        assert conn.in_transaction
+        assert not any("busy_timeout=" in sql for sql in statements)
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == timeout
+        conn.rollback()

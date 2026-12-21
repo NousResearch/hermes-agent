@@ -207,6 +207,43 @@ def describe_site(site) -> str:
 
 
 @contextmanager
+def writer_read_lock(lock: FairFifoLock):
+    """Prioritize first-reply reads without promoting checkpoints, recovery or close."""
+    lock.acquire(foreground=foreground_write())
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def begin_write(conn: sqlite3.Connection, wal: bool, deadline: float) -> None:
+    """On WAL, yield the local mutex between short attempts at the external writer slot.
+
+    Only BEGIN is sliced. Restore the connection policy before any user SQL or COMMIT,
+    including on busy. A rollback-journal reader may itself need the foreign lock.
+    """
+    if not wal:
+        conn.execute("BEGIN IMMEDIATE")
+        return
+    previous = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    wait_ms = min(25, max(0, int((deadline - time.monotonic()) * 1000)))
+    if previous <= wait_ms:
+        conn.execute("BEGIN IMMEDIATE")
+        return
+    try:
+        conn.execute(f"PRAGMA busy_timeout={wait_ms}")
+        conn.execute("BEGIN IMMEDIATE")
+    finally:
+        try:
+            conn.execute(f"PRAGMA busy_timeout={previous}")
+        except BaseException:
+            # A failed restore after a successful BEGIN must not strand the transaction.
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+
+
+@contextmanager
 def writer_mutex_until(lock, deadline, *, db=None, site=None):
     """Do not let an observation or lease renewal queue forever behind another writer.
 

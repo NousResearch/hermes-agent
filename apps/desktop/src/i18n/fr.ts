@@ -4074,8 +4074,6 @@ export const frOverrides = {
       statusNeedsInput: 'Saisie requise',
       statusDelegatingSimple: count => `${count} en cours`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'sous-agent' : 'sous-agents'}`,
-      statusBackgroundSimple: 'En cours',
-      statusBackgroundAdvanced: 'Tâche de fond',
       popoverWorkingSimple: count => `Rédaction · ${count} ${count === 1 ? 'tâche' : 'tâches'} en cours`,
       popoverWorkingAdvanced: count => `Rédaction · ${count} ${count === 1 ? 'sous-agent' : 'sous-agents'} en cours`,
       popoverDelegatingSimple: count => `Finalisation · ${count} ${count === 1 ? 'tâche restante' : 'tâches restantes'}`,

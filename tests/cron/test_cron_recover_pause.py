@@ -82,6 +82,26 @@ def test_terminal_receipt_lifts_the_unknown_pause_it_caused(tmp_path, monkeypatc
         assert jobs.get_job(job['id'])['paused_reason'] == 'operator hold'
 
 
+def test_pause_all_between_receipt_bookkeeping_and_lift(tmp_path):
+    from cron.pause_all import PAUSE_ALL_REASON, pause_all, resume_all
+    from cron.scheduler_bookkeeping import finish_completed_run
+
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')
+        fire = executions.create_execution(job['id'], source='test')['id']
+        executions.mark_execution_running(fire)
+        journal = _foreign_journal(job, fire)
+        scheduler_authority.pause_for_unknown(job['id'], fire, 'unconfirmed')
+        pause = json.loads(journal.read_text(encoding='utf-8'))['pause_recorded']
+        assert not resume_all().pending  # before pause all, confirmation alone would resume it
+        delivery = scheduler._RunDelivery(dict(job, execution_id=fire), True, None)
+        assert finish_completed_run(delivery, None, fire, recovered=True)
+        pause_all()
+        scheduler_authority._lift_pause(job['id'], pause)
+        assert jobs.get_job(job['id'])['paused_reason'] == PAUSE_ALL_REASON
+        assert len(resume_all().resumed) == 1
+
+
 def test_reconcile_hands_unknown_runs_to_pause_all_in_either_order(tmp_path, monkeypatch):
     """Through reconcile_pending: an unknown run settled under pause all, whichever came first,
     returns to pause all's hold (a second resume all resumes it); one the user resumed meanwhile

@@ -112,7 +112,7 @@ def pause_all() -> PauseAllResult:
             if is_job_runnable(job) and not _finished(job) and (
                     updated := pause_job(job["id"], reason=PAUSE_ALL_REASON)) is not None:
                 paused.append(updated)
-            elif _pending_confirmation(job, pending):
+            elif _pause_key(job) in pending:
                 if job.get(HELD_BY_PAUSE_ALL) != job["paused_at"]:
                     job = update_job(job["id"], {HELD_BY_PAUSE_ALL: job["paused_at"]}) or job
                 held.append(job)
@@ -134,8 +134,12 @@ def resume_all() -> ResumeAllResult:
         for job in load_jobs():
             if is_job_runnable(job) or _finished(job):
                 continue
-            if _pending_confirmation(job, pending):
-                held.append(job)
+            if (restore := pending.get(_pause_key(job))) is not None:
+                # Only bulk-held jobs require a second resume after confirmation.
+                if restore or job.get(HELD_BY_PAUSE_ALL) == job.get("paused_at"):
+                    held.append(job)
+                else:
+                    kept.append(job)
                 continue
             if job.get("paused_reason") != PAUSE_ALL_REASON:
                 kept.append(job)
@@ -153,6 +157,5 @@ def resume_all() -> ResumeAllResult:
     return ResumeAllResult(resumed=resumed, kept_paused=kept, failed=failed, pending=held)
 
 
-def _pending_confirmation(job: dict[str, Any], pending: set) -> bool:
-    """Held by the pause an admission journal recorded for a run whose outcome is not confirmed."""
-    return (job["id"], job.get("paused_at"), job.get("paused_reason")) in pending
+def _pause_key(job: dict[str, Any]) -> tuple:
+    return job["id"], job.get("paused_at"), job.get("paused_reason")

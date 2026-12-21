@@ -56,7 +56,7 @@ def recorded_pauses():
     """``(job_id, paused_at, reason)`` of every pause a pending admission journal recorded: the
     pauses a terminal receipt will later lift. Unreadable journals are skipped."""
     from hermes_constants import get_hermes_home
-    found = set()
+    found = {}
     for path in (get_hermes_home() / 'cron' / 'admissions').glob('*.json'):
         try:
             record = json.loads(path.read_text(encoding='utf-8-sig'))
@@ -66,7 +66,8 @@ def recorded_pauses():
             continue
         pause, params = record.get('pause_recorded'), record.get('params')
         if isinstance(pause, dict) and isinstance(params, dict) and params.get('job_id'):
-            found.add((params['job_id'], pause.get('paused_at'), pause.get('reason')))
+            key = (params['job_id'], pause.get('paused_at'), pause.get('reason'))
+            found[key] = found.get(key, False) or bool(pause.get('restore'))
     return found
 
 
@@ -361,6 +362,8 @@ def reconcile_pending(*, allow_connect=True):
                                      verbose=False, execution_token=None)
                 fail_empty_response(delivery, answer)
             if finish_completed_run(delivery, None, params['request_id'], recovered=True):
+                # Keep the pause discoverable to pause_all until the handoff is complete.
                 _lift_pause(params['job_id'], record.get('pause_recorded'))
+                journal.unlink(missing_ok=True)
         except Exception:
             logging.getLogger(__name__).warning('Cron receipt recovery deferred: %s', journal, exc_info=True)

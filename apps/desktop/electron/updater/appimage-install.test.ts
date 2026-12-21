@@ -465,6 +465,26 @@ it.skipIf(process.platform !== 'linux').each([
         newName: 'Hermes-0.99.1-linux-arm64.AppImage',
         payload: corruptElf,
         chmodAfterSpawn: false
+      },
+      {
+        sub: 'exit-nonzero-after-exec',
+        oldName: 'Hermes-0.99.0-linux-arm64.AppImage',
+        newName: 'Hermes-0.99.1-linux-arm64.AppImage',
+        payload: Buffer.from(
+          `#!/bin/sh\necho started > "${path.join(dir, 'exit-nonzero-after-exec', 'started')}"\nexit 1\n`
+        ),
+        chmodAfterSpawn: false,
+        startedMarker: path.join(dir, 'exit-nonzero-after-exec', 'started')
+      },
+      {
+        sub: 'sigsegv-after-exec',
+        oldName: 'Hermes.AppImage',
+        newName: 'Hermes-0.99.1-linux-arm64.AppImage',
+        payload: Buffer.from(
+          `#!/bin/sh\necho started > "${path.join(dir, 'sigsegv-after-exec', 'started')}"\nkill -SEGV $$\n`
+        ),
+        chmodAfterSpawn: false,
+        startedMarker: path.join(dir, 'sigsegv-after-exec', 'started')
       }
     ]
 
@@ -515,6 +535,10 @@ it.skipIf(process.platform !== 'linux').each([
         { timeout: 5000 }
       )
       expect(fs.statSync(old).mode & 0o111).toBe(0o111)
+
+      if (item.startedMarker) {
+        expect(fs.existsSync(item.startedMarker)).toBe(true)
+      }
     }
 
     // Valid executable launches, retains its backup until startup cleanup runs, and is not rolled back.
@@ -568,5 +592,114 @@ it.skipIf(process.platform !== 'linux').each([
     expect(cleanupPendingAppImageRollback(path.join(mount, 'hermes'), nextEnv)).toBe(true)
     expect(nextEnv).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
     expect(fs.readdirSync(okApps)).toEqual([newNameOk])
+
+    // Once the replacement removes its backup (acknowledgement), a later nonzero exit does not roll back.
+    const ackApps = path.join(dir, 'ack-then-exit', 'Applications')
+    const ackPending = path.join(dir, 'ack-then-exit', 'pending')
+    const oldAck = path.join(ackApps, 'Hermes-0.99.0-linux-arm64.AppImage')
+    const newAck = path.join(ackApps, newNameOk)
+    const dlAck = path.join(ackPending, newNameOk)
+    const ackDone = path.join(dir, 'ack-then-exit', 'done')
+    fs.mkdirSync(ackApps, { recursive: true })
+    fs.mkdirSync(ackPending, { recursive: true })
+    fs.writeFileSync(oldAck, '#!/bin/sh\necho old\n', { mode: 0o755 })
+    fs.writeFileSync(
+      dlAck,
+      [
+        '#!/bin/sh',
+        `printf '%s' "$PPID" > "${ackDone}.part"`,
+        `rm -f -- "${ackApps}/$${APPIMAGE_ROLLBACK_BACKUP_ENV}"`,
+        `mv "${ackDone}.part" "${ackDone}"`,
+        'exit 1',
+        ''
+      ].join('\n'),
+      { mode: 0o755 }
+    )
+    process.env.APPIMAGE = oldAck
+    let helperAck: ChildProcess | undefined
+    vi.mocked(spawn).mockImplementationOnce((file, args, options) =>
+      actualSpawn('/bin/sh', ['-c', EXITING_PARENT, 'sh', file, ...args], options)
+    )
+    const updaterAck = new RelaunchingAppImageUpdater((target, env, rollback) => {
+      helperAck = relaunchUpdatedAppImage(
+        target,
+        { ...env, ...extraEnv },
+        { argv: ['hermes-desktop'], execPath: oldAck, spawn: spawnRelaunch },
+        rollback
+      )
+
+      return helperAck
+    }, app())
+    Object.assign(updaterAck, { downloadedUpdateHelper: { file: dlAck, downloadedFileInfo: {} } })
+    expect(updaterAck.install(false, true)).toBe(true)
+    helperAck!.stdin!.end()
+    await vi.waitFor(() => expect(fs.existsSync(ackDone)).toBe(true), { timeout: 5000 })
+    const ackSupPid = Number(fs.readFileSync(ackDone, 'utf8'))
+    expect(ackSupPid).toBeGreaterThan(1)
+    await vi.waitFor(() => expect(() => process.kill(ackSupPid, 0)).toThrow(), { timeout: 5000 })
+    expect(fs.existsSync(newAck)).toBe(true)
+    expect(fs.readdirSync(ackApps)).toEqual([newNameOk])
+
+    // Long-running replacement: supervisor exits promptly once backup is cleaned up, leaving child alive.
+    const longApps = path.join(dir, 'longrun', 'Applications')
+    const longPending = path.join(dir, 'longrun', 'pending')
+    const oldLong = path.join(longApps, 'Hermes.AppImage')
+    const dlLong = path.join(longPending, newNameOk)
+    const pidFile = path.join(dir, 'longrun', 'pids')
+    fs.mkdirSync(longApps, { recursive: true })
+    fs.mkdirSync(longPending, { recursive: true })
+    fs.writeFileSync(oldLong, '#!/bin/sh\necho old\n', { mode: 0o755 })
+    fs.writeFileSync(
+      dlLong,
+      `#!/bin/sh\nprintf '%s %s' "$PPID" "$$" > "${pidFile}.part"\nmv "${pidFile}.part" "${pidFile}"\nexec sleep 30\n`,
+      { mode: 0o755 }
+    )
+    process.env.APPIMAGE = oldLong
+    let helperLong: ChildProcess | undefined
+    vi.mocked(spawn).mockImplementationOnce((file, args, options) =>
+      actualSpawn('/bin/sh', ['-c', EXITING_PARENT, 'sh', file, ...args], options)
+    )
+    const updaterLong = new RelaunchingAppImageUpdater((target, env, rollback) => {
+      helperLong = relaunchUpdatedAppImage(
+        target,
+        { ...env, ...extraEnv },
+        { argv: ['hermes-desktop'], execPath: oldLong, spawn: spawnRelaunch },
+        rollback
+      )
+
+      return helperLong
+    }, app())
+    Object.assign(updaterLong, { downloadedUpdateHelper: { file: dlLong, downloadedFileInfo: {} } })
+    expect(updaterLong.install(false, true)).toBe(true)
+    const longBackup = fs.readdirSync(longApps).find(entry => entry.includes('.hermes-rollback-'))!
+    helperLong!.stdin!.end()
+    let childPid: number | undefined
+
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(pidFile)).toBe(true), { timeout: 5000 })
+      const [supPid, cPid] = fs.readFileSync(pidFile, 'utf8').split(' ').map(Number)
+      childPid = cPid
+      const longEnv: NodeJS.ProcessEnv = {
+        APPDIR: mount,
+        APPIMAGE: oldLong,
+        [APPIMAGE_ROLLBACK_BACKUP_ENV]: longBackup
+      }
+      expect(cleanupPendingAppImageRollback(path.join(mount, 'hermes'), longEnv)).toBe(true)
+      await vi.waitFor(
+        () => {
+          expect(() => process.kill(supPid, 0)).toThrow()
+        },
+        { timeout: 5000 }
+      )
+      expect(() => process.kill(cPid, 0)).not.toThrow()
+    } finally {
+      if (childPid) {
+        try {
+          process.kill(childPid, 'SIGKILL')
+        } catch {
+          // Already exited.
+        }
+      }
+    }
   }
 )

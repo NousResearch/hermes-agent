@@ -14,6 +14,7 @@ scope, and each callback is bounded by ``plugins.hook_callback_timeout``.
 from __future__ import annotations
 
 import importlib
+import json
 import logging
 import sys
 from dataclasses import dataclass
@@ -38,6 +39,7 @@ _DELIVERED_BY_OUTCOME = {
     "suppressed": "no", "suppressed_acked": "no", "not_configured": "no",
 }
 _FAILED_STATUSES = frozenset({"failed", "cancelled"})
+_JOURNAL_HOLD = "delivery_hold"  # admission-journal key: this execution's recorded hold
 
 
 @dataclass(frozen=True)
@@ -104,14 +106,61 @@ def _record_hold(job: dict, output_file: Optional[Path], hold: _Hold) -> None:
         logger.warning("Job '%s': could not record the delivery hold in %s", job["id"], output_file, exc_info=True)
 
 
+def _admission_journal(job: dict) -> Optional[Path]:
+    """The fire's admission journal: it outlives a failed terminal ledger write (receipt recovery
+    retries from it), so a decision recorded there is seen by every retry of this execution."""
+    execution_id = job.get("execution_id")
+    if not execution_id:
+        return None
+    from cron.scheduler_authority import journal_path
+
+    return journal_path(job["id"], execution_id)
+
+
+def _recorded_hold(job: dict) -> Optional[_Hold]:
+    journal = _admission_journal(job)
+    if journal is None:
+        return None
+    try:
+        held = json.loads(journal.read_text(encoding="utf-8-sig")).get(_JOURNAL_HOLD)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, AttributeError):
+        logger.warning("Job '%s': admission journal unreadable for the delivery hold", job["id"], exc_info=True)
+        return None
+    if isinstance(held, dict) and held.get("plugin"):
+        return _Hold(str(held["plugin"]), str(held.get("reason") or "no reason given"))
+    return None
+
+
+def _persist_hold(job: dict, hold: _Hold) -> None:
+    """Record ``hold`` on the fire's journal before terminal bookkeeping: a retry after a failed
+    ledger write must replay this hold, not ask the plugins again (one may now allow it)."""
+    journal = _admission_journal(job)
+    if journal is None:
+        return
+    from utils import atomic_json_write
+
+    try:
+        record = json.loads(journal.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return  # no journal (script job): nothing retries this execution's delivery
+    record[_JOURNAL_HOLD] = {"plugin": hold.plugin, "reason": hold.reason}
+    atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
+
+
 def pre_cron_delivery(d, content: str, output_file: Optional[Path]) -> Optional[str]:
     """The text to send for run ``d`` (a ``_RunDelivery``), or ``None`` when a plugin held it.
 
     A failure notice is returned untouched without calling any plugin. A callback that raises or
-    times out counts as allowing."""
+    times out counts as allowing. A hold is decided once per execution: a retry of the same
+    execution (receipt recovery) replays the recorded hold without calling any plugin."""
     job = d.job
     if not d.success:
         return content
+    if (recorded := _recorded_hold(job)) is not None:
+        _apply_hold(d, output_file, recorded)
+        return None
     try:
         from hermes_cli.plugins import has_hook
 
@@ -126,13 +175,22 @@ def pre_cron_delivery(d, content: str, output_file: Optional[Path]) -> Optional[
         logger.warning("Job '%s': pre_cron_delivery failed; sending the notice unchanged", job["id"], exc_info=True)
         return content
     if isinstance(decision, _Hold):
-        # The ordinary no-send state, so bookkeeping treats it like any notice that was not sent
-        # (silent tick, stale queue marker cleared); ``held_by`` keeps the reason apart.
-        d.should_deliver = False
-        d.held_by = decision.plugin
-        _record_hold(job, output_file, decision)
+        try:
+            _persist_hold(job, decision)
+        except OSError:
+            # This attempt still holds; only a retry after a failed ledger write could ask again.
+            logger.warning("Job '%s': could not record the delivery hold on its journal", job["id"], exc_info=True)
+        _apply_hold(d, output_file, decision)
         return None
     return decision
+
+
+def _apply_hold(d, output_file: Optional[Path], hold: _Hold) -> None:
+    # The ordinary no-send state, so bookkeeping treats it like any notice that was not sent
+    # (silent tick, stale queue marker cleared); ``held_by`` keeps the reason apart.
+    d.should_deliver = False
+    d.held_by = hold.plugin
+    _record_hold(d.job, output_file, hold)
 
 
 def _outcome(record: dict, d) -> tuple[str, Optional[str]]:
@@ -158,9 +216,9 @@ def cron_run_finished(job: dict, execution_id: Optional[str], d) -> None:
 
     Called from the run body's ``finally``: while a ``KeyboardInterrupt`` / ``SystemExit`` is in
     flight the process is shutting down, so no plugin callback (each bounded only by
-    ``plugins.hook_callback_timeout``) may hold that up."""
-    in_flight = sys.exc_info()[1]
-    if not execution_id or (in_flight is not None and not isinstance(in_flight, Exception)):
+    ``plugins.hook_callback_timeout``) may hold that up. Any other in-flight exception, a task's
+    ``asyncio.CancelledError`` included, still reports the run it booked."""
+    if not execution_id or isinstance(sys.exc_info()[1], (KeyboardInterrupt, SystemExit)):
         return
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook

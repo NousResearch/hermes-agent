@@ -1307,7 +1307,7 @@ def my_callback(job_id: str, job_name: str, execution_id: str, profile: str | No
 
 - `None` or `{"action": "allow"}`: send as is.
 - `{"action": "replace", "text": "..."}`: send this text instead (an empty string is ignored).
-- `{"action": "hold", "reason": "..."}`: send nothing. The run's saved output file (`cron/output/<job_id>/<timestamp>.md` in the profile's home) gets a `## Delivery held` section naming the plugin and the reason, the execution row records `delivery_outcome = "held"`, and the run counts as a silent tick, not a failure.
+- `{"action": "hold", "reason": "..."}`: send nothing. The run's saved output file (`cron/output/<job_id>/<timestamp>.md` in the profile's home) gets a `## Delivery held` section naming the plugin and the reason, the execution row records `delivery_outcome = "held"`, and the run counts as a silent tick, not a failure. A hold is decided once per run: if the scheduler has to finish an agent run's bookkeeping again (receipt recovery after a failed write), it keeps the recorded hold and does not call `pre_cron_delivery` a second time.
 
 Callbacks run in registration order: a `replace` becomes the `text` every later callback receives, and the first `hold` ends the chain (later callbacks are not called). A callback that raises or runs past `plugins.hook_callback_timeout` counts as `allow`. Python plugins only: a shell hook cannot return these decisions, so `hooks:` entries for it are refused.
 
@@ -1315,7 +1315,7 @@ Callbacks run in registration order: a `replace` becomes the `text` every later 
 
 ### `on_cron_run_finished`
 
-Fires once per cron run, agent and `no_agent` jobs alike, after the run's terminal execution record is written, in the process that ran it and under the job's profile. A run that never started (a one-shot already spent, a lost claim before start) fires nothing. A run whose result is `unknown` (its admission could not be verified) fires when receipt recovery books the real result, never twice. A run cut short by Ctrl-C or a process exit (`KeyboardInterrupt` / `SystemExit`) fires nothing, so no plugin callback delays shutdown.
+Fires once per cron run, agent and `no_agent` jobs alike, after the run's terminal execution record is written, in the process that ran it and under the job's profile. A run that never started (a one-shot already spent, a lost claim before start) fires nothing. A run whose result is `unknown` (its admission could not be verified) fires when receipt recovery books the real result, never twice. A run cut short by Ctrl-C or a process exit (`KeyboardInterrupt` / `SystemExit`) fires nothing, so no plugin callback delays shutdown; a run whose task was cancelled (`asyncio.CancelledError`) still fires with its booked outcome.
 
 **Callback signature:**
 

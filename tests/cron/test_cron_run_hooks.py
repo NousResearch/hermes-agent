@@ -1,5 +1,6 @@
 """Cron run plugin seams fire for script-only (no_agent) jobs: pre_cron_delivery decides the
 notice at the send point, on_cron_run_finished reports the outcome (cron/scheduler_hooks.py)."""
+import asyncio
 import json
 import subprocess
 import sys
@@ -131,6 +132,88 @@ assert current_cron_execution() is None and not journal.exists()
     assert (plugin / "__init__.seen").is_file()
 
 
+def test_recovered_hold_survives_a_failed_ledger_write_and_is_never_sent(tmp_path):
+    """A successful agent run recovered from its receipt is held by a plugin, then its terminal
+    ledger write fails. The retry must replay that hold, not ask a plugin that now allows it, and
+    report it held (review on #165729, BearHuddleston)."""
+    home = tmp_path / "profile"
+    plugin = home / "plugins" / "receipt-gate"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: receipt-gate\nversion: 0.0.1\n", encoding="utf-8")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [receipt-gate]\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text("""
+import json
+from pathlib import Path
+_LOG = Path(__file__).with_name('hooks.jsonl')
+
+def _log(**entry):
+    with open(_LOG, 'a', encoding='utf-8') as fh:
+        fh.write(json.dumps(entry) + '\\n')
+
+def decide(**kwargs):
+    asked = _LOG.exists() and 'pre_cron_delivery' in _LOG.read_text(encoding='utf-8')
+    _log(hook='pre_cron_delivery', execution_id=kwargs['execution_id'])
+    return None if asked else {'action': 'hold', 'reason': 'first answer holds'}
+
+def finished(**kwargs):
+    _log(hook='on_cron_run_finished', **{k: kwargs[k] for k in ('execution_id', 'outcome', 'delivered', 'held_by')})
+
+def register(ctx):
+    ctx.register_hook('pre_cron_delivery', decide)
+    ctx.register_hook('on_cron_run_finished', finished)
+""", encoding="utf-8")
+    env = hermes_child_env(lambda k: k in {"PATH", "LANG", "TZ"})
+    env.update(HOME=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+    result = subprocess.run([sys.executable, "-c", """
+import json, sqlite3
+from contextlib import asynccontextmanager
+from cron import delivery_queue, executions, jobs, scheduler_authority as authority
+from hermes_cli import gateway_client
+job = jobs.create_job(prompt='report', schedule='every 1h', deliver='telegram:12345')
+fire = executions.create_execution(job['id'], source='test')['id']
+executions.mark_execution_running(fire)
+with executions._transaction() as conn:
+    conn.execute('UPDATE executions SET process_id=?,pid=? WHERE id=?', ('old-owner', 999999, fire))
+journal = authority.journal_path(job['id'], fire)
+journal.parent.mkdir(parents=True, exist_ok=True)
+journal.write_text(json.dumps({'params': {'job_id': job['id'], 'request_id': fire, 'extra_prompt': None},
+                               'receipt': None}), encoding='utf-8')
+
+class Peer:
+    async def rpc(self, method, **params):
+        return {'status': 'terminal', 'job': job, 'result': [True, 'document', 'the report', None]}
+
+@asynccontextmanager
+async def connected():
+    yield Peer()
+
+gateway_client.connect_gateway = connected
+enqueued, real_enqueue = [], delivery_queue.enqueue
+delivery_queue.enqueue = lambda *a, **kw: enqueued.append(a[0]) or real_enqueue(*a, **kw)
+book, faults = executions.recover_receipted_execution, []
+def flaky_book(*a, **kw):
+    if not faults:
+        faults.append(1)
+        raise sqlite3.OperationalError('disk I/O error')
+    return book(*a, **kw)
+executions.recover_receipted_execution = flaky_book
+authority.reconcile_pending()
+assert journal.exists(), 'a failed ledger write keeps the journal for the retry'
+authority.reconcile_pending()
+row = executions.get_execution(fire)
+print(json.dumps({'fire': fire, 'enqueued': enqueued, 'outcome': row['delivery_outcome'],
+                  'journal': journal.exists()}))
+"""], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout.strip().splitlines()[-1])
+    hooks = [json.loads(line) for line in (plugin / "hooks.jsonl").read_text().splitlines()]
+
+    assert [h["hook"] for h in hooks] == ["pre_cron_delivery", "on_cron_run_finished"]
+    assert report["enqueued"] == [] and report["outcome"] == "held" and report["journal"] is False
+    assert hooks[1] == {"hook": "on_cron_run_finished", "execution_id": report["fire"],
+                        "outcome": "ok", "delivered": "no", "held_by": "receipt-gate"}
+
+
 def test_script_job_notice_is_held_or_replaced_and_failure_notices_bypass_the_gate(tmp_path):
     home, report, hooks = _run_tick(tmp_path)
     sent = {s["job"]: s["content"] for s in report["sent"]}
@@ -171,10 +254,12 @@ def test_script_job_reports_run_finished_with_outcome_and_delivery(tmp_path):
     assert isinstance(finished["broken"]["error_class"], str)
 
 
-@pytest.mark.parametrize("raised, fires", [(KeyboardInterrupt, False), (SystemExit, False), (RuntimeError, True)])
+@pytest.mark.parametrize("raised, fires", [
+    (KeyboardInterrupt, False), (SystemExit, False), (RuntimeError, True), (asyncio.CancelledError, True)])
 def test_run_finished_never_delays_a_shutdown(monkeypatch, raised, fires):
     """The run body's finally reports the run, except while an interrupt or exit is in flight:
-    a slow plugin must not hold up shutdown by a hook timeout per callback."""
+    a slow plugin must not hold up shutdown by a hook timeout per callback. A cancelled task is
+    not a shutdown; its booked run is still reported."""
     from cron import scheduler_hooks
     from hermes_cli import lifecycle
 

@@ -7,7 +7,7 @@
   "rpc": {
    "authority": 128,
    "keep-host-wide": 1,
-   "undecided": 181
+   "undecided": 182
   },
   "websocket": {
    "undecided": 10
@@ -426,6 +426,7 @@
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "approval.pending", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "approval.received", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "approval.respond", "kind": "rpc", "ref": ""},
+  {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "approval.save_rule", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "billing.auto_reload", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "billing.charge", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "billing.charge_status", "kind": "rpc", "ref": "D3"},

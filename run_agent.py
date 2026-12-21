@@ -341,9 +341,13 @@ class AIAgent(
                 profile_for_session = None
             # Carry the gateway routing identity: when the gateway SessionStore degraded to JSONL (corrupt
             # state.db) this lazy create is the ONLY durable write, and an identity-less row is unrecoverable.
+            # Read the session's own model and system prompt through session_runtime_view so a lazy
+            # retry mid-voice-turn never stamps the temporary voice route's identity onto the row.
+            from agent.voice_turn_route import session_runtime_view
+            view = session_runtime_view(self)
             row = dict(
-                session_id=self.session_id, source=source, model=self.model,
-                model_config=self._session_row_model_config(), system_prompt=self._cached_system_prompt,
+                session_id=self.session_id, source=source, model=view.model,
+                model_config=self._session_row_model_config(), system_prompt=view._cached_system_prompt,
                 user_id=getattr(self, "_user_id", None), session_key=getattr(self, "_gateway_session_key", None),
                 chat_id=getattr(self, "_chat_id", None), chat_type=getattr(self, "_chat_type", None),
                 thread_id=getattr(self, "_thread_id", None),

@@ -12,19 +12,28 @@ export interface DiscoveryCopy {
    *  ⌘K matches them in this language. */
   classicNames: Record<OldNameAlias['code'], string>
   tray: {
-    /** The bell's accessible name. */
+    /** The bell's accessible name and the tray's heading. */
     title: string
-    /** The tray's own heading. */
-    heading: string
     /** The bell's accessible description while something in the tray is new. */
     unseen: string
     empty: string
-    newBadge: string
-    /** Clears the New marks the tray opened with. */
+    /** Marks every listed notice read. */
     markAllRead: string
-    /** A row's ×: takes it out of the tray until it has news again. */
-    dismiss: string
-    footnote: string
+    /** A card's ×, in its tooltip. */
+    dismissNotification: string
+    /** The ×'s accessible name, which names the card it removes. */
+    dismissNamed: (headline: string) => string
+    /** The header's ×, in its tooltip and accessible name. */
+    closeTray: string
+    /** Exposed to assistive tech on a card the person has not read yet. */
+    unread: string
+    /** The footer's undismissed total. */
+    notifications: (count: number) => string
+    /** The tray's two section headings. */
+    appUpdates: string
+    fromHermes: string
+    /** Announced after an external action's label. */
+    opensInNewTab: string
     /** Reopens the welcome screen (the rename splash, or the first-time one for a newcomer). */
     openIntroduction: string
   }
@@ -33,7 +42,15 @@ export interface DiscoveryCopy {
   /** A routine finished with a result: the card's title is the routine's name, this its line. */
   routineResult: { description: (agent: string, when: string) => string; action: string }
   /** Hermes Mobile is out. The Cloud lines show only to a person on a paid Nous Portal plan. */
-  mobileApp: { title: string; description: string; action: string; cloudDescription: string; cloudAction: string }
+  mobileApp: {
+    title: string
+    description: string
+    action: string
+    cloudDescription: string
+    cloudAction: string
+    qrLabel: string
+    qrCaption: string
+  }
   newVersion: {
     eyebrow: string
     title: string
@@ -71,13 +88,17 @@ const en: DiscoveryCopy = {
   },
   tray: {
     title: 'Notifications',
-    heading: 'Notifications & updates',
     unseen: 'Something new',
     empty: 'Nothing new right now.',
-    newBadge: 'New',
     markAllRead: 'Mark all read',
-    dismiss: 'Dismiss',
-    footnote: 'Updates stay here until you clear them.',
+    dismissNotification: 'Dismiss notification',
+    dismissNamed: headline => `Dismiss notification: ${headline}`,
+    closeTray: 'Close tray',
+    unread: 'Unread',
+    notifications: count => `${count} ${count === 1 ? 'notification' : 'notifications'}`,
+    appUpdates: 'App updates',
+    fromHermes: 'From Hermes',
+    opensInNewTab: 'opens in a new tab',
     openIntroduction: 'Open introduction'
   },
   renameItem: {
@@ -92,7 +113,9 @@ const en: DiscoveryCopy = {
     description: 'Chat with your agents from your phone, on iOS and Android.',
     action: 'Get the app',
     cloudDescription: 'Chat with your agents from your phone. Your plan includes Hermes Cloud: copy your agents there and they’re always on, ready in the app.',
-    cloudAction: 'Transfer your agents to Hermes Cloud'
+    cloudAction: 'Transfer your agents to Hermes Cloud',
+    qrLabel: 'QR code to download the Hermes mobile app',
+    qrCaption: 'Scan on your phone to download'
   },
   newVersion: {
     eyebrow: 'Update ready',
@@ -132,13 +155,17 @@ const fr: DiscoveryCopy = {
   },
   tray: {
     title: 'Notifications',
-    heading: 'Notifications et mises à jour',
     unseen: 'Du nouveau',
     empty: 'Rien de nouveau pour l’instant.',
-    newBadge: 'Nouveau',
     markAllRead: 'Tout marquer comme lu',
-    dismiss: 'Ignorer',
-    footnote: 'Les mises à jour restent ici jusqu’à ce que vous les effaciez.',
+    dismissNotification: 'Ignorer la notification',
+    dismissNamed: headline => `Ignorer la notification : ${headline}`,
+    closeTray: 'Fermer le panneau',
+    unread: 'Non lu',
+    notifications: count => `${count} notification${count === 1 ? '' : 's'}`,
+    appUpdates: 'Mises à jour de l’app',
+    fromHermes: 'De Hermes',
+    opensInNewTab: 's’ouvre dans un nouvel onglet',
     openIntroduction: 'Ouvrir la présentation'
   },
   renameItem: {
@@ -153,7 +180,9 @@ const fr: DiscoveryCopy = {
     description: 'Discutez avec vos agents depuis votre téléphone, sur iOS et Android.',
     action: 'Obtenir l’app',
     cloudDescription: 'Discutez avec vos agents depuis votre téléphone. Votre abonnement inclut Hermes Cloud : copiez-y vos agents, ils restent toujours actifs, prêts dans l’app.',
-    cloudAction: 'Transférer vos agents vers Hermes Cloud'
+    cloudAction: 'Transférer vos agents vers Hermes Cloud',
+    qrLabel: 'Code QR pour télécharger l’app mobile Hermes',
+    qrCaption: 'Scannez avec votre téléphone pour télécharger'
   },
   newVersion: {
     eyebrow: 'Mise à jour prête',
@@ -193,13 +222,17 @@ const de: DiscoveryCopy = {
   },
   tray: {
     title: 'Benachrichtigungen',
-    heading: 'Benachrichtigungen & Updates',
     unseen: 'Etwas Neues',
     empty: 'Gerade nichts Neues.',
-    newBadge: 'Neu',
     markAllRead: 'Alle als gelesen markieren',
-    dismiss: 'Ausblenden',
-    footnote: 'Updates bleiben hier, bis du sie entfernst.',
+    dismissNotification: 'Benachrichtigung verwerfen',
+    dismissNamed: headline => `Benachrichtigung verwerfen: ${headline}`,
+    closeTray: 'Benachrichtigungen schließen',
+    unread: 'Ungelesen',
+    notifications: count => `${count} Benachrichtigung${count === 1 ? '' : 'en'}`,
+    appUpdates: 'App-Updates',
+    fromHermes: 'Von Hermes',
+    opensInNewTab: 'öffnet in einem neuen Tab',
     openIntroduction: 'Einführung öffnen'
   },
   renameItem: {
@@ -214,7 +247,9 @@ const de: DiscoveryCopy = {
     description: 'Chatte mit deinen Agenten auf deinem Handy, unter iOS und Android.',
     action: 'App holen',
     cloudDescription: 'Chatte mit deinen Agenten auf deinem Handy. Dein Tarif enthält Hermes Cloud: Kopiere deine Agenten dorthin, dann sind sie immer an und in der App bereit.',
-    cloudAction: 'Agenten in die Hermes Cloud übertragen'
+    cloudAction: 'Agenten in die Hermes Cloud übertragen',
+    qrLabel: 'QR-Code zum Herunterladen der Hermes Mobile App',
+    qrCaption: 'Mit dem Handy zum Herunterladen scannen'
   },
   newVersion: {
     eyebrow: 'Update bereit',
@@ -254,13 +289,17 @@ const es: DiscoveryCopy = {
   },
   tray: {
     title: 'Notificaciones',
-    heading: 'Notificaciones y actualizaciones',
     unseen: 'Hay novedades',
     empty: 'Nada nuevo por ahora.',
-    newBadge: 'Nuevo',
     markAllRead: 'Marcar todo como leído',
-    dismiss: 'Descartar',
-    footnote: 'Las actualizaciones se quedan aquí hasta que las borres.',
+    dismissNotification: 'Descartar notificación',
+    dismissNamed: headline => `Descartar notificación: ${headline}`,
+    closeTray: 'Cerrar el panel',
+    unread: 'No leído',
+    notifications: count => `${count} ${count === 1 ? 'notificación' : 'notificaciones'}`,
+    appUpdates: 'Actualizaciones de la app',
+    fromHermes: 'De Hermes',
+    opensInNewTab: 'se abre en una pestaña nueva',
     openIntroduction: 'Abrir la presentación'
   },
   renameItem: {
@@ -275,7 +314,9 @@ const es: DiscoveryCopy = {
     description: 'Chatea con tus agentes desde tu teléfono, en iOS y Android.',
     action: 'Obtener la app',
     cloudDescription: 'Chatea con tus agentes desde tu teléfono. Tu plan incluye Hermes Cloud: copia allí tus agentes y estarán siempre activos, listos en la app.',
-    cloudAction: 'Transferir tus agentes a Hermes Cloud'
+    cloudAction: 'Transferir tus agentes a Hermes Cloud',
+    qrLabel: 'Código QR para descargar la app móvil de Hermes',
+    qrCaption: 'Escanea desde tu teléfono para descargar'
   },
   newVersion: {
     eyebrow: 'Actualización lista',
@@ -315,13 +356,17 @@ const ja: DiscoveryCopy = {
   },
   tray: {
     title: '通知',
-    heading: '通知とアップデート',
     unseen: '新着あり',
     empty: '今は新しいお知らせはありません。',
-    newBadge: '新着',
     markAllRead: 'すべて既読にする',
-    dismiss: '閉じる',
-    footnote: 'アップデートは消去するまでここに残ります。',
+    dismissNotification: '通知を閉じる',
+    dismissNamed: headline => `通知を閉じる: ${headline}`,
+    closeTray: '通知パネルを閉じる',
+    unread: '未読',
+    notifications: count => `${count} 件の通知`,
+    appUpdates: 'アプリのアップデート',
+    fromHermes: 'Hermes から',
+    opensInNewTab: '新しいタブで開きます',
     openIntroduction: '紹介を開く'
   },
   renameItem: {
@@ -336,7 +381,9 @@ const ja: DiscoveryCopy = {
     description: 'iOS と Android のスマートフォンからエージェントとチャットできます。',
     action: 'アプリを入手',
     cloudDescription: 'スマートフォンからエージェントとチャットできます。プランには Hermes Cloud が含まれています。エージェントをコピーすれば常時稼働し、アプリですぐに使えます。',
-    cloudAction: 'エージェントを Hermes Cloud に転送'
+    cloudAction: 'エージェントを Hermes Cloud に転送',
+    qrLabel: 'Hermes モバイルアプリをダウンロードする QR コード',
+    qrCaption: 'スマートフォンでスキャンしてダウンロード'
   },
   newVersion: {
     eyebrow: 'アップデート準備完了',
@@ -376,13 +423,17 @@ const zh: DiscoveryCopy = {
   },
   tray: {
     title: '通知',
-    heading: '通知与更新',
     unseen: '有新内容',
     empty: '暂时没有新内容。',
-    newBadge: '新',
     markAllRead: '全部标为已读',
-    dismiss: '忽略',
-    footnote: '更新会一直留在这里，直到你清除。',
+    dismissNotification: '忽略通知',
+    dismissNamed: headline => `忽略通知：${headline}`,
+    closeTray: '关闭通知面板',
+    unread: '未读',
+    notifications: count => `${count} 条通知`,
+    appUpdates: '应用更新',
+    fromHermes: '来自 Hermes',
+    opensInNewTab: '在新标签页中打开',
     openIntroduction: '打开介绍'
   },
   renameItem: {
@@ -397,7 +448,9 @@ const zh: DiscoveryCopy = {
     description: '在 iOS 和 Android 手机上与你的智能体聊天。',
     action: '获取应用',
     cloudDescription: '在手机上与你的智能体聊天。你的套餐包含 Hermes Cloud：把智能体复制过去，即可始终在线，在应用中随时可用。',
-    cloudAction: '将智能体转移到 Hermes Cloud'
+    cloudAction: '将智能体转移到 Hermes Cloud',
+    qrLabel: '下载 Hermes 移动应用的二维码',
+    qrCaption: '使用手机扫码下载'
   },
   newVersion: {
     eyebrow: '更新已就绪',
@@ -437,13 +490,17 @@ const zhHant: DiscoveryCopy = {
   },
   tray: {
     title: '通知',
-    heading: '通知與更新',
     unseen: '有新內容',
     empty: '目前沒有新內容。',
-    newBadge: '新',
     markAllRead: '全部標為已讀',
-    dismiss: '忽略',
-    footnote: '更新會一直留在這裡，直到你清除。',
+    dismissNotification: '忽略通知',
+    dismissNamed: headline => `忽略通知：${headline}`,
+    closeTray: '關閉通知面板',
+    unread: '未讀',
+    notifications: count => `${count} 則通知`,
+    appUpdates: '應用程式更新',
+    fromHermes: '來自 Hermes',
+    opensInNewTab: '在新分頁中開啟',
     openIntroduction: '開啟介紹'
   },
   renameItem: {
@@ -458,7 +515,9 @@ const zhHant: DiscoveryCopy = {
     description: '在 iOS 和 Android 手機上與你的代理程式聊天。',
     action: '取得應用程式',
     cloudDescription: '在手機上與你的代理程式聊天。你的方案包含 Hermes Cloud：把代理程式複製過去，就能隨時在線，在應用程式中隨時可用。',
-    cloudAction: '將代理程式轉移到 Hermes Cloud'
+    cloudAction: '將代理程式轉移到 Hermes Cloud',
+    qrLabel: '下載 Hermes 行動應用程式的 QR 碼',
+    qrCaption: '使用手機掃描下載'
   },
   newVersion: {
     eyebrow: '更新已就緒',
@@ -498,13 +557,18 @@ const ru: DiscoveryCopy = {
   },
   tray: {
     title: 'Уведомления',
-    heading: 'Уведомления и обновления',
     unseen: 'Есть новое',
     empty: 'Пока ничего нового.',
-    newBadge: 'Новое',
     markAllRead: 'Отметить всё прочитанным',
-    dismiss: 'Скрыть',
-    footnote: 'Обновления остаются здесь, пока вы их не уберёте.',
+    dismissNotification: 'Скрыть уведомление',
+    dismissNamed: headline => `Скрыть уведомление: ${headline}`,
+    closeTray: 'Закрыть панель',
+    unread: 'Непрочитано',
+    notifications: count =>
+      `${count} ${count === 1 ? 'уведомление' : count >= 2 && count <= 4 ? 'уведомления' : 'уведомлений'}`,
+    appUpdates: 'Обновления приложения',
+    fromHermes: 'От Hermes',
+    opensInNewTab: 'открывается в новой вкладке',
     openIntroduction: 'Открыть знакомство'
   },
   renameItem: {
@@ -519,7 +583,9 @@ const ru: DiscoveryCopy = {
     description: 'Общайтесь со своими агентами с телефона на iOS и Android.',
     action: 'Скачать приложение',
     cloudDescription: 'Общайтесь со своими агентами с телефона. Ваш тариф включает Hermes Cloud: скопируйте туда агентов — они всегда будут на связи и готовы в приложении.',
-    cloudAction: 'Перенести агентов в Hermes Cloud'
+    cloudAction: 'Перенести агентов в Hermes Cloud',
+    qrLabel: 'QR-код для загрузки мобильного приложения Hermes',
+    qrCaption: 'Отсканируйте телефоном, чтобы скачать'
   },
   newVersion: {
     eyebrow: 'Обновление готово',
@@ -559,13 +625,17 @@ const ar: DiscoveryCopy = {
   },
   tray: {
     title: 'الإشعارات',
-    heading: 'الإشعارات والتحديثات',
     unseen: 'يوجد جديد',
     empty: 'لا جديد الآن.',
-    newBadge: 'جديد',
     markAllRead: 'تعليم الكل كمقروء',
-    dismiss: 'تجاهل',
-    footnote: 'تبقى التحديثات هنا حتى تمسحها.',
+    dismissNotification: 'تجاهل الإشعار',
+    dismissNamed: headline => `تجاهل الإشعار: ${headline}`,
+    closeTray: 'إغلاق لوحة الإشعارات',
+    unread: 'غير مقروء',
+    notifications: count => (count === 1 ? 'إشعار واحد' : `${count} إشعارات`),
+    appUpdates: 'تحديثات التطبيق',
+    fromHermes: 'من Hermes',
+    opensInNewTab: 'يفتح في علامة تبويب جديدة',
     openIntroduction: 'فتح التعريف'
   },
   renameItem: {
@@ -580,7 +650,9 @@ const ar: DiscoveryCopy = {
     description: 'تحدث مع وكلائك من هاتفك، على iOS وAndroid.',
     action: 'احصل على التطبيق',
     cloudDescription: 'تحدث مع وكلائك من هاتفك. خطتك تتضمن Hermes Cloud: انسخ وكلاءك إليه ليبقوا يعملون دائمًا وجاهزين في التطبيق.',
-    cloudAction: 'انقل وكلاءك إلى Hermes Cloud'
+    cloudAction: 'انقل وكلاءك إلى Hermes Cloud',
+    qrLabel: 'رمز QR لتنزيل تطبيق Hermes للجوال',
+    qrCaption: 'امسح الرمز بهاتفك للتنزيل'
   },
   newVersion: {
     eyebrow: 'التحديث جاهز',

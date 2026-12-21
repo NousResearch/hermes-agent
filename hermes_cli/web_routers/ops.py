@@ -102,11 +102,14 @@ async def approve_pairing(body: PairingApprove):
     if not platform or not target:
         raise HTTPException(status_code=400, detail="platform and request_id or code are required")
 
+    from gateway.pairing import PairingStoreUnreadableError
+
     by_request_id = bool(body.request_id) or store.looks_like_request_id(target)
-    if by_request_id:
-        result = await asyncio.to_thread(store.approve_request, platform, target)
-    else:
-        result = await asyncio.to_thread(store.approve_code, platform, target.upper())
+    approve = store.approve_request if by_request_id else store.approve_code
+    try:
+        result = await asyncio.to_thread(approve, platform, target if by_request_id else target.upper())
+    except PairingStoreUnreadableError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result:
         return {"ok": True, "user": result}
     # Lockout only gates the code path — a stale request id must not surface

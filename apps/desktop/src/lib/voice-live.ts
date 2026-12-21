@@ -211,7 +211,9 @@ export interface VoiceLiveTransport {
   activeDelegationId: null | string
   start(history: LiveHistoryMessage[]): Promise<void>
   think(delegationId: null | string, content: string): void
-  speak(delegationId: null | string, content: string): void
+  /** Returns the hand-off's id when the transport reports its readings (`onSpeechHeard` /
+   *  `onSpeechUnheard`); without one the hand-off counts as heard. */
+  speak(delegationId: null | string, content: string): number | void
   /** Say one short "still working" line now, from the latest status note (null: none yet). */
   progress(delegationId: null | string, note: null | string): void
   /** The start of a long answer was spoken: close it in a sentence or two and point to the chat. */
@@ -256,7 +258,9 @@ export interface VoiceLiveHandlers {
   /** Auto moved this call off the subscription (plan refused or allowance spent) onto the API key. */
   onAuthFallback?: (fallback: LiveAuthFallback) => void
   /** A commentary reading timed out unheard after COMMENTARY_START_MS without producing audio or transcript. */
-  onSpeechUnheard?: (delegationId: null | string, content: string) => void
+  onSpeechUnheard?: (ids: number[], delegationId: null | string, content: string) => void
+  /** The voice started reading the hand-offs `ids` (what `speak` returned for them). */
+  onSpeechHeard?: (ids: number[]) => void
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
@@ -599,8 +603,11 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       this.appendCommentary(delegationId, content)
     },
     () => this.utterances.pending,
-    (delegationId, content) => {
-      this.handlers.onSpeechUnheard?.(delegationId, content)
+    (ids, delegationId, content) => {
+      this.handlers.onSpeechUnheard?.(ids, delegationId, content)
+    },
+    ids => {
+      this.handlers.onSpeechHeard?.(ids)
     }
   )
   sessionId: null | string = null
@@ -997,8 +1004,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
   /** A result the voice should say aloud (GPT-Live is trained to paraphrase it; the persona's
    *  result policy asks for it as given): what it says next is that result. */
-  speak(delegationId: null | string, content: string): void {
-    this.commentary.say(delegationId, content)
+  speak(delegationId: null | string, content: string): number {
+    return this.commentary.say(delegationId, content)
   }
 
   dropQueuedSpeech(): void {

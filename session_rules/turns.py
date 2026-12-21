@@ -827,15 +827,12 @@ def _merge_voice_windows(windows: list[str]) -> str:
     a second "yes" stays), they are kept once; an empty window resets matching. Then the newest
     VOICE_CONTEXT_LIMIT characters, as for a single turn."""
     lines: list[str] = []
-    matchable = False
+    previous = 0  # length of the previous window: an overlap never reaches past it
     for window in windows:
         new = window.strip().splitlines()
-        if not new:
-            matchable = False
-            continue
-        overlap = next((k for k in range(min(len(lines), len(new)), 1, -1) if lines[-k:] == new[:k]), 0) if matchable else 0
+        overlap = next((k for k in range(min(previous, len(new)), 1, -1) if lines[-k:] == new[:k]), 0)
         lines += new[overlap:]
-        matchable = True
+        previous = len(new)
     return "\n".join(lines)[-VOICE_CONTEXT_LIMIT:].strip()
 
 

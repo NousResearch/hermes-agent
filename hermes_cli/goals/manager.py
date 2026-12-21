@@ -1315,9 +1315,11 @@ class GoalManager:
         save_goal(self.session_id, state, new_blocker=new_blocker)
         return state
 
-    def _require_goal(self) -> GoalState:
+    def _require_goal(self, expected_title: str | None = None) -> GoalState:
         if self._state is None or not self.has_goal():
             raise RuntimeError("no active goal")
+        if expected_title is not None and self._state.goal != expected_title:
+            raise ValueError("Goal changed. Reopen the editor to see the current goal.")
         return self._state
 
     def _require_active(self) -> GoalState:
@@ -1349,9 +1351,7 @@ class GoalManager:
 
     def edit(self, text: str, *, expected_title: str) -> GoalState:
         """Edit the current objective without restarting the round or replacing a concurrent update."""
-        state = self._require_goal()
-        if state.goal != expected_title:
-            raise ValueError("Goal changed. Reopen the editor to see the current goal.")
+        state = self._require_goal(expected_title)
         if not text.strip():
             raise ValueError("goal text is empty")
         with self.unless_replaced():
@@ -1437,9 +1437,9 @@ class GoalManager:
 
     # --- /goal add|remove|subgoals user controls ---------------------------------------
 
-    def add_subgoal(self, text: str) -> str:
-        """Append a user-added criterion; raises ``RuntimeError`` without ``has_goal()``."""
-        state = self._require_goal()
+    def add_subgoal(self, text: str, *, expected_title: str | None = None) -> str:
+        """Append a user-added criterion; ``expected_title`` refuses it for a goal replaced meanwhile."""
+        state = self._require_goal(expected_title)
         text = (text or "").strip()
         if not text:
             raise ValueError("subgoal text is empty")

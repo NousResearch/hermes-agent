@@ -31,7 +31,9 @@ def _validate(action, args):
                 or not isinstance(args['text'], str) or not args['text'].strip()):
             raise AuthorityRefusal('invalid_params')
         return
-    if not isinstance(args, dict) or set(args) - {'text', 'index'}:
+    if not isinstance(args, dict) or set(args) - {'text', 'index', 'expected_title'}:
+        raise AuthorityRefusal('invalid_params')
+    if 'expected_title' in args and (action != 'subgoal.add' or not isinstance(args['expected_title'], str)):
         raise AuthorityRefusal('invalid_params')
     if action == 'subgoal.remove' and (type(args.get('index')) is not int or args['index'] < 1):
         raise AuthorityRefusal('invalid_params')
@@ -97,7 +99,7 @@ async def _goal_mutation(connection, ref, params, action, args):
                 mgr.edit(**args)
                 return {'type': 'exec'}
             if action == 'subgoal.add':
-                added = mgr.add_subgoal(args['text'].strip())
+                added = mgr.add_subgoal(args['text'].strip(), expected_title=args.get('expected_title'))
                 output = t('gateway.subgoal.added', index=len(mgr.state.subgoals), text=added)
             elif action == 'subgoal.remove':
                 removed = mgr.remove_subgoal(args['index'])

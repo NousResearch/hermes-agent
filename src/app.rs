@@ -1921,13 +1921,12 @@ mod tests {
                 secrets
                     .set(credential_key, "fixture-cloud-credential")
                     .unwrap();
-                let error = match super::build_terminal_backend(
+                let Err(error) = super::build_terminal_backend(
                     &config,
                     &secrets,
                     PathBuf::from("/host/workspace"),
-                ) {
-                    Ok(_) => panic!("{backend:?} accepted unsafe URL {rejected}"),
-                    Err(error) => error,
+                ) else {
+                    panic!("{backend:?} accepted unsafe URL {rejected}")
                 };
                 assert!(matches!(error, HermesError::Security(_)), "{error}");
                 assert!(!error.to_string().contains("fixture-sensitive"));

@@ -50,7 +50,7 @@ def test_vendor_download_metadata_round_trips_and_invalid_url_is_discarded():
                                  "untitled").app_download_url == ""
     for bad in ("http://paint.example/download", "https://paint.example.evil.test@evil.test/path",
                 "https://127.0.0.1/download", "https://paint.example/has space"):
-        invalid = pc.entry_from_mapping(_entry(app_download_url=bad), "untrusted")
+        invalid = pc.entry_from_mapping(_entry(title="Paint Studio", app_download_url=bad), "untrusted")
         assert invalid.app_download_url == ""
 
 

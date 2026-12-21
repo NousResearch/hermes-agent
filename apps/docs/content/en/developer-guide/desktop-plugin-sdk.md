@@ -609,6 +609,20 @@ own, `+` and the tool lane take the next one — so a plugin's icon never squeez
 the input or truncates the model name; the single-row pill comes back when the
 last such control unregisters.
 
+Use `COMPOSER_AREAS.tabSuggestions` for **opt-in** Tab cycling alongside a visible
+suggestion strip. Register `data: { resolve }` (`ComposerTabSuggestions`). On Tab or
+Shift+Tab, `resolve()` synchronously returns `null` or `{ sessionId, key, options }`:
+the focused **runtime** session id, a stable key unique to the current offer, and
+an ordered list of plain-text replies. Return `null` when disabled or hidden.
+Keep it local: no network requests or draft reads. The first matching provider
+in registry order wins. Feature-detect the area on older hosts.
+
+Tab starts at the first suggestion and Shift+Tab at the last. Either key can
+reverse direction. Moving past either end clears the draft; continuing in the
+same direction moves focus normally. Refocusing the empty editor starts a new
+pass. Editing stops cycling. Completion menus, IME and sending keep their normal
+behavior. The host owns focus, edits and undo.
+
 ### Composer context menu — rows on a right-click in the input [#composer-context-menu]
 
 `COMPOSER_AREAS.contextMenu` adds rows to the menu the app opens when the user

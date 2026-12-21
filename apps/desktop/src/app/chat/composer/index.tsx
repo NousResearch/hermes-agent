@@ -127,6 +127,7 @@ import { useComposerScope, useComposerSurfaceId } from './scope'
 import { SendTargetHint } from './send-target-hint'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
+import { nextTabSelection, type TabSelection } from './tab-suggestions'
 import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
 import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
@@ -870,7 +871,9 @@ export function ChatBar({
     editorRevisionRef
   )
 
+  const tabSelection = useRef<TabSelection | null>(null)
   const handleEditorInput = (event: FormEvent<HTMLDivElement>) => {
+    tabSelection.current = null
     // During IME composition the DOM contains uncommitted preedit text
     // mixed with real content.  Skip state writes — compositionend flushes
     // the finalized text (see onCompositionEnd).
@@ -1269,6 +1272,38 @@ export function ChatBar({
       }
     }
 
+    // Completion menus and slash directives get first refusal. Never borrow a
+    // draft from another tile or replace a queue edit or a rich attachment.
+    if (
+      event.key === 'Tab' &&
+      !event.defaultPrevented &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      event.keyCode !== 229 &&
+      !trigger &&
+      !busy &&
+      !composerControlsDisabled &&
+      !inputDisabled &&
+      !queueEdit &&
+      sessionId &&
+      !scope.attachments.$attachments.get().length &&
+      !event.currentTarget.querySelector('[data-ref-text]')
+    ) {
+      const draft = liveComposerDraft(event.currentTarget, draftRef.current)
+      const next = nextTabSelection(sessionId, draft, tabSelection.current, event.shiftKey)
+      if (next) {
+        event.preventDefault()
+        triggerKeyConsumedRef.current = true
+        if (!event.repeat) {
+          recordUndoPoint()
+          loadIntoComposer(next.text, [])
+          tabSelection.current = next
+        }
+        return
+      }
+    }
+
     // ArrowUp/ArrowDown navigate, in priority order: the queue (edit entries in
     // place) then sent-message history. The history ring is derived from live
     // session messages each press — single source of truth, no mirror.
@@ -1612,7 +1647,10 @@ export function ChatBar({
         onCut={handleCut}
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
-        onFocus={() => markActiveComposer(scope.target)}
+        onFocus={() => {
+          tabSelection.current = null
+          markActiveComposer(scope.target)
+        }}
         onInput={handleEditorInput}
         onKeyDown={promptSuggestion.withKeys(handleEditorKeyDown)}
         onKeyUp={handleEditorKeyUp}

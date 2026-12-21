@@ -38,6 +38,7 @@ export const COMPOSER_AREAS = {
   top: 'composer.top',
   bottom: 'composer.bottom',
   underside: 'composer.underside',
+  tabSuggestions: 'composer.tabSuggestions',
   leading: 'composer.leading',
   actions: 'composer.actions',
   middleware: 'composer.middleware',
@@ -47,6 +48,11 @@ export const COMPOSER_AREAS = {
   modelPill: 'composer.modelPill',
   contextMenu: 'composer.contextMenu'
 } as const
+
+/** Visible draft choices for the focused runtime session. No editor or draft is exposed. */
+export interface ComposerTabSuggestions {
+  resolve: () => { sessionId: string; key: string; options: readonly string[] } | null
+}
 
 /** What a `composer.contextMenu` provider sees when the user right-clicks the
  *  composer: the word under the caret and the selection INSIDE the composer,

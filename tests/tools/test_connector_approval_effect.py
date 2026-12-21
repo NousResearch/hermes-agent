@@ -1775,7 +1775,10 @@ def test_an_answer_cut_off_in_its_headers_does_not_keep_a_stale_card(monkeypatch
     assert len(keys) <= 1  # the retry reuses the first attempt's key
     assert card.account_current() is card_holds
     assert _recorded() == ("a@example.com" if card_holds else None)
-    assert ("not proven unanswered" in out["error"]["message"]) is not card_holds
+    if scripts[0] in ("refused", "connect-timeout"):
+        assert ("not proven unanswered" in out["error"]["message"]) is not card_holds
+    else:  # the cut-off first attempt may have run the call: the failed retry asks for nothing again
+        assert out["error"]["code"] == "OUTCOME_UNKNOWN" and "(TRANSPORT_ERROR)" in out["error"]["message"]
 
 
 def test_a_cut_off_401_then_a_silent_retry_does_not_pass_a_stale_approval(monkeypatch):
@@ -1785,7 +1788,11 @@ def test_a_cut_off_401_then_a_silent_retry_does_not_pass_a_stale_approval(monkey
     _production_client(monkeypatch, None, origin=_HTTP_GATEWAY)
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     out = _approved_send(monkeypatch)
-    assert len(opened) == 2 and set(out) == {"error"} and "not proven unanswered" in out["error"]["message"]
+    from tools.connectors.gateway import errors
+
+    assert len(opened) == 2 and set(out) == {"error"}
+    assert out["error"] == {"code": "OUTCOME_UNKNOWN", "hint": errors.REPLAY_STOPPED_HINT,
+                            "message": errors.EARLIER_SEND_UNCERTAIN_MESSAGE.format(failed=" (TRANSPORT_ERROR)")}
     assert _recorded() is None
 
 

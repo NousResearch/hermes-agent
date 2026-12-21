@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
-from tools.connectors.gateway.errors import render_connection_required
+from tools.connectors.gateway.errors import REPLAY_STOPPED_CODE, render_connection_required, uncertain_outcome
 from tools.connectors.gateway.names import parse_connector_name
 from tools.connectors.turn import connection_surface
 
@@ -23,6 +23,7 @@ __all__ = [
     "fill_remote_failure",
     "partition_calls",
     "render_remote_entry",
+    "settle_uncertain",
     "splice_remote_results",
 ]
 
@@ -33,8 +34,9 @@ __all__ = [
 ACCOUNT_UNREPORTED = "account_unreported"
 REFUSED_SEND = "refused"
 UNANSWERED_SEND = "unanswered"
-# Internal entry metadata the bridge lifts off before returning: a failed call an earlier transmission of
-# whose request may have run, so its answer (a miss) licenses no fresh-key fallback (``refuse_fresh_request``).
+# Internal entry metadata :func:`settle_uncertain` lifts off before the bridge returns: a failed call an
+# earlier transmission of whose request may have run, so its answer (a miss) licenses no fresh-key
+# fallback (``refuse_fresh_request``) and its failure renders as an unknown outcome.
 EARLIER_SEND_UNCERTAIN = "earlier_send_uncertain"
 
 # Codes the user resolves by connecting the app; both carry the card or link.
@@ -148,6 +150,18 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
         entry[ACCOUNT_UNREPORTED] = disposition
     if remote.get(EARLIER_SEND_UNCERTAIN):  # metadata for the bridge, which lifts it off
         entry[EARLIER_SEND_UNCERTAIN] = True
+    return entry
+
+
+def settle_uncertain(entry: dict[str, Any]) -> dict[str, Any]:
+    """The terminal-result policy every remote entry passes before it leaves the bridge: it lifts the
+    :data:`EARLIER_SEND_UNCERTAIN` mark, and a marked failure (returned or raised) renders as
+    :func:`~tools.connectors.gateway.errors.uncertain_outcome` for this turn's connection surface. A
+    success is authoritative and kept, as are the account the call reported and the dispatch
+    disposition, so account observation and invalidation are unchanged."""
+    error = entry.get("error")
+    if entry.pop(EARLIER_SEND_UNCERTAIN, None) and isinstance(error, Mapping) and error.get("code") != REPLAY_STOPPED_CODE:
+        entry["error"] = uncertain_outcome(error, surface=connection_surface())
     return entry
 
 

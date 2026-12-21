@@ -361,7 +361,14 @@ impl TabOwnershipRegistry {
 }
 
 /// Positive per-owner creation evidence and independent current-target state.
-#[derive(Debug, Serialize, Deserialize)]
+///
+/// The type is deliberately not deserializable: [`ExecTabOwnership`] values
+/// exist only through [`ExecTabOwnership::with_registry`], so they can never be
+/// re-created into a detached, unregistered state that bypasses the shared
+/// [`TabOwnershipRegistry`] ownership checks. Serialization skips the live
+/// registry handle and emits only the auditable `owner`/`created`/`current`
+/// fields.
+#[derive(Debug, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecTabOwnership {
     owner: String,
@@ -613,13 +620,17 @@ impl ExecGrantStore {
 
     /// Atomically consume the grant matching every bound field.
     ///
-    /// A missing, expired, mismatched, or previously consumed grant is denied.
+    /// A missing, expired, mismatched, or previously consumed grant is denied,
+    /// and a consumed invocation is recorded as closed so it can never be
+    /// re-issued or consumed again.
     pub fn consume(&self, request: &ExecApprovalRequest) -> HermesResult<ExecApprovalGrant> {
         let mut inner = self.lock()?;
-        prune_grants(&mut inner, Instant::now());
+        let now = Instant::now();
+        prune_grants(&mut inner, now);
         let entry = inner.grants.remove(request).ok_or_else(|| {
             HermesError::Security("no unconsumed approval grant matches this invocation".to_owned())
         })?;
+        record_closed(&mut inner, request, now);
         Ok(ExecApprovalGrant {
             request: request.clone(),
             script: entry.script,
@@ -629,6 +640,9 @@ impl ExecGrantStore {
     }
 
     /// Consume the unique script grant bound to authoritative call identifiers.
+    ///
+    /// The consumed invocation is recorded as closed so a closed grant cannot
+    /// be re-issued and reused after its single consumption.
     pub fn consume_script(
         &self,
         session_id: &str,
@@ -650,7 +664,8 @@ impl ExecGrantStore {
             ));
         }
         let mut inner = self.lock()?;
-        prune_grants(&mut inner, Instant::now());
+        let now = Instant::now();
+        prune_grants(&mut inner, now);
         let matches: Vec<_> = inner
             .grants
             .keys()
@@ -669,6 +684,7 @@ impl ExecGrantStore {
         let entry = inner.grants.remove(request).ok_or_else(|| {
             HermesError::Security("approved script grant disappeared before use".to_owned())
         })?;
+        record_closed(&mut inner, request, now);
         if entry.script.is_none() {
             return Err(HermesError::Security(
                 "approval grant has no approved script snapshot".to_owned(),
@@ -686,17 +702,7 @@ impl ExecGrantStore {
         if let Ok(mut inner) = self.inner.lock() {
             let now = Instant::now();
             prune_grants(&mut inner, now);
-            inner.grants.remove(request);
-            if inner.closed.len() >= MAX_OUTSTANDING_GRANTS
-                && let Some(oldest) = inner
-                    .closed
-                    .iter()
-                    .min_by_key(|(_, closed_at)| *closed_at)
-                    .map(|(request, _)| request.clone())
-            {
-                inner.closed.remove(&oldest);
-            }
-            inner.closed.insert(request.clone(), now);
+            record_closed(&mut inner, request, now);
         }
     }
 
@@ -715,6 +721,25 @@ fn prune_grants(inner: &mut GrantStoreInner, now: Instant) {
     inner
         .closed
         .retain(|_, closed_at| now.saturating_duration_since(*closed_at) < ttl);
+}
+
+/// Record `request` as closed: it can no longer be issued until the store TTL
+/// prunes the entry, bounding the retained closed set exactly like `revoke`.
+///
+/// Used by both revocation and consumption so a closed or consumed grant can
+/// never be re-issued and reused.
+fn record_closed(inner: &mut GrantStoreInner, request: &ExecApprovalRequest, now: Instant) {
+    inner.grants.remove(request);
+    if inner.closed.len() >= MAX_OUTSTANDING_GRANTS
+        && let Some(oldest) = inner
+            .closed
+            .iter()
+            .min_by_key(|(_, closed_at)| *closed_at)
+            .map(|(request, _)| request.clone())
+    {
+        inner.closed.remove(&oldest);
+    }
+    inner.closed.insert(request.clone(), now);
 }
 
 /// Fail-closed approval gate shared by approval producers and script execution.
@@ -2017,6 +2042,86 @@ mod tests {
         }
         assert!(store.issue(request(directory.path(), "overflow")).is_err());
         drop(grants);
+    }
+
+    #[test]
+    fn consumed_grants_are_closed_against_reissue_and_reconsumption() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ExecGrantStore::default();
+        let request = request(directory.path(), "call-consumed");
+        let issued = store.issue(request.clone()).unwrap();
+        let consumed = store.consume(&request).unwrap();
+        assert_eq!(consumed.request(), &request);
+
+        // The consumed invocation is closed: it can be neither re-issued nor
+        // consumed a second time.
+        let error = store.issue(request.clone()).unwrap_err();
+        assert!(matches!(error, HermesError::Conflict(_)), "{error}");
+        assert!(store.consume(&request).is_err());
+        drop(issued);
+        drop(consumed);
+    }
+
+    #[test]
+    fn consumed_script_grants_are_closed_against_reissue_and_reconsumption() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("run.sh"), b"approved").unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let script = Arc::new(resolve_and_read_script(&policy, Path::new("run.sh")).unwrap());
+        let store = ExecGrantStore::default();
+        let request = ExecApprovalRequest::new(
+            "session",
+            std::fs::canonicalize(directory.path()).unwrap(),
+            script.sha256(),
+            "33".repeat(32),
+            "call-script-closed",
+        );
+        let issued = store
+            .issue_with_script(request.clone(), Arc::clone(&script))
+            .unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let consumed = store
+            .consume_script("session", &root, "call-script-closed")
+            .unwrap();
+        assert!(consumed.script().is_some());
+
+        let error = store.issue(request.clone()).unwrap_err();
+        assert!(matches!(error, HermesError::Conflict(_)), "{error}");
+        assert!(
+            store
+                .consume_script("session", &root, "call-script-closed")
+                .is_err()
+        );
+        drop(issued);
+        drop(consumed);
+    }
+
+    #[test]
+    fn exec_tab_ownership_serializes_without_the_live_registry() {
+        let registry = Arc::new(TabOwnershipRegistry::default());
+        let mut ownership = ExecTabOwnership::with_registry("owner-x", registry).unwrap();
+        ownership.record_created("target-1").unwrap();
+        ownership.set_current("target-1");
+        let value = serde_json::to_value(&ownership).unwrap();
+        let rendered = value.to_string();
+        assert!(rendered.contains("owner-x"), "{rendered}");
+        assert!(rendered.contains("target-1"), "{rendered}");
+        assert!(!rendered.contains("registry"), "{rendered}");
+        assert_eq!(value["current"], "target-1");
+    }
+
+    #[test]
+    fn exec_tab_ownership_claims_are_shared_through_one_registry() {
+        let registry = Arc::new(TabOwnershipRegistry::default());
+        let mut first = ExecTabOwnership::with_registry("owner-a", Arc::clone(&registry)).unwrap();
+        let mut second = ExecTabOwnership::with_registry("owner-b", Arc::clone(&registry)).unwrap();
+        first.record_created("shared-target").unwrap();
+        let error = second.record_created("shared-target").unwrap_err();
+        assert!(matches!(error, HermesError::Conflict(_)), "{error}");
+
+        // Releasing through one owner makes the target claimable by the other.
+        assert!(first.remove_created("shared-target"));
+        second.record_created("shared-target").unwrap();
     }
 
     #[tokio::test]

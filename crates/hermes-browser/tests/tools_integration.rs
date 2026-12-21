@@ -462,8 +462,8 @@ async fn sessions_are_namespaced_and_history_and_lifecycle_are_bounded() {
         ["https://example.test/1", "https://example.test/2"]
     );
     assert_eq!(info.last_title.as_deref(), Some("Title 2"));
-    assert_eq!(sessions.list_sessions(Some("one")).await.len(), 1);
-    assert_eq!(sessions.list_sessions(None).await.len(), 2);
+    assert_eq!(sessions.list_sessions("one").await.len(), 1);
+    assert_eq!(sessions.list_sessions("two").await.len(), 1);
     assert!(!sessions.close_session("one", "missing").await.unwrap());
     assert_eq!(sessions.close_all().await.unwrap(), 2);
     assert_eq!(sessions.session_count().await, 0);
@@ -1693,7 +1693,10 @@ async fn browser_tabs_excludes_closed_transports_and_updates_count() {
     let tabs = execute(&tool, json!({"action": "tabs"}), &ctx).await;
     assert_eq!(tabs["count"], 0);
     assert_eq!(tabs["tabs"], json!([]));
-    assert_eq!(sessions.list_sessions(None).await.len(), 0);
+    assert_eq!(
+        sessions.list_sessions(ctx.session_id.as_str()).await.len(),
+        0
+    );
     assert_eq!(sessions.session_count().await, 0);
     assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
 }

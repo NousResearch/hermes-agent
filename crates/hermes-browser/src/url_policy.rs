@@ -8,7 +8,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_security::{Redactor, SsrfPolicy};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
@@ -122,17 +122,22 @@ pub(crate) fn sanitize_url_error(error: HermesError, raw_url: &str) -> HermesErr
 }
 
 /// A URL whose literal authority and every resolved address passed SSRF checks.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The fields are private and the type is deliberately not deserializable:
+/// values exist only as the output of [`BrowserUrlPolicy::resolve_and_validate_url`]
+/// or the CDP resolver, so scheme, credential, and SSRF invariants cannot be
+/// bypassed through direct construction or untrusted deserialization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ValidatedBrowserUrl {
     /// Canonical parsed URL.
     #[serde(with = "url_string")]
-    pub url: Url,
+    url: Url,
     /// Resolved socket addresses to which an outbound client should be pinned.
-    pub addresses: Vec<SocketAddr>,
+    addresses: Vec<SocketAddr>,
 }
 
 mod url_string {
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::Serializer;
     use url::Url;
 
     pub fn serialize<S>(url: &Url, serializer: S) -> Result<S::Ok, S::Error>
@@ -141,17 +146,72 @@ mod url_string {
     {
         serializer.serialize_str(url.as_str())
     }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Url, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let url = String::deserialize(deserializer)?;
-        Url::parse(&url).map_err(serde::de::Error::custom)
-    }
 }
 
 impl ValidatedBrowserUrl {
+    /// Bind pre-validated URL parts, re-checking the structural invariants that
+    /// every validated browser URL must satisfy.
+    ///
+    /// Only `http`/`https` URLs (with a host and at least one resolved address)
+    /// and exactly `about:blank` (with none) are accepted, and userinfo
+    /// credentials or control characters are rejected fail-closed. The
+    /// constructor is deliberately crate-private: callers must first apply
+    /// their policy-specific SSRF and domain checks to `url` and `addresses`.
+    pub(crate) fn from_parts(url: Url, addresses: Vec<SocketAddr>) -> HermesResult<Self> {
+        let scheme = url.scheme();
+        if scheme != "about" && !matches!(scheme, "http" | "https") {
+            return Err(HermesError::Security(format!(
+                "validated browser URL scheme '{scheme}' is not http or https"
+            )));
+        }
+        if scheme == "about" && url.as_str() != "about:blank" {
+            return Err(HermesError::Security(
+                "validated browser about URLs are limited to about:blank".to_owned(),
+            ));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(HermesError::Security(
+                "validated browser URLs must not embed userinfo credentials".to_owned(),
+            ));
+        }
+        if url.as_str().chars().any(char::is_control) {
+            return Err(HermesError::Security(
+                "validated browser URLs must not contain control characters".to_owned(),
+            ));
+        }
+        if scheme == "about" {
+            if !addresses.is_empty() {
+                return Err(HermesError::Security(
+                    "about:blank must not carry resolved addresses".to_owned(),
+                ));
+            }
+        } else {
+            if url.host().is_none() {
+                return Err(HermesError::Security(
+                    "validated browser URLs must name a destination host".to_owned(),
+                ));
+            }
+            if addresses.is_empty() {
+                return Err(HermesError::Security(
+                    "validated browser URLs must resolve to at least one address".to_owned(),
+                ));
+            }
+        }
+        Ok(Self { url, addresses })
+    }
+
+    /// Return the canonical parsed URL.
+    #[must_use]
+    pub const fn url(&self) -> &Url {
+        &self.url
+    }
+
+    /// Return the resolved socket addresses used to pin outbound connections.
+    #[must_use]
+    pub fn addresses(&self) -> &[SocketAddr] {
+        &self.addresses
+    }
+
     /// Return the canonical URL as a string slice.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -264,10 +324,7 @@ impl BrowserUrlPolicy {
     pub async fn resolve_and_validate_url(&self, raw: &str) -> HermesResult<ValidatedBrowserUrl> {
         let parsed = self.validate_url(raw)?;
         if parsed.scheme() == "about" {
-            return Ok(ValidatedBrowserUrl {
-                url: parsed,
-                addresses: Vec::new(),
-            });
+            return ValidatedBrowserUrl::from_parts(parsed, Vec::new());
         }
         let raw_owned = parsed.as_str().to_owned();
         let allow_private = self.allow_private;
@@ -276,7 +333,7 @@ impl BrowserUrlPolicy {
                 .map_err(|error| sanitize_url_error(error, &raw_owned))
         })
         .await?;
-        Ok(ValidatedBrowserUrl { url, addresses })
+        ValidatedBrowserUrl::from_parts(url, addresses)
     }
 
     fn validate_domain(&self, url: &Url) -> HermesResult<()> {
@@ -559,7 +616,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(blank.as_str(), "about:blank");
-        assert_eq!(blank.addresses, [] as [SocketAddr; 0]);
+        assert_eq!(blank.addresses(), [] as [SocketAddr; 0]);
     }
 
     #[tokio::test]
@@ -570,7 +627,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(checked.as_str(), "https://8.8.8.8/dns");
-        assert_eq!(checked.addresses[0].port(), 443);
+        assert_eq!(checked.addresses()[0].port(), 443);
     }
 
     #[test]
@@ -592,6 +649,71 @@ mod tests {
                 .with_domain_allowlist(["*.example.com"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn validated_browser_url_parts_enforce_structural_invariants_fail_closed() {
+        let address: SocketAddr = "8.8.8.8:443".parse().unwrap();
+        for (scheme, url) in [
+            ("javascript", "javascript:alert(1)"),
+            ("file", "file:///etc/passwd"),
+            ("data", "data:text/html,hello"),
+            ("chrome", "chrome://settings"),
+            ("ftp", "ftp://example.test/"),
+        ] {
+            let error = ValidatedBrowserUrl::from_parts(Url::parse(url).unwrap(), vec![address])
+                .unwrap_err();
+            assert!(
+                matches!(error, HermesError::Security(_)),
+                "{scheme}: {error}"
+            );
+        }
+
+        // Only exactly `about:blank` is accepted among `about` URLs.
+        let error = ValidatedBrowserUrl::from_parts(Url::parse("about:config").unwrap(), vec![])
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        let blank =
+            ValidatedBrowserUrl::from_parts(Url::parse("about:blank").unwrap(), vec![]).unwrap();
+        assert_eq!(blank.as_str(), "about:blank");
+        assert_eq!(blank.addresses(), []);
+
+        // http(s) URLs need a host and at least one resolved address.
+        let error = ValidatedBrowserUrl::from_parts(
+            Url::parse("https://example.test/").unwrap(),
+            Vec::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        let checked = ValidatedBrowserUrl::from_parts(
+            Url::parse("https://example.test/").unwrap(),
+            vec![address],
+        )
+        .unwrap();
+        assert_eq!(checked.url().as_str(), "https://example.test/");
+        assert_eq!(checked.addresses(), &[address]);
+
+        // Credentials are rejected even for otherwise valid http(s) targets.
+        // (`Url` parsing always percent-encodes raw control characters, so the
+        // control-character guard is unreachable through a parsed `Url` and is
+        // retained in `from_parts` purely as fail-closed defense in depth.)
+        for credential_url in [
+            "https://user:secret@example.test/",
+            "https://user@example.test/",
+        ] {
+            let error =
+                ValidatedBrowserUrl::from_parts(Url::parse(credential_url).unwrap(), vec![address])
+                    .unwrap_err();
+            assert!(
+                matches!(error, HermesError::Security(_)) && error.to_string().contains("userinfo"),
+                "{credential_url}: {error}"
+            );
+        }
+
+        // Serialization remains available without exposing bypass construction.
+        let value = serde_json::to_value(&checked).unwrap();
+        assert_eq!(value["url"], "https://example.test/");
+        assert_eq!(value["addresses"][0], "8.8.8.8:443");
     }
 
     #[test]

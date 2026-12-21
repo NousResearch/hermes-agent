@@ -445,7 +445,7 @@ impl BrowserTool {
     async fn tabs(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         ensure_fields(args, &["action"])?;
         let session_id = ctx.session_id.as_str();
-        let tabs = self.sessions.list_sessions(Some(session_id)).await;
+        let tabs = self.sessions.list_sessions(session_id).await;
         self.redacted_output(
             json!({
                 "action": "tabs",

@@ -419,7 +419,7 @@ impl CdpClient {
             websocket.set_scheme("ws").map_err(|()| {
                 HermesError::Protocol("cannot restore CDP WebSocket URL scheme".to_owned())
             })?;
-            let stream = TcpStream::connect(checked.addresses.as_slice())
+            let stream = TcpStream::connect(checked.addresses())
                 .await
                 .map_err(|error| {
                     HermesError::Io(std::io::Error::new(
@@ -2324,7 +2324,7 @@ async fn discovery_get(config: &CdpConfig, path: &str) -> HermesResult<Value> {
     config.validate()?;
     let request = async {
         let checked = resolve_cdp_url(&config.endpoint, loopback_permitted(config)).await?;
-        let mut request_url = checked.url.clone();
+        let mut request_url = checked.url().clone();
         request_url.set_path(path);
         request_url.set_query(None);
         request_url.set_fragment(None);
@@ -2334,7 +2334,7 @@ async fn discovery_get(config: &CdpConfig, path: &str) -> HermesResult<Value> {
             .timeout(config.timeout)
             .user_agent(concat!("hermes-browser/", env!("CARGO_PKG_VERSION")));
         if let Some(Host::Domain(domain)) = request_url.host() {
-            builder = builder.resolve_to_addrs(domain, &checked.addresses);
+            builder = builder.resolve_to_addrs(domain, checked.addresses());
         }
         let client = builder.build().map_err(|error| {
             let detail = sanitize_cdp_error_text(&error.without_url().to_string());
@@ -2478,7 +2478,7 @@ fn resolve_cdp_url_blocking(raw: &str, allow_loopback: bool) -> HermesResult<Val
             SsrfPolicy::validate_ip(address.ip())?;
         }
     }
-    Ok(ValidatedBrowserUrl { url, addresses })
+    ValidatedBrowserUrl::from_parts(url, addresses)
 }
 
 /// Whether the configured endpoint permits loopback destinations.
@@ -3102,13 +3102,13 @@ mod tests {
         let error = resolve_cdp_url_blocking("http://127.0.0.1:9222/json/list", false).unwrap_err();
         assert!(matches!(error, HermesError::Security(_)), "{error}");
         let checked = resolve_cdp_url_blocking("http://127.0.0.1:9222/json/list", true).unwrap();
-        assert!(checked.addresses.iter().all(|a| a.ip().is_loopback()));
+        assert!(checked.addresses().iter().all(|a| a.ip().is_loopback()));
         // The permission only covers loopback: private addresses stay blocked.
         let private = resolve_cdp_url_blocking("http://10.0.0.5:9222/json/list", true).unwrap_err();
         assert!(matches!(private, HermesError::Security(_)), "{private}");
         // Public destinations remain valid without loopback permission.
         let public = resolve_cdp_url_blocking("http://8.8.8.8:9222/json/list", false).unwrap();
-        assert_eq!(public.addresses[0].ip().to_string(), "8.8.8.8");
+        assert_eq!(public.addresses()[0].ip().to_string(), "8.8.8.8");
     }
 
     #[test]

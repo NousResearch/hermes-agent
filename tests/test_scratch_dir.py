@@ -966,3 +966,78 @@ def test_prune_owner_lookup_survives_symlinked_scratch_and_drops_orphaned_mcp_he
             helper.kill()
             helper.wait(timeout=10)
 
+
+@pytest.mark.platforms("linux")
+def test_prune_spares_live_unix_socket_dir_and_prunes_stale_socket_dir():
+    """#173985: a directory holding an active AF_UNIX socket (such as Electron's
+    scoped_dirXXXXXX/SingletonSocket) must not be deleted after 24h idle, while a stale
+    unbound socket directory is still pruned."""
+    import socket
+    import tempfile
+    from hermes_constants import socket_safe_tmpdir
+
+    with tempfile.TemporaryDirectory(prefix="hs-", dir=socket_safe_tmpdir()) as root_str:
+        home = Path(root_str)
+        scratch = get_scratch_dir(home, prune=False)
+        live_dir = scratch / "scoped_dirLIVE01"
+        live_dir.mkdir()
+        live_sock = live_dir / "SingletonSocket"
+
+        dead_dir = scratch / "scoped_dirDEAD01"
+        dead_dir.mkdir()
+        dead_sock = dead_dir / "SingletonSocket"
+        dead_sock.write_text("", encoding="utf-8")
+
+        ancient = time.time() - 48 * 3600
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            srv.bind(str(live_sock))
+            srv.listen(1)
+            for path in (live_sock, live_dir, dead_sock, dead_dir):
+                os.utime(path, (ancient, ancient))
+
+            removed = prune_scratch_dir(scratch)
+            assert removed == 1
+            assert live_dir.exists()
+            assert not dead_dir.exists()
+            log = (home / "logs" / "scratch-prune.log").read_text(encoding="utf-8-sig")
+            assert "live Unix socket active inside" in log
+        finally:
+            srv.close()
+
+
+@pytest.mark.platforms("linux")
+def test_prune_spares_live_desktop_tray_icon_dir_and_prunes_stale_one(tmp_path):
+    """#173985: Chromium exports Linux StatusNotifierItem icons from
+    org.chromium.Chromium.XXXXXX/status_icon_0.png without touching the file after launch.
+    Keep the directory belonging to a live Desktop process, and prune stale ones."""
+    import hermes_constants_scratch as scratch_mod
+
+    scratch = get_scratch_dir(tmp_path, prune=False)
+    live_tray = scratch / "org.chromium.Chromium.LIVE01"
+    live_tray.mkdir()
+    live_png = live_tray / "status_icon_0.png"
+    live_png.write_bytes(b"\x89PNG")
+
+    dead_tray = scratch / "org.chromium.Chromium.DEAD01"
+    dead_tray.mkdir()
+    dead_png = dead_tray / "status_icon_0.png"
+    dead_png.write_bytes(b"\x89PNG")
+
+    live_ts = time.time() - 48 * 3600
+    dead_ts = time.time() - 72 * 3600
+    for path, ts in ((live_png, live_ts), (live_tray, live_ts), (dead_png, dead_ts), (dead_tray, dead_ts)):
+        os.utime(path, (ts, ts))
+
+    with patch.object(scratch_mod, "_live_desktop_earliest_start_time", return_value=live_ts):
+        assert prune_scratch_dir(scratch) == 1
+    assert live_tray.exists()
+    assert not dead_tray.exists()
+    log = (tmp_path / "logs" / "scratch-prune.log").read_text(encoding="utf-8-sig")
+    assert "live Desktop tray icon directory" in log
+
+    # Once no live Desktop process remains, the old tray icon directory is pruned cleanly.
+    with patch.object(scratch_mod, "_live_desktop_earliest_start_time", return_value=None):
+        assert prune_scratch_dir(scratch) == 1
+    assert not live_tray.exists()
+

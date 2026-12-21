@@ -11,7 +11,7 @@ from tests.hermes_cli.test_update_completion_process import transition
 
 
 @pytest.mark.parametrize("paused", [True, False])
-def test_restart_deferral_crosses_real_completion_process(transition, capsys, paused):
+def test_restart_deferral_crosses_real_completion_process(transition, capsys, paused):  # health: allow F811 -- pytest injects the imported transition fixture by name
     root, _git, _old, _new, request = transition
     if not paused:
         request["windows_resume"] = None

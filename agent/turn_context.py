@@ -188,7 +188,7 @@ def consume_cron_session_notes(agent: Any, *earlier_ids: str) -> str:
     removed with Undo (``cron/session_notes.py``), under its current session id and any id it had at
     turn start (turn-start compression can rotate it)."""
     from cron.session_notes import pop_session_notes
-    ids = dict.fromkeys(i for i in (*earlier_ids, str(getattr(agent, "session_id", "") or "")) if i)
+    ids = dict.fromkeys(i for i in (*earlier_ids, _str_attr(agent, "session_id")) if i)
     return "\n".join(note for note in map(pop_session_notes, ids) if note)
 
 
@@ -1554,7 +1554,7 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
-    turn_start_session_id = str(getattr(agent, "session_id", "") or "")  # compaction may rotate it
+    turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
     compaction = CompactionOutcome(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,

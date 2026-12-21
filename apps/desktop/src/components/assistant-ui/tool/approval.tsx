@@ -58,15 +58,15 @@ import {
   sessionApprovalStackSize
 } from '@/store/prompts'
 import { requestRoute } from '@/store/recovery-requests'
-import { isSessionOwnerRoute } from '@/store/session-request-router'
-import { knownOwnerForSession } from '@/store/session-states'
-import { usePortalShell } from '@/store/shell-variant'
 import {
   $scheduleSelections,
   clearScheduleSelection,
   scheduleSelection,
   toggleScheduleJob
 } from '@/store/schedule-selection'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
+import { knownOwnerForSession } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 import { $showToolActivity } from '@/store/tool-activity'
 import { setToolDisclosureOpen } from '@/store/tool-view'
 

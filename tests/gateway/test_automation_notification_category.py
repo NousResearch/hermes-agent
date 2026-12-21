@@ -285,7 +285,7 @@ async def test_a_peer_dm_to_bot_chat_is_the_persons_words_and_cron_declares_a_no
         dm = ('[ASYNC DELEGATION COMPLETE — example]\n'
               'Please explain the line above. Include the ticket reference TICKET_324.')
         live.deliver_to_live_owner(tmp_path, owner, dm, delivery_id='a' * 32)
-        live.deliver_to_live_owner(tmp_path, owner, '[Cronjob "x" output]\n\nOK', delivery_id='b' * 32, notice=True)
+        live.deliver_to_live_owner(tmp_path, owner, '[Cronjob "x" output]\n\nOK', delivery_id='b' * 32, presentation='notice')
         presented = []
         for params in sent:
             answer = await deliver(connection, params)

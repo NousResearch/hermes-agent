@@ -57,13 +57,30 @@ in the worktree, see `desktop_driver.py`).
 
 `--tree <checkout>` points every process at another checkout, for a main-vs-head A/B. `--pane-log`
 keeps every distinct tmux frame up to the reply, so you can see what the user saw. `reassemble`
-rebuilds rows from the witness after a matcher change. `forget` deletes the probe home's key copy and
-lists any file in the run dir that still holds the key bytes.
+rebuilds rows from the witness after a matcher change.
 
-Only processes the harness started are signalled: its own gateway, the load loops and the tmux
-servers (each on a private `tmux -L` socket). The probe home sets `agent.reasoning_effort: none` by
-default (`home --reasoning keep` keeps your config's value). Both legs send whatever Hermes sent,
-so the comparison holds either way, but no reasoning means less provider variance.
+## What the harness touches
+
+- **Probe home.** The run dir is 0700. `config.yaml` (0600) is built from an allowlist of your
+  `~/.hermes/config.yaml` top-level sections (`CONFIG_ALLOW` in `overhead.py`: toolsets, agent,
+  display, streaming, skills, memory, compression, prompt_caching, context, tool_output,
+  platform_toolsets) plus its own `model:` block pointing at Nous. No other section is read into it.
+  `agent.reasoning_effort` is set to `none` by default (`home --reasoning keep` keeps yours). Both
+  legs send whatever Hermes sent, so the comparison holds either way, but no reasoning means less
+  provider variance.
+- **Key.** The Portal agent key is read read-only from `~/.hermes/auth.json` into the probe home's
+  `.env` (0600) at `home` and at each `gateway start`. Both refuse if the key expires within 30
+  minutes. Only a sha256 fingerprint of each copied key is kept (`<run>/key_fingerprints`).
+  `forget` deletes `.env`, then scans the run dir for any token matching those fingerprints, so it
+  also finds a key that has since rotated out of `auth.json`.
+- **Tools.** `HERMES_RUNTIME_DIR` is `<run>/tools`, so Hermes provisions its own runtime there. Your
+  `~/.hermes/tools` is never used.
+- **Desktop.** Xvnc gets no RFB TCP port (`-rfbport -1`). RFB is only on a 0600 unix socket in a
+  0700 dir, removed at teardown. A missing `pty.node` is copied (`--pty-node <file>`) only into a
+  `--tree` under `--owned-root` (default: the run's parent dir). Any other checkout is refused, so
+  you build node-pty there yourself.
+- **Processes.** Only processes the harness started are signalled: its own gateway, the load loops,
+  the tmux servers (each on a private `tmux -L` socket) and the Desktop rig.
 
 ## Limits
 

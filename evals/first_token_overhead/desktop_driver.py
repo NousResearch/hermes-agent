@@ -211,23 +211,26 @@ def electron_dist(tree, scratch):
     return dist
 
 
-def ensure_pty(tree):
-    """node-pty ships no Linux prebuild; copy a same-version pty.node from a sibling worktree if missing."""
-    mods = glob.glob(str(Path(tree) / "node_modules/.pnpm/node-pty@*/node_modules/node-pty"))
-    for m in mods:
+def ensure_pty(tree, owned_root, pty_node=None):
+    """node-pty ships no Linux prebuild. If ``tree`` lacks its pty.node, copy the one at ``pty_node``
+    (``--pty-node``: same node-pty version, this host's arch), but only when ``tree`` lies under
+    ``owned_root``, a scratch tree the harness owns. Any other checkout is left untouched: build it there
+    (node-gyp) or point ``--tree`` at a harness-owned copy."""
+    tree, owned_root = Path(tree).resolve(), Path(owned_root).resolve()
+    for m in glob.glob(str(tree / "node_modules/.pnpm/node-pty@*/node_modules/node-pty")):
         dst = Path(m) / "build/Release/pty.node"
         if dst.exists():
             continue
-        ver = Path(m).parts[-3]  # node-pty@<ver>
-        for cand in glob.glob(os.path.expanduser(f"~/.hermes/hermes-agent/.worktrees/*/node_modules/.pnpm/{ver}/"
-                                                 "node_modules/node-pty/build/Release/pty.node")):
-            if os.uname().machine == "aarch64" and b"\xb7\x00" not in open(cand, "rb").read(20):
-                continue  # ELF e_machine 0xb7 = aarch64
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(cand, dst)
-            break
-        else:
-            raise RuntimeError(f"{dst} missing and no sibling build of {ver} found (build it with node-gyp)")
+        if not tree.is_relative_to(owned_root):
+            raise RuntimeError(f"{dst} is missing and {tree} is not under the harness-owned {owned_root}: "
+                               "build node-pty in that tree, or use a scratch tree under --owned-root")
+        if not pty_node or not Path(pty_node).is_file():
+            raise RuntimeError(f"{dst} is missing: pass --pty-node <pty.node built for {Path(m).parts[-3]}>")
+        head = open(pty_node, "rb").read(20)
+        if os.uname().machine == "aarch64" and b"\xb7\x00" not in head:  # ELF e_machine 0xb7 = aarch64
+            raise RuntimeError(f"{pty_node} is not an aarch64 build")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(pty_node, dst)
 
 
 def build_main(tree, nodedir, log):
@@ -314,15 +317,22 @@ class Rig:
         cdp = a.cdp_port or free_port()
         self.info.update(display=disp, vite_port=vite, cdp_port=cdp, scratch=str(self.scratch))
         nodedir = node_bin(self.tree)
-        ensure_pty(self.tree)
+        ensure_pty(self.tree, getattr(a, "owned_root", None) or p["run"].parent, getattr(a, "pty_node", None))
         dist = electron_dist(self.tree, getattr(a, "electron_cache", None) or p["run"].parent / "electron")
         desk = Path(self.tree) / "apps/desktop"
         if getattr(a, "desktop_build", False) or not (desk / "dist/electron-main.mjs").exists():
             build_main(self.tree, nodedir, open(self.scratch / "build.log", "ab"))
         base = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(p["home"])}
-        # 1. private X display
+        # Short private dir (0700) directly under the scratch root: sockets must fit sockaddr_un (108 bytes).
+        # Chromium's SingletonSocket and the VNC socket live here; removed at teardown.
+        self.short_tmp = Path(os.path.expanduser(f"~/.hermes/cache/scratch/fto-{os.getpid()}"))
+        self.short_tmp.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(self.short_tmp, 0o700)
+        # 1. private X display: no RFB TCP port at all (-rfbport -1); RFB only on a 0600 unix socket
         self.spawn("xvnc", ["/usr/bin/Xvnc", f":{disp}", "-geometry", "1400x1000", "-depth", "24",
-                            "-SecurityTypes", "None", "-localhost", "-nolisten", "tcp"], base, str(self.scratch))
+                            "-SecurityTypes", "None", "-rfbport", "-1",
+                            "-rfbunixpath", str(self.short_tmp / "vnc.sock"), "-rfbunixmode", "0600",
+                            "-nolisten", "tcp"], base, str(self.scratch))
         wait_until(lambda: os.path.exists(f"/tmp/.X11-unix/X{disp}"), 20, what=f"Xvnc :{disp}")
         # 2. the worktree's renderer (dev React)
         venv = {**base, "PATH": f"{nodedir}:/usr/bin:/bin", "CHOKIDAR_USEPOLLING": "1"}
@@ -337,7 +347,7 @@ class Rig:
         shim.write_text("#!/bin/sh\n"
                         f"export PYTHONPATH='{self.tree}:{overhead.WITNESS}'\n"
                         f"export FTO_WITNESS='{p['witness']}' FTO_BODIES='{p['bodies']}'\n"
-                        f"export HERMES_GATEWAY_LOCK_DIR='{p['locks']}' HERMES_RUNTIME_DIR='{os.path.expanduser('~/.hermes/tools')}'\n"
+                        f"export HERMES_GATEWAY_LOCK_DIR='{p['locks']}' HERMES_RUNTIME_DIR='{p['tools']}'\n"
                         f"exec '{a.python}' \"$@\"\n")
         shim.chmod(0o755)
         ud = self.scratch / "ud"
@@ -353,8 +363,6 @@ class Rig:
         (self.scratch / "xdg-run").mkdir(mode=0o700, exist_ok=True)
         # Chromium's SingletonSocket lives in TMPDIR and must fit sockaddr_un (108 bytes): the run's tmp is too
         # deep, so Electron gets a short dir directly under the scratch root (removed at teardown).
-        self.short_tmp = Path(os.path.expanduser(f"~/.hermes/cache/scratch/fto-{os.getpid()}"))
-        self.short_tmp.mkdir(mode=0o700, exist_ok=True)
         env.update({"TMPDIR": str(self.short_tmp), "HERMES_DESKTOP_TMPDIR": str(p["tmp"])})
         gw_before = self.gateway_pid()
         self.spawn("electron", [str(dist / "electron"), str(desk), "--no-sandbox", "--ozone-platform=x11",

@@ -20,7 +20,10 @@ Subcommands (see README.md):
 from __future__ import annotations
 
 import argparse
+import datetime
 import glob
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -56,50 +59,91 @@ def run_paths(run):
     home = run / "home"
     return {"run": run, "home": home, "hh": home / ".hermes", "work": run / "work", "locks": run / "locks",
             "tmp": run / "tmp", "witness": run / "witness.jsonl", "bodies": run / "bodies", "runs": run / "runs",
-            "pid": run / "gateway.pid", "loadpid": run / "load.pids"}
+            "pid": run / "gateway.pid", "loadpid": run / "load.pids", "tools": run / "tools"}
+
+
+# Top-level config.yaml sections copied into the probe home: only what shapes the request bytes and the
+# clients' rendering. Everything else (credentials, providers, platforms, MCP, webapp, ...) never leaves.
+CONFIG_ALLOW = ("toolsets", "agent", "display", "streaming", "skills", "memory", "compression", "prompt_caching",
+                "context", "tool_output", "platform_toolsets")
+KEY_MIN_LIFETIME_S = 30 * 60
+
+
+def allowlisted_config(text, allow=CONFIG_ALLOW):
+    """The ``allow`` top-level blocks of a config.yaml text, verbatim and in order (nothing else is read)."""
+    out, keep = [], False
+    for ln in text.splitlines():
+        m = re.match(r"^([A-Za-z_][\w-]*):", ln)
+        if m:
+            keep = m.group(1) in allow
+        elif ln and not ln.startswith((" ", "\t", "-")):
+            keep = False  # top-level comment or anything else that is not inside a kept block
+        if keep:
+            out.append(ln)
+    return "\n".join(out) + "\n"
+
+
+def write_private(path, text):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, text.encode())
+    finally:
+        os.close(fd)
+    os.chmod(path, 0o600)
 
 
 def cmd_home(a):
     p = run_paths(a.run)
     if p["hh"].exists():
         sys.exit(f"{p['hh']} exists")
-    for k in ("hh", "work", "locks", "tmp", "bodies", "runs"):
-        p[k].mkdir(parents=True)
-    (p["home"] / ".config").mkdir()
-    drop = re.compile(r"^(model|fallback_providers|credential_pool_strategies|platforms|webapp|auth|secrets|"
-                      r"mcp_servers|slack|discord|telegram|mattermost|matrix|dashboard):")
-    out, skip = [], False
-    for ln in open(os.path.expanduser("~/.hermes/config.yaml"), encoding="utf-8").read().splitlines():
-        if drop.match(ln):
-            skip = True
-            continue
-        if skip and (ln.startswith((" ", "-")) or not ln.strip()):
-            continue
-        skip = False
-        out.append(ln)
-    text = "\n".join(out) + "\n"
+    p["run"].mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(p["run"], 0o700)
+    for k in ("hh", "work", "locks", "tmp", "bodies", "runs", "tools"):
+        p[k].mkdir(mode=0o700, parents=True)
+    (p["home"] / ".config").mkdir(mode=0o700)
+    text = allowlisted_config(open(os.path.expanduser("~/.hermes/config.yaml"), encoding="utf-8").read())
     if a.reasoning != "keep":  # one knob, both legs: the replay sends whatever Hermes sent
-        text = re.sub(r"(?m)^(agent:\n(?:[ ].*\n)*?)  reasoning_effort: .*\n", rf"\1  reasoning_effort: {a.reasoning}\n", text)
+        if re.search(r"(?m)^agent:\n(?:[ ].*\n|\n)*?  reasoning_effort: ", text):
+            text = re.sub(r"(?m)^(agent:\n(?:[ ].*\n|\n)*?)  reasoning_effort: .*\n",
+                          rf"\1  reasoning_effort: {a.reasoning}\n", text, count=1)
+        elif re.search(r"(?m)^agent:", text):
+            text = re.sub(r"(?m)^agent:\n", f"agent:\n  reasoning_effort: {a.reasoning}\n", text, count=1)
+        else:
+            text += f"agent:\n  reasoning_effort: {a.reasoning}\n"
     head = (f"model:\n  provider: custom\n  base_url: {NOUS}\n  api_key: \"${{NOUS_PROBE_KEY}}\"\n"
             f"  default: {MODEL}\n")
-    (p["hh"] / "config.yaml").write_text(head + text)
+    write_private(p["hh"] / "config.yaml", head + text)
     write_key(p)
     print(p["hh"])
 
 
+def key_fingerprint(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
 def write_key(p):
+    """Copy the current agent key into the probe home's .env (0600), refusing a key that expires within
+    30 min (the live gateway refreshes it; a run must not outlive its copy). Only a sha256 fingerprint of
+    each copied key is kept, for ``forget`` to find leftovers later."""
     key, exp = auth_key()
-    fd = os.open(p["hh"] / ".env", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.write(fd, f"NOUS_PROBE_KEY={key}\n".encode())
-    os.close(fd)
-    (p["run"] / "key_expires_at").write_text(exp)
+    try:
+        left = (datetime.datetime.fromisoformat(exp) - datetime.datetime.now(datetime.UTC)).total_seconds()
+    except (TypeError, ValueError):
+        sys.exit(f"agent_key_expires_at unreadable ({exp!r}); refusing to copy the key")
+    if left < KEY_MIN_LIFETIME_S:
+        sys.exit(f"agent key expires in {left / 60:.0f} min (< 30): wait for the live gateway to refresh it")
+    write_private(p["hh"] / ".env", f"NOUS_PROBE_KEY={key}\n")
+    (p["run"] / "key_expires_at").write_text(exp, encoding="utf-8")
+    with open(p["run"] / "key_fingerprints", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"sha256": key_fingerprint(key), "len": len(key)}) + "\n")
+    os.chmod(p["run"] / "key_fingerprints", 0o600)
 
 
 def hermes_env(p, tree, extra=None):
     env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8",
            "HOME": str(p["home"]), "HERMES_HOME": str(p["hh"]), "XDG_CONFIG_HOME": str(p["home"] / ".config"),
            "HERMES_GATEWAY_LOCK_DIR": str(p["locks"]), "TMPDIR": str(p["tmp"]),
-           "HERMES_RUNTIME_DIR": os.path.expanduser("~/.hermes/tools"),
+           "HERMES_RUNTIME_DIR": str(p["tools"]),  # the run's own tool store, never the real ~/.hermes/tools
            "PYTHONPATH": f"{tree}:{WITNESS}", "FTO_WITNESS": str(p["witness"]), "FTO_BODIES": str(p["bodies"])}
     env.update(extra or {})
     return env
@@ -212,6 +256,24 @@ def connection_state(trace):
                           for n in names) else "reused"
 
 
+def witness_module():
+    """witness/sitecustomize.py loaded under its own name (never as this process's ``sitecustomize``)."""
+    mod = sys.modules.get("fto_witness")
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("fto_witness", WITNESS / "sitecustomize.py")
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {WITNESS / 'sitecustomize.py'}")
+        mod = importlib.util.module_from_spec(spec)
+        held = os.environ.pop("FTO_WITNESS", None)  # inert here: the harness itself must never be witnessed
+        try:
+            spec.loader.exec_module(mod)
+        finally:
+            if held is not None:
+                os.environ["FTO_WITNESS"] = held
+        sys.modules["fto_witness"] = mod
+    return mod
+
+
 class Replayer:
     """Direct replays over ONE warm keep-alive httpx client (HTTP/1.1: the venv has no h2), same headers."""
 
@@ -239,8 +301,7 @@ class Replayer:
         t0 = time.time()
         resp = self.client.send(req, stream=True)
         t_resp = time.time()
-        sys.path.insert(0, str(WITNESS))
-        from sitecustomize import _has_output  # same output detector as the Hermes side
+        _has_output = witness_module()._has_output  # same output detector as the Hermes side
         first = out = None
         n = 0
         for chunk in resp.iter_raw():
@@ -551,19 +612,37 @@ def cmd_report(a):
 
 
 def cmd_forget(a):
+    """Delete the probe home's key copy, then scan the run dir for any key copied into it (matched by the
+    sha256 fingerprints recorded at write time: the scan never needs the key itself, or today's key)."""
     p = run_paths(a.run)
-    key, _ = auth_key()
     env = p["hh"] / ".env"
     if env.exists():
         env.unlink()
+    fp_file = p["run"] / "key_fingerprints"
+    fps = [json.loads(ln) for ln in open(fp_file, encoding="utf-8")] if fp_file.exists() else []
+    wanted = {(f["len"], f["sha256"]) for f in fps}
     hits = []
-    for f in glob.glob(str(p["run"] / "**" / "*"), recursive=True):
-        try:
-            if os.path.isfile(f) and os.path.getsize(f) < 50_000_000 and key.encode() in open(f, "rb").read():
+    for length in sorted({n for n, _ in wanted}):
+        token = re.compile(rb"[A-Za-z0-9._-]{%d,}" % length)
+        for f in glob.glob(str(p["run"] / "**" / "*"), recursive=True):
+            if f == str(fp_file) or not os.path.isfile(f) or os.path.getsize(f) > 50_000_000:
+                continue
+            try:
+                data = open(f, "rb").read()
+            except OSError:
+                continue
+            found = False
+            for m in token.finditer(data):
+                run_ = m.group(0)
+                for i in range(min(len(run_) - length + 1, 20_000)):
+                    if (length, hashlib.sha256(run_[i:i + length]).hexdigest()) in wanted:
+                        found = True
+                        break
+                if found:
+                    break
+            if found:
                 hits.append(f)
-        except OSError:
-            pass
-    print(json.dumps({"env_removed": True, "files_still_holding_key": hits}))
+    print(json.dumps({"env_removed": True, "fingerprints": len(fps), "files_still_holding_key": sorted(set(hits))}))
 
 
 def main():
@@ -597,6 +676,8 @@ def main():
     s.add_argument("--vite-port", type=int, default=0, help="desktop: Vite renderer port (0 = pick a free one)")
     s.add_argument("--display", type=int, default=0, help="desktop: private Xvnc display number (0 = first free)")
     s.add_argument("--desktop-build", action="store_true", help="desktop: rebuild the Electron main bundle first")
+    s.add_argument("--pty-node", help="desktop: a pty.node to copy into a harness-owned --tree that lacks one")
+    s.add_argument("--owned-root", help="desktop: only trees under this dir may be written (default: the run's parent)")
     s.add_argument("--desktop-scratch", help="desktop: rig dir (default <run>/desktop)")
     s.add_argument("--electron-cache", help="desktop: where the pinned Electron zip is unzipped "
                                             "(default <run>/../electron)")

@@ -463,15 +463,6 @@ async def test_private_account_usage_fails_closed_on_an_unreadable_config(monkey
     assert "direct message" in result and fetched == [] and "RPM: 50/60" not in result
 
 
-@pytest.mark.asyncio
-async def test_private_account_usage_absent_from_config_keeps_group_usage_open(monkeypatch, tmp_path):
-    """No ``privacy`` key (the default) is off: a group still gets the account blocks."""
-    runner, event, fetched, _ = _private_usage_runner(monkeypatch, tmp_path, "group", config_text="model: x\n")
-    result = await runner._handle_usage_command(event())
-    assert "Plan: Plus" in result and "RPM: 50/60" in result and "direct message" not in result
-    assert fetched  # the account blocks were fetched
-
-
 @pytest.mark.parametrize("chat_type,shown", [("group", False), ("dm", True)], ids=["group", "owner-dm"])
 def test_private_account_usage_keeps_status_account_section_to_the_owner_chat(monkeypatch, tmp_path,
                                                                              chat_type, shown):
@@ -558,25 +549,20 @@ async def test_private_account_usage_fails_closed_on_a_malformed_managed_overlay
 
 
 @pytest.mark.asyncio
-async def test_private_account_usage_withholds_on_a_non_boolean_value(monkeypatch, tmp_path):
-    """A quoted ``"false"`` is not a boolean: the setting fails closed rather than reading as off."""
-    runner, event, fetched, _ = _private_usage_runner(
-        monkeypatch, tmp_path, "group", config_text='privacy:\n  private_account_usage: "false"\n')
-    assert "direct message" in await runner._handle_usage_command(event()) and fetched == []
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("config_text", [
+    'privacy:\n  private_account_usage: "false"\n',
     "privacy:\n  private_account_usage: null\n",
     "privacy:\n  private_account_usage:\n",
     "privacy: null\n",
     "privacy:\n",
     "privacy: private\n",
     "privacy: [private_account_usage]\n",
-], ids=["null-value", "empty-value", "null-section", "empty-section", "string-section", "list-section"])
+], ids=["string-value", "null-value", "empty-value", "null-section", "empty-section", "string-section",
+        "list-section"])
 async def test_private_account_usage_withholds_on_a_null_or_malformed_privacy_setting(monkeypatch, tmp_path,
                                                                                      config_text):
-    """A present but null or malformed setting fails closed in a group; the owner's DM keeps the detail."""
+    """A present non-boolean value (a quoted ``"false"`` or ``null`` included) or a non-mapping section
+    fails closed in a group rather than reading as off; the owner's DM keeps the detail."""
     runner, event, fetched, _ = _private_usage_runner(monkeypatch, tmp_path, "group", config_text=config_text)
     result = await runner._handle_usage_command(event())
     assert "direct message" in result and fetched == [] and "RPM: 50/60" not in result
@@ -587,11 +573,12 @@ async def test_private_account_usage_withholds_on_a_null_or_malformed_privacy_se
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("config_text", ["privacy: {}\n", "privacy:\n  redact_pii: true\n",
+@pytest.mark.parametrize("config_text", ["model: x\n", "privacy: {}\n", "privacy:\n  redact_pii: true\n",
                                          "privacy:\n  private_account_usage: false\n"],
-                         ids=["empty-mapping", "key-absent", "explicit-false"])
-async def test_private_account_usage_off_or_absent_in_a_privacy_mapping_keeps_group_usage_open(
-        monkeypatch, tmp_path, config_text):
+                         ids=["section-absent", "empty-mapping", "key-absent", "explicit-false"])
+async def test_private_account_usage_absent_or_off_keeps_group_usage_open(monkeypatch, tmp_path, config_text):
+    """No ``privacy`` section or key (the default) or an explicit ``false`` is off: a group still gets
+    the account blocks, fetched."""
     runner, event, fetched, _ = _private_usage_runner(monkeypatch, tmp_path, "group", config_text=config_text)
     result = await runner._handle_usage_command(event())
     assert "Plan: Plus" in result and "RPM: 50/60" in result and "direct message" not in result and fetched

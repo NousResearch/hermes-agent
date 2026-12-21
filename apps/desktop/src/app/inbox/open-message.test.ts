@@ -1,8 +1,9 @@
 import { atom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { openBotCanonicalChat, openSession, requestGatewayForAgent } = vi.hoisted(() => ({
+const { openBotCanonicalChat, openBotChatSession, openSession, requestGatewayForAgent } = vi.hoisted(() => ({
   openBotCanonicalChat: vi.fn(),
+  openBotChatSession: vi.fn(),
   openSession: vi.fn(),
   requestGatewayForAgent: vi.fn()
 }))
@@ -13,7 +14,11 @@ vi.mock('@/contrib/plugins-store', async () => {
   return { $pluginRecords: makeAtom<Record<string, { status: string }>>({}) }
 })
 vi.mock('@/plugins/hermes-bots/shared', () => ({ ID: 'hermes-bots' }))
-vi.mock('@/plugins/hermes-bots/canonical-chat', () => ({ CANONICAL_CHAT_TITLE: 'Bot Chat', openBotCanonicalChat }))
+vi.mock('@/plugins/hermes-bots/canonical-chat', () => ({
+  CANONICAL_CHAT_TITLE: 'Bot Chat',
+  openBotCanonicalChat,
+  openBotChatSession
+}))
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom('local') }))
 vi.mock('@/store/gateway', () => ({ requestGatewayForAgent }))
 vi.mock('@/store/profile', async () => {
@@ -52,9 +57,14 @@ const message = (over: Partial<InboxItem> = {}): InboxItem => ({
   ...over
 })
 
-/** The profile's gateway: a "Bot Chat" title lookup answers `canonical`; `session.info` knows `live`. */
-function gateway(canonical: null | string, live: string[]) {
+/** The profile's gateway: a "Bot Chat" title lookup answers `canonical`; `session.info` knows `live`;
+ *  `inbox.list` (the backend's lineage-following lookup) lists `listed`. */
+function gateway(canonical: null | string, live: string[], listed: Partial<InboxItem>[] = []) {
   requestGatewayForAgent.mockImplementation(async (_connection, _profile, method, params) => {
+    if (method === 'inbox.list') {
+      return { items: listed.map(row => ({ kind: 'message', ...row })) }
+    }
+
     if (method === 'session.list') {
       return { sessions: canonical ? [{ id: canonical, title: 'Bot Chat' }] : [] }
     }
@@ -80,6 +90,10 @@ const methods = () => requestGatewayForAgent.mock.calls.map(call => [call[1], ca
 beforeEach(() => {
   pluginRecords.set({})
   openBotCanonicalChat.mockReset()
+  // Bot Mode's by-name door re-resolves the registry: by the time it runs, another chat holds the title.
+  openBotCanonicalChat.mockResolvedValue({ openedId: 'replacement', registryId: 'replacement' })
+  openBotChatSession.mockReset()
+  openBotChatSession.mockImplementation(async (_owner, storedId) => storedId)
   openSession.mockReset()
   requestGatewayForAgent.mockReset()
   $messageReveal.set(null)
@@ -112,24 +126,53 @@ describe('an Inbox message opens the chat it was saved in', () => {
     expect(new Set(methods().map(([profile]) => profile))).toEqual(new Set(['botty']))
   })
 
-  it("goes through Bot Mode's door while the saved chat is still the profile's Bot Chat", async () => {
+  it("opens the saved Bot Chat exactly through Bot Mode's open, never its by-name door", async () => {
     pluginRecords.set({ 'hermes-bots': { status: 'loaded' } })
     gateway('old-tip', ['old-tip'])
-    openBotCanonicalChat.mockResolvedValue({ openedId: 'old-tip', registryId: 'old-root' })
 
     expect(await openInboxMessage(message({ profile: 'botty' }), navigate)).toBe('old-tip')
-    expect(openBotCanonicalChat).toHaveBeenCalledWith('botty')
+    expect(openBotChatSession).toHaveBeenCalledWith('botty', 'old-tip', expect.objectContaining({ id: 'old-tip' }))
+    expect(openBotCanonicalChat).not.toHaveBeenCalled()
     expect(openSession).not.toHaveBeenCalled()
+    expect(methods().filter(([, method]) => method === 'session.list')).toHaveLength(1) // one title lookup
     expect($messageReveal.get()).toMatchObject({ rowId: 42, sessionId: 'old-tip' })
   })
 
-  it('asks no other chat to reveal the message when the door opened a different one', async () => {
+  it('opens the saved chat even when another chat takes the title right after the lookup', async () => {
+    pluginRecords.set({ 'hermes-bots': { status: 'loaded' } })
+    gateway('old-tip', ['old-tip', 'replacement'])
+
+    expect(await openInboxMessage(message({ profile: 'botty' }), navigate)).toBe('old-tip')
+    expect(openBotChatSession.mock.calls.map(call => call[1])).toEqual(['old-tip'])
+    expect(openBotCanonicalChat).not.toHaveBeenCalled()
+    expect(methods()).not.toContainEqual(['botty', 'session.create'])
+    expect($messageReveal.get()).toMatchObject({ sessionId: 'old-tip' })
+  })
+
+  it('resolves nothing and reveals nothing when the saved chat is deleted between the lookup and the open', async () => {
     pluginRecords.set({ 'hermes-bots': { status: 'loaded' } })
     gateway('old-tip', ['old-tip'])
-    openBotCanonicalChat.mockResolvedValue({ openedId: 'someone-else', registryId: 'x' })
+    openBotChatSession.mockRejectedValue(new Error('session not found'))
 
-    expect(await openInboxMessage(message(), navigate)).toBe('someone-else')
+    await expect(openInboxMessage(message({ profile: 'botty' }), navigate)).rejects.toThrow('session not found')
+    expect(openBotCanonicalChat).not.toHaveBeenCalled()
+    expect(openSession).not.toHaveBeenCalled()
+    expect(methods()).not.toContainEqual(['botty', 'session.create'])
     expect($messageReveal.get()).toBeNull()
+  })
+
+  it('opens the live tip the backend finds now when the chat was compressed after the list was read', async () => {
+    pluginRecords.set({ 'hermes-bots': { status: 'loaded' } })
+    gateway('new-tip', ['old-tip', 'new-tip'], [{ message_id: 7, record_id: 'r1', session_id: 'new-tip' }])
+
+    expect(await openInboxMessage(message({ profile: 'botty' }), navigate)).toBe('new-tip')
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'botty', 'inbox.list', {
+      kinds: ['message'],
+      limit: 200
+    })
+    expect(openBotChatSession.mock.calls.map(call => call[1])).toEqual(['new-tip'])
+    expect(openSession).not.toHaveBeenCalled()
+    expect($messageReveal.get()).toMatchObject({ rowId: 7, sessionId: 'new-tip' })
   })
 
   it('never creates a replacement for a deleted saved chat: it says the chat is gone', async () => {

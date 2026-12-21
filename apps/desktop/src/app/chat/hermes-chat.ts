@@ -23,8 +23,10 @@ import { openSession, type OpenSessionNavigate } from '../open-session'
 /** The profile whose chat is main Hermes's. */
 export const MAIN_HERMES_PROFILE = 'default'
 
-interface RegistryRow {
+export interface RegistryRow {
   id?: null | string
+  live_message_count?: null | number
+  message_count?: null | number
   resolved_id?: null | string
   title?: null | string
 }
@@ -37,8 +39,8 @@ function request<T>(profile: string, method: string, params: Record<string, unkn
   return requestGatewayForAgent<T>($activeConnectionId.get() ?? null, profile, method, params)
 }
 
-/** The registry row's live tip, or null when the profile has no Bot Chat. */
-export async function findHermesChat(profile: string): Promise<null | string> {
+/** The profile's Bot Chat registry row (one exact-title lookup), or null when it has none. */
+export async function findHermesChatRow(profile: string): Promise<null | RegistryRow> {
   const res = await request<{ sessions?: RegistryRow[] }>(profile, 'session.list', {
     include_hidden: true,
     limit: 20,
@@ -46,6 +48,13 @@ export async function findHermesChat(profile: string): Promise<null | string> {
   })
 
   const row = (res?.sessions ?? []).find(candidate => (candidate.title ?? '').trim() === CANONICAL_CHAT_TITLE)
+
+  return row?.id ? row : null
+}
+
+/** The registry row's live tip, or null when the profile has no Bot Chat. */
+export async function findHermesChat(profile: string): Promise<null | string> {
+  const row = await findHermesChatRow(profile)
 
   return row?.id ? String(row.resolved_id || row.id) : null
 }

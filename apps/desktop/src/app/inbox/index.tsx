@@ -118,12 +118,22 @@ export function InboxView(props: InboxViewProps) {
             return markInboxItemRead(item)
           }
         })
-        .catch(error =>
-          // Its chat was deleted: nothing opened (no replacement), and the row says the message is gone.
-          error instanceof InboxChatGoneError
-            ? notify({ kind: 'info', message: copy.messageGone })
-            : notifyError(error, copy.openFailed)
-        )
+        .catch(error => {
+          if (!(error instanceof InboxChatGoneError)) {
+            // A failed open (a transport blip, a refused open) leaves the row as it was.
+            notifyError(error, copy.openFailed)
+
+            return
+          }
+
+          // Its chat is confirmed deleted: nothing opened (no replacement). Say so, and read the row:
+          // no chat will ever show the message, so it would otherwise stay unread forever.
+          notify({ kind: 'info', message: copy.messageGone })
+
+          if (item.unread) {
+            markInboxItemRead(item).catch(readError => notifyError(readError, copy.markReadFailed))
+          }
+        })
 
       return
     }

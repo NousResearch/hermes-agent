@@ -185,6 +185,37 @@ async function openStoredBotChat(
   return storedId
 }
 
+/** Open exactly `storedId` as `owner`'s Bot Chat, through Bot Mode's own open
+ *  (owner route, bots workspace, tab rules, stale-segment discard, forced
+ *  resume). Unlike openBotCanonicalChat it never consults the registry again,
+ *  so it cannot open, redirect to or mint another chat: a door that already
+ *  knows WHICH session it wants (an Inbox message saved in it) uses this.
+ *  `summary` is the registry row that named it (its message counts decide the
+ *  hydration wait), when the caller has one. Rejects when the open fails. */
+export async function openBotChatSession(
+  owner: RosterRow | string,
+  storedId: string,
+  summary: null | {
+    id?: null | string
+    live_message_count?: null | number
+    message_count?: null | number
+    resolved_id?: null | string
+  } = null,
+  options: OpenStoredBotChatOptions = {}
+): Promise<string> {
+  const count = (value: null | number | undefined) => (typeof value === 'number' ? value : undefined)
+
+  const row: CanonicalChatRow = {
+    id: summary?.id || storedId,
+    live_message_count: count(summary?.live_message_count),
+    message_count: count(summary?.message_count),
+    resolved_id: summary?.resolved_id || undefined,
+    title: CANONICAL_CHAT_TITLE
+  }
+
+  return openStoredBotChat(owner, storedId, row, options)
+}
+
 /** True when a session summary IS the canonical registry row. root_title is
  *  the durable lineage-root title reported by exact-lookup gateways; plain
  *  title covers windowed listings. */

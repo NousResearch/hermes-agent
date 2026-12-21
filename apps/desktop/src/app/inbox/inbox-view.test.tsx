@@ -169,7 +169,7 @@ it('lists a message with its sender, headline, source and why it mattered, and o
   expect(screen.queryByRole('status', { name: 'Unread' })).toBeNull()
 })
 
-it('says the message is gone when its saved chat was deleted, opening nothing and keeping it unread', async () => {
+it('says the message is gone when its saved chat was deleted, opening nothing, and reads the row', async () => {
   const { $notifications } = await import('@/store/notifications')
   $notifications.set([])
   vi.mocked(Gateway.requestGatewayForAgent).mockClear()
@@ -196,7 +196,7 @@ it('says the message is gone when its saved chat was deleted, opening nothing an
           ],
           unread_count: 1
         }
-      : {}
+      : { record_id: 'r-gone', session_id: 'deleted', unread: false }
   )
   await renderInbox(true)
 
@@ -209,6 +209,52 @@ it('says the message is gone when its saved chat was deleted, opening nothing an
     'That message is no longer in the chat. It may have been deleted or summarized.'
   ])
   expect(shown.filter(([kind]) => kind === 'error')).toEqual([]) // not "Couldn't open that chat"
+  // No chat will ever show it again, so the row is read (else its badge would stick forever).
+  const reads = vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'inbox.read')
+  expect(reads.map(call => [call[1], call[3]])).toEqual([
+    ['default', { kind: 'message', read: true, record_id: 'r-gone', session_id: 'deleted' }]
+  ])
+  expect(screen.queryByRole('status', { name: 'Unread' })).toBeNull()
+})
+
+it('keeps a message unread and says the open failed when its chat could not be opened', async () => {
+  const { $notifications } = await import('@/store/notifications')
+  $notifications.set([])
+  vi.mocked(Gateway.requestGatewayForAgent).mockClear()
+  openInboxMessage.mockRejectedValueOnce(new Error('session not found'))
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_connection, _profile, method) =>
+    method === 'inbox.list'
+      ? {
+          items: [
+            {
+              chat_title: 'Bot Chat',
+              delivered_at: 1_800_000_000,
+              headline: 'Lee shared a doc',
+              job_id: '',
+              job_name: 'Lee shared a doc',
+              kind: 'message',
+              message_id: 42,
+              preview: 'Lee shared a doc',
+              record_id: 'r-failed',
+              running: false,
+              session_id: 'deleted',
+              source: 'Watching gmail',
+              unread: true
+            }
+          ],
+          unread_count: 1
+        }
+      : {}
+  )
+  await renderInbox(true)
+
+  fireEvent.click(screen.getByText('Lee shared a doc'))
+  await act(async () => {})
+
+  expect($notifications.get().map(n => [n.kind, n.title ?? n.message])).toContainEqual([
+    'error',
+    "Couldn't open that chat"
+  ])
   expect(vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'inbox.read')).toEqual([])
   expect(screen.getByRole('status', { name: 'Unread' })).toBeTruthy()
 })

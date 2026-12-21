@@ -17,7 +17,10 @@ from agent.turn_explainers import TurnExplainersMixin
 from session_rules.display_kinds import (
     INTERNAL_NOTIFICATION_DISPLAY_KIND,
     MACHINERY_DISPLAY_KINDS,
+    NOTICE_PRESENTATION,
+    PRESENTATION_KEY,
     PRODUCER_NOTICE_DISPLAY_KINDS,
+    USER_PRESENTATION,
 )
 
 # Exact whole-response markers meaning "the agent intentionally chose not to
@@ -339,13 +342,24 @@ def _producer_card(event: Any) -> dict:
     return {}
 
 
+def _presentation(event: Any) -> dict:
+    """The presentation of a generic ``internal_notification`` row. Self-injected events are rebuilt
+    from their durable admission, so their producers (process/watch, subagent, Kanban, hook, cron,
+    heartbeat) declare it here, as a notice; an ingress that runs a person's words as a trusted
+    internal event (the API server) declares ``user`` on the event itself."""
+    if display_kind_for_event(event) != INTERNAL_NOTIFICATION_DISPLAY_KIND:
+        return {}
+    declared = (getattr(event, "metadata", None) or {}).get(PRESENTATION_KEY)
+    return {PRESENTATION_KEY: USER_PRESENTATION if declared == USER_PRESENTATION else NOTICE_PRESENTATION}
+
+
 def display_metadata_for_event(event: Any) -> dict:
     """``{"display_text": ...}`` for an internal event whose producer named an async-result card, plus the
     ``title_preview`` (titler-only) a canonical admission committed for this exact event."""
     from gateway.session_display import admission_display
     display = admission_display(event)
     preview = display.get("title_preview")
-    return {**_producer_card(event), **({"title_preview": preview} if preview else {}),
+    return {**_producer_card(event), **_presentation(event), **({"title_preview": preview} if preview else {}),
             **({"reply_to": display["reply_to"]} if display.get("reply_to") else {})}
 
 

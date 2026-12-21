@@ -244,3 +244,15 @@ async def test_refused_watch_wake_logs_the_refusal_code(tmp_path, monkeypatch, c
             'Watch notification not admitted for discord chat=42: admission_conflict']
     finally:
         authority.runner.session_store.close_all_db_handles()
+
+
+def test_presentation_is_declared_by_the_producer_not_the_trust_flag():
+    """Every self-injected producer's generic row declares notice presentation; the API server runs a
+    caller's prompt as a trusted internal event too, but declares it the caller's own words."""
+    from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
+    wake = MessageEvent(text='[kanban] Task t_1 completed.', internal=True, metadata={})
+    api = MessageEvent(text='Review these two lines:', internal=True, metadata={'presentation': 'user'})
+    for event, presentation in ((wake, 'notice'), (api, 'user')):
+        assert display_kind_for_event(event) == 'internal_notification'
+        assert persisted_user_metadata_for_event(event)['presentation'] == presentation
+    assert 'presentation' not in persisted_user_metadata_for_event(MessageEvent(text='hi', metadata={}))

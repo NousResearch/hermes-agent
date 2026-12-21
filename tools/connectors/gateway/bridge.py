@@ -17,14 +17,17 @@ from tools.connectors.gateway.errors import (
     proven_unanswered,
 )
 from tools.connectors.gateway.files import execute_with_files, model_parameters
-from tools.connectors.gateway.merge import fill_remote_failure, splice_remote_results
+from tools.connectors.gateway.merge import (
+    ACCOUNT_UNREPORTED,
+    REFUSED_SEND,
+    UNANSWERED_SEND,
+    fill_remote_failure,
+    splice_remote_results,
+)
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.managed_gateway_identity import CallRef
 
 logger = logging.getLogger(__name__)
-
-# The codes of an entry the execute guard refused: nothing it sent this time reported an account.
-_REFUSED_CODES = frozenset({"APPROVAL_CHANGED", REPLAY_STOPPED_CODE})
 
 SIGN_IN_EXPIRED = "sign_in_expired"
 UNREACHABLE = "unreachable"
@@ -179,10 +182,9 @@ def run_remote(
 def _after_miss(miss: dict[str, Any], retry: dict[str, Any]) -> dict[str, Any]:
     """The retry's entry, keeping what its answered *miss* said about the account. An unanswered retry
     (not a refused one) of a miss that reported no account is an answered request with no account,
-    so it is not ``account_unreported``; a miss that reported one was already observed."""
-    unanswered = retry.get("account_unreported") and retry.get("error", {}).get("code") not in _REFUSED_CODES
-    if unanswered and not miss.get("account"):
-        retry = {key: value for key, value in retry.items() if key != "account_unreported"}
+    so it is not account-unreported; a miss that reported one was already observed."""
+    if retry.get(ACCOUNT_UNREPORTED) == UNANSWERED_SEND and not miss.get("account"):
+        retry = {key: value for key, value in retry.items() if key != ACCOUNT_UNREPORTED}
     return retry
 
 
@@ -192,7 +194,7 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
         return splice_remote_results(planned, execute_with_files(connect(), planned, task_id, before_send=before_send))
     except SendRefused as exc:
         # The refused transmission never left the client and nothing this request received names an
-        # account, so the newer record the guard refused on stands (``account_unreported``). A refused
+        # account, so the newer record the guard refused on stands (REFUSED_SEND). A refused
         # first send never ran; a refused resend after a transmission with an unknown outcome stopped
         # only the replay, so it must not read as "never ran".
         replay = exc.after_uncertain_send
@@ -201,7 +203,7 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
         for entry in entries:
             if replay:
                 entry["error"]["hint"] = REPLAY_STOPPED_HINT
-            entry["account_unreported"] = True
+            entry[ACCOUNT_UNREPORTED] = REFUSED_SEND
         return entries
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
@@ -210,7 +212,7 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
         # auth refusal or any answered error stays an unknown-account result.
         if proven_unanswered(exc):
             for entry in entries:
-                entry["account_unreported"] = True
+                entry[ACCOUNT_UNREPORTED] = UNANSWERED_SEND
         return entries
     except Exception:
         logger.exception("Connector execute for dispatch %s failed unexpectedly", dispatch_id)

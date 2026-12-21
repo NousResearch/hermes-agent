@@ -13,6 +13,9 @@ from tools.connectors.gateway.names import parse_connector_name
 from tools.connectors.turn import connection_surface
 
 __all__ = [
+    "ACCOUNT_UNREPORTED",
+    "REFUSED_SEND",
+    "UNANSWERED_SEND",
     "Partition",
     "PlannedCall",
     "assemble_results",
@@ -21,6 +24,14 @@ __all__ = [
     "render_remote_entry",
     "splice_remote_results",
 ]
+
+# Internal entry metadata, never rendered to the model: why an entry says nothing about the account
+# its call acts as. The execute guard refused its transmission (REFUSED_SEND), or no attempt of its
+# request (a send or its preparation) was answered (UNANSWERED_SEND). Dispatch keeps the account record
+# either way; a literal-name retry tells them apart.
+ACCOUNT_UNREPORTED = "account_unreported"
+REFUSED_SEND = "refused"
+UNANSWERED_SEND = "unanswered"
 
 # Codes the user resolves by connecting the app; both carry the card or link.
 _CONNECTION_CODES = frozenset({"CONNECTION_REQUIRED", "CONNECTION_EXPIRED"})
@@ -129,8 +140,8 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
     if family:
         payload["family"] = family
     entry = _with_account({"index": planned.position, "name": planned.name, "error": payload}, account)
-    if remote.get("account_unreported"):  # metadata for dispatch, which never renders it
-        entry["account_unreported"] = True
+    if disposition := remote.get(ACCOUNT_UNREPORTED):  # metadata for dispatch, which never renders it
+        entry[ACCOUNT_UNREPORTED] = disposition
     return entry
 
 

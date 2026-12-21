@@ -51,9 +51,6 @@ _STORAGE_PUT_ROUTE = "connectors.storage.put"
 _STORAGE_GET_ROUTE = "connectors.storage.get"
 
 _MAX_RETRIES = 1
-# The transport failures retried under the same key when they carry no response. Retrying is not
-# proof of silence: only :func:`_never_connected` is.
-_RETRYABLE_TRANSPORT_ERRORS = (requests.ConnectionError, requests.Timeout, ConnectionError, TimeoutError)
 # Execute retries these once under the same idempotency key; the gateway replays a settled call.
 _RETRY_ONCE_STATUSES = frozenset({502, 503, 504})
 # A 429 asking for a longer wait is returned to the model rather than holding the turn.
@@ -81,24 +78,54 @@ class _Reply:
 
 @dataclass
 class _Attempts:
-    """What every transmission of one request (its retries, refreshed-bearer resend and legacy
-    fallback) proved: each HTTP status received, and whether any failure proved neither an answer
-    nor silence (anything but a failure to connect). Only a request with neither is proven unanswered."""
+    """One request's evidence across every transmission (its retries, refreshed-bearer resend and
+    legacy fallback), and the execute *guard* run before each of them. Only a request with no status
+    and nothing ambiguous is proven unanswered."""
 
+    # The execute guard: a refusal it returns stops the transmission (:class:`SendRefused`).
+    guard: Optional[Callable[[], Optional[str]]] = None
     statuses: list[int] = field(default_factory=list)
+    # Whether a failure proved neither an answer nor silence (anything but a failure to connect).
     ambiguous: bool = False
     # Whether a transmission so far may have run the call: anything but a 4xx answer (the gateway
     # refusing the request itself: a 401 the resend replaces, a 429, a rejected single-call form),
     # whole or with its body lost, and anything but a proven failure to connect (no byte left).
     maybe_ran: bool = False
 
-    def failure(self, message: str) -> ToolGatewayError:
+    def check_guard(self) -> None:
+        """Raise :class:`SendRefused` when the guard refuses the next transmission; the refusal says
+        whether an earlier one may already have run the call (a refused resend then stops a replay)."""
+        if self.guard is not None and (refusal := self.guard()):
+            raise SendRefused(refusal, after_uncertain_send=self.maybe_ran)
+
+    def answered(self, status: int) -> None:
+        self.statuses.append(status)
+        self.maybe_ran = self.maybe_ran or not 400 <= status < 500
+
+    def failed(self, exc: BaseException) -> bool:
+        """Record what a failed transmission proved; whether it may be retried under the same key.
+
+        A failure carrying a status counts as that answer and is retried for a 2xx or retry-once
+        status. A response it cannot read proves nothing and is not retried. Without a response only
+        :func:`_never_connected` proves silence; an ``OSError`` that is not a ``ValueError`` (a
+        connection or timeout error, a ``ChunkedEncodingError``) is retried, any other exception not."""
+        evidence = getattr(exc, "response", None)
+        status = getattr(evidence, "status_code", None)
+        if isinstance(status, int):
+            self.answered(status)
+            return 200 <= status < 300 or status in _RETRY_ONCE_STATUSES
+        silent = evidence is None and _never_connected(exc)
+        self.ambiguous = self.ambiguous or not silent
+        self.maybe_ran = self.maybe_ran or not silent
+        return evidence is None and isinstance(exc, OSError) and not isinstance(exc, ValueError)
+
+    def failure(self, message: str, *, retryable: bool = True) -> ToolGatewayError:
         """The error for a request whose last attempt got no usable response."""
         if not self.statuses and not self.ambiguous:
-            return GatewayNoResponse(message)
+            return GatewayNoResponse(message, retryable=retryable)
         status = self.statuses[-1] if self.statuses else None
         suffix = f" (an earlier attempt was answered {status})" if status is not None else " (not proven unanswered)"
-        return ToolGatewayError(f"{message}{suffix}", code="TRANSPORT_ERROR", status=status, retryable=True)
+        return ToolGatewayError(f"{message}{suffix}", code="TRANSPORT_ERROR", status=status, retryable=retryable)
 
 
 class Transport(Protocol):
@@ -392,12 +419,12 @@ class ConnectorClient:
         sends one call per request, so no earlier call's result is lost to the raise."""
         origin = self._endpoint_resolver()
         if origin and origin in _LEGACY_EXECUTE_ORIGINS:
-            return self._execute_legacy(planned, return_to=return_to, op=op, attempts=_Attempts(), before_send=before_send)
+            return self._execute_legacy(planned, return_to=return_to, op=op, attempts=_Attempts(guard=before_send))
         results: list[dict[str, Any]] = []
         for index, plan in enumerate(planned):
-            attempts = _Attempts()
+            attempts = _Attempts(guard=before_send)
             try:
-                result = self._execute_one(plan, return_to=return_to, op=op, attempts=attempts, before_send=before_send)
+                result = self._execute_one(plan, return_to=return_to, op=op, attempts=attempts)
             except GatewayAuthError as exc:
                 if not results:
                     raise
@@ -413,14 +440,13 @@ class ConnectorClient:
                 if origin:
                     _LEGACY_EXECUTE_ORIGINS.add(origin)
                 logger.info("Connector gateway predates single-call execute; using the array form")
-                return results + self._execute_legacy(planned[index:], return_to=return_to, op=op,
-                                                      attempts=attempts, before_send=before_send)
+                return results + self._execute_legacy(planned[index:], return_to=return_to, op=op, attempts=attempts)
             results.append(result)
         return results
 
     def _execute_one(
         self, plan: PlannedCall, *, return_to: Optional[wire.ConnectorReturnTarget], op: Optional[str],
-        attempts: _Attempts, before_send: Optional[Callable[[], Optional[str]]],
+        attempts: _Attempts,
     ) -> Optional[dict[str, Any]]:
         """``None`` when the gateway rejected the single-call form itself (an older gateway)."""
         body = wire.ConnectorExecuteSingleRequest(
@@ -431,7 +457,7 @@ class ConnectorClient:
         idempotency_key = str(uuid.uuid4())
         for attempt in range(1 + _MAX_RETRIES):
             response = self._send("POST", url, body, timeout=EXECUTE_TIMEOUT_SECONDS, idempotency_key=idempotency_key,
-                                  retry_transport=attempt < _MAX_RETRIES, attempts=attempts, before_send=before_send)
+                                  retry_transport=attempt < _MAX_RETRIES, attempts=attempts)
             if response is None:
                 continue
             status = int(getattr(response, "status_code", 0))
@@ -461,7 +487,7 @@ class ConnectorClient:
 
     def _execute_legacy(
         self, planned: Sequence[PlannedCall], *, return_to: Optional[wire.ConnectorReturnTarget], op: Optional[str],
-        attempts: _Attempts, before_send: Optional[Callable[[], Optional[str]]],
+        attempts: _Attempts,
     ) -> list[dict[str, Any]]:
         """The array form an older gateway accepts: a 200 envelope with per-call errors inside."""
         body = wire.ConnectorExecuteRequest(
@@ -476,7 +502,7 @@ class ConnectorClient:
         # Keep the key dispatch-local so its retry reuses it without a shared store.
         idempotency_key = str(uuid.uuid4())
         reply = self._request("POST", wire.CONNECTOR_EXECUTE_PATH, body, timeout=EXECUTE_TIMEOUT_SECONDS,
-                              idempotency_key=idempotency_key, attempts=attempts, before_send=before_send)
+                              idempotency_key=idempotency_key, attempts=attempts)
         parsed = self._checked(wire.ConnectorExecuteResponse, reply, "connector execute response")
         return [_result_dict(result) for result in parsed.results]
 
@@ -505,7 +531,6 @@ class ConnectorClient:
     def _send(
         self, method: str, url: str, body: Optional[dict[str, Any]], *,
         timeout: float, idempotency_key: Optional[str], retry_transport: bool, attempts: _Attempts,
-        before_send: Optional[Callable[[], Optional[str]]] = None,
     ) -> Any:
         """One request attempt: a response, or ``None`` after a transient transport failure the caller may retry.
 
@@ -514,7 +539,7 @@ class ConnectorClient:
         resend replays no work, and a provider with no new bearer gets the 401 back."""
         headers = self._attempt_headers(url, idempotency_key)
         response = self._transmit(method, url, body, headers, timeout=timeout, retry_transport=retry_transport,
-                                  attempts=attempts, before_send=before_send)
+                                  attempts=attempts)
         if response is None or not note_gateway_status(headers, int(getattr(response, "status_code", 0))):
             return response
         fresh = dict(self._header_provider(url))
@@ -523,7 +548,7 @@ class ConnectorClient:
         logger.info("Connector gateway refused the bearer; resending once with the refreshed sign-in")
         headers = self._attempt_headers(url, idempotency_key, auth=fresh)
         response = self._transmit(method, url, body, headers, timeout=timeout, retry_transport=retry_transport,
-                                  attempts=attempts, before_send=before_send)
+                                  attempts=attempts)
         if response is not None:
             note_gateway_status(headers, int(getattr(response, "status_code", 0)))
         return response
@@ -531,50 +556,21 @@ class ConnectorClient:
     def _transmit(
         self, method: str, url: str, body: Optional[dict[str, Any]], headers: dict[str, str], *,
         timeout: float, retry_transport: bool, attempts: _Attempts,
-        before_send: Optional[Callable[[], Optional[str]]],
     ) -> Any:
-        """The only place a request leaves the client. *before_send* runs first (a refusal raises
-        :class:`SendRefused`), so a retry is guarded like the first send and reuses its idempotency key.
-        The refusal says whether an earlier transmission may already have run the call
-        (``after_uncertain_send``): a refused resend then stops a replay, not the call.
-
-        Retry eligibility and proof of silence are separate. A failure is retried (``None`` when
-        *retry_transport*) when it is a connection or timeout error carrying no response, another
-        ``OSError`` such as ``ChunkedEncodingError``, or a failure carrying a 2xx or retry-once status.
-        A failure carrying any other status (a sign-in refusal, an unknown answer) or any other
-        exception is raised at once. Every status received goes into *attempts*; anything but a
-        failure to connect (:func:`_never_connected`) marks it ambiguous, so a read timeout or reset
-        that may have cut off an answer's headers is never read as unanswered."""
-        if before_send is not None and (refusal := before_send()):
-            raise SendRefused(refusal, after_uncertain_send=attempts.maybe_ran)
+        """The only place a request leaves the client. The guard *attempts* carries runs first (a
+        refusal raises :class:`SendRefused`), so a retry is guarded like the first send and reuses its
+        idempotency key. A failure *attempts* deems retryable returns ``None`` when *retry_transport*;
+        any other is raised. Retry eligibility is not proof of silence (:meth:`_Attempts.failed`)."""
+        attempts.check_guard()
         try:
             response = self._transport.request(method, url, headers=headers, json=body, timeout=timeout)
         except Exception as exc:
             log_connector_outcome(_route_key(url.split("/", 3)[-1]), None, code="TRANSPORT_ERROR", call=self._call)
-            evidence = getattr(exc, "response", None)
-            status = getattr(evidence, "status_code", None)
-            if isinstance(status, int):
-                attempts.statuses.append(status)
-                attempts.maybe_ran = attempts.maybe_ran or not 400 <= status < 500
-                retryable = 200 <= status < 300 or status in _RETRY_ONCE_STATUSES
-            elif evidence is not None:
-                attempts.ambiguous, retryable = True, False  # a response it cannot read: no proof either way
-                attempts.maybe_ran = True
-            else:
-                silent = _never_connected(exc)
-                attempts.ambiguous = attempts.ambiguous or not silent
-                attempts.maybe_ran = attempts.maybe_ran or not silent
-                retryable = isinstance(exc, _RETRYABLE_TRANSPORT_ERRORS) or (
-                    isinstance(exc, OSError) and not isinstance(exc, ValueError))
-            if not retryable:
-                raise ToolGatewayError(f"transport failure: {type(exc).__name__}: {exc}", code="TRANSPORT_ERROR",
-                                       status=attempts.statuses[-1] if attempts.statuses else None) from exc
-            if retry_transport:
+            retryable = attempts.failed(exc)
+            if retryable and retry_transport:
                 return None
-            raise attempts.failure(f"transport failure: {type(exc).__name__}: {exc}") from exc
-        status = int(getattr(response, "status_code", 0))
-        attempts.statuses.append(status)
-        attempts.maybe_ran = attempts.maybe_ran or not 400 <= status < 500
+            raise attempts.failure(f"transport failure: {type(exc).__name__}: {exc}", retryable=retryable) from exc
+        attempts.answered(int(getattr(response, "status_code", 0)))
         return response
 
     def _request(
@@ -587,7 +583,6 @@ class ConnectorClient:
         idempotency_key: Optional[str] = None,
         retries: int = _MAX_RETRIES,
         attempts: Optional[_Attempts] = None,
-        before_send: Optional[Callable[[], Optional[str]]] = None,
     ) -> _Reply:
         """The 2xx reply, unchecked; the caller logs its outcome once the body is read. A failed
         status is logged and raised here."""
@@ -596,7 +591,7 @@ class ConnectorClient:
         attempts = _Attempts() if attempts is None else attempts
         for attempt in range(1 + retries):
             response = self._send(method, url, body, timeout=timeout, idempotency_key=idempotency_key,
-                                  retry_transport=attempt < retries, attempts=attempts, before_send=before_send)
+                                  retry_transport=attempt < retries, attempts=attempts)
             if response is None:
                 continue
             status = int(getattr(response, "status_code", 0))

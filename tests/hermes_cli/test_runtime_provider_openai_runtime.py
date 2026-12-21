@@ -61,7 +61,7 @@ def test_openai_runtime_codex_app_server_survives_the_openai_to_custom_alias_exp
 
     resolved = rp.resolve_runtime_provider(requested="openai", explicit_api_key="sk-explicit")
 
-    assert resolved["provider"] == "custom"  # the alias expansion itself is unchanged
+    assert resolved["provider"] == "openai-api"  # the alias on api.openai.com reports the registered provider
     assert resolved["api_mode"] == "codex_app_server"
 
 

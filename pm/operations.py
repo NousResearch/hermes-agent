@@ -294,18 +294,22 @@ def ensure_project_environment(
 
 
 def _project_inputs(project: Path) -> dict[str, bytes]:
-    """The bytes a locked sync of ``project`` reads: its manifest and lock."""
+    """The bytes a locked sync of ``project`` reads: its manifest, lock and ``uv.toml`` if any."""
     try:
-        return {file: (project / file).read_bytes() for file in ("pyproject.toml", "uv.lock")}
+        inputs = {file: (project / file).read_bytes() for file in ("pyproject.toml", "uv.lock")}
     except FileNotFoundError as exc:
         raise InstallError("venv", f"locked project environment needs {exc.filename}") from exc
+    if (project / "uv.toml").is_file():  # never pooled (``_poolable``), but it shapes a private build
+        inputs["uv.toml"] = (project / "uv.toml").read_bytes()
+    return inputs
 
 
 # [tool.uv] settings that can name an index or files outside the lock's own URLs.
 _LOCAL_UV_SETTINGS = frozenset({"find-links", "index", "index-url", "extra-index-url", "no-index", "workspace"})
 _REMOTE_SOURCE = ("http://", "https://", "ssh://", "git+")
-# uv settings from the environment that can make a sync read the checkout's own files. Remote
-# index URLs cannot: a frozen sync installs the lock's pinned, hash-checked artifacts.
+# uv settings from the environment that can make a sync read the checkout's own files. A remote
+# index cannot change a locked artifact (each is hash-pinned), only the unpinned build tools a
+# source build fetches, which per-checkout environments on main share too.
 _LOCAL_UV_ENV = ("UV_FIND_LINKS", "UV_NO_INDEX")
 
 

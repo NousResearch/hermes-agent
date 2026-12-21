@@ -1621,6 +1621,20 @@ The evidence that feeds this guard (which test/lint/build commands ran, which fi
 
 For a user/plugin policy gate at the same point — keep the agent going with your own checks — see the [`pre_verify` hook](./features/hooks.md#pre_verify).
 
+## Todo List Reminders
+
+The `todo_list` tool only helps if the model keeps it current. When the model ends a turn with items still pending or in progress, and the list was part of this turn's work, Hermes shows its reply as an interim message and sends one follow-up listing the open items, so the model either keeps working or updates the list. A reply that asks you something ends the turn normally, as do `[SILENT]` replies and turns waiting on a background process that will notify the agent.
+
+```yaml
+todo:
+  reminders: true          # false turns off reminders and mid-run nudges
+  reminders_max: 3         # most reminders per user turn
+  mid_run_nudges: capped   # off | capped | backoff
+  eager: off               # off | suggest
+```
+
+`todo.mid_run_nudges` adds one line to a tool result after 12 state-changing calls (terminal, code execution, file writes) with no list update: `capped` sends at most 2 until the list is written again, `backoff` doubles the gap after each ignored nudge. `todo.eager: suggest` adds a short plan-first note to a session's first task (not a question). Neither inserts a message, so the prompt cache is unaffected.
+
 ## Standing Goals (`/goal`)
 
 When a standing goal is active, Hermes judges whether each assistant response satisfies it. If not, it feeds a continuation prompt back into the same session and keeps working until the goal is done, the turn budget is exhausted, or the user pauses/clears it. The turn budget is the real backstop — judge failures fail **open** (continue) so a flaky judge never wedges progress.

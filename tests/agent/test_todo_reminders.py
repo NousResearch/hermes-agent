@@ -285,13 +285,14 @@ def test_eager_mode_from_config_defaults_off():
 
 def test_todo_list_behind_the_tool_call_bridge_counts_as_available(monkeypatch):
     """todo_list is deferred by default: only ``tool_call`` is in valid_tool_names."""
-    from agent import tool_executor
     from agent.todo_reminders import todo_available
     from session_rules.recovery import TOOL_CALL_NAME
+    from tools import deferral, schemas
 
     agent = SimpleNamespace(valid_tool_names={TOOL_CALL_NAME, "terminal"})
-    monkeypatch.setattr(tool_executor, "_tool_search_scoped_names", lambda _a: frozenset({"todo_list"}))
+    monkeypatch.setattr(schemas, "get_tool_definitions", lambda **_kw: [])
+    monkeypatch.setattr(deferral, "scoped_deferrable_names", lambda _defs: frozenset({"todo_list"}))
     assert todo_available(agent)
-    monkeypatch.setattr(tool_executor, "_tool_search_scoped_names", lambda _a: frozenset({"web_search"}))
+    monkeypatch.setattr(deferral, "scoped_deferrable_names", lambda _defs: frozenset({"web_search"}))
     assert not todo_available(agent)
     assert not todo_available(SimpleNamespace(valid_tool_names={"terminal"}))

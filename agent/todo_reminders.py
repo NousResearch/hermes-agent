@@ -119,11 +119,25 @@ def todo_available(agent: Any) -> bool:
     names = getattr(agent, "valid_tool_names", None) or ()
     if any(is_todo_tool_name(name) for name in names):
         return True
-    from agent.tool_executor import _tool_search_scoped_names
     from session_rules.recovery import TOOL_CALL_NAME
 
-    return TOOL_CALL_NAME in names and any(
-        is_todo_tool_name(name) for name in _tool_search_scoped_names(agent))
+    if TOOL_CALL_NAME not in names:
+        return False
+    # Deferred behind the tool_call bridge: same scope as tool_executor._tool_search_scoped_names
+    # (not imported here: the system prompt calls this before the first API call, and
+    # tool_executor is deliberately loaded later).
+    from tools import deferral, schemas
+
+    try:
+        scoped = deferral.scoped_deferrable_names(schemas.get_tool_definitions(
+            enabled_toolsets=getattr(agent, "enabled_toolsets", None),
+            disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+            quiet_mode=True, skip_tool_search_assembly=True,
+        ) or [])
+    except Exception:  # unknown scope: treat todo_list as unavailable
+        logger.debug("todo_available: tool scope lookup failed", exc_info=True)
+        return False
+    return any(is_todo_tool_name(name) for name in scoped)
 
 
 def get_settings(agent: Any) -> TodoReminderSettings:

@@ -204,6 +204,66 @@ class TestZaiGLM53ReasoningEffort:
 
 
 
+class TestZaiGLM54ReasoningEffort:
+    """GLM-5.4 joins 5.3 on the graded low/high/max scale.
+
+    Z.AI documents identical effort support for GLM-5.4, GLM-5.3 and GLM-5.3-Flash
+    (docs.z.ai/guides/capabilities/thinking): thinking cannot be disabled and
+    ``reasoning_effort`` accepts low / high / max, defaulting to ``max``. Before the
+    token list included 5.4, every glm-5.4 request left ``reasoning_effort`` unset
+    and ran at the server default — ``agent.reasoning_effort: low`` was silently
+    dropped, and a ``none`` request would have sent the rejected
+    ``thinking.type: disabled``. Server-side acceptance of ``medium`` is
+    endpoint-dependent (see #96222) and is not asserted here.
+    """
+
+    @pytest.mark.parametrize(
+        ("effort", "expected"),
+        [
+            ("low", "low"),
+            ("high", "high"),
+            ("max", "max"),
+            ("xhigh", "max"),
+            ("minimal", "low"),
+        ],
+    )
+    def test_graded_efforts_pass_through(self, zai_profile, effort, expected):
+        extra_body, top_level = zai_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": effort},
+            model="glm-5.4",
+        )
+        assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
+        assert top_level == {"reasoning_effort": expected}
+
+    @pytest.mark.parametrize(
+        "model",
+        ["z-ai/glm-5.4", "glm-5-4", "glm-5p4", "zai-org-glm-5-4", "GLM-5.4"],
+    )
+    def test_alias_spellings_get_graded_scale(self, zai_profile, model):
+        _, top_level = zai_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": "low"},
+            model=model,
+        )
+        assert top_level == {"reasoning_effort": "low"}
+
+    def test_disabled_becomes_enabled_plus_low(self, zai_profile):
+        """5.4, like 5.3, rejects thinking.type=disabled (HTTP 400 / 1210)."""
+        extra_body, top_level = zai_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+            model="glm-5.4",
+        )
+        assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
+        assert top_level == {"reasoning_effort": "low"}
+
+    def test_no_effort_leaves_server_default(self, zai_profile):
+        """Enabled but unspecified effort still omits the field (server default)."""
+        extra_body, top_level = zai_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True}, model="glm-5.4"
+        )
+        assert extra_body == {"thinking": {"type": "enabled", "clear_thinking": False}}
+        assert top_level == {}
+
+
 class TestZaiModelGating:
     """GLM 4.5+ get thinking; earlier GLM models are left untouched."""
 
@@ -249,6 +309,8 @@ class TestZaiFullKwargsIntegration:
         ("glm-5.3-flash", {"enabled": False}, "enabled", "low"),
         ("glm-5.2", {"enabled": False}, "disabled", None),
         ("glm-5.3", None, None, None),
+        ("glm-5.4", {"enabled": False}, "enabled", "low"),
+        ("glm-5.4", {"enabled": True, "effort": "low"}, "enabled", "low"),
     ])
     def test_glm_thinking_preference_reaches_transport(self, zai_profile, model, reasoning, thinking, effort):
         from agent.transports.chat_completions import ChatCompletionsTransport

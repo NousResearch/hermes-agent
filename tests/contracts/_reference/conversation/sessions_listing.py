@@ -728,13 +728,21 @@ class SessionListingMixin:
             for last_active, row in self._recency(scope, rows)[: max(limit, 0)]
         )
 
-    def distinct_session_cwds(self, *, include_archived: bool = False) -> tuple[SessionCwdUsage, ...]:
+    def distinct_session_cwds(
+        self,
+        *,
+        include_archived: bool = False,
+        exclude_sources: tuple[str, ...] = (),
+    ) -> tuple[SessionCwdUsage, ...]:
         scope = self._backend.scope
+        excluded = set(exclude_sources)
         groups: dict[str, list[float]] = {}
         for row in self._table(scope).values():
             cwd = row["cwd"]
             # Blank is empty or spaces only (the store's TRIM default set).
             if cwd is None or not str(cwd).strip(" ") or (row["archived"] and not include_archived):
+                continue
+            if excluded and row.get("source") in excluded:
                 continue
             stamp = row["ended_at"] if row["ended_at"] is not None else row["started_at"]
             groups.setdefault(str(cwd), []).append(stamp.timestamp())

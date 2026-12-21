@@ -1372,7 +1372,12 @@ class SessionRepository(Protocol):
         """This user's Telegram sessions of one profile bound to no topic, most recently active first. ``profile_name`` names the profile, stripped, blank reading as ``default``; ``None`` takes the store's own profile (:meth:`store_owner`, ``default`` when it has none). A row's owner is compared with spaces trimmed, an unset or blank owner reading as ``default``. Before the topic tables exist (``prepare_topic_storage`` never ran) the query is unscoped: every Telegram row of the user, any owner."""
         ...
 
-    def distinct_session_cwds(self, *, include_archived: bool = False) -> tuple[SessionCwdUsage, ...]:
+    def distinct_session_cwds(
+        self,
+        *,
+        include_archived: bool = False,
+        exclude_sources: tuple[str, ...] = (),
+    ) -> tuple[SessionCwdUsage, ...]:
         """Every non-blank cwd with its row count and newest stamp."""
         ...
 

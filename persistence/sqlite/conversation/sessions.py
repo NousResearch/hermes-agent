@@ -1097,10 +1097,19 @@ class SQLiteSessionRepository:
             for row in rows
         )
 
-    def distinct_session_cwds(self, *, include_archived: bool = False) -> tuple[SessionCwdUsage, ...]:
+    def distinct_session_cwds(
+        self,
+        *,
+        include_archived: bool = False,
+        exclude_sources: tuple[str, ...] = (),
+    ) -> tuple[SessionCwdUsage, ...]:
         holder = self._store.holder()
         with refusals(holder):
-            rows = distinct_session_cwds(holder, include_archived=include_archived)
+            rows = distinct_session_cwds(
+                holder,
+                include_archived=include_archived,
+                exclude_sources=tuple(exclude_sources),
+            )
         return tuple(SessionCwdUsage(cwd=row["cwd"], sessions=row["sessions"], last_active=row["last_active"])
                      for row in rows)
 

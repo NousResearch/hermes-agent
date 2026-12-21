@@ -148,15 +148,23 @@ def _lookup_reconnectable_server(server_name: str, require_loop: bool = False):
     return srv if ok else None
 
 
+@dataclass(frozen=True)
+class _FinalAttempt:
+    """A recoverer's answer when its retry raised: stop recovering and report THIS attempt's failure,
+    whose exception and recorded HTTP rejection belong together (the first attempt's may be another kind)."""
+
+    exc: BaseException
+
+
 def _retry_once(server_name: str, retry_call, op_description: str, what: str):
     """Re-run ``retry_call`` after a recovery step. Returns the result when the RPC completed
     (an application error is still the tool's real answer, and still a breaker strike per #10447);
-    None when the retry raised (caller falls through)."""
+    ``_FinalAttempt`` when the retry raised (``_dispatch`` reports that attempt)."""
     try:
         result = retry_call()
     except Exception as retry_exc:
         logger.warning("MCP %s/%s retry after %s failed: %s", server_name, op_description, what, retry_exc)
-        return None
+        return _FinalAttempt(retry_exc)
     return _record_call_outcome(server_name, result)
 
 
@@ -180,8 +188,8 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
                 server_name, srv, op_description=f"{op_description} after OAuth recovery", timeout=15):
             _models._reset_server_error(server_name)
         result = _retry_once(server_name, retry_call, op_description, "auth recovery")
-        if result is not None:
-            return result
+        if not isinstance(result, _FinalAttempt) or not (_is_auth_error(result.exc) or swallowed_401()):
+            return result  # an answer, or a retry that failed otherwise (403, 429, 5xx...): report it
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
     return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
                    needs_reauth=True, server=server_name)
@@ -416,16 +424,24 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
     except InterruptedError:
         return tool_error("MCP call interrupted: user sent a new message")
     except Exception as exc:
+        final = exc  # the failure reported: the last attempt's (each attempt resets ``rejections``)
         for recover in recoverers:
             recovered = recover(server_name, exc, call_once, op)
+            if isinstance(recovered, _FinalAttempt):
+                # One recovery per call: the retry's own failure is the answer. Handing it to the next
+                # recoverer would re-send a call the server refused (403, 429) or, for a write, report it
+                # as an uncertain outcome.
+                final = recovered.exc
+                break
             if recovered is not None:
                 return recovered
-        on_final_failure(exc)
+        on_final_failure(final)
         rejection = next(reversed(rejections.values()), None) if rejections else None
-        # The status rides as data too, so a caller can class it (an auth or access refusal is not an
-        # outage) without reading the message text.
-        status = rejection.get("status") if rejection and _http_rejection_detail(exc, rejection) else None
-        return tool_error(_mcp_call_failed_message(exc, rejection), **({"http_status": status} if status else {}))
+        # The final attempt's recorded status rides as data, whatever body shape the server sent (an
+        # opaque -32603 or a parsed JSON-RPC error), so a caller can class it (an auth or access refusal
+        # is not an outage) without reading the text; the text keeps the opaque-only detail rule.
+        status = rejection.get("status") if rejection else None
+        return tool_error(_mcp_call_failed_message(final, rejection), **({"http_status": status} if status else {}))
 
 
 @asynccontextmanager

@@ -149,8 +149,10 @@ def cache_host_file(path: Path, *, filename: str = "", mime_type: str = "", defa
         if cached.kind != "document":
             validate_inbound_media_size(size, media_type=cached.kind)
         shutil.copyfile(path, cached.path)  # keeps the 0600 mode the cached entry was created with
-    except BaseException:
+    except BaseException as exc:
         Path(cached.path).unlink(missing_ok=True)
+        if cached.kind == "image" and isinstance(exc, ValueError):
+            return None  # as cache_media_bytes does for an image that fails validation
         raise
     logger.info("[Telegram] Copied inbound %s from the local Bot API disk (%d bytes)", cached.kind, size)
     return cached

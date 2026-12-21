@@ -507,7 +507,8 @@ _PASSWORD_FORM_SCRIPT = """\
 # Emitted only when a password provider requires the passkey. The password script hands this the
 # request options ``/auth/password-login`` answered with; it runs the WebAuthn ceremony and
 # POSTs the assertion to ``/auth/webauthn/verify``, resolving to the landing URL (or the native
-# app's loopback). Secure contexts only (MDN): on any other origin it fails with an explanation.
+# app's loopback). Secure contexts only (MDN), and only where the browser exposes the WebAuthn
+# API: an app's built-in WebView does not, so the step explains which browser to use instead.
 _WEBAUTHN_FORM_SCRIPT = """\
 <script>
 (function () {
@@ -538,9 +539,15 @@ _WEBAUTHN_FORM_SCRIPT = """\
     };
   }
   window.hermesPasskeyStep = function (options) {
-    if (!window.PublicKeyCredential || !window.isSecureContext) {
+    if (!window.isSecureContext) {
       return Promise.reject(userError(
         'Passkeys need a secure connection. Open this Hermes at its https:// address.'));
+    }
+    if (!window.PublicKeyCredential) {
+      // An app's built-in browser (an Android WebView, for one) ships without the WebAuthn API.
+      return Promise.reject(userError(
+        "This browser cannot use passkeys (an app's built-in browser, for example). "
+        + 'Open this Hermes in Chrome, Edge, Firefox or Safari.'));
     }
     var pk = (options && options.publicKey) || {};
     var request = { challenge: b64urlToBytes(pk.challenge), rpId: pk.rpId,

@@ -733,7 +733,10 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
     def run():
         with _config_profile_scope(profile):
             previous = binaries.installed_engine(backend)
+            was_current = previous is None or binaries.installed_engine(backend, allow_outdated=False) is not None
             engine = _install_engine_job(job, backend)
+            if previous != engine or not was_current:
+                owed["restart"] = True
             drafts = _missing_drafts(engine.tag)
             if drafts:
                 before, owed["restart"] = owed["restart"], True  # the restart is what loads them
@@ -742,7 +745,7 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
                     owed["restart"] = before  # nothing new landed for a restart to load
             running = bootstrap.get_supervisor()
             serving = bootstrap.serving_engine()
-            stale = previous != engine or (serving is not None and serving.tag != engine.tag)
+            stale = previous != engine or not was_current or (serving is not None and serving.tag != engine.tag)
             if running is not None and (stale or owed["restart"]):
                 _step(job, "restarting", "Switching the running server to the pinned build"
                       if stale else "Restarting the local server")

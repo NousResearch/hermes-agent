@@ -4,12 +4,20 @@ Bodies are rebound onto server.py's globals at install time (see
 method_ctx.bind_module), so they reference server.py globals bare.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import contextlib
 
 from tui_gateway import user_device_sidecar
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # Installed by bind_module against the owning server namespace, not imported at runtime.
+    from collections.abc import Callable
+
+    _ok: Callable[[Any, dict], dict]
+    _err: Callable[..., dict]
+    _sess: Callable[[dict, Any], tuple[Any, Any]]
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -1461,7 +1469,7 @@ def _(rid, params: dict) -> dict:
     # on `_wait_agent` (up to 30 s) while a cold agent build is still in flight (#164776).
     if (session.get("agent") is None and session.get("agent_ready") is not None
             and not session.get("_compute_host_active")):
-        return _ok(rid, {"approvals": []})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        return _ok(rid, {"approvals": []})
     return _approval_reply(
         rid, "approvals", lambda a: a.list_gateway_approvals(session["session_key"]))
 
@@ -1492,6 +1500,19 @@ def _(rid, params: dict) -> dict:
         lambda a: a.resolve_gateway_approval(
             session["session_key"], params.get("choice", "deny"),
             resolve_all=params.get("all", False), request_id=params.get("request_id")))
+
+
+@method("approval.save_rule")
+def _(rid, params: dict) -> dict:
+    """Turn an expired approval's proposed rule into this profile's saved rule for next time. The
+    expired action stays refused: this writes the rule and nothing else."""
+    session, err = _sess(params, rid)
+    if err:
+        return err
+    if not isinstance(request_id := params.get("request_id"), str) or not request_id:
+        return _err(rid, 4006, "request_id required")
+    from approval.expired_rules import save_rule
+    return _ok(rid, save_rule(session["session_key"], request_id))
 
 
 # ── attachments ─────────────────────────────────────────────────────────────

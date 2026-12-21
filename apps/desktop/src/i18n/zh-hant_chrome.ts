@@ -597,6 +597,7 @@ export const zhHantChrome = {
     hideStripTab: title => `隱藏 ${title}`,
     lastTabKeptTitle: '保留最後一個分頁',
     resizePanes: '調整窗格大小',
+    closePane: '關閉窗格並保留分頁',
     lastTabKeptBody: '此區域至少需要一個可見分頁。請先顯示另一個分頁，或收合整個側邊欄。',
     toggleStripTab: title => `切換 ${title} 分頁`,
     minimize: '最小化',

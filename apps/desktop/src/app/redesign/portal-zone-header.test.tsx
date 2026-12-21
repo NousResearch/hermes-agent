@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
@@ -7,10 +7,19 @@ import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
-import { group, split } from '@/components/pane-shell/tree/model'
+import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
+import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $hiddenTreePanes, $layoutTree, $narrowViewport, $newSessionTabAction } from '@/components/pane-shell/tree/store'
+import {
+  $activeTreeGroup,
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  $newSessionTabAction,
+  moveTreePane,
+  registerPaneCloser
+} from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
@@ -28,6 +37,7 @@ import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail, newBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $connection } from '@/store/session'
+import { $sessionTiles, discardSessionTile } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
@@ -1173,6 +1183,73 @@ it('Simple mode: both panes of a split chat show their closeable tab; the window
   } finally {
     $layoutTree.set(null)
     disposeTile()
+    dispose()
+  }
+})
+
+it.each(['simple', 'advanced'] as const)('%s: closes split panes back to one stack without closing any chat', mode => {
+  stubMenuDomApis()
+  stubResizeObserver()
+  $shellChoice.set(true)
+  setInterfaceMode(mode)
+  const first = 'session-tile:first'
+  const second = 'session-tile:second'
+  const closeTab = vi.fn()
+  const dispose = registry.registerMany([
+    { area: 'panes', data: { placement: 'main', uncloseable: true }, id: 'workspace', render: () => null, title: 'Main' },
+    { area: 'panes', data: { placement: 'main' }, id: first, render: () => null, title: 'First' },
+    { area: 'panes', data: { placement: 'main' }, id: second, render: () => null, title: 'Second' }
+  ])
+  registerPaneCloser(first, closeTab)
+  registerPaneCloser(second, closeTab)
+  $sessionTiles.set([
+    { anchor: 'workspace', dir: 'right', runtimeId: 'live-1', storedSessionId: 'first' },
+    { anchor: first, dir: 'bottom', runtimeId: 'live-2', storedSessionId: 'second' }
+  ])
+  $layoutTree.set(group(['workspace', first, second], { id: 'main' }))
+  moveTreePane(first, { groupId: 'main', pos: 'right' })
+  moveTreePane(second, { groupId: findGroupOfPane($layoutTree.get()!, first)!.id, pos: 'bottom' })
+
+  try {
+    render(
+      <MemoryRouter>
+        <LayoutTreeRoot titlebar />
+      </MemoryRouter>
+    )
+    const buttons = () => screen.queryAllByRole('button', { name: en.zones.closePane })
+
+    expect(buttons()).toHaveLength(3)
+    // Close both dragged-out panes in Simple. In Engineer close main itself,
+    // then the resulting two-tab stack. The destination always keeps its chat.
+    const closeMain = mode === 'advanced'
+    fireEvent.click(buttons()[closeMain ? 0 : 1])
+    expect(buttons()).toHaveLength(2)
+    const stack = findGroupOfPane($layoutTree.get()!, first)!
+    expect(stack).toMatchObject({ active: closeMain ? first : 'workspace', panes: ['workspace', first] })
+    expect($activeTreeGroup.get()).toBe(stack.id)
+
+    fireEvent.click(buttons()[closeMain ? 0 : 1])
+    expect(buttons()).toHaveLength(0)
+    expect($layoutTree.get()).toMatchObject({
+      type: 'group',
+      active: closeMain ? second : 'workspace',
+      panes: ['workspace', first, second]
+    })
+    expect($sessionTiles.get()).toMatchObject([
+      { anchor: 'workspace', dir: 'center', runtimeId: 'live-1', storedSessionId: 'first' },
+      { anchor: 'workspace', dir: 'center', runtimeId: 'live-2', storedSessionId: 'second' }
+    ])
+    expect(closeTab).not.toHaveBeenCalled()
+    fireEvent.click(within(screen.getByRole('tab', { name: 'First' })).getByRole('button', { name: en.common.close }))
+    expect(closeTab).toHaveBeenCalledTimes(1)
+  } finally {
+    cleanup()
+    registerPaneCloser(first)
+    registerPaneCloser(second)
+    discardSessionTile('first')
+    discardSessionTile('second')
+    $activeTreeGroup.set(null)
+    $layoutTree.set(null)
     dispose()
   }
 })

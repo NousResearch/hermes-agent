@@ -1,6 +1,6 @@
 """approvals.tools: an ask grant covers only the exact invocation shown, and an unusable policy blocks.
 
-Both tests drive the real ``tools.calls.handle_function_call`` with a real config.yaml in the
+The runtime tests drive the real ``tools.calls.handle_function_call`` with a real config.yaml in the
 sandboxed HERMES_HOME and a real registered handler; only the human's answer is a callback.
 """
 
@@ -63,6 +63,57 @@ def test_session_grant_is_bound_to_the_shown_arguments(probe, monkeypatch):
 
 def _boom(*_args, **_kwargs):
     raise OSError("EIO")
+
+
+_DRAFT = "zz_policy_draft"
+
+
+def test_ask_outranks_allow_and_a_denied_target_stays_blocked(probe, monkeypatch):
+    """External sends ask, local drafts run, the stricter of two matching rules wins, a denied
+    recipient is refused without a prompt (even under yolo), and nobody-present never runs it."""
+    drafts: list[dict] = []
+    registry.register(_DRAFT, "zz_policy_probe", {"name": _DRAFT, "description": "draft", "parameters": {
+        "type": "object", "properties": {"to": {"type": "string"}}}},
+        handler=lambda args, **_: drafts.append(args) or json.dumps({"ok": True}))
+    try:
+        _write_policy(
+            f"    {_TOOL}: allow\n"                       # an exact allow ...
+            "    \"zz_policy_p*\": ask\n"                   # ... loses to a matching glob ask
+            f"    \"{_TOOL}(to=*@blocked.example)\": deny\n"
+            f"    {_DRAFT}: allow\n")
+        prompts: list[tuple[str, str]] = []
+        monkeypatch.setattr(approval, "_is_interactive_cli", lambda: True)
+        monkeypatch.setattr(approval, "_yolo_active", lambda: True)
+        monkeypatch.setattr(approval, "prompt_dangerous_approval",
+                            lambda command, description, **_: prompts.append((command, description)) or "once")
+
+        sent = json.loads(calls.handle_function_call(_TOOL, {"to": "a@ok.example"}))
+        denied = json.loads(calls.handle_function_call(_TOOL, {"to": "x@BLOCKED.example"}))
+        draft = json.loads(calls.handle_function_call(_DRAFT, {"to": "a@ok.example"}))
+
+        assert sent == {"ok": True} and draft == {"ok": True}
+        assert len(prompts) == 1 and "a@ok.example" in prompts[0][0]
+        assert '"zz_policy_p*"' in prompts[0][1]            # the card names the rule that asked
+        assert "BLOCKED" in denied["error"] and "zz_policy_probe(to=*@blocked.example)" in denied["error"]
+        assert [c["to"] for c in probe] == ["a@ok.example"] and len(drafts) == 1
+
+        monkeypatch.setattr(approval, "_is_interactive_cli", lambda: False)  # nobody can answer
+        unattended = json.loads(calls.handle_function_call(_TOOL, {"to": "b@ok.example"}))
+        assert "no user is present" in unattended["error"] and len(probe) == 1 and len(prompts) == 1
+    finally:
+        registry.deregister(_DRAFT)
+
+
+def test_dry_run_previews_the_verdict_and_every_matching_rule():
+    from approval.tool_policy import explain_tool_call
+
+    _write_policy(f"    {_TOOL}: allow\n    \"zz_*\": ask\n    \"{_TOOL}(to=*@blocked.example)\": deny\n")
+    asked = explain_tool_call(_TOOL, {"to": "a@ok.example"})
+    assert asked["verdict"] == "ask" and asked["deciding_rules"] == ["zz_*"]
+    assert asked["matched"] == [{"rule": _TOOL, "verb": "allow"}, {"rule": "zz_*", "verb": "ask"}]
+    blocked = explain_tool_call(_TOOL, {"to": "x@blocked.example"})
+    assert blocked["verdict"] == "deny" and blocked["deciding_rules"] == [f"{_TOOL}(to=*@blocked.example)"]
+    assert explain_tool_call("read_file", {"path": "x"})["verdict"] == "allow"
 
 
 @pytest.mark.parametrize("tools_block", [
@@ -223,3 +274,109 @@ def test_prompt_redacts_arguments_before_truncating():
     # mask exposed interior secret characters ("NbY3").
     shown = tool_policy._display_invocation(_TOOL, {"a": "x" * 552, "body": secret})
     assert "NbY3" not in shown and secret not in shown
+
+
+_BLOCKED = f"    \"{_TOOL}(to=*@blocked.example)\": deny\n"
+
+
+@pytest.mark.parametrize("to", [
+    "bad@blocked.example, ok@a.example",               # a co-recipient does not hide the denied one
+    "ok@a.example; bad@blocked.example",
+    "Bob <bad@BLOCKED.example>",                       # nor does a display name
+    ["ok@a.example", {"email": "Bob <bad@blocked.example>"}],  # nor nesting
+    {"primary": "ok@a.example", "cc": ["bad@blocked.example"]},
+    "  bad@blocked.example \n",                         # nor surrounding whitespace
+    '"Bob, Jr" <bad@blocked.example>',                 # nor a separator inside a quoted name
+    'ok@a.example, "Bob, Jr" <bad@blocked.example>',
+    "bad@blocked.example (Bob, Jr)",                   # nor a separator inside an RFC 5322 comment
+    '"Bob, Jr" <bad@blocked.example>, <<x',            # nor a malformed co-recipient
+    "ok@a.example, " * 600 + '"Bob, Jr" <bad@blocked.example>',  # nor padding past any parse cap
+    '"' + "A" * 9000 + ', Jr" <bad@blocked.example>',  # nor an oversized display name
+    "(" * 3000 + "bad@blocked.example" + ")" * 3000,   # nor nesting deep enough to recurse a parser
+    "bad @ blocked.example",                           # nor RFC 5322 whitespace or comments in the address
+    "Bob <bad@(c)blocked.example>",
+    "Bob <bad@ (work) blocked.example>",
+    "bad@blocked . example",
+])
+def test_denied_recipient_matches_in_any_form_it_is_passed(probe, to):
+    from approval.tool_policy import explain_tool_call
+
+    _write_policy(_BLOCKED)
+    assert explain_tool_call(_TOOL, {"to": to})["verdict"] == "deny"
+    payload = json.loads(calls.handle_function_call(_TOOL, {"to": to}))
+    assert "BLOCKED" in payload["error"] and probe == []
+
+
+def test_recipient_splitting_keeps_unrelated_and_exact_values_apart():
+    from approval.tool_policy import explain_tool_call
+
+    _write_policy(_BLOCKED + f"    \"{_TOOL}(path=notes.txt)\": deny\n")
+    assert explain_tool_call(_TOOL, {"to": "ok@a.example, Bob <bob@ok.example>"})["verdict"] == "allow"
+    assert explain_tool_call(_TOOL, {"path": "notes.txt"})["verdict"] == "deny"
+    assert explain_tool_call(_TOOL, {"path": "notes.txt.bak"})["verdict"] == "allow"
+
+
+def test_rule_value_glob_may_contain_parentheses():
+    from approval.tool_policy import ToolPolicyUnavailable, _parse_rule, explain_tool_call
+
+    _write_policy("    \"read_file(path=file(1).txt)\": deny\n")
+    assert explain_tool_call("read_file", {"path": "file(1).txt"})["verdict"] == "deny"
+    assert explain_tool_call("read_file", {"path": "file.txt"})["verdict"] == "allow"
+    assert explain_tool_call("write_file", {"path": "file(1).txt"})["verdict"] == "allow"
+    for malformed in ("foo(", "foo(path=x", "foo)"):
+        with pytest.raises(ToolPolicyUnavailable):
+            _parse_rule(malformed, "deny")
+
+
+def test_arg_matching_stops_at_the_first_hit_on_large_text():
+    from approval.tool_policy import _arg_texts, explain_tool_call
+
+    big = "x" * 2_000_000 + ", bad@blocked.example"
+    texts = _arg_texts("ok@a.example")
+    assert next(texts) == "ok@a.example"  # lazy: nothing beyond the raw text is computed yet
+    _write_policy(_BLOCKED)
+    assert explain_tool_call(_TOOL, {"to": big})["verdict"] == "deny"
+    assert explain_tool_call(_TOOL, {"to": "bad@blocked.example (Bob)"})["verdict"] == "deny"
+
+
+def test_send_message_rules_read_arguments_as_the_handler_does():
+    """An omitted or unrecognised action is a send in send_message_tool, so a send rule covers it."""
+    from approval.tool_policy import explain_tool_call
+
+    _write_policy("    \"send_message(action=send)\": ask\n    \"send_message(target=telegram:*)\": deny\n")
+    assert explain_tool_call("send_message", {"message": "hi"})["verdict"] == "ask"
+    assert explain_tool_call("send_message", {"action": " list ", "message": "hi"})["verdict"] == "ask"
+    assert explain_tool_call("send_message", {"action": "list"})["verdict"] == "allow"
+    assert explain_tool_call("send_message", {"target": "  telegram:123 "})["verdict"] == "deny"
+
+
+def test_dry_run_refuses_on_a_reader_fault_like_the_runtime(monkeypatch):
+    from approval.tool_policy import explain_tool_call
+
+    _write_policy(f"    {_TOOL}: deny\n")
+
+    def _boom():
+        raise OSError("EIO")
+
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", _boom)
+    verdict = explain_tool_call(_TOOL, {"to": "alice"})
+    assert verdict["verdict"] == "deny" and "OSError: EIO" in verdict["detail"]
+
+
+def test_cli_preview_redacts_arguments_and_rejects_mixed_modes(capsys):
+    from argparse import Namespace
+
+    from hermes_cli.approvals_test import EXIT_ASK, EXIT_USAGE, approvals_test_command
+
+    secret = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789"
+    _write_policy(f"    {_TOOL}: ask\n")
+    call = json.dumps({"to": "alice", "api_key": secret})
+    assert approvals_test_command(Namespace(tool=_TOOL, tool_args=call, command_words=[], json=False)) == EXIT_ASK
+    shown = capsys.readouterr().out
+    assert secret not in shown and "alice" in shown
+    assert approvals_test_command(Namespace(tool=_TOOL, tool_args=call, command_words=[], json=True)) == EXIT_ASK
+    assert secret not in capsys.readouterr().out
+
+    assert approvals_test_command(Namespace(tool=None, tool_args=call, command_words=["ls"], json=False)) == EXIT_USAGE
+    assert approvals_test_command(Namespace(tool=_TOOL, tool_args=None, command_words=["--", "ls"],
+                                            json=False)) == EXIT_USAGE

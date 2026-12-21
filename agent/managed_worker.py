@@ -171,9 +171,10 @@ class WorkerChannel:
 ACTIVITY_FRAME_SECONDS = 30
 ACTIVITY_FRAME = {'type': 'activity'}
 # The approval card fields a worker forwards and its owner admits (gateway/session_managed_worker.py):
-# one set, so a field the gate adds (``boundary``) is never stripped on one side and refused on the other.
+# one set, so a field the gate adds (``runs_on``, ``boundary``, ``why``, the connector ``effect``) is never
+# stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
-                                   'smart_denied', 'edit', 'runs_on', 'boundary'})
+                                   'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect'})
 
 
 def activity_interval(wedge_timeout):

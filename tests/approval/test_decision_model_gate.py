@@ -211,7 +211,8 @@ def test_enforce_a_prompt_band_verdict_asks_even_over_a_session_grant(monkeypatc
     assert len(asks) == 1
     assert asks[0]["pattern_key"] == "recursive delete"
     assert asks[0]["pattern_keys"] == ["recursive delete"]
-    assert HIGH in asks[0]["description"]
+    assert asks[0]["description"] == "recursive delete"
+    assert HIGH in asks[0]["model_reason"]
     # The model forced this prompt: the guardian LLM is skipped, a person answers.
     assert asks[0]["smart"] is False
 
@@ -278,7 +279,8 @@ def test_an_unflagged_prompt_band_verdict_asks_under_the_model_key(monkeypatch, 
     assert len(asks) == 1
     assert asks[0]["pattern_key"] == "decision_model"
     assert asks[0]["pattern_keys"] == ["decision_model"]
-    assert HIGH in asks[0]["description"]
+    assert asks[0]["description"] == "decision model asked for a human"
+    assert HIGH in asks[0]["model_reason"]
 
 
 def test_an_answer_on_the_model_key_covers_one_run_and_persists_nothing(monkeypatch, tmp_path):

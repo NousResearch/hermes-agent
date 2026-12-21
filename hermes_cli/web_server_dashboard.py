@@ -254,6 +254,11 @@ def mount_spa(application: FastAPI):
             for attr in ('href="/assets/', 'src="/assets/', 'href="/favicon.ico"', 'href="/fonts/',
                          'href="/ds-assets/', 'src="/ds-assets/'):
                 html = html.replace(attr, attr.replace('"/', f'"{prefix}/', 1))
+        if surface == "webapp" and "/" in request.url.path.lstrip("/"):
+            # Desktop builds with Vite base './'. On a nested SPA fallback such as
+            # /webapp/ the browser would request /webapp/assets/* and get HTML.
+            # Anchor the entry links at the listener mount, not the client route.
+            html = html.replace('src="./', f'src="{prefix}/').replace('href="./', f'href="{prefix}/')
         theme_bootstrap = _render_active_theme_bootstrap_css()
         if theme_bootstrap:
             html = html.replace("</head>", f"{theme_bootstrap}</head>", 1)

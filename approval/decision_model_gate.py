@@ -485,3 +485,28 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
         logger.warning("Decision model step failed (%s: %s); the existing gate applies",
                        type(exc).__name__, exc, exc_info=True)
         return None, "", False
+
+# The synthetic pattern key of a prompt the decision model forced on a command no pattern class
+# flagged. It is one-run only in _ask_human: nothing persists under it.
+_DECISION_MODEL_KEY = "decision_model"
+
+
+def _model_forced_prompt(findings: list[tuple[str, str]], session_key: str, ask, model_reason: str):
+    """The gate result of a model-forced prompt, or None when the normal gate should run.
+
+    The model asked for a person even though an earlier answer may cover every finding: the answer
+    stands only when it is the model's own key, never for a command it flagged, so a flagged
+    command re-shows its findings and an unflagged one asks on the model's own key.
+    """
+    from approval.gate import _approval_scope  # health: allow PLC0415 -- the gate owns the scope ledger
+
+    if findings:
+        keys = [key for key, _ in findings]
+        description = "; ".join(text for _, text in findings)
+        # model_reason must ride the ask's keyword, not the description: _ask_human appends the reason
+        # to what a person reads, so an appended copy here would reach the card twice.
+        return ask(keys, description, by_model=True, model_reason=model_reason)
+    if _approval_scope(session_key, _DECISION_MODEL_KEY) is None:
+        return ask([_DECISION_MODEL_KEY], "decision model asked for a human",
+                    by_model=True, model_reason=model_reason)
+    return None

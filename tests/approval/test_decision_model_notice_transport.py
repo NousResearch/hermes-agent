@@ -17,6 +17,7 @@ import pytest
 
 from approval import context as approval_context
 from approval import decision_model, decision_model_notify, gate
+from approval import notices
 from gateway.config import Platform
 from gateway.session import SessionSource
 
@@ -38,10 +39,10 @@ def _quiet_bootstrap(monkeypatch):
 @pytest.fixture(autouse=True)
 def _clean_registries():
     gate.clear_session(SESSION)
-    gate.unregister_gateway_notice(SESSION)
+    notices.unregister_gateway_notice(SESSION)
     yield
     gate.clear_session(SESSION)
-    gate.unregister_gateway_notice(SESSION)
+    notices.unregister_gateway_notice(SESSION)
 
 
 # ── the registry ────────────────────────────────────────────────────────────────────────────────
@@ -49,29 +50,29 @@ def _clean_registries():
 
 def test_register_lookup_and_unregister():
     callback = MagicMock()
-    assert gate._gateway_notice_cb(SESSION) is None
+    assert notices._gateway_notice_cb(SESSION) is None
 
-    gate.register_gateway_notice(SESSION, callback)
+    notices.register_gateway_notice(SESSION, callback)
 
-    assert gate._gateway_notice_cb(SESSION) is callback
-    gate.unregister_gateway_notice(SESSION)
-    assert gate._gateway_notice_cb(SESSION) is None
+    assert notices._gateway_notice_cb(SESSION) is callback
+    notices.unregister_gateway_notice(SESSION)
+    assert notices._gateway_notice_cb(SESSION) is None
 
 
 def test_clear_session_drops_the_notice_callback():
-    gate.register_gateway_notice(SESSION, MagicMock())
+    notices.register_gateway_notice(SESSION, MagicMock())
 
     gate.clear_session(SESSION)
 
-    assert gate._gateway_notice_cb(SESSION) is None
+    assert notices._gateway_notice_cb(SESSION) is None
 
 
 def test_the_notice_registry_is_separate_from_the_approval_registry():
     notice, approval = MagicMock(), MagicMock()
-    gate.register_gateway_notice(SESSION, notice)
+    notices.register_gateway_notice(SESSION, notice)
     gate.register_gateway_notify(SESSION, approval)
     try:
-        assert gate._gateway_notice_cb(SESSION) is notice
+        assert notices._gateway_notice_cb(SESSION) is notice
         assert gate._gateway_notify_cb(SESSION) is approval
     finally:
         gate.unregister_gateway_notify(SESSION)
@@ -82,7 +83,7 @@ def test_the_notice_registry_is_separate_from_the_approval_registry():
 
 def test_deliver_forwards_the_exact_text():
     sent: list[str] = []
-    gate.register_gateway_notice(SESSION, sent.append)
+    notices.register_gateway_notice(SESSION, sent.append)
 
     assert decision_model_notify.deliver(SESSION, "line one\nline two") is True
     assert sent == ["line one\nline two"]
@@ -96,7 +97,7 @@ def test_a_raising_callback_is_swallowed():
     def boom(_text):
         raise RuntimeError("the chat is gone")
 
-    gate.register_gateway_notice(SESSION, boom)
+    notices.register_gateway_notice(SESSION, boom)
 
     assert decision_model_notify.deliver(SESSION, "anything") is False
 
@@ -117,7 +118,7 @@ def test_the_gate_is_unaffected_by_a_raising_notice_callback(monkeypatch):
         "gate": 0.05, "rules": {"rule_0": 0.12}, "latency_ms": 1, "model": "stub-model",
         "policy_sha256": decision_model.policy_digest(config["decision_model"]["policy"])})
     token = approval_context.set_current_session_key(SESSION)
-    gate.register_gateway_notice(SESSION, lambda _text: (_ for _ in ()).throw(RuntimeError("gone")))
+    notices.register_gateway_notice(SESSION, lambda _text: (_ for _ in ()).throw(RuntimeError("gone")))
     try:
         result = gate.check_all_command_guards(
             "rm -rf build", "local", approval_callback=MagicMock(return_value="deny"))
@@ -254,7 +255,7 @@ def test_the_cli_branch_registers_its_printer_for_the_session(monkeypatch):
     monkeypatch.setitem(sys.modules, "cli", SimpleNamespace(
         _cprint=printed.append, _DIM="", _RST=""))
 
-    gate._register_cli_notice(_cli_surface()._gate_notice, SESSION)
+    notices._register_cli_notice(_cli_surface()._gate_notice, SESSION)
 
     assert decision_model_notify.deliver(SESSION, "the decision model has not answered") is True
     assert printed and "has not answered" in printed[0]
@@ -265,6 +266,6 @@ def test_a_callback_that_owns_no_printer_registers_nothing():
         def approval(self, _data):
             return "deny"
 
-    gate._register_cli_notice(Surface().approval, SESSION)
+    notices._register_cli_notice(Surface().approval, SESSION)
 
-    assert gate._gateway_notice_cb(SESSION) is None
+    assert notices._gateway_notice_cb(SESSION) is None

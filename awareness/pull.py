@@ -335,13 +335,21 @@ def event_revision(item: Mapping[str, Any], item_id: Optional[str], moved_out_of
     start = path_get(item, ("start", "dateTime")) or path_get(item, ("start", "date"))
     original = path_get(item, ("originalStartTime", "dateTime")) or path_get(item, ("originalStartTime", "date"))
     series = item.get("recurringEventId")
-    return EventRevision(event_id=event_id, start=start if isinstance(start, str) else "",
+    return EventRevision(own=_ownership(item), event_id=event_id, start=start if isinstance(start, str) else "",
                          series=series if isinstance(series, str) else "",
                          recurring=bool(item.get("recurrence")) and not series,
                          original_start=original if isinstance(original, str) else "",
                          updated=str(item.get("updated") or ""), cancelled=item.get("status") == "cancelled",
                          item_id=item_id, moved_out_of=moved_out_of if item_id else "",
                          cancelled_within=cancelled_within if item_id else "")
+
+
+def _ownership(item: Mapping[str, Any]) -> Optional[bool]:
+    """Whether the user organizes the event, as the item says: True (its organizer or creator is the
+    user), False (it names another), None (it says nothing, as a cancellation stub may not)."""
+    if path_get(item, ("organizer", "self")) is True or path_get(item, ("creator", "self")) is True:
+        return True
+    return False if isinstance(item.get("organizer"), Mapping) or isinstance(item.get("creator"), Mapping) else None
 
 
 def detail_arguments(definition: WatcherDefinition, item_id: str) -> dict[str, Any]:

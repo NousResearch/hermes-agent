@@ -17,6 +17,7 @@ from . import (
     profiles_vault_complete_foreign_subagents,
     projects_pets,
     prompt_voice,
+    provider_auth,
     server_requests,
     sessions,
     tools_commands,

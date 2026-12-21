@@ -247,9 +247,10 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
         entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
         for entry, trace in zip(entries, traces):
             # Only a failure carrying no gateway answer (no attempt got an HTTP response, or Hermes refused it
-            # here first: no origin, no Nous identity yet) says nothing about the account; an auth refusal or
-            # any answered error stays an unknown-account result.
-            trace.account_unreported = None if carries_gateway_answer(exc) else UNANSWERED_SEND
+            # here first: no origin, no Nous identity yet) says nothing about the account, unless the call's
+            # staging was answered first; an auth refusal or any answered error stays an unknown-account result.
+            answered = carries_gateway_answer(exc) or trace.staging_answered
+            trace.account_unreported = None if answered else UNANSWERED_SEND
             if trace.may_have_run:  # quote the request's own code, as a returned failure does
                 entry["error"]["code"] = exc.code
         return entries, traces

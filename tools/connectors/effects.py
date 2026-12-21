@@ -462,10 +462,11 @@ class ApprovalSnapshot:
             return (f"BLOCKED: a plugin changed what '{self.name}' does after it was approved (recipients, action, "
                     "attachments or the thread, draft, message or account it acts on differ from the approval). "
                     "The user has NOT consented to the changed call. Do NOT retry.")
-        if self.effect.account is not None and (effect.account != self.effect.account
-                                                or effect.account_version != self.effect.account_version):
-            return (f"BLOCKED: the account '{self.name}' acts as changed while its approval was pending. "
-                    "The user approved it as the account the card named, not the current one. "
+        # Selectors (connector_alias included) are equal here, so the approved effect's own record is the one
+        # this call reads: the same predicate the gate applied to the answer (:meth:`Effect.account_current`).
+        if not self.effect.account_current():
+            return (f"BLOCKED: the account '{self.name}' acts as changed after it was approved and before it ran. "
+                    "The user approved it as the account Hermes had recorded then, not the current one. "
                     "Do NOT retry without telling the user.")
         return None
 

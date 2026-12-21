@@ -435,7 +435,11 @@ def test_a_current_answer_keeps_its_grant_keyed_by_account_name_not_record(answe
     _remember(_SEND, {}, "a@example.com")
     before = _effect()
     assert _ask(_SEND, _ANA, answer, cards) is None
-    assert approval.is_approved(SESSION, _grant_key())
+    key = _grant_key()
+    assert approval.is_approved(SESSION, key)
+    # The tier is kept: Always covers another session and the saved allowlist; Allow this session does not.
+    assert approval.is_approved("another-session", key) is (answer == "always")
+    assert approval.permanently_covers([key]) is (answer == "always")
     _reset_same_name()
     after = _effect()
     assert after.account_version != before.account_version and after.fingerprint() == before.fingerprint()
@@ -490,7 +494,7 @@ def test_dispatch_refuses_a_snapshot_whose_account_record_changed(change):
     snapshot = effects.ApprovalSnapshot.capture(_SEND, _ANA, _effect())
     assert snapshot.changed_by(dict(_ANA)) is None
     change()
-    assert "changed while its approval was pending" in (snapshot.changed_by(dict(_ANA)) or "")
+    assert "changed after it was approved and before it ran" in (snapshot.changed_by(dict(_ANA)) or "")
 
 
 @pytest.mark.parametrize("change", ["rename_account", "delete_account"])
@@ -671,7 +675,7 @@ def test_an_account_change_after_approval_before_dispatch_is_refused(monkeypatch
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
                                          lambda final: effects.forget_accounts(["outlook"]))
-    assert "changed while its approval was pending" in result and ran == []
+    assert "changed after it was approved and before it ran" in result and ran == []
 
 
 def test_a_call_nobody_approved_is_not_refused_as_changed_after_approval(monkeypatch):
@@ -784,7 +788,7 @@ def test_the_agent_loop_refuses_an_approved_call_whose_account_changed_before_di
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: effects.forget_accounts(["outlook"]),
                                           middleware=middleware)
-    assert "changed while its approval was pending" in result and ran == []
+    assert "changed after it was approved and before it ran" in result and ran == []
 
 
 @pytest.mark.parametrize(("run", "middleware"), [(_sequential, False), (_invoke, True)])
@@ -792,3 +796,44 @@ def test_the_agent_loop_runs_an_approved_call_whose_body_alone_changed(monkeypat
     result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: args.update(body="signed"),
                                           middleware=middleware)
     assert "changed what" not in result and ran == [{**_ANA_OUTLOOK, "body": "signed"}]
+
+
+def _failing(exc):
+    def execute(client, planned, task_id):
+        raise exc
+    return execute
+
+
+def _answering(**result):
+    return lambda client, planned, task_id: [{"data": None, "error": None, **result} for _ in planned]
+
+
+@pytest.mark.parametrize(("execute", "card_holds"), [
+    # No gateway answer at all: nothing is known about the account, so the open card stands.
+    (lambda E: _failing(E.ToolGatewayError("connect timeout", code="TRANSPORT_ERROR", retryable=True)), True),
+    (lambda E: _answering(data={"id": "m1"}, account="a@example.com"), True),
+    # Sign-in refused (even mislabelled as transport): the identity is in doubt and is not kept.
+    (lambda E: _failing(E.GatewayAuthError("expired", code="HTTP_401", status=401)), False),
+    (lambda E: _failing(E.GatewayAuthError("expired", code="TRANSPORT_ERROR", status=401)), False),
+    # Answered without an account, or a failure the transport cannot classify: conservative refusal.
+    (lambda E: _failing(E.ToolGatewayError("bad gateway", code="HTTP_502", status=502, retryable=True)), False),
+    (lambda E: _failing(RuntimeError("boom")), False),
+    (lambda E: _answering(data={"id": "m1"}), False),
+    (lambda E: _answering(error={"code": "CONNECTION_EXPIRED", "message": "reconnect"}), False),
+    (lambda E: _answering(data={"id": "m1"}, account="b@example.com"), False),
+], ids=["transport-silent", "same-account", "auth-401", "auth-labelled-transport", "http-502", "unexpected",
+        "no-account-success", "connection-expired", "other-account"])
+def test_a_concurrent_dispatch_voids_an_open_card_only_when_it_says_something(monkeypatch, execute, card_holds):
+    from tools.connectors import dispatch
+    from tools.connectors.gateway import bridge, errors
+
+    monkeypatch.setattr(bridge, "connectors_available", lambda: True)
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: object())
+    monkeypatch.setattr(bridge, "execute_with_files", execute(errors))
+    _remember(_SEND, {}, "a@example.com")
+    card = _effect()
+    out = json.loads(dispatch.dispatch_connector_call(_SEND, {"to": "ben@example.com"}, "sibling"))
+    assert set(out) <= {"response", "error", "account"}  # the transport marker never reaches the model
+    assert card.account_current() is card_holds and (card.stale_answer() is None) is card_holds
+    snapshot = effects.ApprovalSnapshot.capture(_SEND, _ANA, card)
+    assert (snapshot.changed_by(dict(_ANA)) is None) is card_holds

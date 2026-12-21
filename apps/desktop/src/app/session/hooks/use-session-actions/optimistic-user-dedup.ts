@@ -157,25 +157,110 @@ export function optimisticUserAlreadyRepresented(
 
 /**
  * Whether a committed user row already represents an optimistic `user-*` prompt.
- * #122079: the tolerant text/attachment arms stay inside the identity gate so a
- * rowId-bearing optimistic row is never swallowed by a committed row it provably
- * is not; matching `submissionId` pairs the same send even when stored text differs.
+ * #122079: the tolerant text/attachment arms stay inside the identity gate so an
+ * optimistic row is never swallowed by a committed row with a conflicting rowId
+ * or submissionId; matching `submissionId` pairs the same send even when stored
+ * text differs.
  */
 export function optimisticUserMatchesCommitted(message: ChatMessage, candidate: ChatMessage): boolean {
   return (
-    !conflictingTranscriptIdentity(message, candidate) &&
+    !conflictingPromptIdentity(message, candidate) &&
     (heldSubmissionIds(candidate).some(id => message.id === `user-${id}`) ||
       textWithoutReferenceLines(chatMessageText(candidate)) === textWithoutReferenceLines(chatMessageText(message)) ||
       sameAttachmentTurn(candidate, message))
   )
 }
 
+const USER_ID_PREFIX = 'user-'
+
 function isOptimisticUserMessage(message: ChatMessage): boolean {
-  return message.role === 'user' && message.id.startsWith('user-')
+  return message.role === 'user' && message.id.startsWith(USER_ID_PREFIX)
 }
 
 const isSubmittedOptimisticUser = (message: ChatMessage): boolean =>
   isOptimisticUserMessage(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
+
+const optimisticSubmissionId = (message: ChatMessage): null | string => {
+  if (!isSubmittedOptimisticUser(message)) {
+    return null
+  }
+
+  const suffix = message.id.slice(USER_ID_PREFIX.length)
+
+  return suffix.trim().length > 0 ? suffix : null
+}
+
+/**
+ * True when both prompts carry non-empty submission ids with no id in common.
+ * An optimistic `user-<id>` row supplies its suffix only against a counterpart
+ * carrying explicit submission metadata, keeping legacy text fallback intact
+ * when neither side carries a stored `submissionId`.
+ */
+export function conflictingPromptSubmission(a: ChatMessage, b: ChatMessage): boolean {
+  const aHeld = heldSubmissionIds(a).filter(id => id.trim().length > 0)
+  const bHeld = heldSubmissionIds(b).filter(id => id.trim().length > 0)
+
+  if (aHeld.length > 0 && bHeld.length > 0) {
+    return !aHeld.some(id => bHeld.includes(id))
+  }
+
+  const aOpt = aHeld.length === 0 ? optimisticSubmissionId(a) : null
+  const bOpt = bHeld.length === 0 ? optimisticSubmissionId(b) : null
+
+  if (aOpt && bHeld.length > 0) {
+    return !bHeld.includes(aOpt)
+  }
+
+  if (bOpt && aHeld.length > 0) {
+    return !aHeld.includes(bOpt)
+  }
+
+  return false
+}
+
+export const conflictingPromptIdentity = (a: ChatMessage, b: ChatMessage): boolean =>
+  conflictingTranscriptIdentity(a, b) || conflictingPromptSubmission(a, b)
+
+function precedingPrompt(messages: ChatMessage[], index: number): ChatMessage | undefined {
+  for (let at = index - 1; at >= 0; at -= 1) {
+    if (isPromptMessage(messages[at])) {
+      return messages[at]
+    }
+  }
+
+  return undefined
+}
+
+export const hasPriorPrompt = (messages: ChatMessage[], index: number): boolean =>
+  precedingPrompt(messages, index) !== undefined
+
+/** True when two rows conflict by durable identity, submissionId, or (for assistant rows) their enclosing prompts' submissionIds. */
+export function conflictingTurnRow(
+  localMessages: ChatMessage[],
+  localIndex: number,
+  authoritativeMessages: ChatMessage[],
+  authoritativeIndex: number
+): boolean {
+  const local = localMessages[localIndex]
+  const authoritative = authoritativeMessages[authoritativeIndex]
+
+  if (!local || !authoritative) {
+    return false
+  }
+
+  if (conflictingPromptIdentity(local, authoritative)) {
+    return true
+  }
+
+  if (local.role !== 'assistant' || authoritative.role !== 'assistant') {
+    return false
+  }
+
+  const localPrompt = precedingPrompt(localMessages, localIndex)
+  const authoritativePrompt = precedingPrompt(authoritativeMessages, authoritativeIndex)
+
+  return Boolean(localPrompt && authoritativePrompt && conflictingPromptSubmission(localPrompt, authoritativePrompt))
+}
 
 const isCommittedUserPrompt = (message: ChatMessage): boolean =>
   isPromptMessage(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
@@ -191,7 +276,7 @@ export function optimisticUserMatchesSubmission(message: ChatMessage, candidate:
     isSubmittedOptimisticUser(message) &&
     candidate.id !== message.id &&
     isCommittedUserPrompt(candidate) &&
-    !conflictingTranscriptIdentity(message, candidate) &&
+    !conflictingPromptIdentity(message, candidate) &&
     heldSubmissionIds(candidate).some(id => message.id === `user-${id}`)
   )
 }

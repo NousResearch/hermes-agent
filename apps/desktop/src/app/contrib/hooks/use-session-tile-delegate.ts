@@ -60,7 +60,11 @@ import { singleFlightSessionResume } from '../../session/hooks/use-prompt-action
 import { markSessionRecentlyInterrupted, withSessionNotFoundResume } from '../../session/hooks/use-prompt-actions/utils'
 import type { useSessionActions } from '../../session/hooks/use-session-actions'
 import { conflictingToolOnlyTurn, mergeToolOnlyTurn } from '../../session/hooks/use-session-actions/committed-reply'
-import { optimisticUserMatchesSubmission } from '../../session/hooks/use-session-actions/optimistic-user-dedup'
+import {
+  conflictingPromptIdentity,
+  hasPriorPrompt,
+  optimisticUserMatchesSubmission
+} from '../../session/hooks/use-session-actions/optimistic-user-dedup'
 import {
   graftTranscriptPage,
   rereadPageAfterResumeBarrier
@@ -144,7 +148,7 @@ function mergeUnanchoredTileStream(
   }
 
   const matches = persisted.flatMap(message => {
-    const row = mergeToolOnlyTurn(stream, message)
+    const row = mergeToolOnlyTurn(stream, message, { storedTruncated: true })
 
     return row ? [{ id: message.id, row }] : []
   })
@@ -207,7 +211,10 @@ function mergeTileTranscript(
 
   if (user && anchor < 0) {
     const matches = persisted.filter(
-      message => message.role === 'user' && chatMessageText(message) === chatMessageText(user)
+      message =>
+        message.role === 'user' &&
+        !conflictingPromptIdentity(user, message) &&
+        chatMessageText(message) === chatMessageText(user)
     )
 
     anchor = matches.length === 1 ? persisted.indexOf(matches[0]) : -1
@@ -229,9 +236,12 @@ function mergeTileTranscript(
     return mergeUnanchoredTileStream(merged, persisted, stream)
   }
 
+  const counterpartIndex = persisted.indexOf(counterpart)
   const localText = chatMessageText(stream)
   const storedText = chatMessageText(counterpart)
-  const toolMerged = mergeToolOnlyTurn(stream, counterpart)
+  const toolMerged = mergeToolOnlyTurn(stream, counterpart, {
+    storedTruncated: anchor < 0 && !hasPriorPrompt(persisted, counterpartIndex)
+  })
 
   if (
     !toolMerged &&
@@ -249,7 +259,7 @@ function mergeTileTranscript(
       ? { ...reconcileResumeMessages([counterpart], [stream])[0], id: stream.id }
       : stream)
 
-  return merged.map((message, index) => (index === persisted.indexOf(counterpart) ? reply : message))
+  return merged.map((message, index) => (index === counterpartIndex ? reply : message))
 }
 
 interface SessionTileDelegateParams {

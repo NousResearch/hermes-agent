@@ -70,15 +70,18 @@ import { fenceRuntimeSnapshotPatch, sessionInfoStatePatch } from '../use-message
 
 import {
   committedReplyCovers,
-  coversCommittedTools,
   isStrictAnswerTextExtension,
   lastFoldedResponseText,
   livePlaceOnCommittedPage,
+  mergeAuthoritativeToolOnlyRow,
   mergeExistingToolOnlyRow,
-  replyAfterLastTool
+  replyAfterLastTool,
+  streamedAnswerHoldsCommittedText
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
+  conflictingTurnRow,
+  hasPriorPrompt,
   isGatewaySystemMarker,
   isIgnoredPendingCandidate,
   isInflightUserAlreadyPersisted,
@@ -92,11 +95,7 @@ import {
   userRepresentedOnPage,
   withoutDuplicateOptimisticUsers
 } from './optimistic-user-dedup'
-import {
-  acknowledgedTranscriptBoundary,
-  conflictingTranscriptIdentity,
-  transcriptRowIds
-} from './pending-turn-identity'
+import { acknowledgedTranscriptBoundary, transcriptRowIds } from './pending-turn-identity'
 import { withoutStoredPluginCards } from './plugin-card-overlay'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
 import { publishSessionUsage } from './session-usage'
@@ -237,13 +236,16 @@ export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMes
 
   const nextRoleCounts = new Map<string, number>()
 
-  return nextMessages.map(message => {
+  return nextMessages.map((message, nextIndex) => {
     const ordinal = nextRoleCounts.get(message.role) ?? 0
     nextRoleCounts.set(message.role, ordinal + 1)
 
     const previous = previousByRoleOrdinal.get(`${message.role}:${ordinal}`)
 
-    if (!previous || conflictingTranscriptIdentity(previous, message)) {
+    if (
+      !previous ||
+      conflictingTurnRow(previousMessages, previousMessages.indexOf(previous), nextMessages, nextIndex)
+    ) {
       return message
     }
 
@@ -259,9 +261,13 @@ export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMes
     // instead of painting the shell — otherwise the reply vanishes until
     // restart. Guarded to the same reply further along (see
     // localPendingSupersedes) so a different turn at the same ordinal cannot
-    // hijack the slot.
-    if (localPendingSupersedes(previous, message)) {
-      return withAuthoritativeTurnState(previous, message)
+    // hijack the slot. When a prose-less tool-only fold is a superset or holds
+    // newer results, merge completed results from either side while keeping the
+    // authoritative row's identity and liveness.
+    const mergedPending = reconcilePendingAssistant(previous, message, !hasPriorPrompt(nextMessages, nextIndex))
+
+    if (mergedPending) {
+      return mergedPending
     }
 
     // Empty prose carries no identity: an empty-text cached assistant and an
@@ -374,48 +380,6 @@ const hasStreamedContent = (message: ChatMessage): boolean =>
   chatMessageText(message).trim().length > 0 || hasStructuralParts(message)
 
 /**
- * #80151: the store's flat projection and the streamed parts join the same
- * segments with different separators (blank lines around folded tool rounds,
- * reference lines), so byte-prefix pairing misses the same turn. Compare the
- * answer text with reference lines stripped and separators folded away.
- */
-const foldAnswerTextForCompare = (text: string): string => textWithoutReferenceLines(text).replace(/\s+/g, '')
-
-/**
- * #80151: may a still-pending local stream claim a COMMITTED row whose answer
- * text the stream provably holds? With the turn proven by shared tool-call
- * ids (call ids are unique to the turn), the committed text is the mid-turn
- * segment the store flushed — it must be one of the stream's own folded text
- * segments, or a prefix of one (a mid-segment flush). Without that proof the
- * whole folded answer must strictly extend the committed text, mirroring the
- * live-shell prefix rule. An empty-text committed row without identified tool
- * calls is never claimable here: empty prose alone carries no identity
- * (#114543), whereas a prose-less tool-only fold whose tool calls all stream
- * locally belongs to this running turn; the settled-final shell case is
- * preserveLocalPendingTurnMessages' own rule (#123047).
- */
-const streamedAnswerHoldsCommittedText = (local: ChatMessage, authoritative: ChatMessage): boolean => {
-  const foldedAuthoritative = foldAnswerTextForCompare(chatMessageText(authoritative))
-
-  if (coversCommittedTools(local, authoritative, !foldedAuthoritative.length)) {
-    return (
-      !foldedAuthoritative.length ||
-      local.parts.some(
-        part => part.type === 'text' && foldAnswerTextForCompare(part.text).startsWith(foldedAuthoritative)
-      )
-    )
-  }
-
-  if (!foldedAuthoritative.length) {
-    return false
-  }
-
-  const foldedLocal = foldAnswerTextForCompare(chatMessageText(local))
-
-  return foldedLocal.length > foldedAuthoritative.length && foldedLocal.startsWith(foldedAuthoritative)
-}
-
-/**
  * May the cached local row stand in for this authoritative assistant?
  *
  * Only for a live projection of the SAME reply that the local copy is further
@@ -493,8 +457,32 @@ const settledReplyOverEmptyShell = (local: ChatMessage, authoritative: ChatMessa
  * the turn is still running and on durable row identity — so a settled shell
  * must not repaint the reply as perpetually streaming.
  */
-const withAuthoritativeTurnState = (local: ChatMessage, authoritative: ChatMessage): ChatMessage =>
-  carryRowIdentity({ ...local, pending: authoritative.pending === true }, authoritative)
+const withAuthoritativeTurnState = (
+  local: ChatMessage,
+  authoritative: ChatMessage,
+  storedTruncated = false
+): ChatMessage =>
+  carryRowIdentity(
+    { ...mergeExistingToolOnlyRow(local, authoritative, { storedTruncated }), pending: authoritative.pending === true },
+    authoritative
+  )
+
+const reconcilePendingAssistant = (
+  local: ChatMessage,
+  authoritative: ChatMessage,
+  storedTruncated: boolean,
+  allowSettledShell = false
+): ChatMessage | null => {
+  if (allowSettledShell && settledReplyOverEmptyShell(local, authoritative)) {
+    return withAuthoritativeTurnState(local, authoritative)
+  }
+
+  if (localPendingSupersedes(local, authoritative)) {
+    return withAuthoritativeTurnState(local, authoritative, storedTruncated)
+  }
+
+  return isLiveTailRow(local) ? mergeAuthoritativeToolOnlyRow(local, authoritative, { storedTruncated }) : null
+}
 
 const toolCallIdsOf = (message: ChatMessage) =>
   message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
@@ -683,7 +671,7 @@ export function preserveLocalPendingTurnMessages(
     // final row. A new prompt closes that ownership; identical later replies
     // must not be consumed by the already-acknowledged prefix.
     const candidates = (crossedUserBoundary ? remainingNext : acknowledgedTurn).filter(
-      candidate => !conflictingTranscriptIdentity(message, candidate)
+      candidate => !conflictingTurnRow(previousMessages, index, nextMessages, nextMessages.indexOf(candidate))
     )
 
     const ordinal = previousRoleCounts.get(message.role) ?? 0
@@ -729,10 +717,15 @@ export function preserveLocalPendingTurnMessages(
     // pending body over an empty/stale shell that reused the stream id.
     if (nextIds.has(message.id)) {
       if (isPendingAssistant) {
-        const existing = nextMessages.find(candidate => candidate.id === message.id)
+        const existingIndex = nextMessages.findIndex(candidate => candidate.id === message.id)
+        const existing = nextMessages[existingIndex]
 
-        if (existing && localPendingSupersedes(message, existing)) {
-          replacements.set(message.id, withAuthoritativeTurnState(message, existing))
+        if (existing) {
+          const merged = reconcilePendingAssistant(message, existing, !hasPriorPrompt(nextMessages, existingIndex))
+
+          if (merged) {
+            replacements.set(message.id, merged)
+          }
         }
       }
 
@@ -777,7 +770,9 @@ export function preserveLocalPendingTurnMessages(
     const ordinalMatch = nextByRoleOrdinal.get(`${message.role}:${ordinal}`)
 
     const authoritative =
-      ordinalMatch && !conflictingTranscriptIdentity(message, ordinalMatch) ? ordinalMatch : undefined
+      ordinalMatch && !conflictingTurnRow(previousMessages, index, nextMessages, nextMessages.indexOf(ordinalMatch))
+        ? ordinalMatch
+        : undefined
 
     // A settled stream row (`pending: false` after message.complete) whose reply
     // the authoritative transcript already carries under its committed id is
@@ -803,11 +798,16 @@ export function preserveLocalPendingTurnMessages(
         // and the authoritative row is an empty projection shell or a prefix.
         // #75825. A settled final over a committed text-less tool shell is
         // the only copy of the answer (#123047).
-        if (!localPendingSupersedes(message, authoritative) && !settledReplyOverEmptyShell(message, authoritative)) {
-          continue
-        }
+        const merged = reconcilePendingAssistant(
+          message,
+          authoritative,
+          !hasPriorPrompt(nextMessages, nextMessages.indexOf(authoritative)),
+          true
+        )
 
-        replacements.set(authoritative.id, withAuthoritativeTurnState(message, authoritative))
+        if (merged) {
+          replacements.set(authoritative.id, merged)
+        }
 
         continue
       }

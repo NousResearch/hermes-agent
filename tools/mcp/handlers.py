@@ -37,8 +37,8 @@ from tools.mcp.schema import (
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
-    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error,
-    _mcp_call_failed_message)
+    _TOOL_CALL_REJECTIONS, _TOOL_CALL_STATUSES, _auth_error_detail, _http_rejection_detail, _is_auth_error,
+    _is_session_expired_error, _is_ts_session_gate_error, _mcp_call_failed_message)
 from tools.mcp.errors import liveness_for
 from awareness.sender_checks import label_mcp_result
 from tools.mcp.policy import (
@@ -148,15 +148,23 @@ def _lookup_reconnectable_server(server_name: str, require_loop: bool = False):
     return srv if ok else None
 
 
+@dataclass(frozen=True)
+class _FinalAttempt:
+    """A recoverer's answer when its retry raised: stop recovering and report THIS attempt's failure,
+    whose exception and recorded HTTP rejection belong together (the first attempt's may be another kind)."""
+
+    exc: BaseException
+
+
 def _retry_once(server_name: str, retry_call, op_description: str, what: str):
     """Re-run ``retry_call`` after a recovery step. Returns the result when the RPC completed
     (an application error is still the tool's real answer, and still a breaker strike per #10447);
-    None when the retry raised (caller falls through)."""
+    ``_FinalAttempt`` when the retry raised (``_dispatch`` reports that attempt)."""
     try:
         result = retry_call()
     except Exception as retry_exc:
         logger.warning("MCP %s/%s retry after %s failed: %s", server_name, op_description, what, retry_exc)
-        return None
+        return _FinalAttempt(retry_exc)
     return _record_call_outcome(server_name, result)
 
 
@@ -180,8 +188,8 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
                 server_name, srv, op_description=f"{op_description} after OAuth recovery", timeout=15):
             _models._reset_server_error(server_name)
         result = _retry_once(server_name, retry_call, op_description, "auth recovery")
-        if result is not None:
-            return result
+        if not isinstance(result, _FinalAttempt) or not (_is_auth_error(result.exc) or swallowed_401()):
+            return result  # an answer, or a retry that failed otherwise (403, 429, 5xx...): report it
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
     return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
                    needs_reauth=True, server=server_name)
@@ -398,7 +406,8 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
 
 
 def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
-              on_final_failure: Callable[[BaseException], None], record_outcome: bool = False) -> str:
+              on_final_failure: Callable[[BaseException], None], record_outcome: bool = False,
+              rejections: Optional[dict] = None) -> str:
     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
     on the MCP loop and, on failure, walk ``recoverers`` (``(server_name, exc, retry_call, op) -> Optional[str]``,
     None = not its kind; order matters). Unrecovered exceptions go through ``on_final_failure`` and become the
@@ -415,12 +424,24 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
     except InterruptedError:
         return tool_error("MCP call interrupted: user sent a new message")
     except Exception as exc:
+        final = exc  # the failure reported: the last attempt's (each attempt resets ``rejections``)
         for recover in recoverers:
             recovered = recover(server_name, exc, call_once, op)
+            if isinstance(recovered, _FinalAttempt):
+                # One recovery per call: the retry's own failure is the answer. Handing it to the next
+                # recoverer would re-send a call the server refused (403, 429) or, for a write, report it
+                # as an uncertain outcome.
+                final = recovered.exc
+                break
             if recovered is not None:
                 return recovered
-        on_final_failure(exc)
-        return tool_error(_mcp_call_failed_message(exc))
+        on_final_failure(final)
+        rejection = next(reversed(rejections.values()), None) if rejections else None
+        # The final attempt's recorded status rides as data, whatever body shape the server sent (an
+        # opaque -32603 or a parsed JSON-RPC error), so a caller can class it (an auth or access refusal
+        # is not an outage) without reading the text; the text keeps the opaque-only detail rule.
+        status = rejection.get("status") if rejection else None
+        return tool_error(_mcp_call_failed_message(final, rejection), **({"http_status": status} if status else {}))
 
 
 @asynccontextmanager
@@ -765,12 +786,15 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         turn_callbacks = capture_thread_callbacks()
 
         statuses: dict = {}
+        rejections: dict = {}
         reached_server = False
 
         async def _call():
             nonlocal reached_server
             statuses.clear()
+            rejections.clear()
             _TOOL_CALL_STATUSES.set(statuses)
+            _TOOL_CALL_REJECTIONS.set(rejections)
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
@@ -793,7 +817,9 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
 
         def _on_failure(exc):
             _models._bump_server_error(server_name)
-            logger.error("MCP tool %s/%s call failed: %s", server_name, tool_name, exc)
+            rejection = next(reversed(rejections.values()), None) if rejections else None
+            logger.error("MCP tool %s/%s call failed: %s%s", server_name, tool_name, exc,
+                         _http_rejection_detail(exc, rejection))
 
         session_expired = partial(
             _handle_session_expired_and_retry,
@@ -806,7 +832,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
                 (_handle_stdio_child_exited_and_retry, auth, session_expired),
-                _on_failure, record_outcome=True)
+                _on_failure, record_outcome=True, rejections=rejections)
         finally:
             if not reached_server:
                 for charge in booked:
@@ -831,20 +857,28 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 return tool_error(f"Missing required parameter '{required}'")
 
             statuses: dict = {}
+            rejections: dict = {}
 
             async def _call():
                 statuses.clear()
+                rejections.clear()
                 _TOOL_CALL_STATUSES.set(statuses)
+                _TOOL_CALL_REJECTIONS.set(rejections)
                 async with server._rpc_lock:
                     _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(render(result, server_name), ensure_ascii=False)
             auth = partial(_handle_auth_error_and_retry, swallowed_401=partial(_claim_tool_call_401, statuses))
             session_expired = partial(_handle_session_expired_and_retry, swallowed_404=partial(_claim_tool_call_404, statuses))
+
+            def _on_failure(exc):
+                rejection = next(reversed(rejections.values()), None) if rejections else None
+                logger.error("MCP %s/%s failed: %s%s", server_name, log_label, exc,
+                             _http_rejection_detail(exc, rejection))
+
             return _dispatch(
                 server_name, server, op, _call, tool_timeout,
-                (auth, session_expired),
-                lambda exc: logger.error("MCP %s/%s failed: %s", server_name, log_label, exc))
+                (auth, session_expired), _on_failure, rejections=rejections)
         return _handler
     return _factory
 

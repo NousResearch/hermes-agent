@@ -168,17 +168,62 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
     the app, a retired connection (409 ``connection_inactive``: a reconnect needs the user's new
     watch), a foreign trigger on the account (409 ``watch_conflict``), or not signed in. When it is
     offered again is kept per account (:func:`ensure_mirrored`). Turning a watch off is
-    :func:`withdraw_watch`, which keeps retrying until the Portal confirms."""
-    from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
+    :func:`withdraw_watch`, which keeps retrying until the Portal confirms.
+
+    The request runs outside ``watch_change_lock`` (it can take seconds), so its intent is saved
+    first, under the lock (a stop meanwhile then owes the Portal an unwatch), and its answer is
+    reconciled under the lock with the consent as it is then: a watch the user stopped while the
+    PUT was in flight is withdrawn, never recorded as pushed."""
+    from awareness.consent import watch_change_lock
 
     if not on:
         withdraw_watch(account)
         return None
     if account.app not in _SHAPES or not account.connection_id:
         return None  # the Portal pushes only these apps' changes; any other is pulled or checked in on
+    with watch_change_lock():
+        if not _consented(account):
+            return None
+        prior = read_state(_mirrored_key(account.key))
+        write_state(_mirrored_key(account.key), _MAYBE)  # may reach the gateway from here on
+    mode, taken = _put_watch(account)
+    with watch_change_lock():
+        if _consented(account):
+            if mode:
+                write_state(_mirrored_key(account.key), mode)
+            elif not taken:  # a definite "not watched": nothing reached the Portal to undo
+                _restore(_mirrored_key(account.key), prior)
+            return mode
+        # Stopped while the request was in flight: the stop found the intent and owes the unwatch;
+        # an answer that arrived after the stop's own DELETE owes it again.
+        owed = taken or mode is not None
+        if owed:
+            delete_state(_mirrored_key(account.key))
+            write_state(_WITHDRAW + account.connection_id, account.key)
+    if owed:
+        withdraw_owed(account)
+    return None
+
+
+def _consented(account: WatchAccount) -> bool:
+    return any(a.key == account.key for a in watched_accounts())
+
+
+def _restore(key: str, prior: Optional[tuple]) -> None:
+    if prior is None:
+        delete_state(key)
+    else:
+        write_state(key, prior[0])
+
+
+def _put_watch(account: WatchAccount) -> tuple[Optional[str], bool]:
+    """``(push mode or None, whether the gateway may hold the watch)`` for one PUT; records when to
+    offer the watch again."""
+    from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
+
     now = _hermes_now()
     try:
-        response = _client().watch_account(account.connection_id, on=True)
+        response = _client().watch_account(str(account.connection_id), on=True)
     except ToolGatewayError as exc:
         logger.info("awareness: the Portal does not push %s (%s); it is pulled", account.key, exc.code)
         # The Portal's own Retry-After (409 watch_busy, 504 PROVIDER_TIMEOUT: up to 15 minutes) sets
@@ -189,21 +234,19 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
             if exc.code == "watch_busy" and named is not None:
                 wait = named
             write_state(_tried_key(account.key), (now + wait).isoformat() if wait is not None else _NEVER)
-        elif isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
+            return None, False
+        if isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
             write_state(_tried_key(account.key), (now + _OFF_RETRY).isoformat())
-        else:
-            # It may have reached the gateway (a timeout, a 5xx): withdrawing must ask it later.
-            write_state(_mirrored_key(account.key), _MAYBE)
-            write_state(_tried_key(account.key), (now + (named if named is not None else _OFF_RETRY)).isoformat())
-        return None
+            return None, False
+        # It may have reached the gateway (a timeout, a 5xx): withdrawing must ask it later.
+        write_state(_tried_key(account.key), (now + (named if named is not None else _OFF_RETRY)).isoformat())
+        return None, True
     delete_state(_tried_key(account.key))
     if not response["watched"]:
         write_state(_tried_key(account.key), (now + _OFF_RETRY).isoformat())
-        return None
+        return None, False
     mode = ",".join(sorted({str(t["type"]) for t in response["triggers"]})) or None
-    if mode:
-        write_state(_mirrored_key(account.key), mode)
-    return mode
+    return mode, True
 
 
 def mirrored_since(account: WatchAccount) -> Optional[str]:
@@ -327,10 +370,24 @@ def forget_mirror(key: str) -> None:
         delete_state(state)
 
 
+def _committable(running: frozenset[str]) -> dict[str, WatchAccount]:
+    """The watched accounts an event may be queued under, read when it is committed (an events read
+    waits up to ``_WAIT_SECONDS``, and any watcher's tick reads every account's events): consented,
+    its watcher running then and when the read began, and its app still on for this agent. An account
+    the user paused or turned off meanwhile takes nothing, as its own pull would not."""
+    from tools.connectors.gateway import config as gateway_config
+
+    from awareness.watch_jobs import running_watches  # health: allow PLC0415 -- awareness.watch_jobs imports this module
+
+    now_running = running_watches()
+    return {a.key: a for a in watched_accounts() if a.key in running and a.key in now_running
+            and a.app is not None and gateway_config.connector_allowed(a.app)}
+
+
 def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
     """Queue the events' items under their watched accounts whose watcher is running (a paused or
     removed watcher's account takes nothing, as its own pull would not); returns how many rows were new."""
-    watched = {a.key: a for a in watched_accounts() if a.key in running}
+    watched = _committable(running)
     now = _hermes_now()
     revisions = _Revisions()
     by_account: dict[str, dict[str, Change]] = {}

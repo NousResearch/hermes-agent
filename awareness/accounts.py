@@ -13,7 +13,7 @@ from typing import Any, Optional
 from awareness.consent import WatchAccount
 from tools.connectors.read_request import Failure
 
-__all__ = ["AccountGone", "active_connection_ids", "readable", "resolve_for_tick"]
+__all__ = ["AccountGone", "active_connection_ids", "confirm_addressed", "readable", "resolve_for_tick"]
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +109,20 @@ def resolve_for_tick(account: WatchAccount) -> tuple[WatchAccount, Optional[Watc
         raise AccountGone(Failure.refused, f"Several {account.app} accounts are named {resolved.account!r}; rename "
                                            f"one so Hermes reads only the one you agreed to watch.")
     return resolved, (resolved if resolved.entry != account.entry else None)
+
+
+def confirm_addressed(account: WatchAccount) -> None:
+    """After a read: raise :class:`AccountGone` unless the name the read was addressed by still reaches
+    ``account``'s connection. The gateway takes only a name, so a reconnect that moved the name to a
+    new connection while a watcher was paging (or between two reads of one rebuild) would otherwise
+    hand back the new account's data as the watched one's. A connection never gets its name back once
+    retired, so the name reaching it after the read means the read reached it too. MCP accounts and
+    accounts not bound to a connection pass (nothing to confirm)."""
+    if account.app is None or not account.connection_id:
+        return
+    if addressed_connection(account.app, account.account) != account.connection_id:
+        raise AccountGone(Failure.not_signed_in, f"{account.label} no longer reaches the connection you agreed to "
+                                                 f"watch; nothing read from it was kept.")
 
 
 def readable(account: WatchAccount) -> WatchAccount:

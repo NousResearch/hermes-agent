@@ -538,18 +538,27 @@ def events_since(since_iso: str) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+_WATCH_SINCE = "evidence_since:"  # awareness_state: a retired watch's evidence ends here (``retire_account``)
+
+
 def latest_evidence() -> dict[str, dict]:
     """Per account, what actually happened last (never what was only set up): the newest change
     received (``received_at``, ``source`` push/pull, triage ``verdict``/``reason``), and the newest
     tick that read it (``checked_at``). For status panels."""
+    # Only since the account's current watch began: a stopped watch's ticks and rows (kept for the
+    # day's counts and for deduplication) are never evidence for a later one (``retire_account``).
+    fresh = ("NOT EXISTS (SELECT 1 FROM awareness_state s WHERE s.key = '{mark}' || {col_account} "
+             "AND julianday({col_at}) < julianday(s.value))")
+    rows_fresh = fresh.format(mark=_WATCH_SINCE, col_account="account", col_at="received_at")
     with _transaction() as conn:
         changes = conn.execute(
             "SELECT account, received_at, source, verdict, reason FROM awareness_changes c WHERE received_at = "
-            "(SELECT MAX(received_at) FROM awareness_changes WHERE account = c.account)").fetchall()
+            f"(SELECT MAX(received_at) FROM awareness_changes WHERE account = c.account AND {rows_fresh})").fetchall()
         ticks = conn.execute("SELECT account, MAX(at) AS at FROM awareness_events WHERE kind = 'tick' AND account != '' "
+                             f"AND {fresh.format(mark=_WATCH_SINCE, col_account='account', col_at='at')} "
                              "GROUP BY account").fetchall()
         pushed = conn.execute("SELECT account, MAX(received_at) AS at FROM awareness_changes WHERE source = 'push' "
-                              "GROUP BY account").fetchall()
+                              f"AND {rows_fresh} GROUP BY account").fetchall()
     out: dict[str, dict] = defaultdict(dict)
     for row in changes:
         out[row["account"]].update(received_at=row["received_at"], source=row["source"],
@@ -659,6 +668,8 @@ def rekey_account(old: str, new: str) -> None:
         conn.execute("UPDATE awareness_events SET account=? WHERE account=?", (new, old))
         conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (resume_key(new), resume_key(old)))
         conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(old),))
+        conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (_WATCH_SINCE + new, _WATCH_SINCE + old))
+        conn.execute("DELETE FROM awareness_state WHERE key=?", (_WATCH_SINCE + old,))
 
 
 def retire_account(account: str) -> int:
@@ -673,4 +684,8 @@ def retire_account(account: str) -> int:
         # an earlier watch left off (whatever arrived while it was not watched is not the user's to see).
         conn.execute("DELETE FROM awareness_cursors WHERE account=?", (account,))
         conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?)", ("read_ok:" + account, "no_feed:" + account))
+        # Its evidence too, without deleting the events the day's counts and costs are summed from.
+        now = _hermes_now().isoformat()
+        conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
+                     (_WATCH_SINCE + account, now, now))
     return int(cur.rowcount or 0)

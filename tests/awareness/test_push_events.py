@@ -346,6 +346,71 @@ def test_watching_again_starts_from_a_fresh_baseline(portal):
     assert read_cursor(account.key) is None
 
 
+def test_a_new_watch_shows_no_evidence_from_the_stopped_one_but_the_days_counts_stay(portal):
+    """Stopping keeps the day's events (counts and costs are summed from them) but none of them is
+    evidence for a later watch: a re-watched account is "never checked" until it is read again."""
+    from awareness.queue import events_since, record_event
+    from awareness.status import status_report
+
+    account = WatchAccount.parse("gmail/work@conn_1")
+    _watch()
+    record_event("tick", account=account.key, items=3, filtered=1)
+    row = next(r for r in status_report().accounts if r.account == account.key)
+    assert row.last_checked
+    stop_watching(account)
+    start_watching(account)
+    row = next(r for r in status_report().accounts if r.account == account.key)
+    assert (row.last_checked, row.last_received) == ("", "")
+    assert [e["items"] for e in events_since("2000-01-01T00:00:00+00:00") if e["kind"] == "tick"] == [3]
+    record_event("tick", account=account.key, items=0, filtered=0)  # its first read since
+    assert next(r for r in status_report().accounts if r.account == account.key).last_checked
+
+
+def test_a_stop_while_the_watch_request_is_in_flight_still_ends_the_portal_watch(portal):
+    """The PUT runs outside the consent lock: a stop landing before its answer finds the intent saved
+    and owes the unwatch, and the late answer is reconciled with the consent as it is now, so the Portal
+    is never left watching an account the user stopped."""
+    real = portal.fake.request
+    stopped: list[bool] = []
+
+    def put_after_a_stop(method, url, **kw):
+        if method == "PUT" and not stopped:
+            stopped.append(stop_watching(WatchAccount.parse("gmail/work")))  # the user's "no" lands first
+        return real(method, url, **kw)
+
+    portal.fake.request = put_after_a_stop
+    _job, mode = start_watching(WatchAccount.parse("gmail/work@conn_1"))
+    assert stopped == [True] and mode is None
+    assert portal.fake.watched == set() and push.pending_withdrawals() == [] and watched_accounts() == []
+    assert [m for m, _p in portal.fake.calls][-1] == "DELETE"
+
+
+def test_pushed_events_need_their_watcher_running_and_the_app_on_when_committed(portal, monkeypatch):
+    """Any watcher's tick reads every account's events, and the read waits: an account whose watcher
+    was paused meanwhile, or whose app was turned off for this agent, takes nothing from it."""
+    from cron.jobs import pause_job
+    from tools.connectors.gateway import config as gateway_config
+
+    from awareness.consent import set_watching
+    from awareness.watch_jobs import ensure_watcher_job, running_watches
+
+    job = _watch()
+    slack = WatchAccount.parse("slack/team@conn_3")
+    set_watching(slack, True)
+    ensure_watcher_job(slack)
+    snapshot = running_watches()
+    assert snapshot == frozenset({"gmail@conn_1", "slack@conn_3"})
+    auth = [{"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=acme.example"}]
+    portal.fake.add("gmail", "conn_1", {"id": "m1", "label_ids": ["INBOX", "UNREAD"], "sender": "Dana <dana@acme.example>",
+                                        "subject": "Prod is down", "payload": {"headers": auth}})
+    portal.fake.add("slack", "conn_3", {"channel": "D1", "channel_type": "im", "ts": "1765101600.000100",
+                                        "user": "U1", "text": "can you look?"})
+    pause_job(job["id"])  # while the events read was waiting
+    monkeypatch.setattr(gateway_config, "connector_allowed", lambda app: app != "slack")
+    assert push._commit([dict(e) for e in portal.fake.events], snapshot) == 0
+    assert list_changes(None, limit=100) == []
+
+
 def test_concurrent_watcher_ticks_poll_the_portal_once_and_never_move_the_cursor_back(portal):
     """Watcher jobs run in parallel: the due check and its claim are one transaction (one poll a minute
     per profile), and the events cursor only moves forward from where its reader started."""

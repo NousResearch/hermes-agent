@@ -28,6 +28,7 @@ from tools.connectors.targets import (
     STATUS_STATES,
     normalize_targets,
     parse_status_filter,
+    status_query_matches,
     validate_action,
 )
 from tools.registry import registry, tool_error
@@ -44,7 +45,7 @@ def _filter_hosted_rows(rows: list[dict[str, Any]], *, state: Optional[str], que
             continue
         if state in ("disabled", "error"):
             continue
-        if query and query not in name.lower():
+        if query and not status_query_matches(query, name):
             continue
         out.append(row)
     return out

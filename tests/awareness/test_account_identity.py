@@ -187,3 +187,39 @@ def test_a_rename_and_a_new_watch_at_once_keep_both(monkeypatch):
     rekey.join(10)
     user.join(10)
     assert {a.key for a in watched_accounts()} == {"gmail@conn_1", "slack"}
+
+
+def test_a_name_moved_to_another_connection_mid_read_keeps_nothing_from_it(monkeypatch):
+    """The gateway addresses a read by name only: a reconnect that moves the name to a new connection
+    while a tick (or a people rebuild, or a pushed Calendar revision read) is reading means the answer
+    may be the new account's. Every read confirms the name still reaches the watched connection; one
+    that does not keeps nothing (no cursor move, no read evidence) and the watcher says why."""
+    from awareness.pull import WatcherBroken, account_reader, last_read
+
+    rows = [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}]
+    addressed = _portal(monkeypatch, rows)
+    swap = pull.connector_read
+
+    def read_then_reconnect(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        answer = swap(request, connect_mcp=connect_mcp)
+        rows[:] = [{"connector": "gmail", "connectionId": "conn_1", "alias": "work", "disabled": True},
+                   {"connector": "gmail", "connectionId": "conn_2", "alias": "work"}]
+        return answer
+
+    monkeypatch.setattr(pull, "connector_read", read_then_reconnect)
+    account = WatchAccount.parse("gmail/work@conn_1")
+    set_watching(account, True)
+    job = ensure_watcher_job(account)
+    commit_tick(account.key, [], "10")
+    ok, output = run_watch_job(job, account.key)
+    assert not ok and "no longer reaches" in output and addressed == ["work"]
+    assert read_cursor(account.key) == "10" and last_read(account.key) == ""
+
+    rows[:] = [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}]
+    _app, read = account_reader(account)  # resolved while the name still reached conn_1
+    try:
+        read("GMAIL_LIST_HISTORY", {"start_history_id": "1"})
+    except WatcherBroken as exc:
+        assert "no longer reaches" in str(exc)
+    else:
+        raise AssertionError("a read answered by another connection was kept")

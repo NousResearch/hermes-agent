@@ -375,3 +375,26 @@ def test_a_replayed_post_keeps_its_reason_and_lists_once(main_chat):
     assert posts.waiting_count() == 0 and main_chat.texts() == ["Prod is down"] and len(main_chat.admitted) == 1
     assert [(r.headline, r.source, r.reason) for r in _rows()] == [
         ("Prod is down", "From Gmail", "the on-call page is for you")]
+
+
+def test_a_replayed_post_keeps_its_one_inbox_record_and_its_read_state(main_chat):
+    """A post indexed for the Inbox and then posted again under the same identity (the worker died
+    before the waiting row was cleared) replays the chat message and the Inbox record alike: one
+    record, still read if the user read it; a different post is its own record."""
+    from cron.inbox_messages import list_messages, mark_read
+    from hermes_constants import get_hermes_home
+
+    from awareness.session import open_store, post_to_main_chat
+
+    home = get_hermes_home().resolve()
+    store = open_store()
+    try:
+        assert post_to_main_chat(store, "Prod is down", headline="Prod is down", source="From Gmail", post_id="p1") is None
+        [record] = list_messages(home)
+        mark_read(home, record.record_id)
+        assert post_to_main_chat(store, "Prod is down", headline="Prod is down", source="From Gmail", post_id="p1") is None
+        assert [(m.record_id, m.unread) for m in list_messages(home)] == [(record.record_id, False)]
+        assert post_to_main_chat(store, "Prod is down", headline="Prod is down", source="From Gmail", post_id="p2") is None
+    finally:
+        store.close()
+    assert len(list_messages(home)) == 2 and main_chat.texts() == ["Prod is down", "Prod is down"]

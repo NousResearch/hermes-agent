@@ -387,11 +387,12 @@ def _build_child_agent(
     # parent delete orphans them (mirrors /branch's ``_branched_from``). The
     # subagent_id lets a viewer find the stored transcript once the live registry
     # has forgotten the child (``sessions``).
-    if parent_sid and getattr(child, "_session_init_model_config", None) is not None:
+    init_config = getattr(child, "_session_init_model_config", None) if parent_sid else None
+    if init_config is not None:
         from agent.subagents.sessions import SUBAGENT_ID_KEY
-        child._session_init_model_config["_delegate_from"] = parent_sid
-        child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
-        mark_delegate(child._session_init_model_config)  # works over the parent's watched mail: asks before outward
+        init_config["_delegate_from"] = parent_sid
+        init_config[SUBAGENT_ID_KEY] = subagent_id
+        mark_delegate(init_config)  # works over the parent's watched mail: asks before outward
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets),
@@ -619,6 +620,12 @@ def _oneshot_spawn_budget(parent_agent: Any, requested: int) -> Optional[str]:
         return None
     spent = getattr(parent_agent, "_oneshot_children_spawned", 0)
     if spent + requested > cap:
+        if spent < cap:
+            return (
+                f"This batch exceeds the one-shot delegation budget ({requested} runnable, "
+                f"{cap - spent} remaining; delegation.oneshot_max_children). No subagents started. "
+                "Use a smaller batch and do the remaining work yourself."
+            )
         return (
             f"Delegation budget for this one-shot run is exhausted ({spent}/{cap} subagents used; "
             f"delegation.oneshot_max_children). Do the remaining work yourself in this session — reviewing "

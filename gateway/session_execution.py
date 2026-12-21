@@ -107,8 +107,8 @@ class GatewaySessionAgentMixin:
             return None
         count = None
         with suppress(Exception):
-            # run_sync is off-loop (executor); sync DB is fine.
-            row = store.sessions.get(ctx.session_id)
+            # run_sync is off-loop (executor); sync DB is fine. list_row: the count needs no usage flush.
+            row = store.sessions.list_row(ctx.session_id)
             if row:
                 count = row.message_count
         return count

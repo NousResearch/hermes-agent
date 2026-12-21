@@ -89,13 +89,16 @@ def full_guard_triggers(changed: list[str], py_files: list[str], existing_sorted
     """Guards whose config/definition/scale changed enough to require their full-repo run."""
     too_many_py = len(py_files) > PATH_ARG_LIMIT
     changed_set = set(changed)
+    # A deleted or renamed-away path may be one of a guard's configured scan roots, which only its
+    # whole-tree run checks still exist (a moved root would otherwise drop out of the scan unseen).
+    gone = bool(changed_set - set(existing_sorted))
     allowlisted = _state_db_allowlisted(root) if root is not None else set()
     return {
         "shebangs": len(existing_sorted) > PATH_ARG_LIMIT or "scripts/check_bash_shebangs.py" in changed_set,
         "footguns": too_many_py or "scripts/check-windows-footguns.py" in changed_set,
         "detached-spawns": too_many_py or "scripts/check_detached_spawns.py" in changed_set,
-        "config-writers": too_many_py or "scripts/check_config_yaml_writers.py" in changed_set,
-        "config-readers": too_many_py or "scripts/check_config_yaml_readers.py" in changed_set,
+        "config-writers": too_many_py or gone or "scripts/check_config_yaml_writers.py" in changed_set,
+        "config-readers": too_many_py or gone or "scripts/check_config_yaml_readers.py" in changed_set,
         "profile-create-entry": too_many_py or "scripts/check_profile_create_entry.py" in changed_set,
         "install-root": too_many_py
         or bool(

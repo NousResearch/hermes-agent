@@ -784,6 +784,10 @@ def _changed_ty_targets(repo: Path, changes: list[gitio.Change], head: str | Non
     py = {p for p in paths if p.endswith(".py")}
     if not py:
         return []
+    # A package's own modules reach its __init__ as `from . import X` / `from .. import X`, which
+    # never spell the package name the grep below keys on: judge the whole tree instead.
+    if any(Path(p).name == "__init__.py" and not p.startswith("tests/") for p in py):
+        return None
     users: set[str] = set()
     modules = py
     # A package's __init__ that imports a changed module usually re-exports from it, so its own
@@ -857,6 +861,9 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
         ty_cmd: str | list[str] = resolve_ty(pin) if pin is not None else args.ty_bin
         # Overlap tokenization with ty, but never hold two full type graphs in memory.
         targets = _changed_ty_targets(repo, changes, args.head) if args.changed else None
+        if targets == []:  # nothing ty judges changed: no base scan to compare against either
+            print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} (0 changed files and their importers) (ok)")
+            return 0
         with _ty_analysis_python(args.ty_python) as ty_python, ThreadPoolExecutor(max_workers=1) as pool:
             context = pool.submit(_build_diff_context, repo, base_sha, args.head, changes, renames)
             head_ty = _run_ty(repo, targets, ty_cmd, ty_python=ty_python)

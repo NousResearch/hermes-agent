@@ -241,6 +241,8 @@ def _check_elements(value: Any, *, images: int, videos: int, managed: bool) -> t
                 used_images.add(index)
             checked["frontal_image"], checked["reference_images"] = frontal, indices[1:]
         out.append(checked)
+    if len(used_videos) != videos:
+        return [], ("Every reference_video_urls clip must be used by a video element.", "invalid_model_option")
     if len(used_videos) > 1:
         return [], ("model_options.elements takes at most one video element per job.", "invalid_model_option")
     return out, None

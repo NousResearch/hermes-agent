@@ -102,7 +102,7 @@ _H3_ASPECTS = ("auto", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
 def _h3_extend(endpoint: str) -> VideoOp:
     return VideoOp("extend", endpoint, (
         "extend a clip: `video_url` (1.6-60 s, <= 50 MB) gains `duration` seconds (1-15, default 5); output 'extended' "
-        "(source + new footage, default) or 'continuation' (new footage only); up to 3 reference_audio_urls (2-15 s each)"),
+        "(source + new footage, default) or 'continuation' (repeats the last 1.625 s before new footage); up to 3 reference_audio_urls (2-15 s each)"),
         resolutions=("480P", "768P", "1080P", "2K"), default_resolution="768P", aspect_ratios=_H3_ASPECTS, durations=(1, 15),
         seed=True, references={"audio": ("reference_audio_urls", 3)},
         options={"output": _enum("extended", "continuation"), "enable_prompt_expansion": _BOOL})
@@ -139,11 +139,20 @@ _LTX_22B_COMMON: dict[str, dict[str, Any]] = {
     "video_stg_scale": _num(0, 20), "video_strength": _num(0, 1), "video_write_mode": _enum("fast", "balanced", "small"),
 }
 
+def _signal(**params):
+    return {"type": "object", "additionalProperties": False, "properties": {"enabled": _BOOL, **params}}
+
+
+_RAY_CONTROLS = {"type": "object", "additionalProperties": False, "properties": {
+    "trajectory": _signal(sparsity=_num(0, 1)), "depth": _signal(blur=_num(0, 1)), "face": _signal(),
+    "pose": _signal(strength=_enum("precise", "coarse")), "normals": _signal(augmentation=_num(0, 1))}}
+
+
 def _motion(tier: str) -> dict[str, VideoOp]:
     return {"motion": VideoOp("motion", f"fal-ai/kling-video/{tier}/motion-control", (
         "transfer movement from video_url to one reference_image_urls subject. Set character_orientation to image "
         "(up to 10s) or video (up to 30s)."), references={"image": ("image_url", 1)},
-        options={"character_orientation": _enum("image", "video"), "keep_original_sound": _BOOL})}
+        audio_key="keep_original_sound", options={"character_orientation": _enum("image", "video"), "keep_original_sound": _BOOL})}
 
 
 # family id -> operation -> spec. Families sharing one fal endpoint each list it (the picker selects a family, not an endpoint).
@@ -166,7 +175,7 @@ VIDEO_OPS: dict[str, dict[str, VideoOp]] = {
     "kling-o3": {"edit": VideoOp("edit", "fal-ai/kling-video/o3/standard/video-to-video/edit", (
         "edit a clip: `video_url` (.mp4/.mov, 3-15 s, 720-3840 px) is @Video1 in the prompt; up to 4 reference_image_urls "
         "(@Image1..) guide the look; keep_audio keeps the source track (default on)"),
-        references={"image": ("image_urls", 4)}, options={"keep_audio": _BOOL})},
+        references={"image": ("image_urls", 4)}, audio_key="keep_audio", options={"keep_audio": _BOOL})},
     "wan-2.7": {"edit": VideoOp("edit", "fal-ai/wan/v2.7/edit-video", (
         "edit a clip: `video_url` (MP4/MOV, 2-10 s); one reference_image_urls entry guides a reference edit; `duration` "
         "2-10 truncates from the start (omit: match the source); audio_setting 'origin' keeps the source track"),
@@ -206,7 +215,7 @@ VIDEO_OPS: dict[str, dict[str, VideoOp]] = {
         resolutions=("540p", "720p", "1080p"), default_resolution="540p", durations=(5, 10), duration_enum=(5, 10),
         duration_form="suffix",
         options={"edit_strength": _enum(*(f"{k}_{n}" for k in ("adhere", "flex", "reimagine") for n in (1, 2, 3))),
-                 "auto_controls": _BOOL, "controls": {"type": "object"}, "hdr": _BOOL, "exr_export": _BOOL},
+                 "auto_controls": _BOOL, "controls": _RAY_CONTROLS, "hdr": _BOOL, "exr_export": _BOOL},
         excludes=(("auto_controls", "edit_strength"), ("auto_controls", "controls")), requires=(("exr_export", "hdr", True),))},
 }
 
@@ -435,6 +444,10 @@ def _check_references(op: VideoOp, raw: dict[str, Any]) -> dict[str, list[str]]:
 
 
 def _check_requires(op: VideoOp, options: dict[str, Any], checked: dict[str, Any]) -> None:
+    if op.audio_key in options and "audio" in checked and options[op.audio_key] != checked["audio"]:
+        raise VideoOpError(f"audio conflicts with model_options.{op.audio_key}.")
+    if "exr_export" in op.options and options.get("hdr") and checked.get("resolution") not in ("720p", "1080p"):
+        raise VideoOpError("Luma HDR edits require 720p or 1080p resolution.")
     for option, other, value in op.requires:
         if options.get(option) and {**options, **checked}.get(other) != value:
             raise VideoOpError(f"model_options.{option} needs {other} {value!r} on {op.endpoint}.", "invalid_model_options")

@@ -428,6 +428,12 @@ def _widen_resolution_for_media(param: dict[str, Any], caps: dict[str, Any]) -> 
     specs = [caps[cap] for _a, cap, _k in MEDIA_INPUTS if isinstance(caps.get(cap), dict)]
     if "enum" in param:
         param["enum"] = list(dict.fromkeys([*param["enum"], *(r for spec in specs for r in spec.get("resolutions") or ())]))
+    defaults = {name: op["default_resolution"] for spec in specs for name, op in spec.get("operations", {}).items()
+                if op.get("default_resolution")}
+    if defaults:
+        param.pop("default", None)
+        param["description"] = "Output resolution. With video_url, defaults: " + ", ".join(f"{k}: {v}" for k, v in defaults.items())
+        return
     default = caps.get("default_resolution")
     if default:
         param["default"] = default

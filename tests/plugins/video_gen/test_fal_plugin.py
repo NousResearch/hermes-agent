@@ -562,12 +562,12 @@ class TestPayloadBuilder:
             assert "max_duration" not in caps and "min_duration" not in caps, fid
 
     def test_advertised_modalities_match_family_endpoints(self):
-        from plugins.video_gen.fal import FAL_FAMILIES, FALVideoGenProvider
+        from plugins.video_gen.fal import FAL_FAMILIES, FALVideoGenProvider, video_ops
 
         for row in FALVideoGenProvider().list_models():
             meta = FAL_FAMILIES[row["id"]]
             endpoints = {m for m in ("text", "image") if meta[f"{m}_endpoint"]}
-            media = {k for k in ("video", "audio") if meta.get(f"{k}_input")}
+            media = {k for k in ("video", "audio") if meta.get(f"{k}_input")} | ({"video"} if row["id"] in video_ops.VIDEO_OPS else set())
             if (meta.get("audio_input") or {}).get("requires_image"):
                 endpoints.add("image")  # the avatar's face rides as image_url
             assert set(row["modalities"]) == endpoints | media, row["id"]
@@ -1038,6 +1038,7 @@ class TestMediaInputs:
                 out.append(v if v.startswith("https://") else f"https://v3.fal.media/up/{k}")
             return out
         monkeypatch.setattr(fal_plugin.media_ops, "prepare_media_batch", batch)
+        monkeypatch.setattr(fal_plugin.video_ops, "prepare_media_batch", batch)  # clip operations share the upload seam
         monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
         monkeypatch.setattr(fal_plugin, "_load_fal_client", lambda: object())
         monkeypatch.setattr(fal_plugin, "_submit_fal_video_request",
@@ -1101,7 +1102,8 @@ class TestMediaInputs:
         ("infinitalk", {"audio_url": "/v.mp3", "image_url": "/f.png", "duration": "abc"}),
         ("infinitalk", {"audio_url": "/v.mp3"}),
         ("infinitalk", {"image_url": "https://e/f.png"}),
-        ("minimax-h3-max", {"video_url": "https://e/c.mp4"}),  # the issue repro: never downgraded to text-to-video
+        ("kling-v4.5-preview", {"video_url": "https://e/c.mp4"}),  # a family with no clip operation: never downgraded to text-to-video
+        ("happy-wan", {"video_url": "https://e/c.mp4"}),  # two operations and none chosen: refused, never guessed
         ("pixverse-v6", {"audio_url": "https://e/a.mp3", "image_url": "https://e/i.png"}),
     ])
     def test_invalid_media_calls_are_refused_before_any_upload_or_submit(self, submitted, monkeypatch, model, kwargs):

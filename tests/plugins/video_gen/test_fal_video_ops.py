@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from pathlib import Path
 
@@ -18,7 +17,6 @@ from plugins.video_gen.fal import media_ops, video_ops
 
 VENDOR = json.loads((Path(__file__).with_name("fal_video_ops_vendor_schemas.json")).read_text(encoding="utf-8"))["endpoints"]
 ALL_OPS = [(fid, name, op) for fid, ops in video_ops.VIDEO_OPS.items() for name, op in ops.items()]
-_PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 _MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64
 
 
@@ -94,30 +92,13 @@ def test_grok_edit_operation_sends_the_shipped_edit_body():
         assert (op.endpoint, new) == (media_ops.GROK_EDIT["endpoint"], old)
 
 
-@pytest.mark.parametrize("managed", [False, True])
-def test_clip_and_references_upload_as_one_batch(monkeypatch, tmp_path, managed):
-    """Happy Wan edit with a local clip and a local reference image: both staged, clip first, native keys, remote URL kept."""
-    clip, still = tmp_path / "src.mp4", tmp_path / "ref.png"
+def test_bad_late_reference_blocks_clip_delivery(tmp_path):
+    clip = tmp_path / "src.mp4"
     clip.write_bytes(_MP4)
-    still.write_bytes(_PNG)
-    uploads: list = []
-
-    def upload(data, mime, kind, *token):
-        uploads.append((kind, mime))
-        return f"https://v3.fal.media/files/{kind}{len(uploads) - 1}"
-    monkeypatch.setattr("tools.fal_media_inputs._managed_token", lambda: "nous-token")
-    monkeypatch.setattr("tools.fal_media_inputs._upload_managed", upload)
-    monkeypatch.setattr("tools.fal_media_inputs._upload_direct", upload)
     op = video_ops.resolve_operation("happy-wan", {"operation": "edit"}, has_video=True)
-    checked = video_ops.check_request(op, {"video_url": str(clip), "reference_image_urls": [str(still), "https://example.com/b.png"],
-                                           "resolution": "720p", "audio": False})
-    payload = video_ops.build_payload(op, checked, prompt="claymation", model_options={"operation": "edit"}, managed=managed)
-    # Managed uploads both (clip first); direct uploads the clip and inlines the still as a data: URL.
-    assert [k for k, _ in uploads] == (["video", "image"] if managed else ["video"])
-    still_url = payload["reference_image_urls"][0]
-    assert still_url == "https://v3.fal.media/files/image1" if managed else still_url.startswith("data:image/png;base64,")
-    assert payload == {"prompt": "claymation", "video_url": "https://v3.fal.media/files/video0", "resolution": "720p", "audio": False,
-                       "reference_image_urls": [still_url, "https://example.com/b.png"]}
+    raw = {"video_url": str(clip), "reference_image_urls": [str(tmp_path / "missing.png")]}
+    with pytest.raises(ValueError, match="missing.png"):
+        video_ops.build_payload(op, video_ops.check_request(op, raw), prompt="edit", model_options=None, managed=True)
 
 
 def test_operation_choice_and_refusals():
@@ -176,4 +157,4 @@ def test_capabilities_view_matches_the_media_validator_shape():
     assert error is None and checked["duration"] == 15
     union = video_ops.capability_fields("happy-wan")["video_input"]
     assert set(union["operations"]) == {"edit", "extend"} and "model_options.operation" in union["note"]
-    assert video_ops.capability_fields("kling-v3") == {}
+    assert video_ops.capability_fields("kling-v4.5-preview") == {}

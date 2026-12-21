@@ -84,6 +84,10 @@ def _happy_wan(endpoint: str) -> RefSpec:
 
 
 REFERENCE_SPECS: dict[str, RefSpec] = {
+    "veo3.1": RefSpec("fal-ai/veo3.1/reference-to-video", _IMAGE_URLS, {"image": 3}, min_images=1,
+                      overrides={"durations": (8, 8), "duration_enum": (8,), "default_duration": 8, "negative": False, "seed": False}),
+    "wan-2.7": RefSpec("fal-ai/wan/v2.7/reference-to-video", _WAN_KEYS, {"image": 3, "video": 3}, max_total=3,
+                       overrides={"durations": (2, 10), "audio": False}),
     "flux-3": RefSpec("blackforestlabs/flux-3/keyframes-to-video", {"image": "keyframes"}, {"image": 10}, min_images=1),
     # Kling O3: fal's schema publishes no maxItems; 7 is the bound the gateway rule enforced for every Kling O3 tier.
     "kling-o3": RefSpec("fal-ai/kling-video/o3/standard/reference-to-video", _IMAGE_URLS, {"image": 7}),
@@ -110,7 +114,7 @@ REFERENCE_SPECS: dict[str, RefSpec] = {
     "seedance-2.0-mini": _seedance_20("bytedance/seedance-2.0/mini/reference-to-video"),
     "seedance-2.0-fast": _seedance_20("bytedance/seedance-2.0/fast/reference-to-video"),
     # Seedance 2.5 publishes counts only in its field descriptions: 30 images, 10 videos, 10 clips, 50 files in all. Its
-    # reference endpoint takes `seed` and 480p-4k, which the family's text/image endpoints do not.
+    # reference endpoint takes `seed`, which the family's text/image endpoints do not.
     "seedance-2.5": RefSpec("bytedance/seedance-2.5/reference-to-video", _SEEDANCE_KEYS, {"image": 30, "video": 10, "audio": 10},
                             max_total=50, overrides={"seed": True, "resolutions": ("480p", "720p", "1080p", "4k")}),
 }
@@ -145,7 +149,7 @@ def pending_reason(family_id: str, kind: str, *, managed: bool) -> Optional[str]
 
 
 # Reference-endpoint overrides restated under capabilities() names, so a caller can widen the tool surface for
-# reference jobs (Seedance 2.5 references take `seed` and 1080p/4k; its text/image endpoints do not).
+# reference jobs (Seedance 2.5 references take `seed`; its text/image endpoints do not).
 _OVERRIDE_CAPS = {"resolutions": ("resolutions", list), "seed": ("supports_seed", bool), "durations": ("durations", list)}
 
 
@@ -188,9 +192,12 @@ def refusal(family_id: str, refs: dict[str, list[str]], *, managed: bool, image_
             camera_motion: Optional[str], duration: Optional[int] = None, catalog: Any = None) -> Optional[tuple[str, str]]:
     """``(error, error_type)`` when these references cannot be honoured exactly as given on this route, else None.
     ``duration`` is accepted for callers; fal applies each endpoint's own default when it is omitted."""
-    del duration
     if not refs:
         return None
+    if family_id == "veo3.1" and duration not in (None, 8):
+        return "Veo 3.1 references require an 8-second clip.", "invalid_duration"
+    if family_id == "wan-2.7" and duration is not None and not 2 <= duration <= 10:
+        return "Wan 2.7 references take 2–10 seconds.", "invalid_duration"
     route = "the Nous managed FAL route" if managed else "direct FAL (FAL_KEY)"
     caps = limits(family_id, managed=managed)
     for kind, items in refs.items():

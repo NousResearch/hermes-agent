@@ -20,7 +20,7 @@ from agent.video_gen_provider import (
     success_response,
 )
 
-from . import controls, media_ops, references
+from . import controls, kling, media_ops, references, video_ops
 
 logger = logging.getLogger(__name__)
 
@@ -279,18 +279,22 @@ def _media_spec(meta: dict[str, Any], kind: str) -> Optional[dict[str, Any]]:
     return meta.get(f"{kind}_input")
 
 
-def _media_caps(meta: dict[str, Any]) -> dict[str, Any]:
-    """The ``video_input`` / ``audio_input`` capability views of a family (what check_media_request judges)."""
-    return {f"{k}_input": media_ops.spec_summary(spec) for k in ("video", "audio") if (spec := _media_spec(meta, k))}
+def _media_caps(meta: dict[str, Any], family_id: str = "") -> dict[str, Any]:
+    """The ``video_input`` / ``audio_input`` capability views of a family (what check_media_request judges); a family with
+    clip operations (``video_ops``) advertises those as its ``video_input``."""
+    caps = {f"{k}_input": media_ops.spec_summary(spec) for k in ("video", "audio") if (spec := _media_spec(meta, k))}
+    if (ops := video_ops.video_input_capability(family_id)) is not None:
+        caps["video_input"] = ops
+    return caps
 
 
-def _modalities(meta: dict[str, Any]) -> list[str]:
-    """Inputs the family can take: text/image endpoints, plus "video" (edit) and "audio" (avatar; its image is required)."""
+def _modalities(meta: dict[str, Any], family_id: str = "") -> list[str]:
+    """Inputs the family can take: text/image endpoints, plus "video" (edit/extend) and "audio" (avatar; its image is required)."""
     mods = [m for m in ("text", "image") if meta[f"{m}_endpoint"]]
     audio = _media_spec(meta, "audio")
     if audio and audio.get("requires_image") and "image" not in mods:
         mods.append("image")
-    return mods + [k for k in ("video", "audio") if _media_spec(meta, k)]
+    return mods + [k for k in ("video", "audio") if _media_spec(meta, k) or (k == "video" and family_id in video_ops.VIDEO_OPS)]
 
 
 def _family_endpoints(meta: dict[str, Any]) -> list[str]:
@@ -628,12 +632,12 @@ class FALVideoGenProvider(VideoGenProvider):
         # Per-model end-frame / camera / reference support (for the active route) so a capability-driven UI shows those
         # controls only where they apply.
         managed = _managed_route()
-        return [{"id": fid, **{k: meta[k] for k in ("display", "speed", "strengths", "price", "tier")}, "modalities": _modalities(meta),
+        return [{"id": fid, **{k: meta[k] for k in ("display", "speed", "strengths", "price", "tier")}, "modalities": _modalities(meta, fid),
                  **({"min_duration": min(d), "max_duration": max(d)} if (d := meta["durations"]) else {}),
                  "supports_end_image": _takes_end_image(meta, managed=managed),
                  **({"camera_motions": list(c)} if (c := meta["camera_motions"]) else {}),
                  **({"default_duration": meta["default_duration"]} if meta.get("default_duration") else {}),
-                 **_reference_capabilities(fid, meta, managed=managed)}
+                 **_reference_capabilities(fid, meta, managed=managed), **video_ops.capability_fields(fid)}
                 for fid, meta in FAL_FAMILIES.items()]
 
     def default_model(self) -> Optional[str]:
@@ -657,19 +661,28 @@ class FALVideoGenProvider(VideoGenProvider):
         if family:
             # A family whose endpoint takes no duration (fixed length / frame count) advertises no bounds, not a fictitious 1-1s window.
             durations = family["durations"]
-            media = _media_caps(family)
+            media = _media_caps(family, family_id)
             # An avatar-only family states its endpoint's own default tier (the schema must not claim 720p).
             if not (family["text_endpoint"] or family["image_endpoint"]) and family.get("audio_input"):
                 media["default_resolution"] = family["audio_input"]["default_resolution"]
-            return {"modalities": _modalities(family) or ["text"], "aspect_ratios": list(family["aspect_ratios"] or []),
+            managed = _managed_route()
+            ops = video_ops.capability_fields(family_id)
+            media.update(controls.capabilities(family_id))
+            if ops:
+                media["video_operations"] = ops["video_operations"]
+            extras = {**ops.get("model_options", {}), **media.get("model_options", {}), **kling.option_schemas(family_id, managed=managed)}
+            if extras:
+                media["model_options"] = extras
+                media["model_options_media"] = kling.media_allowance(family_id)
+            return {"modalities": _modalities(family, family_id) or ["text"], "aspect_ratios": list(family["aspect_ratios"] or []),
                     "resolutions": list(family["resolutions"] or []),
                     **({"max_duration": max(durations), "min_duration": min(durations)} if durations else {}),
                     "supports_audio": bool(family["audio"]), "audio_always_on": bool(family.get("audio_native")),  # no toggle: description only
                     "supports_negative_prompt": bool(family["negative"]), "supports_seed": bool(family["seed"]),
                     "supports_upscale": family.get("upscale", True),  # SeedVR chains for any family unless it opts out
-                    "supports_end_image": _takes_end_image(family, managed=(managed := _managed_route())),
+                    "supports_end_image": _takes_end_image(family, managed=managed),
                     "camera_motions": list(family["camera_motions"] or []), **_reference_capabilities(family_id, family, managed=managed),
-                    "accepts_local_image_paths": True, **media, **controls.capabilities(family_id)}  # generate() uploads (managed) or inlines (direct) local files itself
+                    "accepts_local_image_paths": True, **media}  # generate() uploads (managed) or inlines (direct) local files itself
         spans = [m["durations"] for m in FAL_FAMILIES.values() if m["durations"]]
         motions = sorted({m for meta in FAL_FAMILIES.values() for m in meta["camera_motions"] or ()})
         return {"modalities": ["text", "image"], "aspect_ratios": ["16:9", "9:16", "1:1"], "resolutions": ["360p", "540p", "720p", "1080p"],
@@ -684,7 +697,7 @@ class FALVideoGenProvider(VideoGenProvider):
         audio: Optional[bool] = None, seed: Optional[int] = None, upscale: Optional[bool] = None,
         end_image_url: Optional[str] = None, camera_motion: Optional[str] = None, reference_video_urls: Optional[list[str]] = None,
         reference_audio_urls: Optional[list[str]] = None, video_url: Optional[str] = None, audio_url: Optional[str] = None,
-        source_request_id: Optional[str] = None, **kwargs: Any,
+        source_request_id: Optional[str] = None, model_options: Optional[dict[str, Any]] = None, **kwargs: Any,
     ) -> dict[str, Any]:
         """``video_url`` edits a clip and ``audio_url`` drives an avatar when the family declares that input (``media_ops``);
         ``resolution`` / ``aspect_ratio`` None mean the endpoint's default on those paths and 720p / 16:9 on text/image-to-video."""
@@ -703,16 +716,18 @@ class FALVideoGenProvider(VideoGenProvider):
         except ImportError:
             return _fal_error("fal_client Python package not installed (pip install fal-client)", "missing_dependency", prompt)
         image_url_norm = (image_url or "").strip() or None
-        if video_url is not None or audio_url is not None or source_request_id is not None:
-            if kwargs.get("model_options") is not None:
-                return _fal_error("model_options cannot accompany video_url or audio_url.", "invalid_model_options", prompt, model=family_id)
-            # The same validator video_generate runs, so a direct provider call refuses exactly what the tool refuses
-            # (references, end frames and camera moves included).
+        if model_options is not None and not isinstance(model_options, dict):
+            return _fal_error("model_options must be an object.", "invalid_model_option", prompt, model=family_id)
+        if video_url is not None or audio_url is not None or source_request_id is not None or "operation" in (model_options or {}):
             raw = {"video_url": video_url, "audio_url": audio_url, "source_request_id": source_request_id, "image_url": image_url,
                    "reference_image_urls": reference_image_urls, "reference_video_urls": reference_video_urls,
                    "reference_audio_urls": reference_audio_urls, "end_image_url": end_image_url, "camera_motion": camera_motion,
                    "duration": duration, "aspect_ratio": aspect_ratio, "resolution": resolution, "negative_prompt": negative_prompt,
-                   "audio": audio, "seed": seed, "upscale": upscale}
+                   "audio": audio, "seed": seed, "upscale": upscale, "model_options": model_options}
+            if family_id in video_ops.VIDEO_OPS and audio_url is None:
+                return self._generate_video_op(family_id, raw, prompt=prompt, model_options=model_options, task_id=kwargs.get("task_id"))
+            if model_options:
+                return _fal_error("Unsupported model_options for this source.", "invalid_model_options", prompt, model=family_id)
             return self._generate_media(family_id, family, raw, prompt=prompt, task_id=kwargs.get("task_id"))
         try:  # validated before any normalization: a blank or malformed entry is refused, never dropped into a text job
             end_image_norm = checked_media_str("end_image_url", end_image_url)
@@ -726,48 +741,75 @@ class FALVideoGenProvider(VideoGenProvider):
         managed = managed_gateway is not None
         if family.get("audio_input") and not (family["text_endpoint"] or family["image_endpoint"]):
             return _avatar_input_error(family_id, family, prompt, image_url_norm, end_image_norm, camera_norm, managed)
+        return self._generate_visual(family_id, family, prompt, image_url_norm, end_image_norm, camera_norm, refs, managed,
+                                     duration, aspect_ratio, resolution, negative_prompt, audio, seed, upscale, model_options, kwargs.get("task_id"))
+
+    def _generate_visual(self, family_id, family, prompt, image_url_norm, end_image_norm, camera_norm, refs, managed,
+                         duration, aspect_ratio, resolution, negative_prompt, audio, seed, upscale, model_options, task_id):
         resolution = resolution or "720p"
         aspect_ratio = aspect_ratio or "16:9"
+        base_modality = "reference" if refs else "image" if image_url_norm else "text"
+        supplied = model_options or {}
+        kplan, krefusal = kling.plan(family_id, {k: v for k, v in supplied.items() if k in kling.OPTION_KEYS},
+                                     prompt=prompt, image_url=image_url_norm, end_image_url=end_image_norm, camera_motion=camera_norm,
+                                     refs=refs, duration=duration, managed=managed, base_modality=base_modality)
+        if krefusal:
+            return _fal_error(krefusal[0], krefusal[1], prompt, model=family_id)
         try:
-            options = controls.validate(family_id, kwargs.get("model_options"), refs, duration)
+            options = controls.validate(family_id, {k: v for k, v in supplied.items() if k not in kling.OPTION_KEYS}, refs, duration)
         except ValueError as exc:
             return _fal_error(str(exc), "invalid_model_options", prompt, model=family_id)
         # References route to the family's reference-to-video endpoint; anything it cannot honour is refused, never dropped.
-        refusal = references.refusal(family_id, refs, managed=managed, image_url=image_url_norm, end_image_url=end_image_norm,
+        refusal = references.refusal(family_id, kplan.shared_refs(refs) if kplan else refs, managed=managed, image_url=image_url_norm, end_image_url=end_image_norm,
                                      camera_motion=camera_norm, duration=duration, catalog=FAL_FAMILIES)
         if refusal:
             return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
-        modality_used = "reference" if refs else "image" if image_url_norm else "text"
-        endpoint = references.REFERENCE_SPECS[family_id].endpoint if refs else family[f"{modality_used}_endpoint"]
+        modality_used = kplan.modality if kplan else base_modality
+        endpoint = references.REFERENCE_SPECS[family_id].endpoint if modality_used == "reference" else family[f"{modality_used}_endpoint"]
         if not endpoint:
             return _fal_error(_MODALITY_MISSING_MSG[modality_used].format(fid=family_id), "modality_unsupported", prompt, model=family_id)
-        if not prompt:
+        if not prompt and (kplan is None or kplan.needs_prompt):
             return _fal_error("prompt is required.", "missing_prompt", prompt, model=family_id)
+        if kplan and kplan.duration is not None:
+            duration = kplan.duration
         refusal = _input_refusal(family_id, family, image_url=image_url_norm, end_image_url=end_image_norm, camera_motion=camera_norm,
                                  managed=managed)
         if refusal:
             return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
-        if refs:
+        kfields = {}
+        if kplan:
             try:
-                refs = references.prepare(refs, managed=managed)
+                image_url_norm, end_image_norm, kfields, loose = kling.prepare(
+                    kplan, refs=refs, image_url=image_url_norm, end_image_url=end_image_norm, managed=managed, task_id=task_id)
+            except ValueError as exc:
+                return _fal_error(str(exc), "invalid_input_media", prompt, model=family_id)
+            refs = {"image": loose} if loose else {}
+        elif refs:
+            try:
+                refs = references.prepare(refs, managed=managed, task_id=task_id)
             except ValueError as exc:
                 return _fal_error(str(exc), "invalid_reference_input", prompt, model=family_id)
-        if image_url_norm:  # local files and data: URLs → fal CDN upload (managed) or inline data: URL (direct)
+        if image_url_norm and not kplan:  # local files and data: URLs → fal CDN upload (managed) or inline data: URL (direct)
             from tools.fal_media_inputs import prepare_media_inputs
             try:
                 image_url_norm, *rest = prepare_media_inputs(
                     [image_url_norm] + ([end_image_norm] if end_image_norm else []),
-                    kind="image", managed=managed_gateway is not None)
+                    kind="image", managed=managed)
             except ValueError as exc:
                 return _fal_error(str(exc), "invalid_input_image", prompt, model=family_id)
             end_image_norm = rest[0] if rest else None
-        payload = _build_payload(references.reference_family(family_id, family) if refs else family, prompt=prompt, image_url=image_url_norm,
+        payload = _build_payload(references.reference_family(family_id, family) if modality_used == "reference" else family, prompt=prompt, image_url=image_url_norm,
                                  duration=duration, aspect_ratio=aspect_ratio, resolution=resolution, negative_prompt=negative_prompt,
                                  audio=audio, seed=seed, end_image_url=end_image_norm, camera_motion=camera_norm, managed=managed)
         if refs:
             payload.update(controls.keyframes(refs, options) if family_id == "flux-3" else
                            references.payload_fields(family_id, refs, managed=managed))
+        payload.update(kfields)
         controls.apply(payload, options)
+        return self._render_visual(endpoint, payload, family_id, prompt, aspect_ratio, modality_used, upscale)
+
+    @staticmethod
+    def _render_visual(endpoint, payload, family_id, prompt, aspect_ratio, modality_used, upscale):
         try:
             handle = _submit_fal_video_request(endpoint, payload)
             request_id = str(getattr(handle, "request_id", "") or "")
@@ -796,6 +838,50 @@ class FALVideoGenProvider(VideoGenProvider):
             aspect_ratio=payload.get("aspect_ratio", ""),
             duration=int("".join(c for c in str(payload["duration"]) if c.isdigit()) or "0") if "duration" in payload else 0,
         )
+
+    def media_request_caps(self, model_options: Optional[dict[str, Any]], *, has_video: bool) -> dict[str, Any]:
+        """``capabilities()`` with ``video_input`` narrowed to the operation THIS call runs, for the tool's pre-dispatch
+        ``check_media_request``. Raises ``ValueError`` (model-safe) for an operation the family cannot run."""
+        caps = self.capabilities()
+        family_id, _family = _resolve_family(None)
+        spec = video_ops.request_video_input(family_id, model_options, has_video=has_video)
+        return {**caps, "video_input": spec} if spec else caps
+
+    def _generate_video_op(self, family_id: str, raw: dict[str, Any], *, prompt: str, model_options: Optional[dict[str, Any]],
+                           task_id: Optional[str]) -> dict[str, Any]:
+        """Edit or extend a source clip with the family's ``video_ops`` operation: everything validated, then the clip and
+        its references uploaded as one batch, then the endpoint's own body submitted."""
+        try:
+            op = video_ops.resolve_operation(family_id, model_options, has_video=raw.get("video_url") is not None)
+            if op is None:
+                raise video_ops.VideoOpError("source_request_id only applies together with video_url.")
+            checked = video_ops.check_request(op, raw)
+            if not prompt:
+                return _fal_error("prompt is required.", "missing_prompt", prompt, model=family_id)
+            managed = _resolve_managed_fal_video_gateway() is not None
+            payload = video_ops.build_payload(op, checked, prompt=prompt, model_options=model_options, managed=managed, task_id=task_id)
+        except video_ops.VideoOpError as exc:
+            return _fal_error(f"FAL family {family_id}: {exc}", exc.error_type, prompt, model=family_id)
+        except (ValueError, RuntimeError) as exc:
+            return _fal_error(str(exc), "invalid_input_media", prompt, model=family_id)
+        try:
+            handle = _submit_fal_video_request(op.endpoint, payload)
+            request_id = str(getattr(handle, "request_id", "") or "")
+            result = _wait_for_result(handle)
+        except Exception as exc:
+            logger.warning("FAL clip %s failed (family=%s, endpoint=%s): %s", op.operation, family_id, op.endpoint, exc, exc_info=True)
+            return _fal_error(f"FAL video generation failed: {exc}", "api_error", prompt, model=family_id)
+        video, url = _video_url_from_result(result)
+        if not url:
+            return _fal_error("FAL returned no video URL in response", "empty_response", prompt, model=family_id)
+        seconds = video_ops.output_seconds(result, video)
+        extra: dict[str, Any] = {"endpoint": op.endpoint, "operation": op.operation, "upscaled": False,
+                                 **({"request_id": request_id} if request_id else {}),
+                                 **({"duration_seconds": seconds} if seconds is not None else {})}
+        if isinstance(video, dict):
+            extra.update({k: video[k] for k in ("file_size", "content_type") if video.get(k)})
+        return success_response(video=url, model=family_id, prompt=prompt, modality="video", provider="fal", extra=extra,
+                                aspect_ratio=payload.get("aspect_ratio", ""), duration=round(seconds) if seconds else 0)
 
     def _generate_media(self, family_id: str, family: dict[str, Any], raw: dict[str, Any], *, prompt: str,
                         task_id: Optional[str]) -> dict[str, Any]:

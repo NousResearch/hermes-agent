@@ -91,7 +91,10 @@ def test_every_reference_body_the_route_builds_is_one_fal_accepts(family_id, man
                                                          durations):
         payload = fal_plugin._build_payload(family, prompt="@Image1 on a pier", image_url=None, duration=duration, aspect_ratio=aspect,
                                             resolution=resolution, negative_prompt="blur", audio=True, seed=7, managed=managed)
-        payload.update(references.payload_fields(family_id, refs, managed=managed))
+        if family_id == "flux-3":
+            payload.update(fal_plugin.controls.keyframes(refs, {"frame_indices": list(range(len(refs["image"]))) }))
+        else:
+            payload.update(references.payload_fields(family_id, refs, managed=managed))
         body = _upstream(spec.endpoint, payload) if managed else payload
         assert _schema_errors(spec.endpoint, body) == [], (family_id, aspect, resolution, duration, body)
         assert {spec.keys[k]: len(v) for k, v in refs.items()} == {spec.keys[k]: len(body[spec.keys[k]]) for k in refs}, family_id

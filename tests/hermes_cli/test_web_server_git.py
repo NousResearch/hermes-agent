@@ -585,3 +585,138 @@ def test_diff_route_refuses_credential_store_relocated_into_repo(client, repo, t
     resp = client.get(route, params={"path": str(repo), "file": file})
     assert resp.status_code == 403
     assert "SECRET-KEY-BODY" not in resp.text
+
+
+@pytest.fixture
+def repo_with_many_remotes(tmp_path):
+    """A repo with old main + checked-old worktree, 4 newer local heads, 250 newer remote refs, and old remote refs."""
+    root = tmp_path / "many"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "a.txt").write_text("one\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    old_env = {**os.environ, "GIT_AUTHOR_DATE": "1600000000 +0000", "GIT_COMMITTER_DATE": "1600000000 +0000"}
+    subprocess.run(["git", *_IDENT, "commit", "-qm", "old-main"], cwd=root, env=old_env, check=True)
+    old_sha = _out(root, "rev-parse", "HEAD")
+
+    wt = tmp_path / "many-wt"
+    _git(root, "worktree", "add", "-q", "-b", "checked-old", str(wt))
+
+    new_env = {**os.environ, "GIT_AUTHOR_DATE": "1700000000 +0000", "GIT_COMMITTER_DATE": "1700000000 +0000"}
+    subprocess.run(["git", *_IDENT, "commit", "-q", "--allow-empty", "-m", "newer"], cwd=wt, env=new_env, check=True)
+    new_sha = _out(wt, "rev-parse", "HEAD")
+    # Re-pin checked-old back to the old commit so both main and checked-old sort behind newer local & remote refs.
+    _git(wt, "reset", "-q", "--hard", old_sha)
+
+    cmds = [f"create refs/heads/local-new-{i:02d} {new_sha}" for i in range(4)]
+    cmds.append(f"create refs/remotes/origin/main {old_sha}")
+    for i in range(250):
+        cmds.append(f"create refs/remotes/origin/feat-{i:03d} {new_sha}")
+    # Old exact target + newer longer name sharing it as a prefix to test exact-match priority under limit=1.
+    cmds.append(f"create refs/remotes/origin/exact-target {old_sha}")
+    cmds.append(f"create refs/remotes/origin/exact-target-extra {new_sha}")
+    cmds.append(f"create refs/remotes/fork/special-target {old_sha}")
+    subprocess.run(["git", "update-ref", "--stdin"], cwd=root, input=("\n".join(cmds) + "\n").encode(), check=True)
+    _git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    return root
+
+
+def test_branches_and_base_branches_cap_remotes_by_default_and_preserve_locals_and_pins(client, repo_with_many_remotes):
+    from hermes_cli import web_git
+
+    full_br = web_git.branch_list(str(repo_with_many_remotes))
+    r_br = client.get("/api/git/branches", params={"path": str(repo_with_many_remotes)})
+    assert r_br.status_code == 200
+    body_br = r_br.json()
+    # Default keeps all 6 local heads + 200 newest remotes = 206 rows, preserving relative order.
+    assert len(body_br["branches"]) == 206
+    assert body_br["truncated"] is True
+    assert body_br["total"] == len(full_br)
+    names_br = [b["name"] for b in body_br["branches"]]
+    assert {"main", "checked-old", "local-new-00"}.issubset(names_br)
+    assert "fork/special-target" not in names_br
+    # Order matches original relative order in full_br (no hoisting).
+    full_br_pos = {b["name"]: i for i, b in enumerate(full_br)}
+    assert [full_br_pos[n] for n in names_br] == sorted(full_br_pos[n] for n in names_br)
+
+    # Explicit limit=2 forces pinning to rescue old main (isDefault) and checked-old (checkedOut) behind 4 newer locals.
+    pinned_br = client.get("/api/git/branches", params={"path": str(repo_with_many_remotes), "limit": 2}).json()
+    assert {b["name"] for b in pinned_br["branches"]} == {"main", "checked-old"}
+    assert pinned_br["truncated"] is True
+    # limit=1 prioritizes isDefault (main) over checkedOut (checked-old).
+    one_br = client.get("/api/git/branches", params={"path": str(repo_with_many_remotes), "limit": 1}).json()
+    assert [b["name"] for b in one_br["branches"]] == ["main"]
+
+    full_base = web_git.base_branch_list(str(repo_with_many_remotes))
+    r_base = client.get("/api/git/base-branches", params={"path": str(repo_with_many_remotes)})
+    assert r_base.status_code == 200
+    body_base = r_base.json()
+    assert len(body_base["branches"]) == 207  # 6 local heads + pinned origin/main + 200 remotes
+    assert body_base["truncated"] is True
+    assert body_base["total"] == len(full_base)
+    names_base = [b["name"] for b in body_base["branches"]]
+    assert {"main", "checked-old", "origin/main"}.issubset(names_base)
+    assert "fork/special-target" not in names_base
+    default_rows = [b for b in body_base["branches"] if b["isDefault"]]
+    assert len(default_rows) == 1 and default_rows[0]["name"] == "origin/main"
+
+
+def test_branches_and_base_branches_support_query_boundaries_and_strict_limit(client, repo_with_many_remotes, tmp_path):
+    from hermes_cli import web_git
+
+    for route in ("/api/git/branches", "/api/git/base-branches"):
+        # Search finds an old remote branch beyond the default cap and never forces non-matching pins.
+        hit = client.get(route, params={"path": str(repo_with_many_remotes), "query": "  FORK/SPECIAL-TARGET  "})
+        assert hit.status_code == 200
+        data = hit.json()
+        assert [b["name"] for b in data["branches"]] == ["fork/special-target"]
+        assert data["total"] == 1
+        assert data["truncated"] is False
+
+        # Exact match wins under limit=1 even when a newer longer branch shares the prefix (total=2, truncated=True).
+        exact = client.get(route, params={"path": str(repo_with_many_remotes), "query": "origin/exact-target", "limit": 1})
+        assert exact.status_code == 200
+        exact_data = exact.json()
+        assert [b["name"] for b in exact_data["branches"]] == ["origin/exact-target"]
+        assert exact_data["total"] == 2
+        assert exact_data["truncated"] is True
+
+        # Whitespace-only query behaves like unfiltered default (pins preserved).
+        ws = client.get(route, params={"path": str(repo_with_many_remotes), "query": "   "})
+        assert ws.status_code == 200
+        assert ws.json()["truncated"] is True
+
+        # Exact boundary: limit == total gives truncated=False; limit == total - 1 gives truncated=True.
+        total = ws.json()["total"]
+        at_cap = client.get(route, params={"path": str(repo_with_many_remotes), "limit": total}).json()
+        assert len(at_cap["branches"]) == total and at_cap["truncated"] is False
+        under_cap = client.get(route, params={"path": str(repo_with_many_remotes), "limit": total - 1}).json()
+        assert len(under_cap["branches"]) == total - 1 and under_cap["truncated"] is True
+
+        # Non-matching query returns empty without forcing pinned rows.
+        miss = client.get(route, params={"path": str(repo_with_many_remotes), "query": "no-such-branch-xyz"})
+        assert miss.status_code == 200
+        assert miss.json() == {"branches": [], "total": 0, "truncated": False}
+
+        # Invalid limits and oversized query (>200 chars) fail closed with 422.
+        for bad in (0, -1, 1001, "abc"):
+            assert client.get(route, params={"path": str(repo_with_many_remotes), "limit": bad}).status_code == 422
+        assert client.get(route, params={"path": str(repo_with_many_remotes), "query": "a" * 201}).status_code == 422
+
+    # Unborn repo returns empty envelope on both routes.
+    empty = tmp_path / "unborn"
+    empty.mkdir()
+    _git(empty, "init", "-q", "-b", "main")
+    for route in ("/api/git/branches", "/api/git/base-branches"):
+        resp = client.get(route, params={"path": str(empty)})
+        assert resp.status_code == 200
+        assert resp.json() == {"branches": [], "total": 0, "truncated": False}
+
+    # Direct Python helper validation and case-sensitive exact-match priority / no-default fallback.
+    for bad in (0, -1, 1001, True, False):
+        with pytest.raises(ValueError):
+            web_git._select_branches([{"name": "a"}], limit=bad)
+    cs = web_git._select_branches([{"name": "foo-extra"}, {"name": "foo"}, {"name": "FOO"}], limit=1, query="FOO")
+    assert [b["name"] for b in cs["branches"]] == ["FOO"] and cs["truncated"] is True
+    no_def = web_git._select_branches([{"name": "first", "isDefault": False}, {"name": "second", "isDefault": False}], limit=1)
+    assert [b["name"] for b in no_def["branches"]] == ["first"] and no_def["truncated"] is True

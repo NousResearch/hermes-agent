@@ -124,6 +124,22 @@ def test_shared_start_error_blocks_shared_end_rerun(monkeypatch):
     # A failed step sharing the same single second with both neighbours stays conservative.
     same_second = bounded_row(end="2026-12-08T09:40:00Z", next_start="2026-12-08T09:40:00Z")
     assert not infra_red([same_second], lambda _: "2026-12-08T09:40:00.100Z ##[error]502 Bad Gateway\n")
+    # A multi-second step with no earlier lines still stops at a following step's Run header.
+    assert not infra_red([row], lambda _: "2026-12-08T09:41:02.010Z ##[group]Run actions/cache@v4\n" + shared_end)
+    # A sub-second step starting after the previous step skips only its own opening Run header.
+    fast_row = bounded_row(prev_end="2026-12-08T09:39:59Z", end="2026-12-08T09:40:00Z",
+                           next_start="2026-12-08T09:40:00Z")
+    fast_head = ("2026-12-08T09:40:00.010Z ##[group]Run python scripts/stage.py\n"
+                 "2026-12-08T09:40:00.011Z shell: /usr/bin/bash -e {0}\n"
+                 "2026-12-08T09:40:00.012Z ##[endgroup]\n")
+    fast_fail = ("2026-12-08T09:40:00.100Z TimeoutError: Operation timed out\n"
+                 "2026-12-08T09:40:00.150Z ##[error]Process completed with exit code 1.\n")
+    assert infra_red([fast_row], lambda _: fast_head + fast_fail + "2026-12-08T09:40:00.200Z Post job cleanup.\n")
+    assert not infra_red([fast_row], lambda _: fast_head + "2026-12-08T09:40:00.050Z ##[group]Run ./next.sh\n"
+                                               + fast_fail)
+    assert not infra_red([fast_row], lambda _: "2026-12-08T09:40:00.005Z error TS2304\n"
+                                               "2026-12-08T09:40:00.050Z ##[group]Run ./next.sh\n" + fast_fail)
+    assert not infra_red([fast_row], lambda _: "2026-12-08T09:40:00.010Z Post job cleanup.\n" + fast_fail)
 
 
 def test_passing_check_output_that_spans_the_setup_boundary_is_not_infra():

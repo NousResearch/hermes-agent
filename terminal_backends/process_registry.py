@@ -42,7 +42,7 @@ from terminal_backends.process_registry_termination import ProcessTerminationMix
 from terminal_backends.process_registry_results import (
     completion_handoff, continued_result, load_completed_results, output_tail, save_completed_result)
 from terminal_backends.process_registry_env_log import (
-    fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
+    POLL_INTERVAL, fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
 from tools.process_registry_stdin import send_pty_eof, write_pty
@@ -1010,17 +1010,15 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
 
     def _env_poller_loop(self, session: ProcessSession, env: Any, log_path: str, pid_path: str, exit_path: str):
-        """Background thread: poll a sandbox log file for non-local backends.
-
-        One ``execute()`` per tick: the read command also reports the process
-        status (see ``log_delta_command``). Sandboxes rate-limit exec starts."""
+        """Check status and output together. Quiet persistent containers can reuse one exec for up to 30s."""
         q = shlex.quote
-        prev_output_bytes = 0  # byte offset already read from the log (bytes, not chars: the shell counts bytes)
+        prev_output_bytes = 0
+        rechecks = 14 if session.persist_on_release and getattr(env, "supports_background_long_poll", False) is True else 0
         while not session.exited:
-            time.sleep(2)
+            time.sleep(POLL_INTERVAL)
             try:
-                result = env.execute(  # new bytes + status; absolute paths: "/" survives the job deleting its cwd
-                    log_delta_command(q(log_path), prev_output_bytes, q(pid_path), q(exit_path)), cwd="/", timeout=10)
+                cmd = log_delta_command(q(log_path), prev_output_bytes, q(pid_path), q(exit_path), idle_rechecks=rechecks)
+                result = env.execute(cmd, cwd="/", timeout=10 + rechecks * POLL_INTERVAL)
                 if unreachable_tick(env, result, session):  # the poll never reached the process: not an exit
                     continue
                 reply = parse_log_delta_reply(result.get("output", ""))

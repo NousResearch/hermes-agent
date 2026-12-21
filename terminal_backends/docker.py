@@ -686,6 +686,8 @@ class DockerEnvironment(BaseEnvironment):
     writable so agents can install packages. Persistence bind-mounts /workspace and /root."""
 
     _passwordless_sudo_probe_supported = True
+    # Independent execs can wait on their own job's tmpfs files without holding up other commands.
+    supports_background_long_poll = True
     _profile_scoped_passthrough = True
 
     def _additional_profile_scoped_passthrough_names(self) -> tuple[str, ...]:

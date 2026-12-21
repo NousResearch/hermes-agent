@@ -428,12 +428,10 @@ export function useVoiceLiveConversation({
       }
 
       delegationRef.current = id
-      handOffs.paused = false
-      handOffs.stopSettled = false
       corrections.requestChanged()
       setActiveDelegation(id)
     },
-    [corrections, handOffs]
+    [corrections]
   )
 
   /** The sentences of a FINISHED answer the voice never got to say (it waited for quiet). A running
@@ -478,12 +476,12 @@ export function useVoiceLiveConversation({
 
     if (speakingRef.current) {
       setStatus('speaking')
-    } else if ((delegationRef.current && !handOffs.paused) || queuedRef.current.length > 0) {
+    } else if (delegationRef.current || queuedRef.current.length > 0) {
       setStatus('thinking')
     } else {
       setStatus('listening')
     }
-  }, [handOffs])
+  }, [])
 
   /** A waiting request whose admission's turn has started takes the call over once no delegation
    *  holds it. The answer before it may still be playing: only the sentence ledger starts over. */
@@ -722,13 +720,6 @@ export function useVoiceLiveConversation({
         )
     }
 
-    /** A task runs, unless its reply reads as stopped (Desktop Stop): then none does, until a refusal. */
-    const taskRunning = () => delegationRef.current !== null && !handOffs.paused
-
-    /** Whether a delegation holds the call as main sees it: a stopped reply's request ends once its
-     *  turn settles (main hands the call over then), though here its delegation stays open. */
-    const holdsCall = () => delegationRef.current !== null && !handOffs.stopSettled
-
     /** A steer redirects the turn already running (its reply keeps streaming into this call); an
      *  aside joins it as a note. With nothing running, or when the turn refuses, either is a fresh
      *  request. */
@@ -747,7 +738,7 @@ export function useVoiceLiveConversation({
       // supersedes and fails it.
       // A request already waiting is the same request, whatever holds the call (a typed turn, too).
       const queued = queuedRef.current.some(entry => entry.request === request)
-      const running = holdsCall() && request === runningRequestRef.current
+      const running = delegationRef.current !== null && request === runningRequestRef.current
 
       if (action === 'ask' && request !== null && (queued || running)) {
         // Not a newer request: a pending steer's refusal fallback still belongs to the original.
@@ -765,14 +756,14 @@ export function useVoiceLiveConversation({
         (action === undefined || action === 'ask') &&
         latest.current.busyInputMode === 'steer' &&
         busyRef.current &&
-        taskRunning() &&
+        delegationRef.current &&
         steer
       ) {
         // busy_input_mode steer: a newer request joins the voice's running turn (#142410). Tracked
         // as the running request, so Gemini's repeated hand-off of it is not steered twice.
         runningRequestRef.current = request
         redirectRunningTurn(text => steer(text, 'steer'), prompt, generation, submit)
-      } else if (action === 'aside' && busyRef.current && taskRunning() && note) {
+      } else if (action === 'aside' && busyRef.current && delegationRef.current && note) {
         return noteRunningTurn(note, prompt, generation, submit)
       } else {
         submit()
@@ -812,7 +803,7 @@ export function useVoiceLiveConversation({
       live: () => sessionRef.current === session,
       quietFor: (now: number) => floor.quietFor(now),
       speaking: () => speakingRef.current,
-      taskOpen: taskRunning
+      taskOpen: () => delegationRef.current !== null
     }
 
     /** Words the voice did not hand off (GPT-Live keeps a correction to the task in its own
@@ -1439,7 +1430,8 @@ export function useVoiceLiveConversation({
       now: number,
       idleSettled: boolean,
       over: boolean,
-      turn: TurnWindow | undefined
+      turn: TurnWindow | undefined,
+      stopped: boolean
     ): boolean => {
       turnObservedRef.current = true
 
@@ -1453,7 +1445,8 @@ export function useVoiceLiveConversation({
       }
 
       // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
-      const capped = capSpokenReply(response.text, { streaming: !final })
+      // A stopped reply (Desktop Stop) has nothing more to say: it settles as any other does.
+      const capped = capSpokenReply(stopped ? '' : response.text, { streaming: !final })
       const unsaid = ledger.unsaid(
         replyHandOff(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut }, final)
       )
@@ -1523,35 +1516,6 @@ export function useVoiceLiveConversation({
         })
     }
 
-    /** The user stopped the turn from the chat (Desktop Stop). Nothing irreversible happens: while
-     *  the reply reads as stopped, delivery is paused (every hand-off not heard yet goes back to
-     *  unsaid, queued speech is dropped, nothing is retried); the moment it no longer does (a
-     *  refused Stop restores the running turn) the reply resumes from unsaid. The stopped reply is
-     *  dropped only by the next voice request (forgetUnsaid) or the end of the call. Once its turn
-     *  settles, the duplicate check sees its request as ended, as main does (`holdsCall`). */
-    const stoppedFromChat = (over: boolean, turn: TurnWindow | undefined, settled: boolean) => {
-      if (over) {
-        // A later admission's turn began: that is the next request, and the stopped reply's
-        // record goes with its admission (B is promoted, nothing of A is retried or said).
-        handOffs.clear()
-        latest.current.consumePendingResponse(turn)
-        handOver()
-        refreshStatus()
-
-        return
-      }
-
-      ledger.unmark(handOffs.unheardSentences())
-      handOffs.dropUnheard()
-      session.dropQueuedSpeech?.()
-      handOffs.stopSettled = settled
-
-      if (!handOffs.paused) {
-        handOffs.paused = true
-        refreshStatus()
-      }
-    }
-
     const tick = () => {
       if (sessionRef.current !== session || delegationRef.current !== delegationId) {
         return
@@ -1582,18 +1546,11 @@ export function useVoiceLiveConversation({
       const idleSettled = over || (idleSinceRef.current !== null && now - idleSinceRef.current >= idleHoldMsRef.current)
 
       const pending = latest.current.pendingResponse(turn)
+      // Stop ends the reply where it is: nothing of it not yet heard is said, or retried, after it.
+      const stopped = Boolean(pending?.stopped)
 
-      if (pending?.stopped) {
-        stoppedFromChat(over, turn, idleSettled)
-
-        return
-      }
-
-      if (handOffs.paused) {
-        // A refused Stop restored the running turn: the task is open again.
-        handOffs.paused = false
-        handOffs.stopSettled = false
-        refreshStatus()
+      if (stopped && handOffs.dropUnheard()) {
+        session.dropQueuedSpeech?.()
       }
 
       const response = corrections.speakable(pending, {
@@ -1604,7 +1561,7 @@ export function useVoiceLiveConversation({
       reportWhileRunning(over, response, now)
 
       if (response) {
-        if (driveReply(response, now, idleSettled, over, turn)) {
+        if (driveReply(response, now, idleSettled, over, turn, stopped)) {
           handOver()
           finishedNote.schedule(session, delegationId, response.text)
           refreshStatus()

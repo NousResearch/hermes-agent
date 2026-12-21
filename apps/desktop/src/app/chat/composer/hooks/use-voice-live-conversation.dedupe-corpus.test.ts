@@ -16,9 +16,9 @@ describe('Live voice: each queued request is its own owner admission', () => {
   useAdmissionChatSetup()
 
   // The duplicate-request check is main's (`joinRunningTurn`): an engine-named request already
-  // waiting, or the running request while a delegation holds the call, is the same request. The
-  // only input this PR adds: a reply stopped from the chat stops holding the call when main's
-  // stopped turn would have released it (its idle settle), though its delegation stays open here.
+  // waiting, or the running request while a delegation holds the call, is the same request. This
+  // PR changes none of its inputs: a Stop ends the request as on main, so every ordering sends
+  // what main sends.
   describe('a repeated request, over a generated corpus of hand-off orderings', () => {
     type Step = 'dup' | 'end' | 'respeak' | 'stop' | 'stopRefused'
 

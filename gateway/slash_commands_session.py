@@ -1255,17 +1255,21 @@ class GatewaySessionCommandsMixin:
         cross_origin = allow_all and self._resume_caller_is_admin(source)
         scope_notice = t("gateway.sessions.all_requires_admin") if allow_all and not cross_origin else None
         current_entry = await self.async_session_store.get_or_create_session(source)
+        # Local sessions key their session_key by the session id (chat_id == session id), so the
+        # lane filter would only ever return the caller's current session; the row's user_id
+        # check in _resume_row_visible narrows the listing to what /resume <id> accepts.
+        local_origin = source.platform == Platform.LOCAL
         rows = await asyncio.to_thread(
             query_session_listing, store, persistence=store,
             source=source.platform.value if source.platform else None,
-            session_key=None if cross_origin else session_key,
+            session_key=None if cross_origin or local_origin else session_key,
             current_session_id=current_entry.session_id, include_current_session=True,
             include_all_sources=cross_origin, include_unnamed=include_unnamed,
             search_query=search_query, order_by_last_active=True,
             # Search filters in SQL: over-fetch so origin-invisible matches don't consume the page.
             # Cron runs mint a session per tick, so an active scheduler buries human rows in both the
             # browse and search pages; they have their own surface (/cron, CLI ``--source cron``).
-            limit=50 if search_query else 10, exclude_sources=["tool", "cron"])
+            limit=50 if search_query or local_origin else 10, exclude_sources=["tool", "cron"])
         if not cross_origin:
             rows = [row for row in rows if await self._resume_row_visible(source, row, allow_all=False)]
         return rows[:10], cross_origin, scope_notice

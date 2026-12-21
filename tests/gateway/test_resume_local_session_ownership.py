@@ -74,3 +74,75 @@ def test_resume_target_allowed_for_a_live_local_session():
     runner._gateway_session_origin_for_id = lambda _sid: _local_src("local-target", "uid:0")
     assert asyncio.run(runner._resume_target_allowed(_local_src("local-caller", "uid:0"), "local-target")) is True
     assert asyncio.run(runner._resume_target_allowed(_local_src("local-caller", "uid:1000"), "local-target")) is False
+
+
+def _local_event(text="/resume", session_id="local-caller"):
+    from gateway.platforms.event import MessageEvent
+    return MessageEvent(text=text, source=_local_src(session_id))
+
+
+def _listing_runner(db, current_session_id="local-caller"):
+    """A bare GatewayRunner wired like tests/gateway/test_resume_command.py's _make_runner, for local."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from gateway.session import build_session_key
+
+    class _Runner(GatewayRunner):
+        persistence = None
+
+    runner = object.__new__(_Runner)
+    runner.adapters = {}
+    runner.config = SimpleNamespace(platforms={})
+    runner._voice_mode = {}
+    runner._session_db = runner.persistence = db
+    runner._running_agents = {}
+    runner._is_user_authorized = lambda _source: True
+    runner._gateway_session_origin_for_id = lambda _sid: None
+    runner._resume_caller_is_admin = lambda _source: False
+    entry = MagicMock()
+    entry.session_id = current_session_id
+    entry.session_key = build_session_key(_local_src(current_session_id))
+    store = MagicMock()
+    store.get_or_create_session.return_value = entry
+    store.load_transcript.return_value = []
+    store.switch_session.return_value = entry
+    runner.session_store = store
+    return runner
+
+
+def test_bare_resume_lists_another_titled_local_session_of_the_same_user(tmp_path):
+    """Bare /resume shows the caller's other local session once the lane filter is lifted for LOCAL."""
+    db = storage_handle(tmp_path)
+    _seed_local_row(db, "local-caller")
+    _seed_local_row(db, "local-other")
+    db.sessions.set_title("local-other", "Download queue")
+
+    listing = asyncio.run(_listing_runner(db)._handle_resume_command(_local_event("/resume")))
+
+    assert "Download queue" in listing
+    assert "local-other" in listing
+
+
+def test_bare_resume_listing_hides_another_local_users_session(tmp_path):
+    db = storage_handle(tmp_path)
+    _seed_local_row(db, "local-caller", user_id="uid:0")
+    _seed_local_row(db, "local-other", user_id="uid:1000")
+    db.sessions.set_title("local-other", "Someone else's work")
+
+    listing = asyncio.run(_listing_runner(db)._handle_resume_command(_local_event("/resume")))
+
+    assert "Someone else's work" not in listing
+
+
+def test_resume_listing_number_switches_to_the_local_session(tmp_path):
+    db = storage_handle(tmp_path)
+    _seed_local_row(db, "local-caller")
+    _seed_local_row(db, "local-other")
+    db.sessions.set_title("local-other", "Download queue")
+
+    runner = _listing_runner(db)
+    reply = asyncio.run(runner._handle_resume_command(_local_event("/resume 1")))
+
+    assert runner.session_store.switch_session.call_args[0][1] == "local-other"
+    assert "Download queue" in reply or "local-other" in reply

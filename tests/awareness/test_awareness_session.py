@@ -307,6 +307,57 @@ def test_main_hermes_chat_has_the_account_reads_before_any_wake_landed(store):
     assert scoped_toolsets(store, "bot-chat", ["terminal"], None) == (["terminal", "awareness_reads"], None, False)
 
 
+class _WorkerStore:
+    """A managed worker's own store for the Bot Chat continuation it serves (reads go to the owner): it
+    reads its compression lineage and the rows on it, nothing else."""
+
+    def __init__(self, marked_row: str = "bot-chat"):
+        self.scope = {"session_id": "bot-chat-2", "pid": __import__("os").getpid()}
+        self.rows = {"bot-chat": {"title": "Bot Chat", "model_config": None},
+                     "bot-chat-2": {"title": "Bot Chat #2", "model_config": None}}
+        if marked_row:
+            self.rows[marked_row]["model_config"] = json.dumps({"awareness_data": True})
+
+    def get_compression_lineage(self, session_id):
+        assert session_id == "bot-chat-2"
+        return ["bot-chat", "bot-chat-2"]
+
+    def get_session(self, session_id):
+        return dict(self.rows[session_id])
+
+
+@pytest.mark.parametrize("marked_row", ["bot-chat", "bot-chat-2"])
+def test_a_managed_workers_reply_in_the_bot_chat_reads_the_mark_through_its_own_store(monkeypatch, marked_row):
+    """A managed worker builds its agent on its ``RuntimeSessionStore`` (no storage interface handle) and
+    must never open the canonical database: the reply in a Bot Chat an alert landed in (the mark on the
+    tip or on a compression ancestor) still gets ``connector_read`` and the alerted-items note, read
+    through the worker's bound store. An unmarked chat, or a store that is not this worker's, stays
+    as it was."""
+    from agent import runtime_session_store
+    from agent.subagents import worker_ledger
+    from awareness import session as awareness_session
+    from awareness.session import chat_store, scoped_toolsets
+    from awareness.turns import in_awareness_session
+
+    def no_canonical_open(*_a, **_k):
+        raise AssertionError("a managed worker opened the canonical database")
+
+    monkeypatch.setattr(awareness_session, "open_store", no_canonical_open)
+    monkeypatch.setattr(runtime_session_store, "_worker_process", True)
+    worker = _WorkerStore(marked_row)
+    monkeypatch.setattr(worker_ledger, "_store", worker)
+
+    reader = chat_store(None, worker)
+    assert scoped_toolsets(reader, "bot-chat-2", ["terminal"], None) == (["terminal", "awareness_reads"], None, False)
+    assert in_awareness_session(SimpleNamespace(session_id="bot-chat-2", _session_db=worker, persistence=None))
+
+    plain = _WorkerStore(marked_row="")
+    monkeypatch.setattr(worker_ledger, "_store", plain)
+    assert scoped_toolsets(chat_store(None, plain), "bot-chat-2", ["terminal"], None) == (["terminal"], None, False)
+    assert not in_awareness_session(SimpleNamespace(session_id="bot-chat-2", _session_db=plain, persistence=None))
+    assert chat_store(None, worker) is None  # not this worker's bound store: nothing to read through
+
+
 def test_the_user_coming_back_in_main_hermes_chat_is_a_come_back_turn(store):
     """Main Hermes's chat, where the wakes land, is where the user comes back; only the hidden working
     thread is not."""

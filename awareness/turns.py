@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from agent.session_source import session_source_for
-from awareness.session import AWARENESS_SESSION_ID, carries_awareness_data, in_awareness_lineage
+from awareness.session import AWARENESS_SESSION_ID, carries_awareness_data, chat_store, in_awareness_lineage
 from gateway.config import Platform
 from persistence.authority.vocabulary import NOT_CLIENT_LABELS
 
@@ -28,12 +28,14 @@ def _messaging_labels() -> frozenset[str]:
 def in_awareness_session(agent: Any) -> bool:
     """Whether the turn runs in a chat Hermes's awareness speaks in (main Hermes's chat once a wake or
     digest landed there, or the working thread): ``awareness.session.carries_awareness_data`` on the
-    agent's own store. An agent with no interface handle (a managed worker on a client store) never
-    opens the canonical database for this; its turn reads as an ordinary one."""
+    agent's own store. A managed worker reads it through its own bound store (``chat_store``), never
+    the canonical database; any other agent with no interface handle reads as an ordinary turn."""
     from agent.agent_init_session import agent_interface
 
     session_id = str(getattr(agent, "session_id", "") or "")
-    return session_id == AWARENESS_SESSION_ID or carries_awareness_data(agent_interface(agent), session_id)
+    if session_id == AWARENESS_SESSION_ID:
+        return True
+    return carries_awareness_data(chat_store(agent_interface(agent), getattr(agent, "_session_db", None)), session_id)
 
 
 def in_working_thread(agent: Any) -> bool:

@@ -11178,6 +11178,17 @@
             ],
             "default": null,
             "title": "Reply To"
+          },
+          "client_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -13233,6 +13244,17 @@
             "default": null,
             "title": "Reply To"
           },
+          "client_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "turn_author": {
             "anyOf": [
               {
@@ -14059,6 +14081,45 @@
           }
         },
         "title": "ClientHelloParams",
+        "type": "object"
+      },
+      "ClientOrigin": {
+        "additionalProperties": false,
+        "description": "Per-message originating client and input modality (persisted in ``display_metadata``).",
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "input_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Kind"
+          },
+          "device_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Device Label"
+          }
+        },
+        "required": [
+          "client_id"
+        ],
+        "title": "ClientOrigin",
         "type": "object"
       },
       "ClipboardPasteParams": {
@@ -38174,6 +38235,17 @@
             ],
             "default": null,
             "title": "Reply To"
+          },
+          "client_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "truncate_before_user_ordinal": {
             "anyOf": [

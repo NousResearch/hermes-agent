@@ -82,16 +82,22 @@ def load_cases(*paths: Path) -> dict[str, dict[str, Any]]:
     return cases
 
 
+def _loads(text: str) -> Any:
+    """JSON the way the runtime reads tool arguments (``normalize_tool_call_entries``): ``strict=False``,
+    since models leave literal newlines and tabs inside long string values. ``None`` when unparseable."""
+    try:
+        return json.loads(text, strict=False)
+    except ValueError:
+        return None
+
+
 def _call_parts(call: Any) -> tuple[str, Any]:
     if not isinstance(call, dict):
         return "", None
     fn = call["function"] if isinstance(call.get("function"), dict) else call
     args = fn.get("arguments")
     if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except ValueError:
-            args = None
+        args = _loads(args)
     return str(fn.get("name") or ""), args
 
 
@@ -105,10 +111,7 @@ def _wrapped(args: dict[str, Any]) -> list[Any]:
     if entries is None:
         return [{"name": args.get("name"), "arguments": args.get("arguments")}] if args.get("name") else []
     if isinstance(entries, str):
-        try:
-            entries = json.loads(entries)
-        except ValueError:
-            return []
+        entries = _loads(entries)
     return [entries] if isinstance(entries, dict) else entries if isinstance(entries, list) else []
 
 
@@ -116,8 +119,10 @@ def _calls(tool_calls: Any) -> list[dict[str, Any]]:
     """``cronjob_manage`` arguments in call order, from raw OpenAI-style or ``{name, arguments}`` calls,
     including the ones made through ``tool_call`` (``cronjob_manage`` is a deferred tool on main).
 
-    Every attempt counts, also an entry of a multi-entry batch the runtime refused to run: the model
-    still proposed it. ``action`` is normalized the way the tool normalizes it."""
+    The agent splits a valid multi-entry batch of local tools into one-entry calls before it saves the
+    turn, so a batch still saved whole is one the runtime refused (malformed or oversized) and never
+    ran; its entries count anyway, since the model still proposed them. ``action`` is normalized the
+    way the tool normalizes it."""
     if not isinstance(tool_calls, list):
         raise ValueError("tool_calls must be a list")
     found = []

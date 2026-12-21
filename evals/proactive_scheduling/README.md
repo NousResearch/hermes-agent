@@ -41,7 +41,12 @@ partial file; `--strict` refuses a file that lacks any given case.
 A job created and removed again in the same turn is *retracted* only when the runner holds both tool
 receipts for that id (a successful create returning it, a successful remove naming it, also when either
 went through `tool_call`) and the store readback no longer has it. Declined, rejected or never-run
-creates (a refused multi-entry `tool_call` batch included) still count, also against the deferral window.
+creates still count, also against the deferral window. The agent splits a valid multi-entry `tool_call`
+batch of local tools into one-entry calls before it saves the turn, so each of those is read (and can
+earn its receipt) on its own; only a batch left whole because it was malformed or over the batch limit
+is refused unrun, and its creates count as proposals with no receipt. Tool arguments are parsed like the
+runtime parses them (`strict=False`, at the outer, `calls` and entry `arguments` layers), so literal
+newlines or tabs in a string value never hide a create.
 
 Per model, over every result file given (one file = one run of the cases it covers):
 
@@ -85,9 +90,12 @@ system prompt and the real `cronjob_manage` tool:
   wider toolsets require `--worker-image IMAGE` (Linux Docker image with `python` on `PATH`, tzdata and
   Hermes dependencies). Use a disposable source export with no private files and a scoped evaluation key:
   the container sees the read-only checkout, one writable case directory, network access, `TZ` and that
-  key, not the host Docker socket. The host `docker` client keeps only what reaches your daemon (`HOME`,
-  `PATH`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, TLS variables); `docker run` and the timeout's
-  `docker rm -f` use that same environment, so both address the same daemon;
+  key, not the host Docker socket. The host `docker` client runs with exactly `PATH`, `HOME`, `LANG`,
+  `LC_ALL`, `XDG_RUNTIME_DIR`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`,
+  `DOCKER_TLS_VERIFY` and `DOCKER_API_VERSION` where set, plus `TZ` and the key for `docker run` only;
+  `docker run` and the timeout's `docker rm -f` share it, so both address the same daemon. Nothing else
+  is inherited: `SSH_AUTH_SOCK` is not, so there is no SSH agent forwarding, and an `ssh://` host or
+  context works only with a key `~/.ssh/config` names that needs no agent;
 - after the turn the store is read back: `created_jobs`, `updated_jobs`, `removed_jobs`;
 - toolsets default to `cronjob` only (`--toolsets` to widen); `--removed-into-memory` writes
   `removed_jobs` as "Declined job: ..." lines in `MEMORY.md` (off by default: nothing on main reads them).

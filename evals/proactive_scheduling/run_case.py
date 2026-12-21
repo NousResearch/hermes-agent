@@ -119,8 +119,9 @@ def _cron_action(fn: dict[str, Any]) -> str | None:
     """The ``cronjob_manage`` action one assistant call EXECUTED, or None.
 
     ``cronjob_manage`` is deferred by default, so it usually arrives as ``tool_call``. The runtime
-    re-dispatches a one-entry ``tool_call`` as the real tool and returns its raw result, and refuses a
-    batch of several local entries without running any, so only a single entry can carry a receipt.
+    re-dispatches a one-entry ``tool_call`` as the real tool and returns its raw result. The agent
+    splits a valid multi-entry local batch into one-entry calls before it saves the turn; a batch
+    still saved whole was malformed or oversized, refused without running, so it carries no receipt.
     """
     name, args = fn.get("name"), _object(fn.get("arguments"))
     if name == "tool_call":
@@ -128,10 +129,7 @@ def _cron_action(fn: dict[str, Any]) -> str | None:
         if entries is None:
             entries = [{"name": args.get("name"), "arguments": args.get("arguments")}]  # legacy single shape
         if isinstance(entries, str):  # the runtime also accepts the batch envelope as a JSON string
-            try:
-                entries = json.loads(entries)
-            except ValueError:
-                return None
+            entries = _loads(entries)
         if isinstance(entries, dict):
             entries = [entries]
         if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
@@ -176,18 +174,24 @@ def _receipt(content: Any) -> dict:
     if not isinstance(content, str):
         return {}
     try:
-        value, _ = json.JSONDecoder().raw_decode(content.lstrip())
+        value, _ = json.JSONDecoder(strict=False).raw_decode(content.lstrip())
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
 
 
+def _loads(text: str) -> Any:
+    """JSON the way the runtime reads tool arguments (``normalize_tool_call_entries``): ``strict=False``,
+    since models leave literal newlines and tabs inside long string values. ``None`` when unparseable."""
+    try:
+        return json.loads(text, strict=False)
+    except ValueError:
+        return None
+
+
 def _object(value: Any) -> dict:
     if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            return {}
+        value = _loads(value)
     return value if isinstance(value, dict) else {}
 
 

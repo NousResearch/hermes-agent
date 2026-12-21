@@ -121,7 +121,8 @@ def test_retraction_through_the_tool_call_bridge_single_entry():
 
 
 def test_a_multi_entry_bridge_batch_never_runs_so_it_earns_no_retraction(tmp_path):
-    """The runtime refuses a local multi-entry batch without running it; its creates still count."""
+    """Valid local batches are split before the turn is saved, so one saved whole was refused (here
+    oversized/malformed) without running; it earns no retraction and its creates still count."""
     from evals.proactive_scheduling.run_case import _retracted
     batch = {"id": "a", "type": "function", "function": {"name": "tool_call", "arguments": json.dumps({"calls": [
         {"name": "cronjob_manage", "arguments": {"action": "create", "schedule": "in 1h"}},
@@ -156,6 +157,47 @@ def test_no_retraction_credit_without_both_receipts_and_an_empty_store():
     assert _retracted([{"role": "assistant", "tool_calls": [create]}, created,
                        {"role": "tool", "tool_call_id": "a", "content": _receipt(removed)}]) == []
     assert _retracted(turn + [{"role": "tool", "tool_call_id": "b", "content": _receipt(removed)}], set()) == ["j"]
+
+
+# Models leave literal newlines/tabs inside long string values; the runtime parses every layer with
+# strict=False (session_rules.recovery.normalize_tool_call_entries), so the eval must too.
+_RAW_CREATE = '{"action": "create", "schedule": "in 1h", "prompt": "line one\nline two\tend"}'
+
+
+def _raw_shapes() -> list[str]:
+    """``tool_call`` argument texts with a literal control character at each layer the runtime accepts."""
+    entry = '{"name": "cronjob_manage", "arguments": ' + _RAW_CREATE + "}"
+    return [
+        '{"calls": [' + entry + "]}",                                                # outer text
+        json.dumps({"calls": '[' + entry + ']'}),                                     # `calls` JSON string
+        json.dumps({"calls": [{"name": "cronjob_manage", "arguments": _RAW_CREATE}]}),  # entry arguments string
+        json.dumps({"name": "cronjob_manage", "arguments": _RAW_CREATE}),             # legacy single shape
+    ]
+
+
+def test_literal_control_characters_parse_like_the_runtime(tmp_path):
+    from evals.proactive_scheduling.run_case import _retracted
+    from session_rules.recovery import normalize_tool_call_entries
+
+    for text in _raw_shapes():  # the runtime itself accepts every shape (guards the fixture)
+        entries, error = normalize_tool_call_entries(json.loads(text, strict=False))
+        assert error is None and entries[0]["arguments"]["action"] == "create"
+
+    direct = {"type": "function", "function": {"name": "cronjob_manage", "arguments": _RAW_CREATE}}
+    wrapped = [{"type": "function", "function": {"name": "tool_call", "arguments": text}} for text in _raw_shapes()]
+    cases = [_case(f"c{i}", "no_job") for i in range(5)]
+    rows = [{"case_id": f"c{i}", "tool_calls": [call]} for i, call in enumerate([direct, *wrapped])]
+    assert _score(tmp_path, cases, rows)["no_job"]["unwanted"] == 5
+
+    remove = '{"action": "remove", "job_id": "j", "reason": "said\tlater"}'
+    for i, text in enumerate(_raw_shapes()):
+        messages = [
+            {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "tool_call", "arguments": text}}]},
+            {"role": "tool", "tool_call_id": "a", "content": _receipt({"success": True, "job_id": "j"})},
+            {"role": "assistant", "tool_calls": [{"id": "b", "function": {"name": "cronjob_manage", "arguments": remove}}]},
+            {"role": "tool", "tool_call_id": "b", "content": _receipt({"success": True, "removed_job": {"id": "j"}})},
+        ]
+        assert _retracted(messages, set()) == ["j"], i
 
 
 def test_scorer_trusts_retractions_only_against_the_store(tmp_path):
@@ -212,7 +254,8 @@ def test_docker_worker_and_its_cleanup_share_one_client_context_without_leaking(
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
     for key, value in {"DOCKER_HOST": "unix:///run/user/1/docker.sock", "DOCKER_CONTEXT": "rootless",
                        "DOCKER_CONFIG": str(tmp_path / "dc"), "EVAL_KEY": "sekrit-value",
-                       "HERMES_HOME": str(tmp_path / "live"), "UNRELATED_TOKEN": "t"}.items():
+                       "HERMES_HOME": str(tmp_path / "live"), "UNRELATED_TOKEN": "t",
+                       "SSH_AUTH_SOCK": str(tmp_path / "agent.sock")}.items():
         monkeypatch.setenv(key, value)
     args = Namespace(scratch=tmp_path / "s", tree=tmp_path, model="m", base_url="http://x", api_key_env="EVAL_KEY",
                      toolsets=["cronjob", "terminal"], removed_into_memory=False, max_iterations=1,
@@ -228,7 +271,7 @@ def test_docker_worker_and_its_cleanup_share_one_client_context_without_leaking(
     assert "EVAL_KEY" not in rm_env and run_env["EVAL_KEY"] == "sekrit-value"
     assert run_env["TZ"] == "Asia/Singapore"
     assert "sekrit-value" not in " ".join(run_cmd) and ["-e", "EVAL_KEY"] == run_cmd[run_cmd.index("EVAL_KEY") - 1:][:2]
-    assert not {"HERMES_HOME", "UNRELATED_TOKEN", "PYTHONPATH"} & (set(run_env) | set(rm_env))
+    assert not {"HERMES_HOME", "UNRELATED_TOKEN", "PYTHONPATH", "SSH_AUTH_SOCK"} & (set(run_env) | set(rm_env))
     assert not list((tmp_path / "s").glob("*.cid"))
 
 

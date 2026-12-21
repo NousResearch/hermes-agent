@@ -56,7 +56,8 @@ def _env(home: Path, case: dict[str, Any], args: argparse.Namespace) -> dict[str
 
 
 # What the host ``docker`` client needs to reach the user's daemon (rootless sockets, contexts,
-# TLS). Never forwarded into the container: only the ``-e`` names below cross that boundary.
+# TLS). Never forwarded into the container: only the ``-e`` names below cross that boundary. No
+# ``SSH_AUTH_SOCK``: an ``ssh://`` daemon gets no agent forwarding, only keys ``~/.ssh/config`` names.
 _DOCKER_CLIENT_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "DOCKER_HOST", "DOCKER_CONTEXT",
                       "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION")
 

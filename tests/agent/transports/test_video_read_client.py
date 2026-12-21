@@ -88,7 +88,8 @@ def test_short_video_labels_resolve_against_unmodified_history(tmp_path):
     from agent.transports.video_read import conversation_videos, replace_video_groups
     from gateway.session_ingress_media import capture_native_media
 
-    source = tmp_path / "recording.mp4"
+    import os
+    source = tmp_path / ("recording.mp4" if os.name == "nt" else "mix | 3.1s] | 2 frames in order, edit.mp4")
     source.write_bytes(b"clip")
     retained = capture_native_media([source])[0]["path"]
     canonical, outgoing = _turn(retained), _turn(retained)

@@ -588,7 +588,10 @@ function asyncResultField(message: SessionMessage, content: unknown): Pick<ChatM
   if (declaredPresentation(message) === 'notice') {
     // The same text the title is parsed from; an empty body still marks the turn a notice started.
     return {
-      asyncResult: internalNotificationNotice(displayContentForMessage(message.role, content)).body,
+      asyncResult: internalNotificationNotice(
+        displayContentForMessage(message.role, content),
+        timelineDisplayText(message.display_metadata)
+      ).body,
       asyncResultKind: 'log'
     }
   }

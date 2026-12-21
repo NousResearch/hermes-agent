@@ -75,20 +75,23 @@ def test_overflow_retries_with_recoverable_results_before_summarizing(overflow, 
     st.agent._compress_context.assert_called_once()
 
 
-def test_followup_compaction_keeps_the_original_read_accessible(tmp_path, monkeypatch):
+@pytest.mark.parametrize("folder", ["AgentHome", "Agent Home"])
+def test_followup_compaction_keeps_the_original_read_accessible(tmp_path, monkeypatch, folder):
     """A summary can omit every pointer. The archived read must survive even if its source changes."""
     from tests.agent.test_compaction_archive_once import _no_pointer_summary, _transcript
     from tools.builtin.files.tool import read_file_tool
     from tools.results import pruned_archive_refs
 
     monkeypatch.setenv("TERMINAL_ENV", "local")
+    home = tmp_path / folder
+    home.mkdir()
     source = tmp_path / "report.txt"
     source.write_text("line of data\n" * 900 + "RECORDS=381\n" + "line of data\n" * 899)
     rows = _transcript(n=24, chars=14000)
     rows[4]["tool_calls"][0]["function"]["arguments"] = json.dumps({"path": str(source)})
     rows[5]["content"] = read_file_tool(str(source), task_id="original-read")
     source.write_text("RECORDS=999\n")
-    st, _, _ = _seed_recovery(tmp_path, monkeypatch, rows)
+    st, _, _ = _seed_recovery(home, monkeypatch, rows)
     engine = st.agent.context_compressor
     engine.protect_first_n, engine.protect_last_n = 2, 4
     _recover_context_length(st, TurnRetryState(), "prompt is too long: 88000 tokens")
@@ -99,8 +102,10 @@ def test_followup_compaction_keeps_the_original_read_accessible(tmp_path, monkey
         compacted = engine.compress(st.messages, current_tokens=engine.threshold_tokens + 1, force=True)
     assert summarize.called and len(compacted) < len(st.messages)
     assert refs <= pruned_archive_refs(compacted)
-    assert target in pruned_archive_refs([m for m in compacted if m["role"] != "tool"])
-    recovered = read_file_tool(str(tmp_path / target), task_id="archive-read")
+    # Use the path the summary actually gave the model, including any spaces in the home.
+    path, = (line.removeprefix("- ") for m in compacted if m["role"] != "tool"
+             for line in m["content"].splitlines() if line.startswith("- ") and line.endswith(target))
+    recovered = read_file_tool(path, task_id="archive-read")
     assert "RECORDS=381" in recovered and "RECORDS=999" not in recovered
 
 

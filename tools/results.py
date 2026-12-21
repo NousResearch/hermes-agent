@@ -596,8 +596,10 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
 # back. A result whose write fails keeps its full body; the files share the spillover sweeper above.
 
 ARCHIVE_POINTER_SEP = " — full result: "
-_ARCHIVE_POINTER_RE = re.compile(r" — full result: \S*cache/pruned/[A-Za-z0-9_.-]+")
 _ARCHIVE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")  # the names the writer makes and the sweeper finds
+_PRUNED_REF_RE = re.compile(r"cache/pruned/" + _ARCHIVE_NAME_RE.pattern)
+# The display path can contain spaces. Keep the directory and the archive on the same line.
+_ARCHIVE_POINTER_RE = re.compile(re.escape(ARCHIVE_POINTER_SEP) + r"(?:[^\r\n]*/)?" + _PRUNED_REF_RE.pattern)
 
 
 def has_archive_pointer(content: str) -> bool:
@@ -741,12 +743,18 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str
     whatever the summarizer wrote."""
     from hermes_constants import get_hermes_home
 
-    missing = named - pruned_archive_refs(kept)
-    if not missing:
+    if not named:
         return ""
     home = get_hermes_home()
-    paths = [path for ref in sorted(missing) if (path := _archive_stub_path(str(home / ref)))]
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
+    paths = {ref: path for ref in sorted(named) if (path := _archive_stub_path(str(home / ref)))}
+    # An anchor like "Home/cache/pruned/a.json" is enough for retention, but the model
+    # needs the full path ("~/Agent Home/cache/pruned/a.json") to open the original.
+    for row in kept:
+        text = _row_text(row)
+        for match in _PRUNED_REF_RE.finditer(text):
+            if (path := paths.get(match[0])) and text.endswith(path, 0, match.end()):
+                del paths[match[0]]
+    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths.values()) if paths else ""
 
 
 def discard_archives(paths: list[str]) -> None:

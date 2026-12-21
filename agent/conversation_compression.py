@@ -2684,12 +2684,21 @@ def _adopt_if_parent_rotated(
     return messages, _existing_sp
 
 
-def _adopt_grown_durable_parent(agent: Any, lease: _CompressionLease, messages: list) -> Optional[list]:
+def _adopt_grown_durable_parent(
+    agent: Any, lease: _CompressionLease, messages: list, *, verbatim_tail: Optional[list] = None
+) -> Optional[list]:
     """Return the durable parent transcript when it outgrew the in-memory snapshot.
     Rotation only (in-place never loses rows). The snapshot predates the lease: if durable grew, a writer
     committed a turn — ADOPT it (aborting wedged busy sessions forever). Length check only: in-memory edits of
     past turns are legal. Adoption advances ``lease.watermark`` to the snapshot's newest row, so publication
-    clones only rows the snapshot does not already carry."""
+    clones only rows the snapshot does not already carry.
+
+    ``verbatim_tail``: ``/compress here N`` handed over only the pre-boundary HEAD and keeps the recent
+    exchanges verbatim, so the durable parent is longer BY CONSTRUCTION — it still contains that tail — and a
+    longer snapshot is not evidence of a concurrent write. Stand down and summarize the head exactly as given;
+    adopting summarizes the tail the caller is preserving and duplicates it at the rejoin seam (#71991)."""
+    if verbatim_tail:
+        return None
     if lease.db is None or not lease.sid:
         return None
     if lease.store is not None:
@@ -3642,6 +3651,7 @@ def _run_summary_phase(
     approx_tokens: Optional[int], focus_topic: Optional[str], force: bool, bypass_cooldown: bool,
     commit_fence: Optional[CompressionCommitFence], hard_cancel_event: Any, system_message: str,
     attempt: _Attempt, lifecycle: CompactionLifecycle, fresh_summary: bool = False,
+    verbatim_tail: Optional[list] = None,
 ) -> _SummaryPhase:
     """Adopt a grown durable parent, gather memory context and run the summarizer.
     A hard cancel restores the compressor snapshot + live list, records a stall backoff while the lease is
@@ -3659,7 +3669,7 @@ def _run_summary_phase(
     try:
         lease.start_refresher()
         if not in_place:
-            _adopted_parent = _adopt_grown_durable_parent(agent, lease, messages)
+            _adopted_parent = _adopt_grown_durable_parent(agent, lease, messages, verbatim_tail=verbatim_tail)
             if _adopted_parent is not None:
                 messages = _adopted_parent
                 pre_msg_count = len(messages)
@@ -4001,6 +4011,7 @@ def compress_context(
         approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, bypass_cooldown=bypass_cooldown,
         commit_fence=commit_fence, hard_cancel_event=_hard_cancel_event, system_message=system_message, attempt=attempt,
         lifecycle=lifecycle, fresh_summary=bool(verbatim_tail),  # ``here N`` picked its boundary: write its summary, splice no prepared one
+        verbatim_tail=verbatim_tail,
     )
     if phase.abort_prompt is not None:
         return phase.messages, phase.abort_prompt

@@ -721,12 +721,14 @@ def _json_type_stable_equal(left, right) -> bool:
 
 
 def _render_call_tool_result(result, server_name: str, image_paths: Optional[list[str]] = None, *,
-                             for_model: bool = False) -> str:
+                             for_model: bool = False, keep_structured: bool = False) -> str:
     """Pure: ``CallToolResult`` -> handler JSON (``image_paths``, when given, receives the files this
     call's image blocks were cached to). ``content`` and ``structuredContent`` are both
     forwarded, except that a ``structuredContent`` whose JSON also sits verbatim in a text block
     (the spec's backwards-compat dual-emit; compared as parsed JSON) is dropped, because that copy
-    would reach the model twice (kimi-code#3234). Any other usable text — a status line, a prose
+    would reach the model twice (kimi-code#3234). ``keep_structured`` (a script's read-only call, which
+    reads the data rather than showing it to a model) keeps it: next to other text the copy is not a
+    usable value on its own. Any other usable text — a status line, a prose
     summary, a reorganised rendering — keeps ``structuredContent`` alongside it (#115430): the
     earlier "content wins whenever it rendered anything" rule irreversibly lost servers whose
     data lived only in ``structuredContent``, while the residual duplicate for a faithful
@@ -741,7 +743,8 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     structured = _capped_structured_content(result)
     meta = _strip_reserved_meta_keys(mcp_field(result, "meta", "meta"))
     if structured is not None and usable_parts > 0:
-        if isinstance(structured, str) or _content_dual_emits_structured(result, structured):
+        if isinstance(structured, str) or (
+                not keep_structured and _content_dual_emits_structured(result, structured)):
             structured = None
         elif for_model:
             text_result, structured = _collapse_sdk_wrapped_copy(result, text_result, structured, usable_parts)
@@ -846,7 +849,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             if getattr(server, "_mark_session_proven", None) is not None:
                 server._mark_session_proven()
             image_paths.clear()
-            return _render_call_tool_result(result, server_name, image_paths, for_model=native_images)
+            return _render_call_tool_result(result, server_name, image_paths, for_model=native_images,
+                                            keep_structured=read_only_only)
 
         def _on_failure(exc):
             _models._bump_server_error(server_name)

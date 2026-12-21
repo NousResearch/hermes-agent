@@ -33,6 +33,10 @@ from tools.connectors.read_request import ConnectorReadError, Failure, ReadReque
 from tools.connectors.reads import connector_read
 
 
+# The registry as an MCP read sees it: every tool is registered by server "inbox" (toolset mcp-inbox).
+_INBOX_REGISTRY = SimpleNamespace(get_entry=lambda _name: SimpleNamespace(toolset="mcp-inbox"))
+
+
 def _parse(*argv: str) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     build_connectors_parser(parser.add_subparsers(dest="command"))
@@ -289,7 +293,7 @@ def test_mcp_read_runs_inside_a_read_only_call_and_keeps_the_refusal_class(monke
         return json.dumps({"error": "not read-only", policy.READ_ONLY_REFUSED: True})
 
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "lazy"}])
-    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
     monkeypatch.setattr(tool_calls, "handle_function_call", handle)
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
@@ -352,6 +356,53 @@ def test_mcp_retry_after_recovery_rechecks_read_only_on_the_rebuilt_session(monk
     assert json.loads(first) == {"result": "result"}
     assert json.loads(retry).get(policy.READ_ONLY_REFUSED) is True
     assert sent == ["tools/call"]
+
+
+@pytest.mark.parametrize(("texts", "ordinary_keeps_structured"), [
+    (["Found no items", '{"items": []}'], False),  # prose plus the spec's JSON copy: the reported case
+    (['{"items": []}'], False),  # the JSON copy alone
+    (["No items"], True),  # prose only: never deduplicated
+    ([], True),  # structuredContent only
+], ids=["prose-and-copy", "copy-only", "prose-only", "structured-only"])
+def test_mcp_read_keeps_structured_content_the_model_view_deduplicates(monkeypatch, texts,
+                                                                       ordinary_keeps_structured):
+    """Through the real tool handler, _dispatch and renderer: a script read gets the tool's
+    ``structuredContent`` whatever text sits next to it, while an ordinary (model-facing) call keeps the
+    dual-emit dedupe, so the model never sees the same data twice."""
+    from mcp.types import CallToolResult, TextContent
+
+    data = {"items": []}
+
+    @contextlib.asynccontextmanager
+    async def _scope(*_a, **_k):
+        yield
+
+    async def send(*_a, **_k):
+        return CallToolResult(content=[TextContent(type="text", text=t) for t in texts], structuredContent=data)
+
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
+    monkeypatch.setattr(policy, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.SAFE_READ_ONLY)
+    monkeypatch.setattr(handlers, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.SAFE_READ_ONLY)
+    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a: None)
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: None)
+    monkeypatch.setattr(handlers, "_acquire_call_server", lambda *_a: (SimpleNamespace(), None))
+    monkeypatch.setattr(handlers, "_tool_call_scope", _scope)
+    monkeypatch.setattr(handlers, "_track_inflight_rpc", _scope)
+    monkeypatch.setattr(handlers, "_check_call_admission", lambda _s: None)
+    monkeypatch.setattr(handlers, "_call_tool_racing_stdio_death", send)
+    # Each attempt in an empty context, as on the MCP loop: the read flag must be carried in.
+    monkeypatch.setattr(handlers, "_run_admitted",
+                        lambda _n, _s, call, _t: contextvars.Context().run(asyncio.run, call()))
+    handler = handlers._make_tool_handler("inbox", "find_items", 5.0)
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda _name, args, **_k: handler(args))
+
+    assert connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True)) == {"response": data}
+    ordinary = json.loads(handler({}))
+    assert ("structuredContent" in ordinary or ordinary.get("result") == data) is ordinary_keeps_structured
+    if texts and not ordinary_keeps_structured:
+        assert ordinary == {"result": "\n".join(texts)}  # the model view is unchanged
 
 
 def test_read_only_refusals_inside_the_call_never_open_the_servers_circuit_breaker(monkeypatch):
@@ -425,7 +476,7 @@ def test_rejected_header_credentials_are_a_sign_in_failure_with_the_clients_own_
     rows = [{"name": "inbox", "status": "lazy"}, rejected] if lazy else [rejected, rejected]
     dispatched: list[str] = []
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [rows.pop(0) if len(rows) > 1 else rows[0]])
-    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
     monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, *_a, **_k: dispatched.append(name) or
                         json.dumps({"error": "MCP server 'inbox' is not connected"}))
     with pytest.raises(ConnectorReadError) as raised:
@@ -469,7 +520,7 @@ def test_mcp_read_with_an_image_on_a_native_vision_route_keeps_its_data(monkeypa
     envelope = {"_multimodal": True, "text_summary": text,
                 "content": [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": "data:"}}]}
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
-    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
     monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: envelope)
 
     response = connector_read(ReadRequest(app="inbox", tool="chart", mcp=True))["response"]
@@ -493,7 +544,7 @@ def test_mcp_call_rejected_after_the_connect_keeps_its_class(monkeypatch, reply,
     """A connected server rejecting one tools/call: 403 is a refusal and 401 is the sign-in (exit 2 / 3);
     only a passing failure stays exit 1. The server's own message is kept."""
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
-    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
     monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: json.dumps(reply))
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="list_items", mcp=True))
@@ -540,7 +591,7 @@ def test_a_crash_the_sdk_reports_bare_carries_the_reason_its_server_logged(monke
         return json.dumps({"error": "Error executing tool GMAIL_GET_PROFILE"})
 
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
-    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
     monkeypatch.setattr(tool_calls, "handle_function_call", handle)
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="GMAIL_GET_PROFILE", mcp=True))
@@ -571,7 +622,7 @@ def test_a_server_restarted_during_the_read_still_says_why(monkeypatch):
         return json.dumps({"error": "Error executing tool GMAIL_GET_PROFILE"})
 
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
-    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
     monkeypatch.setattr(tool_calls, "handle_function_call", handle)
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="GMAIL_GET_PROFILE", mcp=True))
@@ -625,3 +676,31 @@ def test_a_pinned_hosted_read_is_sent_by_connection_id_and_never_reaches_the_nam
     assert executed == ["conn_2", "conn_1"]
     with pytest.raises(ConnectorReadError):  # a script cannot smuggle a pin past the account choice
         ReadRequest.parse({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "arguments": {"connector_connection_id": "x"}})
+
+
+@pytest.mark.parametrize(("rows", "toolset", "dispatches", "message"), [
+    # work-mail and work_mail share mcp__work_mail__*: the first to register keeps it, so a read of the
+    # other one would reach the wrong server with its credentials.
+    ([{"name": "work-mail", "status": "connected"}, {"name": "work_mail", "status": "connected"}],
+     "mcp-work-mail", False, "belongs to MCP server 'work-mail'"),
+    ([{"name": "work_mail", "status": "connected"}], "plugin-mail", False, "is not a tool of MCP server"),
+    ([], "mcp-work_mail", True, ""),  # an editor's (ACP) server: no status row, but its tool is registered
+    ([], None, False, "has no MCP server called"),
+], ids=["normalized-name-collision", "non-mcp-owner", "editor-server", "unknown-server"])
+def test_mcp_read_reaches_only_the_server_that_owns_the_tool(monkeypatch, rows, toolset, dispatches, message):
+    dispatched: list[str] = []
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: rows)
+    monkeypatch.setattr(reads.mcp_manager, "lookup_parked_mcp_tool", lambda _name: None)
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(
+        get_entry=lambda _name: None if toolset is None else SimpleNamespace(toolset=toolset)))
+    monkeypatch.setattr(tool_calls, "handle_function_call",
+                        lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
+    request = ReadRequest(app="work_mail", tool="list_messages", mcp=True)
+    if dispatches:
+        assert connector_read(request) == {"response": []}
+        assert dispatched == ["mcp__work_mail__list_messages"]
+        return
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(request)
+    assert raised.value.failure is Failure.refused and message in str(raised.value)
+    assert dispatched == []

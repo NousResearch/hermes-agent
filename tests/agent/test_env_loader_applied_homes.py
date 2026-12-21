@@ -353,3 +353,70 @@ def test_hydration_keeps_command_empty_map_retryable(tmp_path):
     secret_file.write_text("HYDRATE_TOKEN=fixed-value\n")
     assert env_loader.hydrate_profile_secret_sources(home) == {"HYDRATE_TOKEN": "fixed-value"}
     assert key in env_loader._APPLIED_HOMES
+
+
+def test_no_map_command_helper_is_ready_but_still_retryable(tmp_path, monkeypatch):
+    """F6: after an apply where only the command helper's empty map blocked latching, the home is
+    settled for loop-side callers (secret_sources_ready True) without entering the retry cache
+    (_APPLIED_HOMES), so fixing the helper still applies on the next in-process call."""
+    import os
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    secret_file = tmp_path / "secret.env"
+    secret_file.write_text("F6_TOKEN is not a KEY=VALUE map yet\n")
+    helper = tmp_path / "helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {secret_file}\n")
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n"
+        "  command:\n"
+        "    enabled: true\n"
+        f"    command: {helper}\n"
+    )
+    monkeypatch.delenv("F6_TOKEN", raising=False)
+
+    from agent.secret_sources import registry
+    registry._reset_registry_for_tests()
+
+    env_loader._apply_external_secret_sources(home)
+    key = hermes_home_key(home)
+    assert key not in env_loader._APPLIED_HOMES
+    assert env_loader.secret_sources_ready(home) is True
+    assert env_loader._loaded_snapshot(key) is None
+
+    secret_file.write_text("F6_TOKEN=fixed-without-restart\n")
+    env_loader._apply_external_secret_sources(home)
+    assert os.environ["F6_TOKEN"] == "fixed-without-restart"
+    assert key in env_loader._APPLIED_HOMES
+    monkeypatch.delenv("F6_TOKEN", raising=False)
+
+
+def test_hydration_no_map_command_helper_is_ready_but_still_retryable(tmp_path):
+    """F6 (hydrate path): a hydrated home whose command helper returned no map is settled for
+    secret_sources_ready but stays retryable, and fixing the helper applies on the next hydrate."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    secret_file = tmp_path / "secret.env"
+    secret_file.write_text("F6_HYDRATE_TOKEN is not a KEY=VALUE map yet\n")
+    helper = tmp_path / "helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {secret_file}\n")
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n"
+        "  command:\n"
+        "    enabled: true\n"
+        f"    command: {helper}\n"
+    )
+
+    from agent.secret_sources import registry
+    registry._reset_registry_for_tests()
+
+    assert env_loader.hydrate_profile_secret_sources(home) == {}
+    key = hermes_home_key(home)
+    assert key not in env_loader._APPLIED_HOMES
+    assert env_loader.secret_sources_ready(home) is True
+
+    secret_file.write_text("F6_HYDRATE_TOKEN=fixed-value\n")
+    assert env_loader.hydrate_profile_secret_sources(home) == {"F6_HYDRATE_TOKEN": "fixed-value"}
+    assert key in env_loader._APPLIED_HOMES

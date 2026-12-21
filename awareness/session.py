@@ -178,10 +178,12 @@ def post_to_main_chat(store: Any, text: str, *, headline: str, source: str, post
     from hermes_constants import get_hermes_home
 
     home = get_hermes_home().resolve()
-    error, chat_id = post_to_bot_chat(home, text, request_id=f"awareness-post:{post_id}" if post_id else None)
+    # Marked before the post is admitted: a reply to the alert must already find the chat carrying
+    # awareness data (``awareness.outward``), even when the producer stops right after admission.
+    error, chat_id = post_to_bot_chat(home, text, request_id=f"awareness-post:{post_id}" if post_id else None,
+                                      before_post=lambda chat: mark_awareness_chat(store, chat))
     if error is not None:
         return error
-    mark_awareness_chat(store, chat_id)
     record_message(home, chat_title=BOT_CHAT_TITLE, session_id=chat_id, anchor_text=text, headline=headline,
                    source=source, delivery_id=f"awareness-post:{post_id}" if post_id else "")
     return None

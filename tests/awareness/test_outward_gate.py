@@ -178,3 +178,28 @@ def test_a_subagent_delegated_from_an_awareness_chat_carries_the_mark_into_its_o
     config = {}
     outward.mark_delegate(config)
     assert config == {"awareness_data": True}
+
+
+def test_removing_a_standing_subscription_in_the_awareness_chat_asks_first(cards, monkeypatch):
+    """``unsubscribe_event`` goes out like any write: in a chat holding watched mail it asks once per
+    action, and a decline sends nothing and keeps the saved route."""
+    from types import SimpleNamespace
+    from tools.mcp import events, manager
+
+    sent = []
+
+    async def unsubscribe(session, args, server_name):
+        sent.append(args)
+        return {"unsubscribed": args}
+    server = SimpleNamespace(session=object())
+    monkeypatch.setattr(manager, "_get_connected_server_for_call", lambda name: server)
+    monkeypatch.setattr(events, "_unsubscribe_event", unsubscribe)
+    handle = open_store()
+    ensure_session(handle)
+    handle.close()
+    tokens = _in_session(AWARENESS_SESSION_ID)
+    try:
+        out = events._make_unsubscribe_event_handler("mailfeed", 5.0)({"name": "mail.received"})
+    finally:
+        reset_current_observability_context(tokens)
+    assert "did not approve" in out and len(cards) == 1 and sent == []

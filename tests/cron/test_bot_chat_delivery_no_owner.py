@@ -16,7 +16,7 @@ def test_bot_chat_target_without_live_owner_is_parked_and_admitted_later(tmp_pat
     monkeypatch.setattr(delivery._sched, "load_config", dict)
     monkeypatch.setattr(config, "load_gateway_config", lambda: None)
     monkeypatch.setattr(jobs, "update_job", lambda key, values: None)
-    (tmp_path / "state.db").write_text("")
+    (tmp_path / "state.db").write_text("", encoding="utf-8")
     monkeypatch.setattr(mailbox, "_bot_chat_tip", lambda home: "bot")  # the bot's chat exists (made with the bot)
     monkeypatch.setattr(mailbox, "find_canonical_live_owner",
                         Mock(side_effect=ValueError("profile authority is not ready")))
@@ -36,3 +36,6 @@ def test_bot_chat_target_without_live_owner_is_parked_and_admitted_later(tmp_pat
     drain_legacy_pending()
     key = job["_bot_chat_delivery_receipts"]["bot-chat:(own)"]["delivery_id"]
     assert [(k, "the report" in m) for k, m in admitted] == [(key, True)]
+    # Recovered the same way as an immediate delivery: one Inbox entry, headlined by the routine.
+    from cron.inbox_messages import list_messages
+    assert [(m.headline, m.source) for m in list_messages(tmp_path)] == [("Digest", "Routine")]

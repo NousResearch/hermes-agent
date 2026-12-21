@@ -56,8 +56,10 @@ def _mail_definition(watched: WatchAccount, tool: str) -> Optional[WatcherDefini
     """The watcher definition of a mail account (one whose sender is checked), or None."""
     if watched.app is not None:
         definition = DEFINITIONS.get(watched.app)
-    else:  # an MCP server: the definition whose tools it is being called by
-        definition = next((d for d in DEFINITIONS.values() if tool in {
+    else:  # an MCP server: the definition its watcher reads it by (its feed tool), so every mail read on
+        # that server is labelled, not only the polling calls (a thread fetch carries the same items)
+        from awareness.pull import _mcp_feed_definition
+        definition = _mcp_feed_definition(str(watched.mcp_server)) or next((d for d in DEFINITIONS.values() if tool in {
             c.tool for c in (d.feed, d.bootstrap, d.detail, d.start_cursor) if c is not None}), None)
     return definition if definition is not None and definition.trusted_authserv else None
 

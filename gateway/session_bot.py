@@ -384,17 +384,21 @@ async def _create_bot_chat(authority, actor, *, displace=None, hidden=False):
             params.pop('follow_profile_config')
         ref = stage_local_session(authority, actor, params)
         if isinstance(ref, dict):
-            await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=ref))
+            # Born hidden: the row's first write carries the flag, so the chat is never listed.
+            await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=ref,
+                                                   hidden=hidden))
             ref = restore_local_session(authority, ref['session_id'])
         await tracked_write(authority, partial(_title_bot_chat, authority, store, ref, hidden))
         return ref
 
 
 def _title_bot_chat(authority, store, ref, hidden):
+    """A new row is born hidden (``commit_local_session``). One an older build committed visible and left
+    untitled is resumed here: hidden before it is titled, so no visible "Bot Chat" is ever adopted as is."""
     from gateway.session_local_title import title_new_session
-    title_new_session(authority, ref, 'Bot Chat')
     if hidden:
         store.sessions.set_hidden(ref.session_id, True)
+    title_new_session(authority, ref, 'Bot Chat')
 
 
 def _bot_chat_creation_id(authority, actor):

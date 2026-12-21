@@ -113,10 +113,12 @@ async def _canonical_bot_chat_tip(authority):
     return await asyncio.to_thread(store.lineage.tip, row.session_id) or row.session_id
 
 
-def post_to_bot_chat(home, text, request_id=None):
+def post_to_bot_chat(home, text, request_id=None, before_post=None):
     """Post *text* as the profile's own message into its canonical Bot Chat, created on first need:
     ``(error, chat_id)``, error None once admitted. A note at the FIFO head, never a turn
-    (``deliver_to_local_chat``'s *as_bot*). Only the owner in this process can do it."""
+    (``deliver_to_local_chat``'s *as_bot*). Only the owner in this process can do it.
+    *before_post(chat_id)* runs once the chat is known and before the text is admitted; when it
+    raises nothing is posted (the producer's own mark on the chat precedes the message)."""
     owner = owner_for_home(home)
     if owner is None:
         return 'no gateway in this process owns the Bot Chat', ''
@@ -127,6 +129,11 @@ def post_to_bot_chat(home, text, request_id=None):
         return f'the Bot Chat could not be opened: {exc!r}', ''
     if not chat_id:
         return 'the Bot Chat could not be created', ''
+    if before_post is not None:
+        try:
+            before_post(chat_id)
+        except Exception as exc:  # health: allow BLE001 -- not posted; the caller keeps the text to post again
+            return f'the Bot Chat could not be prepared: {exc!r}', chat_id
     return deliver_to_local_chat(home, chat_id, text, as_bot=True, request_id=request_id), chat_id
 
 

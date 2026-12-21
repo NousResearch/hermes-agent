@@ -229,3 +229,26 @@ def test_an_unknown_sender_hermes_could_not_confirm_is_flagged_not_reduced_to_a_
     for line in (checked, unchecked):
         assert line.startswith("unverified:") and "ops@vendor.example" in line and "not who it says" not in line
     assert "say what it says" in SENDER_RULE and "pretends to be someone the user knows" in SENDER_RULE
+
+
+def test_a_thread_read_on_the_watched_mail_server_carries_the_check_too(monkeypatch):
+    """A read that is not one of the watcher's polling calls (a thread fetch) on the watched MCP mail
+    server is labelled by that server's own watcher definition."""
+    from awareness.consent import WatchAccount, set_watching
+    from awareness.sender_checks import label_mcp_result
+    from tools.mcp.schema import mcp_prefixed_tool_name
+    from awareness.watchers import DEFINITIONS
+    from tools.registry import registry
+
+    feed = mcp_prefixed_tool_name("mail", DEFINITIONS["gmail"].feed.tool)
+    monkeypatch.setattr(registry, "get_entry", lambda name, *a, **k: object() if name == feed else None)
+    _watch_dana()
+    set_watching(WatchAccount.parse("mcp:mail"), True)
+    _queue(_message("m8", "t8", SPOOF_AUTH, "Re: contract (urgent)"))
+    raw = json.dumps({"result": json.dumps({"data": {"messages": [
+        {"messageId": "m8", "threadId": "t8", "sender": "Dana Lee <dana@acme.example>", "subject": "Re: contract (urgent)"}]}})})
+    commit_tick("mcp:mail", [Change(app="gmail", item_id="m8", kind="email",
+                                    summary=change_of(GMAIL, "m8").summary)], None)  # ty: ignore[unresolved-attribute]
+    out = json.loads(label_mcp_result("mail", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", raw))
+    item = json.loads(out["result"])["data"]["messages"][0]
+    assert item["sender_check"].startswith("UNVERIFIED: not from Dana Lee's real address")

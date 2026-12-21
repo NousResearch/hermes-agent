@@ -23,20 +23,21 @@ from typing import Any
 from evals.awareness_triage.score import load_cases, render, score
 
 
-def _row(case: dict[str, Any]) -> Any:
+def _row(case: dict[str, Any], snippet_only: bool = False) -> Any:
     from awareness.queue import ChangeSource, ChangeState, QueuedChange
 
     return QueuedChange(account=case["app"], app=case["app"], item_id=case["id"], kind=case["kind"],
-                        summary={k: str(v) for k, v in case["summary"].items()},
+                        summary={k: str(v) for k, v in case["summary"].items()
+                                 if not (snippet_only and k == "body_excerpt")},
                         received_at=case.get("received_at") or case["now"],
                         source=ChangeSource.pull, state=ChangeState.drained)
 
 
-def _batches(cases: list[dict[str, Any]], batch: int) -> list[tuple[datetime, list[Any]]]:
+def _batches(cases: list[dict[str, Any]], batch: int, snippet_only: bool = False) -> list[tuple[datetime, list[Any]]]:
     """Production-sized batches of cases that share a pinned ``now`` (each batch has one clock)."""
     by_now: dict[str, list[Any]] = {}
     for case in cases:
-        by_now.setdefault(case["now"], []).append(_row(case))
+        by_now.setdefault(case["now"], []).append(_row(case, snippet_only))
     from hermes_time import get_timezone
 
     zone = get_timezone()  # the profile's zone (set the home's ``timezone`` to the file's)
@@ -70,7 +71,7 @@ def seed_profile(profile: dict[str, Any], now: datetime) -> None:
     queue.write_state(queue.STATE_AGENDA, json.dumps(profile.get("agenda") or []))
 
 
-def run(cases: list[dict[str, Any]], batch: int) -> dict[str, Any]:
+def run(cases: list[dict[str, Any]], batch: int, snippet_only: bool = False) -> dict[str, Any]:
     from awareness.pipeline import _measured
     from awareness.session import ensure_session, open_store
     from awareness.triage import triage_batch
@@ -81,7 +82,7 @@ def run(cases: list[dict[str, Any]], batch: int) -> dict[str, Any]:
     try:
         session_id = ensure_session(store)
         with _measured(store, session_id) as cost:
-            for now, chunk in _batches(cases, batch):
+            for now, chunk in _batches(cases, batch, snippet_only):
                 result = triage_batch(chunk, now=now)
                 calls += 1
                 failed += 0 if result.ok else 1
@@ -99,12 +100,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cases", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--batch", type=int, default=50, help="items per triage call (production: 50)")
+    parser.add_argument("--snippet-only", action="store_true",
+                        help="drop each mail's body_excerpt: triage as it ran before it read bodies")
     args = parser.parse_args(argv)
     cases = load_cases(args.cases)
     profile = json.loads(args.cases.read_text(encoding="utf-8")).get("profile")
     if profile:
         seed_profile(profile, datetime.fromisoformat(cases[0]["now"]))
-    result = run(cases, max(1, args.batch))
+    result = run(cases, max(1, args.batch), args.snippet_only)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(render(score(cases, result)))

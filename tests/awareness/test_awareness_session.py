@@ -109,7 +109,7 @@ def test_the_read_recipe_names_a_named_account(store):
     set_watching(account, True)
     item = QueuedChange(account=account.key, app="gmail", item_id="m7", kind="email", summary={"subject": "Hi"},
                         received_at="2026-12-07T10:00:00+08:00", source=ChangeSource.pull, state=ChangeState.wake)
-    recipe = wake._read_with(item)["read_with"]
+    recipe = wake.read_with(item)["read_with"]
     assert (account.key, recipe["app"], recipe["account"], recipe["arguments"]["message_id"]) == (
         "gmail@conn_1", "gmail", "work", "m7")
 

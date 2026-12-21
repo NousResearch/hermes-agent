@@ -127,3 +127,30 @@ def test_a_send_in_the_hermes_chat_a_wake_landed_in_asks_and_a_plain_chat_does_n
         finally:
             reset_current_observability_context(tokens)
     assert "dana@acme.example" in cards[0]["message"]
+
+
+def test_a_managed_worker_asks_its_own_store_never_the_canonical_database(monkeypatch):
+    """In a managed worker, the outward check reads the mark through the worker's own store (the
+    owner's RPC) for the session it serves; opening the canonical database there breaks the worker
+    isolation contract (tests/gateway/test_worker_ledger_tool_execution.py)."""
+    from agent import runtime_session_store
+    from agent.subagents import worker_ledger
+    from awareness import outward
+
+    class WorkerStore:
+        def __init__(self, marked):
+            self.scope = {"session_id": "chat-1", "pid": __import__("os").getpid()}
+            self.marked = marked
+
+        def get_session_model_config_value(self, session_id, key, default=None):
+            assert session_id == "chat-1"
+            return True if self.marked and key == "awareness_data" else default
+
+    def no_canonical_open():
+        raise AssertionError("a managed worker opened the canonical database")
+
+    monkeypatch.setattr(runtime_session_store, "_worker_process", True)
+    monkeypatch.setattr(outward, "open_store", no_canonical_open)
+    for marked in (True, False):
+        monkeypatch.setattr(worker_ledger, "_store", WorkerStore(marked))
+        assert outward.in_awareness_chat() is marked

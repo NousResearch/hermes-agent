@@ -20,6 +20,7 @@ from awareness.accounts import AccountGone, resolve_for_tick
 from awareness.consent import WatchAccount, watch_change_lock, watched_accounts
 from awareness.push import (UNCONFIRMED, WITHDRAWN, cancel_withdrawal, ensure_mirrored, forget_mirror, ingest_events,
                             mirror_watch, outstanding, owe_withdrawal, retry_withdrawals, withdraw_owed)
+from awareness.queue import delete_state, read_state, write_state
 from cron.builtin_jobs import builtin_script
 
 __all__ = ["WATCH_RUNNER", "WATCH_SCHEDULE", "ensure_watcher_job", "remove_all_jobs", "run_watch_job",
@@ -96,6 +97,14 @@ def ensure_watcher_job(account: WatchAccount) -> dict[str, Any]:
                       script=builtin_script(WATCH_RUNNER, account.key), no_agent=True, deliver="local")
 
 
+# Written with the user's "no" and cleared by that stop's local cleanup (or a new watch of the key):
+# while it stands, a job of that key never carries an interrupted move (``run_watch_job``). The stop
+# withdraws consent, then asks the Portal outside the lock, and only then removes the job; a tick in
+# between would otherwise read a label-matched legacy grant as the move's old side and re-key it into
+# the stopped key, undoing the stop.
+_STOPPING = "watch_stopping:"
+
+
 def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]]:
     """Consent plus the watcher job, and the Portal's event push when it has it: ``(job, push)``,
     ``push`` being how the gateway delivers (``webhook``/``poll``) or None (pulling only). A watch
@@ -112,6 +121,7 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
     with watch_change_lock():
         set_watching(account, True)
         cancel_withdrawal(account)  # watched again before the Portal confirmed the stop: the new choice wins
+        delete_state(_STOPPING + account.key)
     from awareness.comeback import seed_last_seen
 
     seed_last_seen()
@@ -155,6 +165,8 @@ def stop_watching(account: WatchAccount, *, report: bool = False, exact: bool = 
         # retry_withdrawals reads them under: a retry can never find it watched and drop the unwatch.
         # Passed only when asked: callers (and stand-ins) of the plain stop keep their signature.
         changed = set_watching(account, False, exact=True) if exact else set_watching(account, False)
+        if changed:
+            write_state(_STOPPING + account.key, "1")
         owed = owe_withdrawal(account)
     portal = withdraw_owed(account) if owed else WITHDRAWN
     removed = False
@@ -169,6 +181,7 @@ def stop_watching(account: WatchAccount, *, report: bool = False, exact: bool = 
             retire_account(account.key)  # its cursor too: watching it again starts from a fresh baseline
             job = watcher_job(account)
             removed = bool(job) and remove_job(job["id"])
+            delete_state(_STOPPING + account.key)  # its job is gone: nothing left to carry a move
             if not watched_accounts() and not outstanding():
                 remove_pipeline_jobs()  # else the Awareness tick keeps retrying until the Portal settles
             elif portal == UNCONFIRMED:
@@ -217,7 +230,6 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
     """The built-in runner: ``(ok, output)`` like a script run. Empty output = a silent tick."""
     from awareness.checkin import NO_FEED
     from awareness.pull import NoFeed, WatcherBroken, run_watch_tick
-    from awareness.queue import delete_state, write_state
     from awareness.watchers import DEFINITIONS
     from hermes_time import now as _hermes_now
 
@@ -225,22 +237,29 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
         account = WatchAccount.parse(argument)
     except ValueError as exc:
         return False, f"Watcher job has an unreadable account: {exc}"
-    stored = _stored(account)
-    if stored is None:
-        # Consent was withdrawn by hand-editing config; reading anyway would ignore the user's no.
-        logger.info("Watcher %s: account is no longer watched, skipping", account.key)
-        return True, ""
-    if stored.key != account.key:
-        if _orphan_of(stored, account):
+    # Read and acted on under the lock every consent change holds: a stop or watch landing meanwhile is
+    # seen, never a snapshot taken before it.
+    with watch_change_lock():
+        stored = _stored(account)
+        if stored is None:
+            # Consent was withdrawn by hand-editing config; reading anyway would ignore the user's no.
+            logger.info("Watcher %s: account is no longer watched, skipping", account.key)
             return True, ""
-        # Finish a move a crash interrupted, toward the connection id whichever side already has it.
-        if account.connection_id and not stored.connection_id:
-            _move(stored, account)
+        if stored.key != account.key:
+            if read_state(_STOPPING + account.key) is not None:
+                # The user stopped this key; its stop has not removed this job yet. Not a move.
+                logger.info("Watcher %s: being stopped, skipping (never a move into %s)", account.key, stored.key)
+                return True, ""
+            if _orphan_of(stored, account):
+                return True, ""
+            # Finish a move a crash interrupted, toward the connection id whichever side already has it.
+            if account.connection_id and not stored.connection_id:
+                _move(stored, account)
+            else:
+                _move(account, stored)
+                account = stored
         else:
-            _move(account, stored)
-            account = stored
-    else:
-        account = stored  # the consent entry carries the account's name; the job's key alone does not
+            account = stored  # the consent entry carries the account's name; the job's key alone does not
     try:
         # Resolved like every read (on for this agent, its own connection, a name that reaches only it),
         # also for an account with no feed: a removed or replaced one is reported, never covered silently.

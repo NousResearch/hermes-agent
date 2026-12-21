@@ -166,6 +166,38 @@ def test_a_leftover_job_never_moves_its_state_onto_a_grant_with_its_own_watcher(
         watcher_job(WatchAccount.parse(kept))["script"]]
 
 
+def test_a_tick_during_a_stops_portal_call_never_rekeys_a_legacy_grant_into_the_stopped_key(monkeypatch):
+    """Stopping gmail@conn_1 exactly beside a bare legacy "gmail" with no job of its own: consent goes
+    first, the Portal is asked outside the lock, and only then the job goes. The conn_1 job ticking in
+    between looks like a move interrupted after its job step (job by id, consent by name); finishing it
+    would re-key the bare grant into the stopped key and undo the stop. (Real moves: the test above.)"""
+    from awareness import watch_jobs
+    from awareness.push import WITHDRAWN
+
+    addressed = _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    set_watching(WatchAccount.parse("gmail"), True)  # an older build's grant, no job of its own
+    stopped = WatchAccount.parse("gmail@conn_1")
+    set_watching(stopped, True)
+    job = ensure_watcher_job(stopped)
+    commit_tick("gmail", [], "10")
+    commit_tick(stopped.key, [], "20")
+    ticks: list[tuple[bool, str]] = []
+
+    def portal_answers_while_the_watcher_ticks(account):
+        ticks.append(run_watch_job(job, stopped.key))
+        return WITHDRAWN
+
+    monkeypatch.setattr(watch_jobs, "owe_withdrawal", lambda account: True)
+    monkeypatch.setattr(watch_jobs, "withdraw_owed", portal_answers_while_the_watcher_ticks)
+
+    assert stop_watching(stopped, exact=True) is True
+
+    assert ticks == [(True, "")] and addressed == []
+    assert [a.key for a in watched_accounts()] == ["gmail"]
+    assert watcher_job(stopped) is None and read_cursor("gmail") == "10"
+    assert read_cursor(stopped.key) is None  # the stop's own cleanup ran
+
+
 def test_a_move_waits_while_a_triage_or_wake_holds_the_rows(monkeypatch):
     from awareness.queue import Change, ChangeState, StateChange, set_states
 

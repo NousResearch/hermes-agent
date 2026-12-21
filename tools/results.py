@@ -302,6 +302,29 @@ def _spillover_retention_hours() -> int:
 _ARCHIVE_PATH_RE = re.compile(r"(?:^|[/\\])(?:spillover|hermes-results|pruned)[/\\][^/\\]+$")
 
 
+_ARCHIVE_MANIFEST_RE = re.compile(r"^cache/pruned/manifest-[0-9a-f]{16}\.txt$")
+
+
+def _expand_archive_manifests(home, refs: set) -> set:
+    """Include every archive named by a referenced compaction manifest, so a capped list still
+    keeps its older files alive through the retention sweep."""
+    from pathlib import Path
+
+    expanded = set(refs)
+    for ref in list(refs):
+        if not isinstance(ref, str) or not _ARCHIVE_MANIFEST_RE.match(ref):
+            continue
+        try:
+            path = Path(home) / ref
+            if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+                continue
+            for line in path.read_text(encoding="utf-8").splitlines():
+                expanded.update(archive_refs_in_text(line))
+        except OSError:
+            continue
+    return expanded
+
+
 def expired_archive_fields(path: str) -> dict:
     """Extra read_file not-found fields for a persisted-tool-result path: the archive was pruned,
     so the model gets "expired" instead of a generic miss it might take for a typo (#126351)."""
@@ -342,7 +365,7 @@ def referenced_archive_refs(home) -> set | None:
                 refs.update(archive_refs_in_text(content, api_content))
     except (OSError, *STORE_FAILURES):
         return None
-    return refs
+    return _expand_archive_manifests(home, refs)
 
 
 def cleanup_spillover_cache(max_age_hours: int | None = None) -> int:
@@ -712,6 +735,7 @@ def archive_compaction_drops(
 
 
 ARCHIVE_LIST_HEADING = "Archived tool output (exact originals; read_file a path to recover one):"
+ARCHIVE_LIST_MAX_ENTRIES = 40
 # Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines.
 _ARCHIVE_LIST_BLOCK_RE = re.compile(
     r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+(?=\n|$)")
@@ -734,19 +758,48 @@ def pruned_archive_refs(rows: Any) -> set[str]:
     return {ref for ref in archive_refs_in_text(*map(_row_text, rows)) if ref.startswith(PRUNED_SUBDIR + "/")}
 
 
-def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str:
+def _write_archive_manifest(refs: list[str]) -> str | None:
+    """Write the archive refs behind a capped list and return their ``cache/pruned`` manifest ref."""
+    import hashlib
+
+    payload = "\n".join(refs) + "\n"
+    name = f"manifest-{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:16]}.txt"
+    if _write_to_spillover(payload, name, PRUNED_SUBDIR) is None:
+        return None
+    return f"{PRUNED_SUBDIR}/{name}"
+
+
+def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]], *, cap: bool = True) -> str:
     """The *named* archives no row of *kept* (the committed transcript, summary included) points at, as a
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
-    whatever the summarizer wrote."""
+    whatever the summarizer wrote. A single compaction with more than ``ARCHIVE_LIST_MAX_ENTRIES`` archives
+    lists the newest entries and points at a manifest holding every reference, so the summary stays bounded
+    without letting the retention sweep delete the older files. ``cap=False`` preserves a list carried
+    forward from an unstored handoff, which has no state.db row to retain the manifest reference."""
     from hermes_constants import get_hermes_home
 
     missing = named - pruned_archive_refs(kept)
     if not missing:
         return ""
     home = get_hermes_home()
-    paths = [path for ref in sorted(missing) if (path := _archive_stub_path(str(home / ref)))]
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
+    entries = [
+        (ref, path) for ref in sorted(missing)
+        if isinstance(ref, str) and (path := _archive_stub_path(str(home / ref)))
+    ]
+    if not entries:
+        return ""
+    shown = entries
+    index_line = ""
+    if cap and len(entries) > ARCHIVE_LIST_MAX_ENTRIES:
+        manifest_ref = _write_archive_manifest([ref for ref, _ in entries])
+        index_path = _archive_stub_path(str(home / manifest_ref)) if manifest_ref else None
+        if index_path:
+            shown = entries[-ARCHIVE_LIST_MAX_ENTRIES:]
+            overflow = len(entries) - len(shown)
+            index_line = f"\n- … and {overflow} earlier archive(s) — full index: {index_path}"
+    body = "".join(f"\n- {path}" for _, path in shown) + index_line
+    return "\n\n" + ARCHIVE_LIST_HEADING + body
 
 
 def discard_archives(paths: list[str]) -> None:

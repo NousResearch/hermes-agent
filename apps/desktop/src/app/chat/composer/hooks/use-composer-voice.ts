@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { $apiRequestScope } from '@/api/client'
+import { $apiRequestScope, type OwnerScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import type { GatewayRequester } from '@/app/contrib/types'
 import { useI18n } from '@/i18n'
@@ -63,7 +63,7 @@ import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../foc
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
-import { type LiveAdmission, sendForAdmission, useLiveVoiceAdmissions, voiceReplyReaders } from './live-voice-admissions'
+import { type LiveAdmission, useLiveVoiceAdmissions, voiceReplyReaders } from './live-voice-admissions'
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
@@ -275,6 +275,15 @@ export function useComposerVoice({
     await submitFromVoice(() => onSubmit(text, { voiceTurn: true, ...(voiceAside && { voiceAside }) }))
   }
 
+  // Each live request's owner admission: its send, the call's turn starts, receipt reads and
+  // cancels (on the route the send went out on).
+  const {
+    admissionStatus,
+    cancelAdmission,
+    send: sendAdmitted,
+    turnStarts
+  } = useLiveVoiceAdmissions(sessionId, requestGateway, voiceConversationActive)
+
   /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are
    *  what the user said; the transcript window rides the model input only. */
   const submitLiveDelegation = async (text: string, voiceContext: string): Promise<LiveAdmission> => {
@@ -282,17 +291,10 @@ export function useComposerVoice({
     resetBrowseState(sessionId)
     clearDraftForVoice()
 
-    return sendForAdmission(submissionId =>
+    return sendAdmitted(submissionId =>
       submitFromVoice(() => onSubmit(text, { submission_id: submissionId, surface: 'voice-live', voiceContext }))
     )
   }
-
-  // Each live request's owner admission: the call's turn starts, receipt reads and cancels.
-  const { admissionStatus, cancelAdmission, turnStarts } = useLiveVoiceAdmissions(
-    sessionId,
-    requestGateway,
-    voiceConversationActive
-  )
 
   /** Recent text turns of this chat, as the live voice model's startup history. */
   const seedLiveHistory = () => chatLiveHistory($messages.get())
@@ -475,7 +477,8 @@ export function useComposerVoice({
     pendingResponse: pendingTurnResponse,
     // Before the conversation opens the mic, wait for any in-flight wake.pause
     // to finish releasing the capture device (see wakePauseBarrierRef).
-    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined
+    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
+    callOwner: onCall((): false | null | OwnerScope => callOwnerRef.current?.resolved ?? null, false)
   })
 
   /** Auto promised the best voice that works, not the first one with a credential: when that
@@ -846,18 +849,18 @@ export function useComposerVoice({
 
   useEffect(() => resumeWakeIfPaused, [resumeWakeIfPaused])
 
-  // Speech-output toggles are TTS warm-up / release signals. Entering a voice
-  // conversation acquires this window's lease (pre-loads the engine so the
-  // first spoken reply doesn't start with dead air); ending it releases the
-  // lease, and the backend unloads resident local models once no surface holds
-  // one. Fire-and-forget — the toggle never waits on or fails from this.
+  // Speech-output toggles are TTS warm-up / release signals. A voice conversation holds this
+  // window's lease on its call's agent (pre-loads the engine so the first spoken reply doesn't
+  // start with dead air), only while the composer still shows that agent; ending it releases the
+  // lease. Fire-and-forget — the toggle never waits on or fails from this.
   useEffect(() => {
-    const wanted = voiceConversationActive && !liveEngineActive
+    const pin = callOwnerRef.current
+    const wanted = voiceConversationActive && !liveEngineActive && (!pin || voiceOwnerPinHeld(voiceActionHost, pin))
 
     if (wanted || !conversationElsewhere(voiceToken, true)) {
-      void syncTtsLease(CONVERSATION_LEASE, wanted)
+      void syncTtsLease(CONVERSATION_LEASE, wanted, pin?.resolved)
     }
-  }, [liveEngineActive, voiceConversationActive, voiceToken])
+  }, [liveEngineActive, voiceActionHost, voiceConversationActive, voiceToken])
 
   useEffect(
     () => () => {

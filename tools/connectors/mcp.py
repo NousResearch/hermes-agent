@@ -19,12 +19,14 @@ from tools.connectors.mcp_ops import (
     McpInstallOutcome,
     McpInstallPlan,
     build_install_plan,
+    build_secret_rotation_plan,
     commit_env_secrets,
     plugin_owner_of,
     probe_and_commit_plain_install,
     reconcile_and_register_server,
     remove_plain_server,
     request_interactive_mcp_approval,
+    rotate_plain_server_secrets,
     set_plain_server_enabled,
     validate_env_writable,
 )
@@ -117,6 +119,9 @@ class _McpBackend:
 
     def install(self, name: str, cfg: dict[str, Any], submitted_env: dict[str, str]) -> McpInstallOutcome:
         return probe_and_commit_plain_install(name, cfg, submitted_env)
+
+    def rotate_secrets(self, name: str, cfg: dict[str, Any], submitted_env: dict[str, str]) -> McpInstallOutcome:
+        return rotate_plain_server_secrets(name, cfg, submitted_env)
 
     def enable(self, name: str) -> None:
         set_plain_server_enabled(name, enabled=True)
@@ -455,7 +460,10 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
     if not _move(operation, target, TargetState.initiated, actor, detail=""):
         return
     try:
-        install_result = runner.backend.install(target.name, plan.cfg, submitted)
+        if plan.rotate_secrets:
+            install_result = runner.backend.rotate_secrets(target.name, plan.cfg, submitted)
+        else:
+            install_result = runner.backend.install(target.name, plan.cfg, submitted)
     except Exception as exc:
         logger.debug("MCP plain install probe failed for %s", target.name, exc_info=True)
         if not plan.is_update:
@@ -541,22 +549,29 @@ def _nothing(runner: _Runner, operation: ConnectionOperation, target: Target) ->
     del runner, operation, target
 
 
+def _by_plan(rotate: Callable[..., None], oauth: Callable[..., None]) -> Callable[..., None]:
+    """``authorize``: a saved server with ``${VAR}`` secrets re-enters them; any other signs in."""
+    def step(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
+        (rotate if target.name in runner.plans else oauth)(runner, operation, target)
+    return step
+
+
 _PREPARE = {
-    "authorize": _start_oauth,
+    "authorize": _by_plan(_nothing, _start_oauth),
     "install": _nothing,
     "enable": _nothing,
     "disable": _nothing,
     "remove": _nothing,
 }
 _APPROVE = {
-    "authorize": _nothing,
+    "authorize": _by_plan(_do_install, _nothing),
     "install": _do_install,
     "enable": _do_enable,
     "disable": _do_disable,
     "remove": _do_remove,
 }
 _RETRY = {
-    "authorize": _start_oauth,
+    "authorize": _by_plan(_do_install, _start_oauth),
     "install": _do_install,
     "enable": _do_enable,
     "disable": _do_disable,
@@ -648,10 +663,12 @@ def retry(operation: ConnectionOperation, names: list[str]) -> Optional[str]:
 def _build_card_targets(action: str, targets: Sequence[McpTarget], plans: Mapping[str, McpInstallPlan]) -> list[Target]:
     rows: list[Target] = []
     for item in targets:
-        if action == "install":
-            plan = plans[item.name]
+        if (plan := plans.get(item.name)) is not None:
             extra: dict[str, Any] = {"update": True} if plan.is_update else {}
-            detail = f"Updates existing server '{item.name}'" if plan.is_update else ""
+            if plan.rotate_secrets:
+                detail = f"Replaces the saved credential(s) of '{item.name}'; its configuration is kept"
+            else:
+                detail = f"Updates existing server '{item.name}'" if plan.is_update else ""
             rows.append(Target(
                 item.name,
                 "mcp",
@@ -673,6 +690,13 @@ def _no_card_result(
     session_key: str,
     plans: Mapping[str, McpInstallPlan],
 ) -> str:
+    rotating = [t.name for t in targets if t.name in plans and plans[t.name].rotate_secrets]
+    if rotating:
+        return tool_error(
+            f"Cannot replace the credentials of MCP server(s) {', '.join(rotating)} without an "
+            "interactive connection card: API keys are never collected in chat history. "
+            "Update them from Hermes Desktop, CLI, or Tern."
+        )
     if action == "install":
         needing_secrets = [t.name for t in targets if plans[t.name].required_env and any(f.get("required") for f in plans[t.name].required_env)]
         if needing_secrets:
@@ -705,6 +729,14 @@ def _no_card_result(
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _plans(action: str, targets: Sequence[McpTarget]) -> dict[str, McpInstallPlan]:
+    if action == "install":
+        return {t.name: build_install_plan(t) for t in targets}
+    if action == "authorize":
+        return {t.name: plan for t in targets if (plan := build_secret_rotation_plan(t.name)) is not None}
+    return {}
+
+
 def run_mcp_operation(
     targets: Sequence[McpTarget | str],
     action: str,
@@ -725,7 +757,7 @@ def run_mcp_operation(
     if refusal := preapproved.refuse(get_current_session_key(default=""), kind="connector request",
                                      target=f"MCP {action} {', '.join(names)}"):
         return tool_error(refusal)
-    plans = {t.name: build_install_plan(t) for t in normalized} if action == "install" else {}
+    plans = _plans(action, normalized)
     runner = open_runner(action, backend, plans=plans, client_redirect_uri=client_redirect_uri)
     session_key = operation_session_key(session_id)
     if connection_callback is None:

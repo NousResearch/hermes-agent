@@ -33,6 +33,14 @@ _POLL = 0.1
 # ``steer()`` / ``redirect()``'s reply when the owner consumed the text as a typed voice stop (TUI-26):
 # truthy, so a caller that only asks "taken?" never re-queues it.
 VOICE_STOPPED = "voice_stopped"
+# ``steer()`` / ``redirect()``'s reply when delivery could not be proved absent (bare ``rejected``
+# without ``delivered: False``, mismatched/missing generation, transport/timeout error, or an RPC
+# refusal not guaranteed pre-delivery): truthy, so callers never re-queue it as a duplicate turn.
+UNCONFIRMED = "unconfirmed"
+CONSUMED_CORRECTIONS = frozenset({VOICE_STOPPED, UNCONFIRMED})
+# Owner refusals guaranteed before the text reaches any agent (gateway/session_busy_controls.py::correct,
+# mirroring apps/shared/src/json-rpc-channel.ts UNDELIVERED_CORRECTION_REASONS).
+UNDELIVERED_CORRECTION_REASONS = frozenset({"execution_not_ready", "stale_generation", "unsupported_control"})
 
 _RESULT_DEFAULTS = {
     "final_response": "", "failed": False, "partial": False, "error": None, "failure_reason": None,
@@ -724,23 +732,48 @@ class GatewayAgent:
     def hard_interrupt(self, message=None, tool_reason=None):
         self.interrupt(message)
 
+    def _unconfirmed_correction(self):
+        from agent.i18n import t
+        self._emit_print(t("cli.steer.unconfirmed"))
+        return UNCONFIRMED
+
     def _correct(self, verb, text):
-        """-> ``True`` (accepted), ``False`` (not taken: the caller queues the text), or
+        """-> ``True`` (accepted), ``False`` (provably not taken: the caller may queue the text),
         ``"voice_stopped"`` (TUI-26: the owner took a bare stop phrase as the end of this LOCAL
-        session's voice chat; the text is consumed and reaches no turn, so it is never re-queued)."""
+        session's voice chat; consumed, never re-queued), or ``"unconfirmed"`` (sent, outcome
+        unknown; never re-queued as a duplicate turn)."""
         generation = self._generation
         if generation is None:
             return False
         try:
             result = self.connection.call(f"session.{verb}", session_id=self.session_id, text=text,
                                           execution_generation=generation)
-        except GatewayClientError:
-            return False
-        if (result or {}).get("voice_stopped") is True:
+        except GatewayClientError as exc:
+            if isinstance(exc, GatewayRPCError):
+                reason = exc.data.get("reason", str(exc))
+                if (exc.code == -32601 or (exc.code is None and reason == "unknown_method")
+                        or (isinstance(reason, str) and reason in UNDELIVERED_CORRECTION_REASONS)):
+                    return False
+            elif str(exc) == NOT_SENT:
+                return False
+            return self._unconfirmed_correction()
+        if not isinstance(result, dict):
+            return self._unconfirmed_correction()
+        if result.get("voice_stopped") is True:
             from agent.i18n import t
             self._emit_print(t("cli.voice.stop_phrase_typed"))
             return VOICE_STOPPED
-        return (result or {}).get("status") in {"queued", "redirected"}
+        status = result.get("status")
+        reply_gen = result.get("execution_generation")
+        same_gen = type(reply_gen) is int and reply_gen == generation
+        if same_gen and isinstance(status, str) and status in {"queued", "redirected"}:
+            return True
+        # Only a ``rejected`` the owner marks ``delivered: False`` for this exact generation proves
+        # no live agent took it (gateway/session_busy_controls.py::correct). A bare ``rejected`` can
+        # follow delivery.
+        if same_gen and status == "rejected" and result.get("delivered") is False:
+            return False
+        return self._unconfirmed_correction()
 
     def _compress_context(self, messages, system_message=None, *, approx_tokens=None, focus_topic=None,
                           force=True, verbatim_tail=None, **_kw):

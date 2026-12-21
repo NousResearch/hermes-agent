@@ -19,6 +19,7 @@ import stat
 import tempfile
 import threading
 from hermes_dir_acl import make_user_dir
+from pm.filesystem import long_root
 
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
@@ -46,6 +47,15 @@ _releases = {}
 # against every release until main's media age passes (path -> expiry). ``sweep_settled_media``'s
 # orphan pass collects them once that age passes and nothing names them.
 _holds = {}
+
+
+def _fs(path):
+    """*path* spelled for this module's own file calls. A retained input sits at
+    ``<profile>/cache/documents/native-inputs/<sha256>/<name>``, which passes Windows' 260-character
+    MAX_PATH for an ordinary upload name when LongPathsEnabled is 0 (the default), and plain
+    spellings then fail as if the file were missing. References, prompts and identity checks keep
+    the plain spelling. Off Windows this returns *path* unchanged."""
+    return long_root(Path(path))
 
 
 def _touch(path):
@@ -322,7 +332,7 @@ def _attachment_hashes(paths):
     for path in paths:
         try:
             # Staging must not provide a second name for a file outside it.
-            if path.lstat().st_nlink != 1:
+            if _fs(path).lstat().st_nlink != 1:
                 raise AuthorityRefusal('invalid_params')
             hashes.append(_sha256(path))
         except FileNotFoundError:
@@ -352,9 +362,9 @@ def restore_attachments(payload):
 
 
 def _open_regular(path):
-    if not path.is_absolute() or path.is_symlink():
+    if not path.is_absolute() or _fs(path).is_symlink():
         raise ValueError('native media must be a local regular file')
-    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
+    fd = os.open(_fs(path), os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise ValueError('native media must be a regular file')
@@ -387,16 +397,16 @@ def capture_native_media(paths):
                     scope.append(str(target))
                     _leases[str(target)] += 1
                 _touch(str(target))
-                if target.exists() or target.is_symlink():
+                if _fs(target).exists() or _fs(target).is_symlink():
                     restore_native_media([reference])
-                    os.utime(target)  # a fresh capture restarts the retention age (sweep_settled_media)
+                    os.utime(_fs(target))  # a fresh capture restarts the retention age (sweep_settled_media)
                 else:
-                    os.replace(temporary, target)
+                    os.replace(_fs(temporary), _fs(target))
             for directory in (target.parent, root, root.parent, root.parent.parent, root.parent.parent.parent):
                 fsync_directory(directory)
     finally:
         for temporary in staged:
-            temporary.unlink(missing_ok=True)
+            _fs(temporary).unlink(missing_ok=True)
     return references
 
 
@@ -430,7 +440,7 @@ def _capture_file(path, limit, total, references, staged):
         if target.parent.resolve() != target.parent:
             raise AuthorityRefusal('invalid_params')
         reference = {'path': str(target), 'sha256': digest.hexdigest(), 'size': size}
-        if target.exists() or target.is_symlink():
+        if _fs(target).exists() or _fs(target).is_symlink():
             restore_native_media([reference])
         references.append(reference)
 
@@ -476,7 +486,7 @@ def admission_media_references(payload):
 
 
 def _file_identity(path):
-    saved = path.stat(follow_symlinks=False)
+    saved = _fs(path).stat(follow_symlinks=False)
     if not stat.S_ISREG(saved.st_mode) or not saved.st_ino:
         raise ValueError('uncertain native file identity')
     return saved.st_dev, saved.st_ino
@@ -545,7 +555,7 @@ def sweep_settled_media(store, *, now=None):
     for media in store.admissions.settled_media():
         for reference in media:
             try:
-                if Path(reference['path']).stat(follow_symlinks=False).st_mtime < cutoff:
+                if _fs(reference['path']).stat(follow_symlinks=False).st_mtime < cutoff:
                     stale[reference['path']] = reference
             except OSError:
                 continue
@@ -612,7 +622,7 @@ def collect_unheld_api_images(store):
 
 def _collectable(references, root):
     return [reference for reference in references if Path(reference['path']).parent.parent == root
-            and Path(reference['path']).parent.name == reference['sha256'] and Path(reference['path']).exists()]
+            and Path(reference['path']).parent.name == reference['sha256'] and _fs(reference['path']).exists()]
 
 
 def _unlink_unheld(references, held, identities, touched):
@@ -630,7 +640,7 @@ def _unlink_unheld(references, held, identities, touched):
                         or path.parent.resolve() != path.parent
                         or _file_identity(path) in identities):
                     continue
-                path.unlink()
+                _fs(path).unlink()
             released += 1
             path.parent.rmdir()
         except (OSError, ValueError):

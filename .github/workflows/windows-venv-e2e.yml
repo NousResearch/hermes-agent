@@ -108,7 +108,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem').LongPathsEnabled
 
-      - name: Run PM long-path live E2E with long paths off (#130242)
+      - name: Run long-path live E2E with long paths off (#130242, #165574)
         # The test first asserts RtlAreLongPathsEnabled() is false in its own
         # process, so this step cannot pass if the step above did not take.
         # ``-m`` replaces pyproject's addopts, which deselect ``integration``.
@@ -116,4 +116,5 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          bash scripts/run_tests.sh tests/pm/test_long_paths_windows_live.py -- -m "platforms and integration" -v
+          bash scripts/run_tests.sh tests/pm/test_long_paths_windows_live.py \
+            tests/gateway/test_native_media_long_paths_windows_live.py -- -m "platforms and integration" -v

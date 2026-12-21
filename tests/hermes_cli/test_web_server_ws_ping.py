@@ -61,11 +61,20 @@ def _stub_uvicorn(monkeypatch):
             pass
 
         async def main_loop(self):
-            pass
+            # uvicorn's main_loop returns only once should_exit is set; the retirement
+            # watchdogs start_server arms poll exactly that flag to stop.
+            self.should_exit = True
 
         async def shutdown(self, sockets=None):
             pass
 
+    # The SSH-isolated tracker lives on the process-global app: without this every later
+    # start_server in the worker re-arms the idle and code-skew watchdog threads.
+    monkeypatch.setattr(web_server.app.state, "ssh_isolated_clients", None, raising=False)
+    # No test here asserts on the idle/code-skew watchdogs; real ones outlive the test
+    # by a 15-30 s poll and spill into the next test in the worker.
+    monkeypatch.setattr("hermes_cli.web_server_idle_exit.start_idle_watchdog", lambda *a, **kw: None)
+    monkeypatch.setattr("hermes_cli.web_server_skew_exit.start_code_skew_watchdog", lambda *a, **kw: None)
     monkeypatch.setattr(uvicorn, "Config", _FakeConfig)
     monkeypatch.setattr(uvicorn, "Server", lambda config: _FakeServer())
     return captured

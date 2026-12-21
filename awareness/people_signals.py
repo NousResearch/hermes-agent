@@ -46,7 +46,10 @@ Read = Callable[[str, Mapping[str, Any]], Any]
 class Collected:
     found: dict[str, tuple[str, Signals]] = field(default_factory=dict)
     moments: list[tuple[datetime, str]] = field(default_factory=list)  # (local time, source)
-    agenda: list[dict[str, str]] = field(default_factory=list)  # {"start", "title"}
+    # {"start", "title", "account", "id", "updated"}: an event id is scoped to its calendar, so each
+    # entry names the account it was read from (``triage._agenda`` matches on both).
+    agenda: list[dict[str, str]] = field(default_factory=list)
+    account: str = ""  # the key of the account being read: what its agenda entries are tagged with
 
     def add(self, person_id: str, name: str, signals: Signals) -> None:
         person_id = person_id.strip().lower()
@@ -169,7 +172,11 @@ def _event(event: Mapping[str, Any], now: datetime, today: datetime, out: Collec
            one_on_one: dict[str, set[str]], series: dict[str, set[str]], names: dict[str, str]) -> None:
     start = _when(path_get(event, ("start", "dateTime")) or path_get(event, ("start", "date")), now.tzinfo)
     if start is not None and today <= start < today + timedelta(days=2):
-        out.agenda.append({"start": start.isoformat(), "title": " ".join(str(event.get("summary") or "").split())[:60]})
+        # The event's identity (account and id) and revision too: a move or cancellation queued after
+        # this read replaces it (``triage._agenda``).
+        out.agenda.append({"start": start.isoformat(), "title": " ".join(str(event.get("summary") or "").split())[:60],
+                           "account": out.account, "id": str(event.get("id") or ""),
+                           "updated": str(event.get("updated") or "")})
     attendees = [a for a in (event.get("attendees") or []) if isinstance(a, Mapping) and not a.get("resource")]
     mine = next((a for a in attendees if a.get("self")), None)
     if mine is None or mine.get("responseStatus") == "declined":
@@ -245,6 +252,8 @@ def collect(store: Any, now: datetime, accounts: Sequence[WatchAccount]) -> tupl
     failed = 0
     for account in accounts:
         try:
+            # Set before any read: entries an account listed before its read failed still name it.
+            out.account = account.key
             app, read = account_reader(account)
             collector = _COLLECTORS.get(app)
             if collector is not None:

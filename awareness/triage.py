@@ -137,13 +137,43 @@ ABOUT_MAX_CHARS = 1100  # about 300 tokens
 _ABOUT_PEOPLE, _ABOUT_EVENTS = 8, 5
 
 
+def _latest_events(stored: Sequence[Any]) -> list[tuple[str, str]]:
+    """``(start, title)`` of each event at its latest revision, between the rebuild's read (``stored``)
+    and the calendar rows queued since. An event is its account and its id (an id is scoped to its
+    calendar: another account's event with the same id is another event). A calendar row's key is
+    ``<event id>:<updated>``, one row per revision. One map holds each event's newest revision from
+    both sources, so an older one, stored or queued, never shows; a queued revision wins a tie, and a
+    cancelled newest revision removes the event. A stored entry without an id is kept as it is; one
+    saved with an id but no account (an earlier build) matches only other such entries."""
+    latest: dict[tuple[str, str], tuple[str, str, str, bool]] = {}  # (account, id) -> (revision, start, title, cancelled)
+
+    def offer(key: tuple[str, str], revision: str, start: str, title: str, cancelled: bool, *, tie: bool) -> None:
+        held = latest.get(key)
+        if held is None or queue.revision_newer(revision, held[0]) or (tie and revision == held[0]):
+            latest[key] = (revision, start, title, cancelled)
+
+    events: list[tuple[str, str]] = []
+    for entry in stored:
+        if not isinstance(entry, dict):
+            continue
+        start, title = str(entry.get("start") or ""), str(entry.get("title") or "")
+        if not entry.get("id"):
+            events.append((start, title))
+            continue
+        offer((str(entry.get("account") or ""), str(entry["id"])), str(entry.get("updated") or ""), start, title,
+              False, tie=False)
+    for row in queue.latest_of_app("googlecalendar"):
+        event_id, _sep, revision = row.item_id.partition(":")
+        offer((row.account, event_id), revision, str(row.summary.get("start") or ""), row.title,
+              row.summary.get("status") == "cancelled", tie=True)
+    return events + [(start, title) for _revision, start, title, cancelled in latest.values() if not cancelled]
+
+
 def _agenda(now: datetime) -> dict[str, list[str]]:
-    """Today's and tomorrow's events: the last people rebuild's read, plus calendar changes queued since."""
+    """Today's and tomorrow's events: the last people rebuild's read, plus calendar changes queued since,
+    each event once at its latest revision (``_latest_events``)."""
     stored = queue.read_state(queue.STATE_AGENDA)
-    events = [(str(e.get("start") or ""), str(e.get("title") or "")) for e in (json.loads(stored[0]) if stored else [])
-              if isinstance(e, dict)]
-    events += [(str(row.summary.get("start") or ""), row.title) for row in queue.latest_of_app("googlecalendar")
-               if row.summary.get("status") != "cancelled"]
+    events = _latest_events(json.loads(stored[0]) if stored else [])
     days: dict[str, list[str]] = {"today": [], "tomorrow": []}
     for start, title in sorted(set(events)):
         seconds = _relative(start, now) if start else None

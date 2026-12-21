@@ -16,16 +16,13 @@
 //!   under [`hermes_security::OutboundSafetyPolicy`].
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::fs::File;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hermes_core::{HermesError, HermesResult, SecretScope};
-#[cfg(unix)]
 use hermes_security::PathPolicy;
 use hermes_security::{
     OutboundSafetyPolicy, OutboundUploadScanner, SsrfPolicy, UploadScanOutcome,
@@ -88,8 +85,43 @@ const SVG_TAG: &[u8] = b"<svg";
 const XML_TAG: &[u8] = b"<?xml";
 /// HTML `<iframe` tag prologue (lowercase; compared ASCII-insensitively).
 const IFRAME_TAG: &[u8] = b"<iframe";
+/// HTML `<body` tag prologue (lowercase; compared ASCII-insensitively).
+const BODY_TAG: &[u8] = b"<body";
+/// HTML `<object` tag prologue (lowercase; compared ASCII-insensitively).
+const OBJECT_TAG: &[u8] = b"<object";
+/// HTML `<embed` tag prologue (lowercase; compared ASCII-insensitively).
+const EMBED_TAG: &[u8] = b"<embed";
+/// HTML `<!doctype` prologue (lowercase; compared ASCII-insensitively).
+const DOCTYPE_TAG: &[u8] = b"<!doctype";
+/// HTML `<img` tag prologue (lowercase; compared ASCII-insensitively).
+const IMG_TAG: &[u8] = b"<img";
+/// HTML `<details` tag prologue (lowercase; compared ASCII-insensitively).
+const DETAILS_TAG: &[u8] = b"<details";
+/// HTML `<marquee` tag prologue (lowercase; compared ASCII-insensitively).
+const MARQUEE_TAG: &[u8] = b"<marquee";
 /// Active/polyglot markup markers forbidden anywhere inside media payloads.
-const FORBIDDEN_MARKUP_TAGS: &[&[u8]] = &[HTML_TAG, SCRIPT_TAG, SVG_TAG, XML_TAG, IFRAME_TAG];
+const FORBIDDEN_MARKUP_TAGS: &[&[u8]] = &[
+    HTML_TAG,
+    SCRIPT_TAG,
+    SVG_TAG,
+    XML_TAG,
+    IFRAME_TAG,
+    BODY_TAG,
+    OBJECT_TAG,
+    EMBED_TAG,
+    DOCTYPE_TAG,
+    IMG_TAG,
+    DETAILS_TAG,
+    MARQUEE_TAG,
+];
+/// UTF-16LE byte-order mark, which otherwise satisfies the MPEG frame sync.
+const UTF16LE_BOM: &[u8] = &[0xFF, 0xFE];
+/// UTF-16BE byte-order mark.
+const UTF16BE_BOM: &[u8] = &[0xFE, 0xFF];
+/// Largest forbidden markup tag length accepted by
+/// [`contains_ascii_ignore_case_ignoring_nuls`]; every entry of
+/// [`FORBIDDEN_MARKUP_TAGS`] must stay at or below it.
+const MAX_MARKUP_TAG_LEN: usize = 16;
 
 /// Split `text` into chunks of at most `max_chars` characters without ever
 /// splitting a UTF-8 character or panicking on emoji and other multi-byte
@@ -175,7 +207,6 @@ pub const MAX_LONG_REPLY_BYTES: usize = 2 * 1024 * 1024;
 pub const LONG_REPLY_CONTENT_TYPE: &str = "text/markdown; charset=utf-8";
 
 const LONG_REPLY_TRUNCATION_SUFFIX: &str = "\n\n[truncated]";
-static LONG_REPLY_STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Delivery plan for a reply, either inline chunks or a Markdown attachment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,6 +329,16 @@ fn long_reply_preview(
 
 /// Atomically write a private Markdown long-reply attachment in `dir`.
 ///
+/// On Unix, the destination directory is pinned directly by opening it with
+/// `O_DIRECTORY | O_NOFOLLOW` (trailing separators stripped first), so no
+/// separate metadata inspection precedes the pin and no check-to-open
+/// symlink swap of `dir` can redirect the write. The staging file, its
+/// `0o600` permissions, the no-follow target inspection ahead of the
+/// rename, the rename, and the directory sync all happen relative to the
+/// pinned descriptor instead of through unpinned path-based operations.
+/// Non-Unix platforms inspect the destination without following symlinks
+/// first and then pin it by canonicalization.
+///
 /// # Errors
 ///
 /// Returns [`HermesError::Validation`] for an invalid filename, oversized
@@ -335,68 +376,82 @@ pub fn write_long_reply_attachment(
         )));
     }
 
-    let directory = std::fs::symlink_metadata(dir).map_err(HermesError::Io)?;
-    if directory.file_type().is_symlink() {
-        return Err(HermesError::Security(
-            "refusing to write a long reply through a symlinked directory".to_owned(),
-        ));
-    }
-    if !directory.is_dir() {
-        return Err(HermesError::Validation(
-            "long-reply attachment destination is not a directory".to_owned(),
-        ));
-    }
-
-    let process_id = std::process::id();
-    let sequence = LONG_REPLY_STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let staging = dir.join(format!(".long-reply-{process_id}-{sequence}.tmp"));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&staging).map_err(HermesError::Io)?;
-    let mut guard = AttachmentStagingGuard::new(staging.clone());
-    file.write_all(bytes).map_err(HermesError::Io)?;
-    file.sync_all().map_err(HermesError::Io)?;
-    drop(file);
-
-    let target = dir.join(filename);
-    match std::fs::symlink_metadata(&target) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
+    // On Unix the destination is inspected, pinned, and verified in one
+    // `openat(..., O_DIRECTORY | O_NOFOLLOW)` step inside
+    // `write_long_reply_attachment_in_pinned_dir`, so the pre-check below
+    // would only re-open the metadata-to-pin TOCTOU window.
+    #[cfg(not(unix))]
+    {
+        let directory = std::fs::symlink_metadata(dir).map_err(HermesError::Io)?;
+        if directory.file_type().is_symlink() {
             return Err(HermesError::Security(
-                "refusing to replace a symlinked long-reply attachment".to_owned(),
+                "refusing to write a long reply through a symlinked directory".to_owned(),
             ));
         }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(HermesError::Io(error)),
-    }
-    std::fs::rename(&staging, &target).map_err(HermesError::Io)?;
-    guard.disarm();
-    Ok(target)
-}
-
-struct AttachmentStagingGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl AttachmentStagingGuard {
-    const fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    const fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for AttachmentStagingGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.path);
+        if !directory.is_dir() {
+            return Err(HermesError::Validation(
+                "long-reply attachment destination is not a directory".to_owned(),
+            ));
         }
     }
+
+    write_long_reply_attachment_in_pinned_dir(dir, filename, bytes)?;
+    Ok(dir.join(filename))
+}
+
+/// Publish the attachment through a [`hermes_security::PathPolicy`]-pinned
+/// destination directory.
+///
+/// The destination directory is pinned by opening it directly with
+/// `O_DIRECTORY | O_NOFOLLOW` (trailing separators stripped first, so a
+/// trailing slash cannot smuggle the write through a leaf symlink), which
+/// also classifies symlinked and non-directory destinations. The pinned
+/// directory descriptor then carries the whole sequence: the mode-`0o600`
+/// staging file, its data sync, the no-follow target inspection ahead of
+/// the rename, the `renameat`, and the directory sync all happen relative
+/// to the descriptor, so a concurrent symlink swap of `dir` or of the
+/// target entry cannot redirect or hijack the published file.
+#[cfg(unix)]
+fn write_long_reply_attachment_in_pinned_dir(
+    dir: &Path,
+    filename: &str,
+    bytes: &[u8],
+) -> HermesResult<()> {
+    let dir_fd = PathPolicy::open_existing_dir_nofollow(dir)?;
+    PathPolicy::write_atomic_in_dir(&dir_fd, filename, bytes).map_err(|error| {
+        // `write_atomic_in_dir` reports its no-follow target inspection
+        // refusals (symlinked or otherwise non-regular entries) as
+        // `InvalidData` ahead of the rename.
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            HermesError::Security(format!(
+                "refusing to replace a symlinked long-reply attachment: {error}"
+            ))
+        } else {
+            HermesError::Io(error)
+        }
+    })
+}
+
+/// Non-Unix fallback: pin `dir` by canonicalization and publish through
+/// [`PathPolicy::write_atomic`], which refuses `..` components and symlinked
+/// targets ahead of its staging rename.
+#[cfg(not(unix))]
+fn write_long_reply_attachment_in_pinned_dir(
+    dir: &Path,
+    filename: &str,
+    bytes: &[u8],
+) -> HermesResult<()> {
+    let policy = PathPolicy::new(dir).map_err(|_| {
+        HermesError::Security("long-reply attachment destination could not be pinned".to_owned())
+    })?;
+    policy
+        .write_atomic(Path::new(filename), bytes, false)
+        .map_err(|error| match error {
+            HermesError::Security(_) => HermesError::Security(
+                "refusing to replace a symlinked long-reply attachment".to_owned(),
+            ),
+            other => other,
+        })
 }
 
 /// Maximum number of `MEDIA:` attachments extracted from one response.
@@ -549,9 +604,11 @@ fn clean_media_path(raw: &str) -> Option<String> {
 /// profile discovery cannot be completed, every local marker is refused
 /// fail-closed while validated public `http://` and `https://` URLs remain
 /// allowed.
-/// When `home` is `None`, every local marker beginning with `~` is refused
-/// because there is no home directory to expand it against. Safe local paths
-/// keep their original spelling and first-seen order.
+/// Markers beginning with `~` are refused unless `home` is present and the
+/// marker is a `~/` or `~\` path expandable against it; bare `~` and
+/// `~user/...` forms are never expanded, so they are refused even when
+/// `home` is present. Safe local paths keep their original spelling and
+/// first-seen order.
 #[must_use]
 pub fn filter_safe_media_markers(markers: Vec<String>, home: Option<&Path>) -> Vec<String> {
     let defaults = default_outbound_policy(home);
@@ -695,7 +752,12 @@ fn is_blocked_media_marker(
     if has_disallowed_uri_scheme(marker) {
         return true;
     }
-    if home.is_none() && marker.starts_with('~') {
+    // Only `~/` and `~\` may be expanded against `home`; every other
+    // `~`-prefixed marker (bare `~`, `~user/...`) is never expanded, so it
+    // stays blocked fail-closed even when `home` is present.
+    if marker.starts_with('~')
+        && !(home.is_some() && (marker.starts_with("~/") || marker.starts_with("~\\")))
+    {
         return true;
     }
     if is_sensitive_home_credential_path(Path::new(marker), home) {
@@ -949,58 +1011,73 @@ impl DeliveryLedger {
     /// Returns `true` exactly once per key: the first claim records a
     /// [`DeliveryStatus::Pending`] entry; every subsequent claim refreshes the
     /// entry's recency and returns `false`, telling the caller the send was
-    /// already attempted. Empty platforms or keys are never claimed.
+    /// already attempted. Platforms and keys are normalized by
+    /// `normalize_ledger_key` first, so whitespace-padded variants claim the
+    /// same normalized key, and blank ones are never claimed.
     pub fn claim(&self, platform: &str, idempotency_key: &str) -> bool {
-        if platform.trim().is_empty() || idempotency_key.trim().is_empty() {
+        let (platform, idempotency_key) = normalize_ledger_key(platform, idempotency_key);
+        if platform.is_empty() || idempotency_key.is_empty() {
             return false;
         }
-        self.insert_new(platform, idempotency_key, DeliveryStatus::Pending)
+        self.insert_new(&platform, &idempotency_key, DeliveryStatus::Pending)
     }
 
     /// Whether `(platform, idempotency_key)` has been claimed or recorded.
+    ///
+    /// Platforms and keys are normalized by `normalize_ledger_key` first,
+    /// so whitespace-padded variants look up the same normalized entry.
     pub fn contains(&self, platform: &str, idempotency_key: &str) -> bool {
         self.read_state()
             .records
-            .contains_key(&(platform.to_owned(), idempotency_key.to_owned()))
+            .contains_key(&normalize_ledger_key(platform, idempotency_key))
     }
 
     /// A copy of the record for `(platform, idempotency_key)`, if any.
+    ///
+    /// Platforms and keys are normalized by `normalize_ledger_key` first,
+    /// so whitespace-padded variants look up the same normalized entry.
     pub fn get(&self, platform: &str, idempotency_key: &str) -> Option<DeliveryRecord> {
         self.read_state()
             .records
-            .get(&(platform.to_owned(), idempotency_key.to_owned()))
+            .get(&normalize_ledger_key(platform, idempotency_key))
             .cloned()
     }
 
     /// Insert or update a record for `(platform, idempotency_key)`.
     ///
-    /// New records evict the least-recently-used entry when the ledger is
-    /// full; existing records get their status and `updated_at` refreshed and
-    /// move to the back of the eviction order.
+    /// Platforms and keys are normalized by `normalize_ledger_key` before
+    /// validation and storage, so whitespace-padded variants update the
+    /// same normalized record. New records evict the least-recently-used
+    /// entry when the ledger is full; existing records get their status and
+    /// `updated_at` refreshed and move to the back of the eviction order.
     pub fn record(
         &self,
         platform: &str,
         idempotency_key: &str,
         status: DeliveryStatus,
     ) -> HermesResult<()> {
-        if platform.trim().is_empty() || idempotency_key.trim().is_empty() {
+        let (platform, idempotency_key) = normalize_ledger_key(platform, idempotency_key);
+        if platform.is_empty() || idempotency_key.is_empty() {
             return Err(HermesError::Validation(
                 "delivery ledger platform and idempotency key must not be empty".to_owned(),
             ));
         }
         let mut state = self.write_state();
-        let id = (platform.to_owned(), idempotency_key.to_owned());
+        let id = (platform, idempotency_key);
         if let Some(existing) = state.records.get_mut(&id) {
             existing.status = status;
             existing.updated_at = OffsetDateTime::now_utc();
             touch_order(&mut state, &id);
             return Ok(());
         }
-        insert_record(&mut state, self.capacity, platform, idempotency_key, status);
+        insert_record(&mut state, self.capacity, &id.0, &id.1, status);
         Ok(())
     }
 
     /// Update the status of an existing record; returns whether it existed.
+    ///
+    /// Platforms and keys are normalized by `normalize_ledger_key` first,
+    /// so whitespace-padded variants update the same normalized record.
     pub fn update_status(
         &self,
         platform: &str,
@@ -1008,7 +1085,7 @@ impl DeliveryLedger {
         status: DeliveryStatus,
     ) -> bool {
         let mut state = self.write_state();
-        let id = (platform.to_owned(), idempotency_key.to_owned());
+        let id = normalize_ledger_key(platform, idempotency_key);
         let Some(existing) = state.records.get_mut(&id) else {
             return false;
         };
@@ -1046,7 +1123,9 @@ impl DeliveryLedger {
 
     /// Restore a ledger from [`DeliveryLedger::to_json`] output with an
     /// explicit capacity; entries beyond the capacity are evicted
-    /// oldest-first.
+    /// oldest-first. Snapshot entries are normalized by
+    /// `normalize_ledger_key` on insert, so whitespace-padded keys in a
+    /// snapshot resolve onto the same normalized entries as live lookups.
     pub fn from_json_with_capacity(json: &str, capacity: usize) -> HermesResult<Self> {
         if json.len() > MAX_LEDGER_SNAPSHOT_BYTES {
             return Err(HermesError::Validation(format!(
@@ -1073,12 +1152,19 @@ impl DeliveryLedger {
         {
             let mut state = ledger.write_state();
             for entry in snapshot.entries {
-                if entry.platform.trim().is_empty() || entry.idempotency_key.trim().is_empty() {
+                let (platform, idempotency_key) =
+                    normalize_ledger_key(&entry.platform, &entry.idempotency_key);
+                if platform.is_empty() || idempotency_key.is_empty() {
                     return Err(HermesError::Serialization(
                         "ledger snapshot contains an entry with an empty platform or idempotency key"
                             .to_owned(),
                     ));
                 }
+                let entry = DeliveryRecord {
+                    platform,
+                    idempotency_key,
+                    ..entry
+                };
                 let id = (entry.platform.clone(), entry.idempotency_key.clone());
                 if state.records.contains_key(&id) {
                     let _ = state.records.insert(id.clone(), entry);
@@ -1136,6 +1222,17 @@ impl Default for DeliveryLedger {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Normalize a `(platform, idempotency_key)` pair for ledger lookups and
+/// mutations: both components are trimmed, so whitespace-padded variants of
+/// one key resolve onto the same ledger entry from every
+/// [`DeliveryLedger`] method.
+fn normalize_ledger_key(platform: &str, idempotency_key: &str) -> (String, String) {
+    (
+        platform.trim().to_owned(),
+        idempotency_key.trim().to_owned(),
+    )
 }
 
 /// Assign `id` a fresh recency tick and move it to the back of the eviction order.
@@ -1249,12 +1346,27 @@ pub fn sniff_media_kind(bytes: &[u8]) -> MediaKind {
 }
 
 /// Whether `bytes` begins with a valid MPEG audio frame header (raw MP3).
+///
+/// Requires a full 4-byte frame header and rejects the UTF-16LE/UTF-16BE
+/// byte-order marks (`FF FE` / `FE FF`), which otherwise satisfy the MPEG
+/// frame sync and would let UTF-16 markup masquerade as audio. Reserved
+/// MPEG version and layer fields, "free" (`0x00`) and bad (`0xF0`) bitrate
+/// indices, and the reserved sample-rate index are all refused.
 fn is_mpeg_audio_frame(bytes: &[u8]) -> bool {
-    bytes.len() >= 2
-        && bytes[0] == 0xFF
+    if bytes.len() < 4 {
+        return false;
+    }
+    if bytes.starts_with(UTF16LE_BOM) || bytes.starts_with(UTF16BE_BOM) {
+        return false;
+    }
+    let bitrate_index = bytes[2] & 0xF0;
+    bytes[0] == 0xFF
         && (bytes[1] & 0xE0) == 0xE0
         && (bytes[1] & 0x18) != 0x08
-        && (bytes[1] & 0x06) != 0
+        && (bytes[1] & 0x06) != 0x00
+        && bitrate_index != 0x00
+        && bitrate_index != 0xF0
+        && (bytes[2] & 0x0C) != 0x0C
 }
 
 /// Validate an outbound media payload.
@@ -1263,10 +1375,15 @@ fn is_mpeg_audio_frame(bytes: &[u8]) -> bool {
 /// `Jpeg`, `Gif`, `Webp`, `Pdf`, `Ogg`, `Mp3`, `Wav` — rejecting
 /// [`MediaKind::Unknown`]) and explicitly rejects empty payloads, payloads
 /// larger than `max_bytes`, executable/script magic headers (ELF, Windows `MZ`,
-/// Mach-O/universal binaries, Unix `#!` shebangs), and any payload containing
-/// `<html`, `<script`, `<svg`, `<?xml`, or `<iframe` markup (ASCII
-/// case-insensitive). Image and audio payloads that embed such markup deep
-/// inside otherwise valid media are rejected too to defeat polyglot attacks.
+/// Mach-O/universal binaries, Unix `#!` shebangs), UTF-16 byte-order marks
+/// (`FF FE` / `FE FF`) that disguise text as media, and any payload containing
+/// `<html`, `<script`, `<svg`, `<?xml`, `<iframe`, `<body`, `<object`,
+/// `<embed`, `<!doctype`, `<img`, `<details`, or `<marquee` markup. Markup is
+/// matched ASCII case-insensitively against both the raw bytes and a
+/// NUL-stripped stream, so NUL-interleaved UTF-16LE/UTF-16BE spellings
+/// (`<\0s\0c\0r\0i\0p\0t`) are caught without allocating a stripped copy.
+/// Image and audio payloads that embed such markup deep inside otherwise
+/// valid media are rejected too to defeat polyglot attacks.
 pub fn validate_media_payload(bytes: &[u8], max_bytes: usize) -> HermesResult<()> {
     if bytes.is_empty() {
         return Err(HermesError::Validation(
@@ -1288,10 +1405,15 @@ pub fn validate_media_payload(bytes: &[u8], max_bytes: usize) -> HermesResult<()
             "media payload looks like an executable or script".to_owned(),
         ));
     }
-    if FORBIDDEN_MARKUP_TAGS
-        .iter()
-        .any(|tag| contains_ascii_ignore_case(bytes, tag))
-    {
+    if bytes.starts_with(UTF16LE_BOM) || bytes.starts_with(UTF16BE_BOM) {
+        return Err(HermesError::Security(
+            "media payload contains forbidden UTF-16 BOM or markup".to_owned(),
+        ));
+    }
+    if FORBIDDEN_MARKUP_TAGS.iter().any(|tag| {
+        contains_ascii_ignore_case(bytes, tag)
+            || contains_ascii_ignore_case_ignoring_nuls(bytes, tag)
+    }) {
         return Err(HermesError::Security(
             "media payload contains forbidden HTML, SVG, XML, or script markup".to_owned(),
         ));
@@ -1573,6 +1695,55 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
     })
 }
 
+/// ASCII case-insensitive substring search that skips `0x00` bytes in
+/// `haystack`.
+///
+/// Matches `needle` as a substring of `haystack` with every `0x00` byte
+/// removed, so NUL-interleaved UTF-16LE/UTF-16BE markup
+/// (`<\0s\0c\0r\0i\0p\0t`, `\0<\0s\0c\0r\0i\0p\0t`) is caught without
+/// allocating a stripped copy. The matcher streams the NUL-stripped bytes
+/// through a Knuth-Morris-Pratt automaton with a fixed-size on-stack
+/// failure table, so it runs in O(`haystack.len()`) time with O(1) extra
+/// memory.
+///
+/// `needle` must be nonempty, ASCII lowercase, free of `0x00` bytes, and at
+/// most [`MAX_MARKUP_TAG_LEN`] bytes long; longer needles never match, which
+/// [`FORBIDDEN_MARKUP_TAGS`] unit tests pin down.
+fn contains_ascii_ignore_case_ignoring_nuls(haystack: &[u8], needle: &[u8]) -> bool {
+    let length = needle.len();
+    if length == 0 || length > MAX_MARKUP_TAG_LEN {
+        return false;
+    }
+    let mut failure = [0_usize; MAX_MARKUP_TAG_LEN];
+    let mut prefix = 0_usize;
+    for index in 1..length {
+        while prefix > 0 && needle[index] != needle[prefix] {
+            prefix = failure[prefix - 1];
+        }
+        if needle[index] == needle[prefix] {
+            prefix += 1;
+        }
+        failure[index] = prefix;
+    }
+    let mut matched = 0_usize;
+    for &byte in haystack {
+        if byte == 0x00 {
+            continue;
+        }
+        let lower = byte.to_ascii_lowercase();
+        while matched > 0 && lower != needle[matched] {
+            matched = failure[matched - 1];
+        }
+        if lower == needle[matched] {
+            matched += 1;
+        }
+        if matched == length {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
 mod tests {
@@ -1747,15 +1918,74 @@ mod tests {
             let linked_dir = root.join("linked-dir");
             std::fs::create_dir(&real_dir).unwrap();
             symlink(&real_dir, &linked_dir).unwrap();
-            assert!(write_long_reply_attachment(&linked_dir, "safe.md", b"no").is_err());
+            assert!(matches!(
+                write_long_reply_attachment(&linked_dir, "safe.md", b"no").unwrap_err(),
+                HermesError::Security(_)
+            ));
+            // A trailing separator must not smuggle the write through the
+            // leaf symlink: the pin refuses it before any staging happens.
+            let mut trailing_dir = linked_dir.clone().into_os_string();
+            trailing_dir.push("/");
+            let trailing_dir = PathBuf::from(trailing_dir);
+            assert!(matches!(
+                write_long_reply_attachment(&trailing_dir, "safe.md", b"no").unwrap_err(),
+                HermesError::Security(_)
+            ));
+            assert!(
+                !real_dir.join("safe.md").exists(),
+                "the write escaped through the symlinked directory"
+            );
 
             let destination = root.join("destination.md");
             let linked_target = root.join("linked.md");
             std::fs::write(&destination, b"unchanged").unwrap();
             symlink(&destination, &linked_target).unwrap();
-            assert!(write_long_reply_attachment(root, "linked.md", b"replace").is_err());
+            assert!(matches!(
+                write_long_reply_attachment(root, "linked.md", b"replace").unwrap_err(),
+                HermesError::Security(_)
+            ));
             assert_eq!(std::fs::read(destination).unwrap(), b"unchanged");
         }
+    }
+
+    #[test]
+    fn write_long_reply_attachment_validates_destination_and_replaces_atomically() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+
+        // A file destination is a Validation error and a missing one is Io.
+        let file_destination = root.join("not-a-dir");
+        std::fs::write(&file_destination, b"plain file").unwrap();
+        assert!(matches!(
+            write_long_reply_attachment(&file_destination, "safe.md", b"x").unwrap_err(),
+            HermesError::Validation(_)
+        ));
+        assert!(matches!(
+            write_long_reply_attachment(&root.join("missing-dir"), "safe.md", b"x").unwrap_err(),
+            HermesError::Io(_)
+        ));
+
+        // Publishing over an existing regular file stays atomic and private.
+        let target = write_long_reply_attachment(root, "replace-me.md", b"first").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"first");
+        assert_eq!(
+            write_long_reply_attachment(root, "replace-me.md", b"second").unwrap(),
+            target
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"second");
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // The pinned publish leaves no staging entries behind.
+        let leftovers = std::fs::read_dir(root)
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
+            .count();
+        assert_eq!(leftovers, 0);
     }
 
     #[test]
@@ -1850,6 +2080,117 @@ mod tests {
         assert!(!ledger.claim("whatsapp", " "));
         assert!(ledger.contains("whatsapp", "wamid.1"));
         assert!(!ledger.contains("whatsapp", "missing"));
+    }
+
+    #[test]
+    fn ledger_normalizes_whitespace_padded_platforms_and_keys() {
+        let ledger = DeliveryLedger::new();
+        assert!(ledger.claim(" slack", "send-1"));
+        assert!(
+            !ledger.claim("slack ", " send-1 "),
+            "whitespace-padded claims must deduplicate onto one normalized key"
+        );
+        assert!(ledger.contains("slack", "send-1"));
+        assert_eq!(ledger.len(), 1);
+
+        assert!(
+            ledger
+                .record(" whatsapp ", " send-2 ", DeliveryStatus::Pending)
+                .is_ok()
+        );
+        let record = ledger.get("whatsapp", "send-2").unwrap();
+        assert_eq!(record.platform, "whatsapp");
+        assert_eq!(record.idempotency_key, "send-2");
+        assert!(!ledger.claim("whatsapp", "send-2"));
+        assert_eq!(ledger.len(), 2);
+
+        // Keys that are blank after trimming are still refused.
+        assert!(!ledger.claim("  ", "x"));
+        assert!(
+            ledger
+                .record("whatsapp", "\t\n", DeliveryStatus::Failed)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ledger_lookups_trim_platforms_and_keys_in_every_direction() {
+        let ledger = DeliveryLedger::new();
+        assert!(ledger.claim(" slack ", " send-1 "));
+        assert!(
+            ledger.contains(" slack ", " send-1 "),
+            "padded contains() must match a padded claim"
+        );
+        assert!(
+            ledger.contains("slack", "send-1"),
+            "raw contains() must match a padded claim"
+        );
+        let record = ledger
+            .get(" slack ", " send-1 ")
+            .expect("padded get() must match a padded claim");
+        assert_eq!(record.platform, "slack");
+        assert_eq!(record.idempotency_key, "send-1");
+        assert_eq!(
+            ledger
+                .get("slack", "send-1")
+                .expect("raw get() must match")
+                .status,
+            DeliveryStatus::Pending
+        );
+        assert!(
+            ledger.update_status(" slack ", " send-1 ", DeliveryStatus::Delivered),
+            "padded update_status() must match a padded claim"
+        );
+        assert_eq!(
+            ledger.get("slack", "send-1").unwrap().status,
+            DeliveryStatus::Delivered
+        );
+
+        // The reverse direction: record with padded inputs, look up raw.
+        ledger
+            .record(" whatsapp ", " send-2 ", DeliveryStatus::Pending)
+            .unwrap();
+        assert!(ledger.contains(" whatsapp ", " send-2 "));
+        assert!(ledger.contains("whatsapp", "send-2"));
+        assert_eq!(
+            ledger
+                .get(" whatsapp ", " send-2 ")
+                .unwrap()
+                .idempotency_key,
+            "send-2"
+        );
+        assert!(ledger.update_status("whatsapp", "send-2", DeliveryStatus::Failed));
+        assert_eq!(
+            ledger.get(" whatsapp ", " send-2 ").unwrap().status,
+            DeliveryStatus::Failed
+        );
+
+        // Keys that are blank after trimming resolve to no entry at all.
+        assert!(!ledger.contains(" slack ", " "));
+        assert!(!ledger.contains("\t\n", "send-1"));
+        assert!(ledger.get(" ", " send-1 ").is_none());
+        assert!(!ledger.update_status("  ", " send-1 ", DeliveryStatus::Delivered));
+    }
+
+    #[test]
+    fn ledger_snapshot_restores_padded_keys_onto_normalized_entries() {
+        let padded = DeliveryRecord {
+            platform: " slack ".to_owned(),
+            idempotency_key: " send-1 ".to_owned(),
+            ..DeliveryRecord::new("pad", "pad", DeliveryStatus::Pending)
+        };
+        let snapshot = LedgerSnapshot {
+            version: LEDGER_SNAPSHOT_VERSION,
+            entries: vec![padded],
+        };
+        let json = serde_json::to_string(&snapshot).unwrap();
+
+        let restored = DeliveryLedger::from_json(&json).unwrap();
+        assert!(restored.contains(" slack ", " send-1 "));
+        assert!(restored.contains("slack", "send-1"));
+        let record = restored.get("slack", "send-1").unwrap();
+        assert_eq!(record.platform, "slack");
+        assert_eq!(record.idempotency_key, "send-1");
     }
 
     #[test]
@@ -2009,6 +2350,58 @@ mod tests {
     }
 
     #[test]
+    fn sniff_media_kind_rejects_utf16_boms_and_invalid_mpeg_headers() {
+        // UTF-16LE BOM followed by NUL-interleaved `<script>` markup is not MP3.
+        let mut utf16le_script = vec![0xFF, 0xFE];
+        utf16le_script.extend_from_slice(b"<\0s\0c\0r\0i\0p\0t\0");
+        assert_eq!(sniff_media_kind(&utf16le_script), MediaKind::Unknown);
+
+        // UTF-16BE BOM followed by NUL-prefixed `<svg` markup is not media.
+        let mut utf16be_svg = vec![0xFE, 0xFF];
+        utf16be_svg.extend_from_slice(b"\0<\0s\0v\0g");
+        assert_eq!(sniff_media_kind(&utf16be_svg), MediaKind::Unknown);
+
+        // A UTF-16 BOM ahead of otherwise valid MPEG header fields is still
+        // refused: the BOM outranks the frame sync.
+        assert_eq!(
+            sniff_media_kind(&[0xFF, 0xFE, 0x90, 0x00]),
+            MediaKind::Unknown
+        );
+        assert_eq!(
+            sniff_media_kind(&[0xFE, 0xFF, 0x90, 0x00]),
+            MediaKind::Unknown
+        );
+
+        // Full 4-byte frame headers are required...
+        assert_eq!(sniff_media_kind(&[0xFF, 0xFB]), MediaKind::Unknown);
+        assert_eq!(sniff_media_kind(&[0xFF, 0xFB, 0x90]), MediaKind::Unknown);
+        // ...and their bitrate, layer, version, and sample-rate fields must
+        // all be valid.
+        assert_eq!(sniff_media_kind(&[0xFF, 0xFB, 0x90, 0x00]), MediaKind::Mp3);
+        assert_eq!(sniff_media_kind(&[0xFF, 0xE5, 0x90, 0x00]), MediaKind::Mp3);
+        assert_eq!(
+            sniff_media_kind(&[0xFF, 0xFB, 0x00, 0x00]),
+            MediaKind::Unknown
+        );
+        assert_eq!(
+            sniff_media_kind(&[0xFF, 0xFB, 0xF0, 0x00]),
+            MediaKind::Unknown
+        );
+        assert_eq!(
+            sniff_media_kind(&[0xFF, 0xFB, 0x9C, 0x00]),
+            MediaKind::Unknown
+        );
+        assert_eq!(
+            sniff_media_kind(&[0xFF, 0xF9, 0x90, 0x00]),
+            MediaKind::Unknown
+        );
+        assert_eq!(
+            sniff_media_kind(&[0xFF, 0xE8, 0x90, 0x00]),
+            MediaKind::Unknown
+        );
+    }
+
+    #[test]
     fn validate_media_payload_rejects_polyglots_and_oversize() {
         let png = [0x89_u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         assert!(validate_media_payload(&png, 1024).is_ok());
@@ -2110,6 +2503,154 @@ mod tests {
                 ),
                 "Mach-O payload should be blocked: {sample:?}"
             );
+        }
+    }
+
+    #[test]
+    fn validate_media_payload_rejects_utf16_boms_and_nul_interleaved_markup() {
+        let png = [0x89_u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+
+        // UTF-16LE/UTF-16BE BOMs are refused outright, including the BOM
+        // ahead of bytes that would otherwise satisfy the MPEG frame sync.
+        let mut utf16le_script = vec![0xFF, 0xFE];
+        utf16le_script.extend_from_slice(b"<\0s\0c\0r\0i\0p\0t\0");
+        let mut utf16be_html = vec![0xFE, 0xFF];
+        utf16be_html.extend_from_slice(b"\0<\0h\0t\0m\0l\0");
+        for bom_payload in [
+            utf16le_script.as_slice(),
+            utf16be_html.as_slice(),
+            [0xFF, 0xFE, 0x90, 0x00].as_slice(),
+        ] {
+            let error = validate_media_payload(bom_payload, 1024).unwrap_err();
+            assert!(
+                matches!(error, HermesError::Security(_)),
+                "UTF-16 BOM payload must be blocked: {bom_payload:?}"
+            );
+        }
+
+        // Newly forbidden active HTML prologues are refused raw and
+        // case-insensitively, standalone and buried inside a valid PNG.
+        for tag in [
+            b"<body".as_slice(),
+            b"<object".as_slice(),
+            b"<embed".as_slice(),
+            b"<!doctype".as_slice(),
+            b"<img".as_slice(),
+            b"<details".as_slice(),
+            b"<marquee".as_slice(),
+        ] {
+            let upper: Vec<u8> = tag.iter().map(u8::to_ascii_uppercase).collect();
+            for attack in [tag, upper.as_slice()] {
+                let error = validate_media_payload(attack, 1024).unwrap_err();
+                assert!(
+                    matches!(error, HermesError::Security(_)),
+                    "standalone attack should be blocked: {attack:?}"
+                );
+            }
+            let mut buried = png.to_vec();
+            buried.extend_from_slice(tag);
+            let error = validate_media_payload(&buried, 1024).unwrap_err();
+            assert!(
+                matches!(error, HermesError::Security(_)),
+                "PNG polyglot should be blocked: {tag:?}"
+            );
+        }
+
+        // NUL-interleaved UTF-16LE and UTF-16BE spellings are refused inside
+        // otherwise valid PNG bytes.
+        for tag in [
+            b"<script".as_slice(),
+            b"<iframe".as_slice(),
+            b"<!doctype".as_slice(),
+        ] {
+            let mut utf16le = png.to_vec();
+            let mut big_endian_utf16 = png.to_vec();
+            for &byte in tag {
+                utf16le.extend_from_slice(&[byte, 0x00]);
+                big_endian_utf16.extend_from_slice(&[0x00, byte]);
+            }
+            for carrier in [utf16le.as_slice(), big_endian_utf16.as_slice()] {
+                let error = validate_media_payload(carrier, 1024).unwrap_err();
+                assert!(
+                    matches!(error, HermesError::Security(_)),
+                    "NUL-interleaved attack should be blocked: {carrier:?}"
+                );
+            }
+        }
+
+        // A scrambled spelling that merely interleaves other bytes is not a
+        // NUL-interleaved match and stays a valid PNG.
+        let mut scrambled = png.to_vec();
+        scrambled.extend_from_slice(b"<xscript");
+        assert!(validate_media_payload(&scrambled, 1024).is_ok());
+    }
+
+    #[test]
+    fn nul_ignoring_matcher_handles_overlaps_restarts_and_case() {
+        // NUL-interleaved UTF-16LE/UTF-16BE spellings match.
+        assert!(contains_ascii_ignore_case_ignoring_nuls(
+            b"<\0s\0c\0r\0i\0p\0t",
+            b"<script"
+        ));
+        assert!(contains_ascii_ignore_case_ignoring_nuls(
+            b"\0<\0s\0c\0r\0i\0p\0t",
+            b"<script"
+        ));
+        // Matching is ASCII case-insensitive.
+        assert!(contains_ascii_ignore_case_ignoring_nuls(
+            b"<\0S\0C\0R\0I\0P\0T",
+            b"<script"
+        ));
+        // Overlapping prefixes restart correctly after a mismatch.
+        assert!(contains_ascii_ignore_case_ignoring_nuls(
+            b"<<script",
+            b"<script"
+        ));
+        assert!(contains_ascii_ignore_case_ignoring_nuls(
+            b"<scr<script>",
+            b"<script"
+        ));
+        assert!(contains_ascii_ignore_case_ignoring_nuls(
+            b"a\0a\0a\0b",
+            b"aab"
+        ));
+        assert!(contains_ascii_ignore_case_ignoring_nuls(b"aab", b"aab"));
+        // Non-NUL interruptions do not match: the matcher looks for a
+        // substring of the NUL-stripped stream, not a subsequence.
+        assert!(!contains_ascii_ignore_case_ignoring_nuls(
+            b"<xscript",
+            b"<script"
+        ));
+        assert!(!contains_ascii_ignore_case_ignoring_nuls(
+            b"<scrip", b"<script"
+        ));
+        assert!(!contains_ascii_ignore_case_ignoring_nuls(
+            b"script>", b"<script"
+        ));
+        // Empty and oversized needles never match.
+        assert!(!contains_ascii_ignore_case_ignoring_nuls(b"anything", b""));
+        let oversized_needle = [b'x'; MAX_MARKUP_TAG_LEN + 1];
+        assert!(!contains_ascii_ignore_case_ignoring_nuls(
+            b"padding",
+            &oversized_needle
+        ));
+    }
+
+    #[test]
+    fn forbidden_markup_tags_fit_the_nul_ignoring_matcher() {
+        assert_eq!(FORBIDDEN_MARKUP_TAGS.len(), 12);
+        for tag in FORBIDDEN_MARKUP_TAGS {
+            assert!(!tag.is_empty());
+            assert!(
+                tag.len() <= MAX_MARKUP_TAG_LEN,
+                "{tag:?} exceeds the on-stack failure table"
+            );
+            assert!(!tag.contains(&0x00), "{tag:?} contains a NUL byte");
+            assert!(
+                tag.iter().all(|byte| byte.to_ascii_lowercase() == *byte),
+                "{tag:?} must be ASCII lowercase"
+            );
+            assert!(tag.starts_with(b"<"), "{tag:?} must be a tag prologue");
         }
     }
 
@@ -2399,6 +2940,39 @@ mod tests {
         let (cleaned, extracted) = extract_safe_media_markers_with_policy(&text, &fixture.policy);
         assert_eq!(cleaned, "before\nafter");
         assert_eq!(extracted, vec!["https://example.com/safe.png".to_owned()]);
+    }
+
+    #[test]
+    fn home_marker_filter_blocks_unexpanded_tilde_user_and_bare_tilde() {
+        let fixture = OutboundFixture::new();
+        let blocked = vec![
+            "~".to_owned(),
+            "~root/.ssh/id_rsa".to_owned(),
+            "~root/report.png".to_owned(),
+            "~otheruser/chart.png".to_owned(),
+        ];
+        let kept = filter_safe_media_markers(blocked, Some(&fixture.home));
+        assert!(kept.is_empty(), "unexpected markers kept: {kept:?}");
+
+        // `~/` and `~\` markers keep flowing through home expansion instead
+        // of the blanket tilde refusal.
+        let expandable = vec!["~/chart.png".to_owned(), r"~\chart.png".to_owned()];
+        assert_eq!(
+            filter_safe_media_markers(expandable.clone(), Some(&fixture.home)),
+            expandable
+        );
+
+        // Without a home every tilde marker stays refused, including the
+        // expandable spellings.
+        let no_home = vec![
+            "~/chart.png".to_owned(),
+            "~root/x.png".to_owned(),
+            "~".to_owned(),
+        ];
+        assert_eq!(
+            filter_safe_media_markers(no_home, None),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

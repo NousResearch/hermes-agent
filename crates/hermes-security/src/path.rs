@@ -549,6 +549,73 @@ impl PathPolicy {
         Ok(dir_fd)
     }
 
+    /// Open an existing directory at `path` without following a symbolic link
+    /// at its leaf, returning the pinned [`OwnedFd`].
+    ///
+    /// Trailing `/` separators are stripped first (preserving `"/"` itself) so
+    /// a trailing slash cannot make the kernel follow a leaf symlink. The
+    /// directory is then opened directly with
+    /// `openat(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` and
+    /// verified through `fstat`, so there is no metadata-inspection-then-pin
+    /// window in which a concurrent symlink swap of `path` could redirect the
+    /// descriptor outside the intended directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::Security`] when `path` names a symbolic link
+    /// (including a symlink to a non-directory surfaced as `ENOTDIR`),
+    /// [`HermesError::Validation`] when `path` names an existing
+    /// non-directory, and [`HermesError::Io`] for every other failure
+    /// (including a missing path).
+    #[cfg(unix)]
+    pub fn open_existing_dir_nofollow(path: &Path) -> HermesResult<OwnedFd> {
+        let bytes = path.as_os_str().as_bytes();
+        let mut trimmed_len = bytes.len();
+        while trimmed_len > 1 && bytes[trimmed_len - 1] == b'/' {
+            trimmed_len -= 1;
+        }
+        let cleaned = Path::new(OsStr::from_bytes(&bytes[..trimmed_len]));
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let dir_fd = match openat(CWD, cleaned, flags, Mode::empty()) {
+            Ok(dir_fd) => dir_fd,
+            Err(Errno::LOOP) => {
+                return Err(SecurityViolation::PathEscape(format!(
+                    "path '{}' names a symlink",
+                    path.display()
+                ))
+                .into());
+            }
+            Err(Errno::NOTDIR) => {
+                // A leaf symlink to a non-directory may surface as ENOTDIR
+                // rather than ELOOP; classify by no-follow metadata so it
+                // still reports a security refusal. The pin already failed,
+                // so this inspection cannot introduce a use-after-check race.
+                let is_symlink = std::fs::symlink_metadata(cleaned)
+                    .is_ok_and(|meta| meta.file_type().is_symlink());
+                if is_symlink {
+                    return Err(SecurityViolation::PathEscape(format!(
+                        "path '{}' names a symlink",
+                        path.display()
+                    ))
+                    .into());
+                }
+                return Err(HermesError::Validation(format!(
+                    "path '{}' is not a directory",
+                    path.display()
+                )));
+            }
+            Err(err) => return Err(HermesError::Io(std::io::Error::from(err))),
+        };
+        let stat = fstat(dir_fd.as_fd()).map_err(std::io::Error::from)?;
+        if RustixFileType::from_raw_mode(stat.st_mode) != RustixFileType::Directory {
+            return Err(HermesError::Validation(format!(
+                "path '{}' is not a directory",
+                path.display()
+            )));
+        }
+        Ok(dir_fd)
+    }
+
     /// Open or create a regular lock file directly beneath a pinned directory.
     ///
     /// The returned file is opened read-write, non-blocking, and with close-on-exec
@@ -2556,6 +2623,107 @@ mod tests {
         assert!(
             !real_parent.join("private").exists(),
             "private directory was created through the symlinked ancestor"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_existing_dir_nofollow_pins_real_directories_and_refuses_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("create temporary directory: {error}"));
+        let nested = directory.path().join("nested");
+        std::fs::create_dir(&nested)
+            .unwrap_or_else(|error| panic!("create nested directory: {error}"));
+
+        let dir_fd = PathPolicy::open_existing_dir_nofollow(&nested)
+            .unwrap_or_else(|error| panic!("open existing directory: {error}"));
+        let stat =
+            fstat(dir_fd.as_fd()).unwrap_or_else(|error| panic!("stat pinned directory: {error}"));
+        assert_eq!(
+            RustixFileType::from_raw_mode(stat.st_mode),
+            RustixFileType::Directory
+        );
+
+        let outside =
+            tempfile::tempdir().unwrap_or_else(|error| panic!("create outside directory: {error}"));
+        let linked = directory.path().join("linked");
+        symlink(&outside, &linked)
+            .unwrap_or_else(|error| panic!("create directory symlink: {error}"));
+        let mut trailing = linked.clone().into_os_string();
+        trailing.push("/");
+        let trailing = PathBuf::from(trailing);
+        for candidate in [linked.as_path(), trailing.as_path()] {
+            let error = PathPolicy::open_existing_dir_nofollow(candidate)
+                .err()
+                .unwrap_or_else(|| panic!("accepted symlinked directory {}", candidate.display()));
+            assert!(
+                matches!(error, HermesError::Security(_)),
+                "unexpected error for {}: {error:?}",
+                candidate.display()
+            );
+        }
+
+        // The filesystem root survives trailing-separator stripping and pins.
+        let root_fd = PathPolicy::open_existing_dir_nofollow(Path::new("/"))
+            .unwrap_or_else(|error| panic!("open filesystem root: {error}"));
+        let stat =
+            fstat(root_fd.as_fd()).unwrap_or_else(|error| panic!("stat filesystem root: {error}"));
+        assert_eq!(
+            RustixFileType::from_raw_mode(stat.st_mode),
+            RustixFileType::Directory
+        );
+
+        // A symlink whose leaf target is a regular file is a security refusal
+        // rather than a validation error, whichever errno the kernel picks.
+        let plain_file = directory.path().join("plain.txt");
+        std::fs::write(&plain_file, b"plain")
+            .unwrap_or_else(|error| panic!("write plain file: {error}"));
+        let linked_file = directory.path().join("linked-file");
+        symlink(&plain_file, &linked_file)
+            .unwrap_or_else(|error| panic!("create file symlink: {error}"));
+        let error = PathPolicy::open_existing_dir_nofollow(&linked_file)
+            .err()
+            .unwrap_or_else(|| panic!("accepted a symlink to a regular file"));
+        assert!(
+            matches!(error, HermesError::Security(_)),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_existing_dir_nofollow_classifies_missing_and_non_directory_targets() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("create temporary directory: {error}"));
+        let missing = PathPolicy::open_existing_dir_nofollow(&directory.path().join("missing"))
+            .err()
+            .unwrap_or_else(|| panic!("accepted a missing directory"));
+        assert!(
+            matches!(missing, HermesError::Io(_)),
+            "unexpected error: {missing:?}"
+        );
+
+        let file = directory.path().join("plain.txt");
+        std::fs::write(&file, b"plain").unwrap_or_else(|error| panic!("write plain file: {error}"));
+        let not_dir = PathPolicy::open_existing_dir_nofollow(&file)
+            .err()
+            .unwrap_or_else(|| panic!("accepted a regular file as a directory"));
+        assert!(
+            matches!(not_dir, HermesError::Validation(_)),
+            "unexpected error: {not_dir:?}"
+        );
+
+        // A trailing separator on a regular file stays a validation refusal.
+        let mut with_slash = file.clone().into_os_string();
+        with_slash.push("/");
+        let not_dir_slash = PathPolicy::open_existing_dir_nofollow(Path::new(&with_slash))
+            .err()
+            .unwrap_or_else(|| panic!("accepted a regular file with a trailing slash"));
+        assert!(
+            matches!(not_dir_slash, HermesError::Validation(_)),
+            "unexpected error: {not_dir_slash:?}"
         );
     }
 

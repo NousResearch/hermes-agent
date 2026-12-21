@@ -13,6 +13,9 @@ def test_o3_element_images_do_not_leak_into_style_references():
     assert fields["elements"] == [{"frontal_image_url": refs["image"][0], "reference_image_urls": refs["image"][1:2]}]
     assert references.payload_fields("kling-o3", {"image": loose}, managed=True) == {"image_urls": refs["image"][2:]}
     assert fields["shot_type"] == "customize"
+    _, error = kling.plan("kling-o3", opts, prompt="", image_url=None, end_image_url=None, camera_motion=None,
+                          refs={**refs, "video": ["unused.mp4"]}, duration=None, managed=True, base_modality="reference")
+    assert error and "reference_video_urls" in error[0]
 
 
 def test_source_operations_must_opt_in_to_model_options():

@@ -89,16 +89,16 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                           audio_native=True, seed=True, end_image=True),
     # i2v schema doesn't declare aspect_ratio; unlike base H3, Max declares `seed` on both endpoints; static key is in the schema's required array.
     "minimax-h3-max": _family("MiniMax H3 Max (fal post-train)", "~5-30s", "premium", "fal's post-trained MiniMax H3. Top-ranked quality/prompt "
-                              "adherence/aesthetics, 768p in seconds (1080P refinement), 5-15s.", "minimax/h3-max/text-to-video", "minimax/h3-max/image-to-video",
+                              "adherence/aesthetics, 768p in seconds (1080P refinement), 1-15s.", "minimax/h3-max/text-to-video", "minimax/h3-max/image-to-video",
                               duration_int=True, image_drop_keys=("aspect_ratio",), aspect_ratios=_SIX_ASPECTS, resolutions=("480P", "768P", "1080P"),
-                              resolution_aliases=_H3_MAX_TURBO_ALIASES, durations=(5, 15), static_payload={"prompt_expansion_mode": "balanced"}, audio_native=True, seed=True,
+                              resolution_aliases=_H3_MAX_TURBO_ALIASES, durations=(1, 15), static_payload={"prompt_expansion_mode": "balanced"}, audio_native=True, seed=True,
                               end_image=True),
     # Same schema shape as Max (required prompt_expansion_mode, no i2v aspect_ratio) but adds a 1080P tier; throughput-tuned so
     # it's the fastest premium H3 tier ($0.025-0.08/s list).
     "minimax-h3-max-turbo": _family("MiniMax H3 Max Turbo (fal post-train)", "~5-20s", "premium", "fal's throughput-tuned H3 Max variant. Near-Max "
-                                    "quality at a fraction of the price/latency, 480P-1080P, 5-15s.", "minimax/h3-max-turbo/text-to-video",
+                                    "quality at a fraction of the price/latency, 480P-1080P, 1-15s.", "minimax/h3-max-turbo/text-to-video",
                                     "minimax/h3-max-turbo/image-to-video", duration_int=True, image_drop_keys=("aspect_ratio",), aspect_ratios=_SIX_ASPECTS,
-                                    resolutions=("480P", "768P", "1080P"), resolution_aliases=_H3_MAX_TURBO_ALIASES, durations=(5, 15),
+                                    resolutions=("480P", "768P", "1080P"), resolution_aliases=_H3_MAX_TURBO_ALIASES, durations=(1, 15),
                                     static_payload={"prompt_expansion_mode": "balanced"}, audio_native=True, seed=True, end_image=True),
     # Image-to-video only, with a camera-move preset. The managed gateway fills prompt_expansion_mode itself and refuses it from
     # callers, so it rides only on direct FAL. Duration is an integer up to 15; no aspect_ratio (follows the image).
@@ -778,6 +778,10 @@ class FALVideoGenProvider(VideoGenProvider):
         if refusal:
             return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
         modality_used = kplan.modality if kplan else base_modality
+        if modality_used == "reference":
+            issue = references.control_error(family_id, seed, negative_prompt, resolution, duration)
+            if issue:
+                return _fal_error(issue, "invalid_reference_control", prompt, model=family_id)
         endpoint = references.REFERENCE_SPECS[family_id].endpoint if modality_used == "reference" else family[f"{modality_used}_endpoint"]
         if not endpoint:
             return _fal_error(_MODALITY_MISSING_MSG[modality_used].format(fid=family_id), "modality_unsupported", prompt, model=family_id)
@@ -893,6 +897,8 @@ class FALVideoGenProvider(VideoGenProvider):
                                  **({"duration_seconds": seconds} if seconds is not None else {})}
         if isinstance(video, dict):
             extra.update({k: video[k] for k in ("file_size", "content_type") if video.get(k)})
+        if isinstance(result, dict) and isinstance(result.get("exr_file"), dict) and result["exr_file"].get("url"):
+            extra["exr_file"] = result["exr_file"]
         return success_response(video=url, model=family_id, prompt=prompt, modality="video", provider="fal", extra=extra,
                                 aspect_ratio=payload.get("aspect_ratio", ""), duration=round(seconds) if seconds else 0)
 

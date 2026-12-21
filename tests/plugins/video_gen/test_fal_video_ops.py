@@ -101,6 +101,21 @@ def test_bad_late_reference_blocks_clip_delivery(tmp_path):
         video_ops.build_payload(op, video_ops.check_request(op, raw), prompt="edit", model_options=None, managed=True)
 
 
+def test_clip_audio_and_hdr_are_never_silently_ignored():
+    def body(family, options, **kwargs):
+        op = video_ops.VIDEO_OPS[family]["edit"]
+        checked = video_ops.check_request(op, {"video_url": "https://example.org/a.mp4", **kwargs})
+        return video_ops.build_payload(op, checked, prompt="edit", model_options=options, managed=True, upload=False)
+
+    assert body("kling-o3", {}, audio=False)["keep_audio"] is False
+    with pytest.raises(ValueError, match="conflicts"):
+        body("kling-o3", {"keep_audio": True}, audio=False)
+    with pytest.raises(ValueError, match="720p"):
+        body("luma-ray-3.2", {"hdr": True})
+    with pytest.raises(ValueError, match="controls"):
+        body("luma-ray-3.2", {"controls": {"foo": 4}})
+
+
 def test_operation_choice_and_refusals():
     with pytest.raises(video_ops.VideoOpError, match="pass model_options.operation") as exc:
         video_ops.resolve_operation("happy-wan", None, has_video=True)

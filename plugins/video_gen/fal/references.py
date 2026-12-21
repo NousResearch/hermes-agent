@@ -249,6 +249,19 @@ def payload_fields(family_id: str, refs: dict[str, list[str]], *, managed: bool)
     return {keys[kind]: list(items) for kind, items in refs.items()}
 
 
+def control_error(family_id, seed, negative_prompt, resolution, duration):
+    overrides = REFERENCE_SPECS[family_id].overrides
+    if overrides.get("seed") is False and seed is not None:
+        return f"{family_id} references do not take seed."
+    if overrides.get("negative") is False and negative_prompt:
+        return f"{family_id} references do not take negative_prompt."
+    if (choices := overrides.get("resolutions")) and resolution not in choices:
+        return f"{family_id} references require resolution in {', '.join(choices)}."
+    if (span := overrides.get("durations")) and duration is not None and not min(span) <= duration <= max(span):
+        return f"{family_id} references require duration between {min(span)} and {max(span)} seconds."
+    return None
+
+
 def reference_family(family_id: str, family: dict[str, Any]) -> dict[str, Any]:
     """The family's catalog entry as seen on its reference endpoint (overrides applied, i2v-only keys dropped)."""
     return {**family, **REFERENCE_SPECS[family_id].overrides, "image_drop_keys": ()}

@@ -1240,10 +1240,17 @@ class CLITuiMixin:
         def handler(event):
             state = self._approval_state
             if state and state.get("jobs"):
-                # A batched schedule card: the number keeps or drops job idx + 1; Enter answers.
-                if any(job.index == idx + 1 for job in state["jobs"]):
-                    state["kept"].symmetric_difference_update({idx + 1})
-                    event.app.invalidate()
+                # A batched schedule card: 1-9 keep or drop that job of the page shown, 0 turns the page
+                # (a card can list more jobs than there are digits); Enter answers.
+                from hermes_cli.cli_approval_kinds import jobs_page
+                page = state.get("page", 0)
+                shown = jobs_page(state["jobs"], page)
+                if idx == 9:
+                    if len(shown) < len(state["jobs"]):
+                        state["page"] = page + 1
+                elif idx < len(shown):
+                    state["kept"].symmetric_difference_update({shown[idx].index})
+                event.app.invalidate()
                 return
             if self._approval_state and idx < len(self._approval_state["choices"]):
                 self._approval_state["selected"] = idx

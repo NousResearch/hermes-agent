@@ -111,6 +111,8 @@ gateway:
     no_pending: "Kein ausstehender Befehl zum Genehmigen."
     job_allowed: "✅ Erlaubt. Der Agent macht weiter..."
     kept_jobs: "Alle {count} Aufgaben behalten: {names}."
+    kept_some_jobs: "{kept} von {total} Aufgaben behalten: {names}."
+    no_such_jobs: "Die Karte hat keine Aufgaben {numbers}; nichts wurde beantwortet."
     once_singular: "✅ Befehl genehmigt. Der Agent wird fortgesetzt..."
     once_plural: "✅ Befehle genehmigt ({count} Befehle). Der Agent wird fortgesetzt..."
     session_singular: "✅ Befehl genehmigt (Muster für diese Sitzung genehmigt). Der Agent wird fortgesetzt..."

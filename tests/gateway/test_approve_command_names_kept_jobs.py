@@ -55,3 +55,21 @@ def test_typed_approve_of_a_command_card_adds_no_job_line(monkeypatch, jobs):
     monkeypatch.setattr(runner, "_deliver_approval_confirmation", lambda _e, text, _k: asyncio.sleep(0, text))
     reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve")))
     assert entry.result == "once" and "Kept all" not in reply
+
+
+@pytest.mark.parametrize("typed, include, shown", [
+    ("/approve 2", [2], 'Kept 1 of 2 jobs: "Pack".'),
+    ("/approve 1,2", [1, 2], 'Kept all 2 jobs: "Online check-in", "Pack".'),
+])
+def test_typed_approve_with_numbers_keeps_only_those_jobs(monkeypatch, typed, include, shown):
+    """A messaging chat has no checkboxes: ``/approve 2`` keeps job 2 of the card and says so."""
+    runner, entry = _job_card(monkeypatch)
+    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, typed)))
+    assert entry.result == "once" and entry.include == include, (entry.result, getattr(entry, "include", None))
+    assert shown in reply, reply
+
+
+def test_typed_approve_naming_a_job_the_card_lacks_answers_nothing(monkeypatch):
+    runner, entry = _job_card(monkeypatch)
+    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve 3")))
+    assert entry.result is None and "3" in reply, reply

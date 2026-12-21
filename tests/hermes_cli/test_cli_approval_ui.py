@@ -221,6 +221,24 @@ class TestCliApprovalUi:
         value, _ = _answer([1], choice="deny")
         assert value == "deny" and getattr(value, "include", None) is None
 
+    def test_a_card_with_more_jobs_than_digits_pages_so_every_job_can_be_dropped(self):
+        """Digits 1-9 toggle the jobs of the page shown and 0 turns the page: job 11 of 12 can be dropped
+        (the keys used to reach only jobs 1-10)."""
+        jobs = [{"index": i, "name": f"job{i}", "summary": f'"job{i}" (daily): step {i}'} for i in range(1, 13)]
+        description = "\n".join(["Schedule these 12 jobs:", *(f"{j['index']}. {j['summary']}" for j in jobs)])
+        event = SimpleNamespace(app=SimpleNamespace(invalidate=MagicMock()))
+        cli = _make_cli_stub()
+        out = {}
+        thread = threading.Thread(target=lambda: out.update(value=cli._approval_callback(
+            "<cronjob_manage>", description, kind="schedule", jobs=jobs)), daemon=True)
+        thread.start()
+        wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+        cli._tui_make_approval_number_handler(9)(event)  # "0": the next page (jobs 10-12)
+        cli._tui_make_approval_number_handler(1)(event)  # "2" on that page: job 11
+        cli._approval_state["response_queue"].put("once")
+        thread.join(timeout=2)
+        assert out["value"] == "once" and out["value"].include == [i for i in range(1, 13) if i != 11]
+
     def test_session_less_gate_offers_only_once_and_deny(self):
         """A gate that re-asks every time must not advertise a session scope.
 

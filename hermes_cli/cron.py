@@ -569,7 +569,9 @@ def cron_status():
     if active_jobs is None:
         print(color("  Jobs could not be read from the unwritable store.", Colors.RED))
     elif store_report is not None:
-        overdue = sum(1 for j in active_jobs if (_next_run_overdue_seconds(j.get("next_run_at")) or 0) > 0)
+        # A paused job is listed too, and keeps the next run it had: that run is not one the ticker missed.
+        overdue = sum(1 for j in active_jobs
+                      if j.get("enabled", True) and (_next_run_overdue_seconds(j.get("next_run_at")) or 0) > 0)
         print(color(f"  {overdue} due run(s) not fired", Colors.RED))
     if store_report is not None:
         print()
@@ -806,7 +808,7 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
 def cron_doctor() -> int:
     """Run read-only cron health checks and return a shell-friendly status."""
     from cron.jobs import list_jobs
-    jobs = list_jobs(include_disabled=False)
+    jobs = [job for job in list_jobs(include_disabled=False) if job.get("enabled", True)]  # active: not paused
     findings = [(job, issues) for job in jobs if (issues := _cron_doctor_issues_for_job(job))]
     if not findings:
         print(color("✓ Cron doctor found no issues", Colors.GREEN))

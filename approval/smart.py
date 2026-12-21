@@ -275,20 +275,42 @@ _JOB_REVIEW_PROMPT = (
 # that requests a reminder, check or alert. A missing quote, one not in the message, or one with none of
 # these escalates, so the skip never rests on a model's reading alone (#158289 demo: an implicit Lisbon/tax
 # mention passed the review). Missing a language's phrasing only costs a card, never a silent save.
+# A request to Hermes, not a mention: "remind me", "let me know", an imperative "check back" or
+# "monitor ..." at the start of a clause, "set up a reminder". A bare cadence ("every evening", "daily")
+# or a verb about someone else ("I watch the news every evening") is no request, and neither is a
+# negated one ("don't remind me"): those make the code check fail, so the job gets its card.
 _REQUEST_CUES = re.compile(
-    r"\b(remind|reminder|schedule|alert|notify|ping|nudge|wake me|tell me|let me know|check (?:on|back|again|in)"
-    r"|follow up|monitor|watch|every|each (?:day|week|morning|evening)|daily|weekly|set (?:up )?an? (?:alarm|timer))"
-    r"|提醒|叫我|通知我|定时|每天|每周|recu[eé]rdame|av[ií]same|rappelle|pr[eé]viens|erinnere|напомни|リマインド|알려",
+    r"\b(?:remind|ping|nudge|wake|alert|notify|tell|text|message|email|warn|update|send)\s+(?:me|us)\b"
+    r"|\blet\s+(?:me|us)\s+know\b"
+    r"|\b(?:set|schedule|create|add|make|book)\s+(?:up\s+)?(?:(?:a|an|the|my|this|that|one|daily|weekly)\s+)*"
+    r"(?:reminders?|alarms?|timers?|jobs?|routines?|check-?ins?)\b"
+    r"|(?:^|[.!?;:,]\s*|\b(?:please|pls|can you|could you|would you|will you)\s+)"
+    r"(?:check\s+(?:on|back|again|in)|follow\s+up|monitor|watch|track|keep\s+an\s+eye\s+on|schedule|remind)\b"
+    r"|提醒我|叫我|通知我|recu[eé]rdame|av[ií]same|rappelle[- ]moi|pr[eé]viens[- ]moi|erinnere\s+mich|напомни"
+    r"|リマインドして|알려\s?줘",
     re.IGNORECASE)
+# ...and it says when: a time, a day, a cadence or a condition. A request with no time in it ("tell me what
+# you think") is not a request for a job, so it is left to the card too.
+_WHEN_CUES = re.compile(
+    r"\b(?:at\s+\d|\d{1,2}(?::\d\d)?\s*(?:am|pm|h)\b|\d{1,2}:\d\d|noon|midnight|tomorrow|tonight|today|later|soon"
+    r"|in\s+(?:\d+|an?|a\s+few|half\s+an)\s*(?:min|minute|hour|hr|h|day|week|month)s?\b|every\s+\w+|each\s+\w+"
+    r"|daily|weekly|monthly|hourly|weekdays?|weekends?|mornings?|evenings?|nights?|afternoons?"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)days?\b|next\s+\w+|when|whenever|once|before|after|until|by\s+\w+"
+    r"|\d{1,2}/\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d)"
+    r"|明天|今天|今晚|每天|每周|每晚|点|分钟|小时|後|后|morgen|demain|mañana|manana|завтра|明日|毎日|내일|매일",
+    re.IGNORECASE)
+_NEGATED = re.compile(r"\b(?:don'?t|do\s+not|dont|never|no\s+need|stop|not)\b|不要|别|不用", re.IGNORECASE)
 
 
 def _quoted_request(answer: str, user_message: str) -> bool:
-    """The review's APPROVE quote is the user's own text and requests something."""
+    """The review's APPROVE quote is the user's own text and asks Hermes, unnegated, for something at a
+    time. Anything short of that is ambiguous and gets the card."""
     quote = re.search(r'"([^"]{3,})"', answer)
     if quote is None:
         return False
     words = " ".join(quote.group(1).lower().split())
-    return words in " ".join(user_message.lower().split()) and bool(_REQUEST_CUES.search(words))
+    return (words in " ".join(user_message.lower().split()) and bool(_REQUEST_CUES.search(words))
+            and bool(_WHEN_CUES.search(words)) and not _NEGATED.search(words))
 
 
 def smart_job_review(user_message: str, job: str) -> str:

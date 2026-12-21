@@ -199,14 +199,25 @@ def _all_job_cards(cards: list) -> bool:
     return bool(cards) and all(is_schedule_kind(str(card.get("kind") or "command")) for card in cards)
 
 
-def _approved_text(choice: str, count: int, cards: list) -> str:
-    """A typed ``/approve``'s reply. A job card is no command, and /approve has no ticks: a batched card
-    keeps every job, so the reply names them (a Desktop viewer may have unticked some)."""
+def _job_selection(args: list[str]) -> Optional[list[int]]:
+    """The 1-based jobs ``/approve 1,3`` / ``/approve 1 3`` keeps, or None when it names none."""
+    numbers = [int(n) for arg in args for n in arg.split(",") if n.strip().isdigit()]
+    return sorted(set(numbers)) if numbers else None
+
+
+def _approved_text(choice: str, count: int, cards: list, include: Optional[list] = None) -> str:
+    """A typed ``/approve``'s reply. A job card is no command: the reply names the jobs it kept, every job
+    of a batched card unless ``/approve 1,3`` picked some (a Desktop viewer may have unticked others)."""
     if not _all_job_cards(cards):
         return t(f"gateway.approve.{choice}_{'plural' if count > 1 else 'singular'}", count=count)
-    kept = [str(job.get("name") or "") for card in cards for job in card.get("jobs") or () if isinstance(job, dict)]
+    rows = [job for card in cards for job in card.get("jobs") or () if isinstance(job, dict)]
+    kept = [str(job.get("name") or "") for job in rows if include is None or int(job.get("index", 0)) in include]
+    if include is not None and len(kept) < len(rows):
+        return t("gateway.approve.job_allowed") + "\n" + t(
+            "gateway.approve.kept_some_jobs", kept=len(kept), total=len(rows), names=", ".join(f'"{n}"' for n in kept))
     return t("gateway.approve.job_allowed") + (
         "\n" + t("gateway.approve.kept_jobs", count=len(kept), names=", ".join(f'"{n}"' for n in kept)) if kept else "")
+
 
 class GatewaySlashCommandsMixin(
     GatewayLoginCommandsMixin,
@@ -1535,12 +1546,18 @@ class GatewaySlashCommandsMixin(
             return stale
         choices = {_APPROVE_CHOICE_BY_ARG[a] for a in args if a in _APPROVE_CHOICE_BY_ARG}
         choice = "always" if "always" in choices else "session" if "session" in choices else "once"
-        # A typed /approve has no ticks: a batched schedule card keeps every job, and the reply names them
-        # (a Desktop viewer may have unticked some; /approve still answers for the whole card).
+        # ``/approve 1,3`` (or ``1 3``) keeps only those jobs of a batched schedule card; without numbers
+        # the card keeps every job, and the reply names them (a Desktop viewer may have unticked some).
         cards = pending_gateway_approvals(session_key, request_ids)
+        include = _job_selection(args)
+        if include is not None:
+            total = max((len(card.get("jobs") or ()) for card in cards), default=0)
+            missing = [i for i in include if not 1 <= i <= total]
+            if missing or not total:
+                return t("gateway.approve.no_such_jobs", numbers=", ".join(map(str, missing or include)))
         # Exactly the approvals the sender was checked against, never "the oldest" again. Each settles
         # at its own widest offered tier, so one request without Always never downgrades the batch.
-        settled = approve_gateway_text_requests(session_key, choice, request_ids)
+        settled = approve_gateway_text_requests(session_key, choice, request_ids, include=include)
         if settled is None:
             notice = t("gateway.exec_approval.text_prompt_deny_only")
             return f"⛔ (0/{len(request_ids)}) — {notice}" if len(request_ids) > 1 else notice
@@ -1548,7 +1565,7 @@ class GatewaySlashCommandsMixin(
             return t("gateway.approve.no_pending")
         count = len(settled)
         choice = next(c for c in ("always", "session", "once") if c in settled)  # the widest grant made
-        confirmation_text = _approved_text(choice, count, cards)
+        confirmation_text = _approved_text(choice, count, cards, include)
         logger.info("User approved %d dangerous command(s) via /approve (%s)", count, choice)
         return await self._deliver_approval_confirmation(event, confirmation_text, "approve")
 

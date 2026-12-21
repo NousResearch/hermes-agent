@@ -651,6 +651,45 @@ def test_the_job_review_reads_the_first_word_only(monkeypatch, answer, verdict):
     assert smart.smart_job_review("remind me at 9", "job") == verdict
 
 
+@pytest.mark.parametrize("message", [
+    # A mention, never a request: a cadence word, a word that starts with one, or a negated ask.
+    "I fly every Thursday", "Everyone is flying to Lisbon Thursday", "everything is due Friday",
+    "I watch the news every evening", "Do not remind me tomorrow", "Don't remind me about this at 9",
+    "tell me what you think",  # a request, but for no time: not a job
+])
+def test_a_quote_that_is_no_request_for_a_job_goes_to_the_card(monkeypatch, message):
+    """The review's APPROVE quote must be the user asking Hermes, unnegated, for something at a time;
+    an APPROVE quoting anything less is ambiguous and the job gets its card (shoaibyazdani on 9d6161c8)."""
+    from agent import auxiliary_client
+    from approval import smart
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=f'APPROVE "{message}"'))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    assert smart.smart_job_review(message, "job") == "escalate"
+
+
+def test_a_job_proposed_in_a_local_chat_nobody_is_watching_is_declined_at_once(cron_store, monkeypatch):
+    """A teammate bot's message in a local Bot Chat with nobody attached: the job is declined at once,
+    never saved silently and never parked on a card that holds the chat for the whole timeout
+    (juvenile454). With a viewer attached, the same job gets its card."""
+    import threading
+    from gateway.config import Platform
+    from gateway.session_ingress import admitted_live
+    asked = _asking(monkeypatch, "once")
+    subscribers = {}
+    live = SimpleNamespace(source=SimpleNamespace(platform=Platform.LOCAL), subscribers=subscribers,
+                           event_stream=SimpleNamespace(lock=threading.Lock()))
+    token = admitted_live.set(live)
+    try:
+        result = json.loads(registry.dispatch("cronjob_manage", _CREATE))
+        assert result.get("declined") is True and "Nobody is in this chat" in result["error"], result
+        assert asked == [] and cron_store.load_jobs() == []
+        subscribers["viewer"] = SimpleNamespace(capabilities={"session:read", "session:approve"})
+        result = json.loads(registry.dispatch("cronjob_manage", _CREATE))
+        assert result["success"] is True and len(asked) == 1 and len(cron_store.load_jobs()) == 1
+    finally:
+        admitted_live.reset(token)
+
+
 def test_a_failing_job_review_asks_on_a_card_and_saves_nothing(cron_store, monkeypatch):
     """The guardian's model call raising (no aux model, timeout, provider error) escalates: the
     user-asked job is shown on a card, and a denied card saves nothing."""
@@ -928,10 +967,13 @@ def test_an_edit_keeps_a_run_now_queued_while_its_card_waited(cron_store, monkey
     assert cron_store.get_job(job["id"])["next_run_at"] == queued["next_run_at"]
 
 
-@pytest.mark.parametrize("schedule, warned", [("every 2m", True), ("in 1m", True), ("every day at 8am", False)])
+@pytest.mark.parametrize("schedule, warned", [("every 2m", True), ("in 1m", True), ("daily, 12h away", False)])
 def test_a_card_whose_first_run_comes_before_its_deadline_says_when_to_answer(cron_store, monkeypatch, schedule, warned):
     """The deadline line names the approval window, but an answer after the first run the card shows
     saves nothing: a run due sooner than the window is named on the card (GottZ r2 2.6)."""
+    if schedule.startswith("daily"):  # a fixed "every day at 8am" warned whenever the suite ran just before 8
+        from hermes_time import now as hermes_now
+        schedule = f"0 {(hermes_now() + timedelta(hours=12)).hour} * * *"
     asked = _asking(monkeypatch, "deny")
     registry.dispatch("cronjob_manage", {**_CREATE, "schedule": schedule, "repeat": None})
     assert ("Answer before " in asked[0][1]) is warned, asked[0][1]

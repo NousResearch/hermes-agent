@@ -151,12 +151,28 @@ def batch_answer(choice: str, kept: Iterable[int]) -> str:
     return JobsChoice(choice, kept) if kept else "deny"
 
 
-def batch_body(description: str, jobs: tuple[BatchJob, ...], kept: set[int]) -> str:
+JOBS_PAGE = 9  # digits 1-9 toggle the jobs on the page shown; 0 turns the page
+
+
+def jobs_page(jobs: tuple[BatchJob, ...], page: int) -> tuple[BatchJob, ...]:
+    """The jobs a batched card's digits address now: page *page* (wrapping) of ``JOBS_PAGE``."""
+    pages = max(1, -(-len(jobs) // JOBS_PAGE))
+    start = (page % pages) * JOBS_PAGE
+    return jobs[start:start + JOBS_PAGE]
+
+
+def batch_body(description: str, jobs: tuple[BatchJob, ...], kept: set[int], page: int = 0) -> str:
     """The card body with each job as a checklist row: the description's own ``N. summary`` lines are
-    replaced by ``[x] N. summary`` rows under its header line, and a hint says how to toggle them."""
+    replaced by ``[x] N. summary`` rows under its header line, and a hint says how to toggle them. Past
+    ``JOBS_PAGE`` jobs the rows shown are one page, the digit is the job's place on it, and 0 pages on."""
     listed = {f"{job.index}. {job.summary}" for job in jobs}
     lines = [line for line in description.split("\n") if line not in listed]
-    marks = [f"[{'x' if job.index in kept else ' '}] {job.index}. {job.summary}" for job in jobs]
-    hint = (t("cli.approval.jobs_toggle_hint", last=min(9, len(jobs))) if kept
-            else t("cli.approval.jobs_none_kept"))
+    shown = jobs_page(jobs, page)
+    paged = len(shown) < len(jobs)
+    marks = [f"[{'x' if job.index in kept else ' '}] {f'{d}: ' if paged else ''}{job.index}. {job.summary}"
+             for d, job in enumerate(shown, 1)]
+    hint = (t("cli.approval.jobs_toggle_hint", last=len(shown)) if kept else t("cli.approval.jobs_none_kept"))
+    if paged:
+        hint += f"  [{shown[0].index}–{shown[-1].index} / {len(jobs)}]  0 ⇒ " + (
+            f"{nxt[0].index}–{nxt[-1].index}" if (nxt := jobs_page(jobs, page + 1)) else "")
     return "\n".join([*lines[:1], *marks, hint, *lines[1:]])

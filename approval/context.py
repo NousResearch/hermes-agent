@@ -128,6 +128,22 @@ def is_viewer_turn_with_approver() -> bool:
         return any("session:approve" in member.capabilities for member in live.subscribers.values())
 
 
+def is_unwatched_local_turn() -> bool:
+    """True while a local session's turn runs that its viewer did not submit (a teammate bot's message, a
+    relayed or background delivery) and nobody holding ``session:approve`` is attached now: a card raised
+    there would wait out the whole approval timeout, holding the chat's later messages behind it."""
+    try:
+        from gateway.config import Platform
+        from gateway.session_ingress import admitted_live, viewer_turn
+    except ImportError:  # install without the gateway package: no admission is executing
+        return False
+    live = admitted_live.get()
+    if live is None or viewer_turn.get() is not None or getattr(live.source, "platform", None) != Platform.LOCAL:
+        return False
+    with live.event_stream.lock:
+        return not any("session:approve" in member.capabilities for member in live.subscribers.values())
+
+
 def is_api_turn_without_approver() -> bool:
     """True while an api_server turn runs on the session authority with nobody to answer its approval.
     The TurnRunner registers a notifier for every such turn, but only a durable ``/v1/runs`` admission,

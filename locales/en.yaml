@@ -114,6 +114,8 @@ gateway:
     no_pending: "No pending command to approve."
     job_allowed: "✅ Allowed. The agent is resuming..."
     kept_jobs: "Kept all {count} jobs: {names}."
+    kept_some_jobs: "Kept {kept} of {total} jobs: {names}."
+    no_such_jobs: "That card has no job {numbers}; nothing was answered."
     once_singular: "✅ Command approved. The agent is resuming..."
     once_plural: "✅ Commands approved ({count} commands). The agent is resuming..."
     session_singular: "✅ Command approved (pattern approved for this session). The agent is resuming..."

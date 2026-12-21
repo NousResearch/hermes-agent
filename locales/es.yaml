@@ -111,6 +111,8 @@ gateway:
     no_pending: "No hay ningún comando pendiente que aprobar."
     job_allowed: "✅ Permitido. El agente continúa..."
     kept_jobs: "Se conservan las {count} tareas: {names}."
+    kept_some_jobs: "Se conservan {kept} de {total} tareas: {names}."
+    no_such_jobs: "La tarjeta no tiene la tarea {numbers}; no se respondió nada."
     once_singular: "✅ Comando aprobado. El agente se está reanudando..."
     once_plural: "✅ Comandos aprobados ({count} comandos). El agente se está reanudando..."
     session_singular: "✅ Comando aprobado (patrón aprobado para esta sesión). El agente se está reanudando..."

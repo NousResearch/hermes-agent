@@ -116,6 +116,8 @@ gateway:
     no_pending: "Aucune commande en attente d'approbation."
     job_allowed: "✅ Autorisé. L'agent reprend..."
     kept_jobs: "Les {count} tâches sont conservées : {names}."
+    kept_some_jobs: "{kept} tâches sur {total} conservées : {names}."
+    no_such_jobs: "Cette carte n’a pas de tâche {numbers} ; rien n’a été répondu."
     once_singular: "✅ Commande approuvée. L'agent reprend..."
     once_plural: "✅ Commandes approuvées ({count} commandes). L'agent reprend..."
     session_singular: "✅ Commande approuvée (modèle approuvé pour cette session). L'agent reprend..."

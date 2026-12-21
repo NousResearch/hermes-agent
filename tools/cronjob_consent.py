@@ -80,7 +80,7 @@ def approval_when(job: dict[str, Any]) -> str:
 
 
 _ENDS_WALK_LIMIT = 1000
-_CARD_JOBS_MAX = 10  # the classic CLI toggles a job with its digit, 1-9 and 0
+_CARD_JOBS_MAX = 10  # jobs per card on the per-round fallback path (the turn-end card lists every proposal)
 
 
 def approval_ends(job: dict[str, Any]) -> str:
@@ -324,6 +324,17 @@ def _skip_reason(pattern_key: str) -> Optional[str]:
     return gate.schedule_card_skip_reason(session_key=gate.get_current_session_key(), live=True, pattern_key=pattern_key)
 
 
+def _refuse_unwatched(action: str, name: str) -> None:
+    """A local chat's turn nobody there sent (a teammate bot's message, a relayed delivery), with nobody
+    attached to answer: declined at once. Not a skip, which would save without consent, and not a card,
+    which would hold the chat for the whole approval timeout."""
+    if approval_context.is_unwatched_local_turn():
+        logger.info("cronjob %s %r declined: nobody is in this chat to answer its card", action, name)
+        raise _declined("Nobody is in this chat to approve a job right now (this message did not come from the "
+                        "user); nothing was saved. Do not retry it: say what you would schedule, and the user "
+                        "can ask for it.")
+
+
 def ask_card(*, action: str, name: str, description: str, display_target: str, kind: str = "schedule",
              once_only: bool = False, pattern_key: str = CREATE_KEY, jobs: Optional[list] = None) -> Optional[dict]:
     """Show one schedule card; the gate result on approval (``include`` = 1-based jobs kept on a batched
@@ -332,6 +343,7 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
     if reason:
         logger.info("cronjob %s %r applied without a card: %s", action, name, reason)
         return None
+    _refuse_unwatched(action, name)
     # Cards follow ``cron.proactive`` and whether anyone can answer, never ``approvals.mode`` or yolo.
     result = gate.ask_schedule_card(display_target=display_target, description=description, pattern_key=pattern_key,
                                     kind=kind, once_only=once_only, jobs=jobs)
@@ -356,14 +368,21 @@ def _passed_while_waiting(when: Optional[str]) -> bool:
     return first is not None and first <= cron_jobs._hermes_now()
 
 
-def _answer_by(*whens: Optional[str]) -> str:
+def _answer_by(*whens: Optional[str], names: Optional[list[str]] = None) -> str:
     """``\nAnswer before <time> ...`` when a run the card shows comes before the approval window ends: the
-    card's deadline line names the window, but an answer after that first run saves nothing (GottZ r2 2.6)."""
-    times = [t for t in (cron_jobs._parse_aware(w) for w in whens if w) if t is not None]
-    first = min(times, default=None)
-    if first is None or (first - cron_jobs._hermes_now()).total_seconds() >= approval_context._get_approval_timeout():
+    card's deadline line names the window, but an answer after that first run does not save it (GottZ r2
+    2.6). With *names* (a card listing several jobs) each such job gets its own line: a late answer drops
+    only the jobs whose first run passed, and keeps the rest."""
+    window = approval_context._get_approval_timeout()
+    due = [(i, t) for i, t in enumerate(cron_jobs._parse_aware(w) if w else None for w in whens)
+           if t is not None and (t - cron_jobs._hermes_now()).total_seconds() < window]
+    if not due:
         return ""
-    return f"\nAnswer before {_local(first.isoformat())}: after that first run this card saves nothing"
+    if names is None:
+        first = min(t for _i, t in due)
+        return f"\nAnswer before {_local(first.isoformat())}: after that first run this card saves nothing"
+    return "".join(f"\nAnswer before {_local(t.isoformat())} to keep \"{names[i]}\": after its first run it is "
+                   f"not saved" for i, t in due)
 
 
 def _stale() -> ScheduleDeclined:
@@ -382,7 +401,11 @@ def undo_button_shown() -> bool:
 
 def undo_line(job: dict[str, Any]) -> str:
     line = f"Scheduled \"{job['name']}\" ({approval_when(job)})."
-    return line if undo_button_shown() else f"{line} Undo: /cron remove {job['id']}"
+    if undo_button_shown():
+        return line
+    from cron.session_notes import remember_undo  # health: allow PLC0415 -- cron.jobs loads at first use
+    remember_undo(job["id"], str(getattr(get_active_subagent_parent(), "session_id", "") or ""))
+    return f"{line} Undo: /cron remove {job['id']}"
 
 
 # ---- one card per tool round for proposed jobs -------------------------------------------------
@@ -507,7 +530,8 @@ class NewJobConsent:
         pin_notify_only(job)
         if _collecting.get():
             raise _Collected(None, job)
-        if turn_proposals.replaying():  # a job the user kept on the turn-end card
+        if (shown := turn_proposals.replaying()) is not None:  # a job the user kept on the turn-end card
+            turn_proposals.keep_shown_run(job, shown)
             return None
         if (batch := _round.get()) is not None:
             self.key = batch.key_for(self.args)
@@ -524,6 +548,8 @@ class NewJobConsent:
                     batch.decided[self.key] = (True, _fingerprint(job))
                 return None
         self.tier = "proposed"
+        if not _skip_reason(CREATE_KEY):
+            _refuse_unwatched("create", job["name"])
         if not _skip_reason(CREATE_KEY) and turn_proposals.defer(self.args, job):
             raise ScheduleDeferred(turn_proposals.proposed_result(job))
         return self._proposal_card(job, request)
@@ -568,7 +594,8 @@ class NewJobConsent:
         else:
             description = "\n".join([f"Schedule these {len(group)} jobs:",
                                      *(f"{i}. {_summary(j)}" for i, (_k, j) in enumerate(group, 1)), _why(request)])
-        description += _answer_by(*(j.get("next_run_at") for _k, j in group))
+        description += _answer_by(*(j.get("next_run_at") for _k, j in group),
+                                  names=[j["name"] for _k, j in group] if len(group) > 1 else None)
         try:
             result = ask_card(action="create", name=job["name"], description=description,
                               display_target=f"<cronjob_manage> (schedule \"{job['name']}\")",

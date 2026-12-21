@@ -38,7 +38,8 @@ class TurnProposals:
 
 
 _turn: contextvars.ContextVar[Optional[TurnProposals]] = contextvars.ContextVar("cron_turn_proposals", default=None)
-_replaying: contextvars.ContextVar[bool] = contextvars.ContextVar("cron_turn_replaying", default=False)
+# While ``finish`` saves a kept job: the record the card showed, whose run time the save keeps.
+_replaying: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("cron_turn_replaying", default=None)
 
 
 @contextlib.contextmanager
@@ -60,9 +61,17 @@ def turn_job_proposals(agent: Any) -> Iterator[TurnProposals]:
             logger.exception("cronjob turn-end card failed: %s", _names(turn.proposals))
 
 
-def replaying() -> bool:
-    """True while ``finish`` saves the jobs the user kept: their consent was the card."""
+def replaying() -> Optional[dict]:
+    """While ``finish`` saves a job the user kept (their consent was the card): the record the card showed."""
     return _replaying.get()
+
+
+def keep_shown_run(job: dict[str, Any], shown: dict[str, Any]) -> None:
+    """Give the replayed *job* the run time its card showed. A relative schedule (\"in 3h\") parsed again at
+    save would move by the whole wait; the record the card listed is the one the user kept."""
+    for key in ("schedule", "schedule_display", "next_run_at"):
+        if key in shown:
+            job[key] = shown[key]
 
 
 def defer(args: dict[str, Any], job: dict[str, Any]) -> bool:
@@ -95,13 +104,16 @@ def _save(proposal: _Proposal) -> Optional[str]:
     from tools.cronjob_tools import _cronjob_handler  # health: allow PLC0415 -- cronjob_tools imports this module
     if _passed_while_waiting(proposal.job.get("next_run_at")):
         return None
-    token = _replaying.set(True)
+    token = _replaying.set(proposal.job)
     try:
         result = json.loads(_cronjob_handler(proposal.args))
     finally:
         _replaying.reset(token)
     # Saved but its external scheduler refused it (``job_saved``): the job exists, so it is not "unsaved".
     return result.get("job_id") if result.get("success") or result.get("job_saved") else None
+
+
+_GRANTED = "granted"
 
 
 def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
@@ -115,7 +127,8 @@ def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
         description = "\n".join([f"Schedule these {len(jobs)} jobs:",
                                  *(f"{i}. {consent._summary(j)}" for i, j in enumerate(jobs, 1)),
                                  consent._why(request)])
-    description += consent._answer_by(*(j.get("next_run_at") for j in jobs))
+    description += consent._answer_by(*(j.get("next_run_at") for j in jobs),
+                                      names=[j["name"] for j in jobs] if len(jobs) > 1 else None)
     try:
         result = consent.ask_card(action="create", name=jobs[0]["name"], description=description,
                                   display_target=f"<cronjob_manage> (schedule \"{jobs[0]['name']}\")",
@@ -123,7 +136,12 @@ def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
                                         for i, j in enumerate(jobs, 1)] if len(jobs) > 1 else None)
     except consent.ScheduleDeclined as declined:
         return set(), str(json.loads(declined.args[0]).get("error") or "not approved")
-    include = (result or {}).get("include")
+    if result is None:  # no card could be shown by the turn's end
+        if consent.gate.is_approved(consent.gate.get_current_session_key(), consent.CREATE_KEY):
+            return set(range(1, len(jobs) + 1)), _GRANTED
+        return set(), ("nobody could answer a card when the turn ended (the chat closed or went unattended); "
+                       "do not retry it")
+    include = result.get("include")
     return (set(include) if include is not None else set(range(1, len(jobs) + 1))), ""
 
 
@@ -145,6 +163,10 @@ def finish(turn: TurnProposals, session_id: str, interrupted: bool) -> None:
     parts = [f"saved {_names(saved)}" if saved else "", f"left out {_names(left)}" if left else "",
              f"not saved, its first run passed or create refused it: {_names(failed)}" if failed else ""]
     note = "; ".join(part for part in parts if part)
-    if refusal and not saved:
-        note = f"nothing was saved ({_names(proposals)}): {refusal}"
-    add_session_note(session_id, f"[Schedule] The user answered the card for the jobs you proposed: {note}.")
+    if refusal == _GRANTED:  # no card: the user's "Always allow new jobs" covered them
+        add_session_note(session_id, f"[Schedule] The user's standing \"always allow new jobs\" covered the jobs you "
+                                     f"proposed, with no card: {note}. Tell them in one line what was saved.")
+    elif refusal and not saved:
+        add_session_note(session_id, f"[Schedule] Nothing you proposed was saved ({_names(proposals)}): {refusal}.")
+    else:
+        add_session_note(session_id, f"[Schedule] The user answered the card for the jobs you proposed: {note}.")

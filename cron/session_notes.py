@@ -17,10 +17,15 @@ from pathlib import Path
 from cron.jobs import _current_cron_store, _jobs_lock
 
 _MAX_PER_SESSION = 20
+_MAX_UNDO = 200
 
 
 def _path() -> Path:
     return _current_cron_store().cron_dir / "session_notes.json"
+
+
+def _undo_path() -> Path:
+    return _current_cron_store().cron_dir / "session_undo.json"
 
 
 def _read(path: Path) -> dict[str, list[str]]:
@@ -63,3 +68,27 @@ def pop_session_notes(session_id: str) -> str:
         if notes:
             _write(path, data)
     return "\n".join(notes)
+
+
+def remember_undo(job_id: str, session_id: str) -> None:
+    """Record the chat whose reply offered ``Undo: /cron remove <job_id>``, so a text Undo typed anywhere
+    reaches that chat's model (the newest ``_MAX_UNDO`` are kept)."""
+    if not job_id or not session_id:
+        return
+    with _jobs_lock():
+        path = _undo_path()
+        data = {k: v[0] for k, v in _read(path).items() if v}
+        data.pop(job_id, None)
+        data[job_id] = session_id
+        _write(path, {k: [v] for k, v in list(data.items())[-_MAX_UNDO:]})
+
+
+def note_undo_removal(job_id: str, name: str) -> None:
+    """A job removed by its text Undo (``/cron remove <id>``): the chat that saved it hears it next turn,
+    as Desktop's Undo button tells it (``hermes_cli/web_routers/cron.py``)."""
+    with _jobs_lock():
+        path = _undo_path()
+        data = _read(path)
+        owner = (data.pop(job_id, None) or [""])[0]
+        _write(path, data)
+    add_session_note(owner, f'[Schedule] The user removed "{name or job_id}" with Undo; it is no longer scheduled.')

@@ -36,7 +36,7 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
     command, description = card.subject(state["command"], state["description"])
     jobs = state.get("jobs")
     if jobs:
-        command, description = batch_body(state["description"], jobs, state["kept"]), ""
+        command, description = batch_body(state["description"], jobs, state["kept"], state.get("page", 0)), ""
     choices = state["choices"]
     selected = state.get("selected", 0)
     title = t(card.batch_title_key if jobs and card.batch_title_key else card.title_key)

@@ -16,7 +16,7 @@ function folded(parts: unknown[]) {
   content = parts
 
   return render(
-    <TurnWorkFoldContext value={{ cutoffs: { m1: ALL_PARTS }, folded: true }}>
+    <TurnWorkFoldContext value={{ cutoffs: { m1: ALL_PARTS }, folded: true, lateAfter: {} }}>
       <FoldedMessageMark />
     </TurnWorkFoldContext>
   ).container.querySelector('[data-slot="aui_work-folded-message"]')

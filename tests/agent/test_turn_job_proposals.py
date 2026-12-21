@@ -153,3 +153,84 @@ def test_notes_queued_before_a_session_rotation_still_reach_the_next_turn(chat):
     add_session_note("sess-before-rotation", "[Schedule] The user removed \"Call the bank\" with Undo.")
     assert "Call the bank" in consume_cron_session_notes(agent, "sess-before-rotation")
     assert consume_cron_session_notes(agent, "sess-before-rotation") == ""
+
+
+def _propose_in_a_turn(agent, schedule="in 3h", on_card=None):
+    """One proposed create inside a turn, through the real tool: deferred to the turn-end card."""
+    from tools import cronjob_turn_proposals as turn
+    from tools.registry import registry
+    with turn.turn_job_proposals(agent) as proposals:
+        result = json.loads(registry.dispatch("cronjob_manage", {
+            "action": "create", "name": "Leave for the airport", "schedule": schedule,
+            "prompt": "Remind the user to leave."}))
+        assert result.get("proposed") is True, result
+        if on_card:
+            on_card()
+        proposals.result = {"completed": True}
+
+
+def test_a_kept_relative_job_saves_the_run_its_card_showed_however_long_the_answer_took(chat, monkeypatch):
+    """"in 3h" answered an hour later still fires when the card said, not three hours after the answer."""
+    from tools import terminal_tool
+    agent, _cards, jobs = chat
+    shown = {}
+    real_now = jobs._hermes_now
+
+    def late(command, description, **_):
+        shown["card"] = description
+        monkeypatch.setattr(jobs, "_hermes_now", lambda: real_now() + __import__("datetime").timedelta(hours=1))
+        return "once"
+    terminal_tool.set_approval_callback(late)
+    proposed_at = real_now()
+    _propose_in_a_turn(agent)
+    saved = jobs.load_jobs()[0]
+    first = __import__("datetime").datetime.fromisoformat(saved["next_run_at"])
+    assert abs((first - proposed_at).total_seconds() - 3 * 3600) < 60, (saved["next_run_at"], proposed_at)
+
+
+@pytest.mark.parametrize("granted", [False, True])
+def test_a_card_that_can_no_longer_be_shown_saves_nothing_unless_the_user_granted_new_jobs(chat, granted):
+    """By the turn's end nobody may be able to answer (the chat went unattended). That is no answer: nothing
+    is saved and the note never says the user answered. Only an "Always allow new jobs" grant keeps them."""
+    from approval import gate
+    from cron.session_notes import pop_session_notes
+    agent, cards, jobs = chat
+
+    def surface_lost():
+        if granted:
+            gate.approve_session(gate.get_current_session_key(), "cron_create")
+        else:
+            import os
+            os.environ["HERMES_CRON_SESSION"] = "1"  # the gate's own "nobody can answer here"
+    try:
+        _propose_in_a_turn(agent, on_card=surface_lost)
+    finally:
+        __import__("os").environ.pop("HERMES_CRON_SESSION", None)
+        gate.clear_session(gate.get_current_session_key())
+    note = pop_session_notes("sess-proposals")
+    assert cards == []
+    assert [j["name"] for j in jobs.load_jobs()] == (["Leave for the airport"] if granted else [])
+    assert "answered" not in note
+    assert ("always allow new jobs" in note) is granted and ("Nothing you proposed was saved" in note) is not granted
+
+
+def test_a_text_undo_tells_the_chat_that_saved_the_job(chat, monkeypatch):
+    """``/cron remove <id>`` typed from the saved line's Undo (classic CLI and the gateway's /cron, one
+    handler) reaches the chat that saved the job at its next turn, as Desktop's Undo button does."""
+    from approval import smart
+    from cron.session_notes import pop_session_notes
+    from hermes_cli.cli_cron_lines import cron_command_lines
+    from tools import cronjob_consent
+    from tools.registry import registry
+    agent, _cards, jobs = chat
+    monkeypatch.setattr(smart, "smart_job_review", lambda request, job: "approve")
+    monkeypatch.setattr(cronjob_consent, "turn_user_request", lambda: "remind me in 3h to call the bank")
+    monkeypatch.setattr(cronjob_consent, "get_active_subagent_parent", lambda: agent)
+    result = json.loads(registry.dispatch("cronjob_manage", {
+        "action": "create", "name": "Call the bank", "schedule": "in 3h", "prompt": "Call the bank."}))
+    job_id = jobs.load_jobs()[0]["id"]
+    assert f"Undo: /cron remove {job_id}" in json.dumps(result)
+    cron_command_lines(f"remove {job_id}")
+    assert jobs.load_jobs() == []
+    assert pop_session_notes("sess-proposals") == (
+        '[Schedule] The user removed "Call the bank" with Undo; it is no longer scheduled.')

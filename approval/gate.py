@@ -250,9 +250,11 @@ def restrict_gateway_approval_text_to_deny(session_key: str, request_id: Optiona
             entry.card_deny_only = entry.text_deny_only = True
 
 
-def approve_gateway_text_requests(session_key: str, choice: str, request_ids: list[str]) -> Optional[list[str]]:
+def approve_gateway_text_requests(session_key: str, choice: str, request_ids: list[str],
+                                  include: Optional[list] = None) -> Optional[list[str]]:
     """Settle the authorized selection and return the tier each settled request got
-    (:func:`_settled_choice`), or None if it includes a Deny-only text prompt.
+    (:func:`_settled_choice`), or None if it includes a Deny-only text prompt. *include* (``/approve 1,3``)
+    keeps only those jobs of a batched schedule card; other requests ignore it.
 
     Check the whole selection before settling any so an /approve all refusal is unambiguous.
     """
@@ -261,7 +263,8 @@ def approve_gateway_text_requests(session_key: str, choice: str, request_ids: li
         if any(entry is not None and entry.text_deny_only for entry in entries):
             return None
         return [entry.result for entry in entries if entry is not None
-                and resolve_gateway_approval(session_key, choice, request_id=entry.data.get("request_id"))]
+                and resolve_gateway_approval(session_key, choice, request_id=entry.data.get("request_id"),
+                                             include=include if entry.data.get("jobs") else None)]
 
 
 def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Optional[str], *,

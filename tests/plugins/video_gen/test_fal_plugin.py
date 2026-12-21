@@ -1214,4 +1214,3 @@ def test_catalog_correction_wire_values_match_vendor_enums():
     assert build("minimax-h3", resolution="480p")["resolution"] == "480P"
     assert build("minimax-h3-max", resolution="1080p")["resolution"] == "1080P"
     assert build("happy-wan-prime", resolution="4k")["resolution"] == "4k"
-

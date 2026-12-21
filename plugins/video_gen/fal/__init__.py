@@ -20,7 +20,7 @@ from agent.video_gen_provider import (
     success_response,
 )
 
-from . import controls, kling, media_ops, references, video_ops
+from . import controls, creative, kling, media_ops, references, video_ops
 
 logger = logging.getLogger(__name__)
 
@@ -678,6 +678,11 @@ class FALVideoGenProvider(VideoGenProvider):
             if ops:
                 media["video_operations"] = ops["video_operations"]
             extras = {**ops.get("model_options", {}), **media.get("model_options", {}), **kling.option_schemas(family_id, managed=managed)}
+            for name, prop in creative.properties(family_id).items():
+                prop.pop("x-modalities", None)
+                extras[name] = prop
+            if "audio_input" in media and extras:
+                media["audio_input"]["accepts_model_options"] = True
             if extras:
                 media["model_options"] = extras
                 media["model_options_media"] = kling.media_allowance(family_id)
@@ -733,8 +738,6 @@ class FALVideoGenProvider(VideoGenProvider):
                    "audio": audio, "seed": seed, "upscale": upscale, "model_options": model_options}
             if family_id in video_ops.VIDEO_OPS and audio_url is None:
                 return self._generate_video_op(family_id, raw, prompt=prompt, model_options=model_options, task_id=kwargs.get("task_id"))
-            if model_options:
-                return _fal_error("Unsupported model_options for this source.", "invalid_model_options", prompt, model=family_id)
             return self._generate_media(family_id, family, raw, prompt=prompt, task_id=kwargs.get("task_id"))
         try:  # validated before any normalization: a blank or malformed entry is refused, never dropped into a text job
             end_image_norm = checked_media_str("end_image_url", end_image_url)
@@ -763,7 +766,10 @@ class FALVideoGenProvider(VideoGenProvider):
         if krefusal:
             return _fal_error(krefusal[0], krefusal[1], prompt, model=family_id)
         try:
-            options = controls.validate(family_id, {k: v for k, v in supplied.items() if k not in kling.OPTION_KEYS}, refs, duration)
+            remaining = {k: v for k, v in supplied.items() if k not in kling.OPTION_KEYS and k not in creative.owns(family_id)}
+            options = controls.validate(family_id, remaining, refs, duration)
+            options.update(creative.visual_options(family_id, supplied, kplan.modality if kplan else base_modality,
+                                                   duration, resolution, end_image_norm))
         except ValueError as exc:
             return _fal_error(str(exc), "invalid_model_options", prompt, model=family_id)
         # References route to the family's reference-to-video endpoint; anything it cannot honour is refused, never dropped.
@@ -894,6 +900,10 @@ class FALVideoGenProvider(VideoGenProvider):
                         task_id: Optional[str]) -> dict[str, Any]:
         """Source-video edit or speech-driven avatar. Every input is validated first (shared with the tool),
         then the job's media are uploaded together, then the strict payload is submitted."""
+        try:
+            extras = creative.validate(family_id, raw.pop("model_options", None), "avatar")
+        except ValueError as exc:
+            return _fal_error(str(exc), "invalid_model_options", prompt, model=family_id)
         checked, error = check_media_request(_media_caps(family), raw)
         if error:
             kind = "video" if raw.get("video_url") is not None else "audio"
@@ -915,6 +925,7 @@ class FALVideoGenProvider(VideoGenProvider):
         except (ValueError, RuntimeError) as exc:
             return _fal_error(str(exc), "invalid_input_media", prompt, model=family_id)
         try:
+            payload.update(extras)
             result, request_id = media_ops.run_media_op(spec, payload, submit=_submit_fal_video_request, wait=_wait_for_result)
         except Exception as exc:
             logger.warning("FAL media op failed (family=%s, endpoint=%s): %s", family_id, spec["endpoint"], exc, exc_info=True)

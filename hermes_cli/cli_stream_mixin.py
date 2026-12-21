@@ -552,6 +552,9 @@ class CLIStreamMixin:
         self._stream_buf += text
         while "\n" in self._stream_buf:
             line, self._stream_buf = self._stream_buf.split("\n", 1)
+            # The preview mirrored this line; drop it before anything prints (printing above the
+            # prompt repaints the spinner, so no separate invalidate).
+            self._drop_stream_preview()
             # Table rows are held and re-padded as a block once it ends (already-printed rows
             # can't be re-aligned), so a table appears in one batch when the block closes.
             if self._in_stream_table:
@@ -562,6 +565,8 @@ class CLIStreamMixin:
             elif looks_like_table_row(line):
                 self._stream_table_buf.append(line)
                 self._in_stream_table = True
+                # Nothing prints while a table buffers: repaint once so the dropped preview goes.
+                self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
                 continue
             source = line
             if self.final_response_markdown == "strip":
@@ -571,14 +576,12 @@ class CLIStreamMixin:
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
         # (display.answer_wrap: word, see _emit_stream_line) or, with "terminal", left for the
         # terminal to soft-wrap. For TTFT perception, mirror the unfinished line's tail into the
-        # status-bar spinner from its first token, and paint a segment's first preview at once (the
-        # repaint throttle would hold it up to 0.25 s). A preview that no longer applies (its line
-        # printed, a table now buffering) is cleared.
+        # status-bar spinner. Repaints are bounded: a segment's first preview and a table's start
+        # (above) skip the 0.25 s throttle; every other preview update keeps it.
         if not (
             self._stream_buf.strip()
             and not self._in_stream_table
             and not self._stream_buf.lstrip().startswith("|")):
-            self._clear_stream_preview()
             return
         preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
         # The window split a word only when neither side of its left edge is whitespace (any
@@ -592,14 +595,13 @@ class CLIStreamMixin:
         self._stream_preview_painted = True
         self._invalidate(min_interval=0.0 if first else 0.25)  # ty: ignore[missing-attribute]
 
-    def _clear_stream_preview(self) -> None:
-        """Drop the partial-line preview from the spinner, only if it is still the text this mixin set."""
+    def _drop_stream_preview(self) -> None:
+        """Forget the partial-line preview, and blank the spinner only if it still shows that text.
+        No repaint: callers drop it right before printing, which repaints."""
         owned = getattr(self, "_stream_preview", None)
         self._stream_preview = None
         if owned and getattr(self, "_spinner_text", None) == owned:
             self._spinner_text = ""
-            # Unthrottled: a throttled clear can leave the printed line's preview on screen.
-            self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
 
     def _flush_stream(self) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""
@@ -612,6 +614,7 @@ class CLIStreamMixin:
             self._emit_stream_text(self._stream_prefilt)
             self._stream_prefilt = ""
         self._close_reasoning_box()  # in case no content tokens arrived
+        self._drop_stream_preview()  # before the rest prints (that repaint clears it)
         # A trailing partial table row joins the table buffer so the whole block is re-aligned
         # together (else the final row prints under-padded).
         if (
@@ -627,7 +630,6 @@ class CLIStreamMixin:
             line = _strip_markdown_syntax(source) if self.final_response_markdown == "strip" else source
             self._emit_stream_line(line, source_row=source)
             self._stream_buf = ""
-        self._clear_stream_preview()
         if self._stream_box_opened and getattr(self, "_stream_box_live", False):
             if getattr(self, "_modern_layout", False):
                 from hermes_cli.cli_modern_layout import closing_separator

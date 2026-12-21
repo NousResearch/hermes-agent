@@ -129,3 +129,10 @@ class TestLogicalLineStreaming:
             cli._stream_delta(None)
             cli._stream_delta("a" + before + "Hello" + gap + "x" * xs)
             assert cli._spinner_text == "… Hello " + "x" * xs, repr(before)
+        # Unthrottled repaints are bounded per segment: 100 short printed lines skip it at most twice.
+        cli._stream_delta(None)
+        del paints[:]
+        for _ in range(100):
+            cli._stream_delta("x")
+            cli._stream_delta("\n")
+        assert paints.count(0.0) <= 2 and cli._spinner_text == "", paints.count(0.0)

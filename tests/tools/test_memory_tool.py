@@ -110,6 +110,26 @@ def store(tmp_path, monkeypatch):
     return s
 
 
+@pytest.mark.parametrize("target", ["memory", "user"])
+def test_embedded_separator_never_splits_a_saved_entry(store, target):
+    original = "First\nmarker\nLast"
+    assert store.add(target, original)["success"]
+    path = store._path_for(target)
+    before = path.read_bytes()
+    ops = [{"action": "add", "content": "Unrelated"},
+           {"action": "patch", "old_text": "marker", "content": "§"}]
+    for result in (store.add(target, "One\r\n§\r\nTwo"),
+                   store.replace(target, "First", "One\n§\nTwo"),
+                   store.patch(target, "marker", "§"),
+                   store.resolve_batch_entries(target, ops), store.apply_batch(target, ops)):
+        assert not result["success"] and "separator" in result["error"]
+    assert path.read_bytes() == before
+    assert store.add(target, "See § 2")["success"]
+    fresh = MemoryStore()
+    fresh.load_from_disk()
+    assert fresh._entries_for(target) == [original, "See § 2"]
+
+
 @pytest.mark.parametrize("route", ["patch", "replace", "batch"])
 def test_edit_to_existing_fact_matches_reload(store, route):
     # Seed fits exactly; the longer edit fits only if the duplicate is removed first.

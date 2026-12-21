@@ -26,6 +26,15 @@ MEMORY_BLOCK_HEADERS = {
 ENTRY_DELIMITER = "\n§\n"
 
 
+def _separator_error(entries: list[str]) -> Optional[dict[str, Any]]:
+    # Disk reads normalize CRLF and bare CR. A patch can also assemble the
+    # separator across the boundary of its replacement and existing text.
+    if any(ENTRY_DELIMITER in entry.replace("\r\n", "\n").replace("\r", "\n") for entry in entries):
+        return _error("A line containing only § is the memory entry separator. "
+                      "Use separate add operations or keep § inline. Nothing saved.", "invalid_args")
+    return None
+
+
 def _scan_memory_content(content: str) -> Optional[str]:
     """Error string if *content* matches injection/exfil patterns. Strict scope:
     memory enters the system prompt, so a poisoned entry persists across sessions."""
@@ -412,6 +421,8 @@ class MemoryStore:
                 if oversized and result.get("success") is False and FAILURE_CLASS.get() == "over_budget":
                     return _drift_error(path, self._drift_backup(target, raw))
                 return result
+            if error := _separator_error(result[0]):
+                return error
             extra_fields = dict(result[2]) if len(result) > 2 else {}
             # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
             # back under a lowered limit, so a write that only deletes entries proceeds; one that
@@ -675,7 +686,7 @@ class MemoryStore:
                     f"removes or shortening patches of other stale entries to the same batch, then retry."),
                     "over_budget")
             if not commit:
-                return {"success": True, "matched_entries": matched}
+                return _separator_error(working) or {"success": True, "matched_entries": matched}
             # op index -> full entry text its replace/remove selected (#117952), 1-based to
             # match the "Operation N" error numbering the model sees for failed ops.
             replaced, removed, patched = {}, {}, {}

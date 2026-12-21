@@ -28,9 +28,9 @@ use zeroize::Zeroizing;
 
 use crate::delivery::chunk_platform_text;
 use crate::{
-    MAX_ERROR_BODY_BYTES, PairingAuth, pinned_http_client, read_error_body_bounded,
-    resolve_and_validate, sanitize_url_error, scrub_error_preview, scrub_url_for_debug,
-    validate_identity_field, validate_outbound,
+    MAX_APPLICATION_BODY_BYTES, MAX_ERROR_BODY_BYTES, PairingAuth, application_error_code,
+    pinned_http_client, read_error_body_bounded, resolve_and_validate, sanitize_url_error,
+    scrub_error_preview, scrub_url_for_debug, validate_identity_field, validate_outbound,
 };
 
 /// Stable lowercase platform label.
@@ -703,6 +703,12 @@ impl FeishuAdapter {
                     "feishu message send returned HTTP {status}: {preview}"
                 )));
             }
+            let body = read_error_body_bounded(response, MAX_APPLICATION_BODY_BYTES).await;
+            if let Some(code) = application_error_code(&body, "code") {
+                return Err(HermesError::Provider(format!(
+                    "feishu message send returned application code {code}"
+                )));
+            }
         }
         Ok(())
     }
@@ -1271,6 +1277,28 @@ mod tests {
             })
             .collect();
         assert_eq!(joined, text);
+    }
+
+    #[tokio::test]
+    async fn send_fails_closed_on_nonzero_code_and_accepts_zero() {
+        let server = MockServer::spawn_with_body(
+            StatusCode::OK,
+            r#"{"code":99991400,"msg":"invalid request"}"#,
+        )
+        .await;
+        let adapter = loopback_adapter(&server);
+        let error = adapter
+            .send_message("oc_chat_1", "hello")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Provider(_)), "{error}");
+        assert!(error.to_string().contains("99991400"), "{error}");
+        assert_eq!(server.captured().len(), 1);
+
+        let server = MockServer::spawn_with_body(StatusCode::OK, r#"{"code":0,"msg":"ok"}"#).await;
+        let adapter = loopback_adapter(&server);
+        adapter.send_message("oc_chat_1", "hello").await.unwrap();
+        assert_eq!(server.captured().len(), 1);
     }
 
     #[test]

@@ -27,9 +27,9 @@ use zeroize::Zeroizing;
 
 use crate::delivery::chunk_platform_text;
 use crate::{
-    MAX_ERROR_BODY_BYTES, PairingAuth, pinned_http_client, read_error_body_bounded,
-    resolve_and_validate, sanitize_url_error, scrub_error_preview, scrub_url_for_debug,
-    validate_identity_field, validate_outbound,
+    MAX_APPLICATION_BODY_BYTES, MAX_ERROR_BODY_BYTES, PairingAuth, application_error_code,
+    pinned_http_client, read_error_body_bounded, resolve_and_validate, sanitize_url_error,
+    scrub_error_preview, scrub_url_for_debug, validate_identity_field, validate_outbound,
 };
 
 /// Stable lowercase platform label.
@@ -823,6 +823,12 @@ impl WecomAdapter {
                     "wecom message send returned HTTP {status}: {preview}"
                 )));
             }
+            let body = read_error_body_bounded(response, MAX_APPLICATION_BODY_BYTES).await;
+            if let Some(code) = application_error_code(&body, "errcode") {
+                return Err(HermesError::Provider(format!(
+                    "wecom message send returned application errcode {code}"
+                )));
+            }
         }
         Ok(())
     }
@@ -1369,6 +1375,32 @@ mod tests {
             .map(|call| call.body["text"]["content"].as_str().unwrap())
             .collect();
         assert_eq!(joined, text);
+    }
+
+    #[tokio::test]
+    async fn send_fails_closed_on_nonzero_errcode_and_accepts_zero() {
+        let server = MockServer::spawn_with_body(
+            StatusCode::OK,
+            r#"{"errcode":40013,"errmsg":"invalid corpid"}"#,
+        )
+        .await;
+        let adapter = loopback_adapter(&server);
+        let error = adapter
+            .send_message("touser:user_1", "hello")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Provider(_)), "{error}");
+        assert!(error.to_string().contains("40013"), "{error}");
+        assert_eq!(server.captured().len(), 1);
+
+        let server =
+            MockServer::spawn_with_body(StatusCode::OK, r#"{"errcode":0,"errmsg":"ok"}"#).await;
+        let adapter = loopback_adapter(&server);
+        adapter
+            .send_message("touser:user_1", "hello")
+            .await
+            .unwrap();
+        assert_eq!(server.captured().len(), 1);
     }
 
     #[test]

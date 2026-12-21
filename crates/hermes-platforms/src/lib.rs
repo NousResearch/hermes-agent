@@ -119,6 +119,7 @@ use hermes_core::{HermesError, HermesResult};
 use hermes_gateway::{IntoPairingGate, OutboundMessage};
 use hermes_security::{PairingGate, Redactor, SsrfPolicy};
 use serde::Serialize;
+use serde_json::Value;
 use url::Url;
 
 pub use bluebubbles::{BlueBubblesAdapter, BlueBubblesConfig};
@@ -156,6 +157,10 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Maximum number of raw bytes streamed from an upstream error response body.
 pub(crate) const MAX_ERROR_BODY_BYTES: usize = 8_192;
+
+/// Maximum number of raw bytes read from a successful response to inspect an
+/// application-level error envelope.
+pub(crate) const MAX_APPLICATION_BODY_BYTES: usize = 64 * 1024;
 
 /// Maximum number of characters of an upstream response body echoed in errors.
 pub(crate) const MAX_ERROR_BODY_CHARS: usize = 512;
@@ -426,6 +431,23 @@ async fn read_error_body_bounded(mut response: reqwest::Response, max_bytes: usi
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Extract a non-zero integer application error code from a JSON response body.
+///
+/// Empty, non-JSON, and non-object bodies yield `None`, so 2xx responses
+/// without an application envelope remain successful. A present integer field
+/// that is nonzero always yields `Some`, so callers fail closed.
+pub(crate) fn application_error_code(body: &str, field: &str) -> Option<i64> {
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<Value>(body)
+        .ok()?
+        .get(field)
+        .and_then(Value::as_i64)
+        .filter(|code| *code != 0)
+}
+
 /// Scrub secrets and any echoed `bearer_token` from an upstream error string
 /// before bounding it to [`MAX_ERROR_BODY_CHARS`].
 pub(crate) fn scrub_error_preview(raw: &str, bearer_token: &str) -> String {
@@ -510,6 +532,8 @@ pub(crate) mod testutil {
         pub(crate) method: String,
         /// Request path (for example `/1234567890/messages`).
         pub(crate) path: String,
+        /// Raw query string, when present.
+        pub(crate) query: Option<String>,
         /// Raw `Authorization` header, when present.
         pub(crate) authorization: Option<String>,
         /// Request body parsed as JSON (`Null` when not valid JSON).
@@ -526,15 +550,24 @@ pub(crate) mod testutil {
 
     impl MockServer {
         /// Spawn a mock server on a random loopback port that always answers
-        /// with `status`.
+        /// with `status` and an empty body.
         pub(crate) async fn spawn(status: StatusCode) -> Self {
+            Self::spawn_with_body(status, "").await
+        }
+
+        /// Spawn a mock server on a random loopback port that always answers
+        /// with `status` and the supplied response body.
+        pub(crate) async fn spawn_with_body(status: StatusCode, body: impl Into<String>) -> Self {
+            let response_body = body.into();
             let requests: Arc<Mutex<Vec<CapturedRequest>>> = Arc::new(Mutex::new(Vec::new()));
             let requests_for_handler = requests.clone();
+            let body_for_handler = response_body.clone();
             let app = Router::new().route(
                 "/{*path}",
                 post(
                     move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
                         let requests = requests_for_handler.clone();
+                        let response_body = body_for_handler.clone();
                         async move {
                             let parsed =
                                 serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
@@ -544,13 +577,14 @@ pub(crate) mod testutil {
                                 .push(CapturedRequest {
                                     method: method.to_string(),
                                     path: uri.path().to_owned(),
+                                    query: uri.query().map(str::to_owned),
                                     authorization: headers
                                         .get(AUTHORIZATION)
                                         .and_then(|value| value.to_str().ok())
                                         .map(str::to_owned),
                                     body: parsed,
                                 });
-                            status
+                            (status, response_body)
                         }
                     },
                 ),

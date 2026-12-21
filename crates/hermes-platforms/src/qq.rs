@@ -42,8 +42,11 @@ type HmacSha256 = Hmac<Sha256>;
 /// Stable lowercase platform label.
 pub const QQ_PLATFORM: &str = "qq";
 
-/// Default QQ Bot API origin.
+/// Default QQ Bot API origin for messaging.
 pub const DEFAULT_QQ_API_BASE: &str = "https://api.sgroup.qq.com";
+
+/// Default QQ Bot v2 access-token acquisition URL.
+pub const DEFAULT_QQ_TOKEN_URL: &str = "https://api.bot.qq.com/app/getAppAccessToken";
 
 /// Maximum UTF-8 characters per outbound text chunk.
 pub const QQ_MAX_MESSAGE_CHARS: usize = 2_000;
@@ -126,6 +129,8 @@ const ED25519_BASE: [u8; 32] = [
 pub struct QqConfig {
     /// Validated API base URL without a trailing slash.
     api_base: String,
+    /// Validated access-token acquisition URL.
+    token_url: String,
     /// QQ application id.
     app_id: String,
     /// QQ application secret.
@@ -167,6 +172,7 @@ impl QqConfig {
         allow_private: bool,
     ) -> HermesResult<Self> {
         let api_base = normalize_api_base(&api_base.into(), allow_private)?;
+        let token_url = normalize_token_url(DEFAULT_QQ_TOKEN_URL, allow_private)?;
         let app_id = validate_app_id(app_id.as_ref())?;
         let app_secret = Zeroizing::new(validate_header_secret(
             "qq app secret",
@@ -178,6 +184,7 @@ impl QqConfig {
         )?);
         Ok(Self {
             api_base,
+            token_url,
             app_id,
             app_secret,
             webhook_secret,
@@ -191,6 +198,15 @@ impl QqConfig {
     /// Replace the API base URL, preserving the current private-target policy.
     pub fn with_api_base(mut self, api_base: impl AsRef<str>) -> HermesResult<Self> {
         self.api_base = normalize_api_base(api_base.as_ref(), self.allow_private)?;
+        Ok(self)
+    }
+
+    /// Replace the access-token acquisition URL.
+    ///
+    /// Defaults to [`DEFAULT_QQ_TOKEN_URL`]. Callers may point this at a
+    /// loopback mock server when private access is enabled.
+    pub fn with_token_url(mut self, token_url: impl AsRef<str>) -> HermesResult<Self> {
+        self.token_url = normalize_token_url(token_url.as_ref(), self.allow_private)?;
         Ok(self)
     }
 
@@ -234,6 +250,11 @@ impl QqConfig {
         &self.api_base
     }
 
+    /// Validated access-token acquisition URL.
+    pub fn token_url(&self) -> &str {
+        &self.token_url
+    }
+
     /// Application id.
     pub fn app_id(&self) -> &str {
         &self.app_id
@@ -260,6 +281,7 @@ impl fmt::Debug for QqConfig {
         formatter
             .debug_struct("QqConfig")
             .field("api_base", &scrub_url_for_debug(&self.api_base))
+            .field("token_url", &scrub_url_for_debug(&self.token_url))
             .field("app_id", &self.app_id)
             .field("app_secret", &"[REDACTED]")
             .field("webhook_secret", &"[REDACTED]")
@@ -305,6 +327,42 @@ fn normalize_api_base(raw: &str, allow_private: bool) -> HermesResult<String> {
         ));
     }
     Ok(trimmed.trim_end_matches('/').to_owned())
+}
+
+/// Normalize and SSRF-validate the QQ Bot access-token URL.
+fn normalize_token_url(raw: &str, allow_private: bool) -> HermesResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(HermesError::Validation(
+            "qq token URL must not be empty".to_owned(),
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(HermesError::Validation(
+            "qq token URL must not contain control characters".to_owned(),
+        ));
+    }
+    let url = SsrfPolicy::validate_url(trimmed, allow_private)
+        .map_err(|error| sanitize_url_error(error, trimmed))?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(HermesError::Validation(
+            "qq token URL must not contain a query or fragment".to_owned(),
+        ));
+    }
+    let loopback = url.host().is_some_and(|host| match host {
+        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(address) => address.is_loopback(),
+        url::Host::Ipv6(address) => address.is_loopback(),
+    });
+    let valid_scheme =
+        url.scheme() == "https" || (allow_private && loopback && url.scheme() == "http");
+    if !valid_scheme {
+        return Err(HermesError::Validation(
+            "qq token URL must use HTTPS (or loopback HTTP when private access is allowed)"
+                .to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Validate a non-empty, bounded, header-safe credential.
@@ -888,6 +946,7 @@ impl QqAdapter {
     /// Construct an adapter from validated configuration and pairing material.
     pub fn new(mut config: QqConfig, pairing: impl IntoPairingGate) -> HermesResult<Self> {
         config.api_base = normalize_api_base(&config.api_base, config.allow_private)?;
+        config.token_url = normalize_token_url(&config.token_url, config.allow_private)?;
         config.app_id = validate_app_id(&config.app_id)?;
         config.app_secret = Zeroizing::new(validate_header_secret(
             "qq app secret",
@@ -1219,7 +1278,7 @@ impl QqAdapter {
         let base = normalize_api_base(&self.config.api_base, self.config.allow_private)?;
         let access_token = match self.config.access_token.as_ref() {
             Some(token) => Zeroizing::new(token.as_str().to_owned()),
-            None => self.fetch_access_token(&base).await?,
+            None => self.fetch_access_token().await?,
         };
         let endpoint = build_send_url(&base, &target)?;
         let (url, addrs) =
@@ -1256,8 +1315,8 @@ impl QqAdapter {
     }
 
     /// Exchange app credentials for a bot access token.
-    async fn fetch_access_token(&self, base: &str) -> HermesResult<Zeroizing<String>> {
-        let endpoint = build_token_url(base)?;
+    async fn fetch_access_token(&self) -> HermesResult<Zeroizing<String>> {
+        let endpoint = build_token_url(&self.config.token_url)?;
         let (url, addrs) =
             resolve_and_validate(endpoint.as_str(), self.config.allow_private).await?;
         let client = pinned_http_client(url.domain(), &addrs)?;
@@ -1361,9 +1420,9 @@ fn decode_signature(raw: &str) -> Option<[u8; 64]> {
     decoded.try_into().ok()
 }
 
-/// Build the QQ access-token endpoint below a validated base.
-fn build_token_url(api_base: &str) -> HermesResult<Url> {
-    build_path_url(api_base, &["app", "getAppAccessToken"])
+/// Parse the configured QQ access-token endpoint.
+fn build_token_url(token_url: &str) -> HermesResult<Url> {
+    Url::parse(token_url).map_err(|_| HermesError::Validation("qq token URL is invalid".to_owned()))
 }
 
 /// Build the versioned message endpoint for a target.
@@ -1607,6 +1666,44 @@ mod tests {
     }
 
     #[test]
+    fn default_config_uses_official_token_and_messaging_endpoints() {
+        let config =
+            QqConfig::new("1024", test_secret("app-secret"), test_secret("webhook")).unwrap();
+        assert_eq!(config.api_base(), DEFAULT_QQ_API_BASE);
+        assert_eq!(config.api_base(), "https://api.sgroup.qq.com");
+        assert_eq!(config.token_url(), DEFAULT_QQ_TOKEN_URL);
+        assert_eq!(
+            config.token_url(),
+            "https://api.bot.qq.com/app/getAppAccessToken"
+        );
+        let token = build_token_url(config.token_url()).unwrap();
+        assert_eq!(token.scheme(), "https");
+        assert_eq!(token.host_str(), Some("api.bot.qq.com"));
+        assert_eq!(token.path(), "/app/getAppAccessToken");
+        let message =
+            build_send_url(config.api_base(), &QqTarget::User("openid_1".to_owned())).unwrap();
+        assert_eq!(message.scheme(), "https");
+        assert_eq!(message.host_str(), Some("api.sgroup.qq.com"));
+
+        let overridden = config
+            .with_token_url("https://token.example.org/custom")
+            .unwrap();
+        assert_eq!(overridden.token_url(), "https://token.example.org/custom");
+        assert!(
+            overridden
+                .clone()
+                .with_token_url("http://token.example.org/custom")
+                .is_err()
+        );
+        assert!(
+            overridden
+                .with_private_access(true)
+                .with_token_url("http://127.0.0.1:9/app/getAppAccessToken")
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn hmac_signatures_accept_fresh_and_reject_tampering_and_replay() {
         let adapter = default_adapter();
         let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
@@ -1831,6 +1928,41 @@ mod tests {
             .map(|call| call.body["content"].as_str().unwrap())
             .collect();
         assert_eq!(joined, text);
+    }
+
+    #[tokio::test]
+    async fn token_acquisition_uses_configured_token_url() {
+        let server = MockServer::spawn_with_body(
+            StatusCode::OK,
+            r#"{"access_token":"test-access-placeholder","expires_in":7200,"code":0}"#,
+        )
+        .await;
+        let api_base = format!("http://127.0.0.1:{}", server.address.port());
+        let token_url = format!("{api_base}/app/getAppAccessToken");
+        let config = QqConfig::new_with_private_access(
+            api_base.as_str(),
+            "1024",
+            test_secret("app-secret"),
+            test_secret("webhook"),
+            true,
+        )
+        .unwrap()
+        .with_token_url(token_url.as_str())
+        .unwrap();
+        let adapter = QqAdapter::new(config, test_secret("pairing")).unwrap();
+        adapter
+            .send_message("user:openid_1", "hello")
+            .await
+            .unwrap();
+        let calls = server.captured();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].path, "/app/getAppAccessToken");
+        assert_eq!(calls[0].body["appId"], "1024");
+        assert_eq!(calls[1].path, "/v2/users/openid_1/messages");
+        assert_eq!(
+            calls[1].authorization.as_deref(),
+            Some("QQBot test-access-placeholder")
+        );
     }
 
     #[test]

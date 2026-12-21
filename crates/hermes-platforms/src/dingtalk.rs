@@ -14,6 +14,7 @@
 //! - inbound senders are admitted only through a [`PairingGate`].
 
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -30,9 +31,9 @@ use zeroize::Zeroizing;
 
 use crate::delivery::chunk_platform_text;
 use crate::{
-    MAX_ERROR_BODY_BYTES, PairingAuth, pinned_http_client, read_error_body_bounded,
-    resolve_and_validate, sanitize_url_error, scrub_error_preview, scrub_url_for_debug,
-    validate_identity_field, validate_outbound,
+    MAX_APPLICATION_BODY_BYTES, MAX_ERROR_BODY_BYTES, PairingAuth, application_error_code,
+    pinned_http_client, read_error_body_bounded, resolve_and_validate, sanitize_url_error,
+    scrub_error_preview, scrub_url_for_debug, validate_identity_field, validate_outbound,
 };
 
 /// DingTalk HMAC-SHA256 hasher.
@@ -266,6 +267,26 @@ fn parse_timestamp_secs(raw: &str) -> Option<i64> {
     }
 }
 
+/// Parse a 13-or-more-digit millisecond Unix timestamp.
+fn parse_timestamp_millis(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if !(13..=20).contains(&trimmed.len()) || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    trimmed
+        .parse::<i64>()
+        .ok()
+        .filter(|value| *value >= 1_000_000_000_000)
+}
+
+/// Current wall-clock time as milliseconds since the Unix epoch.
+fn current_timestamp_millis() -> HermesResult<String> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| HermesError::Protocol("system clock is before the Unix epoch".to_owned()))?;
+    Ok(elapsed.as_millis().to_string())
+}
+
 /// Whether a timestamp is inside the bounded replay window around `now`.
 fn timestamp_is_fresh(raw: &str, now: OffsetDateTime) -> bool {
     let Some(seconds) = parse_timestamp_secs(raw) else {
@@ -318,12 +339,13 @@ impl DingTalkAdapter {
 
     /// Generate the request signature for an explicit millisecond timestamp.
     pub fn sign_timestamp(&self, timestamp: &str) -> HermesResult<String> {
-        if parse_timestamp_secs(timestamp).is_none() {
+        let timestamp = timestamp.trim();
+        if parse_timestamp_millis(timestamp).is_none() {
             return Err(HermesError::Validation(
-                "dingtalk timestamp must be numeric seconds or milliseconds".to_owned(),
+                "dingtalk timestamp must be 13-digit milliseconds since the Unix epoch".to_owned(),
             ));
         }
-        signature_for_timestamp(self.config.signing_secret.as_str(), timestamp.trim())
+        signature_for_timestamp(self.config.signing_secret.as_str(), timestamp)
     }
 
     /// Verify a timestamped callback signature at an explicit `now`.
@@ -486,9 +508,9 @@ impl DingTalkAdapter {
         if chunks.is_empty() {
             return Ok(());
         }
-        let timestamp = OffsetDateTime::now_utc().unix_timestamp().to_string();
-        let signature = signature_for_timestamp(self.config.signing_secret.as_str(), &timestamp)?;
-        let endpoint = build_robot_url(
+        let timestamp = current_timestamp_millis()?;
+        let signature = self.sign_timestamp(&timestamp)?;
+        let endpoint = build_signed_url(
             &base,
             self.config.access_token.as_str(),
             &timestamp,
@@ -515,6 +537,12 @@ impl DingTalkAdapter {
                 let preview = scrub_dingtalk_error(&body, &self.config);
                 return Err(HermesError::Provider(format!(
                     "dingtalk robot send returned HTTP {status}: {preview}"
+                )));
+            }
+            let body = read_error_body_bounded(response, MAX_APPLICATION_BODY_BYTES).await;
+            if let Some(code) = application_error_code(&body, "errcode") {
+                return Err(HermesError::Provider(format!(
+                    "dingtalk robot send returned application errcode {code}"
                 )));
             }
         }
@@ -550,13 +578,19 @@ impl PlatformAdapter for DingTalkAdapter {
     }
 }
 
-/// Build the custom robot webhook endpoint with signed query parameters.
-fn build_robot_url(
+/// Build the custom robot webhook endpoint with millisecond-signed query parameters.
+fn build_signed_url(
     api_base: &str,
     access_token: &str,
     timestamp: &str,
     signature: &str,
 ) -> HermesResult<Url> {
+    if parse_timestamp_millis(timestamp).is_none() {
+        return Err(HermesError::Validation(
+            "dingtalk signed URL timestamp must be 13-digit milliseconds since the Unix epoch"
+                .to_owned(),
+        ));
+    }
     let Ok(mut url) = Url::parse(api_base) else {
         return Err(HermesError::Validation(
             "dingtalk API base URL is invalid".to_owned(),
@@ -742,7 +776,8 @@ mod tests {
         let adapter = default_adapter();
         let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
         let timestamp = now.unix_timestamp().to_string();
-        let signature = adapter.sign_timestamp(&timestamp).unwrap();
+        let secret = test_secret("secret");
+        let signature = signature_for_timestamp(&secret, &timestamp).unwrap();
         assert!(adapter.verify_signature_at(&timestamp, &signature, now));
         assert!(adapter.verify_signature_at(&timestamp, &format!("  {signature} "), now));
         assert!(!adapter.verify_signature_at(&timestamp, "not-base64", now));
@@ -750,14 +785,16 @@ mod tests {
         assert!(!adapter.verify_signature_at(&timestamp, &signature.repeat(8), now));
         assert!(!adapter.verify_signature_at("1700000001", &signature, now));
         let stale = (now.unix_timestamp() - DINGTALK_MAX_CLOCK_SKEW_SECS - 1).to_string();
-        let stale_signature = adapter.sign_timestamp(&stale).unwrap();
+        let stale_signature = signature_for_timestamp(&secret, &stale).unwrap();
         assert!(!adapter.verify_signature_at(&stale, &stale_signature, now));
         let future = (now.unix_timestamp() + DINGTALK_MAX_CLOCK_SKEW_SECS + 1).to_string();
-        let future_signature = adapter.sign_timestamp(&future).unwrap();
+        let future_signature = signature_for_timestamp(&secret, &future).unwrap();
         assert!(!adapter.verify_signature_at(&future, &future_signature, now));
         let millis = format!("{}000", now.unix_timestamp());
         let millis_signature = adapter.sign_timestamp(&millis).unwrap();
         assert!(adapter.verify_signature_at(&millis, &millis_signature, now));
+        assert!(adapter.sign_timestamp(&timestamp).is_err());
+        assert!(adapter.sign_timestamp("170000000000").is_err());
     }
 
     #[test]
@@ -866,6 +903,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn signed_robot_request_timestamp_is_milliseconds() {
+        let server = MockServer::spawn(StatusCode::OK).await;
+        let adapter = loopback_adapter(&server);
+        adapter.send_message("cid-1", "hello").await.unwrap();
+        let calls = server.captured();
+        assert_eq!(calls.len(), 1);
+        let query = calls[0].query.as_deref().unwrap();
+        let pairs: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect();
+        let timestamp = pairs.get("timestamp").unwrap();
+        assert!(
+            timestamp.len() >= 13,
+            "timestamp is not millisecond precision: {timestamp}"
+        );
+        let millis = timestamp.parse::<u128>().unwrap();
+        assert!(
+            millis >= 1_000_000_000_000,
+            "timestamp is not milliseconds since the Unix epoch: {millis}"
+        );
+        let signature = adapter.sign_timestamp(timestamp).unwrap();
+        assert_eq!(pairs.get("sign"), Some(&signature));
+    }
+
+    #[tokio::test]
+    async fn send_fails_closed_on_nonzero_errcode_and_accepts_zero() {
+        let server = MockServer::spawn_with_body(
+            StatusCode::OK,
+            r#"{"errcode":310000,"errmsg":"invalid sign"}"#,
+        )
+        .await;
+        let adapter = loopback_adapter(&server);
+        let error = adapter.send_message("cid-1", "hello").await.unwrap_err();
+        assert!(matches!(error, HermesError::Provider(_)), "{error}");
+        assert!(error.to_string().contains("310000"), "{error}");
+        assert_eq!(server.captured().len(), 1);
+
+        let server =
+            MockServer::spawn_with_body(StatusCode::OK, r#"{"errcode":0,"errmsg":"ok"}"#).await;
+        let adapter = loopback_adapter(&server);
+        adapter.send_message("cid-1", "hello").await.unwrap();
+        assert_eq!(server.captured().len(), 1);
+    }
+
+    #[tokio::test]
     async fn send_trims_empty_text_and_rejects_oversize_batches() {
         let server = MockServer::spawn(StatusCode::OK).await;
         let adapter = loopback_adapter(&server);
@@ -879,8 +962,8 @@ mod tests {
     }
 
     #[test]
-    fn robot_url_preserves_path_and_escapes_query_values() {
-        let url = build_robot_url(
+    fn signed_url_preserves_path_and_escapes_query_values() {
+        let url = build_signed_url(
             "https://example.org/bridge/",
             "tok+/=",
             "1700000000000",
@@ -895,5 +978,18 @@ mod tests {
             Some("tok+/=")
         );
         assert_eq!(pairs.get("sign").map(String::as_str), Some("sig+/="));
+        assert_eq!(
+            pairs.get("timestamp").map(String::as_str),
+            Some("1700000000000")
+        );
+        assert!(
+            build_signed_url(
+                "https://example.org/bridge/",
+                test_secret("token").as_str(),
+                "1700000000",
+                "sig",
+            )
+            .is_err()
+        );
     }
 }

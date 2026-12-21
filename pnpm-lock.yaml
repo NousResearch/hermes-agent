@@ -29,6 +29,9 @@ overrides:
   vitest: 4.1.12
   '@vitest/mocker': 4.1.12
 
+patchedDependencies:
+  '@novnc/novnc@1.7.0': a3aa13ecad3f4c358ba6ca8a7dbe521f7575bb86845ff80c6b6aabfef73d6ee1
+
 importers:
 
   .:
@@ -202,7 +205,7 @@ importers:
         version: 1.1.0(nanostores@1.4.2)(react@19.3.1)
       '@novnc/novnc':
         specifier: 1.7.0
-        version: 1.7.0
+        version: 1.7.0(patch_hash=a3aa13ecad3f4c358ba6ca8a7dbe521f7575bb86845ff80c6b6aabfef73d6ee1)
       '@pierre/highlights':
         specifier: 0.2.0
         version: 0.2.0
@@ -7916,7 +7919,7 @@ snapshots:
       - '@types/react'
       - '@types/react-dom'
 
-  '@novnc/novnc@1.7.0': {}
+  '@novnc/novnc@1.7.0(patch_hash=a3aa13ecad3f4c358ba6ca8a7dbe521f7575bb86845ff80c6b6aabfef73d6ee1)': {}
 
   '@npmcli/agent@2.2.2(supports-color@11.0.0)':
     dependencies:

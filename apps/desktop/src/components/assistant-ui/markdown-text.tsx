@@ -71,11 +71,11 @@ import { cn } from '@/lib/utils'
 import { useForcedTextDirection } from '@/store/text-direction'
 
 import { ArtifactCard } from './artifact-card'
-import { CachedPluginBlock } from './cached-plugin-block'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
 import { GithubPrLink } from './github-pr-link'
 import { LinearIssueLink } from './linear-issue-link'
+import { MarkdownRowBlock } from './markdown-row-block'
 import { ResizableMarkdownTable, ResizableMarkdownTh } from './markdown-table'
 import { ToolMediaSlot } from './tool-media-slot'
 import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } from './transcript-directive'
@@ -1103,7 +1103,7 @@ function MarkdownTextSurface({
       <MarkdownStreamingContext value={isStreaming}>
         <TextMessagePartProvider isRunning={isStreaming} text={text}>
           <StreamdownTextPrimitive
-            BlockComponent={CachedPluginBlock}
+            BlockComponent={MarkdownRowBlock}
             components={components}
             containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
             containerProps={surfaceContainerProps}

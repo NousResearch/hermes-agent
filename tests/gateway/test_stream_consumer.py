@@ -1596,37 +1596,40 @@ class TestFlushPendingSync:
 
 
 @pytest.mark.asyncio
-async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_poll_tick():
+async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_poll_tick(monkeypatch):
     """The turn's cleanup awaits this task before the authority publishes ``message.complete``, so
     ``finish()`` from the agent's thread must end the run at once, not at the drain loop's next
-    poll tick (up to 50 ms on every turn)."""
+    poll tick (up to 50 ms on every turn). The tick is stretched to 30 s: only the wake can end it."""
     import threading
     import time
 
-    lags = []
-    for _ in range(5):
-        holder = {}
+    from gateway import stream_consumer
 
-        def finish():  # as the agent thread does
-            holder["finished"] = time.monotonic()
-            holder["consumer"].finish()
+    real_sleep = asyncio.sleep
 
-        async def send(**_kw):
-            threading.Thread(target=finish).start()
-            return SimpleNamespace(success=True, message_id="m1")
+    async def long_tick(delay, *args, **kwargs):  # main's literal 50 ms tick
+        return await real_sleep(30 if delay == 0.05 else delay, *args, **kwargs)
 
-        adapter = MagicMock()
-        adapter.REQUIRES_EDIT_FINALIZE = False
-        adapter.MAX_MESSAGE_LENGTH = 4096
-        adapter.send = AsyncMock(side_effect=send)
-        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1"))
-        consumer = holder["consumer"] = GatewayStreamConsumer(
-            adapter, "chat", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=5, cursor=""))
-        consumer.on_delta("Hello there.")
-        await asyncio.wait_for(consumer.run(), timeout=10)
-        lags.append(time.monotonic() - holder["finished"])
-    # Every turn on main waits out the 50 ms tick; the best of five must not.
-    assert min(lags) < 0.03, lags
+    monkeypatch.setattr(stream_consumer, "_DRAIN_POLL_S", 30, raising=False)
+    monkeypatch.setattr(stream_consumer.asyncio, "sleep", long_tick)
+    holder = {}
+
+    async def send(**_kw):
+        threading.Thread(target=holder["consumer"].finish).start()  # as the agent thread does
+        return SimpleNamespace(success=True, message_id="m1")
+
+    adapter = MagicMock()
+    adapter.REQUIRES_EDIT_FINALIZE = False
+    adapter.MAX_MESSAGE_LENGTH = 4096
+    adapter.send = AsyncMock(side_effect=send)
+    adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1"))
+    consumer = holder["consumer"] = GatewayStreamConsumer(
+        adapter, "chat", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=5, cursor=""))
+    consumer.on_delta("Hello there.")
+    started = time.monotonic()
+    await asyncio.wait_for(consumer.run(), timeout=5)  # the consumer absorbs a timeout's cancel: time it
+    adapter.send.assert_awaited()
+    assert time.monotonic() - started < 2.5
 
 
 def test_a_consumed_finish_wake_never_spins_a_loop_that_keeps_polling():

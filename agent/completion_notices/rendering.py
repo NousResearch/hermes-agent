@@ -7,6 +7,7 @@ import sys
 import time
 from dataclasses import dataclass
 from contextlib import suppress
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Callable
 
 from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
@@ -283,6 +284,36 @@ def _recovery_lines(evt: dict) -> list[str]:
     return lines
 
 
+_TRANSCRIPT_PREFIX_LABEL = "Transcript path prefix (prepend to each transcript filename below): "
+
+
+def _shared_transcript_prefix(results: list[dict]) -> str:
+    """Use a single literal directory prefix only when every path is recoverable and it saves space."""
+    if len(results) < 2:
+        return ""
+    prefix = ""
+    for result in results:
+        if result.get("status") not in _DONE or _is_truncated(result) or result.get("error"):
+            return ""
+        # Desktop drops the preamble but keeps transcript lines followed by process details.
+        if any(result.get(key) for key in ("handed_off_processes", "orphaned_processes", "unread_completions")):
+            return ""
+        path = result.get("live_transcript")
+        if not isinstance(path, str) or not path.isprintable():
+            return ""
+        parsed = PurePosixPath(path) if path.startswith("/") else PureWindowsPath(path)
+        name = parsed.name
+        if not parsed.is_absolute() or not name or name == ".." or name != name.strip() or not path.endswith(name):
+            return ""
+        # Keep the original separators and spelling, not the normalized PurePath.
+        directory = path[:-len(name)]
+        if prefix and directory != prefix:
+            return ""
+        prefix = directory
+    added = len(_TRANSCRIPT_PREFIX_LABEL) + len(prefix) + 1  # header and newline
+    return prefix if len(prefix) * len(results) > added else ""
+
+
 def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> str:
     """Consolidated block for a delegate_task fan-out that finished as one unit."""
     results, goals = evt.get("results") or [], evt.get("goals") or []
@@ -308,7 +339,14 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
         return "\n".join(lines)
     # Config-level rejection notice BEFORE the per-task wall — a rejected
     # delegation model fails every task identically and must not stay buried.
-    lines += _notice_lines(results)
+    notices = _notice_lines(results)
+    lines += notices
+    transcript_prefix = ""
+    if not (notices or evt.get("error") or evt.get("last_known_status") or evt.get("hide_transcript_paths")):
+        transcript_prefix = _shared_transcript_prefix(results)
+    if transcript_prefix:
+        # Keep the prefix next to the envelope title, before free-text goals or context.
+        lines.insert(1, _TRANSCRIPT_PREFIX_LABEL + transcript_prefix)
     for r in sorted(results, key=lambda x: x.get("task_index", 0)):
         idx, r_truncated = r.get("task_index", 0), _is_truncated(r)
         r_status, r_summary, r_error = r.get("status", "?"), r.get("summary"), r.get("error")
@@ -331,8 +369,10 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
             lines.append(f"(no summary — status={r_status}" + (f": {r_error}" if r_error else "") + ")")
         if r_status not in _DONE:
             lines += _auto_resume_lines(r) or _failure_recovery_lines(r)
-        if r.get("live_transcript"):
-            lines.append(f"Full live transcript (complete tool/assistant trace): {r['live_transcript']}")
+        if path := r.get("live_transcript"):
+            # Desktop report hydration recognizes this footer label, regardless of the value.
+            reference = path.removeprefix(transcript_prefix) if transcript_prefix else path
+            lines.append(f"Full live transcript (complete tool/assistant trace): {reference}")
         lines += _process_accounting_lines(r)
     return "\n".join(lines)
 

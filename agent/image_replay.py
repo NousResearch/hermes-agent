@@ -51,10 +51,9 @@ _ATTACHMENT_LOCATION = re.compile(
     r"\[(?:audio|video) omitted: [^\n]*?; file at |"
     r"\[voice message could not be transcribed automatically; the audio is available at: )"
     r"(?P<location>(?P<root>[^\r\n\x00]{1,1024}?[/\\]native-inputs)[/\\](?P<digest>[a-f0-9]{64})[/\\]"
-    r"(?P<name>[^/\\\r\n\x00]{1,255}?))"
-    # Only timed media carries metadata after a pipe. A pipe in a filename is not a delimiter.
-    r"(?=(?(timed) \| (?:\d+ frames? in order,|(?:[0-9.m]+s|length unknown)\])|"
-    r"(?: ~\]|\](?:\n|$)|\. Its |\n|$)))"
+    # Timed labels end in the last " | " separator, even if the name itself resembles metadata.
+    r"(?P<name>(?(timed)[^/\\\r\n\x00]{1,255}|[^/\\\r\n\x00]{1,255}?)))"
+    r"(?=(?(timed) \| |(?: ~\]|\](?:\n|$)|\. Its |\n|$)))"
     # A steering note repeats the identical location as a tool argument on this line.
     r"(?:(?P<repeat>\. Its content is not inlined here: look at it yourself with "
     r"vision_analyze using image_url: )(?P=location)(?= instead of asking ))?")

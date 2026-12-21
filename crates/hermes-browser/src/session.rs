@@ -913,34 +913,52 @@ fn malformed_url_continuation_end(
     looks_like_malformed_url_continuation(continuation).then_some(continuation_end)
 }
 
+/// Whether a whitespace- or delimiter-split token continues a preceding bare
+/// `http(s)://` authority that lost its host, path, query, or fragment.
+///
+/// A leading `@` marks userinfo split from its host and always continues into
+/// a host-like authority: both `@localhost` and `@localhost?code=...` rejoin
+/// the damaged URL so the userinfo, query, and fragment are stripped with it.
+/// Without the `@`, the token must look unambiguously host-like: a bracketed
+/// host literal, a dotted or `host:port` authority, or a single-label host
+/// carrying a path with query or fragment markers, or a query or fragment with
+/// content (`host?code=abc`, `host#frag`). A trailing prose question mark with
+/// nothing after it (`why?`) never joins.
 fn looks_like_malformed_url_continuation(token: &str) -> bool {
-    let bytes = token.as_bytes();
-    let Some(&first) = bytes.first() else {
+    let (has_at_prefix, body) = match token.strip_prefix('@') {
+        Some(body) => (true, body),
+        None => (false, token),
+    };
+    let Some(&first) = body.as_bytes().first() else {
         return false;
     };
-    if http_scheme_prefix_len(bytes).is_some()
-        || !(first.is_ascii_alphanumeric() || matches!(first, b'[' | b'@'))
-    {
+    if !(first.is_ascii_alphanumeric() || first == b'[') {
         return false;
     }
-    let Some(segment_end) = token.find(['/', '?', '#']) else {
+    if !has_at_prefix && http_scheme_prefix_len(body.as_bytes()).is_some() {
         return false;
-    };
-    let authority = token.get(..segment_end).unwrap_or("");
-    let host = authority.strip_prefix('@').unwrap_or(authority);
-    if host.starts_with('[') {
+    }
+    let segment_end = body.find(['/', '?', '#']);
+    let authority = body.get(..segment_end.unwrap_or(body.len())).unwrap_or("");
+    if has_at_prefix {
+        return !authority.is_empty();
+    }
+    if segment_end.is_none() {
+        return false;
+    }
+    if first == b'[' || authority.contains('.') {
         return true;
     }
-    if host.contains('.') {
-        return true;
-    }
-    if host
+    if authority
         .rsplit_once(':')
         .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
     {
         return true;
     }
-    token.contains('/') && (token.contains('?') || token.contains('#'))
+    (token.contains('/') && (token.contains('?') || token.contains('#')))
+        || token
+            .find(['?', '#'])
+            .is_some_and(|delim| token.get(delim + 1..).is_some_and(|rest| !rest.is_empty()))
 }
 
 /// Split trailing sentence/enclosing punctuation from a URL token while keeping
@@ -1524,10 +1542,24 @@ mod tests {
             .unwrap();
 
         for raw in [
+            // Whitespace (LF, CRLF, NBSP) and stray quotes, angle brackets, and
+            // backticks split the userinfo from its authority.
             "Malformed https://alice:s3cr3t@bad\nhost:99999/cb?code=one-time-secret#frag tail",
             "Malformed https://alice:s3cr3t@bad\r\nhost:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad\u{00a0}host:99999/cb?code=one-time-secret#frag tail",
             "Malformed https://alice:s3cr3t@bad\"host:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad'host:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad<host:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad>host:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad`host:99999/cb?code=one-time-secret#frag tail",
+            // Split userinfo rejoins dotted and single-label hosts alike, with
+            // or without a path, query, or fragment.
             "Malformed https://alice:s3cr3t\n@host.example/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t\n@localhost?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t\n@localhost tail",
+            // A single-label host without an `@` still continues when it
+            // carries a query or fragment without a slash.
+            "Malformed https://alice:s3cr3t@bad\nhost?code=one-time-secret#frag tail",
         ] {
             sessions
                 .set_title("one", "main", Some(raw.to_owned()))
@@ -1577,6 +1609,50 @@ mod tests {
                 assert!(value.starts_with("Malformed "), "{value:?}");
                 assert!(value.ends_with(" tail"), "{value:?}");
             }
+        }
+
+        // A bare valid URL followed by an ordinary prose question keeps the
+        // question intact: the trailing `?` with nothing after it never looks
+        // like a continuation.
+        let prose = "See https://example.test why?";
+        sessions
+            .set_title("one", "main", Some(prose.to_owned()))
+            .await
+            .unwrap();
+        sessions
+            .set_dialog(
+                "one",
+                "main",
+                DialogState {
+                    open: true,
+                    kind: Some("alert".to_owned()),
+                    message: Some(prose.to_owned()),
+                    default_prompt: Some(prose.to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        let info = sessions.info("one", "main").await.unwrap();
+        let expected = "See https://example.test/ why?";
+        for value in [
+            info.last_title.as_deref().unwrap(),
+            info.dialog.message.as_deref().unwrap(),
+            info.dialog.default_prompt.as_deref().unwrap(),
+        ] {
+            assert_eq!(value, expected);
+        }
+
+        let mut crafted = info.clone();
+        crafted.last_title = Some(prose.to_owned());
+        crafted.dialog.message = Some(prose.to_owned());
+        crafted.dialog.default_prompt = Some(prose.to_owned());
+        let serialized = serde_json::to_value(&crafted).unwrap();
+        for value in [
+            serialized["last_title"].as_str().unwrap(),
+            serialized["dialog"]["message"].as_str().unwrap(),
+            serialized["dialog"]["default_prompt"].as_str().unwrap(),
+        ] {
+            assert_eq!(value, expected);
         }
     }
 

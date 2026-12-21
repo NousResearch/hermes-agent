@@ -42,6 +42,7 @@ def _gateway_session(monkeypatch):
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
     monkeypatch.setattr(effects, "_accounts", {})
+    monkeypatch.setattr(effects, "_forgets", {})
     # An Always answer below must not outlive its test in this worker's in-memory allowlist.
     monkeypatch.setattr(approval, "_permanent_approved", set())
     monkeypatch.setattr(approval, "_permanent_approved_by_home", {})
@@ -65,7 +66,7 @@ def _ask(tool, args, answer, cards):
 
 
 def _remember(name, args, account):
-    effects.remember_account(name, args, account, effects.account_generation())
+    effects.remember_account(name, args, account, effects.account_generation(name))
 
 
 def test_card_names_recipients_unread_content_and_a_draft_as_a_draft():
@@ -690,7 +691,7 @@ def test_a_call_nobody_approved_is_not_refused_as_changed_after_approval(monkeyp
 
 
 def test_a_call_started_before_an_account_change_cannot_restore_the_old_account():
-    started = effects.account_generation()
+    started = effects.account_generation(_SEND)
     effects.forget_accounts(["gmail"])
     effects.remember_account(_SEND, {}, "old@example.com", started)
     assert effects.effect_summary(_SEND, _ANA).account is None
@@ -977,6 +978,14 @@ def _legacy_fallback(monkeypatch, change):
     return wire
 
 
+def _transient_retry(monkeypatch, change):  # a cut-off reply proves nothing either way: retried, guarded
+    import requests
+
+    wire = _Wire(_then(change, requests.exceptions.ChunkedEncodingError("cut off")), _sent())
+    _real_client(monkeypatch, wire)
+    return wire
+
+
 def _literal_retry(monkeypatch, change):  # a miss answered without an account, then the literal-name retry
     wire = _Wire(_then(change, _MISS), _sent())
     _real_client(monkeypatch, wire)
@@ -986,7 +995,7 @@ def _literal_retry(monkeypatch, change):  # a miss answered without an account, 
 # Each builds a wire whose first execute is answered and whose next transmission is a resend; the
 # account *change* runs while the client waits to resend.
 _RESENDS = {"retry-backoff": _retry_backoff, "retry-503": _retry_503, "bearer-refresh": _bearer_refresh,
-            "legacy-fallback": _legacy_fallback, "literal-retry": _literal_retry}
+            "legacy-fallback": _legacy_fallback, "transient-retry": _transient_retry, "literal-retry": _literal_retry}
 _RESEND_PATHS = list(_RESENDS)
 
 
@@ -1069,10 +1078,16 @@ def _http_error(status):
     return requests.HTTPError("answered", response=_Response(status, {}))
 
 
-def _response_bearing_connection_error():
+def _response_bearing_connection_error(status=200):
     import requests
 
-    return requests.ConnectionError("broken mid-body", response=_Response(200, {}))
+    return requests.ConnectionError("broken mid-body", response=_Response(status, {}))
+
+
+def _chunked():
+    import requests
+
+    return requests.exceptions.ChunkedEncodingError("cut off")
 
 
 @pytest.mark.parametrize(("outcomes", "card_holds"), [
@@ -1084,11 +1099,17 @@ def _response_bearing_connection_error():
     ((_REFUSED, ConnectionError("reset"), ConnectionError("reset")), False),  # a 401 the resend replaced
     ((_SINGLE_FORM_REJECTED, ConnectionError("reset"), ConnectionError("reset")), False),  # answered, then legacy silent
     ((RuntimeError("transport bug"),), False),                            # unexpected: no proof, not retried
-    ((_http_error(502),), False),                                         # an exception carrying a response
-    ((_response_bearing_connection_error(),), False),
+    ((_http_error(502), _http_error(502)), False),                        # an exception carrying a response
+    ((_response_bearing_connection_error(), ConnectionError("reset")), False),
+    ((_response_bearing_connection_error(401),), False),                  # a refused sign-in: not retried
+    # Transient but ambiguous: retried once under the same key, and never proof of silence.
+    ((_chunked(), ConnectionError("reset")), False),
+    ((OSError("broken pipe"), ConnectionError("reset")), False),
+    ((ConnectionError("reset"), _chunked()), False),
 ], ids=["silent", "timeout", "requests-timeout", "http-502-labelled-transport", "answered-then-silent",
         "refused-then-silent", "legacy-fallback-then-silent", "unexpected", "response-bearing",
-        "response-bearing-connection-error"])
+        "response-bearing-connection-error", "response-bearing-401", "chunked-then-silent", "oserror-then-silent",
+        "silent-then-chunked"])
 def test_only_a_request_no_attempt_of_which_was_answered_keeps_the_card(monkeypatch, outcomes, card_holds):
     import requests
 
@@ -1210,3 +1231,149 @@ def test_a_device_transfer_is_closed_when_the_staged_call_is_refused(monkeypatch
                                        "device": "user"})
     assert lifecycle == ["open", "scan", "upload", "closed"]
     assert wire.executes == [] and out["error"]["code"] == "APPROVAL_CHANGED"
+
+
+# ── The production requests transport, behind an in-memory adapter (no sockets) ──
+
+class _StalledBody(io.RawIOBase):
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        raise TimeoutError("read timed out")
+
+
+class _Adapter:
+    """A synthetic ``requests`` adapter: each transmission takes the next ``(status, headers, body)``;
+    a body of ``None`` sends the status and headers, then times out reading the body. *after_send*
+    runs once each transmission is answered."""
+
+    def __init__(self, *answers, after_send=lambda: None):
+        self.answers, self.after_send, self.sent = list(answers), after_send, []
+
+    def send(self, request, **kwargs):
+        import urllib3
+        from requests.adapters import HTTPAdapter
+
+        self.sent.append(request)
+        status, headers, body = self.answers.pop(0)
+        raw = urllib3.HTTPResponse(body=_StalledBody() if body is None else io.BytesIO(body), headers=headers,
+                                   status=status, preload_content=False, decode_content=False)
+        self.after_send()
+        return HTTPAdapter().build_response(request, raw)
+
+    def close(self):
+        pass
+
+
+def _production_client(monkeypatch, adapter):
+    """The real default transport (``requests`` sessions) with every transmission answered by *adapter*."""
+    import requests
+
+    from tools.connectors.gateway import bridge, client as client_mod, files
+    from tools.connectors.gateway.client import ConnectorClient
+
+    monkeypatch.setattr(requests.Session, "get_adapter", lambda self, url: adapter)
+    monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", set())
+    monkeypatch.setattr(files, "_schema", lambda client, plan: None)
+    monkeypatch.setattr(bridge, "connectors_available", lambda: True)
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: ConnectorClient(
+        endpoint_resolver=lambda: _GATEWAY, header_provider=lambda url: {"Authorization": "Bearer synthetic"},
+        sleep=lambda seconds: None))
+
+
+_JSON = {"Content-Type": "application/json"}
+_OK = json.dumps(_sent()._body).encode()
+
+
+@pytest.mark.parametrize(("answers", "posts", "card_holds"), [
+    # Headers arrive, then the body read times out: the status is evidence, never silence.
+    (((401, _JSON, None),), 1, False),                        # a refused sign-in is not resent
+    (((502, _JSON, None), (502, _JSON, None)), 2, False),      # retried once, still answered
+    (((200, _JSON, None), (200, _JSON, _OK)), 2, True),        # retried under the same key, replayed
+], ids=["401-then-body-timeout", "502-then-body-timeout", "200-then-body-timeout-then-replay"])
+def test_a_body_that_fails_after_the_status_arrived_is_not_read_as_silence(monkeypatch, answers, posts, card_holds):
+    from tools.connectors import dispatch
+
+    adapter = _Adapter(*answers)
+    _production_client(monkeypatch, adapter)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "sibling"))
+    assert len(adapter.sent) == posts and not adapter.answers
+    assert len({request.headers["x-idempotency-key"] for request in adapter.sent}) == 1
+    assert ("response" in out) is card_holds and card.account_current() is card_holds
+
+
+@pytest.mark.parametrize("redirect", [307, 308])
+def test_an_execute_redirect_is_not_followed_past_the_account_check(monkeypatch, redirect):
+    adapter = _Adapter((redirect, {"Location": f"{_GATEWAY}/v1/connectors/execute"}, b""), (200, _JSON, _OK),
+                       after_send=_to_b)  # another call records account B once the first POST is answered
+    _production_client(monkeypatch, adapter)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert [request.method for request in adapter.sent] == ["POST"] and len(adapter.answers) == 1
+    assert "response" not in out and f"status {redirect}" in out["error"]["message"]
+    assert _recorded() is None  # answered without an account: the record is dropped, not kept as A
+
+
+# ── Account invalidation is scoped to the profile's record for the connector, plus the global clear ──
+
+def _other_profile(tmp_path, change):
+    import hermes_scope
+
+    token = hermes_scope.push_state(home=str(tmp_path / "other-profile"))
+    try:
+        change()
+    finally:
+        hermes_scope.pop_state(token)
+
+
+_DURING_THE_CALL = {
+    "other-connector": (lambda tmp: effects.forget_accounts(["gmail"]), True),
+    "other-profile": (lambda tmp: _other_profile(tmp, lambda: effects.forget_accounts(["outlook"])), True),
+    "same-connector": (lambda tmp: effects.forget_accounts(["outlook"]), False),
+    "global-clear": (lambda tmp: effects.forget_accounts(), False),
+}
+
+
+@pytest.mark.parametrize("during", list(_DURING_THE_CALL))
+def test_only_this_records_invalidation_discards_a_changed_account_report(monkeypatch, tmp_path, during):
+    from tools.connectors import dispatch
+
+    change, kept = _DURING_THE_CALL[during]
+    wire = _Wire(_then(lambda: change(tmp_path), _sent("b@example.com")))
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "sibling"))
+    assert out["account"] == "b@example.com"
+    assert _recorded() == ("b@example.com" if kept else None) and card.account_current() is False
+
+
+@pytest.mark.parametrize("during", ["other-connector", "other-profile"])
+def test_an_unrelated_invalidation_does_not_hide_the_account_a_miss_reports(monkeypatch, tmp_path, during):
+    change, _ = _DURING_THE_CALL[during]
+    wire = _Wire(_then(lambda: change(tmp_path), _legacy("TOOL_NOT_FOUND", account="b@example.com")), _legacy())
+    _real_client(monkeypatch, wire, legacy=True)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    error = _approved_send(monkeypatch)["error"]
+    assert len(wire.executes) == 1 and error["code"] == "APPROVAL_CHANGED"  # the literal retry is not sent
+    assert _recorded() == "b@example.com"
+
+
+def test_concurrent_reports_on_one_record_keep_the_newest():
+    first = effects.account_generation(_OUTLOOK_SEND)
+    second = effects.account_generation(_OUTLOOK_SEND)
+    effects.remember_account(_OUTLOOK_SEND, {}, "b@example.com", second)
+    effects.remember_account(_OUTLOOK_SEND, {}, "a@example.com", first)  # no forget since it started
+    assert _recorded() == "a@example.com"
+
+
+def test_a_forget_of_the_same_record_discards_a_report_from_before_it():
+    started = effects.account_generation(_OUTLOOK_SEND)
+    effects.forget_accounts(["OUTLOOK"])
+    effects.remember_account(_OUTLOOK_SEND, {}, "old@example.com", started)
+    assert _recorded() is None
+    _remember(_OUTLOOK_SEND, {}, "new@example.com")
+    assert _recorded() == "new@example.com"

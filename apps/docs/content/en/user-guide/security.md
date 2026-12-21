@@ -345,7 +345,8 @@ reconnecting, renaming or removing an account clears the account the cards name 
 reports it. Hermes compares the account it has recorded for the app with the one the card named when
 your answer arrives and again before every request that would send the call (after any attachments
 are staged, and before each retry, including one under the tool's literal name); if the record changed,
-the call is not run. Attachments staged before that check may already be in the gateway's file storage.
+the call is not run. A redirect from the gateway is not followed, so it cannot resend the call past
+that check. Attachments staged before that check may already be in the gateway's file storage.
 This checks Hermes's own record, not the app: a change Hermes has not been told about, or one made
 after the call is sent, is not caught.
 A plugin that changes who a call reaches after you approved it (its recipients, or the

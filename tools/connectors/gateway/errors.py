@@ -48,7 +48,8 @@ class GatewayAuthError(ToolGatewayError):
 
 class GatewayNoResponse(ToolGatewayError):
     """No HTTP response arrived on any attempt of the request: each failure was a connection or timeout
-    error carrying no response. Any other transport exception is a plain :class:`ToolGatewayError`.
+    error carrying no response. Any other transport failure, including a transient one the client
+    retried (a cut-off body, a ``ChunkedEncodingError``), is a plain :class:`ToolGatewayError`.
 
     Raised by the client, never by :func:`parse_gateway_error`: an answered error whose body carries
     ``TRANSPORT_ERROR`` is a plain :class:`ToolGatewayError` with a status, not this."""

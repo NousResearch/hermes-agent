@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
   getProfileRoutes: (profiles, connectionId) =>
     ipcRenderer.invoke('hermes:plugin-profile-routes', profiles, connectionId),
+  relayOwnerId: () => ipcRenderer.invoke('hermes:relay-owner-id'),
   revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
     ipcRenderer.invoke('hermes:connection:revalidate', opts),
   getGatewayWsUrl: (profile, options) =>
@@ -73,6 +74,15 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getPluginWsUrl: payload => ipcRenderer.invoke('hermes:plugin:ws-url', payload),
   // Union agent roster across every registered connection.
   getAgentRoster: () => ipcRenderer.invoke('hermes:agents:roster'),
+  // Main → renderer: a source the last enumeration deferred can now be enumerated (a cold-start
+  // Hermes Cloud listing resolved and named the machine awake), so a mounted roster re-pulls now
+  // instead of waiting for a window focus. Carries no payload: nothing in the registry changed.
+  onAgentRosterChanged: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('hermes:agents:roster-changed', listener)
+
+    return () => ipcRenderer.removeListener('hermes:agents:roster-changed', listener)
+  },
   openSessionWindow: (sessionId, opts) => ipcRenderer.invoke('hermes:window:openSession', sessionId, opts),
   openSessionInTerminal: (sessionId, opts) => ipcRenderer.invoke('hermes:window:openInTerminal', sessionId, opts),
   openWindow: (options?: DesktopProfileRoute) => ipcRenderer.invoke('hermes:window:openInstance', options),
@@ -625,7 +635,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
     setMode: (agent, mode) => ipcRenderer.invoke('hermes:user-device:set-mode', agent, mode),
     forgetAgent: (agent, renamedTo) => ipcRenderer.invoke('hermes:user-device:forget-agent', agent, renamedTo),
-    authorize: (params, agent) => ipcRenderer.invoke('hermes:user-device:authorize', params, agent),
+    authorize: (params, agent, consented) =>
+      ipcRenderer.invoke('hermes:user-device:authorize', params, agent, consented === true),
     exec: (params, agent) => ipcRenderer.invoke('hermes:user-device:exec', params, agent),
     cancel: (params, agent) => ipcRenderer.invoke('hermes:user-device:cancel', params, agent),
     release: (params, agent) => ipcRenderer.invoke('hermes:user-device:release', params, agent),

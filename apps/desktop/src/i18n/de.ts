@@ -698,7 +698,7 @@ export const deOverrides = {
       'composer.reasoningDown': 'Reasoning-Stufe senken',
       'view.toggleSidebar': 'Session-Sidebar umschalten',
       'view.cycleSidebarGrouping': 'Session-Gruppierung wechseln',
-      'view.toggleRightSidebar': 'Dateibrowser umschalten',
+      'view.toggleRightSidebar': 'Rechte Seitenleiste umschalten',
       'view.toggleReview': 'Review-Bereich umschalten',
       'view.toggleStatusbar': 'Statusleiste umschalten',
       'view.toggleTabStrip': 'Tabs umschalten',
@@ -1045,7 +1045,7 @@ export const deOverrides = {
         lockedDesc:
           'Erkannt. Der Agent bittet Sie, ihn zu entsperren, wenn er einen Login braucht – oder entsperren Sie ihn jetzt.',
         unlockedDesc:
-          'Für diese Session entsperrt. Sperrt automatisch nach 30 Minuten Inaktivität oder wenn Hermes geschlossen wird.',
+          'Bleibt entsperrt, bis Sie „Sperren“ wählen oder Hermes beendet wird. So behalten geplante Aufgaben und Chats Zugriff. Interaktive 1Password-Sitzungen können früher ablaufen.',
         statusLocked: 'Gesperrt',
         statusNotDetected: 'Nicht erkannt',
         statusOff: 'Aus',
@@ -1345,6 +1345,7 @@ export const deOverrides = {
         autoTts: 'Antworten vorlesen',
         voiceChatMode: 'Anrufart',
         gptLive: {
+          model: 'GPT-Live-Modell',
           voice: 'GPT-Live-Stimme',
           instructions: 'GPT-Live-Persona'
         },
@@ -1547,8 +1548,10 @@ export const deOverrides = {
         conciseResponses: 'Bittet um wenige kurze, sprechbare Sätze (keine Tabellen oder Codeblöcke), wenn die Antwort vorgelesen wird. Ausschalten, um Diktat wie getippte Eingabe zu behandeln.',
         autoTts: 'Assistentenantworten automatisch vorlesen.',
         voiceChatMode:
-          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1.1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können.',
+          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können.',
         gptLive: {
+          model:
+            'OpenAI-Live-Sprachmodell. Leer lassen, um mit Nous-Guthaben gpt-live-1.2 und mit einem OpenAI-API-Schlüssel gpt-live-1.1 zu nutzen; eine ChatGPT-Anmeldung nutzt immer ihr eigenes Modell. gpt-live-1 ist veraltet.',
           voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
           instructions:
             'Zusätzliche Sätze für die Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.'
@@ -2038,6 +2041,7 @@ export const deOverrides = {
         'Hermes ist auf dem Remote-Host nicht installiert. Installieren Sie es dort (curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh) oder legen Sie den Hermes-Pfad fest.',
       sshErrPlatform:
         'Nicht unterstützte Remote-Plattform. Der Desktop-SSH-Modus von Hermes unterstützt Linux-, macOS- und Windows-Remote-Hosts.',
+      sshRetryPaused: (seconds: number) => `Erneuter Versuch für ${seconds} Sek. pausiert.`,
       sshErrTimeout: 'SSH-Verbindung ist ausgelaufen. Der Host ist möglicherweise nicht erreichbar oder schläft.',
       sshErrUpdateRequired: 'Aktualisieren Sie Hermes auf dem Remote-Host, bevor Sie sich mit Desktop-SSH verbinden.',
       sshErrInteractiveAuth:
@@ -2500,9 +2504,30 @@ export const deOverrides = {
       clearDirFailed: 'Standardordner konnte nicht geleert werden'
     },
     backup: {
-      restoreUnknown:
-        'Es ist unklar, ob die Wiederherstellung abgeschlossen ist. Der Agent bleibt reserviert. „Erneut prüfen“ ruft nur den Status ab und startet die Wiederherstellung nicht neu.',
       sourceChanged: 'Die Quelladresse hat sich geändert oder konnte nicht geprüft werden. Beginne von vorn, um die Quelle vor der Übertragung zu bestätigen.',
+      allowAccessTitle: 'Zugriff auf deine Hermes-Cloud-Maschinen erlauben',
+      allowAccessHelp: 'Du bist bei Nous Portal angemeldet. Erlaube diesem Hermes einmal, deine Hermes-Cloud-Maschinen zu öffnen, dann erscheinen sie hier.',
+      allowAccess: 'Zugriff auf deine Hermes-Cloud-Maschinen erlauben',
+      machinesNotListed: 'Deine Cloud-Maschinen konnten noch nicht aufgelistet werden.',
+      newAgentTitle: 'Neue Cloud-Maschine',
+      pitchTitle: 'Warum zu Hermes Cloud wechseln?',
+      pitchPoints: [
+        'Immer an: Deine Agenten arbeiten, antworten und führen Routinen aus, auch wenn dieser Computer schläft oder aus ist.',
+        'Nahtlos in der Mobile-App: Chatte mit denselben Agenten samt Verlauf auf deinem Handy.',
+        'Überall dieselben Agenten: Desktop, Web und Mobil sprechen mit einem Ort.',
+        'Dein Computer bleibt, wie er ist: Das kopiert deine Agenten, es nimmt sie nicht weg.'
+      ],
+      agentsTitle: 'Zu kopierende Agenten',
+      collision: (cloud, name) => `${cloud} hat bereits einen Agenten namens ${name}. Wähle einen neuen Namen für diesen.`,
+      invalidName: 'Verwende Kleinbuchstaben, Ziffern, - und _ (nicht „default“).',
+      duplicateName: 'Ein anderer Agent hier bekommt bereits diesen Namen.',
+      renameLabel: agent => `Neuer Name für ${agent}`,
+      copyAgents: (count, cloud) => `${count} ${count === 1 ? 'Agenten' : 'Agenten'} nach ${cloud} kopieren`,
+      doneAgents: (count, cloud) =>
+        `${count} ${count === 1 ? 'Agent ist' : 'Agenten sind'} jetzt auf ${cloud}, neben den bereits vorhandenen.`,
+      signInsAgain: (providers, cloud) =>
+        `Melde dich auf ${cloud} erneut bei ${providers} an: Anmeldungen verlassen diesen Computer nie.`,
+      notAdded: (name, error) => `Nicht hinzugefügt: ${name}. ${error}`,
       unavailableHere:
         'Für diesen Agenten nicht verfügbar: Seine Einstellungen liegen in einer Remote-Konfiguration statt in einer Einstellungsdatei auf seinem Rechner, und Sicherung und Übertragung kopieren diese Datei.'
     },
@@ -4043,8 +4068,6 @@ export const deOverrides = {
       statusNeedsInput: 'Eingabe nötig',
       statusDelegatingSimple: count => `${count} aktiv`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'Subagent' : 'Subagenten'}`,
-      statusBackgroundSimple: 'Läuft',
-      statusBackgroundAdvanced: 'Hintergrundjob',
       popoverWorkingSimple: count => `Antwort wird geschrieben · ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'} aktiv`,
       popoverWorkingAdvanced: count => `Antwort wird geschrieben · ${count} ${count === 1 ? 'Subagent' : 'Subagenten'} aktiv`,
       popoverDelegatingSimple: count => `Wird abgeschlossen · noch ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'}`,
@@ -4306,6 +4329,15 @@ export const deOverrides = {
     queueResume: 'Fortsetzen',
     queueResumeTip: 'Durch Stopp pausiert — fortsetzen, um die eingereihten Turns zu senden',
     queueLostNote: 'Turn beim Neustart verloren',
+    workerChecking: 'Vorheriger Lauf wird überprüft',
+    workerPaused: 'Chat pausiert. Der vorherige Lauf ist möglicherweise noch aktiv.',
+    workerStillPaused: 'Weiterhin pausiert. Der vorherige Lauf ist möglicherweise noch aktiv.',
+    workerCheckAgain: 'Erneut prüfen',
+    workerInspect: 'Fortschritt ansehen',
+    workerLeavePaused: 'Pausiert lassen',
+    workerCheckFailed: 'Prüfung fehlgeschlagen. Dieser Chat bleibt pausiert.',
+    workerNoProgress: 'Noch kein Fortschritt gespeichert.',
+    workerReadFailed: 'Gespeicherter Fortschritt konnte nicht geladen werden.',
     restoreImageDraft: 'Bildentwurf wiederherstellen',
     queueCancelFailed: 'Der wartende Zug konnte nicht entfernt werden',
     queueLostDiscard: 'Verwerfen',
@@ -4386,6 +4418,9 @@ export const deOverrides = {
       goalDoneTurns: turns => `${turns} Runde${turns === 1 ? '' : 'n'}`,
       goalTurn: turn => `Runde ${turn}`,
       goalActions: 'Ziel-Aktionen',
+      copyGoal: 'Ziel kopieren',
+      editGoal: 'Ziel bearbeiten',
+      stopGoal: 'Ziel stoppen',
       viewDetails: 'Details ansehen',
       addCriterion: 'Kriterium hinzufügen',
       addCriterionDialogTitle: 'Kriterium hinzufügen',
@@ -5277,6 +5312,7 @@ export const deOverrides = {
     zoneMenuLabel: title => `Zonenoptionen für ${title}`,
     lastTabKeptTitle: 'Letzter Tab bleibt',
     resizePanes: 'Bereiche anpassen',
+    closePane: 'Bereich schließen und Tabs behalten',
     lastTabKeptBody:
       'Diese Zone braucht mindestens einen sichtbaren Tab. Zeigen Sie zuerst einen anderen Tab an oder klappen Sie die ganze Seitenleiste ein.',
     toggleStripTab: title => `${title}-Tab umschalten`,
@@ -5379,6 +5415,11 @@ export const deOverrides = {
       moreActions: 'Weitere Aktionen',
       branchNewChat: 'In neuem Chat abzweigen',
       react: 'Reagieren',
+      reply: 'Antworten',
+      replyingTo: author => `Antwort an ${author}`,
+      replyTargetUser: 'Du',
+      replyTargetAgent: 'Hermes',
+      cancelReply: 'Antwort abbrechen',
       dismissError: 'Fehler schließen',
       responseContinuing: 'Wird fortgesetzt…',
       responseStopped: 'Antwort gestoppt',
@@ -5955,6 +5996,7 @@ export const deOverrides = {
     sttCheckFailed: 'Konnte nicht prüfen, ob Sprach-zu-Text für diesen Agenten aktiviert ist. Versuche es erneut.',
     stopFailed: 'Stopp fehlgeschlagen',
     stopRetry: 'Erneut versuchen',
+    stopHoldNotStored: 'Gestoppt, aber die Pause der Warteschlange konnte nicht gespeichert werden: Ein Neustart von Hermes würde die wartenden Nachrichten ausführen.',
     regenerateFailed: 'Regenerieren fehlgeschlagen',
     editFailed: 'Bearbeiten fehlgeschlagen',
     editTurnUnavailable: 'Dieser Turn ist nicht mehr in der Server-Historie (er wurde möglicherweise komprimiert).',
@@ -5964,6 +6006,10 @@ export const deOverrides = {
       'Noch kein verbundenes Backend beansprucht diesen älteren Chat, also wurde er als schreibgeschütztes Transkript geöffnet. Seine Historie ist intakt; Senden ist deaktiviert, bis ein Backend ihn beansprucht.',
     readOnlyTranscriptSendBlocked:
       'Dieser Chat ist als schreibgeschütztes Transkript geöffnet — Senden ist deaktiviert.',
+    machineUnreachable: machine => (machine ? `${machine} ist nicht erreichbar` : 'Rechner nicht erreichbar'),
+    chatUpdatesPaused: 'Aktualisierungen und Versand pausiert',
+    chatReconnecting: 'Chat wird neu verbunden…',
+    sessionReconnectFailed: 'Diese Session konnte nicht neu verbunden werden',
     resumeStrandedTitle: 'Diese Session konnte nicht geladen werden',
     resumeStrandedBody:
       'Die Verbindung zu dieser Session ist fehlgeschlagen, und automatische Wiederholungen wurden eingestellt. Prüfen Sie, ob das Gateway läuft, und versuchen Sie es erneut.',

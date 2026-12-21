@@ -71,6 +71,23 @@ def test_a_store_write_that_finds_the_disk_full_releases_the_reserve(reserve, ca
     assert "emergency reserve" in caplog.text and "worktree prune --emergency" in caplog.text
 
 
+
+@pytest.mark.parametrize("reader", ["schema_version_of", "table_names_of"])
+def test_inspecting_another_file_keeps_the_current_roots_reserve(reserve, tmp_path, monkeypatch, reader):
+    from persistence import DiskFull
+    from persistence_assembly import open_store_admin
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    ensure_reserve(1)
+    path = tmp_path / "state.db"
+    admin = open_store_admin(path, provider="sqlite")
+    monkeypatch.setattr(sqlite3, "connect", full)
+    with pytest.raises(DiskFull):
+        getattr(admin, reader)(path, timeout_s=1)
+    assert reserve.exists()
+
 def test_gateway_housekeeping_arms_the_reserve_at_the_root_profiles_configured_size(reserve):
     from gateway.run_housekeeping_disk import tend_reserve
     from hermes_cli.resource_limits import configured_disk_reserve_mb

@@ -5,11 +5,20 @@ from types import SimpleNamespace
 import pytest
 
 from gateway import user_device_bridge as bridge
+from gateway.config import Platform
 from gateway.run_turn_runner import TurnRunner
+from gateway.session import SessionSource
 from tests.gateway.test_agent_cache import _make_runner
 from tests.gateway.test_user_device_bridge import _descriptor
 from tools.user_device.binding import route_for_task
 from tools.user_device.descriptor import current_build_device
+
+
+def _local_owner(tmp_path):
+    return SimpleNamespace(
+        profile_id=str(tmp_path),
+        sessions={"chat": SimpleNamespace(source=SessionSource(platform=Platform.LOCAL, chat_id="local-chat", user_id="op"))},
+    )
 
 
 def _turn(owner):
@@ -45,7 +54,7 @@ def _build_with(turn, during_build):
 def test_another_computer_attaching_during_the_build_gets_none_of_this_turn(
     tmp_path, initial_device
 ):
-    owner = SimpleNamespace(profile_id=str(tmp_path), sessions={})
+    owner = _local_owner(tmp_path)
     first, second = SimpleNamespace(), SimpleNamespace()
     descriptor = _descriptor(tmp_path, tmp_path)
     bridge.declare(first, descriptor)
@@ -72,7 +81,7 @@ def test_another_computer_attaching_during_the_build_gets_none_of_this_turn(
 
 
 def test_the_same_computer_reconnecting_during_the_build_stays_live(tmp_path):
-    owner = SimpleNamespace(profile_id=str(tmp_path), sessions={})
+    owner = _local_owner(tmp_path)
     first, reconnected = SimpleNamespace(), SimpleNamespace()
     descriptor = _descriptor(tmp_path, tmp_path)
     bridge.declare(first, descriptor)

@@ -567,6 +567,10 @@ def _collect_handoff_failures(
     remaining_pids = [pid for pid in inspection.running_gateway_pids if pid not in stopped_pids]
     if remaining_pids:
         failures.append(f"could not stop source gateway PID(s): {', '.join(str(p) for p in remaining_pids)}")
+    remaining_dashboards = [pid for pid in inspection.running_dashboard_pids if pid not in stopped_pids]
+    if remaining_dashboards:
+        failures.append("could not stop the previous install's dashboard (PID "
+                        f"{', '.join(str(p) for p in remaining_dashboards)}); close it and reopen Hermes")
     if re_register_service and len(reregistered) < len(services_to_reregister):
         failures.append("could not re-register bundled gateway service")
     failures.extend(clear_failures)

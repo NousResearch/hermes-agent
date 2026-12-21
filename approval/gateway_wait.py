@@ -44,10 +44,7 @@ class _ApprovalEntry:
         self.text_deny_only = False
         # Who may answer (gateway.approval_actor): the turn's actor, approvers and admins. Kept off
         # ``data`` so the prompt and replay payloads sent to clients stay exactly what was raised.
-        self.authority = _ctx.prompt_authority()
-        # Pin the exec-specific policy with the request, not a later config reload.
-        if _ctx._get_approval_config().get("approvers_only") is True:
-            self.authority["approvers_only"] = True
+        self.authority = _ctx.exec_prompt_authority()
         # Surface hook run once when the wait ends by ANY path (answer, timeout, interrupt, /approve from
         # another client): the tui_gateway withdraws its open server→client request through it.
         self.settle = None
@@ -170,7 +167,7 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
 
 
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
-                            identity: str | None = None) -> dict:
+                            identity: str | None = None, coalesce: bool = True) -> dict:
     """Enqueue *approval_data*, notify the user, and block until resolved or timed
     out. Shared by the terminal command guard, the execute_code guard, the plugin
     escalation gate, and MCP elicitation. Returns ``{"resolved", "choice",
@@ -182,7 +179,11 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     displayed ``command`` — and pattern-key set) are coalesced: parallel tool calls would
     otherwise fire N identical prompts the user must /approve N times while the agent sits wedged. Followers adopt
     the leader's ``session``/``always``/``deny``/timeout; a ``once`` covers only
-    the leader, so the followers fall through to ONE fresh prompt they coalesce on."""
+    the leader, so the followers fall through to ONE fresh prompt they coalesce on.
+
+    ``coalesce=False`` keeps this request its own prompt: a once-only action (a connector send the
+    card could not fully name) is consent for this one call, so neither a parallel call nor any
+    answer to another prompt may decide it."""
     from approval import gate as _approval
     from agent.terminal_approval_batch import approval_published, preparing_terminal_approval, register_prepared_approval
 
@@ -203,6 +204,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     if identity is not None:
         # Two commands that render alike after redaction must not share one session/always answer.
         entry.identity = _identity_digest(identity)
+    if not coalesce:
+        # Unique per request: no follower can join it, and it joins no leader.
+        entry.identity = _identity_digest(f"uncoalesced:{entry.data['request_id']}")
     entry.owner = owner
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.
@@ -250,6 +254,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                 # Coalesced followers block on this event: wake them with the leader's outcome rather than
                 # leaving them waiting their own full timeout on a prompt that no longer exists.
                 entry.expired = state == "timeout"
+                if entry.expired:
+                    from approval.expired_rules import record_expired
+                    record_expired(session_key, entry.data, authority=entry.authority)
                 if state == "notify_failed":
                     entry.cancelled = "the approval prompt could not be delivered"
                 entry.event.set()

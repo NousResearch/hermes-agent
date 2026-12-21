@@ -58,6 +58,8 @@ class CanonicalCreateParams(ProfileParams):
     client_env: dict[str, str] | None = None
     # The creating client's self-declared label, echoed as ``session.info.client``; no policy reads it.
     client: CanonicalClientIdentity | None = None
+    # The client's terminal width, as session.resume takes it: the Hermes-Relay app sends it on every create.
+    cols: int | None = None
 
 
 class CanonicalResumeParams(ProfileParams):
@@ -88,7 +90,22 @@ class CanonicalSessionHandle(Result):
     execution_state: Literal['idle', 'running', 'waiting', 'unknown', 'terminal']
 
 
+class CanonicalInterruptResult(CanonicalSessionHandle):
+    """``session.interrupt``'s handle. ``hold_stored`` is ``false`` only when a Stop's ``hold_queue``
+    held queued input but the owner could not store that hold: the turn is stopped and this owner keeps
+    the queue paused, but an owner restart releases it. Absent otherwise."""
+    hold_stored: bool | None = None
+
+
+class CanonicalDetachedHold(Result):
+    """Epoch seconds and time left on the owner clock. Expiry ends checks, not the hold."""
+    first_detected_at: float
+    check_deadline_at: float
+    remaining_s: float
+
+
 class CanonicalPendingAdmission(AdmissionStatus):
+    detached_hold: CanonicalDetachedHold | None = None
     input_id: str
     text: str
     # The queued-row verbs the owner serves for this row: ``steer`` (``prompt.steer_queued``) and
@@ -119,6 +136,20 @@ class CanonicalPendingPrompt(Result):
     multi_select: bool | None = None
     # Local viewer turns: the seconds the gateway waits before it gives up on this prompt.
     timeout_s: int | None = None
+    # A prompt with a deadline: when it opened and when it ends (epoch seconds), and the seconds left as of
+    # this snapshot, so a reconnecting viewer counts down from the original deadline. Absent from an
+    # owner that predates them.
+    created_at: float | None = None
+    deadline_at: float | None = None
+    remaining_s: float | None = None
+    # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
+    # person's next input. Absent from an owner that predates it.
+    restored: bool | None = None
+    # Approvals: which policy asked and what the chat's and profile's saved choices already cover.
+    why: str | None = None
+    # A connector approval's effect summary (tools/connectors/effects.py::redact_effect), so a resumed
+    # viewer redraws the same card. Absent for every other prompt and from an owner that predates it.
+    effect: dict[str, JsonValue] | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):
@@ -277,15 +308,20 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # titler input only, never model input.
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
+    # Desktop quote-reply target (HADESK-838), committed per admission as display_v1.reply_to.
+    reply_to: dict[str, JsonValue] | None = None
     # Classic CLI per-turn inputs, committed per admission (``cli_turn_v1``): who wrote the turn
     # (memory attribution only), the model-facing text when it differs from the persisted ``text``
     # (voice prefix, model-switch / skills-reload notes) and a one-turn ``/model --once`` override.
     turn_author: CanonicalTurnAuthor | None = None
     api_text: str | None = None
+    goal_resume: str | None = None
     model_override: CanonicalModelOverride | None = None
     # The submitter answers the clarify tool's whole batch in one ``clarify`` server request (main's
     # batch panel); without it the turn's viewers get one ``clarify.request`` card per question.
     clarify_batch: bool = False
+    # Interactive CLI with explicitly selected computer_use only; never a grant of input permission.
+    observe_computer: bool = False
 
 
 class CanonicalVoiceStopped(Result):
@@ -315,6 +351,8 @@ class CanonicalReplaceQueuedParams(CanonicalSessionParams):
     attachments: list[CanonicalAttachment] | None = None
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
+    # The edited prompt keeps (or sets) its quote target (HADESK-838).
+    reply_to: dict[str, JsonValue] | None = None
 
 
 class CanonicalControlParams(CanonicalSessionParams):
@@ -322,8 +360,8 @@ class CanonicalControlParams(CanonicalSessionParams):
 
 
 class CanonicalInterruptParams(CanonicalControlParams):
-    # A person's Stop: the input queued now stays queued until ``prompt.resume_queue`` or their next
-    # ``prompt.submit`` (an interrupt that exists to reach the queue, like send-now, omits it).
+    # A person's Stop pauses the running goal. True also parks queued input until ``prompt.resume_queue``
+    # or their next ``prompt.submit``; false leaves it flowing. Non-Stop interrupts (send-now) omit it.
     hold_queue: bool | None = None
 
 
@@ -390,7 +428,7 @@ for _name, _params, _result in (
     ('session.create', CanonicalCreateParams, CanonicalSnapshot),
     ('session.resume', CanonicalResumeParams, CanonicalSnapshot),
     ('session.list', CanonicalListParams, CanonicalListResult),
-    ('session.interrupt', CanonicalInterruptParams, CanonicalSessionHandle),
+    ('session.interrupt', CanonicalInterruptParams, CanonicalInterruptResult),
     ('session.steer', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.redirect', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.events.since', CanonicalEventsParams, CanonicalEventsResult),

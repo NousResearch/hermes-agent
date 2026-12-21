@@ -68,6 +68,7 @@ export const zhGatewayHost: GatewayHostTranslations = {
       '需要 Git for Windows 才能在此运行命令。请从 git-scm.com 安装，然后重启 Hermes。',
     computerUseOn: '电脑操控可用。',
     computerUseOff: '此电脑未安装电脑操控。',
-    failed: '无法更改此设置'
+    failed: '无法更改此设置',
+    notAsked: '尚未询问：该智能体第一次想使用这台电脑时，Hermes 会先问你。'
   }
 }

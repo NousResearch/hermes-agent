@@ -162,8 +162,10 @@ def _start(
     sid: str, message: str, spec: dict[str, Any], parent_agent: Any, background: bool,
     record: Optional[dict[str, Any]] = None, run_origin: str = "continue",
 ) -> tuple[Optional[str], Optional[str]]:
-    """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)`` or ``(None, error)`` when
-    it was refused before anything ran."""
+    """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)``, or ``(None, error)`` when
+    it was refused before the batch took it. A batch refused at admission already released the child. Its durable claim
+    is handed back for a manual continue (or queued for retry) and left for the scheduler to settle for an automatic
+    one unless a recorded stop ends it, so only the in-memory spec goes back here."""
     from agent.subagents.spawn import (
         _build_children, _oneshot_spawn_budget, _parent_live_home,
     )
@@ -225,7 +227,11 @@ def _start(
         _get_max_concurrent_children(), live_id, writers, paths, *origin, time.monotonic(), live_home=live_home,
         detached_only=run_origin == "auto",
     )
-    return _run_batch(batch, background), None
+    result = _run_batch(batch, background)
+    from agent.subagents.background import ADMISSION_FAILED
+    if any(entry.get("reason") == ADMISSION_FAILED for entry in batch.refused):
+        _release_resume(sid, spec)
+    return result, None
 
 
 def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent_agent: Any, *, background: bool,

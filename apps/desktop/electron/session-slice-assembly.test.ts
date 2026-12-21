@@ -146,8 +146,38 @@ test('owner truncation derivation ignores rows stamped by another registry conne
   assert.deepEqual(deriveProfilesTruncated([...owner, ...secondary], { default: 1 }, { ownerConnectionId: 'local' }), {
     default: false
   })
+  assert.deepEqual(deriveProfilesTruncated([...owner, ...secondary], { default: 2 }), { default: true })
   assert.deepEqual(deriveProfilesTruncated(owner, { default: 400 }), { default: true })
   assert.deepEqual(deriveProfilesTruncated(owner, {}), {})
+})
+
+test('a complete SSH alias cannot hide more local history under the same profile', () => {
+  const merged: unknown[] = [{ id: 'a', profile: 'prod' }, { id: 'b', profile: 'prod' }]
+  const totals = { prod: 100 }
+  const outcomes = [{ profile: 'work-box', list: { sessions: [{ id: 'remote', profile: 'prod' }], total: 1 }, error: null }]
+  applyRemoteProfileSessionOutcomes(outcomes, merged, totals, 100)
+  merged.reverse()
+  const owner = ownerSessionScope(totals, outcomes, null, 'local')
+  const result = composeUnifiedSessionResponse({}, merged, 0, 2, 101, totals, [], {
+    perConnectionWindow: true,
+    ownerConnectionId: owner.ownerConnectionId,
+    ownerProfileTotals: owner.profileTotals
+  })
+  assert.deepEqual(flagsOf(result), { prod: true })
+})
+
+test('an untagged SSH override cannot fill a pinned gateway’s last missing row', () => {
+  const merged: unknown[] = [{ id: 'box', profile: 'prod', connection_id: 'box' }]
+  const outcomes = [{ profile: 'work', list: { sessions: [{ id: 'ssh', profile: 'prod' }], total: 1 }, error: null }]
+  applyRemoteProfileSessionOutcomes(outcomes, merged, {}, 0)
+  const owner = ownerSessionScope({ work: 1 }, outcomes, 'box', 'local', new Map([['box', { prod: 2 }]]))
+  const result = composeUnifiedSessionResponse({}, merged, 0, 1, 3, { prod: 2, work: 1 }, [], {
+    perConnectionWindow: true,
+    requireOwnerTag: true,
+    ownerConnectionId: owner.ownerConnectionId,
+    ownerProfileTotals: owner.profileTotals
+  })
+  assert.deepEqual(flagsOf(result), { prod: true })
 })
 
 test('only the window owner scope contributes Load more totals', () => {

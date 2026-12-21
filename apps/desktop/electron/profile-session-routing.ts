@@ -1375,22 +1375,14 @@ export function ownerSessionScope(
     return { ownerConnectionId: pinned, profileTotals: { ...(registryTotals?.get(pinned) ?? {}) } }
   }
 
-  const profileTotals = { ...primaryProfileTotals }
-
-  for (const { profile, list } of outcomes) {
-    if (!list || !(profile in profileTotals)) {
-      continue
-    }
-
-    const key = remoteOwnerProfileKey(profile, rowsOf(list))
-
-    if (key !== profile) {
-      profileTotals[key] = profileTotals[profile]
-      delete profileTotals[profile]
-    }
+  const aliases = new Map(outcomes.flatMap(({ profile, list }) => (list ? [[profile, remoteOwnerProfileKey(profile, rowsOf(list))]] : [])))
+  // Accumulate totals by final row profile key so an SSH alias sharing a local profile name never overwrites it.
+  const counts = new Map<string, number>()
+  for (const [profile, total] of Object.entries(primaryProfileTotals)) {
+    const key = aliases.get(profile) ?? profile
+    counts.set(key, (counts.get(key) ?? 0) + total)
   }
-
-  return { ownerConnectionId: primary, profileTotals }
+  return { ownerConnectionId: primary, profileTotals: Object.fromEntries(counts) }
 }
 
 /** Compose the unified aggregate's response (#75712): failures ride the
@@ -1416,6 +1408,7 @@ export function composeUnifiedSessionResponse(
      *  `profiles_truncated` flags for the window it returns (HADESK-1174). */
     ownerProfileTotals?: Record<string, number>
     ownerConnectionId?: null | string
+    requireOwnerTag?: boolean
   } = {}
 ) {
   const baseErrors = Array.isArray((base as { errors?: unknown })?.errors)
@@ -1430,7 +1423,7 @@ export function composeUnifiedSessionResponse(
       : mergeProfileSessionWindow(merged, offset, limit)
   const truncated = options.archivedOnly
     ? {}
-    : deriveProfilesTruncated(sessions, options.ownerProfileTotals, { ownerConnectionId: options.ownerConnectionId })
+    : deriveProfilesTruncated(sessions, options.ownerProfileTotals, { ownerConnectionId: options.ownerConnectionId, requireOwnerTag: options.requireOwnerTag })
 
   return {
     ...(base as Record<string, unknown>),

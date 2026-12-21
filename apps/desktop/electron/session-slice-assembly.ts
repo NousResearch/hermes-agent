@@ -38,7 +38,7 @@ function errorsOf(data: unknown): Array<{ profile: string; error: string }> | un
 export function deriveProfilesTruncated(
   rows: readonly unknown[],
   totals: Record<string, unknown> | null | undefined,
-  options: { ownerConnectionId?: null | string } = {}
+  options: { ownerConnectionId?: null | string; requireOwnerTag?: boolean } = {}
 ): Record<string, boolean> {
   const ownerConnectionId = String(options.ownerConnectionId ?? '').trim()
   const counts = new Map<string, number>()
@@ -51,7 +51,7 @@ export function deriveProfilesTruncated(
     const rawConnection = fieldOf(row, 'connection_id')
     const connection = typeof rawConnection === 'string' ? rawConnection.trim() : ''
 
-    if (connection && connection !== ownerConnectionId) {
+    if ((connection || options.requireOwnerTag) && connection !== ownerConnectionId) {
       continue
     }
 

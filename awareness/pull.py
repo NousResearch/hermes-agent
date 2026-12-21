@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from awareness.accounts import AccountGone, confirm_addressed, readable
 from awareness.calendar_listings import SideRead, frozen_horizon, moved_out_changes, read_side_listings
 from awareness.consent import WatchAccount, watch_change_lock, watched_accounts
-from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, calendar_moved_out, caught_up
+from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, calendar_at_commit, caught_up
 from awareness.people_signals import sent_from_watcher
 from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventRevision, commit_tick, delete_state, known_item_ids,
                              prune, read_cursor, read_state, record_event, resume_key, watch_generation,
@@ -321,12 +321,14 @@ def body_excerpt(text: str) -> str:
     return folded[:BODY_EXCERPT_CHARS].rsplit(" ", 1)[0] + " …"
 
 
-def event_revision(item: Mapping[str, Any], item_id: Optional[str], moved_out_of: str = "") -> Optional[EventRevision]:
+def event_revision(item: Mapping[str, Any], item_id: Optional[str], moved_out_of: str = "",
+                   cancelled_within: str = "") -> Optional[EventRevision]:
     """A calendar item as this run saw it, for ``commit_tick(event_revisions=...)``, which decides in its
     own transaction whether it is stale and where a moved event was. ``item_id``: its row's key when
     the run queues it, None when it is only noted (filtered, or the first baseline). ``moved_out_of``:
-    the window's end when its row is queued only if it moved out of the window (``calendar_moved_out``).
-    None: no event id."""
+    the window's end when its row is queued only if it moved out of the window (``calendar_moved_out``);
+    ``cancelled_within``: the window's end when it is a cancellation listed without its start, queued
+    only if where it was is upcoming inside the window (``calendar_cancelled_slot``). None: no event id."""
     event_id = item.get("id")
     if not isinstance(event_id, str) or not event_id:
         return None
@@ -338,7 +340,8 @@ def event_revision(item: Mapping[str, Any], item_id: Optional[str], moved_out_of
                          recurring=bool(item.get("recurrence")) and not series,
                          original_start=original if isinstance(original, str) else "",
                          updated=str(item.get("updated") or ""), cancelled=item.get("status") == "cancelled",
-                         item_id=item_id, moved_out_of=moved_out_of if item_id else "")
+                         item_id=item_id, moved_out_of=moved_out_of if item_id else "",
+                         cancelled_within=cancelled_within if item_id else "")
 
 
 def detail_arguments(definition: WatcherDefinition, item_id: str) -> dict[str, Any]:
@@ -567,7 +570,10 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         values["catch_up"] = (started - CATCH_UP).isoformat()
     catch_up_since = datetime.fromisoformat(str(values["catch_up"])) if cursor is None and values.get("catch_up") else None
     changes: dict[str, Change] = {}
-    moved_out: dict[str, str] = {}  # item id -> window end: queued only if it moved out of the window
+    # item id -> window end: queued only if it moved out of the window / a startless cancellation was
+    # upcoming inside it ("" for neither), judged where the rows commit
+    moved_out: dict[str, str] = {}
+    cancelled_within: dict[str, str] = {}
     automated = 0
     for item in items:
         item_id = item_key(definition, item)
@@ -575,8 +581,8 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
             continue
         kind = rule(item, ctx) if item_id else None
         automated += bool(item_id and not kind and definition.app == "gmail" and automated_mail(item))
-        if item_id and not kind and definition.app == "googlecalendar" and (out := calendar_moved_out(item, ctx)):
-            kind, moved_out[item_id] = "event", out
+        if item_id and not kind and definition.app == "googlecalendar" and (late := calendar_at_commit(item, ctx)):
+            kind, moved_out[item_id], cancelled_within[item_id] = late
         if item_id and kind:
             changes[item_id] = Change(app=definition.app, item_id=item_id, kind=kind, summary=summarize(definition, item))
     noted = [*items, *moved_out_changes(
@@ -593,7 +599,8 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         for item in noted:
             item_id = item_key(definition, item)
             if (revision := event_revision(item, item_id if item_id in changes else None,
-                                           moved_out.get(item_id or "", ""))) is not None:
+                                           moved_out.get(item_id or "", ""),
+                                           cancelled_within.get(item_id or "", ""))) is not None:
                 revisions.append(revision)
         revisions += [dataclasses.replace(revision, seed_only=True) for item in side.window_slice.items
                       if item_key(definition, item) not in listed

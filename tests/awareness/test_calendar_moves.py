@@ -884,3 +884,55 @@ def test_a_series_shifted_inside_the_window_then_moved_out_moves_from_its_curren
     moved = cal.set_series("weekly", FAR)
     _tick()
     assert _moved()[f"weekly:{moved['updated']}"] == cal.at(24)
+
+
+def _cancel_occurrence(cal: Cal, event_id: str) -> dict:
+    """One occurrence cancelled on its own, listed as the provider's stub: ``id``, ``updated``,
+    ``recurringEventId`` and ``originalStartTime``, no ``start``/``end`` (nor organizer, title)."""
+    old = cal.events[event_id]
+    stub = {"id": event_id, "status": "cancelled", "updated": cal.stamp(), "recurringEventId": old["recurringEventId"],
+            "originalStartTime": dict(old["originalStartTime"])}
+    cal.events[event_id] = {**stub, "_bound_start": old["start"]["dateTime"], "_bound_end": old["end"]["dateTime"]}
+    return stub
+
+
+@pytest.mark.parametrize("via", ["pull", "push"])
+def test_an_upcoming_occurrence_cancelled_on_its_own_without_its_start_is_queued(cal, portal, via):
+    """The stub carries no start: where it was is its saved start (else its ``originalStartTime``), so
+    the cancellation is queued saying when the meeting was, and the cancelled slot stays saved, so an
+    edit from before it, delivered late, is never queued."""
+    cal.set_series("weekly", 1)
+    _tick()
+    before = dict(cal.events["weekly_1"], updated=cal.stamp(), summary="Renamed")
+    stub = _cancel_occurrence(cal, "weekly_1")
+    if via == "pull":
+        assert _tick().queued == 1
+    else:
+        assert _push(portal, stub) == 1
+    row = next(c for c in list_changes(None, limit=100) if c.item_id == f"weekly_1:{stub['updated']}")
+    assert row.kind == "event_cancelled" and row.summary.get("start") == cal.at(1)
+    assert _stored()["weekly_1"] == [cal.at(1), stub["updated"], True]
+    assert _push(portal, before) == 0  # older than the cancellation
+    assert _tick().queued == 0  # never told twice
+
+
+def test_a_startless_cancellation_is_judged_where_the_occurrence_last_was(cal, portal):
+    """An exception's saved start, not its series slot, says where it was: one pulled into the window
+    from past it is told; one already moved past the window (its slot still upcoming) is not; one never
+    seen is judged by its ``originalStartTime``, and a past slot is never told."""
+    cal.set_series("weekly", 1, count=4)
+    cal.events["weekly_505"] = dict(cal.events["weekly_505"], updated=cal.stamp(), _moved=True,
+                                    start={"dateTime": cal.at(30)}, end={"dateTime": cal.at(31)})
+    _tick()
+    cal.events["weekly_169"] = dict(cal.events["weekly_169"], updated=cal.stamp(), _moved=True,
+                                    start={"dateTime": cal.at(FAR + 300)}, end={"dateTime": cal.at(FAR + 301)})
+    _tick()
+    assert _stored()["weekly_169"][0] == cal.at(FAR + 300)
+    pulled_in, moved_out = _cancel_occurrence(cal, "weekly_505"), _cancel_occurrence(cal, "weekly_169")
+    unseen = {"id": "ghost_9", "status": "cancelled", "updated": cal.stamp(), "recurringEventId": "ghost",
+              "originalStartTime": {"dateTime": cal.at(5)}}
+    past = {"id": "ghost_0", "status": "cancelled", "updated": cal.stamp(), "recurringEventId": "ghost",
+            "originalStartTime": {"dateTime": cal.at(-48)}}
+    assert _push(portal, pulled_in, moved_out, unseen, past) == 2
+    kinds = {c.item_id: c.summary.get("start") for c in list_changes(None, limit=100) if c.kind == "event_cancelled"}
+    assert kinds == {f"weekly_505:{pulled_in['updated']}": cal.at(30), f"ghost_9:{unseen['updated']}": cal.at(5)}

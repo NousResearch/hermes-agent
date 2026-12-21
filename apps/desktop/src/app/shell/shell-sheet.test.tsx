@@ -231,4 +231,28 @@ describe('Esc returns focus to the compact drawer opener (HADESK-999)', () => {
       overlay.remove()
     }
   })
+
+  it('does not steal focus on a later navigation click after an inner menu consumed Escape', async () => {
+    render(<Shell />)
+    const menu = screen.getByRole('button', { name: 'menu' })
+    menu.focus()
+    act(() => openShellSheet('page'))
+    await flushFrame()
+
+    const innerConsume = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+      }
+    }
+
+    // Radix menus/dialogs listen on document (before bubbling to window) and preventDefault().
+    globalThis.document.addEventListener('keydown', innerConsume)
+    fireEvent.keyDown(globalThis.document.body, { key: 'Escape' })
+    globalThis.document.removeEventListener('keydown', innerConsume)
+    await Promise.resolve()
+
+    expect($shellSheet.get()).toBe('page')
+    act(() => closeOpenSheet())
+    expect(globalThis.document.activeElement).not.toBe(menu)
+  })
 })

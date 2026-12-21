@@ -97,12 +97,18 @@ export function ShellSheetController() {
     // The sheet paints in this commit; focus once it has laid out.
     const frame = requestAnimationFrame(() => sheetFocusTarget(sheet)?.focus({ preventScroll: true }))
 
-    // The chat sidebar's pane overlay owns its own Esc; note the key in the capture phase so its
-    // close still returns focus here, without taking the event from the pane tree.
+    // The chat sidebar's pane overlay owns its own Esc; note the key only while a pane overlay
+    // (not a shellSheet, whose own onKeyDown sets escapeDismissed) is active, and clear the flag
+    // on the next microtask if an inner menu/dialog consumed Esc and kept the sheet open.
     const noteEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
-        escapeDismissed.current = true
+      if (shellSheet || event.key !== 'Escape' || event.defaultPrevented) {
+        return
       }
+
+      escapeDismissed.current = true
+      queueMicrotask(() => {
+        escapeDismissed.current = false
+      })
     }
 
     window.addEventListener('keydown', noteEscape, true)
@@ -118,7 +124,7 @@ export function ShellSheetController() {
         opener.focus({ preventScroll: true })
       }
     }
-  }, [sheet])
+  }, [sheet, shellSheet])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- this sheet's Esc marker, not an atom mirror
   useEffect(() => {

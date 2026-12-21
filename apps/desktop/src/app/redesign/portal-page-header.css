@@ -776,17 +776,17 @@
 
 /* A plugin page that already renders its own header row (a board switcher) shares the row with the
    menu instead of stacking a second one above it. */
-:where(:root[data-shell='portal'])
+:root[data-shell='portal']
   [data-tree-group]
-  > [data-panel-header]:has(> [data-panel-page-header])
+  > [data-panel-header]:has([data-panel-page-header])
   > .portal-compact-nav-row {
   inline-size: auto;
   padding-inline: 0.5rem;
 }
 
-:where(:root[data-shell='portal'])
+:root[data-shell='portal']
   [data-tree-group]
-  > [data-panel-header]:has(> [data-panel-page-header])
+  > [data-panel-header]:has([data-panel-page-header])
   > .portal-compact-nav-row
   .portal-compact-nav-button {
   margin-inline-start: 0;

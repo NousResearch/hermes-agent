@@ -194,14 +194,123 @@ describe('the MCP setup card', () => {
       settled_by: 'continue',
       status: 'settled',
       targets: [
-        { action: 'install', kind: 'mcp', name: 'linear', state: 'connected', tools: ['a', 'b'] },
+        { action: 'install', kind: 'mcp', name: 'linear', state: 'connected', tool_count: 2 },
+        { action: 'install', kind: 'mcp', name: 'github', state: 'connected', tools: ['search', 'create'] },
+        { action: 'install', kind: 'mcp', name: 'sentry', state: 'connected', tool_count: 1, update: true },
         { action: 'install', detail: 'catalog write failed', kind: 'mcp', name: 'postgres', state: 'not_connected' }
       ]
     })
 
     expect(screen.getByText('Installed Linear · 2 tools')).toBeTruthy()
+    expect(screen.getByText('Installed Github · 2 tools')).toBeTruthy()
+    expect(screen.getByText('Updated Sentry · 1 tool')).toBeTruthy()
     expect(screen.getByText('Not connected')).toBeTruthy()
     expect(screen.queryByText(/catalog write failed/)).toBeNull()
     expect(screen.queryAllByRole('button').filter(button => !button.hasAttribute('disabled'))).toHaveLength(0)
+  })
+
+  it('renders Update with previous_target diff and distinct Disable/Remove copy', () => {
+    setConnectionRequest({
+      ...REQUEST,
+      targets: [
+        {
+          ...LINEAR,
+          launch: {
+            kind: 'remote',
+            previous_target: 'https://old.example/mcp',
+            target: 'https://new.example/mcp'
+          },
+          update: true
+        }
+      ]
+    })
+    const { container } = renderTool()
+
+    expect(screen.getByText('Update MCP servers')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Update' })).toBeTruthy()
+    expect(container.querySelector('[data-slot="mcp-launch-target"]')?.textContent).toBe(
+      'Connects to: https://new.example/mcp' + 'Previously: https://old.example/mcp'
+    )
+
+    cleanup()
+    const removeArgs = { action: 'remove', connectors: [{ mcp: true, name: 'linear' }] }
+    setConnectionRequest({ ...REQUEST, targets: [{ ...LINEAR, action: 'remove' }] })
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <SessionViewProvider value={view(SESSION_ID)}>
+          <McpSetupPending {...props()} args={removeArgs} argsText={JSON.stringify(removeArgs)} />
+        </SessionViewProvider>
+      </I18nProvider>
+    )
+    expect(screen.getByText('Remove MCP servers')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy()
+  })
+
+  it('opens the masked fields of an authorize that replaces saved credentials; an OAuth one waits', () => {
+    const authorizeArgs = { action: 'authorize', connectors: [{ mcp: true, name: 'linear' }] }
+
+    const renderAuthorize = () =>
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <SessionViewProvider value={view(SESSION_ID)}>
+            <McpSetupPending {...props()} args={authorizeArgs} argsText={JSON.stringify(authorizeArgs)} />
+          </SessionViewProvider>
+        </I18nProvider>
+      )
+
+    const rotation = {
+      ...LINEAR,
+      action: 'authorize' as const,
+      requiredEnv: [{ default: '', name: 'LINEAR_API_KEY', prompt: 'Enter LINEAR_API_KEY', required: true, secret: true }]
+    }
+
+    setConnectionRequest({ ...REQUEST, targets: [rotation] })
+    renderAuthorize()
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
+    expect(screen.getByText('Set up Linear')).toBeTruthy()
+    expect(screen.getByLabelText('Enter LINEAR_API_KEY')).toBeTruthy()
+
+    cleanup()
+    setConnectionRequest({ ...REQUEST, seq: 1, targets: [{ ...rotation, requiredEnv: [] }] })
+    renderAuthorize()
+    expect(screen.queryByRole('button', { name: 'Authorize' })).toBeNull()
+  })
+
+  it('closes the setup dialog on connected without raw tools and keeps it open on discoveryError', () => {
+    const target = {
+      ...LINEAR,
+      requiredEnv: [{ default: 'workspace', name: 'LINEAR_TEAM', prompt: 'Team', required: true, secret: false }]
+    }
+
+    setConnectionRequest({ ...REQUEST, targets: [target] })
+    renderTool()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+    expect(screen.getByText('Set up Linear')).toBeTruthy()
+
+    act(() =>
+      setConnectionRequest({
+        ...REQUEST,
+        seq: 1,
+        targets: [{ ...target, discoveryError: null, state: 'connected', tools: [] }]
+      })
+    )
+    expect(screen.queryByText('Set up Linear')).toBeNull()
+
+    cleanup()
+    setConnectionRequest({ ...REQUEST, seq: 2, targets: [target] })
+    renderTool()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+    expect(screen.getByText('Set up Linear')).toBeTruthy()
+
+    act(() =>
+      setConnectionRequest({
+        ...REQUEST,
+        seq: 3,
+        targets: [{ ...target, discoveryError: 'tools/list timed out', state: 'connected', tools: [] }]
+      })
+    )
+    expect(screen.getByText('Set up Linear')).toBeTruthy()
   })
 })

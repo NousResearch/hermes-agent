@@ -7,6 +7,7 @@ import path from 'node:path'
 const STOP_CLASS_TOKEN = /^[a-z][a-z0-9_]{0,39}$/
 
 const UPDATES_GUIDE = 'https://hermes-agent.nousresearch.com/docs/getting-started/updating'
+const ROLLBACK_GUIDE = `${UPDATES_GUIDE}#rolling-back-to-an-older-release`
 
 export interface UpdateStop {
   stopClass: string
@@ -45,17 +46,16 @@ export function receiptDirectory(hermesHome: string): string {
 export const UPDATE_RECEIPT_POINTERS = ['latest-update.json', 'latest.json'] as const
 
 /**
- * This run's own stop, read from the receipt the update wrote.
+ * Read the completed receipt that belongs to this hand-off.
  *
  * `correlation_id` is the hand-off `run_id` (the launcher exports it as
  * `HERMES_UPDATE_CORRELATION_ID`), so a receipt left behind by an earlier run
  * cannot explain this one. A record still `running` keeps `finished_at` null and
  * never matches — the same rule the hand-off script applies before it trusts an
- * outcome. The first pointer holding this run closed decides. Anything missing
- * or unexpected returns null and the caller keeps its generic text: the dialog
- * must never invent a stop it cannot prove.
+ * outcome. The first pointer holding this run closed decides. Missing or
+ * unexpected data leaves the hand-off's own message in place.
  */
-export function readStoppedRun(hermesHome: string, correlationId: string | null): UpdateStop | null {
+function readFinishedRun(hermesHome: string, correlationId: string | null): Record<string, unknown> | null {
   if (!correlationId) {
     return null // no run identity: a receipt on disk cannot be attributed to this result
   }
@@ -76,21 +76,42 @@ export function readStoppedRun(hermesHome: string, correlationId: string | null)
     }
 
     if (typeof parsed.finished_at !== 'string' || parsed.finished_at === '') {
-      continue // still running here: its stop is not written in this pointer
+      continue // still running here: its outcome is not written in this pointer
     }
 
-    const outcome: string = typeof parsed.outcome === 'string' ? parsed.outcome : ''
-
-    if (outcome !== 'failed' && outcome !== 'refused') {
-      return null
-    }
-
-    const stopClass: string = typeof parsed.stop_class === 'string' ? parsed.stop_class : ''
-
-    return STOP_CLASS_TOKEN.test(stopClass) ? { stopClass, outcome } : null
+    return parsed
   }
 
   return null
+}
+
+export function readStoppedRun(hermesHome: string, correlationId: string | null): UpdateStop | null {
+  const receipt = readFinishedRun(hermesHome, correlationId)
+
+  if (!receipt || (receipt.outcome !== 'failed' && receipt.outcome !== 'refused')) {
+    return null
+  }
+
+  const stopClass = typeof receipt.stop_class === 'string' ? receipt.stop_class : ''
+
+  return STOP_CLASS_TOKEN.test(stopClass) ? { stopClass, outcome: receipt.outcome } : null
+}
+
+/** A successful update may still owe a manual gateway migration. */
+export function readGatewayMigrationBlocker(hermesHome: string, correlationId: string | null): string | null {
+  const receipt = readFinishedRun(hermesHome, correlationId)
+
+  if (
+    !receipt ||
+    (receipt.outcome !== 'success' && receipt.outcome !== 'partial') ||
+    !Array.isArray(receipt.followups)
+  ) {
+    return null
+  }
+
+  const blocker = receipt.followups.find(item => item?.step === 'gateway_migration' && typeof item.reason === 'string')
+
+  return blocker?.reason.trim() || null
 }
 
 /**
@@ -111,6 +132,24 @@ const STOP_EXPLANATIONS: Record<string, UpdateStopExplanation> = {
       'still on the version you had.\n\n' +
       'To follow this checkout instead of the release channel, run `hermes update --set-channel main`, or pick a ' +
       `channel in About ▸ Updates.\n\n${UPDATES_GUIDE}`
+  },
+  incompatible_saved_state: {
+    message: 'Hermes kept your install: the target release cannot read saved state',
+    detail:
+      'The updater refused to move this install because at least one profile holds saved-state features the target ' +
+      'release does not support. Nothing was changed: you are still on the version you had.\n\n' +
+      'Open the update log to see the affected profile and blocking features. Finish or clear that work first, ' +
+      'pick a matching channel in About ▸ Updates, or restore a snapshot taken before the ' +
+      `change.\n\n${ROLLBACK_GUIDE}`
+  },
+  state_compat_unverified: {
+    message: 'Hermes kept your install: saved-state compatibility could not be verified',
+    detail:
+      'The updater stopped before changing this install because it could not inspect a profile state database or ' +
+      'the target release to verify saved-state compatibility. Nothing was changed: you are still on the version ' +
+      'you had.\n\n' +
+      'Open the update log (or run `hermes update --check-state-compat` to check local profile databases) for the ' +
+      `exact error, then resolve it before retrying or picking a channel in About ▸ Updates.\n\n${ROLLBACK_GUIDE}`
   }
 }
 

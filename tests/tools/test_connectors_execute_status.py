@@ -4,6 +4,7 @@ shape stays what the array envelope produced, and an older gateway still works t
 
 import json
 import logging
+import time
 
 import pytest
 
@@ -133,6 +134,22 @@ def test_unknown_details_kind_from_newer_gateway_renders_without_details():
     }
 
 
+def test_artifact_refusals_show_the_model_their_limit_and_retryability_but_not_pre_commit():
+    quota = {"code": "QUOTA_EXCEEDED", "family": "product", "message": "Quota reached.", "requestId": "req_5",
+             "details": {"kind": "artifact", "limit": "artifacts.max-artifacts", "retryable": False, "pre_commit": True}}
+    stale = {**quota, "code": "STALE_BASE", "details": {"kind": "artifact", "head_version": 4, "retryable": False,
+                                                        "agent_fixable": True}}
+    misplaced = {**quota, "code": "STALE_BASE"}
+
+    entries = [model_entry(FakeTransport(FakeResponse(409, body)))["error"] for body in (quota, stale, misplaced)]
+
+    assert [entry.get("details") for entry in entries] == [
+        {"kind": "artifact", "limit": "artifacts.max-artifacts", "retryable": False},
+        {"kind": "artifact", "head_version": 4, "retryable": False, "agent_fixable": True},
+        None,
+    ]
+
+
 def test_an_unknown_code_with_a_family_still_renders():
     body = {"code": "SOMETHING_NEW", "family": "backend", "message": "new failure"}
     entry = model_entry(FakeTransport(FakeResponse(500, body)))
@@ -188,20 +205,49 @@ def test_expired_wording_says_reconnect_and_required_wording_is_unchanged():
 # ---------------------------------------------------------------------------
 
 
-def test_429_with_a_short_retry_after_waits_and_retries_under_the_same_key():
-    sleeps = []
+def _http_date(offset):
+    from email.utils import formatdate
+
+    return formatdate(time.time() + offset, usegmt=True)
+
+
+# name -> (the 429's headers, the longest wait it may take); each is retried once, under the same key.
+_SHORT_WAITS = {
+    "seconds": ({"Retry-After": "2"}, 2.0),
+    "lowercase-seconds": ({"retry-after": "2"}, 2.0),
+    "the-limit": ({"Retry-After": "10"}, 10.0),
+    "short-date": (lambda: {"Retry-After": _http_date(5)}, 10.0),
+    "lowercase-short-date": (lambda: {"retry-after": _http_date(5)}, 10.0),
+    "past-date": ({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}, 0.0),
+}
+
+
+@pytest.mark.parametrize("wait", list(_SHORT_WAITS))
+def test_429_with_a_short_retry_after_waits_and_retries_under_the_same_key(wait):
+    """Seconds or an HTTP date, in either header casing (the shared ``Retry-After`` parser): a wait of
+    at most 10 seconds is taken, and the one retry reuses the key and is guarded like the first send."""
+    headers, longest = _SHORT_WAITS[wait]
+    sleeps, guarded = [], []
     ok = FakeResponse(200, {"result": {"data": "sent"}})
     limited = FakeResponse(429, {"code": "PROVIDER_RATE_LIMITED", "family": "backend", "message": "slow"},
-                           {"Retry-After": "2"})
+                           headers() if callable(headers) else headers)
     transport = FakeTransport(limited, ok)
-    (result,) = make_client(transport, sleeps).execute(planned())
+    (result,) = make_client(transport, sleeps).execute(planned(), before_send=lambda: guarded.append(1))
     assert result == {"data": "sent", "error": None}
-    assert sleeps == [2.0]
+    assert len(transport.requests) == 2 and len(guarded) == 2
+    assert all(0 < slept <= longest for slept in sleeps) and len(sleeps) == (1 if longest else 0)
+    if wait.endswith("seconds") or wait == "the-limit":
+        assert sleeps == [longest]
     keys = {r["headers"]["x-idempotency-key"] for r in transport.requests}
     assert len(keys) == 1
 
 
-@pytest.mark.parametrize("headers", [{}, {"Retry-After": "120"}])
+@pytest.mark.parametrize("headers", [
+    {}, {"Retry-After": "120"}, {"retry-after": "120"}, {"Retry-After": "10.5"},
+    {"Retry-After": "-1"}, {"retry-after": "-0.5"}, {"Retry-After": "soon"}, {"Retry-After": "nan"},
+    {"Retry-After": "inf"}, {"Retry-After": "1e400"}, {"Retry-After": "Wed, 21 Oct 2099 07:28:00 GMT"},
+], ids=["absent", "long", "lowercase-long", "just-over", "negative", "lowercase-negative", "invalid", "nan",
+        "inf", "overflow", "long-date"])
 def test_429_without_a_usable_retry_after_is_returned_not_retried(headers):
     limited = FakeResponse(429, {"code": "PROVIDER_RATE_LIMITED", "family": "backend", "message": "slow"}, headers)
     transport = FakeTransport(limited)

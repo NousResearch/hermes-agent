@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 interface FixtureState {
   mode?: 'advanced' | 'simple'
@@ -17,6 +19,7 @@ interface FixtureState {
   maximized?: boolean
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
+  stackedChats?: boolean
 }
 
 interface Box {
@@ -98,7 +101,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}portal-wco-toggle-test`
-  browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  browser = await launchCoreChromium()
 })
 
 test.afterAll(async () => {
@@ -117,7 +120,9 @@ async function setState(page: Page, state: FixtureState) {
   })
 }
 
-async function measure(page: Page, mode: 'advanced' | 'simple'): Promise<FixtureGeometry> {
+// `stacked` is Simple mode with several chats in the column: it renders the 48px bar like Engineer
+// mode, with Simple's own trailing tools slot.
+async function measure(page: Page, mode: 'advanced' | 'simple' | 'stacked'): Promise<FixtureGeometry> {
   return page.evaluate(activeMode => {
     const box = (element: Element | null): Box | null => {
       if (!element) {
@@ -140,16 +145,15 @@ async function measure(page: Page, mode: 'advanced' | 'simple'): Promise<Fixture
     const mainZone = document.querySelector<HTMLElement>('[data-tree-group="main-zone"]')!
     const sideZone = document.querySelector<HTMLElement>('[data-tree-group="side-zone"]')
     const workspaceRect = mainZone.getBoundingClientRect()
-    const header =
-      activeMode === 'advanced'
-        ? mainZone.querySelector<HTMLElement>(':scope > [data-panel-header]')
-        : mainZone.querySelector<HTMLElement>(':scope > .portal-simple-panel-toggle-wrap')
-    const toggle =
-      activeMode === 'advanced'
-        ? mainZone.querySelector<HTMLElement>('[data-slot="portal-side-panel-toggle"]')
-        : mainZone.querySelector<HTMLElement>('.portal-simple-panel-toggle:not(.portal-simple-panel-toggle-left)')
-    const tools =
-      activeMode === 'advanced' ? mainZone.querySelector<HTMLElement>('[data-slot="portal-chat-bar-tools"]') : toggle
+    const bar = activeMode !== 'simple'
+    const header = bar
+      ? mainZone.querySelector<HTMLElement>(':scope > [data-panel-header]')
+      : mainZone.querySelector<HTMLElement>(':scope > .portal-simple-panel-toggle-wrap')
+    const toggle = bar
+      ? mainZone.querySelector<HTMLElement>('[data-slot="portal-side-panel-toggle"]')
+      : mainZone.querySelector<HTMLElement>('.portal-simple-panel-toggle:not(.portal-simple-panel-toggle-left)')
+    const toolsSlot = activeMode === 'stacked' ? 'portal-simple-stacked-tools' : 'portal-chat-bar-tools'
+    const tools = bar ? mainZone.querySelector<HTMLElement>(`[data-slot="${toolsSlot}"]`) : toggle
     const floatingTools = sideZone?.querySelector<HTMLElement>('.portal-panel-floating-tools') ?? null
     const cluster = document.querySelector<HTMLElement>('[data-window-controls]')
     const toolsRect = tools?.getBoundingClientRect()
@@ -291,11 +295,28 @@ test('Simple mode clears the cluster when the panel is closed and keeps the floa
 
     for (const rootFontSize of [16, 20]) {
       await setState(page, { mode: 'simple', panelOpen: false, rootFontSize, showWcoGuide: true, wcoWidth: 144 })
-      await expect(page.locator('.portal-simple-panel-toggle')).toBeVisible()
+      await expect(page.locator('.portal-simple-panel-toggle:not(.portal-simple-panel-toggle-left)')).toBeVisible()
       const closedWin = await measure(page, 'simple')
 
       expectClearOfCluster(closedWin, `simple root=${rootFontSize}px`, closedWin.toolsRight)
       expectNear(closedWin.cluster!.centerY, closedWin.toggle!.centerY)
+
+      // Stacked Simple chats trade the floating toggle for a 48px tab bar (#165125); its
+      // trailing chats + side-panel toggles clear the cluster the same way.
+      await setState(page, {
+        mode: 'simple',
+        panelOpen: false,
+        rootFontSize,
+        showWcoGuide: true,
+        stackedChats: true,
+        wcoWidth: 144
+      })
+      await expect(page.locator('[data-slot="portal-simple-stacked-tools"]')).toBeVisible()
+      await expect(page.locator('.portal-simple-panel-toggle')).toHaveCount(0)
+      const stacked = await measure(page, 'stacked')
+
+      expect(stacked.toggle).not.toBeNull()
+      expectClearOfCluster(stacked, `simple stacked root=${rootFontSize}px`, stacked.toolsRight)
 
       // The side panel's floating "+" only exists while the panel is open.
       await setState(page, { mode: 'simple', panelOpen: true, rootFontSize, wcoWidth: 144 })
@@ -495,6 +516,63 @@ test('RTL keeps the cluster on the physical right and clear of the sheet close',
     await page.mouse.click(center!.x, center!.y)
     expect(await modalDismissals(page)).toEqual([])
     expect(await controlClicks(page)).toContain('close')
+  } finally {
+    await page.close()
+  }
+})
+
+test('Classic shell keeps the right sheet close below the cluster', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { mode: 'advanced', modal: 'sheet', panelOpen: false, shell: 'classic', wcoWidth: 144 })
+    await expect(page.locator('html')).not.toHaveAttribute('data-shell', /.*/)
+    const geometry = await measure(page, 'advanced')
+
+    expect(geometry.cluster!.bottom).toBe(34)
+    expect(geometry.sheetClose!.top).toBeGreaterThanOrEqual(geometry.cluster!.bottom)
+  } finally {
+    await page.close()
+  }
+})
+
+test('the Library image lightbox header clears the cluster in every shell', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    // The fixture doesn't load the Library page's stylesheet; Vite serves it to the page.
+    await page.evaluate(path => import(/* @vite-ignore */ path), '/src/app/library/library.css')
+
+    const cases = [
+      { label: 'portal desktop', shell: 'portal', width: 1280 },
+      { label: 'portal compact', shell: 'portal', width: 500 },
+      { label: 'classic', shell: 'classic', width: 1280 }
+    ] as const
+
+    for (const { label, shell, width } of cases) {
+      await page.setViewportSize({ width, height: 800 })
+      await setState(page, { mode: 'advanced', panelOpen: false, shell, wcoWidth: 144 })
+
+      // library-image-view.tsx's header row: title, then its Download and Close (×) buttons.
+      const head = await page.evaluate(() => {
+        const lightbox = document.createElement('div')
+        lightbox.className = 'library-lightbox'
+        lightbox.innerHTML =
+          '<div class="library-lightbox-head"><div class="library-lightbox-title"><h2>image</h2></div>' +
+          '<button style="height:2rem">Download</button><button style="height:2rem;width:2rem">×</button></div>'
+        document.body.append(lightbox)
+        const head = lightbox.querySelector('.library-lightbox-head')!.getBoundingClientRect()
+        lightbox.remove()
+
+        return { top: Math.round(head.top) }
+      })
+
+      const { cluster } = await measure(page, 'advanced')
+
+      expect(head.top, `${label}: lightbox header must start below the cluster`).toBeGreaterThanOrEqual(cluster!.bottom)
+    }
   } finally {
     await page.close()
   }

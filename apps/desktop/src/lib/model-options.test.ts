@@ -10,6 +10,7 @@ import {
   customDefaultSupersedesPick,
   moaPickRemoved,
   modelOptionsQueryKey,
+  persistentReasoningOffered,
   requestModelOptions
 } from './model-options'
 
@@ -41,6 +42,13 @@ describe('requestModelOptions', () => {
     expect(getGlobalModelOptions).not.toHaveBeenCalled()
   })
 
+  it('keeps a gateway catalog with only an expired provider instead of falling back to REST', async () => {
+    const payload = { providers: [{ models: [], name: 'Example', reauth_required: true, slug: 'example' }] }
+    const gateway = { request: vi.fn().mockResolvedValue(payload) }
+    await expect(requestModelOptions({ gateway: gateway as never })).resolves.toBe(payload)
+    expect(getGlobalModelOptions).not.toHaveBeenCalled()
+  })
+
   it('recovers an empty gateway catalog through profile-scoped REST without replacing the session selection', async () => {
     const gatewayPayload = { model: 'hermes-local', provider: 'hermes-local' }
 
@@ -63,6 +71,24 @@ describe('requestModelOptions', () => {
     })
 
     expect(getGlobalModelOptions).toHaveBeenCalledWith({ explicitOnly: true })
+  })
+
+  it('never borrows a profile allowance when REST recovers a session catalog', async () => {
+    const row = { models: ['m'], name: 'OpenRouter', slug: 'openrouter' }
+    const usage = { windows: [{ label: 'quota', used_percent: 92 }] }
+    const profile = { model: 'm', provider: 'openrouter', providers: [{ ...row, usage }] }
+    const gateway = { request: vi.fn(() => Promise.reject(new Error('offline'))) }
+
+    vi.mocked(getGlobalModelOptions)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(profile)
+    await expect(requestModelOptions({ gateway: gateway as never, sessionId: 'resumed' })).resolves.toEqual({
+      ...profile,
+      providers: [row]
+    })
+    await expect(requestModelOptions({ sessionId: 'resumed' })).resolves.toEqual({ ...profile, providers: [row] })
+    await expect(requestModelOptions({})).resolves.toEqual(profile)
   })
 
   it('recovers through profile-scoped REST when the gateway catalog request fails', async () => {
@@ -307,5 +333,32 @@ describe('customDefaultSupersedesPick', () => {
     expect(customDefaultSupersedesPick('nvidia', 'openai-codex')).toBe(false)
     expect(customDefaultSupersedesPick('', 'custom:nvidia')).toBe(false)
     expect(customDefaultSupersedesPick('nvidia', 'custom:')).toBe(false)
+  })
+})
+
+describe('persistentReasoningOffered (GPT-6.3 Astra Persistent)', () => {
+  const caps = {
+    'gpt-6.3-astra': { fast: false, persistent_reasoning: true, reasoning: true },
+    'gpt-6.2-sol': { fast: false, reasoning: true },
+    'gpt-6.2-sol-900k': { fast: false, reasoning: true }
+  }
+
+  it('answers only from the backend capability', () => {
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra')).toBe(true)
+    expect(persistentReasoningOffered(caps, 'gpt-6.2-sol')).toBe(false)
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra-unknown')).toBe(false)
+    expect(persistentReasoningOffered(undefined, 'gpt-6.3-astra')).toBe(false)
+    expect(persistentReasoningOffered(caps, '')).toBe(false)
+  })
+
+  it('keeps Persistent on an unlisted -900k pick of an Astra base, never on other -900k ids', () => {
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra-900k')).toBe(true)
+    expect(persistentReasoningOffered(caps, 'gpt-6.2-sol-900k')).toBe(false)
+    expect(
+      persistentReasoningOffered(
+        { ...caps, 'gpt-6.3-astra-900k': { fast: false, reasoning: true } },
+        'gpt-6.3-astra-900k'
+      )
+    ).toBe(false)
   })
 })

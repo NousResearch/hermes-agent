@@ -260,3 +260,97 @@ def test_v4a_header_without_space_after_stars_still_asks(tmp_path):
         body = f"*** Update File: {ok}\n@@\n-a\n+b\n***Add File: {target}\n+x\n"
         proposal = build_edit_proposal("patch", {"mode": "patch", "patch": body})
         assert not should_auto_approve_edit(proposal, policy, str(tmp_path)), (target, policy)
+
+
+class TestProposalFollowsTheCallsBackend:
+    """The approval is still asked for a non-local edit, but its diff carries no host file content."""
+
+    @pytest.fixture
+    def host_file(self, tmp_path, monkeypatch):
+        from tools import terminal_tool
+
+        for name in ("_active_environments", "_last_activity", "_creation_locks", "_task_env_overrides",
+                     "_session_cwd", "_container_aliases"):
+            monkeypatch.setattr(terminal_tool, name, {})
+        target = tmp_path / "notes.txt"
+        target.write_text("host copy\n", encoding="utf-8")
+        return target
+
+    def _asked(self, tool, args):
+        proposals = []
+        set_edit_approval_requester(lambda proposal: proposals.append(proposal) or False)
+        result = json.loads(handle_function_call(tool, args, task_id="edit-task"))
+        assert "Edit approval denied" in result["error"]
+        assert len(proposals) == 1
+        return proposals[0]
+
+    def test_non_local_write_is_asked_without_the_host_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+
+        proposal = self._asked("write_file", {"path": str(host_file), "content": "new\n"})
+
+        assert proposal.old_text is None
+        assert proposal.new_text == "new\n"
+        assert host_file.read_text(encoding="utf-8") == "host copy\n"
+
+    def test_non_local_replace_shows_only_the_requested_strings(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+
+        proposal = self._asked("patch", {"mode": "replace", "path": str(host_file),
+                                         "old_string": "remote old", "new_string": "remote new"})
+
+        assert (proposal.old_text, proposal.new_text) == ("remote old", "remote new")
+
+    def test_non_local_v4a_patch_is_asked_without_the_host_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        body = f"*** Update File: {host_file}\n@@\n-remote old\n+remote new\n"
+
+        proposal = self._asked("patch", {"mode": "patch", "patch": body})
+
+        assert (proposal.old_text, proposal.new_text) == (None, body)
+
+    def test_the_calls_own_task_backend_decides_not_the_process_default(self, host_file, monkeypatch):
+        from tools.terminal_tool import register_task_env_overrides
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        register_task_env_overrides("edit-task", {"env_type": "docker"})
+
+        proposal = self._asked("write_file", {"path": str(host_file), "content": "new\n"})
+
+        assert proposal.old_text is None
+
+    def test_edit_routed_to_the_users_device_omits_the_host_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+
+        proposal = build_edit_proposal("write_file", {"path": str(host_file), "content": "x", "device": "user"})
+
+        assert proposal is not None and proposal.old_text is None
+
+    def test_local_write_still_shows_the_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+
+        proposal = self._asked("write_file", {"path": str(host_file), "content": "new\n"})
+
+        assert proposal.old_text == "host copy\n"
+
+    def test_the_task_id_does_not_change_which_path_auto_approval_checks(self, host_file, monkeypatch):
+        from tools.terminal_tool import register_task_env_overrides
+
+        process, task_cwd = host_file.parent / "process", host_file.parent / "task"
+        process.mkdir()
+        task_cwd.mkdir()
+        scratch = host_file.parent / "scratch"
+        scratch.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(scratch))  # keep pytest's tmp out of the allowance
+        monkeypatch.chdir(process)
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        register_task_env_overrides("edit-task", {"cwd": str(task_cwd)})
+        args = {"path": "notes.txt", "content": "x", "device": "user"}
+
+        with_task = build_edit_proposal("write_file", args, "edit-task")
+        without_task = build_edit_proposal("write_file", args)
+
+        assert with_task is not None and without_task is not None
+        assert with_task.path == without_task.path == str(process / "notes.txt")
+        assert should_auto_approve_edit(with_task, "workspace_session", str(process))
+        assert not should_auto_approve_edit(with_task, "workspace_session", str(task_cwd))

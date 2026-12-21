@@ -12,8 +12,7 @@ from agent.i18n import t
 def hermes_home(tmp_path, monkeypatch):
     from pathlib import Path
 
-    from hermes_cli import goals
-
+    from hermes_cli.goals import manager as goals
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -97,7 +96,7 @@ def test_dock_drops_the_prompt_a_turn_takes_from_the_queue_before_the_turn_runs(
     seen = []
     for attr, value in {"_pending_resume_sessions": [], "_typed_voice_stop": lambda t: False,
                         "handle_bang_shell": lambda t: False, "_turn_summary_begin": lambda: None,
-                        "_tui_after_turn": lambda: None, "_app": SimpleNamespace(invalidate=lambda: None),
+                        "_tui_after_turn": lambda **kwargs: None, "_app": SimpleNamespace(invalidate=lambda: None),
                         "chat": Mock(side_effect=lambda *a, **k: seen.append(list(monitor.queued)))}.items():
         setattr(cli, attr, value)
     cli._tui_process_one_input(cli._pending_input.get_nowait())

@@ -4,6 +4,7 @@ import { applyAccountConnectionUpdate } from '@/app/capabilities/connectors/data
 import { abortPreviewTyping } from '@/app/chat/right-rail/preview-typing-abort'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
 import { connectionRequestToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-connection'
+import { abortPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { settlePendingClarifyToolCall, textPart } from '@/lib/chat-messages'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
@@ -34,7 +35,7 @@ import {
   sessionApprovalRequests,
   withSpaceRuns
 } from '@/store/prompts'
-import { requestRoute } from '@/store/recovery-requests'
+import { requestRoute, SAFETY_SETTINGS_ROUTE } from '@/store/recovery-requests'
 import { forgetServerRequest } from '@/store/server-requests'
 import { clearSetupBeat } from '@/store/setup-beat'
 import { clearThemePick } from '@/store/theme-pick'
@@ -43,7 +44,6 @@ import { clearDeviceConsent } from '@/store/user-device'
 import type { GatewayEventContext } from './types'
 
 /** Settings → Safety, where `approvals.timeout` lives (settings/constants.ts). */
-const SAFETY_SETTINGS_ROUTE = '/settings?tab=config:safety'
 
 type ConnectionRequestEvent = GatewayEvent<'connection.request'> & { payload: ConnectionRequestPayload }
 type ConnectionUpdateEvent = GatewayEvent<'connection.update'> & { payload: ConnectionUpdatePayload }
@@ -200,6 +200,7 @@ export function handleInputRequestEvent(ctx: GatewayEventContext): boolean {
   // preview.act has no card. A timeout or interrupt still has to stop keystrokes
   // already queued for that type.
   abortPreviewTyping(id, typeof payload?.reason === 'string' ? payload.reason : 'interrupted')
+  abortPluginRequest(id)
 
   forgetServerRequest(id)
 
@@ -287,9 +288,12 @@ function cancelParkedCredentialRequest(ctx: GatewayEventContext, key: string, id
 }
 
 function clearParkedCard({ deps, sessionId }: GatewayEventContext, requestId: string) {
-  const device = clearDeviceConsent(requestId)
+  // The first-use card clears its chat's needs-input mark itself.
+  if (clearDeviceConsent(requestId)) {
+    return
+  }
 
-  if (sessionId && (device || clearThemePick(requestId, sessionId) || clearSetupBeat(requestId, sessionId))) {
+  if (sessionId && (clearThemePick(requestId, sessionId) || clearSetupBeat(requestId, sessionId))) {
     deps.updateSessionState(sessionId, state => ({ ...state, needsInput: false }))
   }
 }

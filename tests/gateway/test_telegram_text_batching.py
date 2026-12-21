@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.base import SessionSource
+from gateway.platforms.base import CachedMedia, SessionSource
 from gateway.platforms.event import MessageEvent, MessageType
 from tests.waiting import async_wait_until
 
@@ -591,7 +591,7 @@ async def test_typed_voice_note_reply_answers_a_clarify_with_every_merged_chunk(
     from gateway.run import GatewayRunner
 
     adapter = _make_adapter()
-    cached = SimpleNamespace(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
+    cached = CachedMedia(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
     adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
     chunks = [_make_event("option B"), _make_event("and keep the logs")]
     reply_to = SimpleNamespace(voice=SimpleNamespace(file_name="voice.ogg"), from_user=SimpleNamespace(is_bot=False))
@@ -633,7 +633,7 @@ async def test_merged_replies_answer_a_clarify_with_typed_text_and_pass_native_a
         if reply is None:
             continue
         kind, path, media_kind = reply
-        cached = SimpleNamespace(path=path, media_type="x/y", kind=media_kind, display_name=path.rsplit("/", 1)[1])
+        cached = CachedMedia(path=path, media_type="x/y", kind=media_kind, display_name=path.rsplit("/", 1)[1])
         adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
         reply_to = SimpleNamespace(voice=SimpleNamespace() if kind == "voice" else None,
                                    from_user=SimpleNamespace(is_bot=False))
@@ -664,7 +664,7 @@ async def test_plugin_rewrite_of_a_voice_note_reply_is_the_clarify_answer(hook_r
     from approval import clarify_gateway
 
     adapter = _make_adapter()
-    cached = SimpleNamespace(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
+    cached = CachedMedia(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
     adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
     event = _make_event("2")
     reply_to = SimpleNamespace(voice=SimpleNamespace(file_name="voice.ogg"), from_user=SimpleNamespace(is_bot=False))

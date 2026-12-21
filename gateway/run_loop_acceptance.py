@@ -39,17 +39,30 @@ def claim_of_identity(identity: Any) -> Optional[str]:
 
 
 async def loop_tick_is_current(runner: Any, event: Any, session_id: str) -> bool:
-    """False when *event* is a loop tick whose loop no longer holds its claim (stopped, replaced, paused)."""
+    """False when *event* is a loop tick whose loop no longer holds its claim (stopped, replaced, paused),
+    or one that reaches its turn under ``hermes pause``: it was queued before the pause, and as an
+    internal turn it skips the inbound estop gate. That claim is released without spending a run, so
+    the tick stays due for the watcher after ``hermes resume``."""
     tick = loop_tick_id(event)
     if tick is None:
         return True
+    from agent.estop import check_paused
+
+    paused = check_paused("loop", logger)
 
     def owned() -> bool:
         from hermes_cli.loops import LoopManager
         ids = dict.fromkeys(filter(None, (session_id, (getattr(event, "metadata", None) or {}).get("gateway_session_id"))))
-        return any(LoopManager(session_id=sid).owns_tick(tick) for sid in ids)
+        for sid in ids:
+            mgr = LoopManager(session_id=sid)
+            if mgr.owns_tick(tick):
+                if paused:
+                    mgr.abandon_tick(keep_due=True)
+                return not paused
+        return False
 
     if await runner._run_in_executor_with_context(owned):
         return True
-    logger.info("Dropping a /loop tick whose loop was stopped or replaced before it ran (%s)", tick)
+    if not paused:
+        logger.info("Dropping a /loop tick whose loop was stopped or replaced before it ran (%s)", tick)
     return False

@@ -1,3 +1,5 @@
+import { atom } from 'nanostores'
+
 import { clearNotifications, notifyError } from '@/store/notifications'
 import { setResumeExhaustedSessionId, setResumeFailedSessionId, setResumeReattachSessionId } from '@/store/session'
 
@@ -5,6 +7,8 @@ export interface ResumeAttemptOptions {
   authoritativeSnapshot?: boolean
   // use-resume-reattach's quiet retry of a chat that already shows its history.
   reattach?: boolean
+  // Replace a resume flight that stopped answering instead of joining it.
+  fresh?: boolean
 }
 
 /**
@@ -60,4 +64,13 @@ export function notifyResumeFailed(
   if (!options?.reattach) {
     notifyError(error, fallback, { id: resumeFailedToastId(storedSessionId) })
   }
+}
+
+/** The last manual Retry, so the automatic stall re-attach restarts its whole
+ *  15/30/60 s schedule from that click instead of firing an old timer right
+ *  after it (a second request on top of the user's). */
+export const $manualResumeRetry = atom<{ sequence: number; sessionId: null | string }>({ sequence: 0, sessionId: null })
+
+export function noteManualResumeRetry(sessionId: string): void {
+  $manualResumeRetry.set({ sequence: $manualResumeRetry.get().sequence + 1, sessionId })
 }

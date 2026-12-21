@@ -128,6 +128,31 @@ def is_viewer_turn_with_approver() -> bool:
         return any("session:approve" in member.capabilities for member in live.subscribers.values())
 
 
+def is_api_turn_without_approver() -> bool:
+    """True while an api_server turn runs on the session authority with nobody to answer its approval.
+    The TurnRunner registers a notifier for every such turn, but only a durable ``/v1/runs`` admission,
+    a ``/v1/runs`` or streaming chat observer matching the executing admission (``observe_api_controls``),
+    or a viewer holding ``session:approve`` can resolve the prompt; a non-streaming completion has none (#166970)."""
+    try:
+        from gateway.session_api_turn import api_execution  # health: allow PLC0415 -- gateway is optional here
+    except ImportError:  # install without the gateway package: no API turn is executing
+        return False
+    exec_ctx = api_execution.get() or {}
+    if exec_ctx.get("durable_approvals"):
+        return False
+    live = exec_ctx.get("live")
+    if live is None:
+        return False
+    with live.event_stream.lock:
+        cur_admission = (getattr(live.event_stream, "execution", None) or {}).get("admission_id")
+        has_observer = any(
+            getattr(obs, "_api_admission_id", None) in (None, cur_admission)
+            for obs in live.event_stream.observers
+        )
+        return not has_observer and not any(
+            "session:approve" in member.capabilities for member in live.subscribers.values())
+
+
 def set_current_session_key(session_key: str) -> contextvars.Token[str]:
     """Bind the active approval session key to the current context."""
     return _approval_session_key.set(session_key or "")
@@ -185,6 +210,15 @@ def prompt_authority(requester_id: str | None = None, requester_name: str | None
             "requester_name": str(_session_env("HERMES_SESSION_ACTOR_NAME") if requester_name is None else requester_name),
             "chat_type": str(_session_env("HERMES_SESSION_CHAT_TYPE") if chat_type is None else chat_type),
             "approvers": ["*"] if approvers is None else approvers}
+
+
+def exec_prompt_authority() -> dict:
+    """:func:`prompt_authority` for a dangerous-command approval raised now, with the exec-only
+    ``approvals.approvers_only`` policy pinned in, so a later config reload never changes who answers."""
+    authority = prompt_authority()
+    if _get_approval_config().get("approvers_only") is True:
+        authority["approvers_only"] = True
+    return authority
 
 
 def _get_session_platform() -> str:
@@ -357,15 +391,16 @@ def _get_approval_config() -> dict:
         return FailedConfigRead(error=e)
 
 
-# A ``deny`` mapping key in the usual YAML spellings (block, flow, quoted), comments included: a parse
-# failure leaves only the raw text, and a false hit costs a block until the file is fixed. Escaped
-# double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key followed by a comment are missed.
-_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?deny["']?\s*:""")
+# A ``deny`` (``approvals.deny``) or ``tools`` (``approvals.tools``) mapping key in the usual YAML spellings
+# (block, flow, quoted), comments included: a parse failure leaves only the raw text, and a false hit costs a
+# block until the file is fixed. Escaped double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key
+# followed by a comment are missed.
+_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?(?:deny|tools)["']?\s*:""")
 
 
 def _deny_rules_unverifiable(config) -> bool:
-    """True when *config* (one loader result) cannot vouch for the operator's ``approvals.deny``
-    rules: the loader served defaults for a config.yaml it could not read or parse (no
+    """True when *config* (one loader result) cannot vouch for the operator's ``approvals.deny`` /
+    ``approvals.tools`` rules: the loader served defaults for a config.yaml it could not read or parse (no
     last-known-good) whose text may declare rules. Those rules are documented as never bypassable,
     so a lost list must not read as an empty one. A file that cannot declare rules stays usable;
     one that cannot be read at all (EACCES, EIO), or a non-file backend, cannot be ruled out."""

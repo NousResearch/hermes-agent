@@ -11,6 +11,7 @@ import { ChevronDown, MoreHorizontal, Plus } from '@/lib/icons'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import type { MachineState } from '@/store/machine-status'
+import { isCloudMachineRow } from '@/store/machine-versions'
 
 import { ActiveMachineStatusPanel, MachineStatusPanel } from '../../redesign/portal-gateway-menu-panel'
 
@@ -132,7 +133,10 @@ export function SimplifiedGatewayHeader({
             className="portal-machine-row"
             onClick={onToggle}
           >
-            <span className="portal-machine-name">{label}</span>
+            {/* A Hermes Cloud machine (synced, or a hand-saved row the sync adopted) says so on its name. */}
+            <Tip label={registered && isCloudMachineRow(registered) ? copy.cloudMachine : null}>
+              <span className="portal-machine-name">{label}</span>
+            </Tip>
             {registered?.org && <span className="portal-machine-tag">{registered.org}</span>}
             {showingCount && (
               <span aria-hidden="true" className="portal-machine-count" ref={count.ref}>

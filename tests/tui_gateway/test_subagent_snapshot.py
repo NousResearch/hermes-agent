@@ -27,8 +27,30 @@ def runtime(monkeypatch):
         reg.clear()
 
     def call(method, *, via=transport, **params):
-        return server.dispatch({"id": 1, "method": method,
-                                "params": {"session_id": "ui-owner", **params}}, transport=via)
+        done = threading.Event()
+        reply = {}
+        orig_write = via.write
+        had_own_write = "write" in getattr(via, "__dict__", {})
+
+        def capture(frame):
+            if isinstance(frame, dict) and frame.get("id") == 1:
+                reply["frame"] = frame
+                done.set()
+            return orig_write(frame)
+
+        via.write = capture
+        try:
+            resp = server.dispatch({"id": 1, "method": method,
+                                    "params": {"session_id": "ui-owner", **params}}, transport=via)
+            if resp is not None:
+                return resp
+            assert done.wait(10), f"{method} did not write a response"
+            return reply["frame"]
+        finally:
+            if had_own_write:
+                via.write = orig_write
+            else:
+                del via.write
 
     yield server, owner, transport, call
     for reg, snapshot in saved:
@@ -126,6 +148,18 @@ def test_live_tail_and_steer_share_exact_owner_and_end_with_child(runtime):
     finally:
         _unregister_subagent("child")
 
+
+
+def test_interrupt_rechecks_owner_after_claim_lookup(runtime, monkeypatch):
+    server, owner, _, call = runtime
+
+    def rotate(parent, sid):
+        server._sessions["ui-owner"] = {**owner}
+        return True
+
+    monkeypatch.setattr("agent.subagents.auto_resume.stop_unregistered_continue", rotate)
+    reply = call("subagent.interrupt", subagent_id="pending")
+    assert "error" in reply
 
 
 def test_interrupt_requires_exact_live_owner_but_direct_helper_stays_legacy(runtime):

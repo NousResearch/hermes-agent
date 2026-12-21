@@ -1,0 +1,19 @@
+name: gh-guard
+repo: https://github.com/cruzlxyz/gh-guard
+sha: 156e0ea61abb07ca79056c2b400ab71819317780
+subdir: ""
+description: "Pre-submit GitHub checks: find likely duplicate issues/PRs with deep content scanning and suggest open issues worth turning into PRs. Read-only; honest, human-friendly guidance instead of auto-writes. Disclosure — makes read-only GET requests to api.github.com only, using your GITHUB_TOKEN/GH_TOKEN when set; otherwise it runs your installed `gh` CLI (`gh api`, which inherits your environment and uses your gh login), else unauthenticated public access."
+maintainer: cruzlxyz
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+version: "0.1.4"
+image: "https://raw.githubusercontent.com/cruzlxyz/gh-guard/156e0ea61abb07ca79056c2b400ab71819317780/docs/banner.jpg"
+capabilities:
+  provides_tools:
+    - gh_find_duplicate_issues
+    - gh_find_duplicate_prs
+    - gh_suggest_pr_issues
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

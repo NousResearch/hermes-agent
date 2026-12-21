@@ -78,6 +78,23 @@ def test_empty_provider_login_page_is_safe_through_real_route(
     assert next_value not in response.text
 
 
+@pytest.mark.parametrize("path, expected", [
+    # A public page matches itself; the query string is not part of the path.
+    ("/api/auth/providers?lang=en", 200),
+    # Anything longer than a public page goes through the sign-in check.
+    ("/api/auth/providers-extra", 401),
+    ("/login/", 302),
+    ("/favicon.icox", 302),
+    # A ``/``-terminated entry still covers its children (404: no flow with that state).
+    ("/api/mcp/oauth/callback/example?state=expired", 404),
+])
+def test_public_pages_match_exactly_but_mounts_allow_children(gated_app, path, expected):
+    response = gated_app.get(path, follow_redirects=False)
+    assert response.status_code == expected
+    if expected == 302:  # Sent to sign in (one provider: straight to its login).
+        assert response.headers["location"].startswith("/auth/login")
+
+
 def test_gated_status_is_public(gated_app):
     """``/api/status`` MUST be public under the OAuth gate.
 
@@ -285,23 +302,39 @@ def test_webapp_sign_out_from_another_origin_is_refused(proxied_gated_webapp):
     assert out.status_code == 403, out.text
 
 
-def test_dashboard_page_writes_behind_a_host_rewriting_http_proxy_are_admitted_as_on_main(
-        proxied_gated_dashboard):
-    """With the Webapp off, the gated ``hermes dashboard`` keeps main's rule for cookie writes: the
-    origin check belongs to the Webapp's listener. Behind a plain-HTTP proxy that forwards with the
-    upstream's Host and no ``dashboard.public_url``, the browser sends no Fetch Metadata and only
-    ``Origin: http://dash.lan``; the dashboard's own page still writes and signs out."""
-    _complete_stub_login(proxied_gated_dashboard)
+@pytest.mark.parametrize("path", ["/api/auth/ws-ticket", "/auth/logout"])
+@pytest.mark.parametrize("origin", ["http://dash.lan", "http://127.0.0.1:8080"])
+def test_dashboard_cookie_write_requires_the_external_origin(proxied_gated_dashboard, path, origin):
+    client = proxied_gated_dashboard
+    _complete_stub_login(client)
+    refused = client.post(path, headers={"Origin": origin}, follow_redirects=False)
+    assert refused.status_code == 403, refused.text
+    assert "dashboard.public_url" in refused.text and "X-Forwarded-Host" in refused.text
+    assert client.cookies.get(SESSION_AT_COOKIE)
 
-    write = proxied_gated_dashboard.post("/api/auth/ws-ticket", headers={"Origin": "http://dash.lan"})
-    assert write.status_code == 200, write.text
+    headers = {"Origin": "http://dash.lan", "X-Forwarded-Host": "dash.lan, upstream"}
+    accepted = client.post(path, headers=headers, follow_redirects=False)
+    assert accepted.status_code == (302 if path == "/auth/logout" else 200), accepted.text
 
-    out = proxied_gated_dashboard.post("/auth/logout", headers={"Origin": "http://dash.lan"},
-                                       follow_redirects=False)
-    assert out.status_code == 302, out.text
+
+def test_dashboard_public_url_precedes_forwarded_origin_and_host(proxied_gated_dashboard, monkeypatch):
+    client = proxied_gated_dashboard
+    _complete_stub_login(client)
+    path = "/api/auth/ws-ticket"
+    direct = {"Origin": "http://127.0.0.1:9119"}
+    assert client.post(path, headers=direct).status_code == 200
+    proxy = {"X-Forwarded-Host": "dash.lan:8443, upstream", "X-Forwarded-Proto": "https, http"}
+    forwarded = {**proxy, "Origin": "https://dash.lan:8443"}
+    assert client.post(path, headers=forwarded).status_code == 200
+    assert client.post(path, headers={**proxy, **direct}).status_code == 403
+    assert client.post(path, headers={**proxy, "Origin": "http://dash.lan:8443"}).status_code == 403
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://public.example.com/prefix")
+    assert client.post(path, headers={**forwarded, "Sec-Fetch-Site": "same-origin"}).status_code == 403
+    assert client.post(path, headers={**proxy, "Origin": "https://public.example.com"}).status_code == 200
 
 
 @pytest.mark.parametrize(("origin", "fetch_site"), [
+    ("http://127.0.0.1:9119", "same-site"),
     ("http://127.0.0.1:8080", "same-site"),
     ("http://localhost:5173", "same-site"),
     ("https://evil.example", "cross-site"),
@@ -323,7 +356,7 @@ def test_dashboard_refuses_cookie_writes_the_browser_marks_as_another_pages(
     assert proxied_gated_dashboard.cookies.get(SESSION_AT_COOKIE)
 
     own_page = proxied_gated_dashboard.post("/api/auth/ws-ticket", headers={
-        "Origin": "https://dash.example.com", "Sec-Fetch-Site": "same-origin"})
+        "Origin": "http://127.0.0.1:9119", "Sec-Fetch-Site": "same-origin"})
     assert own_page.status_code == 200, own_page.text
 
 

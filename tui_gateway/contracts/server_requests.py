@@ -14,6 +14,7 @@ from pydantic import Field, model_validator
 from tools.tour_presets import TourPreset
 
 from .base import JsonValue, Params, Payload, Result, WireEnum
+from .common import ApprovalBoundary, RuleProposal
 from .registry import event, server_request
 
 
@@ -184,6 +185,24 @@ class ApprovalAccessLevel(WireEnum):
     read_write = "read_write"
 
 
+class ApprovalEffectAction(WireEnum):
+    send = "send"
+    draft = "draft"
+    delete = "delete"
+
+
+class ApprovalEffect(Params):
+    """What a connector call will do, read from its own arguments (``tools/connectors/effects.py``):
+    who receives it, the signed-in account that acts (null until a call on that connector has
+    reported one), whether it can be undone (null when unknown), and what the card did not read."""
+
+    action: ApprovalEffectAction
+    recipients: list[str] = Field(default_factory=list)
+    account: str | None = None
+    reversible: bool | None = None
+    unreadable: list[str] = Field(default_factory=list)
+
+
 class ApprovalRequestParams(ServerRequestParams):
     """``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side.
 
@@ -213,6 +232,18 @@ class ApprovalRequestParams(ServerRequestParams):
     host: str | None = None
     label: str | None = None
     risk: str | None = None
+    # The terminal backend a command or script will run under (``local``, ``ssh``, ``docker``, a plugin
+    # backend's name...); ``device`` is the user's own computer, reached through the Desktop app, outside
+    # wherever the agent itself runs. Absent on folder/site cards and from older backends.
+    runs_on: str | None = None
+    # What Hermes knows about that boundary (approval/boundary.py): tool host vs the user's device,
+    # availability, mount scope and network policy, each labelled verified / configured / unknown.
+    boundary: ApprovalBoundary | None = None
+    # Command approvals: one line naming the policy that asked and what saved choices already cover.
+    why: str | None = None
+    # Command approvals: the rule an expired card may still save for next time (approval.save_rule).
+    rule_proposal: RuleProposal | None = None
+    effect: ApprovalEffect | None = None
     # The approval queue entry carries tool-specific context the card may render; the closed set
     # of keys is owned by approval/gate.py, so it stays open here.
     model_config = Params.model_config | {"extra": "allow"}
@@ -409,6 +440,29 @@ server_request("theme.pick", params=ThemePickRequestParams, result=ThemePickResu
                doc="Show an accent or layout picker card in the chat and wait for the pick.")
 
 
+class PluginRequestParams(ServerRequestParams):
+    """``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own
+    desktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask
+    its own half); ``payload`` is the plugin's own JSON."""
+
+    plugin: str
+    name: str
+    payload: JsonValue = None
+
+
+class PluginRequestResult(Result):
+    """``ok`` with the handler's ``value``, or ``ok: false`` with ``error`` (no handler registered,
+    or the handler threw)."""
+
+    ok: bool
+    value: JsonValue = None
+    error: str | None = None
+
+
+server_request("plugin.request", params=PluginRequestParams, result=PluginRequestResult,
+               doc="A plugin's Python half asks the desktop half of the same plugin (ctx.onRequest).")
+
+
 # ── the user's computer (device bridge) ───────────────────────────────────────────────────────
 # Sent ONLY to the connection that declared ``client.capabilities {device}``. Electron's main process
 # is the authority: it checks the setting and the grant on every exec. Errors: 4403 refused (setting
@@ -418,6 +472,9 @@ server_request("theme.pick", params=ThemePickRequestParams, result=ThemePickResu
 class DeviceRequestParams(ServerRequestParams):
     #: The ``UserDeviceDescriptor.device_id`` the backend means; any other install declines (4404).
     device_id: str
+    #: The profile whose session this is (the agent the app judges the setting for). Absent from a
+    #: backend that cannot attribute it: the app then applies that machine's strictest setting.
+    profile: Annotated[str, Field(min_length=1, max_length=200)] | None = None
 
 
 class DeviceAuthorizeRequestParams(DeviceRequestParams):

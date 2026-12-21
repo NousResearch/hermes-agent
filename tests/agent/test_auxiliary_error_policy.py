@@ -636,7 +636,7 @@ def test_a_rebuilt_retry_is_classified_on_the_request_it_sent():  # e.g. a fast-
     with patch.multiple(
         "agent.auxiliary_client", _resolve_task_provider_model=lambda *_a: ("openrouter", "kimi-k2", None, None, None),
         _get_cached_client=lambda *_a, **_k: (clients[0], "kimi-k2"), _prepare_same_provider_retry=lambda **_k: (
-            clients[1], {"model": "glm-5"}), _recover_provider_pool=lambda _p, _e, **kw: models.append(kw["verdict"].model) or True,
+            clients[1], {"model": "glm-5"}, "openrouter"), _recover_provider_pool=lambda _p, _e, **kw: models.append(kw["verdict"].model) or True,
     ), pytest.raises(openai.APIError):
         call_llm(task="title_generation", messages=_MESSAGES)
     assert models == ["kimi-k2", "glm-5"]  # the verdict models handed to pool rotation, in order
@@ -693,7 +693,7 @@ def test_a_rebuilt_retrys_invalid_answer_is_classified_on_the_request_it_sent(mo
     with patch.multiple(
         "agent.auxiliary_client", _resolve_task_provider_model=lambda *_a: ("openrouter", "kimi-k2", None, None, None),
         _get_cached_client=lambda *_a, **_k: (first, "kimi-k2"), _refresh_provider_credentials=lambda *_a, **_k: True,
-        _prepare_same_provider_retry=lambda **_k: (retry, {"model": "glm-5", "messages": _MESSAGES}),
+        _prepare_same_provider_retry=lambda **_k: (retry, {"model": "glm-5", "messages": _MESSAGES}, "openrouter"),
         _recoverable_pool_provider=lambda *_a, **_k: None, _try_main_agent_model_fallback=lambda *_a, **_k: (None, None, ""),
         _try_configured_fallback_chain=lambda *_a, **_k: (None, None, ""),
     ), pytest.raises(Exception):

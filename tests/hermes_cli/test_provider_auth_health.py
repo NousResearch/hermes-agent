@@ -113,29 +113,43 @@ def test_codex_manual_refresh_classifies_raw_transport_error_as_probe_unreachabl
     assert health.reason is StaleReason.PROBE_UNREACHABLE
 
 
-def test_hermes_pkce_refresh_persists_rotated_snake_case_tokens(tmp_path):
-    import json
-    from hermes_cli.provider_auth_health import _refresh_hermes_anthropic_pkce
+def test_hermes_pkce_refresh_uses_pool_lock_for_pool_only_and_never_runs_unlocked_fallback():
+    """Issues 3 & 4: pool-only Anthropic refreshes via pool._refresh_entry; no unlocked fallback when pool is absent."""
+    from types import SimpleNamespace
+    from hermes_cli.provider_auth_health import _refresh_hermes_anthropic_pkce, _resolve_anthropic_oauth_bearer_only
 
-    oauth_file = tmp_path / ".anthropic_oauth.json"
-    oauth_file.write_text(
-        json.dumps({"accessToken": "old-tok", "refreshToken": "old-ref", "expiresAt": 1}),
-        encoding="utf-8",
-    )
-    fake_oauth_response = {
-        "access_token": "new-access-tok",
-        "refresh_token": "new-refresh-tok",
-        "expires_in": 3600,
-    }
     with patch("agent.credential_pool.load_pool", return_value=None), \
-         patch("agent.anthropic_credentials._post_oauth_token", return_value=fake_oauth_response), \
-         patch("agent.anthropic_credentials._get_hermes_oauth_file", return_value=oauth_file):
-        token = _refresh_hermes_anthropic_pkce({"accessToken": "old-tok", "refreshToken": "old-ref", "expiresAt": 1})
-    assert token == "new-access-tok"
-    saved = json.loads(oauth_file.read_text(encoding="utf-8"))
-    assert saved["accessToken"] == "new-access-tok"
-    assert saved["refreshToken"] == "new-refresh-tok"
-    assert saved["expiresAt"] > 1
+         patch("agent.anthropic_credentials.refresh_anthropic_oauth_pure") as pure_post:
+        assert _refresh_hermes_anthropic_pkce({"accessToken": "old", "refreshToken": "rt", "expiresAt": 1}) is None
+    pure_post.assert_not_called()
+
+    expired_entry = SimpleNamespace(
+        auth_type="oauth",
+        source="manual:hermes_pkce",
+        access_token="expired-tok",
+        refresh_token="pool-rt",
+        expires_at_ms=1,
+        last_status="ok",
+    )
+
+    class _FakePool:
+        def __init__(self):
+            self.calls = 0
+
+        def entries(self):
+            return [expired_entry]
+
+        def _refresh_entry(self, entry, *, force=False):
+            self.calls += 1
+            assert force is True
+            return SimpleNamespace(access_token="fresh-pool-tok")
+
+    fake_pool = _FakePool()
+    with patch("agent.anthropic_credentials.read_hermes_oauth_credentials", return_value=None), \
+         patch("agent.credential_pool.load_pool", return_value=fake_pool):
+        tok = _resolve_anthropic_oauth_bearer_only(allow_refresh=True)
+    assert tok == "fresh-pool-tok"
+    assert fake_pool.calls == 1
 
 
 def test_monitor_emits_once_per_transition_and_clears_on_restore():
@@ -503,3 +517,100 @@ def test_completion_payload_has_no_auth_health_side_effect_on_deferred_replay():
     completion_payload(row, settled, "", captured)
     snap = {h.provider: h for h in snapshot_provider_auth_health()}
     assert snap["openai-codex"].status is AuthHealthStatus.HEALTHY
+
+
+def test_rejected_refresh_write_is_not_cleared_by_next_file_watch_poll(tmp_path):
+    """Issue 9: write -> rejected probe -> next poll keeps API_REJECTED_401 until a LATER credential change."""
+    import json
+    import os
+    import threading
+    from hermes_cli import provider_auth_monitor as mon
+
+    home = tmp_path / "home"
+    home.mkdir()
+    auth_file = home / "auth.json"
+    auth_file.write_text(
+        json.dumps({"providers": {"openai-codex": {"tokens": {"access_token": "tok-1", "refresh_token": "rt-1"}}}}),
+        encoding="utf-8",
+    )
+
+    with patch("hermes_cli.provider_auth_monitor._current_home_path", return_value=home):
+        stop_event = threading.Event()
+        waits = 0
+
+        def _fake_wait(_timeout: float) -> bool:
+            nonlocal waits
+            waits += 1
+            if waits == 1:
+                # Simulate manual Refresh rotating auth.json, then active probe rejecting tok-2.
+                auth_file.write_text(
+                    json.dumps({
+                        "providers": {"openai-codex": {"tokens": {"access_token": "tok-2", "refresh_token": "rt-2"}}}
+                    }),
+                    encoding="utf-8",
+                )
+                st = os.stat(auth_file)
+                os.utime(auth_file, (st.st_atime, st.st_mtime + 10.0))
+                report_provider_auth_failure("openai-codex", "HTTP 401")
+                return False
+            stop_event.set()
+            return True
+
+        with patch.object(stop_event, "wait", side_effect=_fake_wait), \
+             patch(
+                 "hermes_cli.provider_auth_monitor.evaluate_provider_auth_health",
+                 side_effect=lambda p, **kw: make_health(p, AuthHealthStatus.HEALTHY),
+             ):
+            mon._monitor_loop(stop_event)
+
+        snap = {h.provider: h for h in snapshot_provider_auth_health()}
+        assert snap["openai-codex"].status is AuthHealthStatus.STALE
+        assert snap["openai-codex"].reason is StaleReason.API_REJECTED_401
+
+
+def test_notify_queue_binds_each_events_owning_profile_home(tmp_path):
+    """Issue 5: when profile B publishes while profile A is draining, B's callback runs under B's home."""
+    import threading
+    from hermes_constants import get_hermes_home
+    from hermes_cli import provider_auth_monitor as mon
+
+    home_a = (tmp_path / "profile-a").resolve()
+    home_b = (tmp_path / "profile-b").resolve()
+    home_a.mkdir()
+    home_b.mkdir()
+    observed: list[tuple[str, str]] = []
+    entered_a = threading.Event()
+    release_a = threading.Event()
+
+    def _listener(health):
+        cur = str(get_hermes_home().resolve())
+        observed.append((health.detail, cur))
+        if health.detail == "from-A":
+            entered_a.set()
+            release_a.wait(timeout=5.0)
+
+    unsub = register_health_listener(_listener)
+    try:
+        key_a, _ = mon._register_watched_home(home_a)
+        key_b, _ = mon._register_watched_home(home_b)
+        t_a = threading.Thread(
+            target=mon._publish_if_changed,
+            args=(key_a, make_health("openai-codex", AuthHealthStatus.STALE, detail="from-A")),
+            kwargs={"owner_home": home_a},
+        )
+        t_a.start()
+        assert entered_a.wait(timeout=5.0)
+        t_b = threading.Thread(
+            target=mon._publish_if_changed,
+            args=(key_b, make_health("openai-codex", AuthHealthStatus.STALE, detail="from-B")),
+            kwargs={"owner_home": home_b},
+        )
+        t_b.start()
+        from tests.waiting import wait_until
+        wait_until(lambda: len(mon._notify_queue) == 1, timeout=5.0)
+        release_a.set()
+        t_a.join(timeout=5.0)
+        t_b.join(timeout=5.0)
+        assert observed == [("from-A", str(home_a)), ("from-B", str(home_b))]
+    finally:
+        unsub()

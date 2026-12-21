@@ -68,7 +68,7 @@ function handleNoticeEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'provider.auth.changed') {
-    handleProviderAuthChanged(event.payload)
+    handleProviderAuthChanged(event.payload, event.connectionId ?? null)
 
     return true
   }

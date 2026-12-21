@@ -21,7 +21,8 @@ from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
 from .common import MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
-from .config_free_tier_control import FreeTierChallengePayload, ProviderAuthChangedPayload, SessionControlSnapshot
+from .config_free_tier_control import FreeTierChallengePayload, SessionControlSnapshot
+from .provider_auth import ProviderAuthChangedPayload
 from .registry import event
 
 
@@ -991,7 +992,7 @@ class GroupsChangedPayload(OpenPayload):
 
 event("groups.changed", GroupsChangedPayload,
       doc="A Group Chat log, task or live status moved; an open room re-reads its log delta and groups.state.")
-event("provider.auth.changed", ProviderAuthChangedPayload,  # type: ignore[arg-type]
+event("provider.auth.changed", ProviderAuthChangedPayload,
       doc="An OAuth provider's auth health changed (stale, refreshing, or restored to healthy).")
 
 

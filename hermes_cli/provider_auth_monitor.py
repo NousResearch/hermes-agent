@@ -35,8 +35,9 @@ _PROACTIVE_CHECK_INTERVAL_SECONDS = 120.0
 
 _state_lock = threading.Lock()
 _notify_lock = threading.Lock()
-_notify_queue: deque[tuple[ProviderAuthHealth, list[HealthListener]]] = deque()
+_notify_queue: deque[tuple[Path, ProviderAuthHealth, list[HealthListener]]] = deque()
 _health_by_key: dict[tuple[str, str], ProviderAuthHealth] = {}
+_rejected_fp_by_key: dict[tuple[str, str], str] = {}
 _watched_homes: dict[str, Path] = {}
 _listeners: list[HealthListener] = []
 _monitor_stop: Optional[threading.Event] = None
@@ -93,19 +94,32 @@ def register_health_listener(listener: HealthListener) -> Callable[[], None]:
     return _unsubscribe
 
 
+def _in_running_event_loop() -> bool:
+    import asyncio
+
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
 def _drain_notify_queue() -> None:
-    """Deliver queued listener notifications in exact commit order outside ``_state_lock``."""
+    """Deliver queued listener notifications in exact commit order under each event's owning profile."""
+    from agent.runtime_scope import bind_profile_scope
+
     with _notify_lock:
         while True:
             with _state_lock:
                 if not _notify_queue:
                     return
-                health, listeners = _notify_queue.popleft()
-            for cb in listeners:
-                try:
-                    cb(health)
-                except Exception:
-                    logger.warning("Provider auth health listener failed", exc_info=True)
+                owner_home, health, listeners = _notify_queue.popleft()
+            with bind_profile_scope(owner_home):
+                for cb in listeners:
+                    try:
+                        cb(health)
+                    except Exception:
+                        logger.warning("Provider auth health listener failed", exc_info=True)
 
 
 def _publish_if_changed(
@@ -114,8 +128,15 @@ def _publish_if_changed(
     *,
     force: bool = False,
     preserve_stale: bool = False,
+    owner_home: Optional[Path] = None,
 ) -> bool:
     key = (home_key, health.provider)
+    resolved_home = owner_home.resolve() if owner_home is not None else _current_home_path()
+    rejected_fp = (
+        _provider_cred_fingerprint(resolved_home, health.provider)
+        if health.status == AuthHealthStatus.STALE and health.reason == StaleReason.API_REJECTED_401
+        else None
+    )
     with _state_lock:
         prev = _health_by_key.get(key)
         # On periodic timer ticks, never overwrite an unresolved live 401 with HEALTHY or ABSENT;
@@ -135,13 +156,24 @@ def _publish_if_changed(
             and prev.detail == health.detail
         )
         if same and not force:
+            if rejected_fp is not None:
+                _rejected_fp_by_key[key] = rejected_fp
             return False
         _health_by_key[key] = health
+        if rejected_fp is not None:
+            _rejected_fp_by_key[key] = rejected_fp
+        elif health.status == AuthHealthStatus.HEALTHY:
+            _rejected_fp_by_key.pop(key, None)
         listeners = list(_listeners)
         if listeners:
-            _notify_queue.append((health, listeners))
+            _notify_queue.append((resolved_home, health, listeners))
     if listeners:
-        _drain_notify_queue()
+        if _in_running_event_loop():
+            from agent.memory_provider import spawn_context_thread
+
+            spawn_context_thread(_drain_notify_queue, name="hermes-auth-notify-drain").start()
+        else:
+            _drain_notify_queue()
     return True
 
 
@@ -225,6 +257,21 @@ def notify_failed_turn_result(result: object) -> None:
         notify_auth_surface_failure(surface)
 
 
+def schedule_failed_turn_result_async(result: object) -> None:
+    """Record a failed live turn's OAuth auth-surface off the gateway asyncio event loop."""
+    if not isinstance(result, dict) or not (result.get("failed") or result.get("completed") is False):
+        return
+    from agent.memory_provider import spawn_context_thread
+
+    def _run() -> None:
+        try:
+            notify_failed_turn_result(result)
+        except Exception:
+            logger.warning("Async failed-turn OAuth auth-surface notification failed", exc_info=True)
+
+    spawn_context_thread(_run, name="hermes-auth-turn-failure").start()
+
+
 def report_provider_auth_restored(
     provider: str,
     *,
@@ -277,7 +324,12 @@ def _evaluate_home_once(
                         profile=prof,
                         raise_on_transient=True,
                     )
-                    _publish_if_changed(home_key, health, preserve_stale=(changed_providers is None))
+                    _publish_if_changed(
+                        home_key,
+                        health,
+                        preserve_stale=(changed_providers is None),
+                        owner_home=home,
+                    )
                 except TransientAuthEvalError:
                     # Keep prior state (including PROBE_UNREACHABLE or API_REJECTED_401) on transient errors.
                     continue
@@ -352,6 +404,29 @@ def _provider_auth_json_fingerprint(home: Path, provider: str) -> str:
         return ""
 
 
+def _provider_anthropic_oauth_fingerprint(home: Path) -> str:
+    """Fingerprint credential material in ``.anthropic_oauth.json``."""
+    import hashlib
+    import json
+
+    try:
+        raw = json.loads((home / ".anthropic_oauth.json").read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, dict):
+            return ""
+        material = {k: raw.get(k) for k in ("accessToken", "refreshToken", "expiresAt") if k in raw}
+        return hashlib.sha256(json.dumps(material, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    except (OSError, ValueError, TypeError):
+        return ""
+
+
+def _provider_cred_fingerprint(home: Path, provider: str) -> str:
+    """Combined credential-material fingerprint for *provider* under *home*."""
+    base = _provider_auth_json_fingerprint(home, provider)
+    if provider == "anthropic":
+        return f"{base}|{_provider_anthropic_oauth_fingerprint(home)}"
+    return base
+
+
 def _monitor_loop(stop_event: threading.Event) -> None:
     last_mtimes_by_home: dict[str, tuple[float, float]] = {}
     last_fp_by_home_provider: dict[tuple[str, str], str] = {}
@@ -377,17 +452,18 @@ def _monitor_loop(stop_event: threading.Event) -> None:
             last_mtimes_by_home[home_key] = current_mtimes
             if prev_mtimes is None:
                 for p in WATCHED_OAUTH_PROVIDERS:
-                    last_fp_by_home_provider[(home_key, p)] = _provider_auth_json_fingerprint(home, p)
+                    last_fp_by_home_provider[(home_key, p)] = _provider_cred_fingerprint(home, p)
             elif current_mtimes != prev_mtimes:
                 changed: set[str] = set()
-                if current_mtimes[0] != prev_mtimes[0]:
-                    for p in WATCHED_OAUTH_PROVIDERS:
-                        fp = _provider_auth_json_fingerprint(home, p)
-                        if fp != last_fp_by_home_provider.get((home_key, p), ""):
-                            last_fp_by_home_provider[(home_key, p)] = fp
+                for p in WATCHED_OAUTH_PROVIDERS:
+                    fp = _provider_cred_fingerprint(home, p)
+                    if fp != last_fp_by_home_provider.get((home_key, p), ""):
+                        last_fp_by_home_provider[(home_key, p)] = fp
+                        with _state_lock:
+                            rejected_fp = _rejected_fp_by_key.get((home_key, p))
+                        # Only clear an active 401 when credentials actually moved past the rejected version.
+                        if rejected_fp is None or fp != rejected_fp:
                             changed.add(p)
-                if current_mtimes[1] != prev_mtimes[1]:
-                    changed.add("anthropic")
                 if changed:
                     _evaluate_home_once(home, attempt_refresh=False, changed_providers=changed)
             if now - last_proactive_by_home.get(home_key, 0.0) >= _PROACTIVE_CHECK_INTERVAL_SECONDS:
@@ -435,5 +511,7 @@ def reset_monitor_state_for_tests() -> None:
     """Clear cached health snapshots, watched homes, and listeners (test helper only)."""
     with _state_lock:
         _health_by_key.clear()
+        _rejected_fp_by_key.clear()
+        _notify_queue.clear()
         _watched_homes.clear()
         _listeners.clear()

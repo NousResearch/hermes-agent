@@ -327,6 +327,8 @@ def test_changed_ty_gate_checks_changed_files_only_and_says_ci_judges_importers(
     capsys.readouterr()
     assert lint_baseline.main([*gate, "--changed"]) == 0
     assert "skipped" in (out := capsys.readouterr().out) and lint_baseline.CHANGED_TY_NOTE in out
+    (repo / "app.py").write_text("X: int = 'x'\n", encoding="utf-8")  # a deletion beside a real error
+    assert lint_baseline.main([*gate, "--changed"]) == 1
     for path in ("pyproject.toml", ".gitignore", "pkg/provider.pyi"):  # edits that reach every file
         assert lint_baseline._changed_ty_targets(repo, [gitio.Change("M", path, path)]) is None, path
 

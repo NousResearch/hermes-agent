@@ -787,11 +787,6 @@ def _changed_ty_targets(repo: Path, changes: list[gitio.Change]) -> list[str] | 
     return None if len(targets) > _CHANGED_SCAN_LIMIT else targets
 
 
-def _removes_python(changes: list[gitio.Change]) -> bool:
-    """A deleted or renamed module breaks only its importers, which a changed-files run never reads."""
-    return any(c.status in ("D", "R") and (c.old or "").endswith((".py", ".pyi")) for c in changes)
-
-
 def _only_paths(report: str, keep: set[str]) -> str:
     return json.dumps([d for d in json.loads(report) if Path(d["location"]["path"]).as_posix() in keep])
 
@@ -815,12 +810,9 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
         pin = pinned_ty_version(repo) if args.ty_bin == "ty" else None
         ty_cmd: str | list[str] = resolve_ty(pin) if pin is not None else args.ty_bin
         # Overlap tokenization with ty, but never hold two full type graphs in memory.
-        if args.changed and _removes_python(changes):
-            print(f"ty gate: skipped vs {base_sha[:12]}: a module was deleted or renamed ({CHANGED_TY_NOTE})")
-            return 0
         targets = _changed_ty_targets(repo, changes) if args.changed else None
-        if targets == []:  # nothing ty judges changed: no base scan to compare against either
-            print(f"ty gate: no changed files to check vs {base_sha[:12]} ({CHANGED_TY_NOTE}) (ok)")
+        if targets == []:  # only deletions or files ty does not judge: nothing local to check
+            print(f"ty gate: skipped vs {base_sha[:12]}: no surviving changed files ({CHANGED_TY_NOTE})")
             return 0
         with _ty_analysis_python(args.ty_python) as ty_python, ThreadPoolExecutor(max_workers=1) as pool:
             context = pool.submit(_build_diff_context, repo, base_sha, args.head, changes, renames)
@@ -862,6 +854,8 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
             if targets is not None:
                 scope += f"; {len(targets)} files. {CHANGED_TY_NOTE}"
             print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} ({scope}) (ok)")
+        elif targets is not None:
+            print(f"ty gate: {len(targets)} changed files checked. {CHANGED_TY_NOTE}")
         return rc
 
 

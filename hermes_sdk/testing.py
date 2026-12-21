@@ -723,7 +723,8 @@ class TestHost:
     Use as a context manager (``with TestHost(plugin) as host:``) or call
     ``dispose()`` explicitly in a ``finally`` block. Callback exceptions
     propagate directly to the test. Pass `services=FakeServices(...)` to configure a profile.
-    The host owns those fakes. Use an async test for setup tasks. `wait` never sleeps:
+    The host owns those fakes. Setup tasks need an async test: use ``async with TestHost(plugin) as host:``
+    or ``await host.aclose()`` so their cleanup finishes before the fakes are disposed. `wait` never sleeps:
     `interrupt_after` counts timed waits before interruption per command (default: interrupt immediately).
     A wait without a timeout always interrupts. Does not simulate cross-plugin hook reducer
     ordering or ``plugin_host`` subprocess RPC.
@@ -751,6 +752,7 @@ class TestHost:
         self._interrupt_after = interrupt_after
         self._cleanups = ExitStack()
         self._cleanups.callback(self.services.dispose)
+        self._tasks: list[asyncio.Task[object]] = []
         self._started = False
         self._disposed = False
         self.echoed: list[str] = []
@@ -762,6 +764,7 @@ class TestHost:
             coro.close()
             raise RuntimeError("Use TestHost inside an async test for setup tasks") from None
         task = loop.create_task(coro, name=name)
+        self._tasks.append(task)
         self._cleanups.callback(task.cancel)
 
     @property
@@ -795,6 +798,13 @@ class TestHost:
     def __exit__(self, *exc: object) -> None:
         del exc
         self.dispose()
+
+    async def __aenter__(self) -> Self:
+        return self.__enter__()
+
+    async def __aexit__(self, *exc: object) -> None:
+        del exc
+        await self.aclose()
 
     def _tool(self, name: str) -> Tool:
         for item in self.plugin.tools:
@@ -924,6 +934,22 @@ class TestHost:
         raise KeyError(f"Unknown command: {name}")
 
     def dispose(self) -> None:
-        """Run cleanup callbacks in reverse order, then remove the temporary profile."""
+        """Run cleanup callbacks in reverse order, then remove the temporary profile.
+
+        Setup tasks are cancelled but not awaited. Use ``aclose()`` when a test spawns them.
+        """
         self._disposed = True
         self._cleanups.close()
+
+    async def aclose(self) -> None:
+        """Cancel setup tasks and wait for them to finish, then ``dispose()``."""
+        pending = [task for task in self._tasks if not task.done()]
+        self._tasks.clear()
+        try:
+            for task in pending:
+                task.cancel()
+            if pending:
+                # Unlike gather(), wait() leaves a failed cleanup for asyncio to report.
+                await asyncio.wait(pending)
+        finally:
+            self.dispose()

@@ -1,5 +1,6 @@
 """The same plugin must observe the same values offline and in both loaders."""
 
+import asyncio
 import json
 import runpy
 
@@ -107,3 +108,38 @@ def test_watch_and_calls_share_one_activation():
         assert host.call_tool("tally", {"count": 3}) == "gateway"
         assert list(fake.session.posts.values()) == ["3"]
     assert closed == ["stop", "unload"] and not directory.exists()
+
+
+def test_async_teardown_finishes_setup_tasks_before_disposing_services():
+    plugin = Plugin()
+    fake = FakeServices()
+    directory = fake.data_dir
+    cleaned = []
+
+    async def exercise():
+        started = asyncio.Event()
+
+        async def work(services):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)  # Cleanup that yields must still finish.
+                services.state.set("cleaned", True)
+                (services.data_dir / "done").write_text("ok")
+                cleaned.append((services.state.get("cleaned"), (directory / "done").read_text()))
+
+        @plugin.setup
+        def start(ctx):
+            ctx.spawn(work(ctx.services))
+
+        async with TestHost(plugin, services=fake) as host:
+            await started.wait()
+            assert not host.disposed and not cleaned
+        assert host.disposed
+        await host.aclose()
+
+    asyncio.run(exercise())
+    assert cleaned == [(True, "ok")] and not directory.exists()
+    with pytest.raises(RuntimeError, match="disposed"):
+        fake.state.get("cleaned")

@@ -234,7 +234,7 @@ class _Settings:
 
 
 class _StateAdapter:
-    def __init__(self, ctx: "Registrar", check: Callable[[], None], _scoped: object = None) -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
         self._check = check
 

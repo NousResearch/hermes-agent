@@ -1,4 +1,4 @@
-"""An SDK computer-use driver selected by ``computer_use.backend`` serves the real tool in both isolation modes."""
+"""An SDK computer-use driver selected by ``computer_use.backend`` serves the real tool in-process."""
 
 import json
 import os
@@ -84,7 +84,7 @@ plugin.provider(Driver)
 """
 
 
-@pytest.fixture(params=["in_process", "host"])
+@pytest.fixture(params=["in_process"])  # the host refuses drivers: it does not forward ``input_fence``
 def desk(tmp_path, monkeypatch, request):
     home = _home_with_plugins(tmp_path, monkeypatch, {"sdkdesk": _DESK}, isolation=request.param)
     folder = home / "plugins" / "sdkdesk"

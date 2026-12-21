@@ -39,6 +39,7 @@ import importlib
 import importlib.util
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -758,7 +759,9 @@ def _plugin_recalled(plugin_dir: Path) -> bool:
 def _user_module_name(label: str, home_key: str) -> str:
     """*label*: the package directory name, or ``<plugin>/<dir>`` for a package shipped inside a plugin."""
     digest = hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
-    return f"_hermes_user_provider_{digest}_{label.replace('-', '_').replace('/', '__')}"
+    # The slug is only for reading: ``kit/route``, ``kit__route`` and ``kit-route`` are different packages.
+    package = hashlib.sha1(label.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:10]
+    return f"_hermes_user_provider_{digest}_{package}_{re.sub(r'[^0-9A-Za-z]+', '_', label)}"
 
 
 def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "", label: str = "") -> bool:

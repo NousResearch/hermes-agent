@@ -112,6 +112,9 @@ def test_provider_round_trip(tmp_path, monkeypatch, family):
                 assert int(profile.display_name) != os.getpid()
                 return
             provider = _registered(family)
+            if family == "ComputerUseProvider":  # refused until the host forwards ``input_fence``
+                assert provider is None
+                return
             assert isinstance(provider, getattr(spi, family)) and is_hosted_object(provider)
             assert provider.process() == manager._plugin_host().pid != os.getpid()
         finally:

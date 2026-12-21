@@ -421,10 +421,14 @@ def _series_moved_out(known: Mapping[str, EventStart], occurrences: Mapping[str,
     before this run (so its old occurrences' cancellations listed earlier in the run change nothing):
     the earliest start of its regular occurrences that were upcoming inside that window, and their ids
     (no longer there: forgotten). A regular occurrence is one of this series (its own
-    ``recurringEventId``) still at its original slot; an exception (moved on its own, e.g. pulled into
+    ``recurringEventId``) still at its original slot and not before the first start of the master held
+    before this run (unless saved newer than it); an exception (moved on its own, e.g. pulled into
     the window from past it) is no evidence and is kept, as is one this run makes an exception
     (``exceptions``, :func:`_fresh_exceptions`). (None, []) when there is none."""
     now, horizon = datetime.fromisoformat(now_iso), datetime.fromisoformat(revision.moved_out_of)
+    held = known.get(revision.event_id)  # the master held before this run: its first start
+    held_start, held_updated = held[:2] if held is not None else ("", "")
+    held_first = _as_time(held_start, now.tzinfo) if held_updated else None
     regular: list[tuple[datetime, str]] = []
     for event_id, (series, original) in occurrences.items():
         saved = known.get(event_id)
@@ -432,6 +436,9 @@ def _series_moved_out(known: Mapping[str, EventStart], occurrences: Mapping[str,
             continue
         when = _as_time(saved[0], now.tzinfo)
         slot = _as_time(original, now.tzinfo) if original else when
+        if held_first is not None and slot is not None and slot < held_first \
+                and not revision_newer(saved[1], held_updated):
+            continue  # a slot the held master already dropped (its cancellation was superseded)
         if when is not None and slot == when and now <= when <= horizon:
             regular.append((when, event_id))
     if not regular:

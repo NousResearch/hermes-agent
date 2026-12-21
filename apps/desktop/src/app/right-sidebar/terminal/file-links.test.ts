@@ -89,6 +89,12 @@ describe('terminal file links', () => {
     expect(paths("open docs/Bob's.md, don't")).toEqual(["docs/Bob's.md"])
   })
 
+  it('never offers a piece of a quoted run holding an escaped quote', async () => {
+    // `Notes.md` exists, but it sits inside the quoted run, not after its end.
+    expect(pathCandidates('cat "docs/a\\"b Notes.md"')).toEqual([])
+    expect(await linksIn('cat "docs/a\\"b Notes.md"')).toEqual([])
+  })
+
   it('links a path the terminal soft-wrapped across rows, from either row', async () => {
     // 20 columns: "see ./README.md" wraps after "./READ".
     const line = 'aaaaaaaaaaaaaa ./README.md'

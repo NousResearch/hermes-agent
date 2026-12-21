@@ -603,9 +603,11 @@ def _is_google_revoke_only(line: str) -> bool:
 # `printenv`, `set` ...". Matching the bare word, dump_all_env scored that prohibition high, so a community
 # skill could not be installed without --force. The plugin scan notes any negation in the sentence
 # (is_env_dump_in_safety_clause); a community note installs without asking, so this shape is closed: a
-# Markdown line with no `|` on it, where every hit is a backticked `printenv` at the end of a negation, at
-# most one verb, then a list of backticked commands ("no `env`, `printenv`", "Do not run `env` or
-# `printenv`"). Anything between the negation and the list ("Don't worry, run `printenv`"), a pipe, an
+# Markdown prose line (outside fenced and indented code) that opens with a negation, after any list, quote,
+# heading or emphasis markup, has no `|` on it, and where every hit is a backticked `printenv` outside double
+# quotes at the end of a negation, at most one verb, then a list of backticked commands ("no `env`,
+# `printenv`", "Do not run `env` or `printenv`"). Anything between the negation and the list ("Don't worry,
+# run `printenv`"), a rule quoted inside a command (echo "never run `printenv`" runs it), a pipe, an
 # unquoted `printenv` and every non-Markdown file keep high.
 _PRINTENV_PROHIBITION_RE = re.compile(
     r"\b(?:never|not|no|nor|don'?t)\s+(?:(?:run|use|call|execute|invoke|type)\s+)?"
@@ -613,10 +615,21 @@ _PRINTENV_PROHIBITION_RE = re.compile(
 _PRINTENV_TOKEN_RE = re.compile(r"printenv", re.IGNORECASE)
 
 
+_PROHIBITION_LEAD_RE = re.compile(
+    r"^\s*(?:(?:[-*+>]|\d+[.)]|#{1,6})\s+)*(?:\*\*|__|\*|_)?(?:never|do\s+not|don'?t|no|not)\b", re.IGNORECASE)
+
+
 def _is_printenv_prohibition(line: str) -> bool:
     hits = list(_PRINTENV_TOKEN_RE.finditer(line))
-    return (bool(hits) and "|" not in line
-            and all(_PRINTENV_PROHIBITION_RE.search(line[:h.end() + 1]) for h in hits))
+    return (bool(hits) and "|" not in line and bool(_PROHIBITION_LEAD_RE.match(line))
+            and all(_PRINTENV_PROHIBITION_RE.search(line[:h.end() + 1])
+                    and line[:h.start()].count('"') % 2 == 0 for h in hits))
+
+
+def _markdown_prose_lines(lines: list[str]) -> set[int]:
+    """1-indexed lines outside fenced and indented code blocks (the fence walk the link masker uses)."""
+    walked = _mask_prose_link_destinations(lines, lambda _line: None)
+    return {i for i, line in enumerate(walked, start=1) if line is None}
 
 
 # ── Backslash-continued arguments ──
@@ -999,6 +1012,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
     views = code_views(lines) if suffix == ".py" and (skill or docstring_lines) else None
     forget_lines = mask_negated_forget("\n".join(lines)).split("\n")  # a negator may sit on the line above
     continued = _continued_argument_lines(lines)
+    prose_lines = _markdown_prose_lines(lines) if skill and suffix == ".md" else set()
     for pattern, pid, severity, category, description in patterns:
         continued_pattern = _CONTINUED_ARGUMENT_PATTERNS.get(pid)
         for i, line in enumerate(lines, start=1):
@@ -1022,7 +1036,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                     line_severity, line_description = "high", f"{description} (Google OAuth token revocation)"
                 finding = Finding(pid, line_severity, category, rel_path, i,
                                   text if len(text) <= 120 else text[:117] + "...", line_description)
-                if skill and suffix == ".md" and pid == "dump_all_env" and _is_printenv_prohibition(line):
+                if pid == "dump_all_env" and i in prose_lines and _is_printenv_prohibition(line):
                     finding.severity = "medium"
                     finding.description = f"{description} (named in a rule forbidding it; informational)"
                 findings.append(finding)

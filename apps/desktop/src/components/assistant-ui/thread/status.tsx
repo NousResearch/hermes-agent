@@ -379,10 +379,20 @@ interface TurnActivityRowProps {
   hint: string
   localLoad: ReturnType<typeof useLocalModelLoad>
   modelName: string
+  /** Keep the row's box while it is hidden mid-turn (see TurnActivityIndicator). */
+  reserve?: boolean
   waitKind: WaitPhaseKind
 }
 
-const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, localLoad, modelName, waitKind }) => {
+const TurnActivityRow: FC<TurnActivityRowProps> = ({
+  active,
+  elapsed,
+  hint,
+  localLoad,
+  modelName,
+  reserve,
+  waitKind
+}) => {
   const { t } = useI18n()
   const portal = usePortalShell()
   const waitStatus = resolveWaitStatus({
@@ -394,13 +404,13 @@ const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, loca
 
   return (
     <StatusRow
-      className={cn(!active && 'sr-only')}
+      className={cn(!active && (reserve ? 'invisible' : 'sr-only'))}
       data-prolonged={active && !hint && !localLoad && waitStatus.prolonged ? 'true' : undefined}
       data-slot="aui_turn-activity"
       data-state={active ? 'active' : 'idle'}
       label={active ? hint || waitStatus.label : ''}
     >
-      {active && (
+      {(active || reserve) && (
         <>
           <WaitGlyph portal={portal} prolonged={!hint && !localLoad && waitStatus.prolonged} />
           {hint ? (
@@ -524,6 +534,10 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
     return null
   }
 
+  // While the turn is still working, a row that has been shown keeps its box
+  // when it goes quiet: hidden, not collapsed. Collapsing it pulled a
+  // bottom-pinned transcript down by one line on every hide, so text bounced
+  // up and down between tool calls (#172596). It collapses once the turn ends.
   return (
     <TurnActivityRow
       active={active}
@@ -531,6 +545,7 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
       hint={hint}
       localLoad={localLoad}
       modelName={modelName}
+      reserve={working && everActive}
       waitKind={afterTool ? 'after-tool' : 'gap'}
     />
   )

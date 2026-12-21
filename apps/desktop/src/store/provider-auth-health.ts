@@ -249,6 +249,7 @@ export async function hydrateProviderAuthHealth(profile?: string, connectionId?:
   }
 
   try {
+    const baselineCheckedAt = { ...$providerAuthHealth.get().lastCheckedAt }
     const result = (await gw.request('provider.auth.status', profile ? { profile } : {})) as
       | { providers?: unknown[] }
       | undefined
@@ -262,7 +263,7 @@ export async function hydrateProviderAuthHealth(profile?: string, connectionId?:
     }
 
     const prev = $providerAuthHealth.get()
-    const next = hydrateProviderAuthState(prev, result.providers, profile, connectionId)
+    const next = hydrateProviderAuthState(prev, result.providers, profile, connectionId, baselineCheckedAt)
 
     $providerAuthHealth.set(next)
 

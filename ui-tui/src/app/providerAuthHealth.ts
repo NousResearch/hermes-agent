@@ -88,9 +88,10 @@ export function createProviderAuthHealthHandler(sink: TuiNoticeSink) {
         sink.clearNotice(noticeKey)
       }
     },
-    hydrate: (providers: readonly unknown[]): void => {
+    snapshotBaseline: (): Readonly<Record<string, number>> => ({ ...state.lastCheckedAt }),
+    hydrate: (providers: readonly unknown[], baselineCheckedAt?: Readonly<Record<string, number>>): void => {
       const prev = state
-      const next = hydrateProviderAuthState(prev, providers)
+      const next = hydrateProviderAuthState(prev, providers, undefined, undefined, baselineCheckedAt)
       state = next
 
       for (const [key, oldEntry] of Object.entries(prev.entries)) {

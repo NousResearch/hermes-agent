@@ -241,6 +241,48 @@ def test_anthropic_spec_dead_row_transient_none_and_post_commit_rotation(tmp_pat
             _load_anthropic_owned_state()
 
 
+def test_late_rejection_and_inconclusive_retry_preserve_verified_and_401_state(tmp_path):
+    """Mark M1 + Bear transient recovery:
+    1. A late 401 from an older Refresh cannot undo a newer verified HEALTHY replacement (while fresh turn 401s still apply).
+    2. live 401 -> manual HTTP 503 (PROBE_UNREACHABLE) -> timer tick must NOT clear back to HEALTHY.
+    """
+    provider = "openai-codex"
+    seen: list[AuthHealthStatus] = []
+    unsub = register_health_listener(lambda h: seen.append(h.status))
+    try:
+        def probe(token, _base):
+            if token == "old":
+                assert report_provider_auth_restored(provider).status is AuthHealthStatus.HEALTHY
+                return "rejected", "HTTP 401"
+            return "accepted", ""
+
+        grants = [{"api_key": key, "base_url": "https://example.test"} for key in ("old", "new")]
+        with (
+            patch.object(mon, "_current_home_path", return_value=tmp_path),
+            patch("hermes_cli.auth_codex.resolve_codex_runtime_credentials", side_effect=grants),
+            patch("hermes_cli.provider_auth_health._probe_codex_active", side_effect=probe),
+        ):
+            report_provider_auth_failure(provider)
+            assert report_provider_auth_restored(provider).status is AuthHealthStatus.HEALTHY
+            assert seen == [AuthHealthStatus.STALE, AuthHealthStatus.HEALTHY]
+            # Fresh turn failure after recovery still marks STALE.
+            report_provider_auth_failure(provider)
+            assert seen[-1] is AuthHealthStatus.STALE
+
+        # Bear transient recovery: live 401 -> manual 503 (PROBE_UNREACHABLE) -> timer tick stays STALE.
+        with (
+            patch.object(mon, "_current_home_path", return_value=tmp_path),
+            patch("hermes_cli.provider_auth_monitor.verify_and_restore_provider_auth", return_value=make_health(provider, AuthHealthStatus.STALE, reason=StaleReason.PROBE_UNREACHABLE)),
+            patch("hermes_cli.provider_auth_monitor.evaluate_provider_auth_health", side_effect=lambda p, **kw: make_health(p, AuthHealthStatus.HEALTHY)),
+        ):
+            assert report_provider_auth_restored(provider).reason is StaleReason.PROBE_UNREACHABLE
+            mon._evaluate_home_once(tmp_path, attempt_refresh=True, changed_providers=None)
+            snap = {h.provider: h for h in snapshot_provider_auth_health()}
+            assert snap[provider].status is AuthHealthStatus.STALE
+    finally:
+        unsub()
+
+
 def test_surface_filter_file_watch_rotation_and_multiprofile_queue(tmp_path):
     from hermes_constants import get_hermes_home
     from tests.waiting import wait_until

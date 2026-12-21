@@ -293,6 +293,35 @@ def test_late_rejection_and_inconclusive_retry_preserve_verified_and_401_state(t
             mon._evaluate_home_once(tmp_path, attempt_refresh=True, changed_providers=None)
             snap = {h.provider: h for h in snapshot_provider_auth_health()}
             assert snap[provider].status is AuthHealthStatus.STALE
+
+        # Greptile P1: two concurrent threads calling Refresh serialize via verify_lock so a later 401
+        # after an earlier HEALTHY is recorded instead of discarded by verified_rev.
+        first_entered, release_first = threading.Event(), threading.Event()
+        outcomes = iter([
+            make_health(provider, AuthHealthStatus.HEALTHY),
+            make_health(provider, AuthHealthStatus.STALE, reason=StaleReason.API_REJECTED_401),
+        ])
+
+        def _serialized_verify(_slug: str, **_kw):
+            res = next(outcomes)
+            if res.status is AuthHealthStatus.HEALTHY:
+                first_entered.set()
+                release_first.wait(timeout=5.0)
+            return res
+
+        results: list[AuthHealthStatus] = []
+        with patch.object(mon, "_current_home_path", return_value=tmp_path), \
+             patch("hermes_cli.provider_auth_monitor.verify_and_restore_provider_auth", side_effect=_serialized_verify):
+            t1 = threading.Thread(target=lambda: results.append(report_provider_auth_restored(provider).status))
+            t2 = threading.Thread(target=lambda: results.append(report_provider_auth_restored(provider).status))
+            t1.start()
+            assert first_entered.wait(timeout=5.0)
+            t2.start()
+            release_first.set()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+            assert results == [AuthHealthStatus.HEALTHY, AuthHealthStatus.STALE]
+            assert {h.provider: h for h in snapshot_provider_auth_health()}[provider].status is AuthHealthStatus.STALE
     finally:
         unsub()
 

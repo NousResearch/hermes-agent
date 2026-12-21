@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -40,6 +40,7 @@ class _KeySlot:
     rejected_fp: Optional[str] = None
     rev: int = 0
     verified_rev: int = 0
+    verify_lock: threading.RLock = field(default_factory=threading.RLock)
 
 
 _state_lock = threading.Lock()
@@ -256,14 +257,18 @@ def report_provider_auth_restored(provider: str) -> ProviderAuthHealth:
     home_key, prof = _register_watched_home()
     key = (home_key, slug)
     with _state_lock:
-        rev_before = _slots[key].rev if key in _slots else 0
-    health = verify_and_restore_provider_auth(slug, profile=prof)
-    if not _publish_if_changed(home_key, health, force=(health.status == AuthHealthStatus.HEALTHY), expected_rev=rev_before):
+        slot = _slots.setdefault(key, _KeySlot())
+        verify_lock = slot.verify_lock
+    with verify_lock:
         with _state_lock:
-            committed = _slots[key].health if key in _slots else None
-        if committed is not None:
-            return committed
-    return health
+            rev_before = _slots[key].rev if key in _slots else 0
+        health = verify_and_restore_provider_auth(slug, profile=prof)
+        if not _publish_if_changed(home_key, health, force=(health.status == AuthHealthStatus.HEALTHY), expected_rev=rev_before):
+            with _state_lock:
+                committed = _slots[key].health if key in _slots else None
+            if committed is not None:
+                return committed
+        return health
 
 
 def _evaluate_home_once(home: Path, *, attempt_refresh: bool, changed_providers: Optional[set[str]] = None) -> None:

@@ -17,6 +17,7 @@ import path from 'node:path'
 import type { Dialog, MessageBoxOptions } from 'electron'
 
 import type { InstallStamp } from './install-stamp'
+import { markPendingAppImageRollbackRequested } from './relaunch-target'
 import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
 import {
   formatStateCompatBlockDetail,
@@ -435,12 +436,13 @@ function errorText(error: unknown): string {
 }
 
 async function reportSourceStateCompatBlocked(
-  deps: Pick<SourceMigrationGuardDeps, 'appName' | 'dialog' | 'log'>,
+  deps: Pick<SourceMigrationGuardDeps, 'appName' | 'dialog' | 'env' | 'log'>,
   blocked: StateCompatBlocked
 ): Promise<SourceMigrationGuardResult> {
   const app = appNameOrFallback(deps.appName)
 
   deps.log(`[migration] source migration blocked (${blocked.stopClass}): ${blocked.reason}`)
+  markPendingAppImageRollbackRequested(process.execPath, deps.env ?? process.env)
 
   try {
     await deps.dialog.showMessageBox({
@@ -469,7 +471,7 @@ async function reportSourceStateCompatBlocked(
 }
 
 async function verifySourceMigrationStateCompat(
-  deps: Pick<SourceMigrationGuardDeps, 'appName' | 'dialog' | 'checkStateCompat' | 'log'>
+  deps: Pick<SourceMigrationGuardDeps, 'appName' | 'dialog' | 'checkStateCompat' | 'env' | 'log'>
 ): Promise<SourceMigrationGuardResult | null> {
   let result: StateCompatCheckResult
 

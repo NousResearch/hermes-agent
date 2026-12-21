@@ -20,6 +20,30 @@ vi.mock('node:child_process', async importOriginal => {
 
 const EXITING_PARENT = 'exec 4<&0; "$@" <&4 4<&- &'
 
+function isProcessAlive(pid: number): boolean {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
+    const close = stat.lastIndexOf(')')
+    const state = close >= 0 ? stat.slice(close + 2, close + 3) : ''
+
+    return state !== '' && state !== 'Z' && state !== 'X'
+  } catch {
+    return false
+  }
+}
+
+function killPidBestEffort(pid: number | undefined): void {
+  if (!pid || pid <= 1) {
+    return
+  }
+
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    // Already exited.
+  }
+}
+
 let dir: string
 let appImage: string | undefined
 
@@ -700,12 +724,256 @@ it.skipIf(process.platform !== 'linux').each([
       )
       expect(() => process.kill(cPid, 0)).not.toThrow()
     } finally {
-      if (childPid) {
-        try {
-          process.kill(childPid, 'SIGKILL')
-        } catch {
-          // Already exited.
-        }
+      killPidBestEffort(childPid)
+    }
+  }
+)
+
+it
+  .skipIf(process.platform === 'win32')
+  .each(['sync-no-pid', 'async-error', 'async-error-symlink', 'exit-backup-missing'] as const)(
+  'cleans up a regular rollback-requested marker on %s trampoline failure without touching symlinks',
+  mode => {
+    const appsDir = path.join(dir, `marker-${mode}`, 'Applications')
+    const pendingDir = path.join(dir, `marker-${mode}`, 'pending')
+    const oldName = 'Hermes-0.99.0-linux-arm64.AppImage'
+    const newName = 'Hermes-0.99.1-linux-arm64.AppImage'
+    const old = path.join(appsDir, oldName)
+    const downloaded = path.join(pendingDir, newName)
+    const victim = path.join(dir, `marker-${mode}`, 'victim')
+    fs.mkdirSync(appsDir, { recursive: true })
+    fs.mkdirSync(pendingDir, { recursive: true })
+    fs.writeFileSync(old, 'old build', { mode: 0o755 })
+    fs.writeFileSync(downloaded, 'new build', { mode: 0o755 })
+    fs.writeFileSync(victim, 'keep')
+    process.env.APPIMAGE = old
+
+    const fakeChild = Object.assign(
+      new EventEmitter(),
+      mode === 'sync-no-pid' ? {} : { pid: 4242 }
+    ) as unknown as ChildProcess
+    let backupPath = ''
+    const updater = new RelaunchingAppImageUpdater((_target, _env, rollback) => {
+      backupPath = rollback!.backup
+
+      if (mode === 'sync-no-pid') {
+        fs.writeFileSync(`${backupPath}.rollback-requested`, '')
+      }
+
+      return fakeChild
+    }, app())
+    const errors: Error[] = []
+    updater.on('error', (error: Error) => errors.push(error))
+    Object.assign(updater, { downloadedUpdateHelper: { file: downloaded, downloadedFileInfo: {} } })
+
+    const installed = updater.install(false, true)
+    const markerPath = `${backupPath}.rollback-requested`
+
+    if (mode === 'sync-no-pid') {
+      expect(installed).toBe(false)
+      expect(errors).toHaveLength(1)
+      expect(fs.readdirSync(appsDir)).toEqual([oldName])
+      expect(fs.readFileSync(old, 'utf8')).toBe('old build')
+
+      return
+    }
+
+    expect(installed).toBe(true)
+
+    if (mode === 'async-error-symlink') {
+      fs.symlinkSync(victim, markerPath)
+      fakeChild.emit('error', new Error('spawn failed'))
+      expect(errors).toHaveLength(1)
+      expect(fs.lstatSync(markerPath).isSymbolicLink()).toBe(true)
+      expect(fs.readFileSync(victim, 'utf8')).toBe('keep')
+
+      return
+    }
+
+    fs.writeFileSync(markerPath, '')
+
+    if (mode === 'async-error') {
+      fakeChild.emit('error', new Error('spawn failed'))
+      expect(errors).toHaveLength(1)
+      expect(fs.readdirSync(appsDir)).toEqual([oldName])
+    } else {
+      fs.unlinkSync(backupPath)
+      fakeChild.emit('exit', 1, null)
+      expect(errors).toHaveLength(1)
+      expect(fs.existsSync(markerPath)).toBe(false)
+    }
+  }
+)
+
+it.skipIf(process.platform !== 'linux').each([
+  { label: 'bash', expectedShell: '/bin/bash', extraEnv: {} as NodeJS.ProcessEnv },
+  { label: 'sh', expectedShell: '/bin/sh', extraEnv: { BASHOPTS: '' } as NodeJS.ProcessEnv }
+])(
+  'pauses supervision timeout while .rollback-requested exists and expires without it via real $label trampoline',
+  async ({ expectedShell, extraEnv }) => {
+    const actualSpawn = (await vi.importActual<typeof childProcess>('node:child_process')).spawn
+    const oldName = 'Hermes-0.99.0-linux-arm64.AppImage'
+    const newName = 'Hermes-0.99.1-linux-arm64.AppImage'
+    const childScript = [
+      '#!/bin/sh',
+      'if [ "${CREATE_MARKER:-}" = 1 ]; then',
+      `  : > "\${0%/*}/\${${APPIMAGE_ROLLBACK_BACKUP_ENV}}.rollback-requested"`,
+      'fi',
+      'printf \'%s %s\' "$PPID" "$$" > "${READY_FILE}.part"',
+      'mv "${READY_FILE}.part" "${READY_FILE}"',
+      '_i=0',
+      'while [ $_i -lt 200 ] && [ ! -f "${DISMISS_FILE}" ]; do',
+      '  sleep 0.05',
+      '  _i=$((_i + 1))',
+      'done',
+      'exit 4',
+      ''
+    ].join('\n')
+
+    const startCase = (
+      sub: string,
+      opts: { createMarker: boolean; symlinkVictim?: string }
+    ): {
+      appsDir: string
+      old: string
+      installedNew: string
+      backupPath: string
+      markerPath: string
+      readyFile: string
+      dismissFile: string
+      helper: ChildProcess
+    } => {
+      const caseDir = path.join(dir, sub)
+      const appsDir = path.join(caseDir, 'Applications')
+      const pendingDir = path.join(caseDir, 'pending')
+      const ctlDir = path.join(caseDir, 'ctl')
+      const old = path.join(appsDir, oldName)
+      const installedNew = path.join(appsDir, newName)
+      const downloaded = path.join(pendingDir, newName)
+      const readyFile = path.join(ctlDir, 'ready')
+      const dismissFile = path.join(ctlDir, 'dismiss')
+      fs.mkdirSync(appsDir, { recursive: true })
+      fs.mkdirSync(pendingDir, { recursive: true })
+      fs.mkdirSync(ctlDir, { recursive: true })
+      fs.writeFileSync(old, '#!/bin/sh\necho old\n', { mode: 0o755 })
+      fs.writeFileSync(downloaded, childScript, { mode: 0o755 })
+      process.env.APPIMAGE = old
+
+      let chosenShell: string | undefined
+      let helper: ChildProcess | undefined
+      vi.mocked(spawn).mockImplementationOnce((file, args, options) => {
+        chosenShell = file
+
+        return actualSpawn('/bin/sh', ['-c', EXITING_PARENT, 'sh', file, ...args], options)
+      })
+
+      const updater = new RelaunchingAppImageUpdater((target, env, rollback) => {
+        helper = relaunchUpdatedAppImage(
+          target,
+          {
+            ...env,
+            ...extraEnv,
+            CREATE_MARKER: opts.createMarker ? '1' : '0',
+            READY_FILE: readyFile,
+            DISMISS_FILE: dismissFile
+          },
+          { argv: ['hermes-desktop'], execPath: old, spawn: spawnRelaunch },
+          rollback ? { ...rollback, maxPolls: 6, pollIntervalSeconds: 0.05 } : undefined
+        )
+
+        return helper
+      }, app())
+      Object.assign(updater, { downloadedUpdateHelper: { file: downloaded, downloadedFileInfo: {} } })
+      expect(updater.install(false, true)).toBe(true)
+      expect(chosenShell).toBe(expectedShell)
+
+      const backupName = fs.readdirSync(appsDir).find(entry => entry.includes('.hermes-rollback-'))!
+      const backupPath = path.join(appsDir, backupName)
+      const markerPath = `${backupPath}.rollback-requested`
+
+      if (opts.symlinkVictim) {
+        fs.symlinkSync(opts.symlinkVictim, markerPath)
+      }
+
+      return { appsDir, old, installedNew, backupPath, markerPath, readyFile, dismissFile, helper: helper! }
+    }
+
+    const pidsToKill: number[] = []
+
+    try {
+      // 1. Marker pauses timeout beyond maxPolls * pollIntervalSeconds (300 ms); exit 4 restores and cleans marker.
+      const paused = startCase("delayed 'dismiss' $pace", { createMarker: true })
+      paused.helper.stdin!.end()
+      await vi.waitFor(() => expect(fs.existsSync(paused.readyFile)).toBe(true), { timeout: 5000 })
+      const [pausedSup, pausedChild] = fs.readFileSync(paused.readyFile, 'utf8').split(' ').map(Number)
+      pidsToKill.push(pausedSup, pausedChild)
+      expect(fs.lstatSync(paused.markerPath).isFile()).toBe(true)
+
+      await new Promise(resolve => setTimeout(resolve, 600))
+      expect(isProcessAlive(pausedSup)).toBe(true)
+      expect(isProcessAlive(pausedChild)).toBe(true)
+
+      fs.writeFileSync(paused.dismissFile, '')
+      await vi.waitFor(
+        () => {
+          expect(fs.readdirSync(paused.appsDir)).toEqual([oldName])
+          expect(fs.readFileSync(paused.old, 'utf8')).toBe('#!/bin/sh\necho old\n')
+          expect(isProcessAlive(pausedSup)).toBe(false)
+        },
+        { timeout: 5000 }
+      )
+
+      // 2. Without marker, supervisor expires early and leaves the new image installed even after later exit 4.
+      const timedOut = startCase('no-marker-timeout', { createMarker: false })
+      timedOut.helper.stdin!.end()
+      await vi.waitFor(() => expect(fs.existsSync(timedOut.readyFile)).toBe(true), { timeout: 5000 })
+      const [timeoutSup, timeoutChild] = fs.readFileSync(timedOut.readyFile, 'utf8').split(' ').map(Number)
+      pidsToKill.push(timeoutSup, timeoutChild)
+
+      await vi.waitFor(() => expect(isProcessAlive(timeoutSup)).toBe(false), { timeout: 5000 })
+      expect(isProcessAlive(timeoutChild)).toBe(true)
+      fs.writeFileSync(timedOut.dismissFile, '')
+      await vi.waitFor(() => expect(isProcessAlive(timeoutChild)).toBe(false), { timeout: 5000 })
+      expect(fs.existsSync(timedOut.installedNew)).toBe(true)
+      expect(fs.existsSync(timedOut.old)).toBe(false)
+
+      // 3. Symlink marker neither pauses supervision nor gets unlinked.
+      const victim = path.join(dir, 'symlink-victim')
+      fs.writeFileSync(victim, 'keep')
+      const symlinked = startCase('symlink-marker', { createMarker: false, symlinkVictim: victim })
+      symlinked.helper.stdin!.end()
+      await vi.waitFor(() => expect(fs.existsSync(symlinked.readyFile)).toBe(true), { timeout: 5000 })
+      const [symSup, symChild] = fs.readFileSync(symlinked.readyFile, 'utf8').split(' ').map(Number)
+      pidsToKill.push(symSup, symChild)
+
+      await vi.waitFor(() => expect(isProcessAlive(symSup)).toBe(false), { timeout: 5000 })
+      fs.writeFileSync(symlinked.dismissFile, '')
+      await vi.waitFor(() => expect(isProcessAlive(symChild)).toBe(false), { timeout: 5000 })
+      expect(fs.lstatSync(symlinked.markerPath).isSymbolicLink()).toBe(true)
+      expect(fs.readFileSync(victim, 'utf8')).toBe('keep')
+      expect(fs.existsSync(symlinked.installedNew)).toBe(true)
+
+      // 4. Removing the backup while the marker exists removes the marker and stops supervision without killing child.
+      const removed = startCase('backup-removed-with-marker', { createMarker: true })
+      removed.helper.stdin!.end()
+      await vi.waitFor(() => expect(fs.existsSync(removed.readyFile)).toBe(true), { timeout: 5000 })
+      const [remSup, remChild] = fs.readFileSync(removed.readyFile, 'utf8').split(' ').map(Number)
+      pidsToKill.push(remSup, remChild)
+      expect(fs.lstatSync(removed.markerPath).isFile()).toBe(true)
+
+      fs.unlinkSync(removed.backupPath)
+      await vi.waitFor(
+        () => {
+          expect(isProcessAlive(remSup)).toBe(false)
+          expect(fs.existsSync(removed.markerPath)).toBe(false)
+        },
+        { timeout: 5000 }
+      )
+      expect(isProcessAlive(remChild)).toBe(true)
+      fs.writeFileSync(removed.dismissFile, '')
+    } finally {
+      for (const pid of pidsToKill) {
+        killPidBestEffort(pid)
       }
     }
   }

@@ -19,6 +19,7 @@ import {
   canRelaunch,
   mountFreeEnv,
   type RelaunchRollback,
+  removeAppImageRollbackMarker,
   spawnRelaunch
 } from '../relaunch-target'
 import {
@@ -179,6 +180,10 @@ function rollbackAppImage(state: AppImageRollbackState): unknown {
       }
     }
 
+    if (currentBackedUp) {
+      removeAppImageRollbackMarker(backup)
+    }
+
     return restoreError
   }
 
@@ -188,6 +193,8 @@ function rollbackAppImage(state: AppImageRollbackState): unknown {
     } catch (err) {
       restoreError = err
     }
+
+    removeAppImageRollbackMarker(backup)
   }
 
   if (movedIntoPlace) {
@@ -397,6 +404,10 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
       }
 
       const restoreError = backupMissing ? null : rollbackAppImage(state)
+
+      if (backupMissing) {
+        removeAppImageRollbackMarker(state.backup)
+      }
       const combined = combineRollbackError(state.current, reason, restoreError)
       this.emit('error', combined instanceof Error ? combined : new Error(String(combined)))
     }

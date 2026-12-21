@@ -174,11 +174,19 @@ done`
 export const APPIMAGE_ROLLBACK_BACKUP_ENV = 'HERMES_APPIMAGE_ROLLBACK_BACKUP'
 
 const ROLLBACK_BACKUP_RE = /^\..+\.hermes-rollback-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ROLLBACK_REQUESTED_SUFFIX = '.rollback-requested'
+const DEFAULT_ROLLBACK_MAX_POLLS = 1200
+const DEFAULT_ROLLBACK_POLL_INTERVAL_SECONDS = 0.05
+const DEFAULT_ROLLBACK_PAUSE_INTERVAL_SECONDS = 0.2
 
 export interface RelaunchRollback {
   backup: string
   current: string
   removeOnRestore?: string
+  /** Bounded poll count without a refusal marker before exiting (defaults to 1200, ~60 s at 0.05 s). */
+  maxPolls?: number
+  /** Sleep interval in seconds between supervisor polls (defaults to 0.05; 0.2 while paused). */
+  pollIntervalSeconds?: number
 }
 
 export interface SpawnRelaunchOptions {
@@ -189,22 +197,92 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`
 }
 
+function rollbackRequestedMarkerPath(backupPath: string): string {
+  return `${backupPath}${ROLLBACK_REQUESTED_SUFFIX}`
+}
+
+function lstatOrUndefined(filePath: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(filePath, { throwIfNoEntry: false })
+  } catch {
+    return undefined
+  }
+}
+
+function unlinkRegularFile(filePath: string): boolean {
+  try {
+    const stat = fs.lstatSync(filePath, { throwIfNoEntry: false })
+
+    if (!stat?.isFile()) {
+      return false
+    }
+
+    fs.unlinkSync(filePath)
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+function resolvePendingAppImageRollback(
+  execPath: string,
+  env: NodeJS.ProcessEnv,
+  name: string | undefined
+): string | null {
+  if (!name || name.includes('/') || name.includes('\\') || name.includes('\0') || !ROLLBACK_BACKUP_RE.test(name)) {
+    return null
+  }
+
+  const runningImage = ownAppImage(execPath, env)
+
+  if (
+    !runningImage ||
+    runningImage.includes('\0') ||
+    !posix.isAbsolute(runningImage) ||
+    posix.basename(runningImage) === name
+  ) {
+    return null
+  }
+
+  return posix.join(posix.dirname(runningImage), name)
+}
+
 function validateRollback(rollback: RelaunchRollback): void {
   for (const file of [rollback.backup, rollback.current, rollback.removeOnRestore]) {
     if (file !== undefined && (!file || file.includes('\0') || !posix.isAbsolute(file))) {
       throw new Error('Invalid AppImage rollback path')
     }
   }
+
+  if (rollback.maxPolls !== undefined && (!Number.isInteger(rollback.maxPolls) || rollback.maxPolls < 1)) {
+    throw new Error('Invalid AppImage rollback poll count')
+  }
+
+  if (
+    rollback.pollIntervalSeconds !== undefined &&
+    (!Number.isFinite(rollback.pollIntervalSeconds) ||
+      rollback.pollIntervalSeconds < 0.001 ||
+      rollback.pollIntervalSeconds > 3600)
+  ) {
+    throw new Error('Invalid AppImage rollback poll interval')
+  }
 }
 
 // Launch the target under a bounded supervisor (up to ~60 s) instead of exec'ing over the shell
 // so both failed exec (126/127) and immediate nonzero exit before startup cleanup restore the
-// backup. Once the replacement removes the backup or exits 0, the supervisor exits without
-// signalling the replacement. Reads /proc/<pid>/stat because kill -0 succeeds on unreaped zombies.
+// backup. A regular (non-symlink) sibling `.rollback-requested` marker pauses the timeout while a
+// compatibility-refusal dialog awaits dismissal. Once the replacement removes the backup or exits,
+// the supervisor removes any regular marker and exits without signalling the replacement. Reads
+// /proc/<pid>/stat because kill -0 succeeds on unreaped zombies.
 function supervisedRollbackLaunch(rollback: RelaunchRollback): string {
   const backup = shellQuote(rollback.backup)
+  const marker = shellQuote(rollbackRequestedMarkerPath(rollback.backup))
   const current = shellQuote(rollback.current)
   const remove = rollback.removeOnRestore ? shellQuote(rollback.removeOnRestore) : null
+  const maxPolls = rollback.maxPolls ?? DEFAULT_ROLLBACK_MAX_POLLS
+  const pollInterval = String(rollback.pollIntervalSeconds ?? DEFAULT_ROLLBACK_POLL_INTERVAL_SECONDS)
+  const pauseInterval = String(rollback.pollIntervalSeconds ?? DEFAULT_ROLLBACK_PAUSE_INTERVAL_SECONDS)
   const pathPrefix = 'PATH="${PATH:+$PATH:}/usr/bin:/bin"'
   const removeLine = remove ? `\n    ${pathPrefix} rm -f -- ${remove}` : ''
 
@@ -214,11 +292,17 @@ function supervisedRollbackLaunch(rollback: RelaunchRollback): string {
     `    ${pathPrefix} mv -f -- ${backup} ${current} || return${removeLine}`,
     '  fi',
     '}',
+    '_hermes_rm_marker() {',
+    `  if [ -f ${marker} ] && [ ! -L ${marker} ]; then`,
+    `    ${pathPrefix} rm -f -- ${marker}`,
+    '  fi',
+    '}',
     '"$0" "$@" &',
     '_child=$!',
     '_m=0',
-    'while [ $_m -lt 1200 ]; do',
+    `while [ $_m -lt ${maxPolls} ] || { [ -f ${marker} ] && [ ! -L ${marker} ]; }; do`,
     `  if [ ! -e ${backup} ] && [ ! -L ${backup} ]; then`,
+    '    _hermes_rm_marker',
     '    exit 0',
     '  fi',
     '  if read -r _st <"/proc/$_child/stat" 2>/dev/null; then',
@@ -235,19 +319,76 @@ function supervisedRollbackLaunch(rollback: RelaunchRollback): string {
     `    if [ $_rc -ne 0 ] && { [ -e ${backup} ] || [ -L ${backup} ]; }; then`,
     '      _hermes_rb',
     '    fi',
+    '    _hermes_rm_marker',
     '    exit $_rc',
     '  fi',
-    `  ${pathPrefix} sleep 0.05`,
-    '  _m=$((_m + 1))',
+    `  if [ -f ${marker} ] && [ ! -L ${marker} ]; then`,
+    `    ${pathPrefix} sleep ${pauseInterval}`,
+    '  else',
+    `    ${pathPrefix} sleep ${pollInterval}`,
+    '    _m=$((_m + 1))',
+    '  fi',
     'done',
+    '_hermes_rm_marker',
     'exit 0'
   ].join('\n')
 }
 
 /**
- * Remove the rollback backup named by `APPIMAGE_ROLLBACK_BACKUP_ENV` next to this running AppImage
- * and clear the env var. Validates the basename and rejects symlinks/directories so untrusted env
- * values cannot unlink unrelated files.
+ * Best-effort removal of a regular (non-symlink) sibling `.rollback-requested` marker for `backupPath`.
+ */
+export function removeAppImageRollbackMarker(backupPath: string): boolean {
+  if (!backupPath || backupPath.includes('\0') || !posix.isAbsolute(backupPath)) {
+    return false
+  }
+
+  return unlinkRegularFile(rollbackRequestedMarkerPath(backupPath))
+}
+
+/**
+ * Create a sibling `.rollback-requested` marker next to the pending rollback backup on Linux so the
+ * launch supervisor pauses its timeout while a compatibility-refusal dialog awaits dismissal.
+ * Never follows symlinks, never clears `APPIMAGE_ROLLBACK_BACKUP_ENV`, and never throws.
+ */
+export function markPendingAppImageRollbackRequested(
+  execPath: string = process.execPath,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (platform !== 'linux') {
+    return false
+  }
+
+  const candidate = resolvePendingAppImageRollback(execPath, env, env[APPIMAGE_ROLLBACK_BACKUP_ENV])
+
+  if (!candidate) {
+    return false
+  }
+
+  try {
+    const backupStat = fs.lstatSync(candidate, { throwIfNoEntry: false })
+
+    if (!backupStat?.isFile()) {
+      return false
+    }
+
+    const flags = fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+    const fd = fs.openSync(rollbackRequestedMarkerPath(candidate), flags, 0o600)
+
+    try {
+      return fs.fstatSync(fd).isFile()
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Remove the rollback backup named by `APPIMAGE_ROLLBACK_BACKUP_ENV` (and any regular sibling
+ * `.rollback-requested` marker) next to this running AppImage and clear the env var. Validates the
+ * basename and rejects symlinks/directories so untrusted env values cannot unlink unrelated files.
  */
 export function cleanupPendingAppImageRollback(
   execPath: string = process.execPath,
@@ -259,31 +400,22 @@ export function cleanupPendingAppImageRollback(
     delete env[APPIMAGE_ROLLBACK_BACKUP_ENV]
   }
 
-  if (!name || name.includes('/') || name.includes('\\') || name.includes('\0') || !ROLLBACK_BACKUP_RE.test(name)) {
+  const candidate = resolvePendingAppImageRollback(execPath, env, name)
+
+  if (!candidate) {
     return false
   }
 
-  const runningImage = ownAppImage(execPath, env)
+  const backupStat = lstatOrUndefined(candidate)
 
-  if (!runningImage || posix.basename(runningImage) === name) {
+  if (backupStat && !backupStat.isFile()) {
     return false
   }
 
-  const candidate = posix.join(posix.dirname(runningImage), name)
+  const removed = backupStat ? unlinkRegularFile(candidate) : false
+  unlinkRegularFile(rollbackRequestedMarkerPath(candidate))
 
-  try {
-    const stat = fs.lstatSync(candidate, { throwIfNoEntry: false })
-
-    if (!stat?.isFile()) {
-      return false
-    }
-
-    fs.unlinkSync(candidate)
-
-    return true
-  } catch {
-    return false
-  }
+  return removed
 }
 
 /**

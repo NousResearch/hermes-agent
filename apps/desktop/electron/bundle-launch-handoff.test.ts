@@ -1064,11 +1064,30 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
         // Rollback backup stays untouched when a launch guard blocks startup, and is cleared when startup proceeds.
         const backupName = '.Hermes-0.24.0.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc'
         const backupPath = path.join(root, backupName)
+        const markerPath = `${backupPath}.rollback-requested`
+        const makePendingDialog = () => {
+          let dismiss!: () => void
+          let onShown!: () => void
+          const shown = new Promise<void>(resolve => {
+            onShown = resolve
+          })
+          const show = vi.fn(
+            () =>
+              new Promise<{ response: number; checkboxChecked: boolean }>(resolve => {
+                dismiss = () => resolve({ response: 0, checkboxChecked: false })
+                onShown()
+              })
+          )
+
+          return { dialog: { showMessageBox: show } as never, shown, dismiss: () => dismiss() }
+        }
         fs.writeFileSync(backupPath, 'backup')
         process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
         process.env.APPIMAGE = oldAppImage
 
-        const blockedRes = await runBundleLaunchGuards({
+        const primaryDlg = makePendingDialog()
+        const exitBeforePrimary = exit.mock.calls.length
+        const blockedPromise = runBundleLaunchGuards({
           app: {
             getPath: () => root,
             getVersion: () => '0.25.0',
@@ -1076,7 +1095,7 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
             moveToApplicationsFolder: () => false,
             exit
           } as never,
-          dialog: { showMessageBox } as never,
+          dialog: primaryDlg.dialog,
           appName: 'Hermes Agent',
           isPackaged: true,
           installStamp: {
@@ -1107,11 +1126,18 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
           }),
           log: () => undefined
         })
+        await primaryDlg.shown
+        expect(fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isFile()).toBe(true)
+        expect(exit).toHaveBeenCalledTimes(exitBeforePrimary)
+        expect(process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP).toBe(backupName)
+        primaryDlg.dismiss()
+        const blockedRes = await blockedPromise
         expect(blockedRes.shouldStopStartup).toBe(true)
         expect(exit).toHaveBeenLastCalledWith(4)
         expect(fs.existsSync(backupPath)).toBe(true)
+        fs.rmSync(markerPath, { force: true })
 
-        // Empty rollback env var counts as unsupervised and still exits 0.
+        // Empty rollback env var counts as unsupervised, creates no marker, and still exits 0.
         process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = ''
         const emptyEnvRes = await runBundleLaunchGuards({
           app: {
@@ -1139,8 +1165,9 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
         })
         expect(emptyEnvRes.shouldStopStartup).toBe(true)
         expect(exit).toHaveBeenLastCalledWith(0)
+        expect(fs.existsSync(markerPath)).toBe(false)
 
-        // Non-state-compat refusal (downgrade-refused) stays exit 0 even when supervised.
+        // Non-state-compat refusal (downgrade-refused) creates no marker and stays exit 0 even when supervised.
         process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
         const downgradeRes = await runBundleLaunchGuards({
           app: {
@@ -1168,8 +1195,9 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
         expect(downgradeRes.linuxGuardResult).toMatchObject({ action: 'exit', reason: 'downgrade-refused' })
         expect(exit).toHaveBeenLastCalledWith(0)
         expect(fs.existsSync(backupPath)).toBe(true)
+        expect(fs.existsSync(markerPath)).toBe(false)
 
-        // Secondary Linux handoff signals exit 4 only when supervised and state-compat-blocked.
+        // Secondary Linux handoff writes marker before dialog and exits 4 only when supervised and blocked.
         const blockedCompat = {
           ok: false as const,
           stopClass: 'incompatible_saved_state' as const,
@@ -1178,7 +1206,9 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
           explanation: { message: 'Hermes kept your install', detail: 'detail' },
           blockedProfiles: []
         }
-        await runSecondaryBundleHandoff({
+        const secondaryDlg = makePendingDialog()
+        const exitBeforeSecondary = exit.mock.calls.length
+        const secondaryPromise = runSecondaryBundleHandoff({
           app: {
             getPath: () => root,
             getVersion: () => '0.25.0',
@@ -1186,7 +1216,7 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
             moveToApplicationsFolder: () => false,
             exit
           } as never,
-          dialog: { showMessageBox } as never,
+          dialog: secondaryDlg.dialog,
           appName: 'Hermes Agent',
           isPackaged: true,
           installStamp: makeStableStamp(),
@@ -1195,7 +1225,13 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
           checkStateCompat: async () => blockedCompat,
           log: () => undefined
         })
+        await secondaryDlg.shown
+        expect(fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isFile()).toBe(true)
+        expect(exit).toHaveBeenCalledTimes(exitBeforeSecondary)
+        secondaryDlg.dismiss()
+        await secondaryPromise
         expect(exit).toHaveBeenLastCalledWith(4)
+        fs.rmSync(markerPath, { force: true })
 
         delete process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP
         await runSecondaryBundleHandoff({
@@ -1216,8 +1252,10 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
           log: () => undefined
         })
         expect(exit).toHaveBeenLastCalledWith(0)
+        expect(fs.existsSync(markerPath)).toBe(false)
 
         process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
+        fs.writeFileSync(markerPath, '')
         const exitCountBeforeOk = exit.mock.calls.length
         const okRes = await runBundleLaunchGuards({
           app: {
@@ -1238,6 +1276,7 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
         expect(okRes.shouldStopStartup).toBe(false)
         expect(exit).toHaveBeenCalledTimes(exitCountBeforeOk)
         expect(fs.existsSync(backupPath)).toBe(false)
+        expect(fs.existsSync(markerPath)).toBe(false)
         expect(process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP).toBeUndefined()
       } finally {
         for (const [k, v] of Object.entries(origEnv)) {
@@ -1343,7 +1382,8 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
         }
       })
       const exit = vi.fn()
-      const run = () =>
+      const markerPath = `${backupPath}.rollback-requested`
+      const run = (showMessageBox = vi.fn(async () => ({ response: 0, checkboxChecked: false }))) =>
         runBundleLaunchGuards({
           app: {
             getPath: () => userDataDir,
@@ -1352,7 +1392,7 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
             moveToApplicationsFolder: () => false,
             exit
           } as never,
-          dialog: { showMessageBox: vi.fn(async () => ({ response: 0, checkboxChecked: false })) } as never,
+          dialog: { showMessageBox } as never,
           appName: 'Hermes Agent',
           isPackaged: true,
           installStamp: stamp,
@@ -1371,20 +1411,43 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
 
       try {
         process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
-        const supervised = await run()
+        let dismissSource!: () => void
+        let sourceShownResolve!: () => void
+        const sourceShown = new Promise<void>(resolve => {
+          sourceShownResolve = resolve
+        })
+        const exitBeforeSource = exit.mock.calls.length
+        const supervisedPromise = run(
+          vi.fn(
+            () =>
+              new Promise<{ response: number; checkboxChecked: boolean }>(resolve => {
+                dismissSource = () => resolve({ response: 0, checkboxChecked: false })
+                sourceShownResolve()
+              })
+          )
+        )
+        await sourceShown
+        expect(fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isFile()).toBe(true)
+        expect(exit).toHaveBeenCalledTimes(exitBeforeSource)
+        expect(process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP).toBe(backupName)
+        dismissSource()
+        const supervised = await supervisedPromise
         expect(supervised.sourceMigrationResult).toMatchObject({ action: 'exit', reason: 'state-compat-blocked' })
         expect(exit).toHaveBeenLastCalledWith(4)
         expect(fs.existsSync(backupPath)).toBe(true)
+        fs.rmSync(markerPath, { force: true })
 
         delete process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP
         await run()
         expect(exit).toHaveBeenLastCalledWith(0)
+        expect(fs.existsSync(markerPath)).toBe(false)
 
         process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
         Object.defineProperty(process, 'platform', { ...origPlatform, value: 'darwin' })
         const nonLinux = await run()
         expect(nonLinux.sourceMigrationResult).toMatchObject({ action: 'exit', reason: 'state-compat-blocked' })
         expect(exit).toHaveBeenLastCalledWith(0)
+        expect(fs.existsSync(markerPath)).toBe(false)
       } finally {
         Object.defineProperty(process, 'platform', origPlatform)
         for (const [k, v] of Object.entries(origEnv)) {

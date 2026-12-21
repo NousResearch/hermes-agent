@@ -822,22 +822,23 @@ SPOKEN_CONVERSATION_CLOSE = "\n(end of spoken conversation)]"
 
 
 def voice_live_transcript(content: Any, api_content: Any) -> str:
-    """The spoken exchange a user row's voice note carries (``""`` without one). Only the injected
-    text around the row's own ``content`` is read, so typed words can never pose as a note."""
+    """The spoken exchange a user row's voice note carries, else ``""``. Only the exact block from
+    VOICE_NOTE_OPEN to SPOKEN_CONVERSATION_CLOSE counts, searched only in the notes injected beside
+    the row's own ``content`` (after it on managed turns, before it on notes-first ones), so typed
+    words and other notes can never pose as speech. Rows written before the close marker existed
+    have no such block and stay content-only."""
     if not isinstance(content, str) or not isinstance(api_content, str):
         return ""
-    # Managed turns append the notes; an older gateway prepends them to the live prompt.
-    if api_content.startswith(content):
-        injected = api_content[len(content):]
+    if api_content.startswith(content + "\n\n"):
+        injected = api_content[len(content) + 2:]
+    elif api_content.endswith("\n\n" + content):
+        injected = api_content[:-len(content) - 2]
     else:
-        cut = api_content.rfind("\n\n" + content)
-        injected = api_content[:cut] + api_content[cut + 2 + len(content):] if cut >= 0 else ""
+        return ""
     _, found, note = injected.partition(VOICE_NOTE_OPEN)
-    _, found_open, rest = note.partition("]" + SPOKEN_CONVERSATION_OPEN) if found else ("", "", "")
-    if SPOKEN_CONVERSATION_CLOSE in rest:
-        return rest.partition(SPOKEN_CONVERSATION_CLOSE)[0].strip()
-    # Rows stored before the close marker existed: every later note starts on "[" after a blank line.
-    return (rest.partition("]\n\n[")[0] if "]\n\n[" in rest else rest.rstrip().removesuffix("]")).strip() if found_open else ""
+    _, opened, spoken = note.partition("]" + SPOKEN_CONVERSATION_OPEN)
+    body, closed, _ = spoken.partition(SPOKEN_CONVERSATION_CLOSE)
+    return body.strip() if found and opened and closed else ""
 
 
 def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: Optional[set[str]] = None) -> Any:

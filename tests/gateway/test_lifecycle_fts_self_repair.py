@@ -29,8 +29,9 @@ from tests.persistence_sqlite.admin.test_fts_index_rebuild import (
 
 _LOGGER = "gateway.lifecycle_ledger"
 
-# The deferred check only scans a WAL store.
-pytestmark = pytest.mark.requires_wal
+# The deferred check only scans a WAL store, and PRAGMA integrity_check reports FTS5 index damage from SQLite 3.44.
+pytestmark = [pytest.mark.requires_wal,
+              pytest.mark.skipif(sqlite3.sqlite_version_info < (3, 44), reason="SQLite before 3.44 skips FTS5 checks")]
 
 
 @pytest.fixture(autouse=True)

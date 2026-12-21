@@ -26,6 +26,9 @@ from persistence.sqlite.conversation._store.sessions import create_session
 
 LEGACY_FINDING = "malformed inverted index for FTS5 table main.messages_fts_trigram"
 
+# PRAGMA integrity_check reports FTS5 index damage from SQLite 3.44.
+pytestmark = pytest.mark.skipif(sqlite3.sqlite_version_info < (3, 44), reason="SQLite before 3.44 skips FTS5 checks")
+
 
 @contextmanager
 def connect(path: Path):

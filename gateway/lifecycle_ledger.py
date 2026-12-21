@@ -563,7 +563,7 @@ def _search_index_rebuild_refusal(reader, path: Path, deadline_s: Optional[float
     current = {os.path.realpath(f"{path}{suffix}") for suffix in ("", "-wal", "-shm")}
     other = reader.deleted_sidecar_holders() + [h for h in reader.foreign_holders() if h[1] not in current]
     if other:
-        return f"a process may hold an older copy of the file ({other})", []
+        return f"a process may hold an older copy of the file (pids {sorted({pid for pid, _ in other})})", []
     return None, indexes
 
 
@@ -607,7 +607,10 @@ def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadlin
             refusal = "the file was replaced while it was checked"
         if refusal is not None:
             record["result"] = f"not rebuilt: {refusal}"
-            logger.warning("state.db search index %s not rebuilt: %s", first or "rebuild", refusal)
+            if resuming:
+                logger.warning("state.db search index rebuild not resumed: %s", refusal)
+            else:
+                logger.warning("state.db search index %s not rebuilt: %s", first, refusal)
             return
         if resuming and not indexes:
             logger.warning("state.db search index rebuild did not finish in an earlier run; resuming it")
@@ -620,17 +623,17 @@ def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadlin
         record["seconds"] = round(time.monotonic() - started, 1)
         if not result.get("ok"):
             record["result"] = f"not rebuilt: {result.get('reason')}"
-            logger.error("state.db search index rebuild stopped after %.1fs (%s); the next start resumes it",
+            logger.error("state.db search index rebuild stopped after %.1fs (%s)",
                          record["seconds"], result.get("reason"))
             return
-        record["result"] = "rebuilt"
         after = record["state_db_integrity"] = check_state_db_integrity(home=home, deadline_s=deadline_s)
+        record["result"] = "rebuilt" if after == "ok" else f"rebuilt, but the check still reports {after}"
         (logger.warning if after == "ok" else logger.error)(
             "state.db search indexes rebuilt from the messages in %.1fs; integrity check now: %s", record["seconds"],
             after)
     except Exception as exc:  # health: allow BLE001 -- the deferred scan never raises
         record["result"] = f"not rebuilt: {exc}"
-        logger.error("state.db search index rebuild failed: %s; the next start resumes it", exc)
+        logger.error("state.db search index rebuild failed: %s", exc)
     finally:
         if "result" in record:
             _append_exit_diag(record, home)

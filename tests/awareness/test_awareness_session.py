@@ -535,4 +535,5 @@ def test_a_job_stopped_before_its_turn_calls_no_model(monkeypatch, store, tmp_pa
         worker.join(30)
     assert "stopped" in outcome and calls == []
     written = len(store.messages.read_conversation(session)) - rows_before
-    assert written == (0 if stopped.startswith("while") else 2)  # waiting: nothing staged at all
+    # Staged: the wake's turn opener, then the items' call and result. Waiting: nothing staged at all.
+    assert written == (0 if stopped.startswith("while") else 3)

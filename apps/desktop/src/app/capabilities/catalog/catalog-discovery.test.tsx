@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import type { CatalogEntry } from './catalog-data'
@@ -90,6 +90,52 @@ describe('provider shelf paging', () => {
     expect([...exhausted.querySelectorAll('button')].some(node => node.textContent?.startsWith('Load more'))).toBe(false)
     const none = renderShelf(undefined)
     expect([...none.querySelectorAll('button')].some(node => node.textContent?.startsWith('Load more'))).toBe(false)
+  })
+})
+
+describe('provider shelf expansion', () => {
+  const team = 'plugin.abc.team'
+  const other = 'plugin.abc.other'
+  const provided = (source: string, label: string, count: number, offset = 0) =>
+    Array.from({ length: count }, (_, i) => ({
+      ...entry(`${source.slice(-5)}-${String(offset + i).padStart(2, '0')}`, 'tools', source),
+      provider: { id: source.slice(-5), plugin_id: 'cw', label, actions: [] }
+    })) as unknown as CatalogEntry[]
+
+  const labels = { [team]: 'Team skills', [other]: 'Other skills' }
+  const view = (entries: CatalogEntry[], more: { sources: string[]; pending: string[]; onMore: (sources: string[]) => void }) => (
+    <CatalogDiscovery
+      card={item => <article key={item.id}>{item.name}</article>}
+      entries={entries}
+      kind="skills"
+      onCategory={() => {}}
+      sourceMore={more}
+      sources={labels}
+    />
+  )
+
+  const shown = (container: HTMLElement, source: string) =>
+    container.querySelectorAll(`[data-catalog-section="${source}"] article`).length
+
+  it('reveals the next page on the shelf whose Load more was used, leaving other shelves capped', () => {
+    const asked: string[][] = []
+    const more = { sources: [team, other], pending: [], onMore: (sources: string[]) => { asked.push(sources) } }
+    const firstPages = [...provided(team, 'Team skills', 20), ...provided(other, 'Other skills', 20)]
+    const { container, rerender } = render(view(firstPages, more))
+
+    expect(shown(container, team)).toBe(12)
+    expect(shown(container, other)).toBe(12)
+
+    const button = [...container.querySelectorAll('button')].find(node => node.textContent === 'Load more Team skills')!
+    fireEvent.click(button)
+    expect(asked).toEqual([[team]])
+
+    // The team source's second page arrives; it has no further page.
+    rerender(view([...firstPages, ...provided(team, 'Team skills', 5, 20)], { ...more, sources: [other] }))
+
+    expect(shown(container, team)).toBe(25)
+    expect(container.querySelector(`[data-catalog-section="${team}"]`)!.textContent).toContain('.team-24')
+    expect(shown(container, other)).toBe(12)
   })
 })
 

@@ -182,6 +182,9 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
   const [categoryLimit, setCategoryLimit] = useState(CATEGORY_PAGE)
   const [looseRows, setLooseRows] = useState(LOOSE_ROWS_PAGE)
   const [tierRows, setTierRows] = useState<Record<string, number>>({})
+  // Provider shelves the user asked to extend: each one then lays out every card it has loaded,
+  // so its "Load more" reveals the next cards in place instead of only filling the hidden tail.
+  const [expandedSources, setExpandedSources] = useState<string[]>([])
   const moreShelvesRef = useRef<HTMLDivElement>(null)
   const title = kind === 'plugins' ? t.skills.tabPlugins : t.skills.tabSkills
   const { featured, tiers, sections, providerShelves } = discoveryShelves(
@@ -242,7 +245,15 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
         </section>
       )}
       {providerShelves.map(({ source, label, items }, index) => {
-        const packed = packBento(items, BENTO_COLUMNS, undefined, index % 2 === 1)
+        const expanded = expandedSources.includes(source)
+        const packed = packBento(items, BENTO_COLUMNS, expanded ? Math.max(3, Math.ceil(items.length / BENTO_COLUMNS)) : undefined, index % 2 === 1)
+        const shelfMore = sourceMore && {
+          ...sourceMore,
+          onMore: (named: string[]) => {
+            setExpandedSources(current => [...new Set([...current, ...named])])
+            sourceMore.onMore(named)
+          }
+        }
 
         return (
           <section data-catalog-section={source} key={source}>
@@ -265,7 +276,7 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
               )}
             </header>
             {renderPacked(packed)}
-            <ProviderMoreButton labels={sources} more={sourceMore} sources={[source]} />
+            <ProviderMoreButton labels={sources} more={shelfMore} sources={[source]} />
           </section>
         )
       })}

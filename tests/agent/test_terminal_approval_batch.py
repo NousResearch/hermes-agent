@@ -121,6 +121,38 @@ def test_batch_card_lists_the_live_sandboxs_cwd_bind_after_a_rename(live, tmp_pa
     assert seen == [["/host-cwd", "/workspace"] if live else ["/workspace"]]
 
 
+@pytest.mark.parametrize("same_mounts", [True, False])
+def test_prepared_consent_is_not_reused_for_different_mounts(same_mounts, tmp_path, monkeypatch):
+    """A decision prepared for one mount list is not consumed by a run pinned to another (the folder
+    the card said was unbound is bound again by then); the same list (control) still consumes it."""
+    from agent import terminal_approval_batch as tab
+    from approval import boundary
+    from approval.context import _approval_tool_call_id
+    from tools import terminal_tool
+    config, _env, project = _renamed_docker_task(tmp_path, monkeypatch)
+    monkeypatch.setattr(terminal_tool, "_lookup_active_env", lambda *a: None)
+    access = terminal_tool._docker_has_host_access(config)
+    batch = SimpleNamespace(cancelled=threading.Event(), task_id="ren", failure_seen=False, agent=SimpleNamespace(
+        _interrupt_requested=False, session_id="ren"))
+    decision = {"approved": True, "user_approved": True, "message": None}
+    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda *key: dict(decision))
+    parsed = SimpleNamespace(ref=lambda task_id: SimpleNamespace(call_id="c1"))
+    slot = tab._TerminalSlot(batch, parsed, 0)
+    slot.release.set()
+    slot.prepare(SimpleNamespace(call_id="c1", args={"command": "rm -rf ./x"}))  # card: folder unbound
+    if not same_mounts:
+        project.mkdir()  # back by run time: the run's cold plan binds it at /host-cwd
+    slot_token, call_token = tab._slot.set(slot), _approval_tool_call_id.set("c1")
+    try:
+        with boundary.host_cwd(str(project) if project.is_dir() else None):
+            consumed = tab.consume_prepared_guard("rm -rf ./x", "docker", access)
+    finally:
+        _approval_tool_call_id.reset(call_token)
+        tab._slot.reset(slot_token)
+    assert consumed == (decision if same_mounts else None)
+    assert slot.decision is None
+
+
 def _agent():
     from tools.terminal_tool import TERMINAL_SCHEMA
     from tools.builtin.files.tool import READ_FILE_SCHEMA

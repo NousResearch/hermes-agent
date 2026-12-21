@@ -201,6 +201,12 @@ def _docker_facts(config: dict | None, has_host_access: bool) -> dict:
     return {"mounts": mounts, "network": network}
 
 
+def mounts_key(env_type: str, config: dict | None) -> Any:
+    """The mounts a card for *env_type* lists under the current pin (:func:`host_cwd`): prepared
+    consent (the terminal batch) is reused only while the call runs against the same list."""
+    return _docker_facts(config, False)["mounts"] if env_type == "docker" else None
+
+
 def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access: bool = False,
                    live: str | None = None) -> dict:
     """The facts an approval card shows about where *env_type* runs (see the module docstring).

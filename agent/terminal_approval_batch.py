@@ -16,6 +16,7 @@ from typing import Any
 
 from approval.boundary import availability as boundary_availability
 from approval.boundary import host_cwd as boundary_host_cwd
+from approval.boundary import mounts_key as boundary_mounts_key
 from tools.context import propagate_context_to_thread
 
 _batch: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_batch", default=None)
@@ -60,6 +61,7 @@ class _TerminalSlot:
         self.args = None
         self.decision = None
         self.guard_key = None
+        self.mounts_key = None  # the mounts the prepared card listed (approval.boundary.mounts_key)
         self.claimed = False
 
     def check_cancelled(self):
@@ -93,6 +95,7 @@ class _TerminalSlot:
                     # the card says the computer is unavailable instead of implying it will run there.
                     with boundary_availability(_device_availability(self.batch.task_id, config)), \
                             _boundary_pin(tt, config, self.batch.task_id):
+                        self.mounts_key = boundary_mounts_key(config["env_type"], config)
                         self.decision = tt._check_all_guards(*self.guard_key)
                 finally:
                     reset_current_observability_context(tokens)
@@ -279,6 +282,12 @@ def consume_prepared_guard(command, env_type, has_host_access):
     from approval.context import _approval_tool_call_id
     if (_approval_tool_call_id.get() != slot.parsed.ref(slot.batch.task_id).call_id
             or slot.guard_key != (command, env_type, has_host_access)):
+        return None
+    # The card showed the mounts planned at preparation; the run pins its own (the live sandbox's
+    # captured plan, else the cold one). Different mounts are a different boundary: ask again.
+    from tools.terminal_tool import _get_env_config
+    if slot.mounts_key != boundary_mounts_key(env_type, _get_env_config() if env_type == "docker" else None):
+        slot.decision = None
         return None
     decision, slot.decision = slot.decision, None  # single-use, even for identical calls
     # Batching exists to publish the human asks together. An approval nobody answered (/yolo,

@@ -137,9 +137,10 @@ def _replaced_by(account: WatchAccount) -> list[WatchAccount]:
     return [a for a in others if a.connection_id not in active]
 
 
-def stop_watching(account: WatchAccount, *, report: bool = False) -> Any:
+def stop_watching(account: WatchAccount, *, report: bool = False, exact: bool = False) -> Any:
     """Withdraw consent, drop the account's pending work and its job, and the shared awareness jobs
-    when it was the last watched account; True when anything changed. With ``report``:
+    when it was the last watched account; True when anything changed. ``exact`` removes only the
+    stored grant whose key is ``account.key`` (never one it would merely name). With ``report``:
     ``(changed, what the Portal answered)`` (``awareness.push.withdraw_owed``)."""
     from cron.jobs import remove_job
 
@@ -148,10 +149,12 @@ def stop_watching(account: WatchAccount, *, report: bool = False) -> Any:
     from awareness.queue import retire_account
 
     with watch_change_lock():
-        account = _stored(account) or account
+        account = (next((a for a in watched_accounts() if a.key == account.key), None) if exact
+                   else _stored(account)) or account
         # The user's "no" first, then the unwatch it owes the Portal, both under the lock that
         # retry_withdrawals reads them under: a retry can never find it watched and drop the unwatch.
-        changed = set_watching(account, False)
+        # Passed only when asked: callers (and stand-ins) of the plain stop keep their signature.
+        changed = set_watching(account, False, exact=True) if exact else set_watching(account, False)
         owed = owe_withdrawal(account)
     portal = withdraw_owed(account) if owed else WITHDRAWN
     forget_mirror(account.key)

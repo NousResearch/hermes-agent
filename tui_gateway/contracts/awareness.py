@@ -22,6 +22,9 @@ class AwarenessWatchSetParams(ProfileParams):
 
     account: str = Field(min_length=1, max_length=200)
     on: bool
+    # Off only: remove just the stored grant whose key is ``account`` (e.g. a bare legacy ``gmail``
+    # among several accounts), never another watch it would also name. Absent = false.
+    exact: bool = False
 
 
 class AwarenessWatchSetResult(Result):
@@ -64,6 +67,9 @@ class AwarenessAccountStatus(Result):
     # The last check that worked (``last_check_at`` is the latest, which may have failed).
     last_ok_at: str | None = None
     paused: bool
+    # Watched, but its watcher job is missing or disabled (not paused): nothing reads it now, so no
+    # cadence, coverage or push is reported for it. Absent from older backends.
+    inactive: bool = False
     # The open broken-watcher notice's text, while the watcher keeps failing.
     broken: str | None = None
     # feed (its watcher pulls on a schedule) | checkin (no change feed: read a few times a day) | "".

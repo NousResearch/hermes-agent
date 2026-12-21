@@ -20,6 +20,10 @@ export const esAwareness: AwarenessCopy = {
     inUseForWatching: 'En uso para la vigilancia',
     checkedEvery: (minutes: number) => `cada ${minutes} min`,
     checkedFewTimesADay: 'unas veces al día, cuando sueles estar activo',
+    inactive: 'sin ejecutarse: su vigilante está apagado o no existe',
+    unmatchedGrant: (app: string, label: string) =>
+      `Hermes tiene una vigilancia guardada «${label}» que no nombra ninguna cuenta concreta de ${app} aquí, así que no lee ninguna. Detenla y activa la vigilancia en la cuenta que quieras.`,
+    stopThisWatch: 'Detener esta vigilancia',
     lastNeededYou: (reason: string) => `Lo último que te necesitaba: ${reason}`,
     lastForDigest: (reason: string) => `Lo último guardado para tu resumen: ${reason}`,
     nameFirst: (app: string) =>

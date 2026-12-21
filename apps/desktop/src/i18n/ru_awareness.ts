@@ -20,6 +20,10 @@ export const ruAwareness: AwarenessCopy = {
     inUseForWatching: 'Используется для слежения',
     checkedEvery: (minutes: number) => `каждые ${minutes} мин`,
     checkedFewTimesADay: 'несколько раз в день, когда вы обычно активны',
+    inactive: 'не работает: его наблюдатель выключен или отсутствует',
+    unmatchedGrant: (app: string, label: string) =>
+      `У Hermes есть сохранённое наблюдение «${label}», которое не указывает ни на один аккаунт ${app} здесь, поэтому он не читает ни один. Остановите его, затем включите наблюдение для нужного аккаунта.`,
+    stopThisWatch: 'Остановить это наблюдение',
     lastNeededYou: (reason: string) => `Последнее, что требовало вас: ${reason}`,
     lastForDigest: (reason: string) => `Последнее, отложенное в сводку: ${reason}`,
     nameFirst: (app: string) =>

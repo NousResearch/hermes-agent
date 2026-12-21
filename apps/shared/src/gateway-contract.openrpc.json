@@ -6746,6 +6746,11 @@
             "title": "Paused",
             "type": "boolean"
           },
+          "inactive": {
+            "default": false,
+            "title": "Inactive",
+            "type": "boolean"
+          },
           "broken": {
             "anyOf": [
               {
@@ -7086,6 +7091,11 @@
           },
           "on": {
             "title": "On",
+            "type": "boolean"
+          },
+          "exact": {
+            "default": false,
+            "title": "Exact",
             "type": "boolean"
           }
         },

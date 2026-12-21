@@ -148,7 +148,12 @@ export function pollAwareness(
 }
 
 /** Turns watching of `target` (an `awareness.watch.set` account spelling) on or off, then re-reads. */
-export async function setWatching(scope: ProfileScope, target: string, on: boolean): Promise<AwarenessWrite> {
+export async function setWatching(
+  scope: ProfileScope,
+  target: string,
+  on: boolean,
+  { exact = false }: { exact?: boolean } = {}
+): Promise<AwarenessWrite> {
   const pending = awarenessFor($awareness.get(), scope).pending
 
   if (pending.includes(target)) {
@@ -158,7 +163,7 @@ export async function setWatching(scope: ProfileScope, target: string, on: boole
   patch(scope, { pending: [...pending, target] })
 
   try {
-    const result = await setAwarenessWatch(scope, target, on)
+    const result = await setAwarenessWatch(scope, target, on, exact && !on)
     const { [target]: _cleared, ...stops } = awarenessFor($awareness.get(), scope).stops
 
     patch(scope, {

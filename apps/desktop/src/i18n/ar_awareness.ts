@@ -19,6 +19,10 @@ export const arAwareness: AwarenessCopy = {
     inUseForWatching: 'قيد الاستخدام للمتابعة',
     checkedEvery: (minutes: number) => `كل ${minutes} دقيقة`,
     checkedFewTimesADay: 'بضع مرات في اليوم، حين تكون نشطاً عادةً',
+    inactive: 'لا يعمل: مراقبه متوقف أو غير موجود',
+    unmatchedGrant: (app: string, label: string) =>
+      `لدى Hermes متابعة محفوظة «${label}» لا تشير إلى حساب ${app} واحد هنا، لذا لا يقرأ أيًا منها. أوقفها، ثم فعّل المتابعة للحساب الذي تريده.`,
+    stopThisWatch: 'إيقاف هذه المتابعة',
     lastNeededYou: (reason: string) => `آخر ما احتاجك: ${reason}`,
     lastForDigest: (reason: string) => `آخر ما حُفظ لملخصك: ${reason}`,
     nameFirst: (app: string) => `سمِّ هذا الحساب أولاً (إعادة التسمية، من قائمته) كي يميّزه Hermes عن حسابات ${app} الأخرى.`,

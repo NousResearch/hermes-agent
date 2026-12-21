@@ -20,6 +20,10 @@ export const deAwareness: AwarenessCopy = {
     inUseForWatching: 'Für das Beobachten in Gebrauch',
     checkedEvery: (minutes: number) => `alle ${minutes} Min.`,
     checkedFewTimesADay: 'ein paar Mal am Tag, wenn du meist aktiv bist',
+    inactive: 'läuft nicht: sein Beobachter ist aus oder fehlt',
+    unmatchedGrant: (app: string, label: string) =>
+      `Hermes hat eine gespeicherte Beobachtung „${label}“, die kein einzelnes ${app}-Konto hier benennt, daher liest es keines davon. Beende sie und schalte das Beobachten dann für das gewünschte Konto ein.`,
+    stopThisWatch: 'Diese Beobachtung beenden',
     lastNeededYou: (reason: string) => `Zuletzt wichtig für dich: ${reason}`,
     lastForDigest: (reason: string) => `Zuletzt für deine Zusammenfassung aufgehoben: ${reason}`,
     nameFirst: (app: string) =>

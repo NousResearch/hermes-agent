@@ -34,6 +34,8 @@ class AccountOverview:
     last_ok_at: Optional[str]
     paused: bool
     broken: Optional[str]
+    # Watched, but its watcher job is missing or disabled (not paused): nothing reads it now.
+    inactive: bool = False
     # How it is covered: "feed" (its watcher pulls on a schedule) or "checkin" (no change feed: the
     # read-only check-in looks a few times a day). Evidence only, from ``status_report``.
     coverage: str = ""
@@ -123,26 +125,47 @@ def _interval_minutes(job: dict[str, Any]) -> Optional[int]:
     return int(minutes) if isinstance(minutes, (int, float)) and minutes > 0 else None
 
 
-def _account(account, row, broken: dict[str, str]) -> AccountOverview:
+def _account(account, row, broken: dict[str, str], running: frozenset[str]) -> AccountOverview:
+    """One watched account, from evidence only. Eligibility is ``running_watches()``'s: a watcher job
+    that exists, is enabled and not paused. Paused stays paused; a missing or disabled job is
+    ``inactive`` (no cadence, no coverage guessed). "Last checked" is the newest read of THIS account
+    that worked (``last_read``/its watcher's tick), never the scheduler's run time: a run whose read
+    failed shows as a failed check, with when it last worked."""
     from awareness.watch_jobs import watcher_job
 
     job = watcher_job(account) or {}
+    paused = bool(job) and job.get("state") == "paused"
+    inactive = account.key not in running and not paused
     checkin = row is not None and row.coverage == "checkin"
-    # A check-in account's watcher job reads nothing: its last check is the check-in's own.
-    last_check, last_status = ((row.last_checked or None, "ok" if row.last_checked else None) if checkin
-                               else (job.get("last_run_at"), job.get("last_status")))
+    read_ok = (row.last_checked or None) if row else None
+    ran, ran_status = job.get("last_run_at"), job.get("last_status")
+    if not checkin and ran_status == "error" and ran and not (read_ok and _not_before(read_ok, ran)):
+        last_check, last_status = ran, "error"  # the newest run failed after the last read that worked
+    else:
+        last_check, last_status = read_ok, ("ok" if read_ok else None)
+    eligible = not (inactive or paused)
     return AccountOverview(
         key=account.key, label=account.label, app=account.app, mcp_server=account.mcp_server,
         connection_id=account.connection_id, seen=row.seen if row else 0, queued=row.queued if row else 0,
         triage_calls=len(row.triage_calls) if row else 0, triaged=row.triaged if row else 0, wakes=len(row.wakes) if row else 0,
         cap_holds=row.cap_holds if row else 0, cost_usd=row.cost_usd if row else 0.0,
-        last_check_at=last_check, last_status=last_status, last_ok_at=(row.last_checked or None) if row else None,
-        paused=bool(job) and job.get("state") == "paused", broken=broken.get(account.key),
-        coverage=row.coverage if row else "", check_every_minutes=None if checkin else _interval_minutes(job),
+        last_check_at=last_check, last_status=last_status, last_ok_at=read_ok,
+        paused=paused, inactive=inactive, broken=broken.get(account.key),
+        coverage=(row.coverage if row else "") if eligible else "",
+        check_every_minutes=_interval_minutes(job) if eligible and not checkin else None,
         last_received=(row.last_received or None) if row else None,
         last_received_via=(row.last_received_via or None) if row else None,
         last_verdict=(row.last_verdict or None) if row else None, last_reason=(row.last_reason or None) if row else None,
-        push=(row.push or None) if row else None)
+        push=(row.push or None) if row and eligible else None)
+
+
+def _not_before(a: str, b: str) -> bool:
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(a) >= datetime.fromisoformat(b)
+    except ValueError:
+        return False
 
 
 def _stopping() -> tuple[StoppingOverview, ...]:
@@ -156,6 +179,7 @@ def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
     from awareness.notices import open_watcher_incidents
     from awareness.settings import awareness_settings
     from awareness.status import status_report
+    from awareness.watch_jobs import running_watches
     from awareness.watchers import DEFINITIONS
     from hermes_time import now as _hermes_now
     from tools.connectors.read_allowlist import READ_ALLOWLIST
@@ -169,9 +193,10 @@ def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
     for incident in open_watcher_incidents():
         broken.setdefault(incident.account, incident.error)
     accounts = watched_accounts()
+    running = running_watches()
     digest = _digest_job() or {}
     return AwarenessOverview(
-        accounts=tuple(_account(a, rows.get(a.key), broken) for a in accounts),
+        accounts=tuple(_account(a, rows.get(a.key), broken, running) for a in accounts),
         # Apps with a change feed, plus apps Hermes can read, which the check-in covers.
         watchable_apps=tuple(sorted({*DEFINITIONS, *READ_ALLOWLIST})),
         wakes_today=report.wakes_today, held_by_cap_today=report.held_by_cap_today,

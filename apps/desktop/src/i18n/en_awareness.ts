@@ -20,6 +20,10 @@ export const enAwareness: AwarenessCopy = {
     inUseForWatching: 'In use for watching',
     checkedEvery: (minutes: number) => `every ${minutes} min`,
     checkedFewTimesADay: 'a few times a day, when you’re usually active',
+    inactive: 'not running: its watcher is off or missing',
+    unmatchedGrant: (app: string, label: string) =>
+      `Hermes has a saved watch “${label}” that names no single ${app} account here, so it reads none of them. Stop it, then turn watching on for the account you want.`,
+    stopThisWatch: 'Stop this watch',
     lastNeededYou: (reason: string) => `Latest that needed you: ${reason}`,
     lastForDigest: (reason: string) => `Latest saved for your digest: ${reason}`,
     nameFirst: (app: string) =>

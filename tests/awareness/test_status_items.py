@@ -3,7 +3,7 @@ the Desktop panel shows "Items sorted" and "Cost today", not model calls."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from awareness import queue
 from awareness.status import status_report
@@ -139,3 +139,84 @@ def test_a_push_from_an_earlier_watch_is_not_proof_after_turning_it_on_again(mon
     commit_tick("gmail@c1", [Change(app="gmail", item_id="m2", kind="message", summary={})], None,
                 source=ChangeSource.push)
     assert {a.key: a for a in awareness_overview().accounts}["gmail@c1"].push == "delivering"
+
+
+def _grant(text):
+    """A stored grant and its watcher job, as consent left them (no Portal involved)."""
+    from awareness.consent import WatchAccount, set_watching
+    from awareness.watch_jobs import ensure_watcher_job
+
+    account = WatchAccount.parse(text)
+    set_watching(account, True)
+    return account, ensure_watcher_job(account)
+
+
+def test_an_account_is_active_only_when_running_watches_says_so():
+    """Same eligibility as running_watches(): a disabled or missing watcher job is inactive (no
+    cadence, coverage or push guessed); a paused one stays paused, not inactive."""
+    from cron.jobs import pause_job, remove_job, update_job
+
+    from awareness.overview import awareness_overview
+    from awareness.watch_jobs import running_watches
+
+    _grant("mcp:running")
+    _, off_job = _grant("mcp:disabled")
+    _, paused_job = _grant("mcp:paused")
+    _, gone_job = _grant("mcp:gone")
+    update_job(off_job["id"], {"enabled": False})
+    pause_job(paused_job["id"])
+    remove_job(gone_job["id"])
+
+    rows = {a.key: a for a in awareness_overview().accounts}
+    assert running_watches() == {"mcp:running"}
+    assert (rows["mcp:running"].inactive, rows["mcp:running"].check_every_minutes) == (False, 5)
+    for key in ("mcp:disabled", "mcp:gone"):
+        assert (rows[key].inactive, rows[key].paused, rows[key].check_every_minutes, rows[key].coverage,
+                rows[key].push) == (True, False, None, "", None)
+    assert (rows["mcp:paused"].inactive, rows["mcp:paused"].paused, rows["mcp:paused"].check_every_minutes) == (
+        False, True, None)
+
+
+def test_a_feed_account_is_checked_only_by_a_read_of_it_that_worked():
+    """The scheduler running the watcher job is not a check: until a read of this account worked it
+    reads not checked yet; then its last check is that read; a later failed run shows the failure
+    beside when it last worked."""
+    from cron.jobs import update_job
+
+    from awareness.overview import awareness_overview
+    from awareness.pull import note_read
+
+    _, job = _grant("mcp:feed")
+    ran = queue._hermes_now().isoformat()
+    update_job(job["id"], {"last_run_at": ran, "last_status": "ok"})
+
+    def row():
+        return {a.key: a for a in awareness_overview().accounts}["mcp:feed"]
+
+    assert (row().last_check_at, row().last_status, row().last_ok_at) == (None, None, None)
+
+    note_read("mcp:feed")
+    read = row()
+    assert read.last_status == "ok" and read.last_check_at == read.last_ok_at and read.last_check_at != ran
+
+    later = (datetime.fromisoformat(read.last_ok_at) + timedelta(minutes=5)).isoformat()
+    update_job(job["id"], {"last_run_at": later, "last_status": "error"})
+    failed = row()
+    assert (failed.last_status, failed.last_check_at, failed.last_ok_at) == ("error", later, read.last_ok_at)
+
+
+def test_an_unmatched_legacy_grant_is_removed_exactly_and_valid_watches_stay():
+    """A bare legacy "gmail" grant beside an id-keyed gmail@conn_1 (whose label is also "gmail"):
+    the exact stop removes only the bare grant and its job; the plain stop would take both."""
+    from awareness.consent import watched_accounts
+    from awareness.watch_jobs import watcher_job
+    from hermes_cli.connectors_cmd import set_account_watch
+
+    _grant("gmail")
+    valid, _ = _grant("gmail@conn_1")
+
+    change = set_account_watch("gmail", False, exact=True)
+
+    assert change.changed and change.on is False
+    assert [a.key for a in watched_accounts()] == ["gmail@conn_1"]
+    assert watcher_job(valid) is not None

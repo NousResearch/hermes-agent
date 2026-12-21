@@ -201,10 +201,11 @@ def _with_connection(account, row: dict[str, Any] | None):
     return account.with_connection(str(row["connectionId"]), str(row.get("alias") or "") or None)
 
 
-def set_account_watch(text: str, on: bool) -> WatchChange:
+def set_account_watch(text: str, on: bool, *, exact: bool = False) -> WatchChange:
     """Turn watching of one account on or off: the one consent path the CLI and the Desktop's
     ``awareness.watch.set`` both run. ``text`` is ``<app>``, ``<app>/<name>``, ``<app>@<connection
-    id>`` or ``mcp:<server>``. Raises :class:`WatchRefused` with the user-facing reason."""
+    id>`` or ``mcp:<server>``. ``exact`` (off only): remove just the stored grant spelled ``text``.
+    Raises :class:`WatchRefused` with the user-facing reason."""
     from awareness.consent import WatchAccount, main_profile_refusal, watched_accounts
     from awareness.watch_jobs import start_watching, stop_watching
     from awareness.watchers import DEFINITIONS
@@ -216,7 +217,7 @@ def set_account_watch(text: str, on: bool) -> WatchChange:
     except ValueError as exc:
         raise WatchRefused(str(exc), usage=True) from exc
     if not on:
-        changed, portal = stop_watching(account, report=True)
+        changed, portal = stop_watching(account, report=True, exact=exact)
         return WatchChange(account=account, on=False, changed=changed, portal=portal)
     if refusal := main_profile_refusal():
         raise WatchRefused(refusal)

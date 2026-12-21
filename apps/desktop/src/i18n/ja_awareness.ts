@@ -20,6 +20,10 @@ export const jaAwareness: AwarenessCopy = {
     inUseForWatching: '見守りに使用中',
     checkedEvery: (minutes: number) => `${minutes}分ごと`,
     checkedFewTimesADay: '1日に数回、ふだん使っている時間に',
+    inactive: '停止中：見守りジョブがオフか見つかりません',
+    unmatchedGrant: (app: string, label: string) =>
+      `保存済みの見守り「${label}」はここにある${app}アカウントのどれか1つを指していないため、どれも読みません。停止してから、見守りたいアカウントで見守りをオンにしてください。`,
+    stopThisWatch: 'この見守りを停止',
     lastNeededYou: (reason: string) => `直近で対応が必要だったもの：${reason}`,
     lastForDigest: (reason: string) => `直近でダイジェストに回したもの：${reason}`,
     nameFirst: (app: string) =>

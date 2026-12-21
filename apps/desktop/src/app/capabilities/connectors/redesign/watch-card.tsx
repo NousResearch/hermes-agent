@@ -95,8 +95,16 @@ export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }
 
   // A watched sign-in of this app that the reconnect replaced: it is not shown as watching anything.
   const stale = (state.status?.accounts ?? []).filter(entry => entry.app === card.slug && staleAgainst(entry, hosted))
+  // A stored grant of this app that names no single account here (a bare legacy "gmail" when there
+  // are several): never bound to one silently, only offered to stop, exactly as stored.
+  const unmatched = (state.status?.accounts ?? []).filter(
+    entry =>
+      entry.app === card.slug &&
+      !stale.includes(entry) &&
+      !targets.some(target => watchedEntry(state.status, target)?.key === entry.key)
+  )
 
-  if (state.status === null || (targets.length === 0 && stale.length === 0)) {
+  if (state.status === null || (targets.length === 0 && stale.length === 0 && unmatched.length === 0)) {
     return null
   }
 
@@ -111,7 +119,7 @@ export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }
 
   const stopOld = async (key: string) => {
     setNotice(null)
-    const outcome = await setWatching(profile, key, false)
+    const outcome = await setWatching(profile, key, false, { exact: true })
 
     setNotice(outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}`)
   }
@@ -152,6 +160,28 @@ export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }
             variant="textStrong"
           >
             {copy.stopOld}
+          </Button>
+        </div>
+      ))}
+      {unmatched.map(entry => (
+        <div
+          className="grid gap-1 rounded-md border border-(--portal-stroke-divider) p-2"
+          data-awareness-grant={entry.key}
+          data-slot="awareness-unmatched-grant"
+          key={entry.key}
+          role="status"
+        >
+          <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-secondary)">
+            {copy.unmatchedGrant(card.name, entry.label)}
+          </p>
+          <Button
+            className="h-auto justify-self-start px-0"
+            disabled={state.pending.includes(entry.key)}
+            onClick={() => void stopOld(entry.key)}
+            size="inline"
+            variant="textStrong"
+          >
+            {copy.stopThisWatch}
           </Button>
         </div>
       ))}
@@ -230,6 +260,10 @@ export function watchStatusLine(entry: undefined | WatchEntry, copy: WatchCopy, 
     return copy.statusWatching(copy.paused)
   }
 
+  if (entry.inactive) {
+    return copy.statusWatching(copy.inactive)
+  }
+
   const ago = (stamp: string) => relativeTime(Date.parse(stamp), Date.now(), locale)
 
   if (!entry.last_check_at) {
@@ -250,7 +284,7 @@ export function watchStatusLine(entry: undefined | WatchEntry, copy: WatchCopy, 
  * update only once one was received here (a push registration alone says nothing). Empty when off.
  */
 export function watchReachLine(entry: undefined | WatchEntry, copy: WatchCopy, locale: string): string {
-  if (!entry || entry.paused) {
+  if (!entry || entry.paused || entry.inactive) {
     return ''
   }
 

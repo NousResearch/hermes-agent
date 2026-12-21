@@ -19,6 +19,10 @@ export const frAwareness: AwarenessCopy = {
     inUseForWatching: 'Utilisé pour la surveillance',
     checkedEvery: (minutes: number) => `toutes les ${minutes} min`,
     checkedFewTimesADay: 'quelques fois par jour, quand vous êtes d’habitude actif',
+    inactive: 'ne tourne pas : son veilleur est arrêté ou absent',
+    unmatchedGrant: (app: string, label: string) =>
+      `Hermes a une surveillance enregistrée « ${label} » qui ne désigne aucun compte ${app} précis ici, donc il n’en lit aucun. Arrêtez-la, puis activez la surveillance sur le compte voulu.`,
+    stopThisWatch: 'Arrêter cette surveillance',
     lastNeededYou: (reason: string) => `Dernier élément qui vous concernait : ${reason}`,
     lastForDigest: (reason: string) => `Dernier élément gardé pour votre résumé : ${reason}`,
     nameFirst: (app: string) =>

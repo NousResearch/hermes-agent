@@ -167,10 +167,12 @@ def _watch_list_update() -> Iterator[None]:
         yield
 
 
-def set_watching(account: WatchAccount, on: bool) -> bool:
+def set_watching(account: WatchAccount, on: bool, *, exact: bool = False) -> bool:
     """Add or remove ``account`` from the watch list; True when the list changed. Turning off also
-    matches an entry by its label, so ``gmail/work off`` stops an id-keyed ``gmail/work@...``. Turning
-    on in a named profile raises ``WatchRefused``."""
+    matches an entry by its label, so ``gmail/work off`` stops an id-keyed ``gmail/work@...``; with
+    ``exact`` only the entry whose key is ``account.key`` goes (a bare legacy ``gmail`` grant is removed
+    without touching ``gmail@conn_1``, whose label is also ``gmail``). Turning on in a named profile
+    raises ``WatchRefused``."""
     from hermes_cli.config import read_raw_config
 
     if on and (refusal := main_profile_refusal()):
@@ -180,7 +182,7 @@ def set_watching(account: WatchAccount, on: bool) -> bool:
         current = [str(item) for item in _watch_list(cfg)]
         # Compare parsed keys, so every spelling watched_accounts() accepts (case, spaces) can be turned off.
         matches = [item for item in current if _key_of(item) == account.key
-                   or (not on and _label_of(item) == account.label and account.app is not None)]
+                   or (not on and not exact and _label_of(item) == account.label and account.app is not None)]
         if bool(matches) == on:
             return False
         _save_watch_list(cfg, current + [account.entry] if on else [item for item in current if item not in matches])

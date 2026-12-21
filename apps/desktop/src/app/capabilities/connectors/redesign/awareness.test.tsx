@@ -267,7 +267,7 @@ describe('Let Hermes watch this', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stop watching the old sign-in' }))
 
     await waitFor(() => expect(screen.queryByText(/no longer connected/)).toBeNull())
-    expect(calls(request, 'awareness.watch.set')).toEqual([{ account: 'gmail@conn_old', on: false }])
+    expect(calls(request, 'awareness.watch.set')).toEqual([{ account: 'gmail@conn_old', exact: true, on: false }])
     expect(toggle.getAttribute('aria-checked')).toBe('false') // nothing was turned on for the user
   })
 
@@ -844,6 +844,45 @@ describe('independent re-review (0eeef0cc)', () => {
         (await screen.findByRole('switch', { name: `Let Hermes watch ${name}` })).getAttribute('aria-checked')
       ).toBe('false')
     }
+  })
+
+  it('a bare legacy grant with two accounts is offered to stop, exactly, and binds to neither', async () => {
+    const legacy = entry({ app: 'gmail', key: 'gmail', label: 'gmail' })
+    const valid = entry({ app: 'gmail', connection_id: 'conn_1', key: 'gmail@conn_1', label: 'gmail/work' })
+    const request = serveAwareness([legacy, valid])
+
+    const { container } = renderWith(<Watch accounts={[ACCOUNT, SECOND]} card={TWO} />)
+
+    const grant = await waitFor(() => {
+      const found = container.querySelector('[data-awareness-grant="gmail"]')
+      expect(found).not.toBeNull()
+      return found!
+    })
+    expect(grant.textContent).toContain('Hermes has a saved watch “gmail” that names no single Gmail account here')
+    // Neither account is shown as watched by it; the valid id-keyed watch stays on.
+    expect(screen.getByRole('switch', { name: 'Let Hermes watch work' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('switch', { name: 'Let Hermes watch Gmail 2' }).getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(within(grant as HTMLElement).getByRole('button', { name: 'Stop this watch' }))
+
+    await waitFor(() => expect(container.querySelector('[data-awareness-grant="gmail"]')).toBeNull())
+    expect(calls(request, 'awareness.watch.set')).toEqual([{ account: 'gmail', exact: true, on: false }])
+    expect(screen.getByRole('switch', { name: 'Let Hermes watch work' }).getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('an account whose watcher is off or missing reads not running, with no cadence', async () => {
+    serveAwareness([
+      entry({ app: 'gmail', connection_id: 'conn_1', inactive: true, key: 'gmail@conn_1', label: 'gmail/work' })
+    ])
+
+    const { container } = renderWith(<Watch accounts={[ACCOUNT]} card={GMAIL} />)
+
+    await waitFor(() =>
+      expect(container.querySelector('[data-slot="awareness-watch-status"]')?.textContent).toBe(
+        'Watching · not running: its watcher is off or missing'
+      )
+    )
+    expect(container.querySelector('[data-slot="awareness-watch-reach"]')).toBeNull()
   })
 
   it("names triage's reason when the newest change needed you or went to the digest, never an ignored one", async () => {

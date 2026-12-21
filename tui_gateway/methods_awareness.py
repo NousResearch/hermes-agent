@@ -21,7 +21,7 @@ def _(rid, params):
     except ValidationError:
         return _err(rid, 4000, "account and on are required.")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     try:
-        change = set_account_watch(request.account, request.on)
+        change = set_account_watch(request.account, request.on, exact=request.exact and not request.on)
     except WatchRefused as exc:
         return _err(rid, 4000 if exc.usage else 4090, str(exc))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     result = AwarenessWatchSetResult(key=change.account.key, label=change.account.label, watching=change.on,

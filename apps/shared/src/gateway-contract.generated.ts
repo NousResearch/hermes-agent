@@ -8,6 +8,7 @@ export interface AwarenessWatchSetParams {
   profile?: string | null
   account: string
   on: boolean
+  exact?: boolean
 }
 export interface AwarenessWatchSetResult {
   key: string
@@ -65,6 +66,7 @@ export interface AwarenessAccountStatus {
   last_status?: string | null
   last_ok_at?: string | null
   paused: boolean
+  inactive?: boolean
   broken?: string | null
   coverage?: string
   check_every_minutes?: number | null

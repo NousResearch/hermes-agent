@@ -19,6 +19,10 @@ export const zhAwareness: AwarenessCopy = {
     inUseForWatching: '正在用于留意',
     checkedEvery: (minutes: number) => `每 ${minutes} 分钟`,
     checkedFewTimesADay: '每天几次，在你通常活跃的时候',
+    inactive: '未运行：其留意任务已关闭或不存在',
+    unmatchedGrant: (app: string, label: string) =>
+      `Hermes 保存了一个留意项“${label}”，但它没有指向这里任何一个具体的 ${app} 账户，所以不会读取任何账户。请先停止它，再为你想要的账户开启留意。`,
+    stopThisWatch: '停止此留意',
     lastNeededYou: (reason: string) => `最近需要你处理的：${reason}`,
     lastForDigest: (reason: string) => `最近存入摘要的：${reason}`,
     nameFirst: (app: string) =>

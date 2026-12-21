@@ -3,10 +3,45 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
+
+
+def _norm_profile_id(value: object) -> str:
+    text = str(value or "").strip()
+    return text if text else "default"
+
+
+def _authority_matches_home(authority: Any, owner_home: Optional[Path]) -> bool:
+    if owner_home is None:
+        return True
+    auth_profile = getattr(authority, "profile_id", None)
+    if auth_profile is None:
+        return False
+    from hermes_constants import profile_name_for_home
+
+    return _norm_profile_id(auth_profile) == _norm_profile_id(profile_name_for_home(owner_home))
+
+
+def _authority_owned_cache_keys(authority: Any, runner: Any) -> set[str]:
+    sessions = getattr(authority, "sessions", None)
+    if not isinstance(sessions, dict) or not sessions:
+        return set()
+    from gateway.session_detached import running_key
+
+    keys: set[str] = set()
+    for sid, live in list(sessions.items()):
+        keys.add(str(sid))
+        route = getattr(live, "route", None)
+        if route is not None:
+            try:
+                keys.add(running_key(runner, route, sid))
+            except Exception:
+                logger.debug("Could not resolve running_key for session %s", sid, exc_info=True)
+    return keys
 
 
 def refresh_authority_provider_credentials(
@@ -17,45 +52,49 @@ def refresh_authority_provider_credentials(
     *,
     owner_home: Optional[Path] = None,
 ) -> int:
-    """Refresh cached OAuth clients on resident agents belonging to *(provider, owner_home)*."""
-    from hermes_constants import hermes_home_key
+    """Refresh cached OAuth clients strictly for resident agents owned by *(authority, owner_home)*."""
+    if not _authority_matches_home(authority, owner_home):
+        return 0
 
     slug = (provider or "").strip().lower()
     runner = getattr(authority, "runner", None)
     cache = getattr(runner, "_agent_cache", None) if runner is not None else None
     if not isinstance(cache, dict):
         return 0
-    owner_key = hermes_home_key(Path(owner_home)) if owner_home is not None else None
+
+    owned_keys = _authority_owned_cache_keys(authority, runner)
+    if not owned_keys:
+        return 0
+
     cache_lock = getattr(runner, "_agent_cache_lock", None)
     if cache_lock is not None:
         with cache_lock:
-            entries = list(cache.values())
+            entries = [cache[k] for k in owned_keys if k in cache]
     else:
-        entries = list(cache.values())
+        entries = [cache[k] for k in owned_keys if k in cache]
 
+    if not entries:
+        return 0
+
+    from agent.runtime_scope import bind_profile_scope
+
+    scope_ctx = bind_profile_scope(owner_home) if owner_home is not None else nullcontext()
     swapped, seen = 0, set()
-    for entry in entries:
-        agent = entry[0] if isinstance(entry, tuple) and entry else (
-            entry.get("agent") if isinstance(entry, dict) else getattr(entry, "agent", None)
-        )
-        if agent is None or id(agent) in seen:
-            continue
-        seen.add(id(agent))
-        if str(getattr(agent, "provider", "") or "").strip().lower() != slug:
-            continue
-        if owner_key is not None:
-            agent_home = getattr(agent, "_hermes_home", None)
-            if agent_home is not None:
+    with scope_ctx:
+        for entry in entries:
+            agent = entry[0] if isinstance(entry, tuple) and entry else (
+                entry.get("agent") if isinstance(entry, dict) else getattr(entry, "agent", None)
+            )
+            if agent is None or id(agent) in seen:
+                continue
+            seen.add(id(agent))
+            if str(getattr(agent, "provider", "") or "").strip().lower() != slug:
+                continue
+            refresher = getattr(agent, method_name, None)
+            if callable(refresher):
                 try:
-                    if hermes_home_key(Path(agent_home)) != owner_key:
-                        continue
-                except (OSError, TypeError, ValueError):
-                    continue
-        refresher = getattr(agent, method_name, None)
-        if callable(refresher):
-            try:
-                if refresher(**kwargs):
-                    swapped += 1
-            except Exception:
-                logger.warning("Authority live-session credential refresh failed for %s", slug, exc_info=True)
+                    if refresher(**kwargs):
+                        swapped += 1
+                except Exception:
+                    logger.warning("Authority live-session credential refresh failed for %s", slug, exc_info=True)
     return swapped

@@ -104,37 +104,47 @@ def test_deliver_provider_auth_event_scopes_peers_and_launch_home(tmp_path: Path
 
 
 def test_hot_swap_refreshes_session_authority_tuple_cache_entries(tmp_path: Path):
-    """Issue 2: canonical SessionAuthority with tuple _agent_cache entries refreshes matching home only."""
+    """Issue 1 & 2: shared runner._agent_cache refreshes ONLY sessions owned by the matching authority profile."""
     import threading
     from gateway.session_authority import SessionAuthority
     from tui_gateway.methods_provider_auth import register_session_authority
 
-    home_a = tmp_path / "profile-a"
-    home_b = tmp_path / "profile-b"
-    home_a.mkdir()
-    home_b.mkdir()
+    home_a = tmp_path / "profiles" / "profile-a"
+    home_b = tmp_path / "profiles" / "profile-b"
+    home_a.mkdir(parents=True)
+    home_b.mkdir(parents=True)
 
+    # Production AIAgents carry NO _hermes_home attribute; ownership must resolve via authority.profile_id + sessions.
     agent_a = SimpleNamespace(
         provider="openai-codex",
-        _hermes_home=str(home_a),
         _try_refresh_codex_client_credentials=MagicMock(return_value=True),
     )
     agent_b = SimpleNamespace(
         provider="openai-codex",
-        _hermes_home=str(home_b),
         _try_refresh_codex_client_credentials=MagicMock(return_value=True),
     )
-    authority = object.__new__(SessionAuthority)
-    authority.runner = SimpleNamespace(
+    shared_runner = SimpleNamespace(
         _agent_cache_lock=threading.Lock(),
         _agent_cache={
-            "k1": (agent_a, ("sig-a",), 3, "sid-1"),
-            "k2": (agent_b, ("sig-b",), 1, "sid-2"),
+            "sid-a": (agent_a, ("sig-a",), 3, "sid-a"),
+            "sid-b": (agent_b, ("sig-b",), 1, "sid-b"),
         },
     )
-    register_session_authority(authority)
+    auth_a = object.__new__(SessionAuthority)
+    auth_a.profile_id = "profile-a"
+    auth_a.runner = shared_runner
+    auth_a.sessions = {"sid-a": SimpleNamespace(route=None)}
+
+    auth_b = object.__new__(SessionAuthority)
+    auth_b.profile_id = "profile-b"
+    auth_b.runner = shared_runner
+    auth_b.sessions = {"sid-b": SimpleNamespace(route=None)}
+
+    register_session_authority(auth_a)
+    register_session_authority(auth_b)
     hot_swap = gw_server.__dict__["_hot_swap_live_sessions"]
-    with patch.dict(gw_server.__dict__, {"_sessions": {}}):
+    with patch("hermes_constants.profile_name_for_home", side_effect=lambda p: Path(p).name), \
+         patch.dict(gw_server.__dict__, {"_sessions": {}}):
         assert hot_swap("openai-codex", owner_home=home_a) == 1
 
     agent_a._try_refresh_codex_client_credentials.assert_called_once_with(force=False)

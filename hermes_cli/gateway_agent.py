@@ -315,8 +315,12 @@ class GatewayAgent:
         state.usage_listeners.append(self.apply_session_usage)
         state.request_listeners.append(self._on_request_withdrawn)
         state.suggestion_listeners.append(self._on_prompt_suggestion)
+        self.connection.provider_auth_listeners.append(self._on_provider_auth_payload)
         self._adopt_attach_usage(state)
         self._hydrate_provider_auth_health()
+
+    def _on_provider_auth_payload(self, payload: dict):
+        self._on_provider_auth_changed(payload, None, None)
 
     def _hydrate_provider_auth_health(self):
         """Fetch initial OAuth auth-health snapshot on connect (also starts gateway monitor)."""

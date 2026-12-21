@@ -109,6 +109,22 @@ def test_a_doc_replaced_after_the_scan_never_lends_its_note_to_another_run(tmp_p
         assert path.exists()
 
 
+def test_a_lost_claim_still_consumes_the_quiet_note():
+    """The note belongs to one run: a fire whose claim is gone saves nothing and keeps no note."""
+    import contextlib
+    from types import SimpleNamespace
+
+    from cron.scheduler import _FireClaimLostDuringSideEffect, _RunDelivery, _save_compose_deliver
+
+    job = {"id": "abc", "execution_id": "a" * 32}
+    note_quiet(job, "monitor_unchanged")
+    fence = SimpleNamespace(side_effect_fence=lambda: contextlib.nullcontext(False))
+    with pytest.raises(_FireClaimLostDuringSideEffect):
+        _save_compose_deliver(_RunDelivery(job=job, success=True, error=None), fence, "", "doc",
+                              adapters=None, loop=None, verbose=False, execution_token=None)
+    assert "_quiet_reason" not in job
+
+
 def test_stamped_silent_docs_leave_continuity_unchanged(tmp_path):
     with jobs.use_cron_store(tmp_path):
         directory = jobs.get_cron_output_dir() / "abcdef"
@@ -117,6 +133,8 @@ def test_stamped_silent_docs_leave_continuity_unchanged(tmp_path):
         _save("abcdef", "a" * 32, _agent_doc("[SILENT] all quiet"), "agent_silent", stem="2026-12-07_08-00-00")
         _save("abcdef", "b" * 32, "# Cron Job: w\n**Mode:** monitor\n**Status:** no_change (agent run suppressed)\n",
               "monitor_unchanged", stem="2026-12-07_09-00-00")
+        _save("abcdef", "c" * 32, "# Cron Job: w\n\n**Job ID:** abcdef\n**Mode:** script\n**Status:** silent (empty output)\n",
+              "script_empty", stem="2026-12-07_10-00-00")  # an agent job's script printed nothing
         prompt, injected = _inject_context_from({"id": "abcdef", "context_from": ["self"]}, "next")
         assert injected and "Disk at 91%" in prompt and "hermes-cron-run" not in prompt
 

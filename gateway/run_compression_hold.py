@@ -7,7 +7,8 @@ that pre-commit snapshot. The running-session path already demotes for this (#56
 fresh-turn path waits here, up to the same turn-hold budget hygiene uses for its own compression
 (``compression.hygiene_max_turn_hold_seconds``), so a compression that commits inside the budget
 is the history the turn loads. Past the budget the turn proceeds as documented: the compression's
-watermark-fenced commit keeps the turn's rows as concurrent tail.
+watermark-fenced commit keeps the turn's rows as concurrent tail. Until settings arrive, a
+held or unanswered lock waits for a clear reading or displacement, not a guessed deadline.
 """
 
 from __future__ import annotations
@@ -27,15 +28,15 @@ _POLL_SECONDS = 0.25
 _DECISION_TIMEOUT_SECONDS = 1.0
 
 
-async def compression_active_for_decision(runner: Any, session_key: str) -> bool:
-    """Busy interrupts and hygiene have no outer deadline. Never interrupt on an unknown lock."""
+async def compression_active_for_decision(runner: Any, session_key: str) -> bool | None:
+    """Only False permits interruption or hygiene. None means a timeout, not a confirmed lock."""
     token = DECISION_PROBE.set(True)
     try:
         async with asyncio.timeout(_DECISION_TIMEOUT_SECONDS):
             return await runner._session_has_compression_in_flight(session_key)
     except TimeoutError:
         logger.warning("Compression check timed out; assuming active (session=%s)", hash_for_log(session_key))
-        return True
+        return None
     finally:
         DECISION_PROBE.reset(token)
 

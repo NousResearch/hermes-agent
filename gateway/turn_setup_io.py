@@ -5,27 +5,22 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from functools import partial
 
+from gateway.turn_executor import _UnboundedThreadExecutor
 
-GATEWAY_POOL_ATTRS = (
-    "_executor", "_housekeeping_executor", "_turn_setup_executor",
-    "_compression_probe_executor", "_compression_decision_executor", "_hold_budget_executor",
-)
+# One registry for lazy construction, initialization and shutdown. Fresh probes
+# and budget reads keep default capacity but neither shares the background queue.
+GATEWAY_POOLS = {
+    "_executor": partial(_UnboundedThreadExecutor, thread_name_prefix="hermes-gateway"),
+    "_housekeeping_executor": partial(ThreadPoolExecutor, 4, thread_name_prefix="hermes-gateway-hk"),
+    "_turn_setup_executor": partial(ThreadPoolExecutor, 8, thread_name_prefix="hermes-gateway-setup"),
+    "_compression_probe_executor": partial(ThreadPoolExecutor, thread_name_prefix="hermes-gateway-compress-fresh"),
+    "_compression_decision_executor": partial(ThreadPoolExecutor, 2, thread_name_prefix="hermes-gateway-compress-decision"),
+    "_hold_budget_executor": partial(ThreadPoolExecutor, thread_name_prefix="hermes-gateway-hold-budget"),
+}
 
 # Keep lock reads separate: a cancelled decision may still occupy
 # its physical thread, so fresh turns must have capacity that decisions cannot borrow.
 DECISION_PROBE = ContextVar("gateway_decision_probe", default=False)
-
-
-def compression_pool(decision: bool) -> ThreadPoolExecutor:
-    lane = "decision" if decision else "fresh"
-    # Fresh reads retain the default executor's capacity, without its background queue.
-    return ThreadPoolExecutor(max_workers=2 if decision else None, thread_name_prefix=f"hermes-gateway-compress-{lane}")
-
-
-def hold_budget_pool() -> ThreadPoolExecutor:
-    # The deadline must be readable even when both lock-reader lanes are wedged.
-    # Match the original default executor capacity without sharing its background queue.
-    return ThreadPoolExecutor(thread_name_prefix="hermes-gateway-hold-budget")
 
 
 class ExecutorShutdownError(RuntimeError):

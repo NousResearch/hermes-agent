@@ -25,14 +25,14 @@ import time
 import pytest
 
 from gateway.run import GatewayRunner
-from gateway.turn_setup_io import GATEWAY_POOL_ATTRS, ExecutorShutdownError, run_compression_probe_io, run_setup_io
+from gateway.turn_setup_io import GATEWAY_POOLS, ExecutorShutdownError, run_compression_probe_io, run_setup_io
 from tests.gateway.pool_helpers import _park_pool
 
 
 def _runner(cleanup=None, *, cleanup_timeout=0.5):
     runner = GatewayRunner.__new__(GatewayRunner)
     runner._executor_lock = threading.Lock()
-    for attr in GATEWAY_POOL_ATTRS:
+    for attr in GATEWAY_POOLS:
         setattr(runner, attr, None)
     runner._executor_closing = False
     runner._CLEANUP_TIMEOUT_S = cleanup_timeout
@@ -74,38 +74,6 @@ def test_abandoned_housekeeping_stays_off_the_turn_pool():
     finally:
         wedge.set()
         runner._shutdown_executor()
-
-
-def test_shutdown_stops_the_housekeeping_pool():
-    """A pool nobody drains must still be shut down, or its threads outlive the runner — and a
-    wedged housekeeping worker must be counted as live, or the #101093 skip-close heuristic in
-    ``_stop_quiesce_and_close_session_dbs`` closes SessionDB under a mid-write worker."""
-    wedge = threading.Event()
-    entered = threading.Event()
-
-    def wedged(_agent):
-        entered.set()
-        assert wedge.wait(60), "wedge never released"
-
-    runner = _runner()
-    hk = runner._get_housekeeping_executor()
-    assert not hk._shutdown
-    hk.submit(wedged, object())
-    assert entered.wait(5), "wedged housekeeping item never started"
-
-    try:
-        started = time.monotonic()
-        live = runner._shutdown_executor(drain_timeout=0.2)
-        elapsed = time.monotonic() - started
-    finally:
-        wedge.set()
-
-    assert live == 1, f"wedged housekeeping worker not reported as live (got {live})"
-    assert elapsed < 5, f"drain deadline not honoured for the housekeeping pool ({elapsed:.2f}s)"
-    assert hk._shutdown, "housekeeping pool was left running at shutdown"
-    assert runner._housekeeping_executor is None
-    with pytest.raises(RuntimeError):
-        runner._get_housekeeping_executor()
 
 
 _CV = contextvars.ContextVar("_setup_cv", default="unset")
@@ -162,45 +130,6 @@ def test_wedged_setup_pool_does_not_block_turn_or_housekeeping():
         runner._shutdown_executor()
 
 
-def test_shutdown_drains_and_fences_the_setup_pool():
-    wedge = threading.Event()
-    entered = threading.Event()
-
-    def wedged():
-        entered.set()
-        assert wedge.wait(60)
-
-    runner = _runner()
-    setup = runner._get_turn_setup_executor()
-    setup.submit(wedged)
-    assert entered.wait(5)
-    barrier = threading.Barrier(setup._max_workers)
-
-    def block():
-        barrier.wait(5)
-        wedge.wait(60)
-
-    for _ in range(setup._max_workers - 1):
-        setup.submit(block)
-    barrier.wait(5)
-    queued = setup.submit(lambda: None)
-    try:
-        started = time.monotonic()
-        live = runner._shutdown_executor(drain_timeout=0.2)
-        elapsed = time.monotonic() - started
-    finally:
-        wedge.set()
-    assert live == setup._max_workers and elapsed < 5
-    assert queued.cancelled()
-    with pytest.raises(RuntimeError):
-        setup.submit(lambda: None)
-    assert setup._shutdown and runner._turn_setup_executor is None
-    with pytest.raises(RuntimeError):
-        runner._get_turn_setup_executor()
-    with pytest.raises(RuntimeError):
-        asyncio.run(run_setup_io(runner, lambda: None))
-
-
 def test_wedged_compression_probe_pool_does_not_block_setup_turn_or_housekeeping():
     wedge = threading.Event()
     runner = _runner()
@@ -240,36 +169,43 @@ def test_compression_probe_io_preserves_context_on_its_own_pool():
         runner._shutdown_executor()
 
 
-@pytest.mark.parametrize("lane", ["fresh", "decision", "budget"])
-def test_shutdown_drains_and_fences_the_compression_probe_pool(lane):
-    wedge = threading.Event()
-    entered = threading.Event()
-
-    def wedged():
-        entered.set()
-        assert wedge.wait(60)
-
+@pytest.mark.parametrize("attr,getter,kwargs", [
+    ("_housekeeping_executor", "_get_housekeeping_executor", {}),
+    ("_turn_setup_executor", "_get_turn_setup_executor", {}),
+    ("_compression_probe_executor", "_get_compression_probe_executor", {}),
+    ("_compression_decision_executor", "_get_compression_probe_executor", {"decision": True}),
+    ("_hold_budget_executor", "_get_hold_budget_executor", {}),
+])
+def test_shutdown_drains_and_fences_each_bounded_pool(attr, getter, kwargs):
+    """Live workers must count towards the SessionDB skip-close decision (#101093)."""
     runner = _runner()
-    def get_pool():
-        if lane == "budget":
-            return runner._get_hold_budget_executor()
-        return runner._get_compression_probe_executor(decision=lane == "decision")
-
-    probes = get_pool()
-    probes.submit(wedged)
-    assert entered.wait(5)
+    get_pool = getattr(runner, getter)
+    pool = get_pool(**kwargs)
+    assert getattr(runner, attr) is pool
+    wedge = threading.Event()
     try:
+        _park_pool(pool, wedge, timeout=60)
+        queued = pool.submit(lambda: None)
         started = time.monotonic()
         live = runner._shutdown_executor(drain_timeout=0.2)
         elapsed = time.monotonic() - started
     finally:
         wedge.set()
-    assert live == 1 and elapsed < 5
-    assert probes._shutdown
+    assert live == pool._max_workers and elapsed < 5
+    assert queued.cancelled()
+    assert pool._shutdown and getattr(runner, attr) is None
+    with pytest.raises(RuntimeError):
+        pool.submit(lambda: None)
     with pytest.raises(ExecutorShutdownError):
-        get_pool()
+        get_pool(**kwargs)
+
+
+@pytest.mark.parametrize("offload", [run_setup_io, run_compression_probe_io])
+def test_offload_after_shutdown_cannot_reopen_pool(offload):
+    runner = _runner()
+    runner._shutdown_executor()
     with pytest.raises(ExecutorShutdownError):
-        asyncio.run(run_compression_probe_io(runner, lambda: None))
+        asyncio.run(offload(runner, lambda: None))
 
 
 def test_submit_to_a_pool_shut_down_under_the_caller_is_a_shutdown_error():

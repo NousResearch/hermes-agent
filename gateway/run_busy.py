@@ -978,11 +978,9 @@ class GatewayBusySessionMixin:
         )
         if demoted_for_subagents:
             effective_mode = self._demote_interrupt(session_key, "the running agent has active subagents (#30170)")
-        demoted_for_compression = (
-            effective_mode == "interrupt" and await compression_active_for_decision(self, session_key)
-        )
-        if demoted_for_compression:
-            effective_mode = self._demote_interrupt(session_key, "context compression is in flight (#56391)")
+        compression = effective_mode == "interrupt" and await compression_active_for_decision(self, session_key)
+        if compression is not False:
+            effective_mode = self._demote_interrupt(session_key, "context compression active or unknown (#56391)")
         steered = redirected = False
         agent_live = running_agent is not None and running_agent is not _AGENT_PENDING_SENTINEL
         plain_text = (
@@ -1016,7 +1014,7 @@ class GatewayBusySessionMixin:
             )
         return self._BusySteerOutcome(
             effective_mode=effective_mode, demoted_for_subagents=demoted_for_subagents,
-            demoted_for_compression=demoted_for_compression, steered=steered, redirected=redirected,
+            demoted_for_compression=compression is True, steered=steered, redirected=redirected,
         )
 
     @staticmethod

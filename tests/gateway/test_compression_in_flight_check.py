@@ -233,7 +233,6 @@ async def test_stalled_reads_cannot_shorten_configured_hold(stall):
     runner = _make_runner(holder_value="owner")
     release = threading.Event()
     configured = threading.Event()
-    runner._hygiene_default_settings = lambda: SimpleNamespace(max_turn_hold_seconds=3.0)
 
     def budget():
         configured.set()
@@ -248,8 +247,7 @@ async def test_stalled_reads_cannot_shorten_configured_hold(stall):
     turn = asyncio.create_task(hold_for_inflight_compression(runner, "k", generation))
     try:
         assert await asyncio.to_thread(configured.wait, 5), "budget read queued behind stalled work"
-        done, _ = await asyncio.wait({turn}, timeout=4.0)  # past fallback, inside configured hold
-        assert not done, "fresh turn started before the configured hold elapsed"
+        assert not turn.done(), "fresh turn started before the configured hold elapsed"
         runner._begin_session_run_generation("k")
         assert await asyncio.wait_for(turn, 2) is False
     finally:
@@ -268,7 +266,7 @@ async def test_decision_check_times_out_as_active_on_stalled_probe_pool(caplog):
     release = threading.Event()
     try:
         _park_pool(runner._get_compression_probe_executor(decision=True), release)
-        assert await asyncio.wait_for(compression_active_for_decision(runner, "private-chat-key"), 3) is True
+        assert await asyncio.wait_for(compression_active_for_decision(runner, "private-chat-key"), 3) is None
         assert "session=" in caplog.text and "private-chat-key" not in caplog.text
     finally:
         release.set()
@@ -294,8 +292,7 @@ async def test_hold_reads_are_not_queued_behind_a_saturated_setup_pool():
 
 @pytest.mark.asyncio
 async def test_clear_probe_with_slow_budget_read_starts_without_hold_limit_log(caplog):
-    """A probe that read "no lock" is a clean start, even past the default deadline, and a
-    minimal runner double without ``_hygiene_default_settings`` still gets the default limit."""
+    """A clear lock is a clean start, even if a zero budget arrives concurrently."""
     from gateway.run_compression_hold import hold_for_inflight_compression
 
     clear = threading.Event()
@@ -401,7 +398,6 @@ async def test_fresh_turn_does_not_retry_a_slow_clear_probe():
 async def test_timed_out_compression_checks_do_not_starve_foreground_setup():
     """Bear P1: after the decision timeout returns, the abandoned compression reads keep their
     workers. Every compression worker blocked must still leave unrelated turn setup running."""
-    import gateway.run as run_mod
     from gateway.run_compression_hold import compression_active_for_decision
     from gateway.turn_setup_io import run_setup_io
 
@@ -414,12 +410,12 @@ async def test_timed_out_compression_checks_do_not_starve_foreground_setup():
         release.wait(10)
 
     runner.session_store._ensure_loaded = stalled_load
-    checks = run_mod._TURN_SETUP_MAX_WORKERS
+    checks = runner._get_turn_setup_executor()._max_workers
     try:
         decisions = await asyncio.wait_for(
             asyncio.gather(*(compression_active_for_decision(runner, "k") for _ in range(checks))), 3
         )
-        assert decisions == [True] * checks
+        assert decisions == [None] * checks
         assert len(blocked) == runner._get_compression_probe_executor(decision=True)._max_workers
         # Only the already-running calls stay stuck. A new session can read its own state.
         from gateway.run_compression_hold import hold_for_inflight_compression

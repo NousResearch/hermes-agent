@@ -505,8 +505,8 @@ class PluginLoaderMixin:
         return _unsubscribe
 
     def _notify_plugins_reloaded(self, reloaded_keys: list[str]) -> None:
-        """Fire every :meth:`on_plugins_reloaded` listener for previously-loaded plugins whose
-        module was replaced or removed; one raising listener never starves the rest."""
+        """Fire every :meth:`on_plugins_reloaded` listener for previously-loaded plugins that
+        were activated again or removed; one raising listener never starves the rest."""
         if not self._plugins_reloaded_listeners or not reloaded_keys:
             return
         for callback in list(self._plugins_reloaded_listeners):

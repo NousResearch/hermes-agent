@@ -508,9 +508,10 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 return
             # ``on_plugin_loaded`` reports the plugins this sweep loads that the process did not have before
             # (boot: everything; a mid-run install/enable: just the newcomer), keyed on the pre-sweep set.
-            # ``on_plugins_reloaded`` reports previously-loaded plugins whose module was replaced or unloaded
-            # so live adapters re-wire even when no newcomer appeared (#166360).
-            loaded_before = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
+            # ``on_plugins_reloaded`` reports previously-loaded plugins that were activated again or unloaded
+            # so live adapters re-wire even when no newcomer appeared (#166360). Each activation has its own
+            # record; the module may be reused (unchanged SDK package) or absent (plugin host).
+            loaded_before = {k: p for k, p in self._plugins.items() if not p.error and not p.deferred}
             # Read before the scan: a tree that moves while the sweep runs differs at the next compare.
             self.tree_signature = plugin_tree_signature()
             if force:
@@ -548,11 +549,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 self._discovered = False
                 raise
             self._sweep_finished = True
-            loaded_after = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
-            reloaded_keys = [
-                k for k, old_mod in loaded_before.items()
-                if k not in loaded_after or loaded_after[k] is not old_mod
-            ]
+            loaded_after = {k: p for k, p in self._plugins.items() if not p.error and not p.deferred}
+            reloaded_keys = [k for k, old in loaded_before.items() if loaded_after.get(k) is not old]
             loaded_before_keys = frozenset(loaded_before)
             del loaded_before, loaded_after
         # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.

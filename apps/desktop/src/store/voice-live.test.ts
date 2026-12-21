@@ -205,6 +205,17 @@ describe('voice status per chat owner (#137801)', () => {
       expect(voiceLiveStatusFor(bot)?.mode).toBe('chained')
       expect(voiceLiveStatusFor(alpha)?.mode).toBe('grok-live')
 
+      // An owner without a connection lives on the active one: written there, not to a local pool.
+      const partial = setVoiceChatMode('auto', { connectionId: null, profile: 'bot' })
+      await vi.waitFor(() => expect(reads('bot')).toHaveLength(4))
+      reads('bot')[3].resolve(answer('auto'))
+      await partial
+      expect(requestAgent).toHaveBeenLastCalledWith('conn-a', 'bot', 'config.set', {
+        key: 'voice.voice_chat_mode',
+        profile: 'bot',
+        value: 'auto'
+      })
+
       // Unmounting the last composer on an owner drops its entry.
       release.forEach(drop => drop())
       expect(voiceLiveStatusFor(alpha)).toBeNull()

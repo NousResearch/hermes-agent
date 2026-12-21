@@ -17,9 +17,11 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from awareness.accounts import AccountGone, addressed_connection
+from awareness.accounts import AccountGone, readable
 from awareness.consent import WatchAccount, watched_accounts
+from awareness.pull import note_read
 from awareness.sender_checks import label_read
+from awareness.watch_jobs import running_watches
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.connectors.reads import connector_read
 
@@ -48,44 +50,40 @@ CONNECTOR_READ_SCHEMA = {
 }
 
 
-def _outside_watch(request: ReadRequest) -> Optional[str]:
-    """Why ``request`` reaches past what the user agreed to have watched, or None. The awareness
-    session reads only the watched accounts: an MCP server marked read-only can still reach the
-    network, so an injected item asking for another server or account could move data out."""
-    watched = watched_accounts()
+def _watched_for(request: ReadRequest) -> tuple[Optional[WatchAccount], Optional[str]]:
+    """``(the watched account the read reaches, None)`` or ``(None, why it is refused)``. The awareness
+    session reads only accounts the user agreed to have watched whose watcher is running (not paused,
+    turned off or gone): an MCP server marked read-only can still reach the network, so an injected item
+    asking for another server or account could move data out. A hosted account is matched by its
+    connection, resolved the way every awareness read is (``awareness.accounts.readable``): the name in
+    the request must be the one that connection carries now and reach only it."""
+    running = running_watches()
+    watched = [a for a in watched_accounts() if a.key in running]
     if request.mcp:
-        if any(a.mcp_server == request.app for a in watched):
-            return None
-        return f"MCP server {request.app!r} is not watched; connector_read reads only watched accounts."
+        found = next((a for a in watched if a.mcp_server == request.app), None)
+        return (found, None) if found else (
+            None, f"MCP server {request.app!r} is not watched; connector_read reads only watched accounts.")
     app = request.app.lower()
     same_app = [a for a in watched if a.app == app]
     if not same_app:
-        return f"No {app} account is watched; connector_read reads only watched accounts."
+        return None, f"No {app} account is watched; connector_read reads only watched accounts."
     name = request.account.lower() if request.account is not None else None
-    matches = [a for a in same_app if a.account == name]
-    if not matches:
-        if name is None:
-            # Without a name the gateway picks the app's active account, which may be one not watched.
-            return (f"Name the watched {app} account (account: "
-                    f"{', '.join(sorted(str(a.account) for a in same_app))}).")
-        return f"The {app} account {request.account!r} is not watched; connector_read reads only watched accounts."
-    return _replaced(app, name, matches)
-
-
-def _replaced(app: str, name: Optional[str], matches: list[WatchAccount]) -> Optional[str]:
-    """A watched account is its connection, not its name: a removed account whose name another
-    connection now carries is refused. A name-only entry (saved before ids existed) passes."""
-    ids = {a.connection_id for a in matches if a.connection_id}
-    if not ids or len(ids) < len(matches):
-        return None
-    try:
-        current = addressed_connection(app, name)
-    except AccountGone as exc:
-        return str(exc)
-    if current in ids:
-        return None
-    which = f"The {app} account {name!r}" if name else f"The {app} account"
-    return f"{which} is not the connection being watched (it was replaced); connector_read reads only watched accounts."
+    resolved, why = [], []
+    for account in same_app:
+        try:
+            resolved.append(readable(account))
+        except AccountGone as exc:
+            why.append(str(exc))
+    found = next((a for a in resolved if a.account == name), None)
+    if found is not None:
+        return found, None
+    if name is None and resolved:
+        # Without a name the gateway picks the app's active account, which may be one not watched.
+        return None, (f"Name the watched {app} account (account: "
+                      f"{', '.join(sorted(str(a.account) for a in resolved))}).")
+    if why and not resolved:
+        return None, why[0]
+    return None, f"The {app} account {request.account!r} is not watched; connector_read reads only watched accounts."
 
 
 def handle_connector_read(args: Any, **kw: Any) -> str:
@@ -94,10 +92,12 @@ def handle_connector_read(args: Any, **kw: Any) -> str:
     connected it (a script-only job skips the agent's MCP setup)."""
     try:
         request = ReadRequest.parse(args)
-        if (refusal := _outside_watch(request)) is not None:
-            raise_failure(Failure.refused, refusal)
+        account, refusal = _watched_for(request)
+        if account is None:
+            raise_failure(Failure.refused, str(refusal))
         result = connector_read(request, connect_mcp=request.mcp, task_id=kw.get("task_id"),
                                 session_id=kw.get("session_id"))
+        note_read(account.key)  # per-account evidence: a read of it worked
     except ConnectorReadError as exc:
         return error_payload(exc)
     # Each mail item says whether its sender is who it claims (a spoof of a known person says so).

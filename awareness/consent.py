@@ -26,8 +26,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional
 
-__all__ = ["MAIN_PROFILE_ONLY", "WatchAccount", "WatchRefused", "account_labels", "main_profile_refusal",
-           "refused_watches", "rekey", "set_watching", "watched_accounts"]
+__all__ = [
+    "MAIN_PROFILE_ONLY",
+    "WatchAccount",
+    "WatchRefused",
+    "account_labels",
+    "main_profile_refusal",
+    "refused_watches",
+    "rekey",
+    "set_watching",
+    "watch_change_lock",
+    "watched_accounts",
+]
 
 MAIN_PROFILE_ONLY = ("Only your main Hermes (the default profile) watches accounts and reaches out; "
                      "turn watching on there.")
@@ -214,3 +224,17 @@ def _save_watch_list(cfg: dict, updated: list[str]) -> None:
     tools["connectors"] = connectors
     cfg["tools"] = tools
     save_config(cfg)
+
+
+@contextmanager
+def watch_change_lock() -> Iterator[None]:
+    """Held while a watch choice and what goes with it change together (consent in config, the
+    Portal unwatch still owed): stopping writes "no" and records the unwatch under it, and the retry of
+    owed unwatches reads both under it, so a retry can never see an account still watched and drop an
+    unwatch the user's stop is about to owe. A file lock beside the profile's config (every process of
+    the profile: CLI, gateway, cron worker); re-entrant in one thread."""
+    from hermes_cli.config_backend import path_write_lock
+    from hermes_constants import get_hermes_home
+
+    with path_write_lock(get_hermes_home() / "awareness-watch", label="awareness watch"):
+        yield

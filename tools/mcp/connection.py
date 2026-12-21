@@ -1200,16 +1200,17 @@ class MCPServerTask:
         return _owned_client_streams()
 
     def _credentials_rejection_recorded(self) -> bool:
-        return (
-            self._auth_type != "oauth"
-            and self._sends_header_credentials
-            and self._http_rejection.get("status") in (401, 403)
-        )
+        """A 401/403 to configured header credentials, or a 401 to a server sent none: either way
+        every retry with the same inputs gets the same answer, so it is auth, not a transient fault."""
+        status = self._http_rejection.get("status")
+        if self._auth_type == "oauth":
+            return False
+        return status in (401, 403) if self._sends_header_credentials else status == 401
 
     def _credentials_rejection(self, handshake_before) -> Optional[McpCredentialsRejectedError]:
         if not self._credentials_rejection_recorded() or self.initialize_result is not handshake_before:
             return None
-        return _credentials_rejected_error(self.name, self._http_rejection)
+        return _credentials_rejected_error(self.name, self._http_rejection, sent=self._sends_header_credentials)
 
     async def _serve_sse(self, common: tuple, connect_timeout: float, handshake_before, *, read_timeout: Optional[float] = None):
         try:

@@ -66,13 +66,14 @@ class _Response:
 
 
 @pytest.fixture
-def portal(monkeypatch):
+def portal(monkeypatch, portal_rows):
     fake = FakePortal()
     client = ConnectorClient(transport=fake, endpoint_resolver=lambda: "https://gateway.test",
                              header_provider=lambda _url: {"Authorization": "Bearer t"})
     monkeypatch.setattr(push, "_client", lambda: client)
-    monkeypatch.setattr(accounts, "_portal_accounts",
-                        lambda app, retired=False: [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    portal_rows.extend([{"connector": "gmail", "connectionId": "conn_1", "alias": "work"},
+                        {"connector": "googlecalendar", "connectionId": "conn_2", "alias": "cal"},
+                        {"connector": "slack", "connectionId": "conn_3", "alias": "team"}])
     pulled: list[str] = []
 
     def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
@@ -163,6 +164,7 @@ def test_vendor_trigger_payloads_land_on_the_rows_the_pull_keys(portal, monkeypa
     pulled change is one row; the filters still apply (SPAM, outside the 14-day window)."""
     from datetime import timedelta
 
+    from awareness.watch_jobs import ensure_watcher_job
     from awareness.consent import set_watching
     from awareness.watchers import DEFINITIONS
     from hermes_time import now as hermes_now
@@ -170,6 +172,7 @@ def test_vendor_trigger_payloads_land_on_the_rows_the_pull_keys(portal, monkeypa
     _watch()
     for entry in ("googlecalendar/cal@conn_2", "slack/team@conn_3"):
         set_watching(WatchAccount.parse(entry), True)
+        ensure_watcher_job(WatchAccount.parse(entry))
     soon, far = (hermes_now() + timedelta(days=1)).isoformat(), (hermes_now() + timedelta(days=60)).isoformat()
     events = {"e1": {"id": "e1", "updated": "2026-12-07T10:00:01.000Z", "status": "confirmed", "start": {"dateTime": soon}},
               "e2": {"id": "e2", "updated": "2026-12-07T10:05:00.000Z", "status": "confirmed", "start": {"dateTime": soon}},
@@ -252,7 +255,9 @@ def test_a_watch_saved_before_event_push_existed_is_offered_once_it_does(portal,
     assert mode is None
     portal.fake.enabled = True
     assert run_watch_job(job, account.key) == (True, "") and portal.fake.watched == set()  # tried within the hour
-    monkeypatch.setattr(push, "_RETRY_MIRROR", push.timedelta(0))
+    monkeypatch.setattr(push, "_OFF_RETRY", push.timedelta(0))
+    from awareness.queue import delete_state
+    delete_state("portal_watch_tried:gmail@conn_1")  # its hour has passed
     assert run_watch_job(job, account.key) == (True, "") and portal.fake.watched == {"conn_1"}
     puts = [c for c in portal.fake.calls if c[0] == "PUT"]
     assert run_watch_job(job, account.key) == (True, "") and [c for c in portal.fake.calls if c[0] == "PUT"] == puts
@@ -296,3 +301,176 @@ def test_status_reports_what_happened_never_what_was_only_set_up(portal):
     row = next(r for r in status_report().accounts if r.account == "gmail@conn_1")
     assert row.push == "delivering" and row.last_received_via == "push" and row.last_received
     assert (row.last_verdict, row.last_reason) == ("digest", "a routine update")
+
+
+def test_a_retry_never_drops_the_unwatch_a_concurrent_stop_owes(portal, monkeypatch):
+    """Consent removal and the unwatch it owes the Portal change under one lock that the retry reads
+    under: a retry running while a stop is saving waits for it, then finds the unwatch owed (and keeps
+    it while the Portal fails), never "still watched, nothing to do"."""
+    import threading
+
+    from awareness import consent
+
+    _watch()
+    real = portal.fake.request
+    portal.fake.request = lambda method, url, **kw: (_Response(503, {"error": "busy"}) if method == "DELETE"
+                                                     else real(method, url, **kw))
+    raced: list[threading.Thread] = []
+    set_watching = consent.set_watching
+
+    def saving(account, on):
+        changed = set_watching(account, on)
+        racer = threading.Thread(target=push.retry_withdrawals)
+        racer.start()
+        raced.append(racer)  # runs between the saved "no" and the recorded unwatch
+        return changed
+
+    monkeypatch.setattr(consent, "set_watching", saving)
+    stop_watching(WatchAccount.parse("gmail/work"))
+    raced[0].join(20)
+    assert push.pending_withdrawals() == ["conn_1"]  # still owed: the Portal never confirmed
+
+
+def test_watching_again_starts_from_a_fresh_baseline(portal):
+    """Stopping retires the account's place in its feed and its read evidence: a new watch never resumes
+    where an earlier one left off."""
+    from awareness.pull import last_read, note_read
+
+    account = WatchAccount.parse("gmail/work@conn_1")
+    _watch()
+    note_read(account.key)
+    assert read_cursor(account.key) == "10" and last_read(account.key)
+    stop_watching(account)
+    assert read_cursor(account.key) is None and last_read(account.key) == ""
+    start_watching(account)
+    assert read_cursor(account.key) is None
+
+
+def test_concurrent_watcher_ticks_poll_the_portal_once_and_never_move_the_cursor_back(portal):
+    """Watcher jobs run in parallel: the due check and its claim are one transaction (one poll a minute
+    per profile), and the events cursor only moves forward from where its reader started."""
+    import threading
+
+    from awareness.queue import advance_cursor, commit_tick as commit
+
+    _watch()
+    barrier = threading.Barrier(2)
+
+    def tick():
+        barrier.wait()
+        push.ingest_events(frozenset({"gmail@conn_1"}), wait=0)
+
+    threads = [threading.Thread(target=tick) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert len([c for c in portal.fake.calls if c[0] == "GET" and "events" in c[1]]) == 1
+
+    commit(push.EVENTS_CURSOR, [], "7")
+    assert not advance_cursor(push.EVENTS_CURSOR, "5", "6")  # a slower reader that started at 5
+    assert read_cursor(push.EVENTS_CURSOR) == "7"
+    assert advance_cursor(push.EVENTS_CURSOR, "7", "8") and read_cursor(push.EVENTS_CURSOR) == "8"
+
+
+@pytest.mark.parametrize("code, again_by_itself", [
+    ("watch_busy", True),  # the Portal is clearing old triggers: offered again after its wait
+    ("connection_inactive", False),  # a retired connection: only the user's new watch
+    ("watch_conflict", False),  # a foreign trigger on the account
+])
+def test_a_watch_the_portal_did_not_take_is_never_shown_as_push_and_the_pull_goes_on(portal, monkeypatch, code,
+                                                                                    again_by_itself):
+    from awareness.status import status_report
+
+    real = portal.fake.request
+    answer = {"on": True}
+
+    def put(method, url, **kw):
+        if method == "PUT" and answer["on"]:
+            return _Response(409, {"error": code, "connector": "gmail"})
+        return real(method, url, **kw)
+
+    portal.fake.request = put
+    account = WatchAccount.parse("gmail/work@conn_1")
+    job, mode = start_watching(account)
+    commit_tick(account.key, [], "10")
+    assert mode is None and portal.fake.watched == set()
+    assert run_watch_job(job, account.key) == (True, "") and "GMAIL_LIST_HISTORY" in portal.pulled  # still pulled
+    row = next(r for r in status_report().accounts if r.account == account.key)
+    assert row.push == ""  # never "registered"
+    answer["on"] = False
+    monkeypatch.setattr(push, "_NOT_WATCHED_RETRY", {**push._NOT_WATCHED_RETRY, "watch_busy": push.timedelta(0)})
+    from awareness.queue import write_state
+    if again_by_itself:
+        write_state("portal_watch_tried:gmail@conn_1", push._hermes_now().isoformat())  # its wait has passed
+    run_watch_job(job, account.key)
+    assert (portal.fake.watched == {"conn_1"}) is again_by_itself
+    start_watching(account)  # the user's own new watch always offers it again
+    assert portal.fake.watched == {"conn_1"}
+
+
+def test_watch_answers_are_told_apart_and_busy_waits_only_for_its_retry_after(portal, monkeypatch):
+    """Every 409 the watch route gives is told apart by its code, and ``watch_busy``'s Retry-After sets
+    when the next watcher tick (never a wake) offers the watch again; a retired connection and a
+    foreign trigger wait for the user. The pull goes on throughout."""
+    from datetime import datetime
+
+    from awareness.queue import read_state
+    from tools.connectors.gateway.errors import IdempotencyConflict, parse_gateway_error
+
+    busy = parse_gateway_error(409, {"error": "watch_busy"}, {"retry-after": "45"})
+    assert isinstance(busy, IdempotencyConflict) and busy.code == "watch_busy" and busy.retry_after == 45.0
+    assert parse_gateway_error(409, {"error": "connection_inactive"}, {}).code == "connection_inactive"
+    assert parse_gateway_error(409, {"error": "watch_conflict"}, None).retry_after is None
+
+    answers = {"code": "watch_busy"}
+    real = portal.fake.request
+
+    def put(method, url, **kw):
+        if method == "PUT" and answers["code"]:
+            response = _Response(409, {"error": answers["code"], "connector": "gmail"})
+            response.headers = {"retry-after": "45"} if answers["code"] == "watch_busy" else {}
+            return response
+        return real(method, url, **kw)
+
+    portal.fake.request = put
+    account = WatchAccount.parse("gmail/work@conn_1")
+    before = push._hermes_now()
+    start_watching(account)
+    again = datetime.fromisoformat(read_state("portal_watch_tried:gmail@conn_1")[0])
+    assert 44 <= (again - before).total_seconds() <= 60  # its Retry-After, not an hour
+    for code in ("connection_inactive", "watch_conflict"):
+        answers["code"] = code
+        push.mirror_watch(account, True)
+        assert read_state("portal_watch_tried:gmail@conn_1")[0] == "never"
+
+
+def test_a_provider_timeout_is_asked_again_after_its_retry_after_and_owes_a_stop(portal):
+    """504 PROVIDER_TIMEOUT with Retry-After (up to 15 min): the watch may have been set up, so a later
+    stop still asks the Portal to remove it; the next ask waits for the named time; the pull goes on
+    and status never shows push."""
+    from datetime import datetime
+
+    from awareness.queue import read_state
+    from awareness.status import status_report
+
+    real = portal.fake.request
+
+    def put(method, url, **kw):
+        if method == "PUT":
+            response = _Response(504, {"error": {"code": "PROVIDER_TIMEOUT", "message": "vendor timed out"}})
+            response.headers = {"Retry-After": "900"}
+            return response
+        return real(method, url, **kw)
+
+    portal.fake.request = put
+    account = WatchAccount.parse("gmail/work@conn_1")
+    before = push._hermes_now()
+    job, mode = start_watching(account)
+    assert mode is None
+    again = datetime.fromisoformat(read_state("portal_watch_tried:gmail@conn_1")[0])
+    assert 895 <= (again - before).total_seconds() <= 960
+    commit_tick(account.key, [], "10")
+    assert run_watch_job(job, account.key) == (True, "") and "GMAIL_LIST_HISTORY" in portal.pulled
+    assert next(r for r in status_report().accounts if r.account == account.key).push == ""
+    assert push.mirrored_since(account) is None and read_state("portal_watch:gmail@conn_1")[0] == "unconfirmed"

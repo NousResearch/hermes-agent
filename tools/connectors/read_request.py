@@ -16,6 +16,7 @@ from tools.mcp.schema import mcp_prefixed_tool_name
 __all__ = [
     "ACCOUNT_ARGUMENT",
     "CONNECTOR_CALL",
+    "CONNECTOR_CALL_STUB",
     "GRANT_PREFIX",
     "HOSTED_GRANT",
     "ConnectorReadError",
@@ -91,7 +92,8 @@ class ReadRequest:
                       account=account.strip() if account else None, mcp=mcp)
         if request.mcp and request.account:
             raise_failure(Failure.refused, "account names a hosted connector account; an MCP server has none.")
-        if ACCOUNT_ARGUMENT in request.arguments:
+        # Reserved for picking a hosted account only; an MCP tool keeps every input name its schema has.
+        if not request.mcp and ACCOUNT_ARGUMENT in request.arguments:
             raise_failure(Failure.refused, f"Pick the account with account, not the {ACCOUNT_ARGUMENT} argument.")
         return request
 
@@ -129,3 +131,49 @@ def rpc_grant_refusal(raw_args: Any, allowed: frozenset[str]) -> Optional[str]:
         return None
     what = f"the MCP tool {request.grant_key}" if request.mcp else "hosted connectors"
     return error_payload(ConnectorReadError(Failure.refused, f"This session has no access to {what}."))
+
+
+# The script helper's hermes_tools source; code_execution_tool's generator appends it. Not a _TOOL_STUBS
+# row: a failed read raises (by class) instead of returning an error dict, so a
+# check script cannot mistake "not signed in" for "nothing new".
+CONNECTOR_CALL_STUB = '''
+class ConnectorError(Exception):
+    """A connector_call that did not return data; ``kind`` is not_signed_in, refused or failed."""
+
+    def __init__(self, message, kind="failed"):
+        super().__init__(message)
+        self.kind = kind
+
+
+class ConnectorNotSignedIn(ConnectorError):
+    """Not signed in, the account is not connected, or its sign-in expired: the user must fix it."""
+
+
+class ConnectorRefused(ConnectorError):
+    """Not a read-only tool, an unknown app/tool, or bad arguments: no retry fixes it."""
+
+
+class ConnectorCallFailed(ConnectorError):
+    """Any other failure (network, the app's own error); a later retry may work."""
+
+
+_CONNECTOR_ERRORS = {"not_signed_in": ConnectorNotSignedIn, "refused": ConnectorRefused}
+
+
+def connector_call(app: str, tool: str, account: str = None, mcp: bool = False, arguments: dict = None, **args):
+    """One READ-ONLY call to a connected app tool (mcp=True: a tool of an MCP server in this profile).
+    Tool inputs go as keywords, or in ``arguments`` (a dict) when one is named app, tool, account, mcp
+    or arguments. Only read-only tools run (MCP readOnlyHint, or Hermes' hosted read list). Returns
+    {"response", "account"}; raises ConnectorNotSignedIn / ConnectorRefused / ConnectorCallFailed."""
+    if arguments is not None and not isinstance(arguments, dict):
+        raise TypeError("connector_call arguments must be a dict")
+    tool_args = dict(arguments or {})
+    if both := sorted(set(tool_args) & set(args)):
+        raise TypeError(f"connector_call got {', '.join(both)} both in arguments and as keywords")
+    tool_args.update(args)
+    result = _call("connector_call", {"app": app, "tool": tool, "account": account, "mcp": mcp, "arguments": tool_args})
+    if isinstance(result, dict) and "error" in result:
+        kind = result.get("connector_error") or "failed"
+        raise _CONNECTOR_ERRORS.get(kind, ConnectorCallFailed)(str(result["error"]), kind)
+    return result
+'''

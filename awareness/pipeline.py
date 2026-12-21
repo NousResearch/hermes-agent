@@ -121,6 +121,8 @@ def _record_split(kind: str, items: Sequence[QueuedChange], cost: float, ref: st
         queue.record_event(kind, account=account, items=n, cost_usd=cost * n / total, ref=ref)
 
 
+# One per account after each triage call: verdicts actually received, and the model that gave them.
+EVENT_TRIAGE_DONE = "triage_done"
 _TRIAGE_KINDS = ("triage", "triage_failed", "comeback_call")  # every aux call the daily triage limit covers
 
 
@@ -162,13 +164,20 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
             limited = True
             break
         batch = queue.take_for_triage(limit=_BATCH)
+        if not batch:
+            break  # what waits is held by another run's triage (its lease), never taken twice
         budget -= 1
-        check_run()
+        try:
+            check_run()
+        except BaseException:
+            queue.release_for_triage(batch)  # stopped before the call: the next run takes them at once
+            raise
         ref = uuid.uuid4().hex[:12]
         # Reserved before the call: a call that is cut off still counts against the tick's and the
         # day's limit, so a stopped run can never buy the same batch again for free. The day's limit
         # is checked in the same transaction, never from a number read at the start of the tick.
         if not _reserve_call("triage", batch, ref, now):
+            queue.release_for_triage(batch)  # not sorted: held for the digest below like the rest
             limited = True
             break
         with _measured(store, session_id) as measured:
@@ -189,11 +198,22 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
         # The paid result is saved even when the run was stopped meanwhile; the stop takes effect next.
         queue.set_states(changes, triaged=True)
         _record_split("triage_cost", batch, measured.usd, ref)
+        _record_done(batch, result, ref)
     if not limited:
         return
     over = queue.hold_untriaged(Held.triage_limit, "Not sorted: the triage limit was reached.")
     for account, n in over.items():
         queue.record_event("triage_limit", account=account, items=n)
+
+
+def _record_done(batch: Sequence[QueuedChange], result: Any, ref: str) -> None:
+    """After the call (``triage`` was reserved before it): per account, a ``triage_done`` event whose
+    ``items`` are the verdicts the model actually gave (a partial answer counts only what it answered;
+    a failed call 0) and whose ``model`` is the model that answered ("" when none did)."""
+    answered = Counter(item.account for index, item in enumerate(batch) if result.ok and index in result.verdicts)
+    for account in _per_account(batch):
+        queue.record_event(EVENT_TRIAGE_DONE, account=account, items=answered.get(account, 0), ref=ref,
+                           model=str(result.model or "") if result.ok else "")
 
 
 def _state_for(item: QueuedChange, verdict: Verdict) -> ChangeState:
@@ -304,8 +324,8 @@ def flush_posts(store: Any, posts: Sequence[Post] = ()) -> None:
     refuses (the rest keep their order, durably, for the next tick or the gateway's drain)."""
     from awareness.session import post_to_main_chat
 
-    flush_waiting(lambda post: post_to_main_chat(store, post.text, headline=post.headline, source=post.source,
-                                                 reason=post.reason),
+    flush_waiting(lambda post, post_id: post_to_main_chat(store, post.text, headline=post.headline, source=post.source,
+                                                          reason=post.reason, post_id=post_id),
                   posts)
 
 

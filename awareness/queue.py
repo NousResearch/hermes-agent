@@ -13,6 +13,7 @@ from collections import defaultdict
 import json
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from email.utils import parseaddr
@@ -31,7 +32,9 @@ __all__ = [
     "QueuedChange",
     "StateChange",
     "Verdict",
+    "advance_cursor",
     "change_of",
+    "claim_interval",
     "commit_tick",
     "count_changes_since",
     "delete_state",
@@ -50,6 +53,7 @@ __all__ = [
     "recent_changes",
     "record_event",
     "rekey_account",
+    "release_for_triage",
     "resume_key",
     "retire_account",
     "set_states",
@@ -183,6 +187,9 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
            )""")
     for column in ("verdict", "reason", "held", "triaged_at", "handled_at"):
         add_column_if_missing(conn, "awareness_changes", column, f"{column} TEXT")
+    # A triage's lease on the ``drained`` rows it took (epoch seconds): another tick never takes them
+    # while it runs; one that died leaves it to expire, and its rows are taken again.
+    add_column_if_missing(conn, "awareness_changes", "claimed_until", "claimed_until REAL NOT NULL DEFAULT 0")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_awareness_changes_state ON awareness_changes(state)")
     # What the awareness pipeline did, for `hermes awareness status` (one row per event and account).
     conn.execute(
@@ -196,6 +203,8 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              ref      TEXT NOT NULL DEFAULT ''
            )""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_awareness_events_at ON awareness_events(at)")
+    # The model that actually answered (a ``triage_done`` row), never the configured one.
+    add_column_if_missing(conn, "awareness_events", "model", "model TEXT NOT NULL DEFAULT ''")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS awareness_cursors (
              account    TEXT PRIMARY KEY,
@@ -347,6 +356,36 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
     return added
 
 
+def advance_cursor(account: str, expected: Optional[str], cursor: str) -> bool:
+    """Store ``cursor`` only if the stored one is still ``expected`` (None: none stored), in one
+    transaction: two readers of the same feed can never move it back. False when another moved it."""
+    now = _hermes_now().isoformat()
+    with _transaction() as conn:
+        row = conn.execute("SELECT cursor FROM awareness_cursors WHERE account=?", (account,)).fetchone()
+        if (row["cursor"] if row is not None else None) != expected:
+            return False
+        conn.execute("""INSERT INTO awareness_cursors (account, cursor, updated_at) VALUES (?, ?, ?)
+                        ON CONFLICT(account) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at""",
+                     (account, cursor, now))
+    return True
+
+
+def claim_interval(key: str, now_iso: str, every_seconds: float) -> bool:
+    """Whether the work keyed ``key`` is due (``every_seconds`` since the last claim) and, if so, claim
+    it now, in one transaction: of several concurrent callers exactly one gets True."""
+    from datetime import datetime
+
+    with _transaction() as conn:
+        row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
+        if row is not None and (datetime.fromisoformat(now_iso) - datetime.fromisoformat(row["value"])
+                                ).total_seconds() < every_seconds:
+            return False
+        conn.execute("""INSERT INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+                     (key, now_iso, now_iso))
+    return True
+
+
 def list_changes(state: Optional[ChangeState] = ChangeState.new, *, limit: int = 100) -> list[QueuedChange]:
     """Oldest first; ``state=None`` lists every row."""
     where, params = ("", ()) if state is None else (" WHERE state=?", (state.value,))
@@ -398,20 +437,36 @@ def waiting_for_triage() -> tuple[int, Optional[str]]:
     oldest was queued (None: none wait)."""
     with _transaction() as conn:
         row = conn.execute("SELECT COUNT(*) AS n, MIN(received_at) AS oldest FROM awareness_changes "
-                           "WHERE state IN ('drained', 'new')").fetchone()
+                           "WHERE state = 'new' OR (state = 'drained' AND claimed_until <= ?)",
+                           (time.time(),)).fetchone()
     return int(row["n"]), row["oldest"]
 
 
+def release_for_triage(changes: Sequence[QueuedChange]) -> None:
+    """Give rows :func:`take_for_triage` took back, untriaged (the call they were for did not run)."""
+    with _transaction() as conn:
+        conn.executemany("UPDATE awareness_changes SET state='new', claimed_until=0 WHERE account=? AND item_id=? "
+                         "AND state='drained'", [(c.account, c.item_id) for c in changes])
+
+
+# How long a triage holds the rows it took: well past a triage call's own bound, so only a run that
+# died leaves them to the next.
+TRIAGE_LEASE_SECONDS = 15 * 60
+
+
 def take_for_triage(*, limit: int = 50) -> list[QueuedChange]:
-    """The next triage batch: rows a crashed earlier tick left ``drained``, then ``new`` ones (marked
-    ``drained`` in the same transaction, so two ticks never triage the same row)."""
+    """The next triage batch, exclusively: rows a dead earlier run left ``drained`` (its lease expired),
+    then ``new`` ones, marked ``drained`` under a fresh lease in the same transaction, so two runs never
+    triage the same row and a crashed run's rows are recovered once its lease ends."""
+    clock = time.time()
     with _transaction() as conn:
         rows = conn.execute(
-            """SELECT * FROM awareness_changes WHERE state IN ('drained', 'new')
+            """SELECT * FROM awareness_changes
+               WHERE state = 'new' OR (state = 'drained' AND claimed_until <= ?)
                ORDER BY CASE state WHEN 'drained' THEN 0 ELSE 1 END, received_at, rowid LIMIT ?""",
-            (int(limit),)).fetchall()
-        conn.executemany("UPDATE awareness_changes SET state='drained' WHERE account=? AND item_id=?",
-                         [(row["account"], row["item_id"]) for row in rows])
+            (clock, int(limit))).fetchall()
+        conn.executemany("UPDATE awareness_changes SET state='drained', claimed_until=? WHERE account=? AND item_id=?",
+                         [(clock + TRIAGE_LEASE_SECONDS, row["account"], row["item_id"]) for row in rows])
     return [replace(QueuedChange.from_row(row), state=ChangeState.drained) for row in rows]
 
 
@@ -449,11 +504,12 @@ def list_in_states(*states: ChangeState, limit: Optional[int] = None) -> list[Qu
 
 
 def record_event(kind: str, *, account: str = "", items: int = 0, filtered: int = 0, cost_usd: float = 0.0,
-                 ref: str = "") -> None:
+                 ref: str = "", model: str = "") -> None:
     with _transaction() as conn:
-        conn.execute("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (_hermes_now().isoformat(), kind, account, int(items), int(filtered), float(cost_usd), ref))
+        conn.execute("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref, model) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (_hermes_now().isoformat(), kind, account, int(items), int(filtered), float(cost_usd), ref,
+                      model))
 
 
 def reserve_call(rows: Sequence[tuple[str, str, int]], ref: str, *, counted_kinds: Sequence[str], limit: int,
@@ -516,11 +572,13 @@ def hold_untriaged(held: Held, reason: str) -> dict[str, int]:
     """Send every row still waiting for triage straight to the digest, unsorted; per-account counts."""
     now = _hermes_now().isoformat()
     with _transaction() as conn:
-        rows = conn.execute("SELECT account, COUNT(*) AS n FROM awareness_changes WHERE state IN ('new', 'drained') "
-                            "GROUP BY account").fetchall()
-        conn.execute("""UPDATE awareness_changes SET state='digest', verdict='digest', reason=?, held=?,
-                               triaged_at=?, handled_at=? WHERE state IN ('new', 'drained')""",
-                     (reason, held.value, now, now))
+        free = "(state = 'new' OR (state = 'drained' AND claimed_until <= ?))"  # never a running triage's rows
+        clock = time.time()
+        rows = conn.execute(f"SELECT account, COUNT(*) AS n FROM awareness_changes WHERE {free} "
+                            "GROUP BY account", (clock,)).fetchall()
+        conn.execute(f"""UPDATE awareness_changes SET state='digest', verdict='digest', reason=?, held=?,
+                               triaged_at=?, handled_at=? WHERE {free}""",
+                     (reason, held.value, now, now, clock))
     return {row["account"]: int(row["n"]) for row in rows}
 
 
@@ -604,10 +662,15 @@ def rekey_account(old: str, new: str) -> None:
 
 
 def retire_account(account: str) -> int:
-    """Drop an account's pending rows (waiting for triage, a wake or the digest) when watching stops,
-    so a stopped account causes no further model work; finished rows stay for deduplication."""
+    """Drop an account's pending rows (waiting for triage, a wake or the digest), cursor and read
+    evidence when watching stops, so a stopped account causes no further model work and a new watch
+    starts from a fresh baseline; finished rows stay for deduplication."""
     with _transaction() as conn:
         cur = conn.execute("DELETE FROM awareness_changes WHERE account=? AND state IN "
                            "('new', 'drained', 'wake', 'digest')", (account,))
         conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(account),))
+        # Its place in the feed too: watching it again starts from a fresh baseline, never from where
+        # an earlier watch left off (whatever arrived while it was not watched is not the user's to see).
+        conn.execute("DELETE FROM awareness_cursors WHERE account=?", (account,))
+        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?)", ("read_ok:" + account, "no_feed:" + account))
     return int(cur.rowcount or 0)

@@ -26,7 +26,7 @@ from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 
-__all__ = ["NoFeed", "TickResult", "WatcherBroken", "account_reader", "run_watch_tick"]
+__all__ = ["READ_OK", "NoFeed", "TickResult", "WatcherBroken", "account_reader", "last_read", "note_read", "run_watch_tick"]
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,19 @@ class WatcherBroken(Exception):
     def __init__(self, failure: Failure, message: str) -> None:
         super().__init__(message)
         self.failure = failure
+
+
+READ_OK = "read_ok:"  # awareness_state: when a read of the account (key) last worked
+
+
+def note_read(key: str) -> None:
+    """Record that a read of watched account ``key`` just worked (per-account evidence for status)."""
+    write_state(READ_OK + key, _hermes_now().isoformat())
+
+
+def last_read(key: str) -> str:
+    held = read_state(READ_OK + key)
+    return held[0] if held is not None else ""
 
 
 class NoFeed(WatcherBroken):
@@ -72,14 +85,24 @@ class _Reader:
                               arguments={**_fill(call.args, values), **(extra or {})},
                               account=self.account.account, mcp=mcp)
         try:
-            return connector_read(request, connect_mcp=True).get("response")
+            response = connector_read(request, connect_mcp=True).get("response")
         except ConnectorReadError as exc:
             raise WatcherBroken(exc.failure, str(exc)) from exc
+        note_read(self.account.key)
+        return response
 
 
 def account_reader(account: WatchAccount) -> tuple[str, Callable[[str, Mapping[str, Any]], Any]]:
     """The account's app and a read of one of its tools through the watcher's own read path (the
-    read-only gate, an MCP server connected under the job's profile), for ``awareness.people_signals``."""
+    read-only gate, an MCP server connected under the job's profile), for ``awareness.people_signals``
+    and a pushed change's event read. The account is resolved first (``awareness.accounts.readable``:
+    its connection, on for this agent, addressed by a name that reaches only it), like a watcher tick."""
+    from awareness.accounts import AccountGone, readable
+
+    try:
+        account = readable(account)
+    except AccountGone as exc:
+        raise WatcherBroken(exc.failure, str(exc)) from exc
     definition = _definition_for(account)
     reader = _Reader(account=account, app=definition.app)
     return definition.app, lambda tool, arguments: reader.read(Call(tool, dict(arguments)), {})

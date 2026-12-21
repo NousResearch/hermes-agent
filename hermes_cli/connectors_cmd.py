@@ -449,6 +449,9 @@ def _call(args) -> int:
     except ValueError as exc:
         print(f"--args is not valid JSON: {exc}", file=sys.stderr)
         return 2
+    if not isinstance(arguments, dict):
+        print("--args must be a JSON object, for example '{\"limit\": 5}'.", file=sys.stderr)
+        return 2
     try:
         request = ReadRequest.parse({"app": args.app, "tool": args.tool, "account": args.account,
                                      "arguments": arguments, "mcp": args.mcp})

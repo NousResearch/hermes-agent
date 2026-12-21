@@ -292,10 +292,10 @@ def test_two_flushes_at_once_never_post_one_message_twice_or_drop_another(monkey
 
     posted = []
 
-    def inner(post):
+    def inner(post, _post_id):
         posted.append(post.text)
 
-    def outer(post):
+    def outer(post, _post_id):
         # While this caller holds "first", a second caller flushes and adds "second".
         posts.flush(inner, [Post("second", "Second", "From Gmail")])
         posted.append(post.text)
@@ -336,3 +336,42 @@ def test_two_identical_routine_results_each_open_their_own_reply(monkeypatch):
     finally:
         store.close()
 
+
+
+def test_a_post_whose_admission_was_not_confirmed_is_replayed_not_doubled(main_chat):
+    """The owner admitted the post but the confirmation was lost (a timeout): the row waits and is
+    posted again under the same identity (its post id), which the admission replays."""
+    from awareness import posts
+    from awareness.pipeline import flush_posts
+    from awareness.session import open_store
+
+    main_chat.lose_reply = True
+    store = open_store()
+    try:
+        flush_posts(store, [Post("Prod is down", "Prod is down", "From Gmail")])
+        assert posts.waiting_count() == 1 and main_chat.texts() == ["Prod is down"]
+        flush_posts(store)
+    finally:
+        store.close()
+    assert posts.waiting_count() == 0 and main_chat.texts() == ["Prod is down"]
+    assert len(main_chat.admitted) == 1 and next(iter(main_chat.admitted)).startswith("awareness-post:")
+
+
+def test_a_replayed_post_keeps_its_reason_and_lists_once(main_chat):
+    """The composite of both lanes: the post is admitted under its own id (replay-safe, #165747) and
+    triage's reason rides it to the Inbox (#165938). A lost confirmation replays the same admission;
+    the Inbox lists the message once, with its source and reason."""
+    from awareness import posts
+    from awareness.pipeline import flush_posts
+    from awareness.session import open_store
+
+    main_chat.lose_reply = True
+    store = open_store()
+    try:
+        flush_posts(store, [Post("Prod is down", "Prod is down", "From Gmail", "the on-call page is for you")])
+        flush_posts(store)
+    finally:
+        store.close()
+    assert posts.waiting_count() == 0 and main_chat.texts() == ["Prod is down"] and len(main_chat.admitted) == 1
+    assert [(r.headline, r.source, r.reason) for r in _rows()] == [
+        ("Prod is down", "From Gmail", "the on-call page is for you")]

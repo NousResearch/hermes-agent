@@ -21,7 +21,8 @@ from typing import Any, Callable, Mapping, Optional
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.filters import FILTERS, TickContext
 from awareness.pull import WatcherBroken, account_reader, item_key, summarize
-from awareness.queue import Change, ChangeSource, commit_tick, delete_state, read_cursor, read_state, write_state
+from awareness.queue import (Change, ChangeSource, advance_cursor, claim_interval, commit_tick, delete_state, read_cursor,
+                             read_state, write_state)
 from awareness.watchers import DEFINITIONS, path_get
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
@@ -31,12 +32,15 @@ __all__ = [
     "EVENTS_CURSOR",
     "UNCONFIRMED",
     "WITHDRAWN",
+    "cancel_withdrawal",
     "ensure_mirrored",
     "forget_mirror",
     "ingest_events",
     "mirror_watch",
+    "owe_withdrawal",
     "pending_withdrawals",
     "retry_withdrawals",
+    "withdraw_owed",
     "withdraw_watch",
 ]
 
@@ -136,12 +140,34 @@ def _mirrored_key(key: str) -> str:
     return f"portal_watch:{key}"
 
 
+# What a PUT answered that is not a watch, and when it is worth asking again (None: not until the user
+# chooses to watch again). Polling covers the account in every case; push is never claimed.
+_NOT_WATCHED_RETRY: dict[str, Optional[timedelta]] = {
+    "watch_busy": timedelta(seconds=30),  # clearing the account's old triggers: its Retry-After, else 30 s
+    "watch_unsupported": timedelta(days=1),  # no push triggers for this app
+    "connection_inactive": None,  # retired at the Portal (a reconnect): only the user's new watch
+    "watch_conflict": None,  # a trigger the gateway did not create is on the account
+    "connector_not_allowed": None,
+}
+_OFF_RETRY = timedelta(hours=1)  # 404: event push is off on this gateway, or the route is new
+_MAX_NAMED_WAIT = timedelta(hours=1)  # a Retry-After past this is read as this (the Portal names <= 15 min)
+
+
+def _named_wait(exc: Exception) -> Optional[timedelta]:
+    seconds = getattr(exc, "retry_after", None)
+    if not isinstance(seconds, (int, float)) or seconds < 0:
+        return None
+    return min(timedelta(seconds=seconds), _MAX_NAMED_WAIT)
+
+
 def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
     """Tell the Portal the user's watch choice for an id-keyed hosted account. Returns how the
-    gateway will push (``"webhook"``/``"poll"``) when it now watches, else None: no event push
-    there (404), no push triggers for this app (409), or not signed in. Pulling covers all of those.
-    A watch the Portal took is remembered per account key, so a key it never took (the feature was
-    off when the user chose) is offered again (:func:`ensure_mirrored`). Turning a watch off is
+    gateway will push (``"webhook"``/``"poll"``) only when it answered that it now watches, else None
+    and the account stays covered by its pull alone: push off (404, offered again hourly), the
+    Portal busy clearing old triggers (409 ``watch_busy``, offered again after its wait), no push for
+    the app, a retired connection (409 ``connection_inactive``: a reconnect needs the user's new
+    watch), a foreign trigger on the account (409 ``watch_conflict``), or not signed in. When it is
+    offered again is kept per account (:func:`ensure_mirrored`). Turning a watch off is
     :func:`withdraw_watch`, which keeps retrying until the Portal confirms."""
     from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
 
@@ -150,17 +176,29 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
         return None
     if account.app not in _SHAPES or not account.connection_id:
         return None  # the Portal pushes only these apps' changes; any other is pulled or checked in on
-
-    write_state(_tried_key(account.key), _hermes_now().isoformat())
+    now = _hermes_now()
     try:
         response = _client().watch_account(account.connection_id, on=True)
     except ToolGatewayError as exc:
-        logger.debug("awareness: gateway watch on for %s: %s", account.key, exc)
-        if not (isinstance(exc, GatewayAuthError) or (isinstance(exc, GatewayUnavailable) and exc.status in (404, 409))):
+        logger.info("awareness: the Portal does not push %s (%s); it is pulled", account.key, exc.code)
+        # The Portal's own Retry-After (409 watch_busy, 504 PROVIDER_TIMEOUT: up to 15 minutes) sets
+        # when the first watcher tick after it asks again; never a wake, and the pull goes on.
+        named = _named_wait(exc)
+        if exc.code in _NOT_WATCHED_RETRY:
+            wait = _NOT_WATCHED_RETRY[exc.code]
+            if exc.code == "watch_busy" and named is not None:
+                wait = named
+            write_state(_tried_key(account.key), (now + wait).isoformat() if wait is not None else _NEVER)
+        elif isinstance(exc, (GatewayAuthError, GatewayUnavailable)):
+            write_state(_tried_key(account.key), (now + _OFF_RETRY).isoformat())
+        else:
             # It may have reached the gateway (a timeout, a 5xx): withdrawing must ask it later.
             write_state(_mirrored_key(account.key), _MAYBE)
+            write_state(_tried_key(account.key), (now + (named if named is not None else _OFF_RETRY)).isoformat())
         return None
+    delete_state(_tried_key(account.key))
     if not response["watched"]:
+        write_state(_tried_key(account.key), (now + _OFF_RETRY).isoformat())
         return None
     mode = ",".join(sorted({str(t["type"]) for t in response["triggers"]})) or None
     if mode:
@@ -185,17 +223,40 @@ WITHDRAWN, CLEANUP_PENDING, UNCONFIRMED = "withdrawn", "cleanup_pending", "uncon
 _CLEANUP_PENDING_CODE = "watch_cleanup_pending"
 
 
-def withdraw_watch(account: WatchAccount) -> str:
-    """Ask the Portal to stop watching the account. ``WITHDRAWN`` (200, or 404: push off, nothing held),
-    ``CLEANUP_PENDING`` (consent stopped, the Portal clears the vendor side itself) or ``UNCONFIRMED``,
-    which is recorded and retried by :func:`retry_withdrawals`, never dropped."""
+def owe_withdrawal(account: WatchAccount) -> bool:
+    """Record that the Portal must stop watching the account (call under ``watch_change_lock``, after
+    the user's "no" is saved). False when there is nothing to ask: not a pushed app, no connection id,
+    or the Portal never took (nor could have taken) this watch."""
     if account.app not in _SHAPES or not account.connection_id:
-        return WITHDRAWN
+        return False
     if read_state(_mirrored_key(account.key)) is None:
-        return WITHDRAWN  # the Portal never took (or could have taken) this watch: nothing to remove
+        return False
     delete_state(_mirrored_key(account.key))
     write_state(_WITHDRAW + account.connection_id, account.key)
-    return _withdraw(account.connection_id)
+    return True
+
+
+def withdraw_owed(account: WatchAccount) -> str:
+    """Ask the Portal now for the unwatch :func:`owe_withdrawal` recorded: ``WITHDRAWN`` (200, or 404:
+    push off, nothing held), ``CLEANUP_PENDING`` (consent stopped, the Portal clears the vendor side
+    itself) or ``UNCONFIRMED``, which stays owed and is retried by :func:`retry_withdrawals`."""
+    return _withdraw(str(account.connection_id))
+
+
+def withdraw_watch(account: WatchAccount) -> str:
+    """:func:`owe_withdrawal` then :func:`withdraw_owed`, under the lock."""
+    from awareness.consent import watch_change_lock
+
+    with watch_change_lock():
+        owed = owe_withdrawal(account)
+    return withdraw_owed(account) if owed else WITHDRAWN
+
+
+def cancel_withdrawal(account: WatchAccount) -> None:
+    """The user watches the connection again before the Portal confirmed the stop: the newer choice
+    wins (call under ``watch_change_lock``); the watch is offered to the Portal afresh."""
+    if account.connection_id:
+        delete_state(_WITHDRAW + account.connection_id)
 
 
 def _withdraw(connection_id: str) -> str:
@@ -221,17 +282,20 @@ def pending_withdrawals() -> list[str]:
 
 
 def retry_withdrawals() -> int:
-    """Retry every unwatch the Portal has not confirmed; returns how many are still pending. A
-    connection the user watches again is not withdrawn (their newer choice wins)."""
-    from awareness.consent import watched_accounts
+    """Retry every unwatch the Portal has not confirmed; returns how many are still pending. Read under
+    ``watch_change_lock``: a pending unwatch whose connection is watched again was cancelled by that
+    watch (:func:`cancel_withdrawal`), so one still pending here is always owed, never dropped."""
+    from awareness.consent import watch_change_lock, watched_accounts
 
-    watched = {a.connection_id for a in watched_accounts() if a.connection_id}
     left = 0
     for connection_id in pending_withdrawals():
-        if connection_id in watched:
-            delete_state(_WITHDRAW + connection_id)
-        elif _withdraw(connection_id) == UNCONFIRMED:
-            left += 1
+        with watch_change_lock():
+            if connection_id not in pending_withdrawals():
+                continue  # cancelled by a new watch meanwhile
+            if any(a.connection_id == connection_id for a in watched_accounts()):
+                continue  # watched again; its watch cancels this (never dropped here)
+            if _withdraw(connection_id) == UNCONFIRMED:
+                left += 1
     return left
 
 
@@ -239,21 +303,21 @@ def _tried_key(key: str) -> str:
     return f"portal_watch_tried:{key}"
 
 
-# A watch the Portal has not taken is offered again at most this often (one PUT per account).
-_RETRY_MIRROR = timedelta(hours=1)
+_NEVER = "never"  # offered again only on the user's own new watch
 
 
 def ensure_mirrored(account: WatchAccount) -> Optional[str]:
-    """Offer the Portal a watch it does not hold yet: event push switched on after the user chose to
-    watch, or a reconnect that gave the same account a new connection id. Only the consented
-    account's own id is ever sent, at most once per ``_RETRY_MIRROR``; None when nothing was sent."""
+    """Offer the Portal a watch it does not hold yet, once its last answer's wait has passed (event
+    push switched on after the user chose to watch, the Portal no longer busy). Only the consented
+    account's own id is ever sent; an answer that needs the user's new choice (a retired connection, a
+    foreign trigger) is never retried here. None when nothing was sent."""
     from datetime import datetime
 
     held = read_state(_mirrored_key(account.key))
     if account.app not in _SHAPES or not account.connection_id or (held is not None and held[0] != _MAYBE):
         return None
     tried = read_state(_tried_key(account.key))
-    if tried is not None and _hermes_now() - datetime.fromisoformat(tried[0]) < _RETRY_MIRROR:
+    if tried is not None and (tried[0] == _NEVER or _hermes_now() < datetime.fromisoformat(tried[0])):
         return None
     return mirror_watch(account, True)
 
@@ -261,13 +325,6 @@ def ensure_mirrored(account: WatchAccount) -> Optional[str]:
 def forget_mirror(key: str) -> None:
     for state in (_mirrored_key(key), _tried_key(key)):
         delete_state(state)
-
-
-def _due(now_iso: str) -> bool:
-    from datetime import datetime
-
-    last = read_state(_LAST_READ)
-    return last is None or datetime.fromisoformat(now_iso) - datetime.fromisoformat(last[0]) >= _READ_EVERY
 
 
 def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
@@ -311,11 +368,11 @@ def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
 
     if not any(a.app and a.connection_id for a in watched_accounts()):
         return 0
-    now_iso = _hermes_now().isoformat()
-    if not _due(now_iso):
+    # The due check and its claim are one transaction: of concurrent watcher ticks exactly one reads.
+    if not claim_interval(_LAST_READ, _hermes_now().isoformat(), _READ_EVERY.total_seconds()):
         return 0
-    write_state(_LAST_READ, now_iso)
-    cursor = read_cursor(EVENTS_CURSOR) or "0"
+    stored = read_cursor(EVENTS_CURSOR)
+    cursor = stored or "0"
     queued = 0
     client = _client()
     for page in range(_MAX_PAGES):
@@ -333,8 +390,11 @@ def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
         queued += _commit(list(response["events"]), running)
         if response["cursor"] == cursor:
             break
-        cursor = str(response["cursor"])
-        commit_tick(EVENTS_CURSOR, [], cursor)  # after the rows: a crash re-reads, never skips
+        # After the rows (a crash re-reads, never skips), and only from where this read started: a
+        # slower reader can never move the cursor back over one a newer read stored.
+        if not advance_cursor(EVENTS_CURSOR, stored, str(response["cursor"])):
+            break
+        stored = cursor = str(response["cursor"])
         if not response["events"]:
             break
     return queued

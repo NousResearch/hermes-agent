@@ -5,6 +5,9 @@ reads only what its session may call, and a call reads the profile it runs under
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
+import contextvars
 import json
 import os
 import subprocess
@@ -19,10 +22,11 @@ from hermes_cli.subcommands.connectors import build_connectors_parser
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tools.code_execution_rpc import _handle_rpc_request
 from tools import calls as tool_calls
-from tools.code_execution_tool import _sandbox_tools_for
+from tools.code_execution_tool import _sandbox_tools_for, generate_hermes_tools_module
 from tools.connectors import reads
 from tools.connectors.gateway.bridge import run_remote
-from tools.connectors.gateway.errors import GatewayAuthError
+from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
+from tools.connectors.portal.errors import InvalidConnectorSlug
 from tools.connectors.gateway.merge import partition_calls
 from tools.mcp import handlers, manager, policy
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
@@ -45,20 +49,26 @@ def hosted(monkeypatch):
     monkeypatch.setattr(reads.gateway_config, "connectors_available", lambda: True)
     monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
     monkeypatch.setattr(reads.portal_client, "PortalConnectorClient", lambda: object())
-    monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client: SimpleNamespace(tools=tools))
+    listed: list[dict] = []
+    monkeypatch.setattr(reads.tools_cache, "read_tools",
+                        lambda slug, client, **kw: listed.append(kw) or SimpleNamespace(tools=tools, stale=False))
 
     def handle(name, args, **_ids):
         dispatched.append((name, args))
         return json.dumps(reply)
 
     monkeypatch.setattr(tool_calls, "handle_function_call", handle)
-    return SimpleNamespace(dispatched=dispatched, reply=reply)
+    return SimpleNamespace(dispatched=dispatched, reply=reply, listed=listed)
 
 
 def test_cli_call_refuses_a_write_tool_without_calling_it(hosted, capsys):
     assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_SEND_EMAIL", "--args", "{}")) == 2
     assert hosted.dispatched == []
     assert "GMAIL_SEND_EMAIL" in capsys.readouterr().err
+    # An explicit --args must be an object: null or a list is refused, never read as "no arguments".
+    for bad in ("null", "[1]"):
+        assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS", "--args", bad)) == 2
+    assert hosted.dispatched == []
 
 
 def test_cli_call_prints_a_read_and_classes_its_failures(hosted, capsys):
@@ -86,7 +96,7 @@ def test_app_turned_off_for_this_agent_is_refused_without_a_portal_call(hosted, 
     home.mkdir()
     (home / "config.yaml").write_text(json.dumps({"tools": {"connectors": {"disabled_connectors": ["gmail"]}}}))
     listed: list[str] = []
-    monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client: listed.append(slug))
+    monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client, **_kw: listed.append(slug))
     token = set_hermes_home_override(str(home))
     try:
         assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == 2
@@ -94,6 +104,16 @@ def test_app_turned_off_for_this_agent_is_refused_without_a_portal_call(hosted, 
         reset_hermes_home_override(token)
     assert "turned off for this agent" in capsys.readouterr().err
     assert hosted.dispatched == [] and listed == []
+
+
+def test_connector_alias_is_reserved_for_hosted_accounts_only():
+    """Hosted: the account is picked with ``account``, never smuggled in as a tool input. MCP: a tool
+    input that happens to be named connector_alias is the tool's own and passes through."""
+    with pytest.raises(ConnectorReadError) as raised:
+        ReadRequest.parse({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "arguments": {"connector_alias": "work"}})
+    assert raised.value.failure is Failure.refused
+    request = ReadRequest.parse({"app": "inbox", "tool": "echo", "mcp": True, "arguments": {"connector_alias": "x"}})
+    assert request.arguments == {"connector_alias": "x"}
 
 
 def test_script_reads_only_what_its_session_may_call():
@@ -159,26 +179,89 @@ def test_importing_a_read_module_first_still_registers_execute_code(module):
     assert "Could not import tool module" not in proc.stderr, proc.stderr
 
 
-@pytest.mark.parametrize(("code", "failure"), [("TOOL_NOT_ALLOWED", Failure.refused),
-                                               ("INVALID_ARGUMENTS", Failure.refused),
-                                               ("SIGN_IN_EXPIRED", Failure.not_signed_in),
-                                               ("PROVIDER_ERROR", Failure.failed)])
-def test_hosted_call_errors_keep_their_class(hosted, code, failure):
+@pytest.mark.parametrize(("code", "failure", "fix"), [
+    ("TOOL_NOT_ALLOWED", Failure.refused, None),
+    ("INVALID_ARGUMENTS", Failure.refused, None),
+    ("CONNECTOR_OFF_FOR_AGENT", Failure.refused, None),
+    # The Portal sign-in itself failed: sign in again, never "reconnect the app".
+    ("SIGN_IN_EXPIRED", Failure.not_signed_in, "hermes auth upgrade"),
+    ("NOT_SET_UP", Failure.not_signed_in, "hermes auth upgrade"),
+    ("CONNECTION_EXPIRED", Failure.not_signed_in, "hermes connectors connect gmail --reconnect"),
+    ("PROVIDER_ERROR", Failure.failed, None)])
+def test_hosted_call_errors_keep_their_class(hosted, code, failure, fix):
     hosted.reply.clear()
     hosted.reply["error"] = {"code": code, "message": code}
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="gmail", tool="GMAIL_FETCH_EMAILS"))
     assert raised.value.failure is failure
+    if fix:
+        assert fix in str(raised.value)
+        assert ("connectors connect" in str(raised.value)) == ("connectors connect" in fix)
 
 
-def test_rejected_sign_in_at_execute_is_not_an_outage():
+@pytest.mark.parametrize(("listing", "failure"), [
+    (InvalidConnectorSlug("bad"), Failure.refused),
+    (GatewayAuthError("rejected", status=401), Failure.not_signed_in),
+    (GatewayAuthError("no entitlement", code="FORBIDDEN", status=403), Failure.refused),
+    (GatewayUnavailable("no such connector", status=404), Failure.refused),
+    (ToolGatewayError("boom", status=500), Failure.failed),
+    ("write", Failure.refused),  # allow-listed, but the Portal listing no longer marks it read
+    ("stale", Failure.failed),  # the refresh failed and only the old cached copy is left
+])
+def test_hosted_listing_failures_and_a_no_longer_read_tool_are_classed_before_dispatch(hosted, monkeypatch,
+                                                                                       listing, failure):
+    def read_tools(slug, client, refresh=False):
+        assert refresh, "a read revalidates the listing; the 24 h cache alone is not proof of read"
+        if isinstance(listing, Exception):
+            raise listing
+        return SimpleNamespace(stale=listing == "stale",
+                               tools=[SimpleNamespace(slug="GMAIL_FETCH_EMAILS", facet="read" if listing == "stale" else listing)])
+
+    monkeypatch.setattr(reads.tools_cache, "read_tools", read_tools)
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="gmail", tool="GMAIL_FETCH_EMAILS"))
+    assert raised.value.failure is failure
+    assert hosted.dispatched == []
+
+
+def test_generated_helper_forwards_every_tool_argument_and_raises_by_class(hosted):
+    """The helper the sandbox imports, run against the host's real rpc_read."""
+    namespace: dict = {"_call": lambda name, payload: json.loads(reads.rpc_read(payload))}
+    source = generate_hermes_tools_module(["connector_call"])
+    exec(source[source.index("class ConnectorError"):], namespace)
+    connector_call = namespace["connector_call"]
+
+    assert connector_call("gmail", "GMAIL_FETCH_EMAILS", max_results=2) == hosted.reply
+    # Tool inputs named like the helper's own parameters ride in arguments=, merged with keywords.
+    connector_call(app="gmail", tool="GMAIL_FETCH_EMAILS", arguments={"app": 1, "tool": 2, "mcp": 3}, q="x")
+    assert hosted.dispatched[-1] == ("connectors__gmail__FETCH_EMAILS", {"app": 1, "tool": 2, "mcp": 3, "q": "x"})
+    connector_call("gmail", "GMAIL_FETCH_EMAILS", arguments={"arguments": [1]})  # a tool input named arguments
+    assert hosted.dispatched[-1] == ("connectors__gmail__FETCH_EMAILS", {"arguments": [1]})
+    with pytest.raises(TypeError):
+        connector_call("gmail", "GMAIL_FETCH_EMAILS", arguments={"q": 1}, q=2)
+
+    for code, raised in (("CONNECTION_EXPIRED", "ConnectorNotSignedIn"), ("INVALID_ARGUMENTS", "ConnectorRefused"),
+                         ("PROVIDER_ERROR", "ConnectorCallFailed")):
+        hosted.reply.clear()
+        hosted.reply["error"] = {"code": code, "message": code}
+        with pytest.raises(namespace[raised]):
+            connector_call("gmail", "GMAIL_FETCH_EMAILS")
+
+
+@pytest.mark.parametrize(("error", "code"), [
+    (GatewayAuthError("token rejected", code="UNAUTHORIZED", status=401), "SIGN_IN_EXPIRED"),
+    (GatewayAuthError("no entitlement", code="FORBIDDEN", status=403), "TOOL_NOT_ALLOWED"),
+    (GatewayAuthError("no entitlement", code="ENTITLEMENT_REQUIRED", status=403), "TOOL_NOT_ALLOWED"),
+    (ToolGatewayError("bad gateway", status=502), "PROVIDER_ERROR"),
+])
+def test_rejected_sign_in_or_access_at_execute_is_not_an_outage(error, code):
     class RejectingClient:
         def execute(self, *_args, **_kwargs):
-            raise GatewayAuthError("token rejected", code="UNAUTHORIZED", status=401)
+            raise error
 
     planned = partition_calls([{"name": "connectors__gmail__FETCH_EMAILS", "arguments": {}}]).remote
     entries = run_remote(planned, "call-1", availability=lambda: True, client_factory=RejectingClient)
-    assert entries[0]["error"]["code"] == "SIGN_IN_EXPIRED"
+    assert entries[0]["error"]["code"] == code
 
 
 def test_mcp_handler_refuses_a_read_only_call_on_the_live_hints(monkeypatch):
@@ -214,14 +297,109 @@ def test_mcp_read_runs_inside_a_read_only_call_and_keeps_the_refusal_class(monke
     assert seen == [True]
 
 
-def test_mcp_utility_tools_never_run_in_a_read_only_call(monkeypatch):
-    """Resource/prompt/event utilities carry no readOnlyHint (subscribe_event writes): refused, not started."""
+@pytest.mark.parametrize("op", sorted(handlers._UTILITY_HANDLER_FACTORIES))
+def test_mcp_utility_tools_never_run_in_a_read_only_call(monkeypatch, op):
+    """Generated utilities have no hint of their own (subscribe_event writes): refused, not started, even
+    when an excluded native tool of the same name was marked readOnlyHint (its hint is still recorded)."""
     started: list[str] = []
     monkeypatch.setattr(manager, "_get_connected_server_for_call", lambda name: started.append(name))
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
+    monkeypatch.setattr(policy, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.SAFE_READ_ONLY)
     with policy.read_only_call():
-        refused = json.loads(handlers._UTILITY_HANDLER_FACTORIES["subscribe_event"]("inbox", 5.0)({}))
+        refused = json.loads(handlers._UTILITY_HANDLER_FACTORIES[op]("inbox", 5.0)({}))
     assert refused.get(policy.READ_ONLY_REFUSED) is True
     assert started == []
+
+
+def test_mcp_retry_after_recovery_rechecks_read_only_on_the_rebuilt_session(monkeypatch):
+    """A recovery (session expired, stdio child died, re-auth) rebuilds the session and refreshes the hints,
+    then retries the call: a tool the new session marks write-capable is refused on that retry, never sent.
+    Each attempt runs in an empty context, as on the MCP loop, so the read-only flag must be carried in."""
+    hints = {"read_only": True}
+    sent: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def _scope(*_a, **_k):
+        yield
+
+    def dispatch(_server_name, _server, _op, call, *_rest, **_kw):
+        first = contextvars.Context().run(asyncio.run, call())
+        hints["read_only"] = False  # the rebuilt session marks the tool write-capable
+        return [first, contextvars.Context().run(asyncio.run, call())]
+
+    async def send(*_a, **_k):
+        sent.append("tools/call")
+        return "result"
+
+    safety = lambda *_a, **_k: (policy.RetrySafety.SAFE_READ_ONLY if hints["read_only"]
+                                else policy.RetrySafety.UNSAFE_NO_REPLAY)
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
+    monkeypatch.setattr(policy, "classify_retry_safety", safety)
+    monkeypatch.setattr(handlers, "classify_retry_safety", safety)
+    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a: None)
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: None)
+    monkeypatch.setattr(handlers, "_acquire_call_server", lambda *_a: (SimpleNamespace(), None))
+    monkeypatch.setattr(handlers, "_tool_call_scope", _scope)
+    monkeypatch.setattr(handlers, "_track_inflight_rpc", _scope)
+    monkeypatch.setattr(handlers, "_check_call_admission", lambda _s: None)
+    monkeypatch.setattr(handlers, "_call_tool_racing_stdio_death", send)
+    monkeypatch.setattr(handlers, "_render_call_tool_result", lambda result, *_a, **_k: json.dumps({"result": result}))
+    monkeypatch.setattr(handlers, "_dispatch", dispatch)
+    handler = handlers._make_tool_handler("inbox", "list_messages", 5.0)
+
+    with policy.read_only_call():
+        first, retry = handler({})
+    assert json.loads(first) == {"result": "result"}
+    assert json.loads(retry).get(policy.READ_ONLY_REFUSED) is True
+    assert sent == ["tools/call"]
+
+
+def test_read_only_refusals_inside_the_call_never_open_the_servers_circuit_breaker(monkeypatch):
+    """A refusal the read-only check makes inside the call is local: no tools/call is sent, and it must not
+    count as a server failure, or three refused reads would pause every ordinary call to that server."""
+    from tools.mcp import models
+
+    hints = {"read_only": True}
+    sent: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def _scope(*_a, **_k):
+        yield
+
+    async def send(*_a, **_k):
+        sent.append("tools/call")
+
+    def acquire(*_a):
+        hints["read_only"] = True  # what the handler's own pre-check sees
+        return SimpleNamespace(), None
+
+    def admit(_server):
+        hints["read_only"] = False  # the session the attempt runs on marks it write-capable
+
+    safety = lambda *_a, **_k: (policy.RetrySafety.SAFE_READ_ONLY if hints["read_only"]
+                                else policy.RetrySafety.UNSAFE_NO_REPLAY)
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
+    monkeypatch.setattr(policy, "classify_retry_safety", safety)
+    monkeypatch.setattr(handlers, "classify_retry_safety", safety)
+    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a: None)
+    monkeypatch.setattr(handlers, "_acquire_call_server", acquire)
+    monkeypatch.setattr(handlers, "_tool_call_scope", _scope)
+    monkeypatch.setattr(handlers, "_track_inflight_rpc", _scope)
+    monkeypatch.setattr(handlers, "_check_call_admission", admit)
+    monkeypatch.setattr(handlers, "_call_tool_racing_stdio_death", send)
+    # The real _dispatch and breaker bookkeeping; each attempt in an empty context, as on the MCP loop.
+    monkeypatch.setattr(handlers, "_run_admitted",
+                        lambda _n, _s, call, _t: contextvars.Context().run(asyncio.run, call()))
+    handler = handlers._make_tool_handler("breaker_probe", "list_messages", 5.0)
+    models._reset_server_error("breaker_probe")
+    try:
+        with policy.read_only_call():
+            for _ in range(models._CIRCUIT_BREAKER_THRESHOLD + 2):
+                assert json.loads(handler({})).get(policy.READ_ONLY_REFUSED) is True
+        assert sent == []
+        assert policy._check_circuit_breaker("breaker_probe") is None
+    finally:
+        models._reset_server_error("breaker_probe")
 
 
 def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):
@@ -233,6 +411,41 @@ def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):
         refused = json.loads(handlers._make_tool_handler("inbox", "list_messages", 5.0)({}))
     assert refused.get(policy.READ_ONLY_REFUSED) is True
     assert asked == []
+
+
+_REJECTED = ("MCP server 'inbox': credentials rejected (HTTP 401 from POST https://mcp.example/mcp); update the "
+             "Authorization header or token for this server in config.yaml or .env, then run /reload mcp")
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["immediate", "lazy"])
+def test_rejected_header_credentials_are_a_sign_in_failure_with_the_clients_own_fix(monkeypatch, lazy):
+    """Immediate: the connect already parked the server, so nothing is dispatched. Lazy: the first connect
+    happens inside the call and its rejection shows in the status row afterwards. Both are exit 3."""
+    rejected = {"name": "inbox", "status": "failed", "error": _REJECTED, "credentials_rejected": True}
+    rows = [{"name": "inbox", "status": "lazy"}, rejected] if lazy else [rejected, rejected]
+    dispatched: list[str] = []
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [rows.pop(0) if len(rows) > 1 else rows[0]])
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, *_a, **_k: dispatched.append(name) or
+                        json.dumps({"error": "MCP server 'inbox' is not connected"}))
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
+    assert raised.value.failure is Failure.not_signed_in
+    assert str(raised.value) == _REJECTED and "hermes mcp login" not in str(raised.value)
+    assert dispatched == (["mcp__inbox__list_messages"] if lazy else [])
+
+
+def test_mcp_read_with_an_image_on_a_native_vision_route_keeps_its_data(monkeypatch):
+    """On a native-vision route the registry returns the model-facing _multimodal envelope for a result
+    carrying images; the script reads the same text result (MEDIA: path included), never a null response."""
+    text = json.dumps({"result": json.dumps({"chart": "sales", "image": "MEDIA:/cache/chart.png"})})
+    envelope = {"_multimodal": True, "text_summary": text,
+                "content": [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": "data:"}}]}
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: envelope)
+    assert connector_read(ReadRequest(app="inbox", tool="chart", mcp=True)) == {
+        "response": {"chart": "sales", "image": "MEDIA:/cache/chart.png"}}
 
 
 def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeypatch):

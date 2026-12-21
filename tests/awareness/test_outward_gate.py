@@ -154,3 +154,27 @@ def test_a_managed_worker_asks_its_own_store_never_the_canonical_database(monkey
     for marked in (True, False):
         monkeypatch.setattr(worker_ledger, "_store", WorkerStore(marked))
         assert outward.in_awareness_chat() is marked
+
+    monkeypatch.setattr(worker_ledger, "_store", None)  # not bound (yet): it cannot tell, so it asks
+    assert outward.in_awareness_chat() is True
+
+
+def test_a_subagent_delegated_from_an_awareness_chat_carries_the_mark_into_its_own_session(monkeypatch):
+    """A managed worker running a delegated child cannot read the parent's row: the child's own session
+    is marked at spawn when the delegating chat carries awareness data (and when that cannot be
+    checked), so its outward actions still ask."""
+    from awareness import outward
+
+    for carries, expected in ((True, {"awareness_data": True}), (False, {})):
+        monkeypatch.setattr(outward, "in_awareness_chat", lambda: carries)
+        config: dict = {}
+        outward.mark_delegate(config)
+        assert config == expected
+
+    def broken():
+        raise RuntimeError("owner RPC down")
+
+    monkeypatch.setattr(outward, "in_awareness_chat", broken)
+    config = {}
+    outward.mark_delegate(config)
+    assert config == {"awareness_data": True}

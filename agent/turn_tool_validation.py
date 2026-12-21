@@ -15,7 +15,11 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.message_metadata import append_message
-from agent.message_sanitization import close_interrupted_tool_sequence, normalize_provider_tool_call_ids
+from agent.message_sanitization import (
+    close_interrupted_tool_sequence,
+    deterministic_call_id,
+    normalize_provider_tool_call_ids,
+)
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_failure_copy import site_copy, stamp_failure
 from hermes_constants import FINISH_REASON_LENGTH
@@ -94,12 +98,31 @@ def _partial_exit(agent, messages, conversation_history, api_call_count, final_r
     }, "truncated", True)
 
 
+def _normalize_tool_args(raw_args: Any) -> str:
+    """Normalize tool-call arguments to a non-empty JSON string; blank/None becomes ``"{}"``."""
+    if isinstance(raw_args, (dict, list)):
+        return json.dumps(raw_args)
+    if raw_args is None:
+        return "{}"
+    text = raw_args if isinstance(raw_args, str) else str(raw_args)
+    return text if text.strip() else "{}"
+
+
+def _fill_missing_call_ids(tool_calls: Any) -> None:
+    """Give each id-less call its deterministic fallback id on the call object itself before
+    uniquification, validation error results, staging, or dispatch."""
+    for index, tc in enumerate(tool_calls):
+        if not coalesce_tool_call_id(tc):
+            tc.id = deterministic_call_id(tc.function.name, _normalize_tool_args(tc.function.arguments), index)
+
+
 def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False) -> dict | None:
     """Keep native replay in step with call/result IDs, including post-filter repairs."""
     tool_calls = assistant_message.tool_calls
     data = getattr(assistant_message, "provider_data", None)
     native = isinstance(data, dict) and (data.get("anthropic_content_blocks") or data.get("bedrock_content_blocks"))
     original = [coalesce_tool_call_id(tc) for tc in tool_calls] if native else []
+    _fill_missing_call_ids(tool_calls)
     # Uniquify duplicate tool-call ids BEFORE any downstream consumer: the
     # pre-API sanitizer keeps only the first call/result per id, and the desktop
     # binds each tool card to its call id. Some providers name every call
@@ -210,14 +233,11 @@ def validate_tool_calls(
     # objects (common model quirk).
     invalid_json_args = []
     for tc in tool_calls:
-        args = tc.function.arguments
-        if isinstance(args, (dict, list)):
-            tc.function.arguments = json.dumps(args)
-            continue
-        if args is not None and not isinstance(args, str):
-            tc.function.arguments = args = str(args)
-        if not args or not args.strip():
-            tc.function.arguments = "{}"
+        raw_args = tc.function.arguments
+        was_structured = isinstance(raw_args, (dict, list))
+        args = _normalize_tool_args(raw_args)
+        tc.function.arguments = args
+        if was_structured or args == "{}":
             continue
         try:
             json.loads(args)

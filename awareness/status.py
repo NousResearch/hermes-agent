@@ -116,16 +116,16 @@ _COUNT = {
 }
 
 
-# The backend's settled-triage event (``awareness.pipeline.EVENT_TRIAGE_DONE``, #165747): written once per
-# account after each triage call, ``items`` = the verdicts the model actually returned (a partial answer
-# only those, a failed call 0) and ``model`` = the model that answered. Durable and content-free: it
-# survives the queue rows being retired on unwatch. The panel reads only it, never a reservation.
-_TRIAGE_DONE = "triage_done"
-
-
 def _sorted_by_model(today: list[dict]) -> tuple[int, str]:
-    """Today's verdicts the model really returned, and the model of the newest call that returned any."""
-    done = [e for e in today if e["kind"] == _TRIAGE_DONE]
+    """Today's verdicts the model really returned, and the model of the newest call that returned any.
+
+    Read only from the settled-triage events (``EVENT_TRIAGE_DONE``): one per account after each call,
+    ``items`` = verdicts actually returned (a partial answer only those, a failed call 0), ``model`` =
+    the model that answered. Durable and content-free, so retiring an account's queue rows on unwatch
+    never lowers what was sorted; a reservation (``triage``) is never read as sorted."""
+    from awareness.pipeline import EVENT_TRIAGE_DONE
+
+    done = [e for e in today if e["kind"] == EVENT_TRIAGE_DONE]
     answered = [e for e in done if int(e["items"]) > 0 and str(e.get("model") or "")]
     return sum(int(e["items"]) for e in done), (str(answered[-1]["model"]) if answered else "")
 
@@ -154,15 +154,19 @@ def _evidence(rows: dict[str, AccountStatus], watched: dict) -> None:
     from awareness.checkin import checkin_accounts
     from awareness.push import mirrored_since
 
+    from awareness.pull import last_read
+
     checkin = {a.key for a in checkin_accounts()}
     evidence = queue.latest_evidence()
     for key, row in rows.items():
         seen = evidence.get(key, {})
         if key in watched:
             row.coverage = "checkin" if key in checkin else "feed"
-        # Only this account's own successful read counts: the check-in's shared "last ran" stamp says
-        # nothing about whether THIS account was read, so it is never shown as a successful check.
-        row.last_checked = seen.get("checked_at", "")
+        # A read of THIS account that worked (its watcher's, a check-in's, a wake's), never the time a
+        # check-in merely started; a feed account's last successful tick counts too.
+        read_ok = last_read(key)
+        tick = "" if key in checkin else seen.get("checked_at", "")
+        row.last_checked = (read_ok if _after(read_ok, tick) else tick) if read_ok and tick else (read_ok or tick)
         row.last_received = seen.get("received_at", "")
         row.last_received_via = seen.get("source", "")
         row.last_verdict, row.last_reason = seen.get("verdict", ""), seen.get("reason", "")
@@ -185,13 +189,14 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     since = (now - timedelta(hours=24)).isoformat()
     rows: dict[str, AccountStatus] = {a.key: AccountStatus(a.key) for a in watched_accounts()}
     events = queue.events_since(since)
-    digest_cost = comeback_cost = 0.0
+    digest_cost = comeback_cost = other_cost = 0.0
     for event in events:
         kind, account = event["kind"], event["account"]
         if not account:
             cost = float(event["cost_usd"] or 0.0)
             digest_cost += cost if kind == "digest" else 0.0
             comeback_cost += cost if kind == "comeback_cost" else 0.0
+            other_cost += cost if kind not in ("digest", "comeback_cost") else 0.0  # e.g. a check-in's turn
             continue
         row = rows.setdefault(account, AccountStatus(account))
         row.cost_usd += float(event["cost_usd"] or 0.0)
@@ -218,7 +223,7 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
         triaged_today=by_model + sum(int(e["items"]) for e in today if e["kind"] == queue.EVENT_SORTED_IN_CODE),
         cost_today_usd=sum(float(e["cost_usd"] or 0.0) for e in today),
         digest_cost_usd=digest_cost, comeback_cost_usd=comeback_cost,
-        total_cost_usd=digest_cost + comeback_cost + sum(r.cost_usd for r in accounts),
+        total_cost_usd=digest_cost + comeback_cost + other_cost + sum(r.cost_usd for r in accounts),
         waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),
         in_digest=len(queue.list_in_states(queue.ChangeState.digest)),
         triage_model=_triage_model(),

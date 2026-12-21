@@ -5,11 +5,13 @@ digest with its flag, and a wake's choice line is printed once."""
 
 from __future__ import annotations
 
+import pytest
+
 import json
 from datetime import UTC, datetime
 
 from awareness import people
-from awareness.queue import Change, ChangeState, StateChange, Verdict, change_of, commit_tick, set_states
+from awareness.queue import Change, ChangeSource, ChangeState, StateChange, Verdict, change_of, commit_tick, set_states
 
 NOW = datetime(2026, 12, 9, 14, 0, tzinfo=UTC)
 REAL_AUTH = "mx.google.com; dkim=pass; spf=pass; dmarc=pass (p=REJECT) header.from=acme.example"
@@ -22,10 +24,17 @@ def _message(item_id: str, thread: str, auth: str, subject: str) -> dict:
         {"name": "Subject", "value": subject}]}}
 
 
-def _watch_dana() -> None:
-    from awareness.consent import WatchAccount, set_watching
+_WATCH: dict = {}
+GMAIL = "gmail@c1"  # the watched account's key: its connection
 
-    set_watching(WatchAccount.parse("gmail"), True)
+
+@pytest.fixture(autouse=True)
+def _watcher(watch):
+    _WATCH["watch"] = watch
+
+
+def _watch_dana() -> None:
+    _WATCH["watch"]("gmail/work@c1")
     people.replace_signals({"dana@acme.example": ("Dana Lee", people.Signals(sent=12, last_sent=NOW.timestamp()))}, NOW)
 
 
@@ -33,7 +42,7 @@ def _queue(*messages: dict) -> None:
     from awareness.pull import summarize
     from awareness.watchers import DEFINITIONS
 
-    commit_tick("gmail", [Change(app="gmail", item_id=m["id"], kind="email", summary=summarize(DEFINITIONS["gmail"], m))
+    commit_tick(GMAIL, [Change(app="gmail", item_id=m["id"], kind="email", summary=summarize(DEFINITIONS["gmail"], m))
                           for m in messages], None)
 
 
@@ -41,7 +50,8 @@ def _read(monkeypatch, response: dict) -> dict:
     from tools.connectors import read_tool
 
     monkeypatch.setattr(read_tool, "connector_read", lambda request, **_kw: {"response": response})
-    return json.loads(read_tool.handle_connector_read({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS"}))
+    return json.loads(read_tool.handle_connector_read({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS",
+                                                                "account": "work"}))
 
 
 def test_a_read_labels_the_spoof_of_dana_and_the_real_mail(monkeypatch):
@@ -109,7 +119,7 @@ def test_a_reply_turn_names_the_alerted_mail_and_how_to_find_any_other(monkeypat
     _watch_dana()
     _queue(_message("m1", "t1", REAL_AUTH, "Contract needs your signature by 5pm"),
            _message("m8", "t8", SPOOF_AUTH, "Re: contract (urgent)"))
-    set_states([StateChange("gmail", "m1", ChangeState.woken, Verdict.needs_now, "Dana needs a signature by 5pm")])
+    set_states([StateChange(GMAIL, "m1", ChangeState.woken, Verdict.needs_now, "Dana needs a signature by 5pm")])
     monkeypatch.setattr(lookup, "own_turn", lambda agent: True)
     monkeypatch.setattr(lookup, "in_awareness_session", lambda agent: True)
     agent = SimpleNamespace()
@@ -136,7 +146,7 @@ def test_the_mail_servers_own_read_tool_carries_the_check_too():
         {"messageId": "m8", "threadId": "t8", "sender": "Dana Lee <dana@acme.example>", "subject": "Re: contract (urgent)"}]}})})
     # The watcher queued it under the mcp account too (same item, its own key).
     commit_tick("mcp:mail", [Change(app="gmail", item_id="m8", kind="email",
-                                    summary=change_of("gmail", "m8").summary)], None)  # ty: ignore[unresolved-attribute]
+                                    summary=change_of(GMAIL, "m8").summary)], None)  # ty: ignore[unresolved-attribute]
     out = json.loads(label_mcp_result("mail", "GMAIL_FETCH_EMAILS", raw))
     item = json.loads(out["result"])["data"]["messages"][0]
     assert item["sender_check"].startswith("UNVERIFIED: not from Dana Lee's real address")
@@ -178,7 +188,7 @@ def test_a_spoof_triage_ignored_still_reaches_the_digest_flagged(monkeypatch):
     finally:
         store.close()
 
-    row = change_of("gmail", "m8")
+    row = change_of(GMAIL, "m8")
     assert row is not None and row.state is ChangeState.digest
     text = render_plain(DigestInput(items=tuple(list_in_states(ChangeState.digest)), broken=(), proposals=()))
     assert "pretending to be Dana Lee" in text
@@ -191,7 +201,7 @@ def test_a_wake_prints_its_choice_line_once(monkeypatch):
 
     _watch_dana()
     _queue(_message("m1", "t1", REAL_AUTH, "Our 8am call is now 7:30"))
-    set_states([StateChange("gmail", "m1", ChangeState.wake, Verdict.needs_now, "Dana needs a yes by 7")])
+    set_states([StateChange(GMAIL, "m1", ChangeState.wake, Verdict.needs_now, "Dana needs a yes by 7")])
     line = footer([("dana@acme.example", "Dana Lee")])
     # The model copies the line it saw under its earlier wakes; Hermes adds the real one.
     monkeypatch.setattr(wake, "run_wake", lambda store, sid, items: wake.WakeResult(
@@ -201,3 +211,21 @@ def test_a_wake_prints_its_choice_line_once(monkeypatch):
     monkeypatch.setattr(rationing, "plan_wake", lambda pending, **_kw: rationing.WakePlan(wake=tuple(pending)))
     post = pipeline._ration_and_wake(None, "awareness", NOW)
     assert post is not None and post.text.count("Don't interrupt me for Dana Lee") == 1
+
+
+def test_an_unknown_sender_hermes_could_not_confirm_is_flagged_not_reduced_to_a_warning():
+    """Only an impersonation of someone the user knows is reduced to a warning. A stranger whose mail
+    has no passing check (or none at all) is flagged unverified with its raw address, and its content
+    is still the user's to hear (the live drive's wake had dropped what the mail asked)."""
+    from awareness.queue import QueuedChange
+    from awareness.sender_checks import SENDER_RULE, sender_check
+
+    def change(summary):
+        return QueuedChange(account=GMAIL, app="gmail", item_id="x", kind="email", summary=summary, received_at="",
+                            source=ChangeSource.pull, state=ChangeState.new)
+
+    checked = sender_check(change({"from": "Ops Bot <ops@vendor.example>", "dmarc_pass": ""}))
+    unchecked = sender_check(change({"from": "Ops Bot <ops@vendor.example>"}))
+    for line in (checked, unchecked):
+        assert line.startswith("unverified:") and "ops@vendor.example" in line and "not who it says" not in line
+    assert "say what it says" in SENDER_RULE and "pretends to be someone the user knows" in SENDER_RULE

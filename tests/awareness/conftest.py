@@ -2,7 +2,8 @@
 
 ``gateway.session_cron.post_to_bot_chat`` needs the profile's gateway in this process. Here it is the
 same contract on the profile's real store: the chat found by its title ``Bot Chat`` (minted hidden
-when missing), the text appended as the profile's own ``assistant`` message, ``(None, chat_id)``.
+when missing), the text appended as the profile's own ``assistant`` message, ``(None, chat_id)``; a
+``request_id`` admitted before is replayed, never appended twice (``admit_route_wake``'s dedupe).
 ``MainChat.down`` makes it refuse the way a profile whose gateway runs elsewhere does.
 """
 
@@ -15,8 +16,10 @@ class MainChat:
     def __init__(self):
         self.down = False
         self.posts: list[tuple[str, str]] = []
+        self.admitted: dict[str, str] = {}  # request_id -> chat: the admission's replay dedupe
+        self.lose_reply = False  # admit, then report a timeout (the owner never confirmed)
 
-    def post(self, home, text):
+    def post(self, home, text, request_id=None):
         from awareness.session import open_store
         from persistence.conversation.messages import NewMessage
         from persistence.conversation.sessions import NewSession
@@ -24,6 +27,8 @@ class MainChat:
 
         if self.down:
             return "no gateway in this process owns the Bot Chat", ""
+        if request_id is not None and request_id in self.admitted:
+            return None, self.admitted[request_id]  # an exact replay: the row already admitted
         store = open_store()
         try:
             row = store.sessions.get_by_title("Bot Chat")
@@ -37,6 +42,11 @@ class MainChat:
         finally:
             store.close()
         self.posts.append((chat_id, text))
+        if request_id is not None:
+            self.admitted[request_id] = chat_id
+        if self.lose_reply:
+            self.lose_reply = False
+            return f"local chat {chat_id}: delivery not confirmed: TimeoutError()", ""
         return None, chat_id
 
     def texts(self) -> list[str]:
@@ -50,3 +60,35 @@ def main_chat(monkeypatch) -> MainChat:
     chat = MainChat()
     monkeypatch.setattr(session_cron, "post_to_bot_chat", chat.post)
     return chat
+
+
+@pytest.fixture(autouse=True)
+def portal_rows(monkeypatch) -> list[dict]:
+    """The Portal's account listing (``awareness.accounts._portal_accounts``), empty until a test (or
+    :func:`watch`) adds rows: every awareness read resolves the watched account against it."""
+    from awareness import accounts
+
+    rows: list[dict] = []
+    monkeypatch.setattr(accounts, "_portal_accounts", lambda app, retired=False: [
+        r for r in rows if r["connector"] == app and (retired or not r.get("disabled"))])
+    return rows
+
+
+@pytest.fixture
+def watch(portal_rows):
+    """Watch ``entry`` the way ``hermes connectors watch`` leaves it: consent and its watcher job (a
+    read needs a running watcher), and for a hosted entry with an id, that connection listed active."""
+    from awareness.consent import WatchAccount, set_watching
+    from awareness.watch_jobs import ensure_watcher_job
+
+    def watch(entry: str):
+        account = WatchAccount.parse(entry)
+        set_watching(account, True)
+        ensure_watcher_job(account)
+        if account.app and account.connection_id and not any(
+                r["connectionId"] == account.connection_id for r in portal_rows):
+            portal_rows.append({"connector": account.app, "connectionId": account.connection_id,
+                                **({"alias": account.account} if account.account else {})})
+        return account
+
+    return watch

@@ -1669,7 +1669,7 @@ The response is the app's own JSON, so run the call once by hand to see its fiel
 rely on them. The call uses the connector account and MCP config of the profile the job belongs to,
 never another profile's. Only read-only tools run, and the exit status tells a broken check from a
 quiet one: see [`hermes connectors call`](../../reference/cli-commands.md#hermes-connectors). Inside
-`execute_code` the same read is `hermes_tools.connector_call(app, tool, account=None, mcp=False, **args)`.
+`execute_code` the same read is `hermes_tools.connector_call(app, tool, account=None, mcp=False, arguments=None, **args)`; pass a tool input named `app`, `tool`, `account`, `mcp` or `arguments` inside the `arguments` dict (a tool input literally named `arguments` is `arguments={"arguments": ...}`). For a hosted app, pick the account with `account`; `connector_alias` is not accepted as a tool input there.
 
 ### Chaining jobs: `context_from`
 

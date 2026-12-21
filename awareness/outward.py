@@ -22,7 +22,7 @@ from awareness.sender_checks import outward_warning
 from awareness.session import AWARENESS_DATA_KEY, AWARENESS_SESSION_ID, carries_awareness_data, open_store
 from tools.registry import tool_error
 
-__all__ = ["ask_before_outward", "in_awareness_chat"]
+__all__ = ["ask_before_outward", "in_awareness_chat", "mark_delegate"]
 
 logger = logging.getLogger(__name__)
 
@@ -59,14 +59,30 @@ def in_awareness_chat() -> bool:
 def _worker_turn_carries_awareness_data() -> bool:
     """A managed worker never opens the canonical database: it asks its own store (the owner's RPC)
     about the one session it serves, whose live tip carries the mark (compression copies it onto every
-    continuation). A delegated subagent inside the worker works for that same session."""
+    continuation, and a delegated subagent's session gets it at spawn: :func:`mark_delegate`). Fails
+    closed: a worker whose store is not bound asks before every outward action."""
     from agent.subagents.worker_ledger import bound_worker_store
 
     store = bound_worker_store()
     if store is None:
-        return False
+        # Not bound to its session yet (or bound in another process): it cannot tell, so it asks.
+        logger.info("awareness: outward check in a worker with no bound store; asking first")
+        return True
     session_id = str(store.scope["session_id"])
     return session_id == AWARENESS_SESSION_ID or bool(store.get_session_model_config_value(session_id, AWARENESS_DATA_KEY))
+
+
+def mark_delegate(model_config: dict) -> None:
+    """A subagent delegated from a chat that carries awareness data works over the same mail: its own
+    session carries the mark too, so the outward check holds in it (a managed worker cannot walk up to
+    the parent's row). If the parent cannot be checked, the child is marked (it asks first)."""
+    try:
+        carries = in_awareness_chat()
+    except Exception:  # health: allow BLE001 -- an unknown parent fails closed: the child asks before acting
+        logger.info("awareness: could not check the delegating chat; the subagent asks first", exc_info=True)
+        carries = True
+    if carries:
+        model_config[AWARENESS_DATA_KEY] = True
 
 
 def ask_before_outward(where: str, tool: str, formatted: str, arguments: Optional[Mapping[str, Any]] = None) -> Optional[str]:

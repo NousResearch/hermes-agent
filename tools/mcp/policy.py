@@ -100,13 +100,22 @@ def read_only_call() -> Generator[None, None, None]:
         _READ_ONLY_CALL.reset(token)
 
 
-def read_only_refusal(server_name: str, tool_name: str, *, trust_only: bool = False) -> Optional[str]:
+def read_only_call_active() -> bool:
+    """Read in the caller's thread: the MCP loop runs ``tools/call`` in its own context."""
+    return _READ_ONLY_CALL.get()
+
+
+def read_only_refusal(server_name: str, tool_name: str, *, trust_only: bool = False, utility: bool = False,
+                      active: Optional[bool] = None) -> Optional[str]:
     """The refusal for a read-only-only call to a tool the server does not mark read-only, else None.
     ``trust_only`` decides from the server's configured trust alone (no session needed), so an untrusted
-    server is refused before the trust gate asks for an approval that cannot make the call read-only."""
-    if not _READ_ONLY_CALL.get():
+    server is refused before the trust gate asks for an approval that cannot make the call read-only.
+    ``utility``: a Hermes-generated utility tool, which has no hint of its own (a native tool of the same
+    name may, but it is not what runs), so it is always refused. ``active`` overrides the ContextVar for
+    a check made on the MCP loop, where it is not set."""
+    if not (_READ_ONLY_CALL.get() if active is None else active):
         return None
-    allowed = (not _untrusted(server_name) if trust_only
+    allowed = (False if utility else not _untrusted(server_name) if trust_only
                else classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY)
     if allowed:
         return None

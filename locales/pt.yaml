@@ -2504,6 +2504,7 @@ cli:
     failed: "Falha no redirecionamento: {error}"
     queued: "⏩ Redirecionamento enfileirado — chega após a próxima chamada de ferramenta: {preview}"
     rejected_empty: "Redirecionamento rejeitado (conteúdo vazio)."
+    unconfirmed: "Não foi possível confirmar a entrega da correção; ela não foi reenviada para evitar duplicatas. Pressione Seta para cima para recuperar seu texto, se necessário."
     no_agent_queued: "Nenhum agente em execução; enfileirado como próximo turno: {preview}"
   title:
     session_id: "ID da sessão: {session_id}"

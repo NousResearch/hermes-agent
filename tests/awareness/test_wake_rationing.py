@@ -329,3 +329,31 @@ def test_the_cap_is_named_only_once_it_held_something_back(capsys):
     digest = render_plain(DigestInput(items=held, broken=(), proposals=()))
     assert digest.count("Daily limit reached: Hermes saved 3 more for your digest.") == 1
     assert "held back" not in digest
+
+
+def test_a_completed_triage_is_recorded_after_the_call_with_the_model_that_answered(monkeypatch):
+    """``triage`` is reserved before the call; ``triage_done`` is written after it, per account, with
+    the verdicts the model actually gave (a partial answer counts only those; a failure 0) and the model
+    that answered (never the configured one; "" when the call failed)."""
+    from awareness.pipeline import EVENT_TRIAGE_DONE, run_awareness_tick
+    from awareness.consent import WatchAccount, set_watching
+
+    set_watching(WatchAccount.parse("gmail"), True)
+    reply = _reply(["digest"])  # answers item 0 of 2
+    reply.model = "google/gemini-3.6-flash"
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", lambda task, **kw: reply)
+    commit_tick("gmail", [Change(app="gmail", item_id=f"m{i}", kind="email", summary={"subject": "fyi"})
+                          for i in range(2)], "1")
+    later = datetime.now(UTC) + timedelta(minutes=15)
+    run_awareness_tick(now=later)
+    done = [e for e in queue.events_since("1970-01-01T00:00:00+00:00") if e["kind"] == EVENT_TRIAGE_DONE]
+    assert [(e["account"], e["items"], e["model"]) for e in done] == [("gmail", 1, "google/gemini-3.6-flash")]
+
+    def fail(task, **kw):
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", fail)
+    commit_tick("gmail", [Change(app="gmail", item_id="m9", kind="email", summary={"subject": "fyi"})], "2")
+    run_awareness_tick(now=later + timedelta(minutes=30))
+    done = [e for e in queue.events_since("1970-01-01T00:00:00+00:00") if e["kind"] == EVENT_TRIAGE_DONE]
+    assert [(e["items"], e["model"]) for e in done][-1] == (0, "")

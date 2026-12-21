@@ -40,7 +40,7 @@ def owner_for_home(home):
     return None
 
 
-async def _admit_local_delivery(authority, chat_id, text, metadata):
+async def _admit_local_delivery(authority, chat_id, text, metadata, request_id=None):
     from gateway.config import Platform
     from gateway.session_authorities import owner_scope
     from gateway.session_automation import admit_route_wake
@@ -59,15 +59,17 @@ async def _admit_local_delivery(authority, chat_id, text, metadata):
         # conversation's own turn there.
         adapter = (local_adapter_map(authority)[Platform.LOCAL] if source.platform == Platform.LOCAL
                    else authority.runner._adapter_for_source(source))
-        return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)
+        return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata, request_id=request_id)
 
 
-def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, as_bot=False):
+def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, as_bot=False, request_id=None):
     """Admit a cron result into local chat *chat_id*'s FIFO; at the head it is written into the chat's
     history as a note, never a turn (``session_completion_notes``); *as_bot* writes it as the profile's
     own (``assistant``) message, never a turn even when the note would otherwise wake one. A local chat
     has no push transport (``LocalSessionAdapter.send`` only acknowledges a turn's own output), so only
-    the owner in this process can deliver. Called off the owner loop; None once admitted, else the error."""
+    the owner in this process can deliver. Called off the owner loop; None once admitted, else the error.
+    *request_id*: the producer's own stable id (``route_wake_identity``), so a retry of an admission that
+    landed but was not confirmed replays it rather than queueing the text twice."""
     owner = owner_for_home(home)
     if owner is None:
         return f"local chat {chat_id}: no gateway in this process owns its session"
@@ -76,7 +78,7 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, as_bot=False
                 **({'completion_posts_as_bot': True} if as_bot else {})}
     try:
         admitted = asyncio.run_coroutine_threadsafe(
-            _admit_local_delivery(authority, chat_id, text, metadata), loop).result(timeout=60)
+            _admit_local_delivery(authority, chat_id, text, metadata, request_id), loop).result(timeout=60)
     except (AuthorityRefusal, KeyError, TimeoutError) as exc:  # unknown chat, refused admission, stalled owner
         return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
     return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
@@ -90,13 +92,17 @@ async def _canonical_bot_chat_tip(authority):
     admitted first, so the post queued behind it (the FIFO) lands after the bot introduced itself.
     '' when the door minted nothing and no chat holds the title."""
     from bots.roster_probe import BOT_INTRO_PROMPT
-    from gateway.session_bot import _create_bot_chat
+    from gateway.session_bot import _create_bot_chat, displaceable_bot_chat
     from gateway.session_contract import Submission
     store = authority_persistence(authority)
+    actor = _actor(authority, None)
     row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
-    if row is None:
-        actor = _actor(authority, None)
-        ref = await _create_bot_chat(authority, actor, hidden=True)
+    # A title held by a conversation no delivery can adopt (an API row, a messaging row, unkept local
+    # history) is moved aside and a fresh hidden Bot Chat minted, as ``session_bot._target`` does:
+    # otherwise every post would be refused by that row for good.
+    displaced = None if row is None else await asyncio.to_thread(displaceable_bot_chat, authority, row, actor.subject)
+    if row is None or displaced is not None:
+        ref = await _create_bot_chat(authority, actor, displace=displaced, hidden=True)
         if ref is not None:
             await authority.submit(actor, Submission(request_id=f'bot-chat-intro:{ref.session_id}', ref=ref,
                                                      payload={'text': BOT_INTRO_PROMPT}, intent='queue'))
@@ -107,7 +113,7 @@ async def _canonical_bot_chat_tip(authority):
     return await asyncio.to_thread(store.lineage.tip, row.session_id) or row.session_id
 
 
-def post_to_bot_chat(home, text):
+def post_to_bot_chat(home, text, request_id=None):
     """Post *text* as the profile's own message into its canonical Bot Chat, created on first need:
     ``(error, chat_id)``, error None once admitted. A note at the FIFO head, never a turn
     (``deliver_to_local_chat``'s *as_bot*). Only the owner in this process can do it."""
@@ -121,7 +127,7 @@ def post_to_bot_chat(home, text):
         return f'the Bot Chat could not be opened: {exc!r}', ''
     if not chat_id:
         return 'the Bot Chat could not be created', ''
-    return deliver_to_local_chat(home, chat_id, text, as_bot=True), chat_id
+    return deliver_to_local_chat(home, chat_id, text, as_bot=True, request_id=request_id), chat_id
 
 
 def current_execution():

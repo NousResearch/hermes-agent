@@ -4,7 +4,6 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { blurComposerInput } from '@/app/chat/composer/focus'
-import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { AGENTS_ROUTE } from '@/app/routes'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -33,13 +32,13 @@ import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview
 import { $sessionControlBySession, refreshSessionControl } from '@/store/session-control'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { usePortalShell } from '@/store/shell-variant'
-import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 import { $retainedTodosBySession } from '@/store/todos'
 import { openSessionInNewWindow } from '@/store/windows'
 
 import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
 import { buildVisibleGroups, useDurableStatusItems, useStatusBinding } from './durable-status'
+import { GoalDialogsHost, useGoalDialogOwner } from './goal-dialogs'
 import { PreviewStatusRow } from './preview-row'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
@@ -142,13 +141,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, displaySessionId)
-
-  const surfaceId = useComposerSurfaceId()
-  const scrollSessionId = sessionId ?? surfaceId
-
-  const scrolledUp = useStoreSelector($threadScrolledUpBySession, map =>
-    Boolean(scrollSessionId && map[scrollSessionId])
-  )
+  const goalOwnerKey = useGoalDialogOwner(binding.goalStoredId, actionSessionId, binding.ownerRouteKey).ownerKey
 
   const billing = useStore($billingBlock)
   const freeTierStatus = useStore($freeTierStatus)
@@ -262,6 +255,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
           displaySessionId={displaySessionId}
           entry={controlEntry}
           onSubmit={onSubmit}
+          ownerKey={goalOwnerKey}
           sessionBusy={busy}
           sessionId={actionSessionId}
         />
@@ -372,19 +366,21 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // so the dock's own measurement (--composer-measured-height) already covers
   // it and the thread clears both with one number.
   return (
-    <StatusTray
-      outputs={previewRows.length > 0}
-      scrolledUp={scrolledUp}
-      sections={sections}
-      sessionId={displaySessionId}
-    />
+    <>
+      {/* Above the transient goal card: its dialogs stay open while the runtime is unbound. */}
+      <GoalDialogsHost
+        ownerRouteKey={binding.ownerRouteKey}
+        runtimeId={actionSessionId}
+        storedSessionId={binding.goalStoredId}
+      />
+      <StatusTray outputs={previewRows.length > 0} sections={sections} sessionId={displaySessionId} />
+    </>
   )
 }
 
 interface StatusTrayProps {
   /** Whether an agent output is among the rows: only that earns the grow and fold. */
   outputs: boolean
-  scrolledUp: boolean
   sections: { key: string; node: ReactNode }[]
   sessionId: null | string
 }
@@ -415,7 +411,7 @@ function useInstantExitEpoch(present: boolean, animate: boolean): number {
  * present in, so dismissing the last output folds it. Keyed by session: a chat switch is
  * navigation, which never animates, so the tray of the chat you land on is simply there.
  */
-function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProps) {
+function StatusTray({ outputs, sections, sessionId }: StatusTrayProps) {
   const portal = usePortalShell()
   const motionOff = useAnimationsDisabled()
   const animate = portal && !motionOff && outputs
@@ -434,7 +430,7 @@ function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProp
           key="tray"
           onPointerDownCapture={() => blurComposerInput()}
         >
-          <StatusTrayCard scrolledUp={scrolledUp} sections={sections} />
+          <StatusTrayCard sections={sections} />
         </motion.div>
       )}
     </AnimatePresence>
@@ -449,13 +445,7 @@ function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProp
  * visible top border (which sits at a higher z) is the single shared seam, so
  * the two read as one fused capsule.
  */
-function StatusTrayCard({
-  scrolledUp,
-  sections
-}: {
-  scrolledUp: boolean
-  sections: { key: string; node: ReactNode }[]
-}) {
+function StatusTrayCard({ sections }: { sections: { key: string; node: ReactNode }[] }) {
   return (
     <div
       className={cn(
@@ -466,15 +456,7 @@ function StatusTrayCard({
       )}
     >
       <div className="min-h-0 overflow-y-auto overscroll-y-contain" data-slot="status-stack-scroll">
-        <div
-          className={cn(
-            'transition-opacity duration-200 ease-out',
-            scrolledUp
-              ? 'opacity-30 group-hover/composer-dock:opacity-100 group-focus-within/composer-dock:opacity-100'
-              : 'opacity-100'
-          )}
-          data-slot="status-stack-content"
-        >
+        <div className="transition-opacity duration-200 ease-out" data-slot="status-stack-content">
           {sections.map(section => (
             <div data-slot="status-stack-section" key={section.key}>
               {section.node}

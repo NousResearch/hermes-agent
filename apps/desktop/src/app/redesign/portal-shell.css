@@ -1359,6 +1359,14 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   user-select: none;
 }
 
+/* Compact Simple chat: the band is the same 48px navigation row every page opens with, its one
+   44px menu target centred (2px over and under), the identity chip beside it (HADESK-999). */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
+    padding-block: 0.125rem;
+  }
+}
+
 /* Only the Simple chat zone sitting on the window's top edge drags; a sheet scrim or a split below
    it must not move the window through the band. */
 :root[data-shell='portal']:not([data-portal-sheet])

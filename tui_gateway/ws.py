@@ -461,6 +461,8 @@ def _authority_connection(ws: Any, transport: WSTransport, auth_identity: dict |
         getattr(getattr(ws, 'app', None), 'state', None), 'session_authority', None)
     if authority is None:
         return None
+    from tui_gateway.methods_provider_auth import register_session_authority
+    register_session_authority(authority)
     from gateway.session_controls import AuthorityConnection
     return AuthorityConnection(authority, transport, auth_identity or {}, operator=operator)
 

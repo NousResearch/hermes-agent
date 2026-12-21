@@ -43,7 +43,7 @@ class _Listener:
         site = aiohttp.web.TCPSite(runner, host="0.0.0.0", port=self.port)
         try:
             await site.start()
-        except Exception as exc:
+        except OSError as exc:  # port in use / not permitted
             logger.error("Mattermost: approval actions endpoint failed to bind port %s: %s", self.port, exc)
             await runner.cleanup()
             return False
@@ -79,7 +79,7 @@ class _Listener:
             return aiohttp.web.json_response({}, status=404)
         try:
             payload = await request.json()
-        except Exception:
+        except ValueError:  # malformed JSON / undecodable body (JSONDecodeError, UnicodeDecodeError)
             return aiohttp.web.json_response({}, status=400)
         adapter = self.pick(secret, payload)
         if adapter is None:

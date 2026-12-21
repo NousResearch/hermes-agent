@@ -284,7 +284,7 @@ class MattermostAdapter(BasePlatformAdapter):
         import aiohttp.web
         try:
             payload = await request.json()
-        except Exception:
+        except ValueError:  # malformed JSON / undecodable body (JSONDecodeError, UnicodeDecodeError)
             return aiohttp.web.json_response({}, status=400)
         return await self._handle_approval_payload(payload)
 
@@ -317,9 +317,9 @@ class MattermostAdapter(BasePlatformAdapter):
                     count = resolve_gateway_approval_card(session_key, choice, request_id,
                                                           actor_id=fields["user_id"], extra=extra,
                                                           admitted=admitted)
-                except Exception as exc:
+                except Exception as exc:  # boundary: a failed resolve must still answer the press
                     logger.error("Mattermost: resolve_gateway_approval_card failed for session %s: %s",
-                                 session_key, exc)
+                                 session_key, exc, exc_info=True)
                     count = 0
                 if count > 0:
                     self._mark_approval_card_resolved(fields.get("post_id") or "")
@@ -361,8 +361,9 @@ class MattermostAdapter(BasePlatformAdapter):
         try:
             if not self._card_request_pending(card):
                 return  # this card's request settled elsewhere (text /approve, another surface)
-        except Exception:
-            pass  # fail loud: still send the nudge rather than silently skip
+        except Exception:  # boundary: fail loud, still send the nudge rather than silently skip
+            logger.warning("Mattermost: approval card pending-check failed; escalating anyway",
+                           exc_info=True)
         import aiohttp
         server = (_get_scoped_secret("NTFY_SERVER_URL", "") or "https://ntfy.sh").rstrip("/")
         topic = _get_scoped_secret("NTFY_PUBLISH_TOPIC", "") or _get_scoped_secret("NTFY_TOPIC", "")
@@ -387,8 +388,8 @@ class MattermostAdapter(BasePlatformAdapter):
                     logger.error("Mattermost: approval escalation ntfy publish → %s", resp.status)
                 else:
                     logger.info("Mattermost: approval escalation sent to ntfy topic %s", topic)
-        except Exception as exc:
-            logger.error("Mattermost: approval escalation ntfy publish failed: %s", exc)
+        except Exception as exc:  # boundary: a failed nudge must never break the approval flow
+            logger.error("Mattermost: approval escalation ntfy publish failed: %s", exc, exc_info=True)
 
     async def _expire_approval_card(self, card: dict[str, Any], timeout_s: float) -> None:
         """When the window lapses unanswered, patch the card so no zombie buttons remain."""
@@ -404,8 +405,9 @@ class MattermostAdapter(BasePlatformAdapter):
                 # Never stamp "timed out / NOT run" on a request that was in fact answered.
                 self._retire_settled_card(card, "resolved")
                 return
-        except Exception:
-            pass  # cannot tell: fall through to the timeout patch, which removes the zombie buttons
+        except Exception:  # boundary: cannot tell, so fall through to the timeout patch (removes zombie buttons)
+            logger.warning("Mattermost: approval card pending-check failed at expiry; expiring the card",
+                           exc_info=True)
         card["resolved"] = True
         from gateway.platforms.base_exec_approval import format_approval_timed_out_notice
         notice = format_approval_timed_out_notice(int(timeout_s))

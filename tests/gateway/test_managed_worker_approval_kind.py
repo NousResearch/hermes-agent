@@ -22,3 +22,69 @@ def test_schedule_kind_crosses_the_worker_frame():
     assert _prompt_frame(authority, SimpleNamespace(session_id="s"), {"generation": 1},
                          SimpleNamespace(respond=None), sent[0])
     assert registered[0]["kind"] == "schedule"
+
+
+import threading
+
+import pytest
+
+from agent.managed_worker import UNWATCHED_WITHDRAW
+from gateway.config import Platform
+
+_BOT_ROW = {"generation": 1, "request_id": "r-bot", "payload": {"text": "hi", "local_automation_v1": {"kind": "bot"}}}
+_VIEWER_ROW = {"generation": 1, "request_id": "r-me", "payload": {"text": "I fly Thursday"}}
+
+
+def _owner(platform=Platform.LOCAL, approvers=()):
+    registered, controls = [], []
+    subscribers = {f"c{i}": SimpleNamespace(capabilities=caps) for i, caps in enumerate(approvers)}
+    live = SimpleNamespace(controls=SimpleNamespace(remote_responders={}, pending={}), route="r",
+                           source=SimpleNamespace(platform=platform), subscribers=subscribers,
+                           event_stream=SimpleNamespace(lock=threading.Lock()))
+    authority = SimpleNamespace(sessions={"s": live}, register_approval=lambda sid, gen, route, data: registered.append(data))
+    worker = SimpleNamespace(respond=lambda *a: None, control=controls.append)
+    return authority, live, worker, registered, controls
+
+
+def _frame(kind="schedule"):
+    return {"type": "approval", "data": {"request_id": "p1", "command": "<cronjob_manage>", "description": "Pack",
+                                         "kind": kind}}
+
+
+def test_an_unwatched_workers_job_card_is_withdrawn_by_the_owner_at_receipt():
+    """Review gap on e1e6ee1f: a worker cannot see admission, so a teammate-bot turn's job card parked for the
+    approval timeout. The owner withdraws it at once: never an allow, never a user deny, never a card."""
+    authority, live, worker, registered, controls = _owner()
+    assert _prompt_frame(authority, SimpleNamespace(session_id="s"), _BOT_ROW, worker, _frame())
+    assert registered == [] and live.controls.remote_responders == {}
+    assert controls == [{"type": "approval", "prompt_id": "p1", "value": UNWATCHED_WITHDRAW}]
+
+
+@pytest.mark.parametrize("row, platform, approvers, kind", [
+    (_VIEWER_ROW, Platform.LOCAL, (), "schedule"),                       # the viewer sent it: they are there
+    (_BOT_ROW, Platform.LOCAL, ({"session:approve"},), "schedule"),        # someone attached can answer
+    (_BOT_ROW, Platform.TELEGRAM, (), "schedule"),                       # a messaging chat: its own rules
+    (_BOT_ROW, Platform.LOCAL, (), "command"),                           # not a job card: unchanged
+])
+def test_a_watched_or_non_job_card_still_reaches_the_owner(row, platform, approvers, kind):
+    authority, live, worker, registered, controls = _owner(platform, approvers)
+    assert _prompt_frame(authority, SimpleNamespace(session_id="s"), row, worker, _frame(kind))
+    assert controls == [] and len(registered) == 1 and "p1" in live.controls.remote_responders
+
+
+def test_the_worker_settles_a_withdrawn_card_as_nobody_answered(monkeypatch):
+    """The worker side of the withdrawal: the gate entry is cancelled (no allow, no deny by the user)."""
+    from approval import gate
+    from agent.managed_worker import WorkerControls
+    seen = []
+    monkeypatch.setattr(gate, "withdraw_gateway_approval", lambda route, pid, cause: seen.append((route, pid, cause)) or 1)
+    monkeypatch.setattr(gate, "resolve_gateway_approval", lambda *a, **k: pytest.fail("a withdrawal is no answer"))
+    controls = WorkerControls.__new__(WorkerControls)
+    controls.route = "agent:main:local:dm:x"
+    import io
+    from agent.managed_worker import encode_frame
+    stream = io.BytesIO(encode_frame({"type": "approval", "prompt_id": "p1", "value": UNWATCHED_WITHDRAW})
+                        + encode_frame({"type": "finish"}))
+    controls.finish = threading.Event()
+    controls._read_controls(stream)
+    assert seen == [("agent:main:local:dm:x", "p1", "nobody is in this chat to answer it")]

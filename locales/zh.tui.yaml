@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ 选择 · 空格/1-{0} 切换任务
 prompt.approval.schedule.batchNone: "未选任何任务 · 允许将以拒绝回复"
 prompt.approval.schedule.batchTitle: "⏰ 要安排这些任务吗？"
 prompt.approval.schedule.editTitle: "⏰ 要修改这个任务吗？"
+prompt.approval.schedule.jobsAbove: "  ↑ 上方还有 {0} 项任务"
+prompt.approval.schedule.jobsBelow: "  ↓ 下方还有 {0} 项任务"
 prompt.approval.schedule.once: "允许"
 prompt.approval.schedule.session: "在此对话中允许"
 prompt.approval.schedule.title: "⏰ 要安排这个任务吗？"

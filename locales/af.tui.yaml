@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ kies · Spasie/1-{0} wissel taak ·
 prompt.approval.schedule.batchNone: "geen taak gekies nie · toelaat antwoord Weier"
 prompt.approval.schedule.batchTitle: "⏰ Skeduleer hierdie take?"
 prompt.approval.schedule.editTitle: "⏰ Verander hierdie taak?"
+prompt.approval.schedule.jobsAbove: "  ↑ nog {0} take bo"
+prompt.approval.schedule.jobsBelow: "  ↓ nog {0} take onder"
 prompt.approval.schedule.once: "Laat toe"
 prompt.approval.schedule.session: "Laat toe vir hierdie gesprek"
 prompt.approval.schedule.title: "⏰ Skeduleer hierdie taak?"

@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ вибір · Пробіл/1-{0} п
 prompt.approval.schedule.batchNone: "жодного завдання не вибрано · дозвіл буде відмовою"
 prompt.approval.schedule.batchTitle: "⏰ Запланувати ці завдання?"
 prompt.approval.schedule.editTitle: "⏰ Змінити це завдання?"
+prompt.approval.schedule.jobsAbove: "  ↑ ще завдань вище: {0}"
+prompt.approval.schedule.jobsBelow: "  ↓ ще завдань нижче: {0}"
 prompt.approval.schedule.once: "Дозволити"
 prompt.approval.schedule.session: "Дозволити в цьому чаті"
 prompt.approval.schedule.title: "⏰ Запланувати це завдання?"

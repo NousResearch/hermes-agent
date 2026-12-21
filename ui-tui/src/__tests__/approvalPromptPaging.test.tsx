@@ -6,7 +6,7 @@ import React from 'react'
 import stripAnsi from 'strip-ansi'
 import { describe, expect, it, vi } from 'vitest'
 
-import { ApprovalPrompt } from '../components/prompts.js'
+import { ApprovalPrompt, batchApprovalLayout } from '../components/prompts.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 class FakeInput extends EventEmitter {
@@ -205,6 +205,99 @@ describe('ApprovalPrompt batched schedule card', () => {
     }
 
     expect(onChoice).toHaveBeenCalledWith('deny')
+    instance.unmount()
+    instance.cleanup()
+  })
+})
+
+
+describe('ApprovalPrompt batched card on a short terminal', () => {
+  const jobs = Array.from({ length: 12 }, (_, i) => ({
+    index: i + 1,
+    name: `job ${i + 1}`,
+    summary: `"job ${i + 1}" (daily 0${i % 9}:00 PST): ${'remind the user about the trip details '.repeat(4)}end-of-job-${i + 1}`
+  }))
+
+  it('keeps every choice on screen and the cursor row inside the job window', () => {
+    for (const rows of [14, 18, 24]) {
+      for (const cursor of [0, 5, 11, 12, 15]) {
+        const fit = batchApprovalLayout(rows, jobs.length, 4, cursor)
+        const fixed = 6 + 4 + 1
+
+        expect(fit.bodyLines).toBeGreaterThanOrEqual(1)
+        expect(fit.jobEnd - fit.jobStart).toBeGreaterThanOrEqual(1)
+
+        if (cursor < jobs.length) {
+          expect(cursor).toBeGreaterThanOrEqual(fit.jobStart)
+          expect(cursor).toBeLessThan(fit.jobEnd)
+        }
+
+        // what is drawn: fixed chrome + window + markers + body + pager <= the rows the app leaves
+        const drawn = fixed + (fit.jobEnd - fit.jobStart) + 2 + fit.bodyLines + 1
+        expect(drawn).toBeLessThanOrEqual(Math.max(rows - 4, fixed + 4) + 1)
+      }
+    }
+
+    expect(batchApprovalLayout(60, 3, 4, 3)).toEqual({ bodyLines: 10, jobEnd: 3, jobStart: 0 })
+  })
+
+  it('scrolls the jobs, shows the selected job in full, and never drops Allow or Deny', async () => {
+    const onChoice = vi.fn()
+    const stdin = new FakeInput()
+    const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 16 })
+    const frames: string[] = []
+    stdout.on('data', chunk => frames.push(chunk.toString()))
+    const description = ['Schedule these 12 jobs:', ...jobs.map(j => `${j.index}. ${j.summary}`)].join('\n')
+
+    const instance = renderSync(
+      <ApprovalPrompt
+        cols={80}
+        onChoice={onChoice}
+        onTell={vi.fn()}
+        req={{ command: '<cronjob_manage>', description, jobs, kind: 'schedule', requestId: 'r1' }}
+        t={DEFAULT_THEME}
+      />,
+      { patchConsole: false, stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream }
+    )
+
+    await settle()
+    let card = stripAnsi(frames.join(''))
+
+    for (const label of ['Allow', 'Allow for this chat', 'Always allow new jobs', 'Deny']) {
+      expect(card).toContain(label)
+    }
+
+    expect(card).toMatch(/more jobs? above/)
+    expect(card).toContain('[x] 12. job 12')
+
+    frames.length = 0
+    stdin.send('\u001b[A') // up from the choices onto job 12: the body is now its own text
+    await settle()
+    expect(stripAnsi(frames.join(''))).toContain('"job 12" (daily')
+
+    let seen = ''
+
+    for (let i = 0; i < 12 && !seen.includes('end-of-job-12'); i++) {
+      frames.length = 0
+      stdin.send('v') // `v` pages the selected job's text: every word of it is reachable at this height
+      await settle()
+      seen = stripAnsi(frames.join(''))
+    }
+
+    expect(seen).toContain('end-of-job-12')
+
+    frames.length = 0
+
+    for (let i = 0; i < 11; i++) {
+      stdin.send('\u001b[A') // on up to job 1, which scrolls the window back to the top
+    }
+
+    await settle(60)
+    card = stripAnsi(frames.join(''))
+    expect(card).toContain('[x] 1. job 1')
+    expect(card).toMatch(/more jobs? below/)
+    expect(card).toContain('Deny')
+    expect(onChoice).not.toHaveBeenCalled()
     instance.unmount()
     instance.cleanup()
   })

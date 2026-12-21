@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ wählen · Leertaste/1-{0} Job umsc
 prompt.approval.schedule.batchNone: "kein Job ausgewählt · Erlauben wird als Ablehnen gesendet"
 prompt.approval.schedule.batchTitle: "⏰ Diese Jobs planen?"
 prompt.approval.schedule.editTitle: "⏰ Diesen Job ändern?"
+prompt.approval.schedule.jobsAbove: "  ↑ {0} weitere Jobs oben"
+prompt.approval.schedule.jobsBelow: "  ↓ {0} weitere Jobs unten"
 prompt.approval.schedule.once: "Erlauben"
 prompt.approval.schedule.session: "Für diesen Chat erlauben"
 prompt.approval.schedule.title: "⏰ Diesen Job planen?"

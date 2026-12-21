@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ 選択 · Space/1-{0} ジョブを�
 prompt.approval.schedule.batchNone: "ジョブが選択されていません · 許可は拒否として送信されます"
 prompt.approval.schedule.batchTitle: "⏰ これらのジョブをスケジュールしますか？"
 prompt.approval.schedule.editTitle: "⏰ このジョブを変更しますか？"
+prompt.approval.schedule.jobsAbove: "  ↑ 上にあと {0} 件のジョブ"
+prompt.approval.schedule.jobsBelow: "  ↓ 下にあと {0} 件のジョブ"
 prompt.approval.schedule.once: "許可"
 prompt.approval.schedule.session: "このチャットで許可"
 prompt.approval.schedule.title: "⏰ このジョブをスケジュールしますか？"

@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ választás · Szóköz/1-{0} felad
 prompt.approval.schedule.batchNone: "nincs kiválasztott feladat · az engedélyezés elutasításként megy"
 prompt.approval.schedule.batchTitle: "⏰ Ütemezed ezeket a feladatokat?"
 prompt.approval.schedule.editTitle: "⏰ Módosítod ezt a feladatot?"
+prompt.approval.schedule.jobsAbove: "  ↑ még {0} feladat fent"
+prompt.approval.schedule.jobsBelow: "  ↓ még {0} feladat lent"
 prompt.approval.schedule.once: "Engedélyezés"
 prompt.approval.schedule.session: "Engedélyezés ebben a csevegésben"
 prompt.approval.schedule.title: "⏰ Ütemezed ezt a feladatot?"

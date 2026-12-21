@@ -1,4 +1,4 @@
-import { Box, Text, useInput, wrapAnsi } from '@hermes/ink'
+import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
 import { useEffect, useState } from 'react'
 
 import { messages } from '../i18n/runtime.js'
@@ -202,6 +202,74 @@ export function batchApprovalAction(
   return { kind: 'noop' }
 }
 
+/** Rows the app keeps outside a prompt (status bar, composer edge). */
+const APPROVAL_OUTSIDE_ROWS = 4
+
+/**
+ * How a batched card fits `rows` terminal rows: a window of job rows that keeps the cursor on screen
+ * (`jobStart..jobEnd`, with "more" markers when it scrolls) and the body page size. The title, the
+ * count line, every choice and the hint always render, so a short terminal never hides Allow/Deny;
+ * whatever is cut stays reachable (↑/↓ scrolls the jobs, `v` pages the text).
+ */
+export function batchApprovalLayout(rows: number, jobCount: number, optCount: number, cursor: number, hintRows = 1) {
+  // border 2 + title 1 + count line 1 + job margin 1 + blank 1 + every choice + the hint
+  const fixed = 6 + optCount + hintRows
+  // What is left holds the body (>= 1 line + its pager line), the job rows and their "more" markers.
+  const room = Math.max(4, rows - APPROVAL_OUTSIDE_ROWS - fixed)
+  const scrolls = jobCount + 2 > room
+  const window = scrolls ? Math.max(1, room - 4) : jobCount
+  const bodyLines = Math.max(1, Math.min(CMD_PREVIEW_LINES, room - window - (scrolls ? 2 : 0) - 1))
+  const centered = cursor < jobCount ? cursor - Math.floor((window - 1) / 2) : jobCount - window
+  const jobStart = Math.max(0, Math.min(jobCount - window, centered))
+
+  return { bodyLines, jobEnd: jobStart + window, jobStart }
+}
+
+/** A batched card's job rows: the window `fit` keeps on screen, its "more" markers and the count line. */
+function BatchJobRows({ fit, jobs, kept, sel, t }: {
+  fit: ReturnType<typeof batchApprovalLayout>
+  jobs: NonNullable<ApprovalReq['jobs']>
+  kept: ReadonlySet<number>
+  sel: number
+  t: Theme
+}) {
+  const T = useT()
+
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      {fit.jobStart > 0 ? <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsAbove(fit.jobStart)}</Text> : null}
+      {jobs.slice(fit.jobStart, fit.jobEnd).map((job, offset) => {
+        const i = fit.jobStart + offset
+
+        return (
+          <Text key={job.index} wrap="truncate-end">
+            <Text color={t.color.text} {...chipRowProps(t, sel === i)}>
+              {sel === i ? '▸ ' : '  '}
+              {kept.has(job.index) ? '[x]' : '[ ]'} {i + 1}. {job.name || job.summary}
+            </Text>
+          </Text>
+        )
+      })}
+      {fit.jobEnd < jobs.length ? (
+        <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsBelow(jobs.length - fit.jobEnd)}</Text>
+      ) : null}
+      <Text color={kept.size ? t.color.muted : t.color.warn}>
+        {kept.size ? T.prompt.approval.schedule.batchCount(kept.size, jobs.length) : T.prompt.approval.schedule.batchNone}
+      </Text>
+    </Box>
+  )
+}
+
+function approvalHint(T: ReturnType<typeof useT>, telling: boolean, jobCount: number, optCount: number) {
+  if (telling) {
+    return T.prompt.approval.tellHint
+  }
+
+  return jobCount
+    ? T.prompt.approval.schedule.batchHint(Math.min(9, jobCount))
+    : `↑/↓ select · Enter confirm · 1-${optCount} quick pick · Esc/Ctrl+C deny`
+}
+
 export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: ApprovalPromptProps) {
   const T = useT()
   const jobs = req.jobs ?? []
@@ -212,6 +280,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
   const [instruction, setInstruction] = useState('')
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(jobs.map(j => j.index)))
   const opts = approvalRows(req)
+  const termRows = useStdout().stdout?.rows ?? 24
 
   useEffect(() => {
     setPage(0)
@@ -263,6 +332,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
       choose(action.choice)
     } else if (action.kind === 'move') {
       setSel(s => s + action.delta)
+      setPage(0) // a job's own text starts at its top
     } else if (action.kind === 'page') {
       setPage(p => p + 1)
     }
@@ -274,12 +344,21 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
   const innerWidth = Math.max(20, cols - 8)
 
   const card = approvalCard(req)
+  const hint = approvalHint(T, telling, jobs.length, opts.length)
 
-  const rawLines = card.body
+  const fit = jobs.length
+    ? batchApprovalLayout(termRows, jobs.length, opts.length, sel, Math.ceil(hint.length / Math.max(1, cols - 4)))
+    : null
+
+  // On a job row the body is that job's whole text (the row itself is cut to one line); elsewhere the card's.
+  const selectedJob = sel < jobs.length ? jobs[sel] : undefined
+  const bodyText = selectedJob ? `${sel + 1}. ${selectedJob.summary || selectedJob.name}` : card.body
+
+  const rawLines = bodyText
     .split('\n')
     .flatMap(line => wrapAnsi(line, innerWidth, { hard: true, trim: false }).split('\n'))
 
-  const { end, pages, start } = commandPage(rawLines.length, page)
+  const { end, pages, start } = commandPage(rawLines.length, page, fit?.bodyLines ?? CMD_PREVIEW_LINES)
   const shown = rawLines.slice(start, end)
   const pager = end < rawLines.length ? T.prompt.approval.pageMore : T.prompt.approval.pageEnd
 
@@ -307,23 +386,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
         </Box>
       ) : null}
 
-      {jobs.length ? (
-        <Box flexDirection="column" marginTop={1}>
-          {jobs.map((job, i) => (
-            <Text key={job.index} wrap="truncate-end">
-              <Text color={t.color.text} {...chipRowProps(t, sel === i)}>
-                {sel === i ? '▸ ' : '  '}
-                {kept.has(job.index) ? '[x]' : '[ ]'} {i + 1}. {job.name || job.summary}
-              </Text>
-            </Text>
-          ))}
-          <Text color={kept.size ? t.color.muted : t.color.warn}>
-            {kept.size
-              ? T.prompt.approval.schedule.batchCount(kept.size, jobs.length)
-              : T.prompt.approval.schedule.batchNone}
-          </Text>
-        </Box>
-      ) : null}
+      {fit ? <BatchJobRows fit={fit} jobs={jobs} kept={kept} sel={sel} t={t} /> : null}
 
       <Text />
 
@@ -350,13 +413,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
         </Box>
       ) : null}
 
-      <Text color={t.color.muted}>
-        {telling
-          ? T.prompt.approval.tellHint
-          : jobs.length
-            ? T.prompt.approval.schedule.batchHint(Math.min(9, jobs.length))
-            : `↑/↓ select · Enter confirm · 1-${opts.length} quick pick · Esc/Ctrl+C deny`}
-      </Text>
+      <Text color={t.color.muted}>{hint}</Text>
     </Box>
   )
 }

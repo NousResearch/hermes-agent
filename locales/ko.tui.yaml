@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ 선택 · Space/1-{0} 작업 전환
 prompt.approval.schedule.batchNone: "선택된 작업 없음 · 허용은 거부로 응답됩니다"
 prompt.approval.schedule.batchTitle: "⏰ 이 작업들을 예약할까요?"
 prompt.approval.schedule.editTitle: "⏰ 이 작업을 변경할까요?"
+prompt.approval.schedule.jobsAbove: "  ↑ 위에 작업 {0}개 더"
+prompt.approval.schedule.jobsBelow: "  ↓ 아래에 작업 {0}개 더"
 prompt.approval.schedule.once: "허용"
 prompt.approval.schedule.session: "이 채팅에서 허용"
 prompt.approval.schedule.title: "⏰ 이 작업을 예약할까요?"

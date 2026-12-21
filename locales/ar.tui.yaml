@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ اختيار · مسافة/1-{0} ت
 prompt.approval.schedule.batchNone: "لم تُختر أي مهمة · السماح يُرسل رفضًا"
 prompt.approval.schedule.batchTitle: "⏰ جدولة هذه المهام؟"
 prompt.approval.schedule.editTitle: "⏰ تعديل هذه المهمة؟"
+prompt.approval.schedule.jobsAbove: "  ↑ {0} مهام أخرى أعلاه"
+prompt.approval.schedule.jobsBelow: "  ↓ {0} مهام أخرى أدناه"
 prompt.approval.schedule.once: "سماح"
 prompt.approval.schedule.session: "السماح لهذه المحادثة"
 prompt.approval.schedule.title: "⏰ جدولة هذه المهمة؟"

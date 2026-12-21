@@ -27,7 +27,9 @@ export const overlaysEn = {
         batchTitle: '⏰ schedule these jobs?',
         batchCount: (kept: number, total: number) => `${kept} of ${total} jobs selected`,
         batchNone: 'no job selected · an allow answers Deny',
-        batchHint: (n: number) => `↑/↓ select · Space/1-${n} toggle job · Enter confirm · Esc/Ctrl+C deny`
+        batchHint: (n: number) => `↑/↓ select · Space/1-${n} toggle job · Enter confirm · Esc/Ctrl+C deny`,
+        jobsAbove: (n: number) => `  ↑ ${n} more job${n === 1 ? '' : 's'} above`,
+        jobsBelow: (n: number) => `  ↓ ${n} more job${n === 1 ? '' : 's'} below`
       }
     },
     rewind: {

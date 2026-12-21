@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ elegir · Espacio/1-{0} marcar tare
 prompt.approval.schedule.batchNone: "ninguna tarea seleccionada · permitir responde Rechazar"
 prompt.approval.schedule.batchTitle: "⏰ ¿Programar estas tareas?"
 prompt.approval.schedule.editTitle: "⏰ ¿Cambiar esta tarea?"
+prompt.approval.schedule.jobsAbove: "  ↑ {0} tareas más arriba"
+prompt.approval.schedule.jobsBelow: "  ↓ {0} tareas más abajo"
 prompt.approval.schedule.once: "Permitir"
 prompt.approval.schedule.session: "Permitir en este chat"
 prompt.approval.schedule.title: "⏰ ¿Programar esta tarea?"

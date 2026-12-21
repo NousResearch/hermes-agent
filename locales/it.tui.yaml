@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ scegli · Spazio/1-{0} attiva/disat
 prompt.approval.schedule.batchNone: "nessun job selezionato · consentire risponde Rifiuta"
 prompt.approval.schedule.batchTitle: "⏰ Pianificare questi job?"
 prompt.approval.schedule.editTitle: "⏰ Modificare questo job?"
+prompt.approval.schedule.jobsAbove: "  ↑ altri {0} job sopra"
+prompt.approval.schedule.jobsBelow: "  ↓ altri {0} job sotto"
 prompt.approval.schedule.once: "Consenti"
 prompt.approval.schedule.session: "Consenti per questa chat"
 prompt.approval.schedule.title: "⏰ Pianificare questo job?"

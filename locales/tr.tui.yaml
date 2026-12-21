@@ -793,6 +793,8 @@ prompt.approval.schedule.batchHint: "↑/↓ seç · Boşluk/1-{0} görevi aç/k
 prompt.approval.schedule.batchNone: "hiçbir görev seçilmedi · izin vermek Reddet olarak yanıtlar"
 prompt.approval.schedule.batchTitle: "⏰ Bu görevler zamanlansın mı?"
 prompt.approval.schedule.editTitle: "⏰ Bu görev değiştirilsin mi?"
+prompt.approval.schedule.jobsAbove: "  ↑ yukarıda {0} iş daha"
+prompt.approval.schedule.jobsBelow: "  ↓ aşağıda {0} iş daha"
 prompt.approval.schedule.once: "İzin ver"
 prompt.approval.schedule.session: "Bu sohbet için izin ver"
 prompt.approval.schedule.title: "⏰ Bu görev zamanlansın mı?"

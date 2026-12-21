@@ -47,6 +47,10 @@ STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'mes
                      'free_plan_limit': ('org_id', 'billing_url')}
 
 
+# The owner's answer to a worker's job card nobody in the chat can answer (gateway/session_managed_worker.py).
+UNWATCHED_WITHDRAW = 'withdraw_unwatched'
+UNWATCHED_CAUSE = 'nobody is in this chat to answer it'
+
 def _scalar(value):
     return value is None or type(value) in (bool, int, float) or (isinstance(value, str) and len(value) <= 4096)
 
@@ -316,7 +320,7 @@ class WorkerControls:
         _die_with_owner()
 
     def _read_controls(self, stream):
-        from approval.gate import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval, withdraw_gateway_approval
         while True:
             frame = read_frame(stream)
             if frame == {'type': 'stop'}:
@@ -330,7 +334,10 @@ class WorkerControls:
                     or not isinstance(frame['prompt_id'], str) or not isinstance(frame['value'], str)
                     or len(frame['value']) > 16384):
                 raise ValueError('invalid_managed_control')
-            if frame['type'] == 'approval':
+            if frame['type'] == 'approval' and frame['value'] == UNWATCHED_WITHDRAW and include is None:
+                # The owner found nobody able to answer this job card: withdrawn, never allowed or denied.
+                withdraw_gateway_approval(self.route, frame['prompt_id'], UNWATCHED_CAUSE)
+            elif frame['type'] == 'approval':
                 if frame['value'] not in {'once', 'deny', 'session', 'always'}:
                     raise ValueError('invalid_managed_control')
                 if include is not None and (not isinstance(include, list)

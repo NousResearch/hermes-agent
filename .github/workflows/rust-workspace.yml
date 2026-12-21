@@ -79,3 +79,20 @@ jobs:
 
       - name: Build production bundle
         run: npx vite build
+
+  all-required-checks:
+    name: All required checks pass (v2)
+    needs: [rust, web]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify Rust and Web jobs succeeded
+        env:
+          RUST_RESULT: ${{ needs.rust.result }}
+          WEB_RESULT: ${{ needs.web.result }}
+        run: |
+          if [ "$RUST_RESULT" != "success" ] || [ "$WEB_RESULT" != "success" ]; then
+            echo "Required checks did not all succeed (rust=$RUST_RESULT, web=$WEB_RESULT)" >&2
+            exit 1
+          fi

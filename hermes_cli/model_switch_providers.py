@@ -1499,6 +1499,26 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) -> 
                 row["total_models"] = row.get("total_models", len(models)) + 1
             break
 
+    # model_catalog.sort_free_first: deterministic picker order — free models first,
+    # then case-insensitive alphabetical models within each provider, and providers
+    # alphabetical. Default keeps the upstream order (current first, most models first).
+    try:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.models import _is_picker_free_model, _picker_free_first_sort
+        alpha = _picker_free_first_sort(str(get_hermes_home()))
+    except Exception:
+        alpha = False
+    if alpha:
+        for row in results:
+            models = row.get("models")
+            if isinstance(models, list):
+                row["models"] = sorted(
+                    models,
+                    key=lambda m: (0 if _is_picker_free_model(m) else 1, str(m).casefold()),
+                )
+        results.sort(key=lambda r: str(r.get("name") or r.get("slug") or "").casefold())
+        return results
+
     # Current provider first, then by model count descending
     results.sort(key=lambda r: (not r["is_current"], -r["total_models"]))
     return results

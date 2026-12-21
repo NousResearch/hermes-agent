@@ -65,7 +65,11 @@ function Harness() {
   return null
 }
 
-function open(id: string, intent: 'in-place' | 'tab' = 'in-place', navigate: NavigateFunction | (() => undefined) = navigateRef as NavigateFunction) {
+function open(
+  id: string,
+  intent: 'in-place' | 'tab' = 'in-place',
+  navigate: NavigateFunction | (() => undefined) = navigateRef as NavigateFunction
+) {
   act(() => openSession(id, navigate, intent, { workspaceMode: 'sessions' }))
 }
 
@@ -93,7 +97,11 @@ afterEach(() => {
 
 describe('session navigation history', () => {
   it('records A -> B -> C and steps C -> B -> A, then forward A -> B -> C', async () => {
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
     focusOpenSession.mockReturnValue(null)
 
     open('A')
@@ -115,7 +123,11 @@ describe('session navigation history', () => {
   })
 
   it('records a tab focus as its own entry, so Back returns to the chat it was opened from', async () => {
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
     focusOpenSession.mockReturnValue(null)
 
     open('A')
@@ -142,7 +154,11 @@ describe('session navigation history', () => {
   it('Back from a tab visit to the main chat fronts the workspace pane', async () => {
     $layoutTree.set(group(['workspace', tilePane('X')], { active: tilePane('X'), id: 'main' }))
     noteActiveTreeGroup('main')
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
     focusOpenSession.mockReturnValue(null)
 
     open('A')
@@ -163,7 +179,11 @@ describe('session navigation history', () => {
   })
 
   it('replays the same tab visit again after Back -> Forward -> Back', async () => {
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
     focusOpenSession.mockReturnValue(null)
 
     open('A')
@@ -188,7 +208,11 @@ describe('session navigation history', () => {
   })
 
   it('replays a tab over the stale page flag the earlier entry left behind', async () => {
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
     focusOpenSession.mockReturnValue(null)
 
     open('A')
@@ -210,7 +234,11 @@ describe('session navigation history', () => {
   })
 
   it('keeps focus on the replayed tab when the route resume re-attaches main', async () => {
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
     focusOpenSession.mockReturnValue(null)
 
     open('A')
@@ -241,7 +269,11 @@ describe('session navigation history', () => {
   })
 
   it('does not leave a stale restore flag on same-route tab Back, so the next main chat still fronts', async () => {
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
     focusOpenSession.mockReturnValue(null)
 
     open('A')
@@ -269,7 +301,11 @@ describe('session navigation history', () => {
   })
 
   it('records focusing the already-loaded main chat, so Back returns to the tab', async () => {
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
     focusOpenSession.mockReturnValue(null)
 
     open('A')
@@ -292,7 +328,11 @@ describe('session navigation history', () => {
   })
 
   it('records tab visits even when the caller has no router (sidebar ⌘-click)', async () => {
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
     focusOpenSession.mockReturnValue(null)
 
     open('A')
@@ -319,14 +359,22 @@ describe('session navigation history', () => {
       '/#/A'
     )
 
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
 
     await waitFor(() => expect(pathname).toBe('/A'))
     expect(focusOpenSession).not.toHaveBeenCalled()
   })
 
   it('does not append a duplicate entry when the chat is opened again', async () => {
-    render(<HashRouter><Harness /></HashRouter>)
+    render(
+      <HashRouter>
+        <Harness />
+      </HashRouter>
+    )
     focusOpenSession.mockReturnValue(null)
 
     open('A')

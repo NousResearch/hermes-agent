@@ -12,14 +12,16 @@ const en = {
   chatOption: 'Voice Chat (not live)',
   callLive: (engine: string) => `The call button starts live voice with ${engine}.`,
   callChat: 'The call button starts Voice Chat (not live).',
-  callNotReady: (engine: string) => `The call button is set to ${engine}, which is not ready yet, so calls use Voice Chat.`,
+  callNotReady: (engine: string) =>
+    `The call button is set to ${engine}, which is not ready yet, so calls use Voice Chat.`,
   howToLive:
     'No live voice is set up yet. To make calls live, sign in to a Nous account with paid access (GPT-Live runs on it), or get one of the engines below ready.',
   ready: 'Ready',
   readyNous: 'Ready: signed in to Nous',
   notReady: 'Not set up',
   needsSignInOrKey: (account: string, vendor: string) => `Needs: ${account} sign-in or ${vendor} API key`,
-  needsNousOrSignInOrKey: (account: string, vendor: string) => `Needs: Nous sign-in, ${account} sign-in or ${vendor} API key`,
+  needsNousOrSignInOrKey: (account: string, vendor: string) =>
+    `Needs: Nous sign-in, ${account} sign-in or ${vendor} API key`,
   needsKey: (vendor: string) => `Needs: ${vendor} API key`,
   menuLive: (engine: string) => `Calls use live voice (${engine})`,
   menuChat: 'Calls use Voice Chat (not live)',
@@ -35,72 +37,84 @@ const copy = {
     chatOption: 'Voice Chat (pas en direct)',
     callLive: engine => `Le bouton d’appel lance la voix en direct avec ${engine}.`,
     callChat: 'Le bouton d’appel lance Voice Chat (pas en direct).',
-    callNotReady: engine => `Le bouton d’appel est réglé sur ${engine}, qui n’est pas encore prêt : les appels utilisent donc Voice Chat.`,
+    callNotReady: engine =>
+      `Le bouton d’appel est réglé sur ${engine}, qui n’est pas encore prêt : les appels utilisent donc Voice Chat.`,
     howToLive:
       'Aucune voix en direct n’est encore configurée. Pour des appels en direct, connectez-vous à un compte Nous avec accès payant (GPT-Live l’utilise), ou préparez l’un des moteurs ci-dessous.',
     ready: 'Prêt',
     readyNous: 'Prêt : connecté à Nous',
     notReady: 'Pas configuré',
     needsSignInOrKey: (account, vendor) => `Nécessite une connexion ${account} ou une clé API ${vendor}`,
-    needsNousOrSignInOrKey: (account, vendor) => `Nécessite une connexion Nous, une connexion ${account} ou une clé API ${vendor}`,
+    needsNousOrSignInOrKey: (account, vendor) =>
+      `Nécessite une connexion Nous, une connexion ${account} ou une clé API ${vendor}`,
     needsKey: vendor => `Nécessite une clé API ${vendor}`,
     menuLive: engine => `Les appels utilisent la voix en direct (${engine})`,
     menuChat: 'Les appels utilisent Voice Chat (pas en direct)',
-    menuLiveHint: 'La voix en direct nécessite un compte Nous avec accès payant, une connexion ChatGPT ou une clé OpenAI, xAI ou Gemini'
+    menuLiveHint:
+      'La voix en direct nécessite un compte Nous avec accès payant, une connexion ChatGPT ou une clé OpenAI, xAI ou Gemini'
   },
   de: {
     autoOption: 'Auto: live, wenn bereit',
     chatOption: 'Voice Chat (nicht live)',
     callLive: engine => `Der Anruf-Button startet die Live-Stimme mit ${engine}.`,
     callChat: 'Der Anruf-Button startet Voice Chat (nicht live).',
-    callNotReady: engine => `Der Anruf-Button ist auf ${engine} gestellt, das noch nicht bereit ist, daher nutzen Anrufe Voice Chat.`,
+    callNotReady: engine =>
+      `Der Anruf-Button ist auf ${engine} gestellt, das noch nicht bereit ist, daher nutzen Anrufe Voice Chat.`,
     howToLive:
       'Noch keine Live-Stimme eingerichtet. Für Live-Anrufe melde dich bei einem Nous-Konto mit bezahltem Zugang an (GPT-Live läuft darüber) oder mach eine der Engines unten bereit.',
     ready: 'Bereit',
     readyNous: 'Bereit: bei Nous angemeldet',
     notReady: 'Nicht eingerichtet',
     needsSignInOrKey: (account, vendor) => `Braucht eine ${account}-Anmeldung oder einen ${vendor}-API-Schlüssel`,
-    needsNousOrSignInOrKey: (account, vendor) => `Braucht eine Nous-Anmeldung, eine ${account}-Anmeldung oder einen ${vendor}-API-Schlüssel`,
+    needsNousOrSignInOrKey: (account, vendor) =>
+      `Braucht eine Nous-Anmeldung, eine ${account}-Anmeldung oder einen ${vendor}-API-Schlüssel`,
     needsKey: vendor => `Braucht einen ${vendor}-API-Schlüssel`,
     menuLive: engine => `Anrufe nutzen die Live-Stimme (${engine})`,
     menuChat: 'Anrufe nutzen Voice Chat (nicht live)',
-    menuLiveHint: 'Die Live-Stimme braucht ein Nous-Konto mit bezahltem Zugang, eine ChatGPT-Anmeldung oder einen OpenAI-, xAI- oder Gemini-Schlüssel'
+    menuLiveHint:
+      'Die Live-Stimme braucht ein Nous-Konto mit bezahltem Zugang, eine ChatGPT-Anmeldung oder einen OpenAI-, xAI- oder Gemini-Schlüssel'
   },
   es: {
     autoOption: 'Auto: en vivo si está lista',
     chatOption: 'Voice Chat (no en vivo)',
     callLive: engine => `El botón de llamada inicia la voz en vivo con ${engine}.`,
     callChat: 'El botón de llamada inicia Voice Chat (no en vivo).',
-    callNotReady: engine => `El botón de llamada está configurado en ${engine}, que aún no está listo, así que las llamadas usan Voice Chat.`,
+    callNotReady: engine =>
+      `El botón de llamada está configurado en ${engine}, que aún no está listo, así que las llamadas usan Voice Chat.`,
     howToLive:
       'Aún no hay ninguna voz en vivo configurada. Para llamadas en vivo, inicia sesión en una cuenta de Nous con acceso de pago (GPT-Live la usa), o prepara uno de los motores de abajo.',
     ready: 'Listo',
     readyNous: 'Listo: sesión iniciada en Nous',
     notReady: 'Sin configurar',
     needsSignInOrKey: (account, vendor) => `Necesita iniciar sesión con ${account} o una clave API de ${vendor}`,
-    needsNousOrSignInOrKey: (account, vendor) => `Necesita iniciar sesión en Nous, iniciar sesión con ${account} o una clave API de ${vendor}`,
+    needsNousOrSignInOrKey: (account, vendor) =>
+      `Necesita iniciar sesión en Nous, iniciar sesión con ${account} o una clave API de ${vendor}`,
     needsKey: vendor => `Necesita una clave API de ${vendor}`,
     menuLive: engine => `Las llamadas usan voz en vivo (${engine})`,
     menuChat: 'Las llamadas usan Voice Chat (no en vivo)',
-    menuLiveHint: 'La voz en vivo necesita una cuenta de Nous con acceso de pago, iniciar sesión con ChatGPT o una clave de OpenAI, xAI o Gemini'
+    menuLiveHint:
+      'La voz en vivo necesita una cuenta de Nous con acceso de pago, iniciar sesión con ChatGPT o una clave de OpenAI, xAI o Gemini'
   },
   ja: {
     autoOption: '自動：準備できたらライブ',
     chatOption: 'Voice Chat（ライブではない）',
     callLive: engine => `通話ボタンは ${engine} のライブ音声を開始します。`,
     callChat: '通話ボタンは Voice Chat（ライブではない）を開始します。',
-    callNotReady: engine => `通話ボタンは ${engine} に設定されていますが、まだ準備ができていないため、通話は Voice Chat を使います。`,
+    callNotReady: engine =>
+      `通話ボタンは ${engine} に設定されていますが、まだ準備ができていないため、通話は Voice Chat を使います。`,
     howToLive:
       'ライブ音声はまだ設定されていません。ライブ通話にするには、有料アクセスのある Nous アカウントにサインインする（GPT-Live がそれで動作します）か、下のエンジンのどれかを準備してください。',
     ready: '準備完了',
     readyNous: '準備完了: Nous にサインイン済み',
     notReady: '未設定',
     needsSignInOrKey: (account, vendor) => `${account} へのサインインまたは ${vendor} API キーが必要です`,
-    needsNousOrSignInOrKey: (account, vendor) => `Nous へのサインイン、${account} へのサインイン、または ${vendor} API キーが必要です`,
+    needsNousOrSignInOrKey: (account, vendor) =>
+      `Nous へのサインイン、${account} へのサインイン、または ${vendor} API キーが必要です`,
     needsKey: vendor => `${vendor} API キーが必要です`,
     menuLive: engine => `通話はライブ音声を使用（${engine}）`,
     menuChat: '通話は Voice Chat を使用（ライブではない）',
-    menuLiveHint: 'ライブ音声には、有料アクセスのある Nous アカウント、ChatGPT へのサインイン、または OpenAI・xAI・Gemini のキーが必要です'
+    menuLiveHint:
+      'ライブ音声には、有料アクセスのある Nous アカウント、ChatGPT へのサインイン、または OpenAI・xAI・Gemini のキーが必要です'
   },
   zh: {
     autoOption: '自动：就绪时实时',
@@ -143,7 +157,8 @@ const copy = {
     chatOption: 'Voice Chat (не в реальном времени)',
     callLive: engine => `Кнопка звонка запускает живой голос с ${engine}.`,
     callChat: 'Кнопка звонка запускает Voice Chat (не в реальном времени).',
-    callNotReady: engine => `Кнопка звонка настроена на ${engine}, но он ещё не готов, поэтому звонки используют Voice Chat.`,
+    callNotReady: engine =>
+      `Кнопка звонка настроена на ${engine}, но он ещё не готов, поэтому звонки используют Voice Chat.`,
     howToLive:
       'Живой голос пока не настроен. Чтобы звонки шли вживую, войдите в аккаунт Nous с платным доступом (GPT-Live работает через него) или подготовьте один из движков ниже.',
     ready: 'Готово',
@@ -154,7 +169,8 @@ const copy = {
     needsKey: vendor => `Нужен API-ключ ${vendor}`,
     menuLive: engine => `Звонки используют живой голос (${engine})`,
     menuChat: 'Звонки используют Voice Chat (не в реальном времени)',
-    menuLiveHint: 'Для живого голоса нужен аккаунт Nous с платным доступом, вход через ChatGPT или ключ OpenAI, xAI или Gemini'
+    menuLiveHint:
+      'Для живого голоса нужен аккаунт Nous с платным доступом, вход через ChatGPT или ключ OpenAI, xAI или Gemini'
   },
   ar: {
     autoOption: 'تلقائي: مباشر عند الجاهزية',
@@ -168,11 +184,13 @@ const copy = {
     readyNous: 'جاهز: تم تسجيل الدخول إلى Nous',
     notReady: 'غير مُعد',
     needsSignInOrKey: (account, vendor) => `يحتاج إلى تسجيل الدخول باستخدام ${account} أو مفتاح API من ${vendor}`,
-    needsNousOrSignInOrKey: (account, vendor) => `يحتاج إلى تسجيل الدخول إلى Nous، أو تسجيل الدخول باستخدام ${account}، أو مفتاح API من ${vendor}`,
+    needsNousOrSignInOrKey: (account, vendor) =>
+      `يحتاج إلى تسجيل الدخول إلى Nous، أو تسجيل الدخول باستخدام ${account}، أو مفتاح API من ${vendor}`,
     needsKey: vendor => `يحتاج إلى مفتاح API من ${vendor}`,
     menuLive: engine => `تستخدم المكالمات الصوت المباشر (${engine})`,
     menuChat: 'تستخدم المكالمات Voice Chat (غير مباشر)',
-    menuLiveHint: 'يحتاج الصوت المباشر إلى حساب Nous بوصول مدفوع، أو تسجيل الدخول باستخدام ChatGPT، أو مفتاح OpenAI أو xAI أو Gemini'
+    menuLiveHint:
+      'يحتاج الصوت المباشر إلى حساب Nous بوصول مدفوع، أو تسجيل الدخول باستخدام ChatGPT، أو مفتاح OpenAI أو xAI أو Gemini'
   }
 } satisfies Record<BundledLocale, VoiceKindsCopy>
 

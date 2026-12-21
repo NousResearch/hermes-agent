@@ -403,10 +403,7 @@ export function MainModelSection(props: MainModelSectionProps) {
           <Select onValueChange={onSwitchProvider} value={selectedProviderRow?.slug ?? selectedProvider}>
             <SelectTrigger
               aria-label={m.provider}
-              className={cn(
-                'w-full min-w-0 max-w-full @2xl:w-72 [&_[data-slot=select-value]]:truncate',
-                CONTROL_TEXT
-              )}
+              className={cn('w-full min-w-0 max-w-full @2xl:w-72 [&_[data-slot=select-value]]:truncate', CONTROL_TEXT)}
             >
               <SelectValue placeholder={m.provider} />
             </SelectTrigger>

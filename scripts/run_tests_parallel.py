@@ -1466,8 +1466,7 @@ def main() -> int:
     )
     parser.add_argument("-j", "--jobs", type=int,
                         default=int(os.environ.get("HERMES_TEST_WORKERS") or _default_workers()),
-                        help="Parallel worker count (default: $HERMES_TEST_WORKERS, else every CPU "
-                             "under CI and at most 8 elsewhere)")
+                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, <=8 locally)")
     parser.add_argument(
         "--paths",
         default=os.environ.get("HERMES_TEST_PATHS", ":".join(_DEFAULT_ROOTS)),

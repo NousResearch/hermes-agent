@@ -12,6 +12,7 @@ import { clearArtifactRegistry } from '@/store/artifacts'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
 import { bumpPrimaryGatewayGeneration } from '@/store/gateway-primary-route'
+import { clearAllGoalDialogDrafts } from '@/store/goal-editor-drafts'
 import { resetSessionsLimit } from '@/store/layout'
 import { resetLiveSync } from '@/store/live-sync'
 import { clearNotifications } from '@/store/notifications'
@@ -281,6 +282,8 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // Structured goal/loop/heartbeat entries are keyed by runtime id, which the
   // next backend re-mints, so a full wipe is exact (and stale-response-safe).
   clearAllSessionControl()
+  // An open goal dialog names a goal on the outgoing backend; the next one never holds it.
+  clearAllGoalDialogDrafts()
   resetLiveRuntimeTracking()
   resetLiveSync()
   resetPendingOnboardingDecision()

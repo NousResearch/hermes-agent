@@ -1,4 +1,3 @@
-import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 
 /**
@@ -61,7 +60,28 @@ export function setGoalCriterionDraft(key: null | string | undefined, draft: Goa
   update(key, 'criterion', draft ?? undefined)
 }
 
-/** One chat's open goal dialogs. */
-export function useGoalDialogDrafts(key: null | string): GoalDialogDrafts {
-  return useStore($goalDialogDrafts)[key ?? ''] ?? NO_DRAFTS
+/** Moves one chat's open dialogs to the key its conversation now answers to (compression tip → lineage root). */
+export function moveGoalDialogDrafts(from: string, to: string): void {
+  const { [from]: moved, ...rest } = $goalDialogDrafts.get()
+
+  if (moved && from !== to && !rest[to]) {
+    $goalDialogDrafts.set({ ...rest, [to]: moved })
+  }
+}
+
+/** Drops one chat's open dialogs: its goal was cleared or finished, so there is nothing left to edit. */
+export function clearGoalDialogDrafts(key: null | string | undefined): void {
+  const drafts = $goalDialogDrafts.get()
+
+  if (key && key in drafts) {
+    const { [key]: _gone, ...rest } = drafts
+    $goalDialogDrafts.set(rest)
+  }
+}
+
+/** Every open dialog belongs to the outgoing backend on a gateway switch. */
+export function clearAllGoalDialogDrafts(): void {
+  if (Object.keys($goalDialogDrafts.get()).length > 0) {
+    $goalDialogDrafts.set({})
+  }
 }

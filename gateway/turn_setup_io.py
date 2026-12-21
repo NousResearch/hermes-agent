@@ -13,6 +13,8 @@ GATEWAY_POOLS = {
     "_executor": partial(_UnboundedThreadExecutor, thread_name_prefix="hermes-gateway"),
     "_housekeeping_executor": partial(ThreadPoolExecutor, 4, thread_name_prefix="hermes-gateway-hk"),
     "_turn_setup_executor": partial(ThreadPoolExecutor, 8, thread_name_prefix="hermes-gateway-setup"),
+    # Resolving toolsets for display can wait on an auth refresh. Keep store slots free.
+    "_display_executor": partial(ThreadPoolExecutor, thread_name_prefix="hermes-gateway-display"),
     "_compression_probe_executor": partial(ThreadPoolExecutor, thread_name_prefix="hermes-gateway-compress-fresh"),
     "_compression_decision_executor": partial(ThreadPoolExecutor, 2, thread_name_prefix="hermes-gateway-compress-decision"),
     "_hold_budget_executor": partial(ThreadPoolExecutor, thread_name_prefix="hermes-gateway-hold-budget"),
@@ -39,23 +41,27 @@ def run_pool_io(pool, func, /, *args, **kwargs):
 
 
 async def run_setup_io(runner, func, /, *args, **kwargs):
-    return await _offload(runner, "_get_turn_setup_executor", func, args, kwargs)
+    return await _offload(runner, "_turn_setup_executor", func, *args, **kwargs)
+
+
+async def read_display_settings(runner, source):
+    return await _offload(runner, "_display_executor", runner._run_agent_display_settings, source)
 
 
 async def read_hold_budget(runner):
-    return await _offload(runner, "_get_hold_budget_executor", runner._hygiene_turn_hold_budget, (), {})
+    return await _offload(runner, "_hold_budget_executor", runner._hygiene_turn_hold_budget)
 
 
 async def run_compression_probe_io(runner, func, /, *args, **kwargs):
-    return await _offload(runner, "_get_compression_probe_executor", func, args, kwargs,
-                          decision=DECISION_PROBE.get())
+    attr = "_compression_decision_executor" if DECISION_PROBE.get() else "_compression_probe_executor"
+    return await _offload(runner, attr, func, *args, **kwargs)
 
 
-async def _offload(runner, getter, func, args, kwargs, **pool_options):
-    get_pool = getattr(type(runner), getter, None)
+async def _offload(runner, attr, func, /, *args, **kwargs):
+    get_pool = getattr(type(runner), "_get_or_create_pool", None)
     if get_pool is None:
         return await asyncio.to_thread(func, *args, **kwargs)
-    return await run_pool_io(get_pool(runner, **pool_options), func, *args, **kwargs)
+    return await run_pool_io(get_pool(runner, attr), func, *args, **kwargs)
 
 
 async def run_store_setup(runner, operation, /, *args, **kwargs):

@@ -25,7 +25,9 @@ import time
 import pytest
 
 from gateway.run import GatewayRunner
-from gateway.turn_setup_io import GATEWAY_POOLS, ExecutorShutdownError, run_compression_probe_io, run_setup_io
+from gateway.turn_setup_io import (
+    GATEWAY_POOLS, ExecutorShutdownError, read_display_settings, run_compression_probe_io, run_setup_io,
+)
 from tests.gateway.pool_helpers import _park_pool
 
 
@@ -110,41 +112,25 @@ def test_setup_io_falls_back_for_doubles_without_the_pool_method():
     assert asyncio.run(main()) == ("v", "dbl")
 
 
-def test_wedged_setup_pool_does_not_block_turn_or_housekeeping():
+@pytest.mark.parametrize("attr", ["_turn_setup_executor", "_compression_probe_executor", "_display_executor"])
+def test_wedged_pool_does_not_block_other_work(attr):
     wedge = threading.Event()
     runner = _runner()
-    setup = runner._get_turn_setup_executor()
+    pool = runner._get_or_create_pool(attr)
+
+    async def main():
+        if attr != "_turn_setup_executor":
+            assert await asyncio.wait_for(run_setup_io(runner, lambda: "setup"), 5) == "setup"
+        if attr != "_display_executor":
+            runner._run_agent_display_settings = lambda source: threading.current_thread().name
+            worker = await asyncio.wait_for(read_display_settings(runner, None), 5)
+            assert worker.startswith("hermes-gateway-display")
+        assert await asyncio.wait_for(runner._run_in_executor_with_context(lambda: "turn"), 5) == "turn"
+        assert await asyncio.wait_for(runner._run_housekeeping_in_executor(lambda: "hk"), 5) == "hk"
+
     try:
-        _park_pool(setup, wedge, timeout=60)
-
-        async def main():
-            turn = await asyncio.wait_for(runner._run_in_executor_with_context(lambda: "turn"), 5)
-            hk = await asyncio.wait_for(runner._run_housekeeping_in_executor(lambda: "hk"), 5)
-            return turn, hk
-
-        assert asyncio.run(main()) == ("turn", "hk")
-        assert runner._get_executor() is not setup
-        assert runner._get_housekeeping_executor() is not setup
-    finally:
-        wedge.set()
-        runner._shutdown_executor()
-
-
-def test_wedged_compression_probe_pool_does_not_block_setup_turn_or_housekeeping():
-    wedge = threading.Event()
-    runner = _runner()
-    probes = runner._get_compression_probe_executor()
-    try:
-        _park_pool(probes, wedge, timeout=60)
-
-        async def main():
-            setup = await asyncio.wait_for(run_setup_io(runner, lambda: "setup"), 5)
-            turn = await asyncio.wait_for(runner._run_in_executor_with_context(lambda: "turn"), 5)
-            hk = await asyncio.wait_for(runner._run_housekeeping_in_executor(lambda: "hk"), 5)
-            return setup, turn, hk
-
-        assert asyncio.run(main()) == ("setup", "turn", "hk")
-        assert probes not in (runner._get_turn_setup_executor(), runner._get_executor())
+        _park_pool(pool, wedge, timeout=60)
+        asyncio.run(main())
     finally:
         wedge.set()
         runner._shutdown_executor()
@@ -169,18 +155,11 @@ def test_compression_probe_io_preserves_context_on_its_own_pool():
         runner._shutdown_executor()
 
 
-@pytest.mark.parametrize("attr,getter,kwargs", [
-    ("_housekeeping_executor", "_get_housekeeping_executor", {}),
-    ("_turn_setup_executor", "_get_turn_setup_executor", {}),
-    ("_compression_probe_executor", "_get_compression_probe_executor", {}),
-    ("_compression_decision_executor", "_get_compression_probe_executor", {"decision": True}),
-    ("_hold_budget_executor", "_get_hold_budget_executor", {}),
-])
-def test_shutdown_drains_and_fences_each_bounded_pool(attr, getter, kwargs):
+@pytest.mark.parametrize("attr", [name for name in GATEWAY_POOLS if name != "_executor"])
+def test_shutdown_drains_and_fences_each_bounded_pool(attr):
     """Live workers must count towards the SessionDB skip-close decision (#101093)."""
     runner = _runner()
-    get_pool = getattr(runner, getter)
-    pool = get_pool(**kwargs)
+    pool = runner._get_or_create_pool(attr)
     assert getattr(runner, attr) is pool
     wedge = threading.Event()
     try:
@@ -197,7 +176,7 @@ def test_shutdown_drains_and_fences_each_bounded_pool(attr, getter, kwargs):
     with pytest.raises(RuntimeError):
         pool.submit(lambda: None)
     with pytest.raises(ExecutorShutdownError):
-        get_pool(**kwargs)
+        runner._get_or_create_pool(attr)
 
 
 @pytest.mark.parametrize("offload", [run_setup_io, run_compression_probe_io])

@@ -1048,8 +1048,9 @@ async def test_hygiene_fence_cancel_records_cooldown_without_abort_flag(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("active", [True, None])
 async def test_hygiene_skips_when_compression_already_in_flight(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, caplog, active
 ):
     """Do not spawn a sibling hygiene compressor while a lock is already held."""
     session_id = "sess-in-flight"
@@ -1076,8 +1077,12 @@ async def test_hygiene_skips_when_compression_already_in_flight(
         runner, _adapter, event = _make_cooldown_runner(
             monkeypatch, tmp_path, ShouldNotRunAgent, db, session_id
         )
-        runner._session_has_compression_in_flight = AsyncMock(return_value=True)
-        assert await runner._handle_message(event) == "ok"
+        monkeypatch.setattr("gateway.run_turn_hygiene.compression_active_for_decision", AsyncMock(return_value=active))
+        runner._session_has_compression_in_flight = AsyncMock(return_value=False)
+        with caplog.at_level("INFO", logger="gateway.run"):
+            assert await runner._handle_message(event) == "ok"
+        reason = "another compression is already in flight" if active else "compression check timed out"
+        assert f"skipping compression for {session_id}; {reason}" in caplog.text
         assert ShouldNotRunAgent.instances == 0
         assert runner._run_agent.await_count == 1
     finally:

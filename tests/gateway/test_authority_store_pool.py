@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from tests.gateway.pool_helpers import _saturated_default_pool
+from tests.gateway.pool_helpers import _default_pool, _saturated_default_pool
 
 from gateway import session_worker
 from gateway.platforms.api_server_drain import DrainGate, wrap_store_aio
@@ -519,23 +519,17 @@ def test_refused_media_submit_admits_and_collects_off_the_store_pool(tmp_path, m
     async def scenario():
         authority, actor, ref = await _real_local_session(tmp_path, monkeypatch)
         actor = actor.__class__(actor.subject, actor.profile_id, actor.capabilities | {"session:submit"}, actor.transport_id)
-        loop = asyncio.get_running_loop()
-        default = ThreadPoolExecutor(max_workers=2, thread_name_prefix="default-pool")
-        loop.set_default_executor(default)
-        with pytest.MonkeyPatch.context() as patch:
+        with _default_pool(), pytest.MonkeyPatch.context() as patch:
             patch.setattr(session_ingress_media, "admit_attachments",
                           lambda attachments, **_: {"attachments_v1": {"media": media, "media_types": ["image/png"]}})
             patch.setattr(SQLiteAdmissionRepository, "admit", refuse)
             patch.setattr(SQLiteAdmissionRepository, "record_retired_media", record_retired, raising=False)
             patch.setattr(session_retention, "collect_retired_media", lambda store, home: threads.append(
                 ("collect_retired_media", threading.current_thread().name)))
-            try:
-                with pytest.raises(AuthorityRefusal) as refused:
-                    await asyncio.wait_for(authority.submit(actor, Submission(
-                        "turn-1", ref, {"text": "look", "attachments": [{"path": "/x", "mime": "image/png"}]},
-                        "queue")), 10)
-            finally:
-                default.shutdown(wait=True)
+            with pytest.raises(AuthorityRefusal) as refused:
+                await asyncio.wait_for(authority.submit(actor, Submission(
+                    "turn-1", ref, {"text": "look", "attachments": [{"path": "/x", "mime": "image/png"}]},
+                    "queue")), 10)
         return refused.value
 
     assert asyncio.run(scenario()).reason == "queue_full"

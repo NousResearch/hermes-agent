@@ -3738,15 +3738,6 @@ class GatewayRunner(
         """Return the gateway-owned executor for best-effort session housekeeping."""
         return GatewayRunner._get_or_create_pool(self, "_housekeeping_executor")
 
-    def _get_turn_setup_executor(self) -> concurrent.futures.Executor:
-        return GatewayRunner._get_or_create_pool(self, "_turn_setup_executor")
-
-    def _get_compression_probe_executor(self, *, decision=False) -> concurrent.futures.Executor:
-        attr = "_compression_decision_executor" if decision else "_compression_probe_executor"
-        return GatewayRunner._get_or_create_pool(self, attr)
-
-    def _get_hold_budget_executor(self) -> concurrent.futures.Executor:
-        return GatewayRunner._get_or_create_pool(self, "_hold_budget_executor")
 
     @staticmethod
     def _stop_pool(executor) -> list:

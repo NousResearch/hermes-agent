@@ -66,6 +66,7 @@ export const ruApproval: Partial<ApprovalCopy> = {
     files: { host: 'Вся эта машина', device: 'Весь ваш компьютер', unknown: 'Не сообщается' },
     filesNone: 'Папки не подключены',
     filesMore: count => `ещё ${count}`,
+    filesMoreReadOnly: count => `ещё ${count} только для чтения (автоматически)`,
     hostAccess: 'доступ к хосту включён',
     networkLabel: 'Сеть',
     network: { unrestricted: 'Без ограничений песочницы', on: 'Вкл.', off: 'Выкл.', unknown: 'Не сообщается' },

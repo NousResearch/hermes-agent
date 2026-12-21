@@ -58,6 +58,26 @@ def test_batch_card_says_a_disconnected_device_is_unavailable(monkeypatch):
     assert seen == [("local", "verified"), ("device", "unavailable")]
 
 
+def test_batch_card_pins_the_host_dir_the_task_binds(monkeypatch):
+    """The batch prepares consent before _plan_execution: it pins the same per-task host dir so the
+    card's cwd bind is the backend's, not a guess."""
+    from agent.terminal_approval_batch import _TerminalSlot
+    from approval import boundary
+    from tools import terminal_tool
+
+    batch = SimpleNamespace(cancelled=threading.Event(), task_id="pin", agent=SimpleNamespace(
+        _interrupt_requested=False, session_id="pin"))
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: {"env_type": "docker"})
+    monkeypatch.setattr(terminal_tool, "_resolve_task_host_cwd", lambda config, task_id: f"/p/{task_id}")
+    seen = []
+    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda *key: seen.append(
+        boundary._host_cwd_override.get()))
+    slot = _TerminalSlot(batch, None, 0)
+    slot.release.set()
+    slot.prepare(SimpleNamespace(call_id="0", args={"command": "pwd"}))
+    assert seen == ["/p/pin"] and boundary._host_cwd_override.get() is boundary._UNPINNED
+
+
 def _agent():
     from tools.terminal_tool import TERMINAL_SCHEMA
     from tools.builtin.files.tool import READ_FILE_SCHEMA

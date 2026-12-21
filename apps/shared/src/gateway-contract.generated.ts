@@ -3366,6 +3366,7 @@ export interface ApprovalBoundaryMounts {
   scope: 'host' | 'device' | 'listed' | 'unknown'
   source: 'verified' | 'configured' | 'unknown'
   paths?: string[] | null
+  automatic_count?: number | null
   host_access?: boolean | null
   [key: string]: unknown
 }

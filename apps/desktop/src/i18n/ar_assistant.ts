@@ -401,6 +401,7 @@ export const arAssistant = {
         files: { host: 'ذلك الجهاز بالكامل', device: 'حاسوبك بالكامل', unknown: 'غير مُبلَّغ عنه' },
         filesNone: 'لا مجلدات مركّبة',
         filesMore: count => `+${count} أخرى`,
+        filesMoreReadOnly: count => `+${count} للقراءة فقط (تلقائية)`,
         hostAccess: 'الوصول إلى المضيف مفعّل',
         networkLabel: 'الشبكة',
         network: { unrestricted: 'بلا قيود صندوق رمل', on: 'مفعّلة', off: 'معطّلة', unknown: 'غير مُبلَّغ عنه' },

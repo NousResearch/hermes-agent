@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from approval.boundary import availability as boundary_availability
+from approval.boundary import host_cwd as boundary_host_cwd
 from tools.context import propagate_context_to_thread
 
 _batch: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_batch", default=None)
@@ -79,7 +80,8 @@ class _TerminalSlot:
                     self.guard_key = (command, config["env_type"], tt._docker_has_host_access(config))
                     # Consent is prepared before device_dispatch checks the route, so check it here:
                     # the card says the computer is unavailable instead of implying it will run there.
-                    with boundary_availability(_device_availability(self.batch.task_id, config)):
+                    with boundary_availability(_device_availability(self.batch.task_id, config)), \
+                            boundary_host_cwd(tt._resolve_task_host_cwd(config, self.batch.task_id)):
                         self.decision = tt._check_all_guards(*self.guard_key)
                 finally:
                     reset_current_observability_context(tokens)

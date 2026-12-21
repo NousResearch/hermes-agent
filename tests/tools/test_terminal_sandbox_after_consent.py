@@ -76,3 +76,18 @@ def test_sandbox_evicted_after_the_live_check_is_not_created_before_consent(dock
     monkeypatch.setattr(tt, "_check_all_guards", guards)
     refused = json.loads(tt.terminal_tool("rm -rf ./x", task_id="consent-evicted"))
     assert refused["exit_code"] == -1 and docker_plan == []
+
+
+def test_guards_see_the_host_dir_the_plan_binds(docker_plan, monkeypatch):
+    """The approval card lists the cwd bind for the host dir this task's container will bind."""
+    from approval import boundary
+    monkeypatch.setattr(tt, "_resolve_task_host_cwd", lambda config, task_id: f"/p/{task_id}")
+    seen = []
+
+    def guards(command, env_type, has_host_access=False):
+        seen.append(boundary._host_cwd_override.get())
+        return {"approved": False, "message": "BLOCKED: Command denied by user."}
+
+    monkeypatch.setattr(tt, "_check_all_guards", guards)
+    tt.terminal_tool("rm -rf ./x", task_id="consent-pin")
+    assert seen == ["/p/consent-pin"] and boundary._host_cwd_override.get() is boundary._UNPINNED

@@ -154,8 +154,11 @@ export interface ApprovalBoundary {
   host: 'tool_host' | 'device'
   mounts: {
     hostAccess?: boolean
-    /** Listed mounts past the ones `paths` keeps (the card's cap, or entries it could not draw). */
+    /** Listed mounts past the ones `paths` keeps (the card's cap, or entries it could not draw),
+     *  of any kind: an older backend does not say which entries are automatic. */
     moreCount?: number
+    /** Folded mounts known to be the read-only ones the backend adds itself (`automatic_count`). */
+    moreReadOnlyCount?: number
     /** Absent when the backend sent no readable list: the card then says the files are not reported. */
     paths?: string[]
     scope: 'host' | 'device' | 'listed' | 'unknown'
@@ -244,6 +247,49 @@ const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | und
 const SOURCES = ['verified', 'configured', 'unknown'] as const
 const MOUNT_PATH_CAP = 12
 
+const drawable = (entries: unknown[]): string[] => entries.map(nameText).filter((p): p is string => !!p)
+
+/** The mounts a card draws. With `automatic_count` from the backend, every entry before the
+ *  automatic read-only tail is drawn whatever the cap, and only that tail is folded (counted as
+ *  read-only). Without it nothing is known automatic: the first entries up to the cap are drawn
+ *  and the rest are counted without a kind. */
+function listedMounts(
+  listed: unknown[] | undefined,
+  automaticCount: unknown
+): { moreCount: number; moreReadOnlyCount: number; paths?: string[] } {
+  if (!listed) {
+    return { moreCount: 0, moreReadOnlyCount: 0 }
+  }
+
+  const automatic =
+    Number.isInteger(automaticCount) && (automaticCount as number) >= 0 && (automaticCount as number) <= listed.length
+      ? (automaticCount as number)
+      : undefined
+
+  if (automatic === undefined) {
+    const readable = drawable(listed)
+    const paths = listed.length === 0 || readable.length ? readable.slice(0, MOUNT_PATH_CAP) : undefined
+
+    return { moreCount: paths?.length ? listed.length - paths.length : 0, moreReadOnlyCount: 0, paths }
+  }
+
+  const explicit = drawable(listed.slice(0, listed.length - automatic))
+  const automaticTail = listed.slice(listed.length - automatic)
+  const shownAutomatic = drawable(automaticTail).slice(0, Math.max(0, MOUNT_PATH_CAP - explicit.length))
+  const paths = [...explicit, ...shownAutomatic]
+
+  if (listed.length && !paths.length) {
+    return { moreCount: 0, moreReadOnlyCount: 0 }
+  }
+
+  return {
+    // An explicit entry the card could not draw is still counted, never as read-only.
+    moreCount: listed.length - automatic - explicit.length,
+    moreReadOnlyCount: automatic - shownAutomatic.length,
+    paths
+  }
+}
+
 /** The boundary facts, or undefined when any required fact is missing or not one the card knows:
  *  a half-read boundary must never look verified. */
 function approvalBoundary(raw: unknown): ApprovalBoundary | undefined {
@@ -267,9 +313,7 @@ function approvalBoundary(raw: unknown): ApprovalBoundary | undefined {
 
   // Only an explicitly empty list means nothing is mounted; a list with nothing drawable is unknown.
   const listed = Array.isArray(mounts.paths) ? mounts.paths : undefined
-  const readable = listed?.map(nameText).filter((p): p is string => !!p)
-  const paths = listed && (listed.length === 0 || readable?.length) ? readable?.slice(0, MOUNT_PATH_CAP) : undefined
-  const moreCount = listed && paths?.length ? listed.length - paths.length : 0
+  const { moreCount, moreReadOnlyCount, paths } = listedMounts(listed, mounts.automatic_count)
 
   return {
     availability,
@@ -279,6 +323,7 @@ function approvalBoundary(raw: unknown): ApprovalBoundary | undefined {
       source: mountSource,
       ...(paths ? { paths } : {}),
       ...(moreCount > 0 ? { moreCount } : {}),
+      ...(moreReadOnlyCount > 0 ? { moreReadOnlyCount } : {}),
       ...(mounts.host_access === true ? { hostAccess: true } : {})
     },
     network: { policy, source: networkSource }

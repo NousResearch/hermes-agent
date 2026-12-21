@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from itertools import pairwise
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -680,6 +681,60 @@ def _abs_host_cwd(host_cwd: str) -> str:
     return os.path.abspath(expanded)
 
 
+@dataclass(frozen=True)
+class DockerMountPlan:
+    """Where :meth:`DockerEnvironment._mount_args` binds the user volumes, the host cwd and the
+    sandbox's own ``/workspace``. The one owner of those decisions: the backend builds its ``-v``
+    args from it and the approval card (``approval/boundary.py``) lists the same targets."""
+    volume_args: tuple[str, ...]  # ``-v spec`` pairs for docker_volumes, in their configured order
+    host_cwd_abs: str
+    existing_mount: str | None  # a docker_volumes target that already binds the host cwd
+    refusal: str | None  # why the automatic cwd bind was refused
+    bind_target: str | None  # where the automatic cwd bind goes, None when there is none
+    workspace_explicitly_mounted: bool  # a docker_volumes entry owns /workspace
+
+    @property
+    def mount_workspace(self) -> bool:
+        """The sandbox mounts its own (persistent dir or tmpfs) ``/workspace``."""
+        return self.bind_target != "/workspace" and not self.workspace_explicitly_mounted
+
+
+def plan_docker_mounts(volumes, host_cwd, auto_mount_cwd, *, log: bool = False) -> DockerMountPlan:
+    """The mount decisions for *volumes* / *host_cwd*: no directories are made, only the host cwd
+    is looked at (its existence and :func:`host_cwd_mount_refusal`). *log* reports skipped entries."""
+    volume_args: list[str] = []
+    for vol in (volumes or []):
+        if not isinstance(vol, str):
+            if log:
+                logger.warning("Docker volume entry is not a string: %r", vol)
+            continue
+        vol = vol.strip()
+        if not vol:
+            continue
+        if ":" not in vol:
+            if log:
+                logger.warning("Docker volume '%s' missing colon, skipping", vol)
+            continue
+        volume_args.extend(["-v", vol])
+    workspace_explicitly_mounted = _container_mount_taken(volume_args, "/workspace")
+
+    host_cwd_abs = _abs_host_cwd(host_cwd) if host_cwd else ""
+    windows_cwd = _is_windows_drive_path(host_cwd or "") or _is_windows_drive_path(host_cwd_abs)
+    host_dir_exists = bool(host_cwd_abs) and os.path.isdir(host_cwd_abs)
+    should_bind = host_dir_exists and (auto_mount_cwd or windows_cwd)
+    if log and (auto_mount_cwd or windows_cwd) and host_cwd and not host_dir_exists:
+        logger.debug("Skipping docker cwd mount: host_cwd is not a valid directory: %s", host_cwd)
+
+    existing_mount = _existing_host_mount(volume_args, host_cwd_abs) if should_bind else None
+    # A directory the user mounted through docker_volumes stays theirs; only the automatic bind is judged.
+    refusal = host_cwd_mount_refusal(host_cwd_abs) if should_bind and not existing_mount else None
+    bind_target = None
+    if should_bind and not refusal and not existing_mount:
+        bind_target = "/workspace" if not workspace_explicitly_mounted else _free_host_cwd_mount(volume_args)
+    return DockerMountPlan(tuple(volume_args), host_cwd_abs, existing_mount, refusal, bind_target,
+                           workspace_explicitly_mounted)
+
+
 class DockerEnvironment(BaseEnvironment):
     """Hardened Docker container execution (caps dropped, no-new-privileges, PID limits,
     size-limited tmpfs). The container is the security boundary — its filesystem stays
@@ -902,30 +957,11 @@ class DockerEnvironment(BaseEnvironment):
         the host — it can never be a path inside the Linux container, and the check
         is the drive shape, not a username.
         """
-        volume_args: list[str] = []
-        for vol in (volumes or []):
-            if not isinstance(vol, str):
-                logger.warning("Docker volume entry is not a string: %r", vol)
-                continue
-            vol = vol.strip()
-            if not vol:
-                continue
-            if ":" not in vol:
-                logger.warning("Docker volume '%s' missing colon, skipping", vol)
-                continue
-            volume_args.extend(["-v", vol])
-        workspace_explicitly_mounted = _container_mount_taken(volume_args, "/workspace")
-
-        host_cwd_abs = _abs_host_cwd(host_cwd) if host_cwd else ""
-        windows_cwd = _is_windows_drive_path(host_cwd or "") or _is_windows_drive_path(host_cwd_abs)
-        host_dir_exists = bool(host_cwd_abs) and os.path.isdir(host_cwd_abs)
-        should_bind = host_dir_exists and (auto_mount_cwd or windows_cwd)
-        if (auto_mount_cwd or windows_cwd) and host_cwd and not host_dir_exists:
-            logger.debug("Skipping docker cwd mount: host_cwd is not a valid directory: %s", host_cwd)
-
-        existing_mount = _existing_host_mount(volume_args, host_cwd_abs) if should_bind else None
-        # A directory the user mounted through docker_volumes stays theirs; only the automatic bind is judged.
-        refusal = host_cwd_mount_refusal(host_cwd_abs) if should_bind and not existing_mount else None
+        plan = plan_docker_mounts(volumes, host_cwd, auto_mount_cwd, log=True)
+        volume_args = list(plan.volume_args)
+        workspace_explicitly_mounted = plan.workspace_explicitly_mounted
+        host_cwd_abs, existing_mount, refusal, bind_target = (
+            plan.host_cwd_abs, plan.existing_mount, plan.refusal, plan.bind_target)
         # Kept apart from host_cwd (the dir actually bound): live cwd updates must not adopt it.
         self.refused_host_cwd = host_cwd_abs if refusal else None
         if refusal:
@@ -933,28 +969,21 @@ class DockerEnvironment(BaseEnvironment):
                 "Not mounting host directory %s into the Docker sandbox: %s, and the mount would be "
                 "writable from the container. The sandbox keeps its own /workspace instead. Start "
                 "the session in a project directory.", host_cwd_abs, refusal)
-            should_bind = False
         if existing_mount:
             # Already bind-mounted (often the volume that claimed /workspace). Point
             # tools at that container path instead of adding a second -v.
             self.host_cwd = host_cwd_abs
             self.host_cwd_mount = existing_mount
-            bind_target = None
-        elif should_bind:
-            bind_target = (
-                "/workspace" if not workspace_explicitly_mounted
-                else _free_host_cwd_mount(volume_args))
+        elif bind_target:
             self.host_cwd = host_cwd_abs
             self.host_cwd_mount = bind_target
         else:
             self.host_cwd = None
             self.host_cwd_mount = None
-            bind_target = None
         # The automatic bind is judged now; crash recovery replays it later and judges it again.
         self._auto_cwd_bind_source = host_cwd_abs if bind_target else None
 
-        bind_at_workspace = bind_target == "/workspace"
-        mount_workspace = not bind_at_workspace and not workspace_explicitly_mounted
+        mount_workspace = plan.mount_workspace
 
         writable_args: list[str] = []
         if self._persistent:

@@ -216,6 +216,33 @@ describe('PendingApprovalStack', () => {
     for (const unreadable of [null, undefined, 'x', ['', '']]) {
       expect(files(unreadable)).toBe('Not reported · configured')
     }
+
+    // With automatic_count the backend names its own read-only tail: every explicit or writable
+    // mount before it is drawn past the cap, and only that tail is folded, counted as read-only.
+    const tiered = (paths: unknown[], automatic_count: unknown) =>
+      facts('docker', {
+        availability: 'configured',
+        host: 'tool_host',
+        mounts: { automatic_count, paths, scope: 'listed', source: 'configured' },
+        network: { policy: 'on', source: 'configured' }
+      }).list?.querySelector('[data-fact="files"] dd')?.textContent
+
+    const explicit = [...Array.from({ length: 12 }, (_, i) => `/ro${i + 1} (read-only)`), '/out', '/root']
+    const automatic = ['/root/.hermes/skills (read-only)', '/root/.hermes/cache/a (read-only)']
+    expect(tiered([...explicit, ...automatic], 2)).toBe(
+      `${explicit.join(', ')}, +2 more read-only (automatic) · configured`
+    )
+    expect(tiered(['/out', ...automatic], 2)).toBe(`/out, ${automatic.join(', ')} · configured`)
+    const room = Array.from({ length: 10 }, (_, i) => `/e${i}`)
+    expect(tiered([...room, ...automatic, '/root/.hermes/x (read-only)'], 3)).toBe(
+      `${[...room, ...automatic].join(', ')}, +1 more read-only (automatic) · configured`
+    )
+    // An explicit entry it cannot draw is counted without a kind, never as read-only.
+    expect(tiered(['/a', '', ...automatic], 2)).toBe(`/a, ${automatic.join(', ')}, +1 more · configured`)
+    // A count the list cannot hold is no count: the old cap and wording apply.
+    for (const bad of [15, -1, 1.5, '2']) {
+      expect(tiered(many, bad)).toBe(`${many.slice(0, 12).join(', ')}, +2 more · configured`)
+    }
   })
 
   it('keeps showing the real command for ordinary dangerous-command approvals', () => {

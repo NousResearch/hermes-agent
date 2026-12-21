@@ -43,6 +43,22 @@ def availability(state: str | None):
         _availability_override.reset(token)
 
 
+_UNPINNED: Any = object()
+_host_cwd_override: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "approval_boundary_host_cwd", default=_UNPINNED)
+
+
+@contextmanager
+def host_cwd(path: str | None):
+    """Pin the host dir this call's container binds (``tools.terminal_tool._resolve_task_host_cwd``,
+    None for none), so the card lists the cwd bind where the backend will put it."""
+    token = _host_cwd_override.set(path)
+    try:
+        yield
+    finally:
+        _host_cwd_override.reset(token)
+
+
 @dataclass(frozen=True)
 class _ExtraArgs:
     """What ``docker_extra_args`` adds to the card: container-side mount targets, the requested
@@ -111,30 +127,38 @@ def _extra_args(config: dict) -> _ExtraArgs:
     return _ExtraArgs(tuple(mounts), mounts_known, network, mode is None or network is not None)
 
 
-def _docker_mounts(config: dict, extra: _ExtraArgs) -> list[str]:
-    """Container-side targets only (host paths are the user's; the card needs the scope): the cwd,
-    ``docker_volumes``, the ``docker_extra_args`` binds and the persistent sandbox's ``/root`` and
-    ``/workspace`` (``container_persistent``, on by default) first, then the automatic read-only
-    credential/skills mounts (plus the cache dirs when persistent). Writable and configured mounts
-    lead so a display cap on the card can only ever drop automatic read-only ones."""
+def _docker_mounts(config: dict, extra: _ExtraArgs) -> tuple[list[str], int]:
+    """Container-side targets only (host paths are the user's; the card needs the scope), and how
+    many of them are the automatic read-only ones at the end. Explicit and writable mounts lead:
+    the host cwd bind, ``docker_volumes``, the ``docker_extra_args`` binds and the persistent
+    sandbox's ``/root`` and ``/workspace`` (``container_persistent``, on by default); then the
+    credential/skills mounts (plus the cache dirs when persistent) the backend adds on its own. Where
+    the cwd bind goes is the backend's own plan (:func:`terminal_backends.docker.plan_docker_mounts`),
+    for the host dir the call pinned (:func:`host_cwd`). Without a pin the card cannot know that dir
+    (it is the session's), so it lists the bind the flag would make rather than none."""
     # health: allow PLC0415 -- credential_files pulls in hermes_cli.config and agent; read only for a docker card
     from terminal_backends.credential_files import readonly_mount_targets
     # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
-    from terminal_backends.docker import _container_mount_taken, _free_host_cwd_mount, _volume_spec_parts
-    specs = [v for v in config.get("docker_volumes") or [] if isinstance(v, str)]
-    volumes = [p for p in map(_volume_spec_parts, specs) if p]
+    from terminal_backends.docker import _free_host_cwd_mount, _volume_spec_parts, plan_docker_mounts
     persistent = config.get("container_persistent", True)
-    targets: list[str] = []
-    if config.get("docker_mount_cwd_to_workspace"):
-        # The backend moves its cwd bind aside only for a docker_volumes claim on /workspace.
-        targets.append(_free_host_cwd_mount(specs) if _container_mount_taken(specs, "/workspace") else "/workspace")
-    targets += [container + (" (read-only)" if "ro" in mode.split(",") else "") for _, container, mode in volumes]
+    auto_mount_cwd = bool(config.get("docker_mount_cwd_to_workspace"))
+    pinned = _host_cwd_override.get()
+    plan = plan_docker_mounts(config.get("docker_volumes"), None if pinned is _UNPINNED else pinned,
+                              auto_mount_cwd)
+    bind = plan.bind_target
+    if pinned is _UNPINNED and auto_mount_cwd:
+        bind = _free_host_cwd_mount(list(plan.volume_args)) if plan.workspace_explicitly_mounted else "/workspace"
+    specs = plan.volume_args[1::2]
+    targets = [bind] if bind else []
+    targets += [container + (" (read-only)" if "ro" in mode.split(",") else "")
+                for _, container, mode in filter(None, map(_volume_spec_parts, specs))]
     targets += extra.mounts
     automatic = [t + " (read-only)" for t in readonly_mount_targets(include_caches=persistent)]
     if persistent:
         taken = {t.removesuffix(" (read-only)").rstrip("/") for t in targets + automatic}
-        targets += [d for d in ("/root", "/workspace") if d not in taken]
-    return targets + automatic
+        own = ["/root"] + (["/workspace"] if bind != "/workspace" and not plan.workspace_explicitly_mounted else [])
+        targets += [d for d in own if d not in taken]
+    return targets + automatic, len(automatic)
 
 
 def _docker_network(config: dict, extra: _ExtraArgs) -> dict:
@@ -160,8 +184,13 @@ def _docker_facts(config: dict | None, has_host_access: bool) -> dict:
         mounts, network = dict(_UNKNOWN_MOUNTS), dict(_UNKNOWN_NETWORK)
     else:
         extra = _extra_args(config)
-        mounts = ({"scope": "listed", "source": "configured", "paths": _docker_mounts(config, extra)}
-                  if extra.mounts_known else dict(_UNKNOWN_MOUNTS))
+        if extra.mounts_known:
+            paths, automatic = _docker_mounts(config, extra)
+            # automatic_count: the trailing read-only entries the backend adds itself, the only ones
+            # a card may fold behind a count; every entry before them is shown.
+            mounts = {"scope": "listed", "source": "configured", "paths": paths, "automatic_count": automatic}
+        else:
+            mounts = dict(_UNKNOWN_MOUNTS)
         network = _docker_network(config, extra)
     if has_host_access:
         mounts["host_access"] = True

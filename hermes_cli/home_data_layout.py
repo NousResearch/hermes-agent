@@ -50,6 +50,7 @@ HOME_ENV_FILES = (".env", ".op.env")
 CREDENTIAL_STORE_DIRS = (
     "mcp-tokens", "vault", "pairing", "platforms/pairing",
     "whatsapp/session", "platforms/whatsapp/session", "matrix/store", "platforms/matrix/store",
+    "google_chat_user_tokens", "google_chat_user_oauth_pending",  # one OAuth token / pending sign-in per chat user
     "backend_migration",  # a backend migration's backups: the copy of .env, a hand-started backend's environment
 )
 # Home subpaths the agent must not rewrite with generic file tools or destroy from the shell without a

@@ -348,6 +348,60 @@ async def test_album_chunk_failure_after_topic_fallback_cleans_per_photo_route(t
 
 
 @pytest.mark.asyncio
+async def test_album_per_photo_fallback_discovers_dead_topic_reports_marker_and_cleans_route(
+        tmp_path, fake_telegram_input_media):
+    """A media-group refusal (PHOTO_INVALID_DIMENSIONS) falls back per-photo; the dead-topic ladder
+    the first photo walks must clean the route for the next photo and surface the marker to cron."""
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+    from plugins.platforms.telegram.telegram_album import send_photo_album
+
+    paths = [tmp_path / f"p{i}.png" for i in range(2)]
+    for path in paths:
+        path.write_bytes(b"png-data")
+
+    class _Bot:
+        def __init__(self):
+            self.group_calls = []
+            self.photo_calls = []
+
+        async def send_media_group(self, **kwargs):
+            self.group_calls.append(kwargs)
+            raise _BadRequest("Bad Request: PHOTO_INVALID_DIMENSIONS")
+
+        async def send_photo(self, **kwargs):
+            self.photo_calls.append(kwargs)
+            if kwargs.get("reply_to_message_id"):
+                raise _BadRequest("Bad Request: message to be replied not found")
+            if kwargs.get("message_thread_id") or kwargs.get("direct_messages_topic_id"):
+                raise _BadRequest("Bad Request: message thread not found")
+            return SimpleNamespace(message_id=1)
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token"))
+    bot = adapter._bot = _Bot()
+    metadata = {
+        "thread_id": "20197",
+        "direct_messages_topic_id": "20197",
+        "telegram_dm_topic_reply_fallback": True,
+        "telegram_reply_to_message_id": "462",
+    }
+
+    result = await send_photo_album(
+        adapter, "167384518", [(f"file://{path}", None) for path in paths], metadata=dict(metadata))
+
+    assert result.success is True, result.error
+    assert result.raw_response is not None
+    assert result.raw_response["thread_fallback"] is True
+    assert result.raw_response["requested_thread_id"] == 20197
+    # The refused media group hit the dead route once; photo 1 walked anchor -> same thread -> root,
+    # and photo 2 went straight to the chat root instead of replaying the dead route first.
+    assert [(call.get("message_thread_id"), call.get("reply_to_message_id")) for call in bot.group_calls] == [
+        (20197, 462)]
+    assert [(call.get("message_thread_id"), call.get("reply_to_message_id")) for call in bot.photo_calls] == [
+        (20197, 462), (20197, None), (20197, None), (None, None), (None, None)]
+    assert all(call.get("direct_messages_topic_id") is None for call in bot.photo_calls)
+
+
+@pytest.mark.asyncio
 async def test_animation_batch_thread_fallback_reports_marker(fake_telegram_input_media):
     """A GIF-only batch surfaces the dead-topic fallback marker from ``send_animation`` and the next
     GIF goes straight to the chat root."""

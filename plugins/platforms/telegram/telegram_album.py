@@ -115,16 +115,29 @@ async def send_animations(adapter: Any, chat_id: str, animations: list[tuple], m
 
 
 async def _send_each(adapter: Any, chat_id: str, photos: list[tuple], metadata: Optional[dict], human_delay: float,
-                     failed: list, deferred: list, linked: list) -> tuple[bool, bool]:
+                     failed: list, deferred: list, linked: list,
+                     state: Optional[dict] = None) -> tuple[bool, bool]:
     """One upload per photo (``send_image_file``'s photo -> document fallbacks); failures land in
     ``failed``, and those a flood window deferred to a later re-upload also in ``deferred``; a photo
     sent as its URL (and caption) in text lands in ``linked``, not delivered (#160210).
-    Returns ``(delivered, ambiguous)``: a photo that may be in the chat counts as both."""
+    Returns ``(delivered, ambiguous)``: a photo that may be in the chat counts as both.
+    A photo that discovers a dead topic records the cleaned metadata in ``state`` (when given), and
+    the following photos use it so they go straight to the chat root."""
     delivered = ambiguous = False
+    route_metadata = metadata
     for photo_idx, (image_url, alt_text) in enumerate(photos):
         if human_delay > 0 and photo_idx > 0:
             await asyncio.sleep(human_delay)
-        result = await _send_one(adapter, chat_id, image_url, alt_text, metadata)
+        result = await _send_one(adapter, chat_id, image_url, alt_text, route_metadata)
+        raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+        if raw.get("thread_fallback"):
+            requested = raw.get("requested_thread_id")
+            if route_metadata and route_metadata.get("requested_thread_id") is not None:
+                requested = route_metadata.get("requested_thread_id")
+            route_metadata = {**_without_thread(route_metadata), "thread_fallback": True,
+                              "requested_thread_id": requested}
+            if state is not None:
+                state["metadata"] = route_metadata
         uncertain = _uncertain(result)
         ambiguous = ambiguous or uncertain
         delivered = delivered or (result.success and not result.link_fallback) or uncertain
@@ -283,7 +296,10 @@ async def send_photo_album(
                 logger.warning("[%s] send_media_group refused (chunk %d/%d), falling back to per-image: %s",
                                adapter.name, chunk_idx + 1, len(chunks), redact(err), exc_info=True)
         if per_photo_fallback:
-            each_delivered, each_ambiguous = await _send_each(adapter, chat_id, sent, metadata, human_delay, failed, deferred, linked)
+            each_state: dict = {}
+            each_delivered, each_ambiguous = await _send_each(
+                adapter, chat_id, sent, metadata, human_delay, failed, deferred, linked, state=each_state)
+            metadata = each_state.get("metadata", metadata)
             delivered, ambiguous = delivered or each_delivered, ambiguous or each_ambiguous
         else:
             # The caller's per-file fallback runs after we return, so later albums would land
@@ -292,7 +308,10 @@ async def send_photo_album(
             break
     if not chunks:  # no media-group support
         if per_photo_fallback:
-            each_delivered, each_ambiguous = await _send_each(adapter, chat_id, photos, metadata, human_delay, failed, deferred, linked)
+            each_state = {}
+            each_delivered, each_ambiguous = await _send_each(
+                adapter, chat_id, photos, metadata, human_delay, failed, deferred, linked, state=each_state)
+            metadata = each_state.get("metadata", metadata)
             delivered, ambiguous = delivered or each_delivered, ambiguous or each_ambiguous
         else:
             refused = list(photos)

@@ -87,9 +87,11 @@ export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }
   const owner = useAwarenessOwner(profile)
   const ownerKey = awarenessKey(owner)
   const state = awarenessFor(useStore($awareness), owner)
-  // A notice belongs to the machine and profile whose write it reports: never shown under another.
-  const [notices, setNotices] = useState<{ key: string; text: null | string }>({ key: ownerKey, text: null })
-  const notice = notices.key === ownerKey ? notices.text : null
+  // Each machine and profile keeps its own notice: a write's result is shown only under the owner it
+  // reports on, and a late answer from one never replaces or clears another's.
+  const [notices, setNotices] = useState<Readonly<Record<string, null | string>>>({})
+  const notice = notices[ownerKey] ?? null
+  const noteFor = (key: string, text: null | string) => setNotices(all => ({ ...all, [key]: text }))
 
   useEffect(() => {
     void refreshAwareness(owner)
@@ -123,7 +125,7 @@ export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }
   const toggle = async (target: WatchTarget, on: boolean) => {
     const key = ownerKey
 
-    setNotices({ key, text: null })
+    noteFor(key, null)
     const entry = watchedEntry(state.status, target)
 
     // Off stops exactly the stored grant this row shows: by label, a bare legacy "gmail" would go with
@@ -134,16 +136,16 @@ export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }
         : await setWatching(owner, entry.key, false, { exact: true })
 
     // The row's own status line already says Watching / Off; only a refusal or a caveat adds words.
-    setNotices({ key, text: outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}` })
+    noteFor(key, outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}`)
   }
 
   const stopOld = async (grant: string) => {
     const key = ownerKey
 
-    setNotices({ key, text: null })
+    noteFor(key, null)
     const outcome = await setWatching(owner, grant, false, { exact: true })
 
-    setNotices({ key, text: outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}` })
+    noteFor(key, outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}`)
   }
 
   const reconnect = card.ways.hosted?.connected === true || canReconnect ? onReconnect : undefined

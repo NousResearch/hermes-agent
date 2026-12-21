@@ -72,4 +72,39 @@ describe('the watch card follows the machine the window is on', () => {
     act(() => setApiRequestConnection('machine-a'))
     expect(await screen.findByText('A warning')).toBeTruthy()
   })
+
+  it("keeps each machine's own notice: A's late answer never replaces or clears B's", async () => {
+    let answerA!: (value: unknown) => void
+    requestGatewayForAgent.mockImplementation(async (...args: unknown[]) => {
+      if (args[2] !== 'awareness.watch.set') {
+        return status()
+      }
+
+      return args[0] === 'machine-a'
+        ? new Promise(resolve => (answerA = resolve))
+        : { changed: true, key: 'mcp:mailfeed', label: 'mcp:mailfeed', warning: 'B warning', watching: true }
+    })
+    act(() => setApiRequestConnection('machine-a'))
+
+    render(
+      <I18nProvider initialLocale="en">
+        <WatchCard accounts={[]} canReconnect={false} card={MAILFEED} onReconnect={() => undefined} profile="default" />
+      </I18nProvider>
+    )
+    fireEvent.click(await screen.findByRole('switch', { name: 'Let Hermes watch Mailfeed' }))
+    await waitFor(() => expect(answerA).toBeTypeOf('function'))
+
+    act(() => setApiRequestConnection('machine-b'))
+    fireEvent.click(await screen.findByRole('switch', { name: 'Let Hermes watch Mailfeed' }))
+    expect(await screen.findByText('B warning')).toBeTruthy()
+
+    await act(async () => answerA({ changed: true, key: 'mcp:mailfeed', label: 'mcp:mailfeed', warning: 'A warning', watching: true }))
+
+    expect(screen.getByText('B warning')).toBeTruthy()
+    expect(screen.queryByText('A warning')).toBeNull()
+
+    act(() => setApiRequestConnection('machine-a'))
+    expect(await screen.findByText('A warning')).toBeTruthy()
+    expect(screen.queryByText('B warning')).toBeNull()
+  })
 })

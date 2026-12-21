@@ -809,10 +809,11 @@ class MCPServerTask:
     async def _wait_out_rate_limit(self) -> bool:
         """Sleep through what is left of the last 429's ``Retry-After``. A reconnect signal (a discovery
         pass, a first-use connect) does not cut it short: the server asked every client to hold off. Only
-        a reconnect after config.yaml points the server at a different endpoint ends it, since that wait
-        belonged to the old one. False when shutdown interrupts the wait."""
+        config.yaml pointing the server at a different endpoint (when the wait starts, or at a reconnect
+        signal during it) ends it, since that wait belonged to the old one. False when shutdown interrupts
+        the wait."""
         wait = self._rate_limit_wait() or 0.0
-        if wait <= 0:
+        if wait <= 0 or self._drop_rate_limit_if_endpoint_changed():
             return True
         logger.info("MCP server '%s': rate limited (HTTP 429), waiting %.0fs as its Retry-After asks before "
                     "reconnecting", self.name, wait)
@@ -821,9 +822,15 @@ class MCPServerTask:
             outcome = await self._wait_for_reconnect_or_shutdown(timeout=left)
             if outcome == "shutdown":
                 return False
-            if outcome == "reconnect" and self._changed_remote_config(self._config or {}) is not None:
-                self._rate_limit = None
+            if outcome == "reconnect" and self._drop_rate_limit_if_endpoint_changed():
                 return True
+        return True
+
+    def _drop_rate_limit_if_endpoint_changed(self) -> bool:
+        """Drop the latched 429 when config.yaml now names a different endpoint: its wait was the old one's."""
+        if self._changed_remote_config(self._config or {}) is None:
+            return False
+        self._rate_limit = None
         return True
 
     async def _backoff_sleep(self, budget: _RetryBudget) -> None:

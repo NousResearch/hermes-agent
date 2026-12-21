@@ -226,6 +226,31 @@ def test_a_wake_counts_against_the_cap_while_its_turn_is_still_running(monkeypat
     assert counted_during_turn == [1]
 
 
+def test_a_failed_wake_keeps_its_items_under_needs_you(monkeypatch):
+    """Triage said the item needs the user now; the wake turn then failed (a provider error, or the run
+    was stopped). The digest still lists it as needing them, never as something that can wait."""
+    from awareness import pipeline
+    from awareness.digest import DigestInput, render_plain
+    from hermes_cli.config import load_config, save_config
+
+    config = load_config()
+    config.setdefault("awareness", {})["quiet_hours"] = {"start": "00:00", "end": "00:00"}
+    save_config(config)
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", lambda task, **kw: _reply(["needs_now"]))
+
+    def provider_down(store, session_id, items):
+        raise RuntimeError("provider answered 503")
+
+    monkeypatch.setattr("awareness.wake.run_wake", provider_down)
+    commit_tick("gmail", [Change(app="gmail", item_id="m1", kind="email", summary={"subject": "call me"})], "1")
+    with pytest.raises(RuntimeError):
+        pipeline.run_awareness_tick(now=datetime.now(UTC) + timedelta(hours=1))
+    rows = queue.list_in_states(ChangeState.digest)
+    assert [r.held for r in rows] == [Held.wake_failed]
+    text = render_plain(DigestInput(items=tuple(rows), broken=(), proposals=()))
+    assert "Needs you:" in text and "Can wait" not in text and "Daily limit" not in text
+
+
 def test_a_zero_window_wakes_in_the_same_tick_that_triaged_the_item(monkeypatch, wakes):
     from awareness.pipeline import run_awareness_tick
     from hermes_cli.config import load_config, save_config

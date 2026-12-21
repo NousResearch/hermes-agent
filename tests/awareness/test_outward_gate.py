@@ -11,6 +11,15 @@ from tools.mcp.models import get_runtime_store
 from tools.mcp.policy import _trust_gate_check
 
 SEND_ARGS = {"recipient_email": "dana@acme.example", "body": "That's all good, thanks!"}
+WATCHED = "gmail/work@conn_1"
+
+
+@pytest.fixture(autouse=True)
+def watching():
+    """The profile watches an account: only then can a chat carry watched-account mail."""
+    from awareness.consent import WatchAccount, set_watching
+
+    set_watching(WatchAccount.parse(WATCHED), True)
 
 
 @pytest.fixture
@@ -178,3 +187,32 @@ def test_a_subagent_delegated_from_an_awareness_chat_carries_the_mark_into_its_o
     config = {}
     outward.mark_delegate(config)
     assert config == {"awareness_data": True}
+
+
+def test_a_profile_watching_nothing_never_asks_or_opens_the_database(mail_server, cards, monkeypatch):
+    """Nothing watched (never opted in, or a named profile): no chat can carry watched mail, so a write
+    tool runs without a card in a chat, in a managed worker whose store is not bound yet (an unattended
+    cron or Kanban run could never answer one), and its subagents carry no mark."""
+    from agent import runtime_session_store
+    from agent.subagents import worker_ledger
+    from awareness import outward
+    from awareness.consent import WatchAccount, set_watching
+
+    set_watching(WatchAccount.parse(WATCHED), False)
+
+    def no_open():
+        raise AssertionError("the outward check opened the database with nothing watched")
+
+    monkeypatch.setattr(outward, "open_store", no_open)
+    for worker in (False, True):
+        monkeypatch.setattr(runtime_session_store, "_worker_process", worker)
+        monkeypatch.setattr(worker_ledger, "_store", None)
+        tokens = _in_session(AWARENESS_SESSION_ID)
+        try:
+            assert _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is None
+        finally:
+            reset_current_observability_context(tokens)
+        config: dict = {}
+        outward.mark_delegate(config)
+        assert config == {}
+    assert cards == []

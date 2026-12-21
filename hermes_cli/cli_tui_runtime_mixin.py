@@ -39,7 +39,10 @@ class CLITuiRuntimeMixin:
                 if held is not None:
                     held, user_input = self._tui_hold_step(held)
                     if user_input is not None:
-                        self._tui_process_one_input(user_input)
+                        try:
+                            self._tui_process_one_input(user_input)
+                        finally:
+                            self._cli_note_activity()
                     continue
                 try:
                     user_input = self._pending_input.get(timeout=0.1)
@@ -50,7 +53,10 @@ class CLITuiRuntimeMixin:
                 from hermes_cli.gateway_queue import OwnQueueHold
                 held = OwnQueueHold.begin(self, user_input)
                 if held is None:
-                    self._tui_process_one_input(user_input)
+                    try:
+                        self._tui_process_one_input(user_input)
+                    finally:
+                        self._cli_note_activity()
             except Exception as e:
                 if isinstance(e, OSError) and e.errno == errno.EIO:
                     self._mark_terminal_io_broken("process_loop")
@@ -84,6 +90,80 @@ class CLITuiRuntimeMixin:
         ):
             with suppress(Exception):
                 step()
+        self._tui_check_cli_idle_exit()
+
+    def _cli_note_activity(self, now: float | None = None) -> None:
+        """Stamp the classic CLI's idle clock (monotonic seconds)."""
+        self._cli_last_activity_at = time.monotonic() if now is None else float(now)
+
+    def _cli_after_key_press(self, _key_processor=None) -> None:
+        """prompt_toolkit hook: any processed key is user activity, so typing resets the idle timer."""
+        self._cli_note_activity()
+
+    def _cli_idle_exit_seconds(self) -> float:
+        from cli import CLI_CONFIG
+        from hermes_cli.cli_idle_exit import idle_exit_seconds
+        config = getattr(self, "config", None)
+        if not isinstance(config, dict):
+            config = CLI_CONFIG
+        return idle_exit_seconds(config)
+
+    def _cli_idle_busy(self) -> bool:
+        """True while the REPL is working or waiting on queued input; the idle clock restarts."""
+        if getattr(self, "_agent_running", False) or getattr(self, "_command_running", False):
+            return True
+        for attr in ("_pending_input", "_interrupt_queue"):
+            pending = getattr(self, attr, None)
+            if pending is not None and not pending.empty():
+                return True
+        if getattr(self, "_voice_recording", False) or getattr(self, "_voice_processing", False):
+            return True
+        return getattr(self, "_voice_rt_session", None) is not None
+
+    def _cli_idle_has_background_work(self) -> bool:
+        """Whether /bg tasks, background processes or background subagents are still running."""
+        if getattr(self, "_background_tasks", None):
+            return True
+        try:
+            from hermes_cli.gateway_tools import background_counts
+            counts = background_counts()
+            return bool((counts.get("active_background_processes") or 0)
+                        or (counts.get("active_background_subagents") or 0))
+        except Exception:
+            return False
+
+    def _tui_check_cli_idle_exit(self, now: float | None = None) -> bool:
+        """Exit cleanly after ``display.cli_idle_exit_seconds`` with no activity (0 = off).
+
+        The clock sits at the prompt: every keypress, submitted input and finished turn stamps it,
+        and queued input, a running turn/command, voice capture or background work restarts the
+        window. Exiting sets the same flag as /exit so ``_tui_shutdown`` runs and the session row
+        stays in state.db for ``hermes --resume``.
+        """
+        limit = self._cli_idle_exit_seconds()
+        if limit <= 0 or getattr(self, "_should_exit", False):
+            return False
+        now = time.monotonic() if now is None else float(now)
+        last = getattr(self, "_cli_last_activity_at", None)
+        if last is None:
+            self._cli_last_activity_at = now
+            return False
+        if self._cli_idle_busy():
+            self._cli_last_activity_at = now
+            return False
+        if now - last < limit:
+            return False
+        if self._cli_idle_has_background_work():
+            self._cli_last_activity_at = now
+            return False
+        self._should_exit = True
+        logger.info("CLI idle for %.0fs (display.cli_idle_exit_seconds), exiting", now - last)
+        app = getattr(self, "_app", None)
+        if app is not None:
+            with suppress(Exception):
+                if getattr(app, "is_running", False):
+                    app.exit()
+        return True
 
     def _tui_dock_drop_dequeued(self):
         """Re-read the live-work dock once an input has left ``_pending_input``.
@@ -103,6 +183,7 @@ class CLITuiRuntimeMixin:
         from cli import _DIM, _PASTE_REF_RE, _RST, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         from agent.completion_notices.rendering import TimelineNotification
         from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
+        self._cli_note_activity()
         original = user_input[0] if isinstance(user_input, tuple) else user_input
         original = getattr(original, "text", original)
         automatic = original if isinstance(original, AutomaticPrompt) else None
@@ -215,6 +296,7 @@ class CLITuiRuntimeMixin:
         """Post-turn bookkeeping after chat() returns (normal, error, or interrupt)."""
         from cli import _DIM, _RST, _cprint
         self._agent_running = self._pet_reasoning = False
+        self._cli_note_activity()  # a finished turn hands the prompt back: idle clock starts here
         self._sync_program_status()  # setup failures and early returns land here too
         self._sync_program_resume()
         self._spinner_text = self._last_scrollback_tool = ""
@@ -489,7 +571,7 @@ class CLITuiRuntimeMixin:
             # Vi editing mode when display.vim_mode is on.
             # EMACS is prompt_toolkit's own default, so non-opted-in behaviour is unchanged.
             extra_kw["editing_mode"] = EditingMode.VI if self._vim_mode else EditingMode.EMACS
-        return Application(
+        app = Application(
             layout=layout,
             key_bindings=kb,
             style=style,
@@ -507,6 +589,8 @@ class CLITuiRuntimeMixin:
             erase_when_done=True,
             **extra_kw,
         )
+        app.key_processor.after_key_press += self._cli_after_key_press
+        return app
 
     def _tui_install_signal_handlers(self):
         """SIGTERM/SIGHUP -> graceful shutdown; Windows absorbs SIGINT (see body)."""

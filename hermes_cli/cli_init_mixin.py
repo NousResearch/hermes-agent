@@ -556,6 +556,7 @@ class CLIInitMixin:
         # --delete. Ported from google-gemini/gemini-cli#19332.
         self._pending_relaunch: list[str] | None = None
         self._last_ctrl_c_time = 0
+        self._cli_last_activity_at: Optional[float] = None  # monotonic stamp for display.cli_idle_exit_seconds
         # Blocking-prompt overlays (clarify / sudo / approval / slash-confirm / model picker).
         self._clarify_state = self._clarify_multi_base = None
         self._clarify_freetext = False

@@ -1531,6 +1531,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
                 if self._tui_multiline_shortcuts:
                     _enable_extended_enter_keys(app.output)
                 self._pet_start_anim()
+                self._cli_note_activity()  # idle clock starts when the prompt is actually live
                 app.run()
         except (EOFError, KeyboardInterrupt, BrokenPipeError):
             pass

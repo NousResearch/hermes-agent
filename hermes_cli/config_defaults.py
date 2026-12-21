@@ -817,6 +817,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # `hermes`/`hermes chat` launches "cli" (prompt_toolkit REPL) | "tui" (Ink); --cli, --tui, HERMES_TUI=1 win.
         # cli_layout = the REPL's look: "modern" (glyph rows, status under the composer) | "classic" (boxed panels).
         "interface": "cli", "cli_layout": "modern", "answer_wrap": "word",  # answer_wrap: word | terminal (cli.mdx)
+        # Seconds the classic CLI may sit at the prompt with no user activity and no running work
+        # before exiting cleanly like /exit; the session stays in state.db for `hermes --resume <id>`.
+        # 0 (default) disables. The TUI and gateway have their own idle reapers and ignore this key.
+        "cli_idle_exit_seconds": 0,
         # Native TUI uses the terminal's primary buffer and scrollback instead of the custom
         # alternate-screen viewport. Flags win: `--native` / `--tui-native` and `--cli`.
         "tui_native": False,

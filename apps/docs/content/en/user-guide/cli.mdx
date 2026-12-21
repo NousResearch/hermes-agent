@@ -518,6 +518,18 @@ You can also change it inside the CLI:
 The first time you press Enter while Hermes is working, Hermes prints a one-line reminder explaining the `/busy` knob. It only fires once per install; `onboarding.seen.busy_input_prompt` in `config.yaml` records that it was shown. Delete that key to see the tip again.
 :::
 
+### Idle exit
+
+The classic REPL can exit by itself after a period with no activity, so an untouched terminal (for example an SSH session left open overnight) does not keep an agent process alive. Set `display.cli_idle_exit_seconds` to a positive number of seconds:
+
+```yaml
+# ~/.hermes/config.yaml
+display:
+  cli_idle_exit_seconds: 3600   # 0 (default) disables
+```
+
+The timer starts when the prompt is ready, resets on every keypress and every finished turn, and never counts while a turn, slash command, voice capture, queued input or background process/subagent is active. When it expires the CLI exits the same way `/exit` does and prints the resume hint; the session stays in `state.db` and can be reopened with `hermes --resume <id>` or `hermes -c`. The TUI and the messaging gateway have their own idle reapers and ignore this key.
+
 ### Suspending to Background
 
 On Unix systems, press **`Ctrl+Z`** to suspend Hermes to the background — just like any terminal process. The shell prints a confirmation:

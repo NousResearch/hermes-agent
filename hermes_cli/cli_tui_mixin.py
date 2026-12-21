@@ -1458,6 +1458,7 @@ class CLITuiMixin:
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
+        self._cli_note_activity()
         if self._tui_enter_inline_command(event, text, has_images):
             return
         images = list(self._attached_images)
@@ -1724,6 +1725,7 @@ class CLITuiMixin:
         but batch newlines; Alt+Enter adds 1 newline per event so never trips it).
         """
         self._tui_last_text_change = _enter_burst.note_text_change(self)
+        self._cli_note_activity()
         from cli import _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         text = _strip_leaked_bracketed_paste_wrappers(buf.text)
         text, _had_mouse_reports = _strip_leaked_terminal_responses_with_meta(text)
@@ -1829,6 +1831,7 @@ class CLITuiMixin:
         self._last_turn_interrupted = False
         self._should_exit = False
         self._last_ctrl_c_time = 0  # double Ctrl+C force-exit tracking
+        self._cli_last_activity_at = None  # stamped on prompt-ready in run(); see display.cli_idle_exit_seconds
 
         # No PluginManager._cli_ref: plugins load in the gateway, not here (PLG-7).
 

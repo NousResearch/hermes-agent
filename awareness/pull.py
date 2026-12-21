@@ -551,10 +551,10 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         lambda item, kind: Change(app=definition.app, item_id=str(item_key(definition, item)), kind=kind,
                                   summary=summarize(definition, item)), changes, moved_out)]
     listed = {key for key in (item_key(definition, item) for item in noted) if key}
-    # The slice the window rolled over: only noted, no row (an edit of it is the window feed's).
-    noted += [item for item in side.window_slice.items if item_key(definition, item) not in listed]
     # Every listed event is noted, queued or not (filtered, the first baseline's older ones), so a later
-    # move can say where it was; commit_tick judges stale revisions and moves in its transaction.
+    # move can say where it was; commit_tick judges stale revisions and moves in its transaction. The
+    # slice the window rolled over comes last and only seeds events never seen (no row; a change of one
+    # is judged when the window feed reads it, never taken over by the slice's look at it).
     revisions: list[EventRevision] = []
     if definition.app == "googlecalendar":
         for item in noted:
@@ -562,6 +562,9 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
             if (revision := event_revision(item, item_id if item_id in changes else None,
                                            moved_out.get(item_id or "", ""))) is not None:
                 revisions.append(revision)
+        revisions += [dataclasses.replace(revision, seed_only=True) for item in side.window_slice.items
+                      if item_key(definition, item) not in listed
+                      and (revision := event_revision(item, None)) is not None]
     high = _highest([backlog.high if backlog else None, *(str(i.get("_stamp") or "") for i in listing.items)])
     resume: Optional[_Backlog] = None
     if start_response is not None:

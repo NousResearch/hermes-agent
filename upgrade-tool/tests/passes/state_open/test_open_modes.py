@@ -518,6 +518,85 @@ def test_cache_notice_only_for_a_suppressed_leaf_write(
         (tmp_path / "state.db").chmod(0o600)
 
 
+# S7R-03. The release's write ends with os.replace(tmp, cache/schema_columns.json)
+# (v0.23.2:hermes_state_schema.py:723-729): where that rename cannot replace the entry at the leaf,
+# the release publishes no leaf whatever the umask, so the umask is not the cause and no notice is
+# owed. rename(2) of a file onto a directory fails (EISDIR); in a sticky cache/ an unprivileged
+# process may not replace another user's entry in a directory it does not own (EPERM). A symlink
+# (dangling here) or a stale regular file is replaced, so those keep the notice. The entry found is
+# preserved in every case, and the unchanged rerun is skipped without a notice.
+DESTINATIONS = {
+    # name: (cache/ mode, leaf kind, cache/ foreign, leaf foreign, notified)
+    "absent": (0o700, None, False, False, True),
+    "directory": (0o700, "dir", False, False, False),
+    "symlink": (0o700, "symlink", False, False, True),
+    "stale-file": (0o700, "file", False, False, True),
+    "sticky-foreign": (0o1777, "file", True, True, False),
+    "sticky-foreign-directory": (0o1777, "dir", True, True, False),
+    "sticky-own-leaf": (0o1777, "file", True, False, True),
+    "sticky-own-directory": (0o1777, "file", False, True, True),
+    "foreign-not-sticky": (0o777, "file", True, True, True),
+}
+
+
+def _leaf_state(leaf: Path) -> tuple:
+    if leaf.is_symlink():
+        return "symlink", str(leaf.readlink())
+    if leaf.is_dir():
+        return "dir", stat.S_IMODE(leaf.stat().st_mode), sorted(p.name for p in leaf.iterdir())
+    if leaf.is_file():
+        return "file", stat.S_IMODE(leaf.stat().st_mode), leaf.read_bytes()
+    return None
+
+
+@posix
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root replaces entries in a sticky directory"
+)
+@pytest.mark.parametrize("target", ("0.20.1", "0.21.3", "0.23.2", "1.0.2"))
+@pytest.mark.parametrize("case", list(DESTINATIONS))
+def test_cache_notice_only_where_the_release_can_replace_the_leaf(
+    tmp_path: Path, target: str, case: str, monkeypatch
+) -> None:
+    directory, kind, cache_foreign, leaf_foreign, notified = DESTINATIONS[case]
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    leaf = tmp_path / CACHE
+    if kind == "dir":
+        leaf.mkdir(mode=0o700)
+    elif kind == "symlink":
+        leaf.symlink_to("elsewhere.json")
+    elif kind == "file":
+        leaf.write_bytes(b"{}")
+        leaf.chmod(0o600)
+    cache.chmod(directory)
+    info = View.info
+
+    def owner(view, rel="", **kwargs):
+        # Ownership is a stored fact the view reports (as in _foreign above).
+        entry = info(view, rel, **kwargs)
+        if entry is not None and ((rel == "cache" and cache_foreign) or (rel == CACHE and leaf_foreign)):
+            entry = dataclasses.replace(entry, uid=os.geteuid() + 1, owned_by_effective_user=False)
+        return entry
+
+    monkeypatch.setattr(View, "info", owner)
+    before = _leaf_state(leaf)
+    old = os.umask(0o400)
+    try:
+        move, machine = _current_umask_pair(target)
+        assert machine.umask == 0o400
+        expected = umask_notices(target, 0o400, fresh=True, cache="writable" if notified else None)
+        assert (CACHE_NOTICE in expected) is notified
+        assert _noticed(tmp_path, move) == ([False], expected)
+        assert stat.S_IMODE(cache.stat().st_mode) == directory and _leaf_state(leaf) == before
+        assert _noticed(tmp_path, move) == ([True], [])
+        assert stat.S_IMODE(cache.stat().st_mode) == directory and _leaf_state(leaf) == before
+    finally:
+        os.umask(old)
+        cache.chmod(0o700)
+        (tmp_path / "state.db").chmod(0o600)
+
+
 # S7R-05. The tags start an absent UID cursor at the implicit 0 and save it only after a processed
 # window (v0.21.6/v0.22.1:hermes_state_schema.py:1121-1137, v0.22.3:1152-1168,
 # v1.0.2:persistence/sqlite/_schema.py:1364-1380): absent and a stored '0' are different states.

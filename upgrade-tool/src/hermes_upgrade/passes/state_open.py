@@ -482,13 +482,33 @@ def _cache_leaf_differs(machine: Machine) -> bool:
 
 # Original: the umask keeps a leaf from the pair only where the release's suppressed mkstemp would
 # write one: owner write and search on cache/ (existing, or as its own mkdir creates it under the
-# umask). An unwritable directory (0500), a new 000 directory (umask 0777) or a cache path that is
-# not a directory gets no leaf from the release either, so no notice (owner ruling S7R-03 = B).
+# umask), and its final os.replace onto schema_columns.json can succeed. An unwritable directory
+# (0500), a new 000 directory (umask 0777), a cache path that is not a directory or a destination
+# the rename cannot replace gets no leaf from the release either, so no notice (owner ruling
+# S7R-03 = B).
 def _cache_leaf_suppressed(home: HomeView, machine: Machine) -> bool:
     if not _cache_leaf_differs(machine):
         return False
-    access, _, _ = _cache_directory(home, machine)
-    return access is not None and access & 0o3 == 0o3
+    access, _, owned = _cache_directory(home, machine)
+    return access is not None and access & 0o3 == 0o3 and _cache_leaf_replaceable(home, machine, owned)
+
+
+# Copied from hermes-agent v0.23.2 hermes_state_schema.py:723-729; changes: no I/O. Whether the
+# tagged os.replace(tmp, cache_path) can replace what is at the leaf, from stored facts: rename(2)
+# of a file onto a directory fails (EISDIR) for every user, and in a sticky cache/ an unprivileged
+# process may not replace another user's entry in a directory it does not own (EPERM). A symlink
+# (whatever it points at) or any other entry is replaced itself, as is an absent leaf.
+def _cache_leaf_replaceable(home: HomeView, machine: Machine, cache_owned: bool | None) -> bool:
+    entry = home.info(CACHE, follow_symlinks=False)
+    if entry is None:
+        return True
+    if entry.kind == "dir":
+        return False
+    if machine.user_id == 0:
+        return True
+    cache = home.info("cache")
+    sticky = cache is not None and cache.mode is not None and cache.mode & 0o1000
+    return not (sticky and cache_owned is not True and entry.owned_by_effective_user is not True)
 
 
 def _owe_notice(ctx: StepContext, notice: str) -> None:

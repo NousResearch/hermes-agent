@@ -402,7 +402,7 @@ def _assign_default(job: dict[str, Any], model_id: str) -> None:
 
 # ── downloads: ranged parallel streams ───────────────────────
 def _hf_url(repo: str, path: str, revision: str = "main") -> str:
-    return f"https://huggingface.co/{repo}/resolve/{revision}/{path}"
+    return f"{hf_browse._hf_base()}/{repo}/resolve/{revision}/{path}"
 
 
 def _model_id_for(gguf: Path) -> str:

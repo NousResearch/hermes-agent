@@ -10,15 +10,23 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 import urllib.parse
 import urllib.request
+import urllib.error
 from dataclasses import dataclass, replace
 
 logger = logging.getLogger(__name__)
 
-_HF = "https://huggingface.co"
+def _hf_base() -> str:
+    """Hugging Face base URL. Reads HF_ENDPOINT at call time so mirrors
+    (e.g. hf-mirror.com where huggingface.co is blocked) work regardless of
+    import order relative to .env loading."""
+    return os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
+
+
 _TIMEOUT_S = 15
 # Rough-fit fill-in for pre-download pricing: a mid-size model's 64K-floor KV plus runtime
 # overhead. Deliberately round — the verdict bands are coarse, not window grants.
@@ -31,17 +39,32 @@ _CACHE_TTL_S = 300
 _CACHE_MAX = 128
 
 
+_RETRYABLE_HTTP = {429, 500, 502, 503, 504}
+
+
 def _get_json(url: str) -> object:
     now = time.monotonic()
     hit = _CACHE.get(url)
     if hit and now - hit[0] < _CACHE_TTL_S:
         return hit[1]
-    req = urllib.request.Request(url, headers={"User-Agent": "hermes-local-models"})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as r:
-        data = json.load(r)
+    # hf-mirror.com's search API flakes intermittently (503s with valid bodies, slow cold
+    # caches). Retry transient failures with short backoff before surfacing an error.
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "hermes-local-models"})
+            with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as r:
+                data = json.load(r)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code not in _RETRYABLE_HTTP or attempt == 2:
+                raise
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            if attempt == 2:
+                raise
+        time.sleep(0.8 * (attempt + 1))
     if len(_CACHE) >= _CACHE_MAX:
         _CACHE.pop(min(_CACHE, key=lambda k: _CACHE[k][0]))
-    _CACHE[url] = (now, data)
+    _CACHE[url] = (time.monotonic(), data)
     return data
 
 
@@ -73,7 +96,7 @@ def search_models(query: str, limit: int = 20) -> list[HFModelHit]:
     """Full-text search over HF models that ship GGUF files, most downloaded first (the closest
     public signal to 'trending')."""
     q = urllib.parse.quote(query.strip())
-    url = (f"{_HF}/api/models?search={q}&filter=gguf&sort=downloads"
+    url = (f"{_hf_base()}/api/models?search={q}&filter=gguf&sort=downloads"
            f"&direction=-1&limit={max(1, min(int(limit), 50))}")
     return [HFModelHit(repo=str(m.get("id", "")),
                        downloads=int(m.get("downloads") or 0),
@@ -90,7 +113,7 @@ def _quant_label(filename: str) -> str:
 
 def list_repo_tree(repo: str) -> list[dict]:
     """Every file in a repo's main branch, as the HF tree API lists it."""
-    files = _get_json(f"{_HF}/api/models/{urllib.parse.quote(repo)}/tree/main?recursive=true")
+    files = _get_json(f"{_hf_base()}/api/models/{urllib.parse.quote(repo)}/tree/main?recursive=true")
     return [f for f in files if isinstance(f, dict)] if isinstance(files, list) else []
 
 
@@ -130,9 +153,13 @@ def rough_fit(total_bytes: int, budget) -> str:
     """Coarse pre-download verdict from file size alone (GGUF file size ≈ in-memory weights);
     the GGUF header refines this after download. Bands match the catalog pills' language."""
     need = total_bytes + _ROUGH_KV_AND_OVERHEAD
+    # Local patch (HERMES_ALLOW_OVERSIZE): oversize groups are priced as needs-ram instead of
+    # too-big so the download button stays enabled. Default ON; set the env var to 0 to restore.
+    allow_oversize = os.environ.get("HERMES_ALLOW_OVERSIZE", "1").strip().lower() not in (
+        "0", "false", "no", "off")
     if need <= budget.usable_vram_bytes:
         return "fits-gpu"
-    if need <= budget.usable_vram_bytes + budget.ram_available_bytes:
+    if need <= budget.usable_vram_bytes + budget.ram_available_bytes or allow_oversize:
         return "needs-ram"
     return "too-big"
 

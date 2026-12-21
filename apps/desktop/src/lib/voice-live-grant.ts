@@ -67,6 +67,7 @@ export async function mintLiveGrant<T extends Record<string, unknown>>(
     body: { ...body, engine },
     method: 'POST',
     path: '/api/audio/voice-live/session',
+    // Above the backend's whole-start budget (speech/voice/live_auth.py STARTUP_BUDGET_S, 40 s).
     timeoutMs: 45_000
   })
 

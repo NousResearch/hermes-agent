@@ -4,7 +4,7 @@
 The minimum-viable replacement for pytest-xdist + a subprocess-isolation
 plugin. Discovers test files under ``tests/`` (excluding integration/e2e
 unless explicitly requested), then runs one ``python -m pytest <file>``
-subprocess per file, with bounded parallelism (default: ``os.cpu_count()``).
+subprocess per file, with bounded parallelism (default: ``_default_workers()``).
 
 Why per-file rather than per-test?
     Per-test spawn overhead (~250ms × 17k tests = 70min CPU minimum)
@@ -34,7 +34,8 @@ Usage:
     pytest failure. Tokens after ``--`` are never validated.
 
 Environment:
-    HERMES_TEST_WORKERS  Override worker count (default: os.cpu_count())
+    HERMES_TEST_WORKERS  Override worker count (default: every CPU under CI,
+                         at most 8 elsewhere)
     HERMES_TEST_PATHS    Override discovery roots (colon-sep; on Windows
                          ';' also works and drive letters are handled;
                          default: 'tests')
@@ -112,6 +113,12 @@ def _runner_scratch_root() -> str:
     os.makedirs(root, exist_ok=True)
     return root
 
+
+
+def _default_workers() -> int:
+    """Every CPU on a CI runner; at most 8 locally, where several checkouts share one machine."""
+    cpus = os.cpu_count() or 4
+    return cpus if os.environ.get("CI") else min(cpus, 8)
 
 
 # Default test discovery roots.
@@ -1451,15 +1458,37 @@ def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_
     return files, test_counts, sum(test_counts.values())
 
 
-def main() -> int:
+_TEST_ENV_LEASE = None
+
+
+def _prepare_process() -> None:
+    """Make stdio glyph-safe and lease this run's shared test environment.
+
+    Test environments are shared across checkouts and reclaimed when unused, so the
+    run holds a lease on its own for its whole lifetime. A runner copied outside a
+    checkout (its own tests) has no pm to lease with.
+    """
+    global _TEST_ENV_LEASE
     _make_stdio_glyph_safe()
+    try:
+        from pm.operations import hold_generation
+        _TEST_ENV_LEASE = hold_generation(Path(sys.prefix))
+    except ImportError:
+        pass
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
+def main() -> int:
+    _prepare_process()
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("-j", "--jobs", type=int,
-                        default=int(os.environ.get("HERMES_TEST_WORKERS") or (os.cpu_count() or 4)),
-                        help="Parallel worker count (default: $HERMES_TEST_WORKERS or cpu_count)")
+                        default=int(os.environ.get("HERMES_TEST_WORKERS") or _default_workers()),
+                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, <=8 locally)")
     parser.add_argument(
         "--paths",
         default=os.environ.get("HERMES_TEST_PATHS", ":".join(_DEFAULT_ROOTS)),

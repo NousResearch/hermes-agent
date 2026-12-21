@@ -269,8 +269,9 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'agent.image_input_mode': ['auto', 'native', 'text'],
   'approvals.mode': ['manual', 'smart', 'off'],
   'code_execution.mode': ['project', 'strict'],
-  // '' = inherit the agent's own effort; the rest is the shared scale.
-  'delegation.reasoning_effort': ['', ...REASONING_EFFORTS],
+  // '' = inherit the agent's own effort; the rest is the shared scale. No model is known here, so
+  // GPT-6.3 Astra's `persistent` mode is not offered (a saved one is kept by `enumOptionsFor`).
+  'delegation.reasoning_effort': ['', ...REASONING_EFFORTS.filter(effort => effort !== 'persistent')],
   // NOTE: memory.provider is intentionally NOT listed here. Its options are
   // discovery-driven and served by the backend config schema (merged
   // per-request in web_server._schema_with_dynamic_provider_options), so
@@ -283,7 +284,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.local.model': ['tiny', 'base', 'small', 'medium', 'large-v3', 'turbo'],
   // Speech-to-text backends — kept in sync with BUILTIN_STT_PROVIDERS in
   // speech/transcription/settings.py (local_command is auto-detected, not picked).
-  'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra'],
+  'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra', 'gemini'],
   // How the desktop voice conversation is wired — speech/voice/live.py owns the
   // full-duplex live branches (speech/voice/live_engines.py, delegating to Hermes).
   'voice.voice_chat_mode': ['auto', 'chained', 'gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'],
@@ -294,6 +295,8 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
     'gemini-3.1-flash-live-preview',
     'gemini-2.5-flash-native-audio-latest'
   ],
+  // Mirrors speech/voice/live.py::GPT_LIVE_MODELS; empty = the route's own default.
+  'voice.gpt_live.model': ['gpt-live-1.2', 'gpt-live-1.1', 'gpt-live-1'],
   'voice.grok_live.voice': ['eve', 'ara', 'rex', 'sal', 'leo'],
   'voice.gemini_live.voice': GEMINI_VOICES,
   'voice.gpt_live.voice': [
@@ -381,6 +384,8 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.groq.model': ['whisper-large-v3-turbo', 'whisper-large-v3'],
   'stt.mistral.model': ['voxtral-mini-latest', 'voxtral-mini-2602'],
   'stt.xai.model': ['grok-voice-transcribe-2.0', 'grok-voice-transcribe-1.0'],
+  'stt.gemini.model': ['gemini-transcribe-1'],
+  'stt.gemini.mode': ['verbatim', 'smart'],
   'tts.openai.model': ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'],
   'tts.elevenlabs.model_id': [
     'eleven_v3',
@@ -403,6 +408,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
 // suggestions rather than a gate for these keys.
 export const FREE_INPUT_KEYS = new Set([
   'tts.edge.voice',
+  'voice.gpt_live.model',
   'voice.gpt_live.voice',
   'voice.grok_live.model',
   'voice.grok_live.voice',
@@ -418,6 +424,7 @@ export const FREE_INPUT_KEYS = new Set([
   'stt.mistral.model',
   'stt.xai.model',
   'stt.deepinfra.model',
+  'stt.gemini.model',
   'tts.gemini.model',
   'tts.gemini.voice',
   'tts.xai.voice_id',
@@ -498,11 +505,12 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     maxRecordingSeconds: 'Max Recording Length',
     clientDirect: 'Call Voice Providers Directly',
     autoTts: 'Read Responses Aloud',
-    voiceChatMode: 'Voice Chat Mode',
+    voiceChatMode: 'Call Type',
     instructions: 'Voice Instructions',
     conciseResponses: 'Short Spoken Replies',
     greeting: 'Greet on Connect',
     gptLive: {
+      model: 'GPT-Live Model',
       voice: 'GPT-Live Voice',
       instructions: 'GPT-Live Persona'
     },
@@ -549,6 +557,10 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     },
     deepinfra: {
       model: 'DeepInfra STT Model'
+    },
+    gemini: {
+      model: 'Gemini STT Model',
+      mode: 'Gemini Transcription Mode'
     },
     elevenlabs: {
       modelId: 'ElevenLabs STT Model',
@@ -711,13 +723,15 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
       'When this app is connected to a remote Hermes backend, it calls the speech-to-text and text-to-speech providers itself with that backend\'s settings and key, instead of passing audio through the backend. Off relays all audio through the backend.',
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
-      'Auto picks the first live voice below that can start (GPT-Live, then Grok Voice, then Gemini Live), else Chained. Chained turns your speech into text for Hermes, then reads the reply aloud with the providers below. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to Hermes. GPT-Live runs on a ChatGPT sign-in or an OpenAI API key ($0.05 per minute for the voice layer), Grok Voice on a SuperGrok / X Premium+ sign-in or an xAI API key, and Gemini Live on a Gemini API key; the accounts below choose which one each uses. ElevenLabs Realtime is picked only when you choose it: it uses your ElevenLabs API key and plan credits ($0.08 per minute plus model tokens).',
+      'Auto picks the first live voice below that can start (GPT-Live, then Grok Voice, then Gemini Live; a Nous sign-in with paid access makes GPT-Live ready), else Chained. Chained turns your speech into text for Hermes, then reads the reply aloud with the providers below. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to Hermes. GPT-Live runs on a ChatGPT sign-in, an OpenAI API key ($0.05 per minute for the voice layer) or a Nous account with paid access (its credits, billed per second; used last, when neither of the others is set up or can take the call), Grok Voice on a SuperGrok / X Premium+ sign-in or an xAI API key, and Gemini Live on a Gemini API key; the accounts below choose which one each uses. ElevenLabs Realtime is picked only when you choose it: it uses your ElevenLabs API key and plan credits ($0.08 per minute plus model tokens).',
     greeting: 'The live voice says a short hello ("Hey, what can I do?") as soon as a call connects.',
     instructions:
       'How Hermes should talk with you in every voice conversation, in your own words (language, detail, pronunciation). Sent with each spoken turn and added to the persona of every live voice; typed messages never see them.',
     conciseResponses:
       'Ask for a few short, speakable sentences (no tables or code blocks) when the reply will be read aloud. Turn off to treat dictation like typed input.',
     gptLive: {
+      model:
+        'OpenAI live voice model. Leave empty to use gpt-live-1.2 on Nous credits and gpt-live-1.1 on an OpenAI API key; a ChatGPT sign-in always uses its own model. gpt-live-1 is deprecated.',
       voice: 'Voice for GPT-Live mode. Custom voice IDs are accepted.',
       instructions:
         'Extra sentences for the live voice persona (tone, pace, language). Hermes keeps its own system prompt.'
@@ -864,6 +878,7 @@ export const SECTIONS: DesktopConfigSection[] = [
       'voice.greeting',
       'voice.instructions',
       'voice.concise_responses',
+      'voice.gpt_live.model',
       'voice.gpt_live.voice',
       'voice.gpt_live.instructions',
       'voice.grok_live.model',
@@ -917,6 +932,8 @@ export const SECTIONS: DesktopConfigSection[] = [
       'stt.mistral.model',
       'stt.xai.model',
       'stt.deepinfra.model',
+      'stt.gemini.model',
+      'stt.gemini.mode',
       'stt.elevenlabs.model_id',
       'stt.elevenlabs.language_code',
       'stt.elevenlabs.tag_audio_events',

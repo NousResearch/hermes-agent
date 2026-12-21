@@ -14,7 +14,9 @@ import {
   connectionScoped,
   getApiRequestConnection,
   hermesApi,
+  hermesApiAs,
   profileScoped,
+  resolveOwnerNow,
   STARTUP_REQUEST_TIMEOUT_MS
 } from './client'
 
@@ -124,6 +126,36 @@ export function createCronJob(body: CronJobCreatePayload, scope?: CronOwnerScope
     path: `/api/cron/jobs${ownerQuery(scope)}`,
     method: 'POST',
     body
+  })
+}
+
+export interface PausedCronTarget {
+  install_id: string
+  profile: string
+}
+
+function pausedPath(draftId: string, scope: CronOwnerScope): string {
+  return `/api/cron/jobs/paused/${encodeURIComponent(draftId)}${ownerQuery(scope)}`
+}
+
+/** Read through the same route as creation: Electron translates a Desktop alias into its backend profile. */
+export function getPausedCronTarget(draftId: string, scope: CronOwnerScope): Promise<PausedCronTarget> {
+  return hermesApiAs<PausedCronTarget>(resolveOwnerNow(scope), { path: pausedPath(draftId, scope) })
+}
+
+/** Never fall back to ordinary creation: servers predating paused creation ignore unknown fields. */
+export function createPausedCronJob(
+  draftId: string,
+  body: CronJobCreatePayload,
+  scope: CronOwnerScope,
+  expected: PausedCronTarget
+): Promise<CronJob> {
+  const guard = new URLSearchParams({ expected_install: expected.install_id, expected_profile: expected.profile })
+
+  return hermesApiAs<CronJob>(resolveOwnerNow(scope), {
+    path: `${pausedPath(draftId, scope)}&${guard}`,
+    method: 'POST',
+    body: { ...body, paused: true }
   })
 }
 

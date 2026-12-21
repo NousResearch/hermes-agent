@@ -217,6 +217,19 @@ This is the knob to reach for when a backend accepts text but rejects native ima
 
 Which auxiliary model handles the text-description path is configurable under `auxiliary.vision` — see [Auxiliary Models](../configuration.mdx#auxiliary-models).
 
+### Audio files and videos
+
+Models that take audio natively (for example GPT-6.3 Astra on the OpenAI API, a Codex subscription, Nous Portal or OpenRouter) receive attached audio files as real audio. They can hear tone, music and background sound, not only the words. A video reaches any vision-capable model as up to 32 evenly spaced, timestamped frames. Its soundtrack rides along as audio when the model also takes audio. Voice notes keep going through speech-to-text.
+
+Two `config.yaml` keys choose the path, with the same values as `agent.image_input_mode`:
+
+| Key | `auto` (default) | `native` | `text` |
+|-----|------------------|----------|--------|
+| `agent.audio_input_mode` | Native audio when the model reports audio input (`supports_audio` override, the Nous Portal catalog, or models.dev) | Always attach the audio | Leave a file-path note for a transcription or media tool |
+| `agent.video_input_mode` | Frames when the model takes images natively (the image decision above) | Always attach frames | Leave a file-path note for `video_analyze` |
+
+A clip is converted to MP3 unless it is already WAV or MP3. A recording longer than 20 minutes is not attached: the model's limit is 20 minutes per clip, and the user is told why. To mark a custom model as audio-capable, set `supports_audio: true` next to `supports_vision` in its `models:` entry.
+
 ### `vision_analyze` has the same dual behavior
 
 The `vision_analyze` tool itself follows the same routing. When the active main model is vision-capable **and** its provider supports image content inside tool results (currently the Anthropic, OpenAI, Azure-OpenAI, and Gemini 3.x stacks), `vision_analyze` short-circuits the auxiliary describer and returns the raw image pixels as a multimodal tool-result envelope. The main model sees the image natively on its next turn — no aux call, no text-summary information loss, no extra latency. One exception: an image that is already attached natively to the current user message is not re-embedded — `vision_analyze` on that same path returns a short text result saying the image is already in context (pass a `region` to zoom into part of it, which does embed the crop).
@@ -253,7 +266,7 @@ vision:
   replay_recent_images: 3   # default; 0 = never re-send earlier images
 ```
 
-- The bytes come from the copy Hermes already keeps for every attached image under `cache/documents/native-inputs/` in the agent's Hermes home. Nothing new is stored, and the database and session messages API stay text only.
+- The bytes come from the copy Hermes already keeps for every attached image under `cache/documents/native-inputs/` in the agent's Hermes home. The database and session messages API stay text only. On filesystems with hard links, new attachments also get a short absolute path such as `/home/alex/.hermes/cache/documents/files/blue-river-fox.png`. This is another name for the same file, not a second copy. The model can pass it directly to tools and scripts. Name collisions add another word. The short path expires with the attachment; a small name reservation prevents reuse for a different file. Older attachments and filesystems without hard links keep their original paths. Remote backends that sync files individually rather than mounting the cache can transfer the attachment twice, once per name.
 - A re-sent message is byte-identical to the request that first carried the image, so the provider's prompt cache stays valid. Older images leave the window in batches: with the default 3, the newest 3 to 5 images are re-sent, and every third new image drops the oldest batch at once. An earlier message is rewritten at most once per batch, not on every new photo, and an image that left the window does not come back.
 - Replay reaches only images whose kept copy still exists. On the gateway, the kept copy of an image attached in chat is removed once it is older than the media-cache age (24 hours), so a follow-up more than a day later sees `[screenshot]` again. The removal can also happen in the middle of a session, which changes the request once. Images sent to the API server stay with the API request record that carried them and are not removed by that 24-hour cleanup.
 - Images outside the window, images sent as remote URLs (they can expire, which would fail every later turn), and retained files that are missing or changed keep the `[screenshot]` text.

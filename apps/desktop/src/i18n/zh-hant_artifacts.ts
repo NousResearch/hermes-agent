@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantReportExport } from './zh-hant_report_export'
 
 export const zhHantArtifacts = {
   artifacts: {
@@ -81,9 +82,9 @@ export const zhHantArtifacts = {
     binaryTitle: '這看起來像二進位檔案',
     binaryBody: label => `預覽 ${label} 可能會顯示無法讀取的文字。`,
     largeTitle: '此檔案較大',
-    largeBody: (label, size) => `${label} 大小為 ${size}。Hermes 只會顯示前 512 KB。`,
+    largeBody: (label, size) => `${label} 大小為 ${size}。載入大檔案可能需要片刻。`,
     previewAnyway: '仍然預覽',
-    truncated: '顯示前 512 KB。',
+    truncated: '預覽已依大小上限截斷。',
     noInlineTitle: '沒有行內預覽',
     noInlineBody: mimeType => `${mimeType || '此檔案類型'} 仍可作為脈絡附件。`,
     edit: '編輯',
@@ -168,6 +169,7 @@ export const zhHantArtifacts = {
       vaultFillFailed: '無法填入登入資訊',
       vaultLoadFailed: '無法載入已儲存的登入資訊',
       vaultPageNotReady: '頁面仍在載入。載入完成後請再試一次。'
-    }
+    },
+    reportExport: zhHantReportExport
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { en } from '@/i18n/en'
@@ -14,11 +14,16 @@ export function animationsDisabled(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-export function useAnimationsDisabled(): boolean {
+export function useAnimationsDisabled(enabled = true): boolean {
   const [disabled, setDisabled] = useState(animationsDisabled)
 
   useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
     const read = () => setDisabled(animationsDisabled())
+    read()
     const query = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
 
     query?.addEventListener?.('change', read)
@@ -34,7 +39,7 @@ export function useAnimationsDisabled(): boolean {
       query?.removeEventListener?.('change', read)
       observer?.disconnect()
     }
-  }, [])
+  }, [enabled])
 
   return disabled
 }
@@ -103,7 +108,7 @@ export function useCyclingPlaceholder({
 }: CyclingPlaceholderOptions): CyclingPlaceholderState {
   const { t } = useI18n()
   const redesign = usePortalShell()
-  const motionDisabled = useAnimationsDisabled()
+  const motionDisabled = useAnimationsDisabled(redesign && !stopped)
   const name = agent.trim() || DEFAULT_AGENT_DISPLAY_NAME
   const configuredPlaceholders = t.composer.portalPlaceholders as unknown
   const phrases = useMemo(() => portalStarterLines(configuredPlaceholders, name), [configuredPlaceholders, name])
@@ -203,3 +208,24 @@ export function PortalPlaceholder({ animated, leaving, phrase }: PortalPlacehold
     </div>
   )
 }
+
+interface PortalCyclingPlaceholderProps extends CyclingPlaceholderOptions {
+  /** The editor's hint is on screen. Hidden keeps the rotator mounted, so a
+   *  returning hint continues where it left off instead of restarting. */
+  visible: boolean
+}
+
+/**
+ * The rotating starter line as its own leaf. A placeholder cycle is local state:
+ * behind `memo`, the 108-fiber composer card above it never re-renders for it.
+ */
+export const PortalCyclingPlaceholder = memo(function PortalCyclingPlaceholder({
+  agent,
+  scopeKey,
+  stopped,
+  visible
+}: PortalCyclingPlaceholderProps) {
+  const placeholder = useCyclingPlaceholder({ agent, scopeKey, stopped })
+
+  return visible ? <PortalPlaceholder {...placeholder} /> : null
+})

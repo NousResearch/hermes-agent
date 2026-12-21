@@ -45,7 +45,7 @@ afterEach(() => {
 // a broken asChild composition on the kebab trigger fails here — the menu
 // must still open on click.
 
-vi.mock('@/components/pane-shell/tree/store', () => {
+vi.mock('@/components/pane-shell/tree/store', async importOriginal => {
   const listeners = new Set<(value: boolean) => void>()
   const narrowViewport = {
     value: false,
@@ -66,6 +66,7 @@ vi.mock('@/components/pane-shell/tree/store', () => {
   }
 
   return {
+    ...(await importOriginal<Record<string, unknown>>()),
     $narrowViewport: narrowViewport,
     closeAllTreeTabs: vi.fn(),
     closeOtherTreeTabs: vi.fn(),
@@ -154,6 +155,7 @@ vi.mock('@/store/session', () => ({
   $activeSessionId: atom<null | string>(null),
   $connection: atom<null | { mode: string }>(null),
   $cronSessions: atom<unknown[]>([]),
+  $markAllReadVersion: atom(0),
   $messagingSessions: atom<unknown[]>([]),
   $selectedStoredSessionId: atom<null | string>(null),
   $sessions: atom<unknown[]>([]),

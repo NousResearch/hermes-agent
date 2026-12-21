@@ -137,19 +137,19 @@ describe("BackendMigrationCard", () => {
     expect(moveButton()).toBeUndefined();
   });
 
-  it("says what was found in plain words and offers the move", async () => {
-    await render(planWith({}));
+  it("says what was found and keeps the existing sign-in method for OAuth users", async () => {
+    await render(planWith({ auth_before: { auth_required: true, providers: ["nous"] } }));
     expect(container.textContent).toContain(
       "An older Hermes server is running on port 9119. Phones and browsers that use it talk to a second copy of Hermes.",
     );
-    expect(container.textContent).toContain("The same username and password keep working.");
+    expect(container.textContent).toContain("Your current sign-in method keeps working.");
     expect(moveButton()?.disabled).toBe(false);
   });
 
   it("lets a running chat not hold Move: the confirmation says it is cut off, and the move is sent forced", async () => {
     const running = "1 turn(s) are running on the old backend. Wait for them to finish, or re-run with --force-interrupt (they are interrupted).";
     const cut = "Cuts off the 1 reply(ies) being written on the old backend.";
-    await render(planWith({ blockers: [running], forceable_blockers: [running], takes_over: [cut] }));
+    await render(planWith({ expect_token: "t-9119", blockers: [running], forceable_blockers: [running], takes_over: [cut] }));
     expect(moveButton()?.disabled).toBe(false);
     expect(container.querySelector('[data-slot="backend-migration-blocker"]')).toBeNull();
     expect(container.querySelector('[data-slot="backend-migration-takes-over"]')?.textContent).toBe(cut);
@@ -164,7 +164,7 @@ describe("BackendMigrationCard", () => {
     expect(document.body.textContent).toContain("Running chats are stopped, and messaging and the gateway are unavailable");
     expect(document.body.textContent).toContain(cut);
     await act(async () => button("Move now")!.click());
-    expect(bodies).toEqual([expect.objectContaining({ force_interrupt: true })]);
+    expect(bodies).toEqual([{ expect: "t-9119", force_interrupt: true }]);
   });
 
   it("lets a gateway running outside its service not hold Move (the engine's text, without forceable_blockers)", async () => {
@@ -826,7 +826,7 @@ describe("applyOutcome", () => {
 });
 
 describe("BackendMigrationCard review round", () => {
-  it("sends the confirmed backend with the apply and asks again when the server's plan changed", async () => {
+  it("sends only the confirmed plan token and asks again when the server's plan changed", async () => {
     const bodies: unknown[] = [];
     const fresh = { ...planWith({ old_address: "0.0.0.0:9200", new_address: "0.0.0.0:9200" }).plan, expect_token: "t-9200" };
     const srv = server((init) => {
@@ -836,7 +836,7 @@ describe("BackendMigrationCard review round", () => {
     await render(planWith({ expect_token: "t-9119" }));
 
     await confirmMove();
-    expect(bodies).toEqual([{ address: "0.0.0.0:9119", expect: "t-9119" }]);
+    expect(bodies).toEqual([{ expect: "t-9119" }]);
     expect(container.textContent).toContain("What this server would move changed");
     expect(container.textContent).toContain("running on port 9200");
     expect(moveButton()?.disabled).toBe(false); // a new confirmation is needed, and offered
@@ -844,7 +844,7 @@ describe("BackendMigrationCard review round", () => {
 
     // Confirming the new plan sends ITS token, not the old one.
     await confirmMove();
-    expect(bodies[1]).toEqual({ address: "0.0.0.0:9200", expect: "t-9200" });
+    expect(bodies[1]).toEqual({ expect: "t-9200" });
   });
 
   it("keeps an unconfirmed start unknown until a record says otherwise, never 'did not start'", async () => {
@@ -948,7 +948,6 @@ describe("BackendMigrationCard says what the browser gets before the move is con
     expect(dialog).not.toContain("webapp");
   });
 
-  // The same rows and expected values as the dry run's table test (test_browser_disclosure.py).
   it.each([
     ["loopback, old sign-in not required", loopback, "launch"],
     ["loopback, old sign-in unknown", { ...loopback, auth_before: null }, "launch"],
@@ -956,7 +955,7 @@ describe("BackendMigrationCard says what the browser gets before the move is con
       ...loopback, auth_before: null,
       old_backend: { supervisor: "systemd", unit: "hermes-dashboard.service", scope: "user", pid: null, was_active: false },
     }, "launch"],
-    ["keep-webapp on loopback", { ...loopback, new_address: "127.0.0.1:9120", keep_webapp_address: true }, "stays"],
+    ["legacy plan with a loopback address", { ...loopback, keep_webapp_address: true }, "launch"],
     ["wildcard", {}, "signIn"],
     ["one LAN address", { old_address: "192.168.7.20:9119", new_address: "192.168.7.20:9119" }, "signIn"],
     ["copied public URL with a public host", { ...loopback, public_url: "https://public.example/" }, "signIn"],
@@ -965,25 +964,7 @@ describe("BackendMigrationCard says what the browser gets before the move is con
     expect(accessAfterMove(plan)).toBe(expected);
     await render({ exit_code: 0, run: none, profile: "work", plan });
     const text = container.textContent ?? "";
-    const said = text.includes("one-use link") ? "launch" : text.includes("signs in once more") ? "signIn" : "stays";
-    expect(said).toBe(expected);
-    if (expected === "stays") {
-      expect(text).toContain("The web app opens at its address the way it does today.");
-      expect(text).not.toMatch(/sign in again|signs in once more|No sign-in is set up/i);
-    }
-  });
-
-  it("never says a kept web app's own address stops answering", async () => {
-    await render(planWith({ ...loopback, keep_webapp_address: true }));
-    expect(container.textContent).toContain("The web app stays on 127.0.0.1:9119 and this dashboard's pages (");
-    expect(container.textContent).not.toContain("stops answering");
-    await act(async () => moveButton()!.click());
-    const dialog = document.body.textContent ?? "";
-    expect(dialog).toContain(
-      "Afterwards the web app stays on 127.0.0.1:9119 and this dashboard's pages are not served there. "
-      + "The web app opens at its address the way it does today.",
-    );
-    expect(dialog).not.toContain("stops answering");
+    expect(text).toContain(expected === "launch" ? "one-use link" : "signs in once more");
   });
 
   it("never promises the undo command beside steps to follow by hand", async () => {

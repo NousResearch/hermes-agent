@@ -25,6 +25,7 @@ export interface SidebarProjectsTranslations {
   menuRename: string
   menuAppearance: string
   noColor: string
+  defaultIcon: string
   menuAddFolder: string
   menuSetActive: string
   /** The active project's menu: clears the active pointer again. */
@@ -54,6 +55,13 @@ export interface SidebarProjectsTranslations {
   baseBranchNone: string
   startWorkFailed: string
   worktreeStaleBackend: string
+  lowDiskTitle: string
+  lowDiskBody: (free: string, need: string) => string
+  lowDiskFree: string
+  lowDiskNeeded: string
+  lowDiskRepo: string
+  lowDiskCreateAnyway: string
+  lowDiskCreating: string
   worktreeProjectLabel: string
   worktreeProjectPlaceholder: string
   worktreeProjectNone: string
@@ -78,4 +86,19 @@ export interface SidebarProjectsTranslations {
   toggle: (label: string, open: boolean) => string
   showAllCount: (count: number) => string
   back: string
+  /** Project menu: open the multi-agent share checklist. */
+  shareAgents: string
+  shareAgentsTitle: (name: string) => string
+  shareAgentsHint: string
+  shareAgentsRequired: string
+  shareAgentsSave: string
+  /** Row badge tooltip naming every agent a project is shared with. */
+  sharedWith: (agents: string) => string
+  deleteSharedTitle: (name: string) => string
+  deleteSharedBody: string
+  removeFromAgent: (agent: string) => string
+  deleteForAllAgents: string
+  /** New-project dialog: optional multi-agent checklist. */
+  createShareAgents: string
+  createShareHint: string
 }

@@ -9,6 +9,7 @@ trailing "Provider said:" / "Details:" line.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
@@ -18,6 +19,7 @@ from hermes_constants import display_hermes_home
 from persistence.conversation.messages import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
 )
+from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
 
 # Failure codes minted by loop sites that are not provider verdicts (see module docstring).
 SITE_FAILURE_CODES = frozenset({
@@ -59,10 +61,6 @@ def stamp_failure(result: dict[str, Any], reason: str, retryable: bool) -> dict[
 FAILED_TURN_NOTICE = (
     "Your request was not processed. Send it again if you still want me to carry it out."
 )
-PARTIAL_FAILED_TURN_NOTICE = (
-    "This turn did not complete. Some actions may already have run; verify their effects "
-    "before resending."
-)
 # A turn no person sent (a cron run, a process completion, a webhook delivery) lost across a gateway
 # restart, or fenced inside the running owner (a lost managed worker): it settles interrupted and is
 # never re-run, so nobody is asked to resend it (#134889 GW-10). Neutral: not every path restarted.
@@ -70,12 +68,13 @@ AUTOMATION_INTERRUPTED_NOTICE = (
     "An automated delivery was interrupted and was not run again. Some "
     "actions may already have run; verify their effects."
 )
-# Durable tail roles a failed turn leaves open: its accepted ``user`` row, or the ``tool`` row of a
-# call that ran before the failure. An ``assistant`` tail is already closed (a reply or a boundary).
-OPEN_TURN_TAIL_ROLES = frozenset({"user", "tool"})
-# ``messages.display_kind`` of that row: display-only (stripped before every provider request),
-# so renderers show a Hermes notice and room pollers never read it as the model's reply.
-FAILED_TURN_DISPLAY_KIND = "failed_turn"
+# A person's chat message (Telegram, Discord, Slack, ...) whose turn was lost when Hermes restarted
+# uncleanly: it settles interrupted, is never re-run, and the chat is told so and keeps going (#164405).
+LOST_CHAT_TURN_NOTICE = (
+    "Hermes restarted before it finished your last message, so that request was stopped and will "
+    "not be run again. It may have partly run: check what it did before you send it again. The "
+    "conversation is not paused, so your next message runs normally."
+)
 
 
 # ---- safety-refused turn, retained for display only -------------------------------------------
@@ -93,7 +92,7 @@ def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
     """``FAILED_TURN_DISPLAY_KIND`` for a boundary row persisted before the closers typed it
     (exact notice text, so a real reply quoting it stays a reply); read-side only."""
     if role == "assistant" and isinstance(content, str) and content.strip() in (
-        FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, AUTOMATION_INTERRUPTED_NOTICE,
+        FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, AUTOMATION_INTERRUPTED_NOTICE, LOST_CHAT_TURN_NOTICE,
     ):
         return FAILED_TURN_DISPLAY_KIND
     return None
@@ -528,26 +527,56 @@ def declared_login_command(profile: Any) -> str:
     login_args = tuple(getattr(profile, "login_args", ()) or ())
     if profile is None or not login_args:
         return ""
-    from hermes_cli.auth_external_process import external_process_command, resolve_external_process_command
+    from hermes_cli.auth_external_process import external_process_command_and_path
 
-    command = external_process_command(profile)
-    binary = resolve_external_process_command(command) or command
-    return render_login_command([binary, *(str(part) for part in login_args)]) if binary else ""
+    command, resolved = external_process_command_and_path(profile)
+    binary = resolved or command
+    login_env = profile.login_env() if callable(getattr(profile, "login_env", None)) else {}
+    return render_login_command([binary, *(str(part) for part in login_args)], env=login_env) if binary else ""
 
 
-def render_login_command(argv: list[str]) -> str:
-    """``argv`` as one line a user can paste into their shell, or "" when no single line would run."""
+def render_login_command(argv: list[str], env: Optional[dict] = None) -> str:
+    """``argv`` (after ``env`` assignments) as one line a user can paste into this host's shell, or "" when
+    no single line would run (see ``login_command_line``)."""
     import sys
 
-    if sys.platform == "win32":
-        # No POSIX quotes on Windows, and a quoted path runs in cmd.exe but not PowerShell (it needs `&`): keep the fallback.
-        import subprocess
+    return login_command_line(argv, env, windows=sys.platform == "win32")
 
-        line = subprocess.list2cmdline(argv)
-        return "" if line.startswith('"') else line
-    import shlex
 
-    return shlex.join(argv)
+def login_command_line(argv: list[str], env: Optional[dict] = None, *, windows: bool) -> str:
+    """``render_login_command`` with the platform as data.
+
+    POSIX: ``NAME=value cmd args`` (shell-quoted). Windows: no POSIX quotes, and a quoted path runs in
+    cmd.exe but not PowerShell (it needs ``&``), so a spaced path with no env is "" (the caller's fallback,
+    valid in both shells). Env assignments exist in only one form per shell; Windows gets PowerShell's,
+    the default terminal shell there, because dropping them signs the CLI's default login in instead."""
+    if not windows:
+        import shlex
+
+        prefix = "".join(f"{name}={shlex.quote(str(value))} " for name, value in (env or {}).items())
+        return prefix + shlex.join(argv)
+    if env:
+        return powershell_command_line(argv, env)
+    import subprocess
+
+    line = subprocess.list2cmdline(argv)
+    return "" if line.startswith('"') else line
+
+
+def powershell_command_line(argv: list[str], env: Optional[dict] = None) -> str:
+    """``argv`` as one PowerShell line: ``$env:NAME='value'; & '<exe>' args`` (``&`` runs a quoted path).
+
+    Single-quoted literals, because PowerShell expands ``$`` and backticks inside double quotes, so a
+    ``C:\\Users\\Jane $Dev`` path would otherwise run a different path."""
+    def _literal(value: object) -> str:
+        return "'" + str(value).replace("'", "''") + "'"
+
+    def _arg(value: object) -> str:
+        text = str(value)
+        return text if re.fullmatch(r"[\w\-./:\\=@]+", text) else _literal(text)
+
+    assignments = "".join(f"$env:{name}={_literal(value)}; " for name, value in (env or {}).items())
+    return f"{assignments}& {' '.join([_literal(argv[0]), *map(_arg, argv[1:])])}"
 
 
 def external_cli_relogin_command(slug: str) -> str:
@@ -602,6 +631,11 @@ def nonretryable_copy(
     ``agent`` is the turn's agent: a sign-in it sent (a Claude Code login on Anthropic) gets the
     re-login copy even when the provider sits on the API-keys tab (#158828)."""
     label = provider_label_for(provider)
+    display = (getattr(classified, "error_context", None) or {}).get("display_message")
+    if isinstance(display, str) and display.strip():
+        # The provider worded the refusal and its next step itself (a CLI plugin naming the exact install or
+        # sign-in command for THIS profile's login): shown as is, so every surface says what the provider says.
+        return display.strip()
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
 

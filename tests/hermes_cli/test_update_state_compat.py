@@ -786,25 +786,51 @@ def test_local_main_ahead_of_checked_origin_is_verified_before_switch(profile_en
     assert "viewer_close" in capsys.readouterr().out
 
     # Stash-restore failure/exit still prints the refusal and preserves the compat stop class in finally.
-    monkeypatch.setattr(hermes_main, "_stash_local_changes_if_needed", lambda *a, **k: "stash@{0}")
-
     def _reject_restore(*_a, **_k):
         update_receipt.record_stop_reason("stash_restore_rejected")
         raise SystemExit(1)
 
-    monkeypatch.setattr(hermes_main, "_restore_stashed_changes", _reject_restore)
-    with update_receipt.update_receipt_scope():
-        update_receipt.begin_update_receipt()
-        with pytest.raises(SystemExit) as stash_exit:
-            update_cmd._prepare_checkout_for_update(
-                ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
-                gw_input_fn=None, switch_branch=False, expected_sha=origin, _windows_gateway_resume=None,
-            )
-        rpath = update_receipt.finalize_pending_update_receipt(1, "sys.exit(1)")
+    with monkeypatch.context() as mp:
+        mp.setattr(hermes_main, "_stash_local_changes_if_needed", lambda *a, **k: "stash@{0}")
+        mp.setattr(hermes_main, "_restore_stashed_changes", _reject_restore)
+        with update_receipt.update_receipt_scope():
+            update_receipt.begin_update_receipt()
+            with pytest.raises(SystemExit) as stash_exit:
+                update_cmd._prepare_checkout_for_update(
+                    ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+                    gw_input_fn=None, switch_branch=False, expected_sha=origin, _windows_gateway_resume=None,
+                )
+            rpath = update_receipt.finalize_pending_update_receipt(1, "sys.exit(1)")
     assert stash_exit.value.code == 1 and rpath is not None
     assert json.loads(rpath.read_text(encoding="utf-8"))["stop_class"] == "incompatible_saved_state"
     assert "viewer_close" in capsys.readouterr().out
     assert _git(repo, "rev-parse", "HEAD") == origin
+
+    # If a tracked file changed before refusal cleanup, park the autostash instead of running reset --hard.
+    (repo / "tracked.txt").write_text("stashed-version\n", encoding="utf-8")
+    _git(repo, "stash", "push", "-m", "pre-switch-compat")
+    stash_ref = _git(repo, "rev-parse", "stash@{0}")
+
+    def _stash_then_dirty(*_a, **_k):
+        (repo / "tracked.txt").write_text("intervening-edit\n", encoding="utf-8")
+        return stash_ref
+
+    with monkeypatch.context() as mp:
+        mp.setattr(hermes_main, "_stash_local_changes_if_needed", _stash_then_dirty)
+        with update_receipt.update_receipt_scope():
+            update_receipt.begin_update_receipt()
+            with pytest.raises(SystemExit) as dirty_exit:
+                update_cmd._prepare_checkout_for_update(
+                    ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+                    gw_input_fn=None, switch_branch=False, expected_sha=origin, _windows_gateway_resume=None,
+                )
+            dirty_rpath = update_receipt.finalize_pending_update_receipt(1, "sys.exit(1)")
+    assert dirty_exit.value.code == 1 and dirty_rpath is not None
+    assert json.loads(dirty_rpath.read_text(encoding="utf-8"))["stop_class"] == "incompatible_saved_state"
+    assert (repo / "tracked.txt").read_text(encoding="utf-8") == "intervening-edit\n"
+    assert "pre-switch-compat" in _git(repo, "stash", "list")
+    _git(repo, "checkout", "--", "tracked.txt")
+    _git(repo, "stash", "drop", "-q")
 
     # A compatible local main ahead of origin/main is still allowed to switch.
     _git(repo, "checkout", "-q", "main")
@@ -875,6 +901,7 @@ def test_local_landing_refusal_fails_closed_on_ancestry_and_subprocess_errors(tm
 
     # Runtime exception from stash restore still records state_compat_unverified in finally.
     monkeypatch.setattr(hermes_main, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(update_cmd_git, "_git_stdout", lambda *a, **k: "")
     stops = []
     monkeypatch.setattr(update_cmd, "_record_stop", stops.append)
     monkeypatch.setattr(hermes_main, "_restore_stashed_changes", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("restore boom")))
@@ -885,6 +912,187 @@ def test_local_landing_refusal_fails_closed_on_ancestry_and_subprocess_errors(tm
         )
     assert stops == ["state_compat_unverified"]
     assert "cannot verify" in capsys.readouterr().out
+
+
+def test_in_place_merge_verifies_prospective_merge_tree_before_arming(profile_env, tmp_path, monkeypatch, capsys):
+    repo = _init_repo(tmp_path / "repo")
+    _write_compat_tree(repo)
+    (repo / "note.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "custom")
+    _write_compat_tree(repo, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
+    _git(repo, "commit", "-am", "custom drops viewer_close")
+    custom_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "note.txt").write_text("origin change\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "origin compatible")
+    origin_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", origin_sha)
+    _git(repo, "checkout", "-q", "custom")
+
+    _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    assert compat.check_state_compat_for_git_ref(["git"], repo, origin_sha).compatible
+
+    armed = []
+    stops = []
+    monkeypatch.setattr(update_cmd._commit, "arm_commit_point", lambda *a, **k: armed.append(a) or None)
+    monkeypatch.setattr(update_cmd, "_record_stop", stops.append)
+    with pytest.raises(SystemExit) as stopped:
+        update_cmd._pull_updates(
+            ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
+            discard_local_changes=False, keep_stash=False, target_ref="origin/main",
+            in_place_update=True, expected_sha=origin_sha,
+        )
+    assert stopped.value.code == 1
+    assert stops == ["incompatible_saved_state"]
+    assert armed == []
+    assert _git(repo, "rev-parse", "HEAD") == custom_sha
+    assert "viewer_close" in capsys.readouterr().out
+
+    # Conflict touching session_rules/state_compat.py fails closed as state_compat_unverified before arming.
+    _git(repo, "checkout", "-q", "main")
+    _write_compat_tree(repo, schema_version=35, features=STATE_FEATURES | {"extra_feat"})
+    _git(repo, "commit", "-am", "origin edits state_compat")
+    origin_conflict = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", origin_conflict)
+    _git(repo, "checkout", "-q", "custom")
+    stops.clear()
+    with pytest.raises(SystemExit) as conflict_exit:
+        update_cmd._pull_updates(
+            ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
+            discard_local_changes=False, keep_stash=False, target_ref="origin/main",
+            in_place_update=True, expected_sha=origin_conflict,
+        )
+    assert conflict_exit.value.code == 1
+    assert stops == ["state_compat_unverified"]
+    assert armed == []
+    assert _git(repo, "rev-parse", "HEAD") == custom_sha
+
+    # merge-tree error (e.g. rc=128 / unsupported git or corrupt object) also fails closed before arming.
+    from hermes_cli import update_cmd_git
+    real_git_run = update_cmd_git._git_run
+
+    def _fail_merge_tree(git_cmd, args, cwd=None, **kw):
+        if args and args[0] == "merge-tree":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: corrupt object\n")
+        return real_git_run(git_cmd, args, cwd, **kw)
+
+    stops.clear()
+    with monkeypatch.context() as mp:
+        mp.setattr(update_cmd_git, "_git_run", _fail_merge_tree)
+        with pytest.raises(SystemExit) as err_exit:
+            update_cmd._pull_updates(
+                ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
+                discard_local_changes=False, keep_stash=False, target_ref="origin/main",
+                in_place_update=True, expected_sha=origin_conflict,
+            )
+    assert err_exit.value.code == 1
+    assert stops == ["state_compat_unverified"]
+    assert armed == []
+
+
+def test_in_place_merge_refuses_configured_merge_options_before_merge(profile_env, tmp_path, monkeypatch, capsys):
+    from hermes_cli import update_cmd_git
+
+    repo = _init_repo(tmp_path / "repo")
+    _write_compat_tree(repo, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
+    (repo / "note.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "base without viewer_close")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "custom")
+    (repo / "custom.txt").write_text("local\n", encoding="utf-8")
+    _git(repo, "add", "custom.txt")
+    _git(repo, "commit", "-m", "custom diverges without viewer_close")
+    custom_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    _write_compat_tree(repo)
+    _git(repo, "commit", "-am", "origin adds viewer_close")
+    origin_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", origin_sha)
+    _git(repo, "checkout", "-q", "custom")
+
+    _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    assert compat.check_state_compat_for_git_ref(["git"], repo, origin_sha).compatible
+
+    armed, stops, merge_calls = [], [], []
+    real_cmd_git_run = update_cmd._git_run
+    real_git_run = update_cmd_git._git_run
+
+    def _spy_cmd_git_run(git_cmd, args, cwd=None, **kw):
+        if args and args[0] == "merge":
+            merge_calls.append(list(args))
+            return subprocess.CompletedProcess(args, 1, "", "blocked by test")
+        return real_cmd_git_run(git_cmd, args, cwd=cwd, **kw)
+
+    monkeypatch.setattr(update_cmd._commit, "arm_commit_point", lambda *a, **k: armed.append(a) or None)
+    monkeypatch.setattr(update_cmd, "_record_stop", stops.append)
+    monkeypatch.setattr(update_cmd, "_git_run", _spy_cmd_git_run)
+
+    def _run_pull():
+        armed.clear()
+        stops.clear()
+        merge_calls.clear()
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as exc:
+            update_cmd._pull_updates(
+                ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
+                discard_local_changes=False, keep_stash=False, target_ref="origin/main",
+                in_place_update=True, expected_sha=origin_sha,
+            )
+        return exc.value.code, capsys.readouterr().out
+
+    # Diverged custom branch with branch.<name>.mergeOptions="-s ours" (incl. blank first entry).
+    _git(repo, "config", "branch.custom.mergeOptions", "")
+    _git(repo, "config", "--add", "branch.custom.mergeOptions", "-s ours")
+    code, out = _run_pull()
+    assert code == 1 and stops == ["state_compat_unverified"] and armed == [] and merge_calls == []
+    assert "branch.custom.mergeOptions" in out and _git(repo, "rev-parse", "HEAD") == custom_sha
+
+    # Strictly-behind custom branch also refuses before the fast-forward early return (-s ours bypasses --ff-only).
+    _git(repo, "checkout", "-q", "-b", "behind", base_sha)
+    _git(repo, "config", "branch.behind.mergeOptions", "-s ours")
+    code, out = _run_pull()
+    assert code == 1 and stops == ["state_compat_unverified"] and armed == [] and merge_calls == []
+    assert "branch.behind.mergeOptions" in out and _git(repo, "rev-parse", "HEAD") == base_sha
+    _git(repo, "checkout", "-q", "custom")
+
+    # pull.twohead strategy override also refuses before arming or merging.
+    _git(repo, "config", "--unset-all", "branch.custom.mergeOptions")
+    _git(repo, "config", "pull.twohead", "ours")
+    code, out = _run_pull()
+    assert code == 1 and stops == ["state_compat_unverified"] and armed == [] and merge_calls == []
+    assert "pull.twohead" in out and _git(repo, "rev-parse", "HEAD") == custom_sha
+    _git(repo, "config", "--unset-all", "pull.twohead")
+
+    # Empty/whitespace mergeOptions is treated as unset and proceeds to arming on the compatible merge tree.
+    _git(repo, "config", "branch.custom.mergeOptions", "   ")
+    with monkeypatch.context() as mp:
+        mp.setattr(update_cmd._commit, "arm_commit_point", lambda *a, **k: armed.append(a) or "stop-after-preflight")
+        code, _ = _run_pull()
+    assert code == 1 and stops == ["commit_point_refused"] and len(armed) == 1 and merge_calls == []
+    _git(repo, "config", "--unset-all", "branch.custom.mergeOptions")
+
+    # git config exit codes outside (0, 1) and SubprocessError/OSError fail closed.
+    for failure in (
+        subprocess.CompletedProcess(["config"], 128, "", "fatal: bad config line 1\n"),
+        OSError("git vanished"),
+        subprocess.TimeoutExpired(["git", "config"], 5),
+    ):
+        def _fail_cfg(git_cmd, args, cwd=None, _failure=failure, **kw):
+            if args and args[0] == "config":
+                if isinstance(_failure, BaseException):
+                    raise _failure
+                return _failure
+            return real_git_run(git_cmd, args, cwd, **kw)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(update_cmd_git, "_git_run", _fail_cfg)
+            code, _ = _run_pull()
+        assert code == 1 and stops == ["state_compat_unverified"] and armed == [] and merge_calls == []
 
 
 def test_branch_update_pins_checked_commit_against_concurrent_ref_move(profile_env, tmp_path, monkeypatch):

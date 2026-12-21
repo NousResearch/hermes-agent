@@ -105,8 +105,8 @@ from hermes_cli.update_cmd_git import (
     _has_upstream_remote, _is_fork, _local_landing_refusal, _locate_real_git, _mark_skip_upstream_prompt,
     _normalize_managed_eol, _park_detached_head, _portable_git_candidates, _print_fetch_failure,
     _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
-    _prune_orphan_rescue_refs, _push_synced_fork, _should_skip_upstream_prompt, _sync_fork_with_upstream,
-    _sync_with_upstream_if_needed, UpstreamTargetBroken)
+    _prune_orphan_rescue_refs, _push_synced_fork, _refuse_incompatible_in_place_merge, _should_skip_upstream_prompt,
+    _sync_fork_with_upstream, _sync_with_upstream_if_needed, UpstreamTargetBroken)
 from hermes_cli.update_cmd_maint import (
     _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
     _checkout_version, _ensure_acp_launcher, _ensure_fhs_path_guard, _finish_dashboard_update_cleanup,
@@ -1108,6 +1108,8 @@ def _pull_updates(
                   f"{expected_sha[:10]}. No update was applied.")
             _record_stop("head_moved")
             sys.exit(1)
+        if in_place_update and merge_ref == f"origin/{branch}":
+            _refuse_incompatible_in_place_merge(git_cmd, _m().PROJECT_ROOT, pre_pull_sha, target_sha, branch)
         # The commit point: the tail, the fleet restart and the marker are durable BEFORE git writes.
         refused = _commit.arm_commit_point(git_cmd, _m().PROJECT_ROOT, target_sha, pre=pre_pull_sha,
                                            target=target_sha, stash=auto_stash_ref)

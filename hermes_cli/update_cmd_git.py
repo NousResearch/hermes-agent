@@ -367,6 +367,25 @@ def _offer_upstream_remote(git_cmd: list[str], cwd: Path, *, assume_yes: bool, i
     return True
 
 
+def _git_error_suffix(cp) -> str:
+    detail = (cp.stderr or cp.stdout or "").strip()
+    return f": {detail.splitlines()[0]}" if detail else f" (exit {cp.returncode})"
+
+
+def _restore_or_park_autostash(git_cmd, auto_stash_ref, gw_input_fn, _windows_gateway_resume) -> None:
+    if auto_stash_ref is None:
+        return
+    from hermes_cli.update_cmd import _clear_pending_autostash, _m, _moves_for
+    root = _m().PROJECT_ROOT
+    # Only restore onto a clean tracked tree: _apply_stash_step calls reset --hard on conflict.
+    if _git_stdout(git_cmd, ["status", "--porcelain", "--untracked-files=no"], root) == "":
+        _m()._restore_stashed_changes(
+            git_cmd, root, auto_stash_ref, prompt_user=False,
+            input_fn=gw_input_fn, checkout_move=_moves_for(_windows_gateway_resume))
+    else:
+        _park_autostash(auto_stash_ref, _clear_pending_autostash)
+
+
 def _local_landing_refusal(git_cmd, root, local, pinned):
     """Refuse switching to *local* when it contains *pinned* and fails saved-state verification."""
     # A local branch containing the selected tip survives merge --ff-only unchanged.
@@ -382,11 +401,9 @@ def _local_landing_refusal(git_cmd, root, local, pinned):
     if ancestry.returncode == 1:
         return None
     if ancestry.returncode != 0:
-        detail = (ancestry.stderr or ancestry.stdout or "").strip()
-        suffix = f": {detail.splitlines()[0]}" if detail else f" (exit {ancestry.returncode})"
         return subprocess.CompletedProcess(
             [STATE_COMPAT_UNVERIFIED_STOP], 1, "",
-            f"✗ Refusing branch switch: could not verify ancestry of {local[:12]} against {pinned[:12]}{suffix}")
+            f"✗ Refusing branch switch: could not verify ancestry of {local[:12]} against {pinned[:12]}{_git_error_suffix(ancestry)}")
     try:
         refused = state_compat_refusal_for_git_ref(git_cmd, root, local)
     except (subprocess.SubprocessError, OSError) as exc:
@@ -399,16 +416,118 @@ def _local_landing_refusal(git_cmd, root, local, pinned):
     return None
 
 
+def _prospective_merge_tree(
+    git_cmd, root, pre_pull_sha: str, target_sha: str, compat_paths: tuple[str, ...],
+) -> tuple[str | None, str | None]:
+    """Return ``(tree_oid, None)`` to inspect, ``(None, None)`` on fast-forward/same SHA, or ``(None, error)``."""
+    from hermes_cli._early_recovery import is_object_id
+    if pre_pull_sha == target_sha:
+        return None, None
+    try:
+        ancestry = _git_run(git_cmd, ["merge-base", "--is-ancestor", pre_pull_sha, target_sha], root)
+    except (subprocess.SubprocessError, OSError) as exc:
+        return None, f"✗ Refusing in-place merge: could not verify ancestry: {exc}"
+    if ancestry.returncode == 0:
+        return None, None  # pure fast-forward to target_sha (already checked)
+    if ancestry.returncode != 1:
+        return None, f"✗ Refusing in-place merge: could not verify ancestry{_git_error_suffix(ancestry)}"
+    try:
+        merged = _git_run(
+            git_cmd,
+            ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", pre_pull_sha, target_sha],
+            root,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        return None, f"✗ Refusing in-place merge: could not compute merge tree: {exc}"
+    if merged.returncode not in (0, 1):
+        return None, f"✗ Refusing in-place merge: could not compute merge tree{_git_error_suffix(merged)}"
+    tree, *rest = (merged.stdout or "").split("\0")
+    tree = tree.strip()
+    if merged.returncode == 1:
+        conflicted = set(filter(None, rest))
+        if not conflicted or any(
+            c == p or p.startswith(f"{c}/") or c.startswith(f"{p}/") for c in conflicted for p in compat_paths
+        ):
+            return None, "✗ Refusing in-place merge: merge conflicts affect saved-state compatibility declarations."
+    if not is_object_id(tree):
+        return None, "✗ Refusing in-place merge: git merge-tree returned no valid tree object."
+    return tree, None
+
+
+def _unverifiable_merge_config(git_cmd, root, cur_branch: str) -> str | None:
+    """Return an error when git config can change ``git merge`` semantics vs ``git merge-tree``."""
+    for key in (f"branch.{cur_branch}.mergeOptions", "pull.twohead"):
+        try:
+            cfg = _git_run(git_cmd, ["config", "--get-all", "--", key], root)
+        except (subprocess.SubprocessError, OSError) as exc:
+            return f"✗ Refusing in-place merge: could not read git config {key}: {exc}"
+        if cfg.returncode == 1:
+            continue
+        if cfg.returncode != 0:
+            return f"✗ Refusing in-place merge: could not read git config {key}{_git_error_suffix(cfg)}"
+        if any(line.strip() for line in (cfg.stdout or "").splitlines()):
+            return (
+                f"✗ Refusing in-place merge: git config {key!r} is set; "
+                "cannot verify that git merge will match the prospective merge tree."
+            )
+    return None
+
+
+def _refuse_incompatible_in_place_merge(
+    git_cmd, root, pre_pull_sha: str | None, target_sha: str, branch: str,
+) -> None:
+    """Before arming CP1 on a custom branch, verify the prospective merge tree's saved-state compatibility."""
+    from hermes_cli._early_recovery import is_object_id
+    from hermes_cli.update_cmd import _record_stop as _cmd_record_stop
+    from hermes_cli.update_state_compat import (
+        STATE_COMPAT_UNVERIFIED_STOP,
+        _SCHEMA_DDL_RELPATH,
+        _STATE_COMPAT_RELPATH,
+        state_compat_refusal_for_git_ref,
+    )
+
+    def _fail(stop: str, message: str) -> NoReturn:
+        print(message)
+        _cmd_record_stop(stop)
+        sys.exit(1)
+
+    try:
+        cur = _git_run(git_cmd, ["branch", "--show-current"], root)
+    except (subprocess.SubprocessError, OSError) as exc:
+        _fail(STATE_COMPAT_UNVERIFIED_STOP, f"✗ Refusing in-place merge: could not read current branch: {exc}")
+    if cur.returncode != 0:
+        _fail(STATE_COMPAT_UNVERIFIED_STOP,
+              f"✗ Refusing in-place merge: could not read current branch{_git_error_suffix(cur)}")
+    cur_branch = (cur.stdout or "").strip()
+    if not cur_branch or cur_branch == branch:
+        return  # same branch or detached HEAD resets to target_sha, never merges
+    if not pre_pull_sha or not is_object_id(pre_pull_sha):
+        _fail(STATE_COMPAT_UNVERIFIED_STOP, "✗ Refusing in-place merge: could not resolve current HEAD commit.")
+    # Check before _prospective_merge_tree: `-s ours` / `pull.twohead=ours` bypass even `merge --ff-only`.
+    if config_err := _unverifiable_merge_config(git_cmd, root, cur_branch):
+        _fail(STATE_COMPAT_UNVERIFIED_STOP, config_err)
+    tree, err = _prospective_merge_tree(
+        git_cmd, root, pre_pull_sha, target_sha, (_STATE_COMPAT_RELPATH, _SCHEMA_DDL_RELPATH))
+    if err is not None:
+        _fail(STATE_COMPAT_UNVERIFIED_STOP, err)
+    if tree is None:
+        return
+    try:
+        refused = state_compat_refusal_for_git_ref(git_cmd, root, tree)
+    except (subprocess.SubprocessError, OSError) as exc:
+        _fail(STATE_COMPAT_UNVERIFIED_STOP,
+              f"✗ Refusing in-place merge: could not verify merged tree compatibility: {exc}")
+    if refused:
+        _fail(*refused)
+
+
 def _exit_compat_branch_switch(
     git_cmd, stop: str, detail: str, auto_stash_ref, gw_input_fn, _windows_gateway_resume,
 ) -> NoReturn:
-    from hermes_cli.update_cmd import _m, _moves_for, _record_stop as _cmd_record_stop
+    from hermes_cli.update_cmd import _record_stop as _cmd_record_stop
     print(detail)
     try:
-        if auto_stash_ref is not None:
-            _m()._restore_stashed_changes(
-                git_cmd, _m().PROJECT_ROOT, auto_stash_ref, prompt_user=False,
-                input_fn=gw_input_fn, checkout_move=_moves_for(_windows_gateway_resume))
+        _restore_or_park_autostash(git_cmd, auto_stash_ref, gw_input_fn, _windows_gateway_resume)
     finally:
         # record_stop_reason is last-write-wins: preserve the compatibility stop if stash restore exits/fails.
         _cmd_record_stop(stop)
@@ -434,22 +553,14 @@ def _refuse_early_upstream_broken(
     rollback_branch, _windows_gateway_resume,
 ) -> NoReturn:
     from hermes_cli.update_cmd import (
-        _clear_pending_autostash, _m, _moves_for, _record_stop as _cmd_record_stop,
+        _clear_pending_autostash, _record_stop as _cmd_record_stop,
         _resume_paused_gateways_at_exit, _roll_back_broken_update, _upstream_broken_header,
     )
     stop = getattr(broken, "stop_class", None)
     if stop and moved_from_sha is None:
         print(broken.error)
         try:
-            if auto_stash_ref is not None:
-                root = _m().PROJECT_ROOT
-                # Only restore onto a clean tracked tree: _apply_stash_step calls reset --hard on conflict.
-                if _git_stdout(git_cmd, ["status", "--porcelain", "--untracked-files=no"], root) == "":
-                    _m()._restore_stashed_changes(
-                        git_cmd, root, auto_stash_ref, prompt_user=False,
-                        input_fn=gw_input_fn, checkout_move=_moves_for(_windows_gateway_resume))
-                else:
-                    _park_autostash(auto_stash_ref, _clear_pending_autostash)
+            _restore_or_park_autostash(git_cmd, auto_stash_ref, gw_input_fn, _windows_gateway_resume)
         finally:
             # record_stop_reason is last-write-wins: set the compatibility stop even if stash restore exits.
             _cmd_record_stop(stop)

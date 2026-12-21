@@ -50,8 +50,8 @@ def read_state_compat_facts(conn: sqlite3.Connection) -> dict[str, Any]:
     tables = {
         row[0]
         for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' "
-            "AND name IN ('state_meta', 'schema_version', 'runtime_epoch')"
+            "SELECT lower(name) FROM sqlite_master WHERE type = 'table' "
+            "AND lower(name) IN ('state_meta', 'schema_version', 'runtime_epoch')"
         )
     }
     declared: frozenset[str] = frozenset()

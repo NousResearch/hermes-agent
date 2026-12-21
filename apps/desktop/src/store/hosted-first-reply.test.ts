@@ -18,9 +18,9 @@ import {
   consumeHostedLaunchMarker,
   HOSTED_FIRST_REPLY_BODY,
   HOSTED_FIRST_REPLY_ENDPOINTS,
-  hostedReceiptEndpoint,
   HOSTED_LAUNCH_TTL_MS,
   HOSTED_RECEIPT_NOTICE_ID,
+  hostedReceiptEndpoint,
   isHostedAgentOrigin,
   noteHostedFirstReply,
   resetHostedFirstReplyForTests

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as GoalsModule from '@/store/goals'
@@ -63,7 +63,7 @@ import {
   type SessionControlLoop,
   type SessionControlSnapshot
 } from '@/store/session-control'
-import { $resumeVisit } from '@/store/session-resume-visit'
+import { $resumeVisit, beginResumeVisit, expireResumeVisit, rememberResumeRuntime } from '@/store/session-resume-visit'
 import { $sessionStates } from '@/store/session-states'
 import { $todosBySession } from '@/store/todos'
 
@@ -960,6 +960,79 @@ describe('ComposerStatusStack session-control UI', () => {
       view.rerender(<Chat runtime="visit" />)
       await waitFor(() => expect(saveButton().disabled).toBe(false))
       expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Visit only')
+      expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+      $resumeVisit.set({ expiredSequence: 0 })
+      $sessionResumeRequest.set(null)
+      window.history.replaceState(null, '', previous)
+    }
+  })
+
+  it('keeps the focused pop-out editor through compression and reconnect before the sidebar catches up', async () => {
+    const previous = window.location.href
+    const owner = { connectionId: 'local', profile: 'research' }
+    const search = '?connection=local&profile=research'
+    let navigate!: ReturnType<typeof useNavigate>
+    function Chat({ runtime }: { runtime: null | string }) {
+      navigate = useNavigate()
+      return <ComposerStatusStack queue={null} sessionId={runtime} />
+    }
+    const stack = (runtime: null | string) => (
+      <MemoryRouter initialEntries={[`/original${search}`]}>
+        <Chat runtime={runtime} />
+      </MemoryRouter>
+    )
+
+    try {
+      window.history.replaceState(null, '', '/?win=secondary&connectionId=local&profile=dev')
+      setSelectedStoredSessionId('original')
+      requestSessionResume('original', owner)
+      const request = $sessionResumeRequest.get()!
+      beginResumeVisit(request, SID)
+      $sessionStates.set({ [SID]: { storedSessionId: 'original', owner } as never })
+      $sessionControlBySession.set({ [SID]: mockEntry() })
+      const view = render(stack(SID))
+      fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+      const editor = screen.getByRole<HTMLTextAreaElement>('textbox')
+      fireEvent.change(editor, { target: { value: 'Keep this selection' } })
+      await waitFor(() => expect(saveButton().disabled).toBe(false))
+      editor.setSelectionRange(5, 9)
+      fireEvent.select(editor)
+      const checkEditor = () => {
+        expect(screen.queryByRole('textbox')).toBe(editor)
+        expect(editor.ownerDocument.activeElement).toBe(editor)
+        expect(editor.value).toBe('Keep this selection')
+        expect([editor.selectionStart, editor.selectionEnd]).toEqual([5, 9])
+      }
+      act(() => {
+        $sessionStates.set({ [SID]: { storedSessionId: 'successor', owner } as never })
+        setSelectedStoredSessionId('successor')
+      })
+      checkEditor()
+      await act(async () => navigate(`/successor${search}`))
+      checkEditor()
+      act(() => rememberResumeRuntime('successor', SID, owner))
+      view.rerender(stack(null))
+      checkEditor()
+      expect(saveButton().disabled).toBe(true)
+      view.rerender(stack(SID))
+      await waitFor(() => expect(saveButton().disabled).toBe(false))
+      checkEditor()
+      // A runtime from the pinned profile must not take over the visit's draft.
+      act(() => {
+        $sessionStates.set({ pin: { storedSessionId: 'successor', owner: { ...owner, profile: 'dev' } } as never })
+        $sessionControlBySession.set({ pin: mockEntry() })
+      })
+      view.rerender(stack('pin'))
+      checkEditor()
+      expect(saveButton().disabled).toBe(true)
+      expect(mockReadFresh).not.toHaveBeenCalledWith('pin')
+      act(() => expireResumeVisit(request.sequence))
+      expect(screen.queryByRole('textbox')).toBeNull()
+      const key = JSON.stringify(['local', 'research', 'original'])
+      expect($goalDialogDrafts.get()[key]?.edit?.text).toBe('Keep this selection')
+      expect(mockReadFresh).not.toHaveBeenCalledWith('pin')
       expect(mockRunSessionControlAction).not.toHaveBeenCalled()
     } finally {
       cleanup()

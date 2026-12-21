@@ -2874,8 +2874,6 @@ export const ruOverrides = {
       statusNeedsInput: 'Нужен ввод',
       statusDelegatingSimple: count => `${count} в работе`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'субагент' : 'субагентов'}`,
-      statusBackgroundSimple: 'Выполняется',
-      statusBackgroundAdvanced: 'Фоновая задача',
       popoverWorkingSimple: count => `Пишет ответ · ${count} ${count === 1 ? 'задача' : 'задач'} в работе`,
       popoverWorkingAdvanced: count => `Пишет ответ · ${count} ${count === 1 ? 'субагент' : 'субагентов'} в работе`,
       popoverDelegatingSimple: count => `Завершается · осталось ${count}`,

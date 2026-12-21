@@ -2660,8 +2660,6 @@ export const jaOverrides = {
       statusNeedsInput: '入力待ち',
       statusDelegatingSimple: count => `${count}件実行中`,
       statusDelegatingAdvanced: count => `${count} サブエージェント`,
-      statusBackgroundSimple: '実行中',
-      statusBackgroundAdvanced: 'バックグラウンドジョブ',
       popoverWorkingSimple: count => `返信を作成中 · ${count}件のタスクを実行中`,
       popoverWorkingAdvanced: count => `返信を作成中 · ${count}件のサブエージェントを実行中`,
       popoverDelegatingSimple: count => `仕上げ中 · 残り${count}件のタスク`,

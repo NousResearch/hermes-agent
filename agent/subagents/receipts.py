@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from itertools import pairwise
+from collections import deque
 from typing import Any
 
 from agent.subagents.redaction import redact_child_text
@@ -34,7 +34,12 @@ _LAUNCHERS = {"npx", "uvx", "bunx"}  # `npx vitest` runs vitest
 _PACKAGE_MANAGERS = ("npm", "pnpm", "yarn", "bun")
 _UV_RUN_FLAGS = {"--frozen", "--locked", "--no-sync", "--no-project", "--isolated", "--offline", "--active", "-q", "--quiet",
                  "--all-extras", "--dev", "--no-dev", "--"}
-_INFO_ONLY = {"--version", "--help", "--collect-only", "--co", "--list", "--fixtures"}
+_INFO_ONLY = {"--version", "--help", "-h", "--collect-only", "--co", "--list", "--fixtures", "--markers", "--setup-only",
+              "--setup-plan", "--listTests", "--print-config", "--showConfig", "--notest", "--no-run", "-l"}
+# Exit 0 with one of these says nothing about the tree: the runner was told to ignore failures, skip, or rewrite files.
+_UNPROVING = {"--exit-zero", "-i", "--ignore-errors", "--if-present", "--fix", "--unsafe-fixes", "--passWithNoTests",
+              "--suppress-no-test-exit-code", "--watch", "--install-types"}
+_OPTS_ENV = re.compile(r"(?:^|\s)\w*OPTS\w*=")  # PYTEST_ADDOPTS=--co and friends change what the runner does
 _PYTHON = re.compile(r"^python[\d.]*$")
 _VERDICT = re.compile(r"\d+ (passed|failed|errors?|skipped|deselected)\b|^OK\b|^Ran \d+ tests?|FAILED|All checks passed"
                       r"|Found \d+ errors?|test result:|\d+ problems?\b", re.MULTILINE)
@@ -76,10 +81,13 @@ def _is_check(tokens: list[str]) -> bool:
     if not tokens or _INFO_ONLY.intersection(tokens):
         return False
     head, rest = os.path.basename(tokens[0]), tokens[1:]
-    if _PYTHON.match(head):
-        return any(a == "-m" and b in ("pytest", "unittest") for a, b in pairwise(rest))
+    if _PYTHON.match(head):  # `python [-flags] -m pytest`: the module must be the first thing python is asked to run
+        first = next((i for i, t in enumerate(rest) if not t.startswith("-") or t in ("-m", "-c")), len(rest))
+        return rest[first:first + 2] in (["-m", "pytest"], ["-m", "unittest"])
     if head in _RUNNERS or head == "run_tests.sh" or tokens[0].endswith("scripts/check"):
         return True
+    if head == "ruff" and "format" in rest and "--check" not in rest and "--diff" not in rest:
+        return False  # rewrites files: an edit, not a verdict
     words = [t for t in rest if not t.startswith("-")]
     if head in _PACKAGE_MANAGERS and words[:1] == ["run"]:
         words = words[1:]
@@ -107,8 +115,9 @@ def _own_status(raw: str, exit_code: int) -> tuple[bool, bool | None, str]:
     where = next((s.tokens[1] for s in reversed(segments[:checks[0]]) if s.tokens[0] == "cd" and len(s.tokens) == 2), "")
     if exit_code != 0:
         return True, False, where
-    plain = (not _SHELL_SYNTAX.search(_FD_DUP.sub("", raw).replace("&&", ""))
-             and all(i in checks or s.tokens[0] == "cd" for i, s in enumerate(segments)))
+    plain = (not _SHELL_SYNTAX.search(_FD_DUP.sub("", raw).replace("&&", "")) and not _OPTS_ENV.search(raw)
+             and all((i in checks and not _UNPROVING.intersection(s.tokens)) or s.tokens[0] == "cd"
+                     for i, s in enumerate(segments)))
     return True, (True if plain else None), where
 
 
@@ -118,7 +127,7 @@ def _verdict_line(output: str) -> str:
     return redact_child_text(hit.strip("= "), force=False)[:140]
 
 
-_SETUP = re.compile(r"^(?:cd\s+\S+\s*(?:&&|;)\s*|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+")  # the directory is shown separately
+_SETUP = re.compile(r"^(?:cd\s+\S+\s*(?:&&|;)\s*|[A-Za-z_][A-Za-z0-9_]*=[^\s'\x22]*\s+)+")  # the directory is shown separately
 
 
 def _short(text: str, limit: int = 180) -> str:
@@ -152,32 +161,40 @@ _UNANSWERED: Any = object()
 def _paired(messages: list[Any]) -> list[dict[str, Any]]:
     """Each tool call with its result, in the order the results arrived: ``{"at", "name", "args", "result"}``.
 
-    A result row that carries a durable uid answers that uid's call and no other; one without answers the newest
-    open call with its provider id. A call left without a result keeps ``_UNANSWERED`` at the index it was made.
+    Calls wait in order under their durable uid and under their provider id (an id repeated inside one response
+    shares both, and its results arrive in call order). A result row answers the oldest open call under its uid; a
+    uid this transcript has never seen, or no uid, falls back to the provider id. A row whose uid is known but has
+    no open call left is a replay and answers nothing. A call left without a result keeps ``_UNANSWERED``.
     """
     from agent.message_metadata import TOOL_CALL_UID
     from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids
 
-    by_uid: dict[str, dict[str, Any]] = {}
-    by_id: dict[str, dict[str, Any]] = {}
+    waiting: dict[tuple[str, str], deque[dict[str, Any]]] = {}
     records: list[dict[str, Any]] = []
+
+    def oldest_open(kind: str, key: Any) -> dict[str, Any] | None:
+        queue = waiting.get((kind, key)) if isinstance(key, str) and key else None
+        while queue and queue[0]["result"] is not _UNANSWERED:
+            queue.popleft()
+        return queue[0] if queue else None
+
     for index, msg in enumerate(messages):
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "assistant":
             calls = [c for c in msg.get("tool_calls") or [] if isinstance(c, dict)]
             for call, uid in zip(calls, ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS))):
-                fn = call.get("function") or {}
-                record = {"at": index, "name": fn.get("name") or "", "args": _json(fn.get("arguments")) or {}, "result": _UNANSWERED}
+                fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+                record = {"at": index, "name": str(fn.get("name") or ""), "args": _json(fn.get("arguments")) or {}, "result": _UNANSWERED}
                 records.append(record)
-                if isinstance(uid, str) and uid:
-                    by_uid[uid] = record
-                if isinstance(call.get("id"), str):
-                    by_id[call["id"]] = record
+                for kind, key in (("uid", uid), ("id", call.get("id"))):
+                    if isinstance(key, str) and key:
+                        waiting.setdefault((kind, key), deque()).append(record)
         elif msg.get("role") == "tool":
-            uid, call_id = msg.get(TOOL_CALL_UID), msg.get("tool_call_id")
-            record = by_uid.get(uid) if isinstance(uid, str) and uid else by_id.get(call_id) if isinstance(call_id, str) else None
-            if record is not None and record["result"] is _UNANSWERED:
+            uid = msg.get(TOOL_CALL_UID)
+            known_uid = isinstance(uid, str) and ("uid", uid) in waiting
+            record = oldest_open("uid", uid) if known_uid else oldest_open("id", msg.get("tool_call_id"))
+            if record is not None:
                 record.update(at=index, result=_json(msg.get("content")))
     return sorted(records, key=lambda r: r["at"])
 

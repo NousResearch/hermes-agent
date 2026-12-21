@@ -32,7 +32,7 @@ def test_completion_display_keeps_payload_separate_across_surfaces(monkeypatch, 
         cli._typed_voice_stop = lambda text: False
         cli.handle_bang_shell = lambda text: False
         cli._turn_summary_begin = lambda: None
-        cli._tui_after_turn = lambda: None
+        cli._tui_after_turn = lambda **kwargs: None
         cli._app = SimpleNamespace(invalidate=lambda: None)
         cli.chat = Mock()
         cli._tui_process_one_input(cli._pending_input.get_nowait())

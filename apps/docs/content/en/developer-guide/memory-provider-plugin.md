@@ -234,6 +234,23 @@ each operation's previous content reflects earlier operations in that batch.
 Older Hermes versions can omit `previous_content`. Providers that require exact
 identity should skip destructive mirroring when it is absent.
 
+An add whose entry is already in the store changes nothing and is not sent, so
+repeating the same write reaches your provider once. Staged (awaiting approval)
+and refused writes are never sent. `metadata["scope_version"]` is a content hash
+of the target's committed entries after the write: identical content has the
+same version in every process. A provider that consolidates in the background
+can record versions with `agent.memory_provider.CommittedScopeVersions`:
+
+```python
+self.versions.note(target, metadata["scope_version"])   # in on_memory_write
+examined = self.versions.pending()                       # before a review
+...                                                      # review those scopes
+self.versions.mark_examined(examined)                    # after it succeeds
+```
+
+`mark_examined` clears only the versions that review saw. A scope written again
+while the review ran stays pending for the next one.
+
 ### Oversized prefetch results
 
 External `prefetch()` results are returned in full by default, preserving the

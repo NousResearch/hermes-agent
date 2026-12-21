@@ -1,18 +1,22 @@
 """Pack this computer's agents (profiles) for a Hermes Cloud machine, which adds them beside its own.
 
 The transfer archive is an uncompressed tar holding ``manifest.json`` and one ``<root>.tar.gz`` per
-profile, where ``<root>`` is the profile's id here. Each inner archive is what ``hermes profile
+profile, where ``<root>`` is the profile's id here. Each inner archive holds what ``hermes profile
 export`` stages (the same exclusions: universal ones, credential stores, package-manager runtime
-dirs; the default profile keeps only its root allow-list) and the same secret scrub of its text,
-plus two files an export leaves out, added after the scrub:
+dirs; the default profile keeps only its root allow-list), as the user has it: no secret scrub,
+because the archive goes to the user's own cloud machine over an authenticated channel, like a
+backup, and is deleted here once sent (a token in ``config.yaml`` must still start the bot there).
+Added to that:
 
-- ``state.db``, the profile's chats, taken with SQLite's online backup API (a raw copy of a live
-  WAL database can be torn);
+- every SQLite store of the agent (its chats in ``state.db``, :data:`AGENT_ROOT_DBS`, and any other
+  SQLite ``*.db`` the copy would carry), each taken with SQLite's online backup API: a raw copy of a
+  live WAL database can be torn;
+- its projects, ids kept, out of this host's shared project store
+  (:func:`~hermes_cli.projects_db.clone_profile_projects`): the other agents' projects stay here;
 - its chat media (:func:`media_dirs`), which saved messages point at by path; the receiver
   rewrites those paths to the profile's new home;
-- ``.env``, the profile's API keys, unscrubbed: the archive goes to the user's own cloud machine
-  over an authenticated channel, and is deleted here once sent. The names that machine provisions
-  itself (:func:`without_host_env`) are left out.
+- ``.env``, the profile's API keys, without the names that machine provisions itself
+  (:func:`without_host_env`).
 
 Never: ``auth.json`` and other sign-in stores (a refresh token is single use, so a copy would break
 the sign-in here; the manifest names those providers so the user can sign in again there), logs,
@@ -37,7 +41,12 @@ from typing import Iterable, Optional
 
 MANIFEST = "manifest.json"
 FORMAT = 1
-_DBS = ("state.db",)
+#: Each agent's own SQLite stores at its home's root, carried for every agent (the default profile's
+#: export allow-list has none of them): chats, holographic memory, verification evidence. Projects
+#: live in the host's shared store; the agent's own go as a per-profile ``projects.db`` (see
+#: :func:`stage_profile`).
+AGENT_ROOT_DBS = ("state.db", "memory_store.db", "verification_evidence.db")
+_SQLITE_SIDECARS = (".db-wal", ".db-shm", ".db-journal")
 _NAME_MAX = 64
 #: Sign-ins the cloud machine provides itself, never listed to redo there.
 _HOST_SIGN_INS = frozenset({"nous"})
@@ -127,9 +136,9 @@ def suggest_name(profile: LocalProfile, taken: Iterable[str], host: Optional[str
     if profile.name != "default" and profile.name not in taken:
         return profile.name
     if profile.name == "default":
-        base = valid_name(_slug(profile.display_name)) or valid_name(host) or "agent"
+        base = valid_name(_slug(profile.display_name)) or valid_name(_slug(host)) or "agent"
     else:
-        base = valid_name(f"{profile.name}-{host}"[:_NAME_MAX]) or profile.name
+        base = valid_name(_slug(f"{profile.name}-{host}")) or profile.name
     candidate, number = base, 2
     while candidate in taken or valid_name(candidate) is None:
         suffix = f"-{number}"
@@ -138,8 +147,7 @@ def suggest_name(profile: LocalProfile, taken: Iterable[str], host: Optional[str
 
 
 def _named_ignore(profile_dir: Path):
-    """``export_profile``'s rules for a named profile, plus the root's runtime state and the
-    databases an export would copy raw (``state.db`` is added from a backup instead)."""
+    """``export_profile``'s rules for a named profile, plus the root's runtime state."""
     from hermes_cli.home_data_layout import PM_RUNTIME_ROOT_DIRS
     from hermes_cli.profiles import (
         DEFAULT_EXPORT_EXCLUDE_ROOT, _export_credential_entries, _non_exportable_entries, profile_path_is_private)
@@ -177,9 +185,36 @@ def media_dirs() -> tuple[str, ...]:
     return (*MEDIA_ROOT_DIRS, *(f"cache/{sub}" for sub in sorted(_KEPT_CACHE_SUBDIRS)))
 
 
+def _is_sqlite(path: Path) -> bool:
+    """Whether *path* is a SQLite database (its file header), not a user's file named ``*.db``."""
+    try:
+        with path.open("rb") as handle:
+            return handle.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
+def _without_databases(ignore, found: list[Path]):
+    """*ignore* that also leaves out every SQLite store and its sidecars, noting each store the copy
+    would have carried in *found*: those are added through :func:`backup_database`, never copied raw."""
+    def wrapped(directory: str, contents: list) -> set:
+        ignored = set(ignore(directory, contents))
+        for entry in contents:
+            if entry in ignored:
+                continue
+            if entry.endswith(_SQLITE_SIDECARS):
+                ignored.add(entry)
+            elif entry.endswith(".db") and _is_sqlite(Path(directory) / entry):
+                found.append(Path(directory) / entry)
+                ignored.add(entry)
+        return ignored
+
+    return wrapped
+
+
 def _copy_media(profile_dir: Path, staged: Path) -> None:
     """Chat media the export rules leave out (the default profile's root allow-list, ``cache/`` in
-    every profile), copied after the text scrub: a user's files are carried, never rewritten."""
+    every profile): a user's files are carried as they are."""
     from hermes_cli.profiles import _non_exportable_entries
     for rel in media_dirs():
         source, target = profile_dir / rel, staged / rel
@@ -191,20 +226,24 @@ def _copy_media(profile_dir: Path, staged: Path) -> None:
 def stage_profile(name: str, staged: Path) -> Path:
     """A copy of profile *name* at *staged*, ready to archive (see the module docstring)."""
     from hermes_cli.profiles import _default_export_ignore, _existing_profile_dir
-    from hermes_cli.profiles_export_scrub import scrub_export_secrets
     canon, profile_dir = _existing_profile_dir(name)
     ignore = _default_export_ignore(profile_dir) if canon == "default" else _named_ignore(profile_dir)
-    shutil.copytree(profile_dir, staged, symlinks=True, ignore=ignore)
-    scrub_export_secrets(staged)
+    found: list[Path] = []
+    shutil.copytree(profile_dir, staged, symlinks=True, ignore=_without_databases(ignore, found))
     _copy_media(profile_dir, staged)
     env = profile_dir / ".env"
     if env.is_file():
         fd = os.open(staged / ".env", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
             out.write(without_host_env(read_env_text(env)))
-    for db in _DBS:
-        if (profile_dir / db).is_file():
-            backup_database(profile_dir / db, staged / db)
+    from hermes_cli.projects_db import clone_profile_projects
+    stores = set(found) | {profile_dir / rel for rel in AGENT_ROOT_DBS if (profile_dir / rel).is_file()}
+    stores.discard(profile_dir / "projects.db")  # a named agent's pre-shared-store file: superseded
+    for source in sorted(stores):
+        target = staged / source.relative_to(profile_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        backup_database(source, target)
+    clone_profile_projects(profile_dir, staged, keep_ids=True)
     return profile_dir
 
 

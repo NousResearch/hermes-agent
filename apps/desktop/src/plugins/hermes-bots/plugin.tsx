@@ -77,7 +77,7 @@ import { displayName } from './labels'
 import { buildOfferMentionTags } from './mention-match'
 import { BOTS_REDESIGN_WORDING } from './redesign-wording'
 import { startBotRelay, stopBotRelay } from './relay'
-import { $activityToasts } from './roster-actions'
+import { $activityToasts, bindRosterReads } from './roster-actions'
 import {
   botChatOwnsWorkspace,
   BotsPane,
@@ -361,6 +361,7 @@ export default {
     // duplicate listener per cycle (same survives-disable class as the face
     // clock before its onDispose hook — these kept firing until app restart).
     const unbindProfileListener = bindProfileSync($focusedBotOwner)
+    const unbindRosterReads = bindRosterReads()
     const unbindGatewayListener = host.state.gateway.listen(handleSessionsGatewayTransition)
 
     // The composer's @ picker reads the roster cache synchronously; fill it on
@@ -401,6 +402,7 @@ export default {
     if (typeof ctx.onDispose === 'function') {
       ctx.onDispose(() => {
         stopGroupChatServerSync()
+        unbindRosterReads()
 
         if (typeof unbindProfileListener === 'function') {
           unbindProfileListener()
@@ -762,7 +764,7 @@ export default {
                   }
 
                   $openBotChat.set({
-                    key: claim.key,
+                    ...claim,
                     openedRegistryId: opened.registryId,
                     openedSessionId: opened.openedId
                   })

@@ -32,7 +32,7 @@ import tempfile
 import time
 
 from agent.managed_worker import encode_frame, outbox_dir, read_frame
-from gateway.session_contract import SessionRef
+from gateway.session_contract import DetachedHoldWindow, SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 from persistence.workers.executions import UNVERIFIED_CHECK_OFFSETS_S
@@ -130,6 +130,8 @@ def read_resume_slots(authority):
                 or admission.owner_epoch != authority.epoch or admission.generation != record['generation']):
             continue
         row = _resume_row(persistence, admission)
+        if record.get('stop_generation') == row['generation']:
+            row['stop_generation'] = row['generation']  # a Stop its earlier hold carried
         slots[row['target_session_id']] = (row, record)
     return slots
 
@@ -182,12 +184,12 @@ def _unverified_check_due_times(hold):
                  if first + offset <= deadline + 1e-6)
 
 
-async def _run_unverified_check_loop(authority, hold):
+async def _run_unverified_check_loop(authority, hold, *, manual=False):
     """Single-flight bounded re-verification for one unverified hold. A verified live or gone worker
     releases the hold; the deadline only stops the checks, it never releases the hold."""
     execution_id = hold['execution_id']
     persistence = authority_persistence(authority)
-    due_times = _unverified_check_due_times(hold)
+    due_times = (time.time(),) if manual else _unverified_check_due_times(hold)
     try:
         for due in due_times:
             if _owner_stopping(authority):
@@ -225,17 +227,24 @@ async def _run_unverified_check_loop(authority, hold):
                         row['stop_generation'] = row['generation']
                     authority.detached_resume_slots[row['target_session_id']] = (row, verdict.reservation)
                     start_reserved_resume_slots(authority)
-                return
+                return verdict.status
             if verdict.status == 'dead':
                 # The hold is gone and the turn is an ordinary lost one: the paused drain settles an
                 # automation turn and runs what was queued behind it, or shows a person's turn as lost.
-                _wake_released(authority, hold['target_session_id'])
-                return
+                sid = hold['target_session_id']
+                _wake_released(authority, sid)
+                # A person's turn stays unknown: there may be no subsequent admission change
+                # to tell attached viewers it is now safe to offer ordinary resolution.
+                if sid in authority.sessions:
+                    authority._publish_pending(SessionRef(authority.profile_id, sid))
+                return verdict.status
             if verdict.status == 'missing':
                 return
+            if manual:
+                return verdict.status
             if verdict.check_window_expired:
                 _warn_hold_outlived_checks(hold)
-                return
+                return verdict.status
     finally:
         authority._detached_hold_checks.pop(execution_id, None)
 
@@ -249,9 +258,53 @@ def _warn_hold_outlived_checks(hold):
 
 
 def read_hold_slots(authority):
-    """Read durable unverified detached-worker holds off the event loop during initial startup."""
+    """The durable holds, not the transient slots consumed when check tasks start."""
     persistence = authority_persistence(authority)
     return {hold['execution_id']: hold for hold in persistence.worker_executions.detached_holds(epoch=authority.epoch)}
+
+
+def project_held_turns(holds, ref, rows):
+    """Every sibling can resolve the entire batch. Expose only its check window, not worker identity."""
+    for hold in holds.values():
+        if hold['target_session_id'] != ref.session_id:
+            continue
+        head = next((row for row in rows if row['admission_id'] == hold['admission_id']), None)
+        if head is None:
+            continue
+        first, deadline = hold['first_detected_at'], hold['check_deadline_at']
+        window = DetachedHoldWindow(first, deadline, max(0.0, deadline - max(first, time.time())))
+        for row in rows:
+            if (row['status'] == 'unknown' and row['owner_epoch'] == head['owner_epoch']
+                    and row['generation'] == hold['generation']):
+                row['detached_hold'] = window
+
+
+async def recheck_held_turn(connection, ref, params):
+    """Inspect an expired hold through the same single-flight path as the owner's final check."""
+    from gateway.session_queue_batch import unknown_group
+    authority = connection.authority
+    authority.authorize(connection.actor, ref, 'session:control')
+    admission_id, generation = params['admission_id'], params['execution_generation']
+    await authority.receipt(connection.actor, ref, admission_id)
+    group = await unknown_group(authority_persistence(authority), ref, admission_id, generation)
+    if not group:
+        raise AuthorityRefusal('stale_generation')
+    holds = await asyncio.to_thread(read_hold_slots, authority)
+    hold = next((h for h in holds.values() if h['target_session_id'] == ref.session_id
+                 and h['admission_id'] == group[0].admission_id and h['generation'] == generation), None)
+    if not hold or time.time() < hold['check_deadline_at']:
+        raise AuthorityRefusal('stale_generation')
+    execution_id = hold['execution_id']
+    task = authority._detached_hold_checks.get(execution_id)
+    if task is None:
+        task = asyncio.create_task(_run_unverified_check_loop(authority, hold, manual=True))
+        authority._detached_hold_checks[execution_id] = task
+        task.add_done_callback(_log_hold_check_failure)
+    # Closing the requesting tab must not strand a promoted reservation before reattachment.
+    status = await asyncio.shield(task)
+    if status is None:
+        raise AuthorityRefusal('stale_generation')
+    return {'status': status}
 
 
 def schedule_unverified_checks(authority):

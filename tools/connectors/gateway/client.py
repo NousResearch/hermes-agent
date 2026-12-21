@@ -30,6 +30,7 @@ from tools.connectors.gateway.errors import (
 )
 
 from tools.connectors.gateway.merge import PlannedCall
+from tools.managed_gateway_auth import note_gateway_status
 from tools.managed_gateway_identity import CallRef, connector_headers, log_connector_outcome, response_request_id
 
 logger = logging.getLogger(__name__)
@@ -313,7 +314,19 @@ class ConnectorClient:
             return self._execute_legacy(planned, return_to=return_to, op=op)
         results: list[dict[str, Any]] = []
         for index, plan in enumerate(planned):
-            result = self._execute_one(plan, return_to=return_to, op=op)
+            try:
+                result = self._execute_one(plan, return_to=return_to, op=op)
+            except GatewayAuthError as exc:
+                if not results:
+                    raise
+                # The calls already answered keep their results and the rest are not sent, so retrying
+                # the batch would replay work the gateway already did.
+                if exc.status == 401:
+                    unsent = {"code": exc.code, "message": f"Not sent: the connector gateway refused the sign-in ({exc})."}
+                    return results + [{"data": None, "error": dict(unsent)} for _ in planned[index:]]
+                rejected = {"code": exc.code, "message": str(exc)}
+                skipped = {"code": exc.code, "message": f"Not sent: an earlier call in the batch was rejected ({exc})."}
+                return results + [{"data": None, "error": rejected}] + [{"data": None, "error": dict(skipped)} for _ in planned[index + 1:]]
             if result is None:
                 if origin:
                     _LEGACY_EXECUTE_ORIGINS.add(origin)
@@ -412,8 +425,29 @@ class ConnectorClient:
         self, method: str, url: str, body: Optional[dict[str, Any]], *,
         timeout: float, idempotency_key: Optional[str], retry_transport: bool,
     ) -> Any:
-        """One HTTP attempt. A transport failure returns ``None`` when the caller may retry, else raises."""
+        """One HTTP attempt. A transport failure returns ``None`` when the caller may retry, else raises.
+
+        A 401 refuses the bearer it carried for the process, and the request goes once more only when
+        the header provider now yields a different bearer: a 401 means the gateway ran nothing, so the
+        resend replays no work, and a provider with no new bearer gets the 401 back."""
         headers = self._attempt_headers(url, idempotency_key)
+        response = self._transmit(method, url, body, headers, timeout=timeout, retry_transport=retry_transport)
+        if response is None or not note_gateway_status(headers, int(getattr(response, "status_code", 0))):
+            return response
+        fresh = dict(self._header_provider(url))
+        if not fresh or fresh.get("Authorization") == headers.get("Authorization"):
+            return response
+        logger.info("Connector gateway refused the bearer; resending once with the refreshed sign-in")
+        headers = self._attempt_headers(url, idempotency_key, auth=fresh)
+        response = self._transmit(method, url, body, headers, timeout=timeout, retry_transport=retry_transport)
+        if response is not None:
+            note_gateway_status(headers, int(getattr(response, "status_code", 0)))
+        return response
+
+    def _transmit(
+        self, method: str, url: str, body: Optional[dict[str, Any]], headers: dict[str, str], *,
+        timeout: float, retry_transport: bool,
+    ) -> Any:
         try:
             return self._transport.request(method, url, headers=headers, json=body, timeout=timeout)
         except Exception as exc:
@@ -462,9 +496,12 @@ class ConnectorClient:
             raise error
         raise ToolGatewayError("connector request retries exhausted", code="TRANSPORT_ERROR", retryable=True)
 
-    def _attempt_headers(self, url: str, idempotency_key: Optional[str]) -> dict[str, str]:
-        """Every header of one HTTP attempt: auth, caller identity, and the idempotency key."""
-        headers = dict(self._header_provider(url))
+    def _attempt_headers(
+        self, url: str, idempotency_key: Optional[str], *, auth: Optional[dict[str, str]] = None,
+    ) -> dict[str, str]:
+        """Every header of one HTTP attempt: auth (*auth*, else the header provider's), caller
+        identity, and the idempotency key."""
+        headers = dict(auth or self._header_provider(url))
         if not headers:
             raise GatewayAuthError(
                 "no portal access token available", code="NO_TOKEN", status=401

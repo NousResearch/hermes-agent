@@ -59,7 +59,9 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     skills_install.add_argument("--name", default="",
         help="Override the skill name (useful when installing from a URL whose SKILL.md has no `name:` frontmatter)",
     )
-    _flag(skills_install, "--force", help="Replace an existing skill and override non-dangerous scan blocks")
+    _flag(skills_install, "--force",
+        help="Reinstall an existing skill, or install despite a caution scan verdict (a dangerous verdict "
+        "on a community or trusted source still blocks)")
     add_yes_flag(skills_install, "Skip confirmation prompt (needed in TUI mode)")
 
     skills_inspect = skills_subparsers.add_parser(

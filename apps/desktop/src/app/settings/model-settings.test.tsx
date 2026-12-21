@@ -107,7 +107,7 @@ afterEach(() => {
   profileSwitchHandler = null
 })
 
-function renderModelSettings(scopeProfile?: string) {
+function renderModelSettings(scopeProfile?: string, agentLayout = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
   return render(
@@ -115,7 +115,7 @@ function renderModelSettings(scopeProfile?: string) {
     // needs a router context in tests (the app provides HashRouter at root).
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ModelSettings scopeProfile={scopeProfile} />
+        <ModelSettings agentLayout={agentLayout} scopeProfile={scopeProfile} />
       </QueryClientProvider>
     </MemoryRouter>
   )
@@ -194,6 +194,23 @@ describe('ModelSettings auxiliary deep links', () => {
 })
 
 describe('ModelSettings', () => {
+  it('keeps the everyday main-model tuning on the agent page and only routes folded', async () => {
+    $shellChoice.set(true)
+    try {
+      renderModelSettings(undefined, true)
+
+      const reasoning = await screen.findByRole('combobox', { name: 'Reasoning' })
+      expect(reasoning.closest('details')).toBeNull()
+      expect(screen.getByRole('switch', { name: 'Fast' }).closest('details')).toBeNull()
+      // Auxiliary routes remain the advanced plumbing under Advanced.
+      const advanced = screen.getByText('Advanced').closest('details')!
+      expect(advanced.contains(reasoning)).toBe(false)
+      expect(within(advanced).getByText('Vision')).toBeTruthy()
+    } finally {
+      $shellChoice.set(null)
+    }
+  })
+
   it('labels the main provider, model and default controls independently', async () => {
     renderModelSettings()
 

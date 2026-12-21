@@ -213,7 +213,8 @@ export const arSettings = {
         notInstalled: name => `غير مكتشف. ثبّت أداة سطر الأوامر ${name} وسجّل الدخول إليها؛ سيكتشفها Hermes تلقائيًا.`,
         disabledDesc: 'مكتشف لكنه معطّل لـ Hermes.',
         lockedDesc: 'مكتشف. سيطلب منك الوكيل فتحه عند الحاجة إلى بيانات دخول، أو افتحه الآن.',
-        unlockedDesc: 'مفتوح لهذه الجلسة. يُقفل تلقائيًا بعد 30 دقيقة من الخمول أو عند إغلاق Hermes.',
+        unlockedDesc:
+          'يبقى مفتوحًا حتى تختار «قفل» أو يتوقف Hermes عن العمل، لتحتفظ المهام المجدولة والمحادثات بإمكانية الوصول. قد تنتهي جلسات 1Password التفاعلية قبل ذلك.',
         statusLocked: 'مقفل',
         statusNotDetected: 'غير مكتشف',
         statusOff: 'متوقف',
@@ -811,6 +812,7 @@ export const arSettings = {
       clear: 'مسح'
     },
     gateway: {
+      sshRetryPaused: (seconds: number) => `أُوقفت إعادة المحاولة مؤقتًا لمدة ${seconds} ث.`,
       loading: 'جار تحميل إعدادات البوابة...',
       unavailableTitle: 'إعدادات البوابة غير متاحة',
       unavailableDesc: 'جسر IPC في سطح المكتب لا يوفّر إعدادات البوابة.',

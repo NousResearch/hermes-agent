@@ -14,6 +14,7 @@ from persistence.authority.vocabulary import OwnerRule
 from persistence.conversation.sessions import (
     AUTO_LOAD_SCAFFOLD_PREFIX,
     BOUNDARY_END_REASONS,
+    BotChatHead,
     CANONICAL_BOT_CHAT_TITLE,
     END_REASON_COMPRESSION,
     INTERNAL_LISTING_SOURCES,
@@ -137,6 +138,12 @@ def _source_matches(row: Mapping[str, Any], sources: Sequence[str], local_create
     if row["source"] == "local":
         return row.get("created_source") in local_created_sources
     return row["source"] in sources
+
+
+def _scoped(query: RecentBrowseQuery, row: Mapping[str, Any]) -> bool:
+    """The browse's ``sender_scope`` judged on a stored row (always True without one)."""
+    scope = query.sender_scope
+    return scope is None or scope.admits(row["source"], row.get("user_id"), row.get("chat_id"), row.get("chat_type"))
 
 
 def _window(rows: list[Any], window: SessionWindow) -> list[Any]:
@@ -574,6 +581,7 @@ class SessionListingMixin:
         candidates = [
             row for row in table.values()
             if not row["archived"] and not row["hidden"] and row["model_config"].get("_delegate_from") is None and row["source"] not in query.exclude_sources
+            and _scoped(query, row)
         ]
         candidates.sort(key=lambda row: (activity_or_start(row), row["started_at"], row["session_id"]), reverse=True)
         children: dict[str, list[str]] = {}
@@ -594,19 +602,23 @@ class SessionListingMixin:
         for root_id, tips in tips_by_root.items():
             if self._is_listable_root(table, table[root_id]):
                 last_active, tip = max(((self._last_active(scope, table[sid]), sid) for sid in tips), key=lambda pair: (*recency_key(pair[0]), pair[1]))
-                ranked.append((last_active, table[root_id], table[tip]))
+                if _scoped(query, table[tip]):  # the shown row is the tip: the scope holds there too
+                    ranked.append((last_active, table[root_id], table[tip]))
         ranked.sort(key=lambda item: (*recency_key(item[0]), item[1]["started_at"], item[2]["session_id"]), reverse=True)
         check_deadline()
-        return tuple(self._recent_entry(scope, *item) for item in ranked[: query.limit])
+        return tuple(self._recent_entry(scope, query, *item) for item in ranked[: query.limit])
 
-    def _recent_entry(self, scope: ProfileScope, last_active: Optional[float], root: Mapping[str, Any], tip: Mapping[str, Any]) -> RecentSessionEntry:
+    def _recent_entry(self, scope: ProfileScope, query: RecentBrowseQuery, last_active: Optional[float], root: Mapping[str, Any],
+                      tip: Mapping[str, Any]) -> RecentSessionEntry:
         record = self._listed_record(scope, tip)
+        root_in_scope = _scoped(query, root)
         return RecentSessionEntry(
             session_id=record.session_id,
             source=record.source,
             model=record.model,
-            title=record.title if record.title is not None else root["title"],
-            started_at=root["started_at"].timestamp(),
+            # The root lends its title and start only when the browse's sender scope admits it too.
+            title=record.title if record.title is not None or not root_in_scope else root["title"],
+            started_at=(root if root_in_scope else tip)["started_at"].timestamp(),
             ended_at=record.ended_at,
             end_reason=record.end_reason,
             message_count=record.message_count,
@@ -810,10 +822,17 @@ class SessionListingMixin:
     # ── the Bots roster ───────────────────────────────────────────────────
 
     def _roster_session(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], root: Mapping[str, Any]) -> RosterSession:
-        """A roster conversation: the root, its compression tip's columns and the tip's latest dialogue line."""
+        """A roster conversation: the root, its current transcript's columns and the tip's latest dialogue line."""
         from .lineage import compression_tip
 
-        tip = compression_tip(self._backend, scope, root["session_id"])
+        canonical = root["title"] == CANONICAL_BOT_CHAT_TITLE
+        if canonical:
+            head = BotChatHead.resolve(SessionId(root["session_id"]), self._backend.bindings.lineage_owner,
+                                       self._backend.lineage.current_segments)
+            root = table.get(head.owner) or root
+            tip = head.tip
+        else:
+            tip = compression_tip(self._backend, scope, root["session_id"])
         target = table.get(tip) or root
         transcript = self._transcripts(scope).get(tip)
         lines = [
@@ -825,7 +844,7 @@ class SessionListingMixin:
         return RosterSession(
             id=SessionId(root["session_id"]),
             resolved_id=SessionId(tip),
-            title=target["title"] or "",
+            title=BotChatHead.display_title(root["title"], root["end_reason"], target["title"]) if canonical else target["title"] or "",
             root_title=root["title"] or "",
             preview=text[:80] + "..." if len(text) > 80 else text,
             started_at=target["started_at"].timestamp(),

@@ -53,6 +53,31 @@ def test_fields_are_omitted_when_absent(tmp_path, monkeypatch, caplog):
     assert "write=" not in line and "id=" not in line and "upstream=" not in line
 
 
+def test_cost_estimator_failure_books_the_call_with_unknown_cost(tmp_path, monkeypatch, caplog):
+    """Pricing is optional: an estimator that raises leaves one queued call with no invented cost."""
+    from unittest.mock import MagicMock
+
+    from agent import turn_usage
+
+    def broken_estimator(*_a, **_k):
+        raise RuntimeError("pricing offline")
+
+    monkeypatch.setattr(turn_usage, "estimate_usage_cost", broken_estimator)
+    a = _agent(tmp_path, monkeypatch)
+    try:
+        a._session_db, a._session_db_created = MagicMock(), True
+        _line(a, caplog, SimpleNamespace(usage=_usage(0, 0, 123), id=None, model="anthropic/claude-fable-5.1"))
+        calls = a._session_db.queue_token_counts.call_args_list
+        assert (a.session_api_calls, a.session_cost_status, a.session_estimated_cost_usd) == (1, "unknown", 0)
+    finally:
+        a._session_db = None
+        a.close()
+    assert len(calls) == 1
+    kwargs = calls[0].kwargs
+    assert (kwargs["input_tokens"], kwargs["output_tokens"], kwargs["api_call_count"]) == (123, 7, 1)
+    assert (kwargs["estimated_cost_usd"], kwargs["cost_status"]) == (None, "unknown")
+
+
 def test_usage_is_queued_through_the_writer_handle_with_every_keyword(tmp_path, monkeypatch, caplog):
     """With a writer's handle beside the store, the per-call delta goes to the handle's usage queue and
     carries every keyword the store's queue receives."""

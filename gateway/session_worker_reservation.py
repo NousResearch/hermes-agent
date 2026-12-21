@@ -93,4 +93,5 @@ def lose_admission_worker(authority, row, scope):
     """
     authority_persistence(authority).worker_executions.lose_reservation(
         epoch=scope['epoch'], admission_id=row['admission_id'], execution_id=scope['execution_id'],
-        generation=scope['generation'], require_exit=scope.get('require_exit', False))
+        generation=scope['generation'], require_exit=scope.get('require_exit', False),
+        stop_generation=scope.get('stop_generation'))

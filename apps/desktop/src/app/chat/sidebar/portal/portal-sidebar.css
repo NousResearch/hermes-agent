@@ -2602,6 +2602,19 @@ button.portal-section-title:hover {
   letter-spacing: var(--portal-tracking-caption);
 }
 
+/* Shared across agents: a small count badge using the same readable meta tone as the chat
+   count. `--portal-sidebar-meta` is the AA-contrast caption role in both palettes. */
+.portal-project-shared {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.125rem;
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-caption-size);
+  font-variant-numeric: tabular-nums;
+}
+
 .portal-project-chevron {
   width: 0.75rem;
   height: 0.75rem;
@@ -2616,6 +2629,7 @@ button.portal-section-title:hover {
 
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-rollup,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
+.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-shared,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
   opacity: 0;
 }
@@ -2654,6 +2668,7 @@ button.portal-section-title:hover {
 
   .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-rollup,
   .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
+  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-shared,
   .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
     opacity: 1;
   }
@@ -3047,4 +3062,47 @@ button.portal-section-title:hover {
 :root[data-renderer-animations-paused] .portal-session-row::before,
 :root[data-renderer-animations-paused] .portal-session-row::after {
   transition: none;
+}
+
+/* Shared-project checklist (project share dialog + New project). Token-backed type, spacing and
+   contrast so both palettes keep AA text. */
+.portal-share-agents-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding-block: 0.25rem;
+}
+
+.portal-share-agent-row {
+  display: flex;
+  cursor: pointer;
+  align-items: center;
+  gap: 0.625rem;
+  border-radius: var(--portal-radius-control);
+  padding: 0.375rem 0.5rem;
+}
+
+.portal-share-agent-row:hover {
+  background: var(--portal-sidebar-hover);
+}
+
+.portal-share-agent-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: var(--portal-type-ui-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-share-agent-profile {
+  flex-shrink: 0;
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-caption-size);
+}
+
+.portal-share-agent-required {
+  color: var(--portal-text-danger);
+  font-size: var(--portal-type-caption-size);
 }

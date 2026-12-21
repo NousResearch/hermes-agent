@@ -96,6 +96,34 @@ class SessionMemory:
         return tuple(MemoryMessage(role, text) for role, text in (self.read(limit) or ()))
 
 
+class CommittedScopeVersions:
+    """Scopes with committed memory changes a consolidating provider has not examined yet.
+
+    ``note(target, metadata["scope_version"])`` from ``on_memory_write``; repeated notes for a
+    scope keep one pending version. Before a review take ``pending()``, and after it succeeds
+    pass that snapshot to ``mark_examined``: a scope that received a newer version meanwhile
+    stays pending for the next review.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._latest: dict[str, str] = {}
+
+    def note(self, scope: str, version: str) -> None:
+        with self._lock:
+            self._latest[scope] = version
+
+    def pending(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._latest)
+
+    def mark_examined(self, examined: dict[str, str]) -> None:
+        with self._lock:
+            for scope, version in examined.items():
+                if self._latest.get(scope) == version:
+                    del self._latest[scope]
+
+
 class MemoryProvider(ABC):
     """Abstract base class for memory providers.
 
@@ -254,7 +282,9 @@ class MemoryProvider(ABC):
         For replace/remove, ``metadata["previous_content"]`` is the full entry selected
         under the native-store lock. A memory-tool patch arrives as a replace whose
         ``content`` is the whole entry after the edit. Notifications follow a successful complete write
-        or batch; each batch operation sees the preceding operation's result. Older
+        or batch; each batch operation sees the preceding operation's result. An add of an entry
+        already present is not sent, and ``metadata["scope_version"]`` is the target's committed
+        content version after the write (see ``CommittedScopeVersions``). Older
         callers may omit this field: ``old_text`` alone is not authoritative identity.
         """
 

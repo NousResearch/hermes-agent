@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { toChatMessages } from '@/lib/chat-messages'
+import { HISTORY_GAP_NOTE } from '@/lib/voice-live'
 
 import { chatLiveHistory } from './use-voice-live-prewarm'
 
@@ -23,8 +24,11 @@ describe('chatLiveHistory', () => {
 
     const texts = history.map(m => m.content[0]?.text)
 
-    expect(texts).toContain('Filed GitHub issue #155316.')
-    expect(texts.at(-1)?.startsWith('4 ')).toBe(true)
+    // Oldest first, the long reply left out, and the turn before it marks the gap.
+    expect(texts.map(t => t?.slice(0, 12))).toEqual([
+      'File a bug r', `Filed GitHub`, '0 xxxxxxxxxx', '1 xxxxxxxxxx', '2 xxxxxxxxxx', '3 xxxxxxxxxx', '4 xxxxxxxxxx'
+    ])
+    expect(texts[1]).toBe(`Filed GitHub issue #155316. ${HISTORY_GAP_NOTE}`)
     expect(texts.join('').length).toBeLessThanOrEqual(6_000)
   })
 })

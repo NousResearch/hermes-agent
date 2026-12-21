@@ -25,7 +25,6 @@ interface ResumeReattachOptions {
   activeSessionIdRef: MutableRefObject<string | null>
   creatingSessionRef: MutableRefObject<boolean>
   currentView: string
-  gatewayState: string | undefined
   resumeSession: (
     sessionId: string,
     focus: boolean,
@@ -35,6 +34,17 @@ interface ResumeReattachOptions {
   routeOwner?: SessionProfileRoute | null
   routedSessionId: string | null
   selectedStoredSessionIdRef: MutableRefObject<string | null>
+}
+
+/** State of the machine that OWNS a routed chat (the same owner order the
+ *  re-attach timers dispatch with), never the window's own socket: a chat on a
+ *  secondary machine stalls or recovers with that machine, and a dead
+ *  secondary is the reconnect path's job, not a stalled resume. */
+function useOwnerMachineState(routeOwner: null | SessionProfileRoute | undefined): string {
+  const owner = secondaryWindowOwnerRoute() ?? routeOwner ?? relayedWindowOwnerRoute()
+  const ownerConnectionId = owner?.connectionId && owner.connectionId !== 'local' ? owner.connectionId : null
+
+  return useMachineState(ownerConnectionId)
 }
 
 /**
@@ -52,13 +62,13 @@ export function useResumeReattach({
   activeSessionIdRef,
   creatingSessionRef,
   currentView,
-  gatewayState,
   resumeSession,
   routeOwner,
   routedSessionId,
   selectedStoredSessionIdRef
 }: ResumeReattachOptions): void {
   const reattachSessionId = useStore($resumeReattachSessionId)
+  const ownerState = useOwnerMachineState(routeOwner)
   const manualRetry = useStore($manualResumeRetry)
   const handledManualRetryRef = useRef(manualRetry.sequence)
   const attemptsRef = useRef<{ count: number; sessionId: null | string }>({ count: 0, sessionId: null })
@@ -84,7 +94,7 @@ export function useResumeReattach({
       attempts.count = 0
     }
 
-    if (currentView !== 'chat' || gatewayState !== 'open' || !routedSessionId || reattachSessionId !== routedSessionId) {
+    if (currentView !== 'chat' || ownerState !== 'open' || !routedSessionId || reattachSessionId !== routedSessionId) {
       return
     }
 
@@ -121,8 +131,8 @@ export function useResumeReattach({
     activeSessionIdRef,
     creatingSessionRef,
     currentView,
-    gatewayState,
     manualRetry,
+    ownerState,
     reattachSessionId,
     resumeSession,
     routedSessionId,
@@ -163,7 +173,7 @@ export function useResumeStallReattach({
   resumeFailedSessionId: failedSessionId,
   routedSessionId,
   selectedStoredSessionIdRef
-}: Omit<ResumeReattachOptions, 'gatewayState'> & { resumeExhaustedSessionId: null | string; resumeFailedSessionId: null | string }): void {
+}: ResumeReattachOptions & { resumeExhaustedSessionId: null | string; resumeFailedSessionId: null | string }): void {
   const reattachSessionId = useStore($resumeReattachSessionId)
   const manualRetry = useStore($manualResumeRetry)
   const handledManualRetryRef = useRef(manualRetry.sequence)
@@ -171,12 +181,7 @@ export function useResumeStallReattach({
   const attemptsRef = useRef<{ count: number; sessionId: null | string }>({ count: 0, sessionId: null })
   const routeOwnerRef = useRef<SessionProfileRoute | null>(routeOwner ?? null)
   routeOwnerRef.current = routeOwner ?? null
-  // Gate on the machine that OWNS this chat, never the window's own socket: a
-  // chat on a secondary machine stalls or recovers with that machine, and a
-  // dead secondary is the reconnect path's job, not a stalled resume.
-  const owner = secondaryWindowOwnerRoute() ?? routeOwner ?? relayedWindowOwnerRoute()
-  const ownerConnectionId = owner?.connectionId && owner.connectionId !== 'local' ? owner.connectionId : null
-  const ownerState = useMachineState(ownerConnectionId)
+  const ownerState = useOwnerMachineState(routeOwner)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- edge-detects a manual Retry, not a mirror
   useEffect(() => {

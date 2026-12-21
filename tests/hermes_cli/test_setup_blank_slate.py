@@ -48,10 +48,9 @@ class TestBlankSlateMinimalToolsets:
         from tools.registry import registry as _tool_registry
         _entry = _tool_registry.get_entry("vision_analyze")
         monkeypatch.setattr(_entry, "check_fn", lambda: True)
-        # This test pins disabled_toolsets SUBTRACTION, not deferral policy —
-        # assemble with the legacy everything-eager override so the expected
-        # list stays deferral-independent (#97979 defers process_manage by
-        # default, which would swap it for the three bridge tools here).
+        # This test pins disabled_toolsets SUBTRACTION, not deferral policy.
+        # Assemble with the legacy everything-eager override so a tool the
+        # default defer list hides cannot swap in the three bridge tools.
         from tools.deferral import ToolSearchConfig
         _legacy = ToolSearchConfig.from_raw({"enabled": "on", "defer": []})
         monkeypatch.setattr("tools.deferral.load_config", lambda: _legacy)

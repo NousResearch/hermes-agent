@@ -93,6 +93,8 @@ def _assert_strip(argv, sandbox, caps):
         f"type=bind,src={sandbox}/home,dst=/root", f"type=bind,src={sandbox}/workspace,dst=/workspace"], argv
     assert "--volumes-from" not in argv and "-v" not in argv and "--cap-drop" in argv, argv
     tail = argv[argv.index("sha256:img") + 1:]
+    # The live container's nested binds are ordinary sandbox paths in this helper.
+    assert "/root/.hermes/skills" not in tail and "/workspace/shared" not in tail, tail
     if caps:  # every regular file re-chowned to its own uid clears caps too; no owner changes
         assert tail[:2] == ["/bin/sh", "-c"] and "-perm" not in tail and 'chown -h "$u"' in tail[2], tail
     else:

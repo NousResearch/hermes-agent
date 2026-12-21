@@ -237,6 +237,7 @@ def _build_child_agent(
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
     expect_endpoint: Optional[tuple] = None,  # endpoint_identity it first ran on; a different one refuses
+    clean_context_scans: Optional[set[str]] = None,
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -273,6 +274,7 @@ def _build_child_agent(
     child_prompt = _build_child_system_prompt(
         workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
+        clean_context_scans=clean_context_scans,
     )
     if route_instructions:
         child_prompt += f"\n\nSTANDING INSTRUCTIONS FOR THIS SUBAGENT:\n{route_instructions}"
@@ -536,6 +538,8 @@ def _build_children(
     gives per-task builder kwargs (toolsets, model, subagent_id, session_id) that replace the spawn defaults."""
     from agent.subagents.live_log import wrap_progress_callback
     from agent.subagents.output_schema import append_output_contract
+    # Fresh siblings may share clean project-text verdicts, not rendered prompts or resolved paths.
+    clean_context_scans: Optional[set[str]] = set() if len(task_list) > 1 and rebuild is None else None
     children = []
     for i, t in enumerate(task_list):
         route = routes[i]
@@ -549,6 +553,7 @@ def _build_children(
             child = _build_child_preserving_parent_tools(
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
+                clean_context_scans=clean_context_scans if route.profile_home is None else None,
                 **_route_overrides(route),
                 # A spawn inherits the parent's toolsets (narrowed by a route cap); a continued child keeps its own.
                 **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},

@@ -259,41 +259,60 @@ def stop_watching(account: WatchAccount, *, report: bool = False, exact: bool = 
     """Withdraw consent, drop the account's pending work and its job, and the shared awareness jobs
     when it was the last watched account; True when anything changed. ``exact`` removes only the
     stored grant whose key is ``account.key`` (never one it would merely name). With ``report``:
-    ``(changed, what the Portal answered)`` (``awareness.push.withdraw_owed``)."""
+    ``(changed, what the Portal answered)`` (``awareness.push.withdraw_owed``; with several entries
+    withdrawn, the least settled answer).
+
+    A plain "no" can withdraw several entries (``set_watching`` also matches by label: a legacy
+    ``gmail`` beside ``gmail@conn_1``, two connections sharing a name); each one it actually removed,
+    read from the watch list before and after under the lock, ends its watch, owes its unwatch, and has
+    its state and job cleaned up, unless the user watched it again meanwhile."""
     from cron.jobs import remove_job
 
     from awareness.consent import set_watching
     from awareness.pipeline import ensure_retry_job, remove_pipeline_jobs
-    from awareness.queue import retire_account
+    from awareness.push import CLEANUP_PENDING
+    from awareness.queue import end_watch_generation, retire_account
 
     with watch_change_lock():
         account = (next((a for a in watched_accounts() if a.key == account.key), None) if exact
                    else _stored(account)) or account
+        before = watched_accounts()
         # The user's "no" first, then the unwatch it owes the Portal, both under the lock that
         # retry_withdrawals reads them under: a retry can never find it watched and drop the unwatch.
         # Passed only when asked: callers (and stand-ins) of the plain stop keep their signature.
         changed = set_watching(account, False, exact=True) if exact else set_watching(account, False)
+        kept = {a.key for a in watched_accounts()}
+        stopped = [a for a in before if a.key not in kept] or [account]
         if changed:
-            write_state(_STOPPING + account.key, "1")
-            for legacy in _legacy_naming(account):  # still held beside it: never moved into it later
-                write_state(_declined_key(legacy.key, account.key), "1")
-        owed = owe_withdrawal(account)
-    portal = withdraw_owed(account) if owed else WITHDRAWN
-    removed = False
+            for gone in stopped:
+                write_state(_STOPPING + gone.key, "1")
+                for legacy in _legacy_naming(gone):  # still held beside it: never moved into it later
+                    write_state(_declined_key(legacy.key, gone.key), "1")
+        owed = [a for a in stopped if owe_withdrawal(a)]
+        if changed:  # with the "no", before the Portal is asked: a watch begun before it keeps nothing
+            for gone in stopped:
+                end_watch_generation(gone.key)
+    answers = {withdraw_owed(a) for a in owed}
+    portal = next((s for s in (UNCONFIRMED, CLEANUP_PENDING) if s in answers), WITHDRAWN)
+    removed = cleaned = False
     # The local cleanup under the same owner as the choice, rechecked after the Portal answered: a watch
     # turned back on meanwhile owns its mirror state, cursor and job, and this stop removes none of them.
     # An exact stop rechecks that exact key: by label, the grant that survives it (``gmail@conn_1`` for a
     # stopped bare ``gmail``, or the reverse) would keep this key's job, and that orphan's next run would
     # move this key's cursor and rows onto the surviving grant (``run_watch_job`` → ``_move``).
     with watch_change_lock():
-        if not (any(a.key == account.key for a in watched_accounts()) if exact else _stored(account)):
-            forget_mirror(account.key)
-            retire_account(account.key)  # its cursor too: watching it again starts from a fresh baseline
-            job = watcher_job(account)
-            removed = bool(job) and remove_job(job["id"])
-            delete_state(_STOPPING + account.key)  # its job is gone: nothing left to carry a move
-            _forget_declined(legacy=account.key)  # a stopped legacy grant has nothing left to refuse
-            delete_state(_NAMES + account.key)  # its names were for this stop's records
+        for gone in stopped:
+            if any(a.key == gone.key for a in watched_accounts()) if exact else _stored(gone):
+                continue
+            cleaned = True
+            forget_mirror(gone.key)
+            retire_account(gone.key)  # its cursor too: watching it again starts from a fresh baseline
+            job = watcher_job(gone)
+            removed = (bool(job) and remove_job(job["id"])) or removed
+            delete_state(_STOPPING + gone.key)  # its job is gone: nothing left to carry a move
+            _forget_declined(legacy=gone.key)  # a stopped legacy grant has nothing left to refuse
+            delete_state(_NAMES + gone.key)  # its names were for this stop's records
+        if cleaned:
             if not watched_accounts() and not outstanding():
                 remove_pipeline_jobs()  # else the Awareness tick keeps retrying until the Portal settles
             elif portal == UNCONFIRMED:
@@ -386,12 +405,20 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
         retry_withdrawals()  # an unwatch the Portal has not confirmed yet
         ensure_mirrored(account)  # event push switched on since, or a watch the Portal never took
         ingest_events(running_watches())  # pushed changes first (a long-poll), then the pull catches anything else
+        from awareness.pull import current_watch
+        from awareness.queue import watch_generation
+
+        generation = watch_generation(account.key)  # before the feed is looked up: a stop meanwhile keeps nothing
         try:
             run_watch_tick(account)
         except NoFeed:
-            write_state(NO_FEED + account.key, _hermes_now().isoformat())  # the check-in covers it
+            with current_watch(account.key, generation) as current:
+                if current:
+                    write_state(NO_FEED + account.key, _hermes_now().isoformat())  # the check-in covers it
             return True, ""
-        delete_state(NO_FEED + account.key)
+        with current_watch(account.key, generation) as current:
+            if current:
+                delete_state(NO_FEED + account.key)
     except (WatcherBroken, AccountGone) as exc:
         return False, _BROKEN[exc.failure.value].format(key=account.label, detail=str(exc)).strip()
     return True, ""

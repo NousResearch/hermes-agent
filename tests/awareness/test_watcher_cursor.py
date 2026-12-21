@@ -7,9 +7,16 @@ from __future__ import annotations
 import pytest
 
 from awareness import pull
-from awareness.consent import WatchAccount
+from awareness.consent import WatchAccount, set_watching
 from awareness.queue import list_changes, read_cursor
 from tools.connectors.read_request import ReadRequest
+
+
+@pytest.fixture(autouse=True)
+def _watched():
+    """The ticks here read accounts the user watches: a tick keeps what it read only for a watched one."""
+    for entry in ("gmail", "slack", "googlecalendar"):
+        set_watching(WatchAccount.parse(entry), True)
 
 
 def _gmail_feed(total: int, page_size: int = 100):

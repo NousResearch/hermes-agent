@@ -13,11 +13,12 @@ the SDK raises after the POST is scripted."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import gzip
 import importlib
 import importlib.util
 import json
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,42 @@ class _McpError(Exception):
         self.error = SimpleNamespace(code=code, message=message)
 
 
+# Generous wall bound: an attempt that answers or fails finishes well inside it, so nothing depends on a
+# short deadline. A hanging attempt signals ``_HANGING`` instead, and the loop's timeout fires on that.
+WALL_BOUND = 5.0
+_HANGING: contextvars.ContextVar[asyncio.Event] = contextvars.ContextVar("_HANGING")
+
+
+async def _hang() -> None:
+    """The server (or the session queue) is stuck for good: tell the loop, then never return."""
+    _HANGING.get().set()
+    await asyncio.Event().wait()
+
+
+async def _loop_timeout(call):
+    """``runtime._run_on_mcp_loop``'s deadline, driven by events: the call's own result or error when it
+    finishes, the builtin TimeoutError once it is stuck in ``_hang``, a test failure at the wall bound."""
+    hanging = asyncio.Event()
+    _HANGING.set(hanging)
+    task = asyncio.ensure_future(call())
+    stuck = asyncio.ensure_future(hanging.wait())
+    try:
+        done, _ = await asyncio.wait({task, stuck}, timeout=WALL_BOUND, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stuck.cancel()
+        with suppress(asyncio.CancelledError):
+            await stuck
+    if task in done:
+        return task.result()
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+    if stuck in done:
+        raise TimeoutError()
+    # Don't let the dispatcher's normal exception handling turn a test failure into a tool result.
+    pytest.fail(f"the attempt neither finished nor hung within {WALL_BOUND}s")
+
+
 CLOSED = _McpError("SSE stream ended without a response", -32000)  # the SDK's synthesized closure
 SERVER_SAYS = _McpError("Validation failed", -32000)
 OPAQUE = _McpError("Server returned an error response", -32603)  # the SDK's fold of a non-JSON-RPC 4xx/5xx
@@ -55,7 +92,7 @@ def _body(httpx_mod, chunks: list, end=None):
             for chunk in chunks:
                 yield chunk
             if end == "hang":
-                await asyncio.Event().wait()  # never set: the server never finishes; the loop times out
+                await _hang()  # the server never finishes; the loop times out
             elif end is not None:
                 raise end
 
@@ -136,7 +173,7 @@ def _wire(monkeypatch, httpx_mod, kinds: list, *, write: bool, before_send=None)
     @asynccontextmanager
     async def _scope(*_a, **_k):
         if before_send == "hang":
-            await asyncio.Event().wait()  # queued on the session/lock past the timeout
+            await _hang()  # queued on the session/lock past the timeout
         elif before_send is not None:
             raise before_send
         yield
@@ -192,7 +229,7 @@ def _wire(monkeypatch, httpx_mod, kinds: list, *, write: bool, before_send=None)
     monkeypatch.setattr(handlers._loop, "_signal_reconnect_and_wait", lambda *_a, **_k: True)
     # The MCP loop's own timeout is the builtin TimeoutError runtime._run_on_mcp_loop raises.
     monkeypatch.setattr(handlers, "_run_admitted",
-                        lambda name, srv, call, timeout: asyncio.run(asyncio.wait_for(call(), 0.3)))
+                        lambda name, srv, call, timeout: asyncio.run(_loop_timeout(call)))
     return posts
 
 
@@ -361,7 +398,7 @@ def test_a_write_retried_after_a_stdio_respawn_is_uncertain_when_its_answer_is_l
         if kind == "dead":
             raise _StdioChildExited("child exited before the call", in_flight=False)
         if kind == "hang":
-            await asyncio.Event().wait()
+            await _hang()
         raise {"closed": _McpError("Connection closed", -32000), "server-32000": SERVER_SAYS,
                "died-in-flight": _StdioChildExited("exited mid-call", in_flight=True),
                "died-again": _StdioChildExited("exited again", in_flight=False)}[kind]
@@ -385,7 +422,7 @@ def test_a_write_retried_after_a_stdio_respawn_is_uncertain_when_its_answer_is_l
     monkeypatch.setattr(handlers, "_mcp_loop_running", lambda: True)
     monkeypatch.setattr(handlers._loop, "_signal_reconnect_and_wait", lambda *_a, **_k: True)
     monkeypatch.setattr(handlers, "_run_admitted",
-                        lambda name, srv, call, timeout: asyncio.run(asyncio.wait_for(call(), 0.3)))
+                        lambda name, srv, call, timeout: asyncio.run(_loop_timeout(call)))
 
     payload = json.loads(handlers._make_tool_handler("stdio", "write_item", 5.0)({}))
     assert bool(payload.get("outcome_uncertain")) is uncertain, payload

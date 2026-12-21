@@ -9,13 +9,14 @@ from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
+import sqlite3
 import threading
 
 from gateway.session_contract import SessionActor, SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.authority.bindings import cron_request_id
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
 
 _execution: ContextVar[tuple | None] = ContextVar('cron_owner_execution', default=None)
 _owners = {}
@@ -136,15 +137,50 @@ async def _admit_owed_intro(authority, actor, session_id, ref=None):
     from bots.roster_probe import BOT_INTRO_PROMPT
     from gateway.session_contract import Submission
     from gateway.session_intro import BOT_CHAT_INTRO_PENDING, intro_request_id
+    from functools import partial
+    from gateway.session_runtime_workers import tracked_write
     store = authority_persistence(authority)
-    if not await asyncio.to_thread(_intro_owed, store, session_id):
+    # _intro_owed may drop the mark: a tracked write, as the mark's own write (session_bot._title_bot_chat).
+    if not await tracked_write(authority, partial(_intro_owed, store, session_id)):
         return
     if ref is None:
-        from gateway.session_local_migration import resolve_local_target
-        ref = resolve_local_target(authority, actor, session_id)
+        ref = await _owed_intro_target(authority, actor, session_id)
     await authority.submit(actor, Submission(request_id=intro_request_id(session_id), ref=ref,
                                              payload={'text': BOT_INTRO_PROMPT}, intent='queue'))
-    await asyncio.to_thread(store.sessions.patch_model_config, session_id, {BOT_CHAT_INTRO_PENDING: None})
+    await tracked_write(authority, partial(store.sessions.patch_model_config, session_id, {BOT_CHAT_INTRO_PENDING: None}))
+
+
+def _bound_chat(store, session_id):
+    """The chat whose receipt binds *session_id* (``resolve_local_target``'s read, in a worker), with its
+    lineage refusal; None for a row with no local binding."""
+    row = store.sessions.get(session_id)
+    if row is None:
+        raise AuthorityRefusal('not_found')
+    marks = store.bindings.binding_marks(row.chat_id or session_id, lineage_of=session_id if row.chat_id else None)
+    if not (marks.policy or marks.legacy):
+        return None
+    if row.chat_id and marks.lineage_owner != row.chat_id:
+        raise AuthorityRefusal('storage_unavailable')
+    return row.chat_id or session_id
+
+
+async def _owed_intro_target(authority, actor, session_id):
+    """The ref an existing chat's owed intro is admitted on (one found by its title after a refused intro
+    or a restart), restored as the async owner paths restore a receipt: the compression catch-up commits
+    in a tracked worker (``adopt_before_restore``) and receipt preparation runs in a worker. Publication
+    and authorization stay on the owner loop, where route repair can still consult storage."""
+    from gateway.session_local_adoption import adopt_before_restore
+    from gateway.session_local_recovery import prepare_local_session, publish_local_session
+    chat_id = await asyncio.to_thread(_bound_chat, authority_persistence(authority), session_id)
+    if chat_id is None:  # unbound history: adoption stays resolve_local_target's (a chat minted for an intro is bound)
+        from gateway.session_local_migration import resolve_local_target
+        return resolve_local_target(authority, actor, session_id)
+    await adopt_before_restore(authority, chat_id)
+    # catch_up=False: the catch-up just committed; one landing since refuses, and the next attempt retries.
+    prepared = await asyncio.to_thread(prepare_local_session, authority, chat_id, catch_up=False)
+    ref = publish_local_session(authority, chat_id, prepared)
+    authority.authorize(actor, ref, 'session:read')
+    return ref
 
 
 def post_to_bot_chat(home, text, request_id=None, before_post=None):
@@ -159,7 +195,8 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None):
     authority, loop = owner
     try:
         chat_id = asyncio.run_coroutine_threadsafe(_canonical_bot_chat_tip(authority), loop).result(timeout=60)
-    except (AuthorityRefusal, TimeoutError) as exc:
+    except (AuthorityRefusal, TimeoutError, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
+        # A refusal, a stalled owner or a failing store: nothing posted, the caller keeps the text to retry.
         return f'the Bot Chat could not be opened: {exc!r}', ''
     if not chat_id:
         return 'the Bot Chat could not be created', ''
@@ -168,7 +205,10 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None):
             before_post(chat_id)
         except Exception as exc:  # health: allow BLE001 -- not posted; the caller keeps the text to post again
             return f'the Bot Chat could not be prepared: {exc!r}', chat_id
-    return deliver_to_local_chat(home, chat_id, text, as_bot=True, request_id=request_id), chat_id
+    try:
+        return deliver_to_local_chat(home, chat_id, text, as_bot=True, request_id=request_id), chat_id
+    except (sqlite3.Error, OSError, *STORE_FAILURES) as exc:  # not confirmed: retried under the same request id
+        return f'the Bot Chat post was not confirmed: {exc!r}', chat_id
 
 
 def current_execution():

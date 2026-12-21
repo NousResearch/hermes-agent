@@ -24,9 +24,10 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.filters import FILTERS, TickContext, calendar_moved_out
-from awareness.pull import WatcherBroken, account_reader, detail_arguments, event_revision, item_key, settled, summarize
+from awareness.pull import (WatcherBroken, account_reader, current_watch, detail_arguments, event_revision, item_key, settled,
+                            summarize)
 from awareness.queue import (Change, ChangeSource, EventRevision, advance_cursor, claim_interval, commit_tick, delete_state,
-                             known_item_ids, read_cursor, read_state, state_keys, write_state)
+                             known_item_ids, read_cursor, read_state, state_keys, watch_generation, write_state)
 from awareness.watchers import DEFINITIONS, path_get
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
@@ -107,6 +108,9 @@ class _Reads:
 
     def __init__(self, running: frozenset[str]) -> None:
         self.running = running
+        # Which watch of each account this events read serves, read before its first poll: a stop, or a
+        # stop and a new watch, landing while it polls or reads takes nothing of it (``current_watch``).
+        self.generations = {key: watch_generation(key) for key in running}
         self.left = _MAX_PUSH_READS
         self.deadline = time.monotonic() + _PUSH_READS_SECONDS
         self._readers: dict[str, Optional[Callable[[str, Mapping[str, Any]], Any]]] = {}
@@ -119,13 +123,13 @@ class _Reads:
         if reader is None and account.key in self._readers:
             return None  # the account could not be resolved this run: no read spent on it again
         check_run()
-        if account.key not in _committable(self.running):
-            return None  # paused, stopped or turned off since this tick began: nothing more is read
+        if account.key not in _committable(self.running) or watch_generation(account.key) != self.generations.get(account.key):
+            return None  # paused, stopped (and maybe watched again) or turned off since: nothing more is read
         self.left -= 1
         try:
             if reader is None:
                 self._readers[account.key] = None
-                reader = account_reader(account)[1]
+                reader = account_reader(account, self.generations.get(account.key))[1]
                 self._readers[account.key] = reader
             return reader(tool, arguments)
         except WatcherBroken as exc:
@@ -524,8 +528,9 @@ def _committable(running: frozenset[str]) -> dict[str, WatchAccount]:
 def _commit(events: list[dict[str, Any]], running: frozenset[str], reads: Optional[_Reads] = None) -> int:
     """Queue the events' items under their watched accounts whose watcher is running (a paused or
     removed watcher's account takes nothing, as its own pull would not); returns how many rows were new.
-    Recheck eligibility after the bounded detail reads: an account paused or an app turned off
-    meanwhile takes nothing. Share the read budget across all pages of this events read."""
+    Recheck eligibility after the bounded detail reads, under the watch-change lock with each row's
+    commit: an account paused, stopped (or stopped and watched again since ``reads`` began) or an app
+    turned off meanwhile takes nothing. Share the read budget across all pages of this events read."""
     watched = _committable(running)
     now = _hermes_now()
     reads = reads if reads is not None else _Reads(running)
@@ -560,10 +565,15 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str], reads: Option
         if kind:
             by_account.setdefault(key, {})[item_id] = Change(app=app, item_id=item_id, kind=kind, summary=summary)
     check_run()
-    still = _committable(running)
-    return sum(commit_tick(key, list(by_account.get(key, {}).values()), None, source=ChangeSource.push,
-                           event_revisions=_event_revisions(revisions.get(key, [])))
-               for key in {**by_account, **revisions} if key in still)
+    queued = 0
+    for key in {**by_account, **revisions}:
+        if key not in reads.generations:
+            continue
+        with current_watch(key, reads.generations[key]) as current:
+            if current and key in _committable(running):
+                queued += commit_tick(key, list(by_account.get(key, {}).values()), None, source=ChangeSource.push,
+                                      event_revisions=_event_revisions(revisions.get(key, [])))
+    return queued
 
 
 def _event_revisions(seen: list[tuple[dict, str, str]]) -> list[EventRevision]:

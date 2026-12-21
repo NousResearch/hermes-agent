@@ -27,7 +27,7 @@ import json
 import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, ContextManager, Mapping, Optional
 
 from awareness.filters import FILTERS, TickContext, calendar_moved_out
 from awareness.queue import Change, moved_out_key, read_state, window_slice_key, write_state
@@ -42,6 +42,9 @@ Item = Mapping[str, Any]
 # Read one listing from ``page`` (None: the first) with ``values``: (items read in full, complete, the
 # page to continue from), or None when the read failed.
 SideRead = Callable[[Call, dict[str, Any], Optional[str]], Optional[tuple[list[Item], bool, Optional[str]]]]
+# Entered around a write made before the tick commits: True while the watch the tick began in is
+# still current (``awareness.pull.current_watch``); False writes nothing.
+Current = Callable[[], ContextManager[bool]]
 
 
 def _when(stamp: Any) -> Optional[datetime]:
@@ -92,7 +95,7 @@ def _load(key: str) -> dict[str, Any]:
 
 
 def _side(read: SideRead, call: Call, key: str, fresh: Callable[[Optional[str]], Optional[dict[str, Any]]],
-          done: str) -> SideListing:
+          done: str, current: Current) -> SideListing:
     """Read one side listing: its frozen query from the saved page, or a fresh query from its cursor
     (``fresh`` builds it; None: nothing to read). Read to the end, its cursor becomes ``values[done]``."""
     saved = _load(key)
@@ -108,7 +111,10 @@ def _side(read: SideRead, call: Call, key: str, fresh: Callable[[Optional[str]],
     # A failed read or a crash before SideListings.save must retry from here.
     if cursor is None and values.get("cursor"):
         cursor = values["cursor"]
-        write_state(key, json.dumps({"cursor": cursor}))
+        with current() as still:
+            if not still:  # stopped since the tick began: it pins nothing and reads no more
+                return SideListing([])
+            write_state(key, json.dumps({"cursor": cursor}))
     result = read(call, values, page)
     if result is None:
         logger.info("Calendar side listing %s failed; retried next tick", key)
@@ -135,7 +141,7 @@ class SideListings:
 
 
 def read_side_listings(definition: WatcherDefinition, read: SideRead, account: str, cursor: Optional[str],
-                       started: datetime, window_values: Mapping[str, Any]) -> SideListings:
+                       started: datetime, window_values: Mapping[str, Any], current: Current) -> SideListings:
     """This tick's side listings (none before the account's first cursor: its first tick's window
     listing is the baseline, and the slice starts at that window's end)."""
     if cursor is None:
@@ -145,7 +151,7 @@ def read_side_listings(definition: WatcherDefinition, read: SideRead, account: s
     moved_out = SideListing([])
     if definition.moved_out_feed is not None:
         moved_out = _side(read, definition.moved_out_feed, moved_out_key(account),
-                          lambda since: {"cursor": since or cursor, "now": now, "horizon": horizon}, "now")
+                          lambda since: {"cursor": since or cursor, "now": now, "horizon": horizon}, "now", current)
         moved_out = replace(moved_out, current_horizon=datetime.fromisoformat(horizon))
     window_slice = SideListing([])
     if definition.window_slice_feed is not None:
@@ -155,7 +161,7 @@ def read_side_listings(definition: WatcherDefinition, read: SideRead, account: s
             return None if start is None or end is None or start >= end else \
                 {"from": start.isoformat(), "now": now, "horizon": horizon}
 
-        window_slice = _side(read, definition.window_slice_feed, window_slice_key(account), fresh_slice, "horizon")
+        window_slice = _side(read, definition.window_slice_feed, window_slice_key(account), fresh_slice, "horizon", current)
     return SideListings(moved_out, window_slice)
 
 

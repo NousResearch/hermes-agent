@@ -24,6 +24,7 @@ from typing import Any, Iterator, Optional
 from awareness.accounts import AccountGone, confirm_addressed, readable
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.pull import note_read
+from awareness.queue import watch_generation
 from awareness.sender_checks import label_read
 from awareness.watch_jobs import running_watches
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
@@ -154,13 +155,14 @@ def handle_connector_read(args: Any, **kw: Any) -> str:
             raise_failure(Failure.refused, str(refusal))
         if account.connection_id:  # pinned: the gateway runs it on that connection or not at all
             request = dataclasses.replace(request, connection_id=account.connection_id)
+        generation = watch_generation(account.key)  # a stop while it reads records no evidence for it
         result = connector_read(request, connect_mcp=request.mcp, task_id=kw.get("task_id"),
                                 session_id=kw.get("session_id"))
         try:
             confirm_addressed(account)  # the name still reaches the watched connection: the read did too
         except AccountGone as exc:
             raise_failure(exc.failure, str(exc))
-        note_read(account.key)  # per-account evidence: a read of it worked
+        note_read(account.key, generation)  # per-account evidence: a read of it worked
         if (turn := _TURN_READS.get()) is not None:
             turn.setdefault(account.key, True)  # never undoes another page's failure
     except ConnectorReadError as exc:

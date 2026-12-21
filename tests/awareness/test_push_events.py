@@ -248,6 +248,49 @@ def test_mail_pushed_to_a_watch_stopped_mid_read_is_never_fetched(portal, monkey
     assert list_changes(None, limit=100) == []
 
 
+@pytest.mark.parametrize("during", ["poll", "page", "detail"])
+def test_pushed_mail_read_across_a_stop_and_a_new_watch_is_neither_fetched_nor_kept(portal, monkeypatch, during):
+    """The user stops the watch and watches it again while an events read is out (its long poll, its
+    next page, or a message's detail read): what that read began for the stopped watch is never
+    fetched further, queued, or recorded as read evidence for the new one."""
+    from awareness.watch_jobs import running_watches
+
+    account = WatchAccount.parse("gmail/work@conn_1")
+    _watch()
+    reads = _mail_reads(monkeypatch)
+    real_read, real_request = pull.connector_read, portal.fake.request
+    polls: list = []
+
+    def rewatch() -> None:
+        stop_watching(account)
+        start_watching(account)
+
+    def request(method, url, **kw):
+        polled = method == "GET" and "/events" in url
+        if polled:
+            polls.append(url)
+            if (during, len(polls)) in {("poll", 1), ("page", 2)}:
+                rewatch()
+        answer = real_request(method, url, **kw)
+        if polled and len(polls) == 1:
+            portal.fake.add("gmail", "conn_1", {"id": "m2"})  # the next page
+        return answer
+
+    def read(request, **kw):
+        answer = real_read(request, **kw)
+        if during == "detail" and request.arguments.get("message_id") == "m1":
+            rewatch()
+        return answer
+
+    monkeypatch.setattr(portal.fake, "request", request)
+    monkeypatch.setattr(pull, "connector_read", read)
+    portal.fake.add("gmail", "conn_1", {"id": "m1"})
+    push.ingest_events(running_watches(), wait=0)
+    fetched = [r[2]["message_id"] for r in reads if r[0] == FETCH]
+    assert fetched == {"poll": [], "page": ["m1"], "detail": ["m1"]}[during]
+    assert list_changes(None, limit=100) == [] and pull.last_read(account.key) == ""
+
+
 def test_a_paused_watch_takes_no_pushed_events(portal):
     from cron.jobs import pause_job
 
@@ -814,8 +857,11 @@ def test_a_watch_turned_back_on_while_a_stop_waits_for_the_portal_keeps_its_job_
     neither the job nor the new watch's mirror state or cursor."""
     from awareness.watch_jobs import watcher_job
 
+    from awareness.queue import watch_generation
+
     account = WatchAccount.parse("gmail/work@conn_1")
     _watch()
+    before = watch_generation(account.key)  # a run of the stopped watch began here
     real = portal.fake.request
     rewatched: list = []
 
@@ -831,6 +877,57 @@ def test_a_watch_turned_back_on_while_a_stop_waits_for_the_portal_keeps_its_job_
     assert rewatched and [a.key for a in watched_accounts()] == [account.key]
     assert watcher_job(account) is not None and read_cursor(account.key) == "42"
     assert push.mirrored_since(account) is not None and portal.fake.watched == {"conn_1"}
+    # The stopped watch ended at the user's "no", though no cleanup ran: its run keeps nothing.
+    with pull.current_watch(account.key, before) as current:
+        assert not current
+    with pull.current_watch(account.key, watch_generation(account.key)) as current:
+        assert current
+
+
+@pytest.mark.parametrize("case", ["legacy beside id", "duplicate labels", "duplicate labels, one watched again"])
+def test_a_stop_matching_several_entries_ends_and_cleans_up_each_one_it_removed(portal, portal_rows, case):
+    """A plain stop matches by label too, so one "no" can withdraw several entries: each one it removed
+    ends its watch (a run begun in it keeps nothing), owes its unwatch and loses its job, cursor and
+    mirror; an entry the user watches again while the stop waits for the Portal keeps all of them."""
+    from awareness.consent import set_watching
+    from awareness.queue import watch_generation
+    from awareness.watch_jobs import ensure_watcher_job, watcher_job
+
+    portal_rows.append({"connector": "gmail", "connectionId": "conn_4", "alias": "work"})
+    if case == "legacy beside id":
+        ids, stop = ["gmail@conn_1"], WatchAccount.parse("gmail@conn_1")
+        legacy = WatchAccount.parse("gmail")
+    else:
+        ids, stop, legacy = ["gmail/work@conn_1", "gmail/work@conn_4"], WatchAccount.parse("gmail/work"), None
+    for entry in ids:
+        start_watching(WatchAccount.parse(entry))
+    if legacy is not None:
+        set_watching(legacy, True)
+        ensure_watcher_job(legacy)
+    entries = [WatchAccount.parse(e) for e in ids] + ([legacy] if legacy else [])
+    for entry in entries:
+        commit_tick(entry.key, [], "7")
+    began = {e.key: watch_generation(e.key) for e in entries}
+    again = WatchAccount.parse("gmail/work@conn_4") if case.endswith("watched again") else None
+    real = portal.fake.request
+
+    def rewatch_during_delete(method, url, **kw):
+        answer = real(method, url, **kw)
+        if again is not None and method == "DELETE" and "conn_1" in url:
+            start_watching(again)
+            commit_tick(again.key, [], "42")
+        return answer
+
+    portal.fake.request = rewatch_during_delete
+    assert stop_watching(stop, report=True) == (True, push.WITHDRAWN)
+    assert [a.key for a in watched_accounts()] == ([again.key] if again else [])
+    for entry in entries:
+        with pull.current_watch(entry.key, began[entry.key]) as current:
+            assert not current  # its watch ended at the "no", watched again or not
+        kept = again is not None and entry.key == again.key
+        assert (watcher_job(entry) is not None, read_cursor(entry.key), push.mirrored_since(entry) is not None) == (
+            (True, "42", True) if kept else (False, None, False))
+    assert portal.fake.watched == ({"conn_4"} if again else set())
 
 
 def test_an_older_stops_delete_never_lands_after_a_newer_watchs_put(portal):

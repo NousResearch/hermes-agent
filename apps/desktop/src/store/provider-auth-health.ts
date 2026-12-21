@@ -27,7 +27,15 @@ const refreshingKeys = new Set<string>()
 const programmaticWithdrawals = new Set<string>()
 const hydrationSeqByScope = new Map<string, number>()
 const liveEventSeqByScope = new Map<string, number>()
-let storeGeneration = 0
+const generationByConn = new Map<string, number>()
+
+function connKeyFor(connectionId?: null | string): string {
+  return connectionId?.trim() ?? ''
+}
+
+function generationFor(connectionId?: null | string): number {
+  return generationByConn.get(connKeyFor(connectionId)) ?? 0
+}
 
 function scopeKeyFor(connectionId?: null | string, profile?: null | string): string {
   return `${connectionId?.trim() ?? ''}\u0000${profile?.trim() ?? ''}`
@@ -186,14 +194,14 @@ export async function refreshProviderAuth(
     return
   }
 
-  const startGeneration = storeGeneration
+  const startGeneration = generationFor(connectionId)
   refreshingKeys.add(entryKey)
 
   const current = $providerAuthHealth.get().entries[entryKey]
 
   if (current?.status === 'stale') {
     queueMicrotask(() => {
-      if (storeGeneration === startGeneration && refreshingKeys.has(entryKey)) {
+      if (generationFor(connectionId) === startGeneration && refreshingKeys.has(entryKey)) {
         showStaleNotification(current, true)
       }
     })
@@ -217,7 +225,7 @@ export async function refreshProviderAuth(
         : await gw!.request('provider.auth.refresh', params)
     ) as { health?: unknown } | undefined
 
-    if (storeGeneration !== startGeneration) {
+    if (generationFor(connectionId) !== startGeneration) {
       return
     }
 
@@ -229,7 +237,7 @@ export async function refreshProviderAuth(
   } finally {
     refreshingKeys.delete(entryKey)
 
-    if (storeGeneration === startGeneration) {
+    if (generationFor(connectionId) === startGeneration) {
       const after = $providerAuthHealth.get().entries[entryKey]
 
       if (after?.status === 'stale') {
@@ -253,7 +261,7 @@ export async function hydrateProviderAuthHealth(profile?: string, connectionId?:
     return
   }
 
-  const startGeneration = storeGeneration
+  const startGeneration = generationFor(connectionId)
   const scopeKey = scopeKeyFor(connectionId, profile)
   const seq = (hydrationSeqByScope.get(scopeKey) ?? 0) + 1
   const liveSeqAtStart = liveEventSeqByScope.get(scopeKey) ?? 0
@@ -265,7 +273,7 @@ export async function hydrateProviderAuthHealth(profile?: string, connectionId?:
       | undefined
 
     if (
-      storeGeneration !== startGeneration ||
+      generationFor(connectionId) !== startGeneration ||
       !Array.isArray(result?.providers) ||
       hydrationSeqByScope.get(scopeKey) !== seq ||
       (liveEventSeqByScope.get(scopeKey) ?? 0) !== liveSeqAtStart
@@ -297,11 +305,49 @@ export async function hydrateProviderAuthHealth(profile?: string, connectionId?:
 }
 
 /**
- * Wipe all gateway-bound OAuth auth-health state, withdraw persistent toasts,
- * and invalidate in-flight status/refresh requests on backend switch.
+ * Wipe OAuth auth-health state, withdraw persistent toasts, and invalidate
+ * in-flight requests for the outgoing backend on gateway switch while leaving
+ * surviving registered secondary gateways intact.
  */
-export function resetProviderAuthHealthForGatewaySwitch(): void {
-  storeGeneration += 1
+export function resetProviderAuthHealthForGatewaySwitch(outgoingConnectionId?: null | string): void {
+  const targetConn = connKeyFor(outgoingConnectionId)
+  generationByConn.set(targetConn, generationFor(targetConn) + 1)
+
+  const current = $providerAuthHealth.get()
+  const remainingEntries: Record<string, ProviderAuthHealthEntry> = {}
+
+  for (const [key, entry] of Object.entries(current.entries)) {
+    if (connKeyFor(entry.connectionId) === targetConn) {
+      withdrawToast(toastId(entry.provider, entry.profile, entry.connectionId))
+      refreshingKeys.delete(key)
+    } else {
+      remainingEntries[key] = entry
+    }
+  }
+
+  const scopePrefix = `${targetConn}\u0000`
+  for (const key of Array.from(hydrationSeqByScope.keys())) {
+    if (key.startsWith(scopePrefix)) {
+      hydrationSeqByScope.delete(key)
+    }
+  }
+  for (const key of Array.from(liveEventSeqByScope.keys())) {
+    if (key.startsWith(scopePrefix)) {
+      liveEventSeqByScope.delete(key)
+    }
+  }
+
+  const dismissedKeys = new Set<string>()
+  for (const dk of current.dismissedKeys) {
+    if (targetConn ? !dk.startsWith(`conn:${targetConn}:`) : dk.startsWith('conn:')) {
+      dismissedKeys.add(dk)
+    }
+  }
+
+  $providerAuthHealth.set({ dismissedKeys, entries: remainingEntries })
+}
+
+export function resetProviderAuthHealthForTests(): void {
   const current = $providerAuthHealth.get()
 
   for (const entry of Object.values(current.entries)) {
@@ -309,12 +355,9 @@ export function resetProviderAuthHealthForGatewaySwitch(): void {
   }
 
   refreshingKeys.clear()
+  programmaticWithdrawals.clear()
   hydrationSeqByScope.clear()
   liveEventSeqByScope.clear()
+  generationByConn.clear()
   $providerAuthHealth.set(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
-}
-
-export function resetProviderAuthHealthForTests(): void {
-  resetProviderAuthHealthForGatewaySwitch()
-  programmaticWithdrawals.clear()
 }

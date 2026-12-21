@@ -87,11 +87,14 @@ it('shows the same failure again after automatic recovery but honors manual dism
     handleProviderAuthChanged({ ...stale, checked_at: 11, status: 'absent' }, 'gw-1')
     expect($notifications.get().some(item => item.id === scopedId)).toBe(false)
 
-    // Backend switch reset must withdraw persistent stale toasts and wipe store state.
-    handleProviderAuthChanged({ ...stale, checked_at: 12 }, 'gw-2')
-    expect($notifications.get().some(item => item.id === 'provider-auth:gw-2:anthropic')).toBe(true)
+    // Primary backend switch reset must withdraw primary stale toasts while keeping surviving secondary gateways.
+    handleProviderAuthChanged({ ...stale, checked_at: 12, provider: 'openai-codex', provider_label: 'OpenAI Codex' })
+    handleProviderAuthChanged({ ...stale, checked_at: 12 }, 'gw-secondary')
+    expect($notifications.get().some(item => item.id === 'provider-auth:openai-codex')).toBe(true)
+    expect($notifications.get().some(item => item.id === 'provider-auth:gw-secondary:anthropic')).toBe(true)
     resetProviderAuthHealthForGatewaySwitch()
-    expect($notifications.get().some(item => item.id === 'provider-auth:gw-2:anthropic')).toBe(false)
+    expect($notifications.get().some(item => item.id === 'provider-auth:openai-codex')).toBe(false)
+    expect($notifications.get().some(item => item.id === 'provider-auth:gw-secondary:anthropic')).toBe(true)
   } finally {
     resetProviderAuthHealthForTests()
   }

@@ -230,7 +230,8 @@ def archive_on_connection(holder, conn, session_id: str, compacted_messages: lis
 
 def publish_on_connection(holder, conn, *, parent_session_id: str, child_session_id: str, source: str, messages: list[dict[str, Any]], model: str | None=None, model_config: dict[str, Any] | None=None, system_prompt: str | None=None, cwd: str | None=None, profile_name: str | None=None, compression_lock_holder: str | None=None, require_compression_lease: bool=True, require_lease_refresh: bool=False, lease_ttl_seconds: float=300.0, watermark: Optional[int]=None, watermark_ceiling: Optional[int]=None):
     # The owner's rotation body (lease, closure, child row, timestamps, tail clone, local target,
-    # auto-archive lift) on this receipt's connection, so the two paths cannot drift.
+    # auto-archive lift, goal/loop/heartbeat carry) on this receipt's connection, so the worker
+    # publication and the owner's manual compress cannot drift.
     from ..conversation._store.compression import _publish_compression_child_on_conn
     _publish_compression_child_on_conn(holder, conn, parent_session_id=parent_session_id,
         child_session_id=child_session_id, source=source, messages=messages, model=model,
@@ -238,6 +239,8 @@ def publish_on_connection(holder, conn, *, parent_session_id: str, child_session
         compression_lock_holder=compression_lock_holder, require_compression_lease=require_compression_lease,
         require_lease_refresh=require_lease_refresh, lease_ttl_seconds=lease_ttl_seconds,
         watermark=watermark, watermark_ceiling=watermark_ceiling)
+    # A worker's agent skips its own carry (agent/compression_automation.py): the rotation moves it.
+    _migrate_rotation_automation(holder, conn, parent_session_id, child_session_id)
 
 
 def worker_watermark(holder, conn, sid, payload):
@@ -300,7 +303,7 @@ def worker_archive(holder, conn, sid, payload):
     return {'value': value, 'annotations': row_annotations(payload['messages'])}
 
 
-def _migrate_worker_automation(holder, conn, parent, child):
+def _migrate_rotation_automation(holder, conn, parent, child):
     for family, state_type in (('goal', GoalState), ('heartbeat', HeartbeatState), ('loop', LoopState)):
         old_key, new_key = f'{family}:{parent}', f'{family}:{child}'
         row = conn.execute('SELECT value FROM state_meta WHERE key=?', (old_key,)).fetchone()
@@ -370,7 +373,6 @@ def worker_publish(holder, conn, sid, payload):
         watermark=payload['watermark'],
         watermark_ceiling=payload['watermark_ceiling'],
     )
-    _migrate_worker_automation(holder, conn, sid, child)
     conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (worker['generation'], child))
     conn.execute('UPDATE worker_executions SET session_id=? WHERE execution_id=?', (child, worker['execution_id']))
     # The FIFO/retry key is immutable; only physical lineage follows rotation.

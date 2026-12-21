@@ -14,6 +14,29 @@ from agent.usage_pricing import normalize_usage
 
 _SENSITIVE_HOOK_KEYS = {"api_key", "authorization", "proxy_authorization", "cookie", "set_cookie"}
 
+# Response headers safe to hand to hook observers (allowlist: anything else, esp. auth/cookie, is dropped).
+_HOOK_HEADER_EXACT = frozenset({"request-id", "retry-after", "x-should-retry", "cf-ray", "date"})
+_HOOK_HEADER_PREFIXES = ("anthropic-ratelimit-",)
+_HOOK_HEADER_VALUE_MAX = 200
+
+
+def extract_error_response_headers(api_error: Any) -> Optional[dict[str, str]]:
+    """Allowlisted, truncated response headers of a provider SDK error (``error.response.headers``), or None.
+
+    Keys are lower-cased and values capped at 200 chars. Fail-open: never raises.
+    """
+    with suppress(Exception):
+        headers = getattr(getattr(api_error, "response", None), "headers", None)
+        if headers is None or not hasattr(headers, "items"):
+            return None
+        out: dict[str, str] = {}
+        for name, value in list(headers.items()):
+            key = str(name).strip().lower()
+            if key in _HOOK_HEADER_EXACT or key.startswith(_HOOK_HEADER_PREFIXES):
+                out[key] = str(value)[:_HOOK_HEADER_VALUE_MAX]
+        return out or None
+    return None
+
 
 def _model_dump(value: Any) -> Any:
     """``value.model_dump(mode="json")`` with graceful degradation for older pydantic signatures.
@@ -165,7 +188,7 @@ class ApiRequestHooksMixin:
         api_start_time: float, api_kwargs: Optional[dict[str, Any]], error_type: str,
         error_message: str, status_code: Optional[int] = None, retry_count: Optional[int] = None,
         max_retries: Optional[int] = None, retryable: Optional[bool] = None,
-        reason: Optional[str] = None,
+        reason: Optional[str] = None, response_headers: Optional[dict[str, str]] = None,
     ) -> None:
         # Lazy module import (not from-import) so tests can replace lifecycle dispatch at this call site.
         with suppress(Exception):
@@ -193,6 +216,7 @@ class ApiRequestHooksMixin:
                 max_retries=max_retries,
                 retryable=retryable,
                 reason=reason,
+                response_headers=response_headers,
                 error={"type": error_type, "message": error_message},
                 request=self._api_request_payload_for_hook(api_kwargs),
             )

@@ -26,6 +26,7 @@ import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-u
 import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
+import { beginResumeVisit, expireResumeVisit, rememberResumeRuntime } from '@/store/session-resume-visit'
 import { markSelectionRestore } from '@/store/session-states'
 import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
@@ -569,6 +570,9 @@ export function useRouteResume({
       if ((gatewayBecameOpen || explicitlyRequested || !alreadyActive) && shouldResume && !creatingSessionRef.current) {
         if (explicitlyRequested && sessionResumeRequest) {
           handledResumeRequestRef.current = sessionResumeRequest.sequence
+          beginResumeVisit(sessionResumeRequest)
+        } else {
+          expireResumeVisit(handledResumeRequestRef.current)
         }
 
         // The window's FIRST resume re-attaches the pre-reload route rather
@@ -585,6 +589,8 @@ export function useRouteResume({
         dispatchRouteResume(resumeSession, routedSessionId, sessionResumeRequest, currentRouteOwner, explicitlyRequested)
       }
 
+      rememberResumeRuntime(routedSessionId, cachedRuntime, alreadyActive)
+
       return
     }
 
@@ -598,6 +604,7 @@ export function useRouteResume({
     }
 
     if (isNewChatRoute(locationPathname) && !creatingSessionRef.current && !rawHashLooksLikeSession()) {
+      expireResumeVisit(handledResumeRequestRef.current)
       syncNewChatDraftRoute({
         activeSessionId,
         bootResumeRef,
@@ -723,6 +730,7 @@ export function useRouteResume({
       // having fired. A flapping backend could then hit MAX in a couple of
       // re-renders with far fewer than MAX real attempts. (Point 3)
       retryAttemptRef.current += 1
+      expireResumeVisit(handledResumeRequestRef.current)
       const windowOwner =
         secondaryWindowOwnerRoute() ??
         routeOwnerForSession(sessionId, locationSearch) ??

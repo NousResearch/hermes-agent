@@ -499,7 +499,8 @@ impl ProviderRouter {
     ///
     /// Routes on the primary provider reuse its transport (including its fallback chain)
     /// unless a distinct `base_url` is configured. A different provider or distinct
-    /// `base_url` is constructed with the same SSRF and credential helpers as the primary.
+    /// `base_url` is constructed with the same SSRF and credential helpers as the primary;
+    /// a same-provider route that changes origin never inherits the primary secret.
     pub fn build_auxiliary_provider(
         &self,
         task: AuxiliaryTask,
@@ -516,12 +517,24 @@ impl ProviderRouter {
             return Ok((self.primary(), model));
         }
         let secondary_mode = effective_secondary_api_mode(&normalized, &self.api_mode);
+        // A route that keeps the primary provider but points at a different
+        // origin must not inherit the primary provider's default secret.
+        let secrets = if auxiliary_route_uses_primary_credentials(
+            &normalized,
+            &self.provider,
+            &self.base_url,
+            route_base_url,
+        ) {
+            self.secrets.clone()
+        } else {
+            SecretScope::default()
+        };
         let provider = build_provider(
             &normalized,
             route_base_url,
             None,
             secondary_mode,
-            &self.secrets,
+            &secrets,
             self.allow_private,
         )?;
         Ok((provider, model))
@@ -620,7 +633,8 @@ fn build_provider(
                 "local" => "LOCAL_API_KEY",
                 _ => "COMPATIBLE_API_KEY",
             };
-            let base_url = configured_base_url(base_url, default_base_url(&provider));
+            let requested_base_url = base_url;
+            let base_url = configured_base_url(requested_base_url, default_base_url(&provider));
             if base_url.is_empty() {
                 return Err(HermesError::Config(
                     "base_url is required for the compatible provider".to_owned(),
@@ -632,7 +646,17 @@ fn build_provider(
                 resolve_file_credential_reload(&provider, credential_name, secrets, |env_key| {
                     std::env::var_os(env_key)
                 })?;
-            let allow_private = allow_private || provider == "local";
+            let implicit_private = if provider == "local" {
+                ImplicitPrivatePolicy::LoopbackOrTls
+            } else {
+                ImplicitPrivatePolicy::Disabled
+            };
+            let allow_private = allow_implicit_private_endpoint(
+                allow_private,
+                implicit_private,
+                requested_base_url,
+                &base_url,
+            );
             if api_mode == "responses" {
                 let mut transport = OpenAiResponsesProvider::new(
                     provider.clone(),
@@ -720,16 +744,28 @@ fn build_preset_provider_with_reload(
     allow_private: bool,
 ) -> HermesResult<Arc<dyn LlmProvider>> {
     let retry = RetryConfig::default();
-    let base_url = configured_base_url(base_url, preset.default_base_url);
+    let requested_base_url = base_url;
+    let base_url = configured_base_url(requested_base_url, preset.default_base_url);
     if preset.requires_api_key && credential_pool.is_empty() {
         return Err(HermesError::Config(format!(
             "provider '{}' requires secret '{credential_name}' to be configured",
             preset.id
         )));
     }
-    // Mirrors the `local` provider rule: only loopback-preset providers lift the
-    // private-endpoint restriction; remote presets stay user-controlled.
-    let allow_private = allow_private || preset.allow_private_default;
+    // A loopback-default preset only inherits private-endpoint access while it
+    // still targets a loopback host; a custom remote override, including TLS,
+    // never widens the SSRF policy without an explicit caller opt-in.
+    let implicit_private = if preset.allow_private_default {
+        ImplicitPrivatePolicy::LoopbackOnly
+    } else {
+        ImplicitPrivatePolicy::Disabled
+    };
+    let allow_private = allow_implicit_private_endpoint(
+        allow_private,
+        implicit_private,
+        requested_base_url,
+        &base_url,
+    );
     if api_mode == "responses" {
         let mut transport = OpenAiResponsesProvider::new(
             preset.id,
@@ -848,6 +884,89 @@ fn configured_base_url(configured: Option<&str>, default: &str) -> String {
         .to_owned()
 }
 
+/// Returns whether an auxiliary route may use the primary provider's secrets.
+///
+/// Switching provider resolves that provider's own scoped secret. Keeping the
+/// primary provider only reuses the primary secret while the route stays on the
+/// same scheme, host, and port; a different origin gets an empty scope so the
+/// primary credential is never sent to an arbitrary host.
+fn auxiliary_route_uses_primary_credentials(
+    route_provider: &str,
+    primary_provider: &str,
+    primary_base_url: &str,
+    route_base_url: Option<&str>,
+) -> bool {
+    if route_provider != primary_provider {
+        return true;
+    }
+    match route_base_url {
+        Some(route_base_url) => shares_origin(primary_base_url, route_base_url),
+        None => true,
+    }
+}
+
+/// Returns whether two absolute URLs share scheme, host, and effective port.
+fn shares_origin(left: &str, right: &str) -> bool {
+    match (url::Url::parse(left), url::Url::parse(right)) {
+        (Ok(left), Ok(right)) => {
+            left.scheme() == right.scheme()
+                && left.host_str() == right.host_str()
+                && left.port_or_known_default() == right.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
+/// Policy for private endpoints that are implicitly trusted by a provider.
+#[derive(Clone, Copy)]
+enum ImplicitPrivatePolicy {
+    /// Require an explicit caller opt-in for every private endpoint.
+    Disabled,
+    /// Trust only the built-in loopback default or a strictly loopback override.
+    LoopbackOnly,
+    /// Also trust private endpoints reached over TLS (`https://`).
+    LoopbackOrTls,
+}
+
+/// Resolve whether a provider implicitly allows private endpoints.
+///
+/// A caller opt-in always wins. Otherwise the provider's policy decides whether
+/// its built-in loopback default, a strictly loopback override, or (for the
+/// local provider only) a TLS-authenticated endpoint inherits private access.
+/// Cloud metadata destinations remain blocked by the base-URL validator even
+/// when this returns `true`.
+fn allow_implicit_private_endpoint(
+    caller_allow_private: bool,
+    implicit_policy: ImplicitPrivatePolicy,
+    configured_base_url: Option<&str>,
+    effective_base_url: &str,
+) -> bool {
+    if caller_allow_private {
+        return true;
+    }
+    match implicit_policy {
+        ImplicitPrivatePolicy::Disabled => false,
+        ImplicitPrivatePolicy::LoopbackOnly => {
+            configured_base_url.is_none() || is_loopback_base_url(effective_base_url)
+        }
+        ImplicitPrivatePolicy::LoopbackOrTls => {
+            configured_base_url.is_none()
+                || is_loopback_base_url(effective_base_url)
+                || is_https_base_url(effective_base_url)
+        }
+    }
+}
+
+/// Returns whether `raw` parses as a URL with a strictly loopback host.
+fn is_loopback_base_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|parsed| crate::is_loopback_url(&parsed))
+}
+
+/// Returns whether `raw` parses as a URL using TLS (`https://`).
+fn is_https_base_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|parsed| parsed.scheme() == "https")
+}
+
 fn credential_pool(secrets: &SecretScope, primary_name: &str) -> CredentialPool {
     let mut credentials: Vec<Zeroizing<String>> = Vec::new();
     if let Some(secret) = secrets.get(primary_name) {
@@ -870,6 +989,12 @@ mod tests {
     use hermes_core::{Message, TokenUsage};
 
     use super::*;
+
+    const AUXILIARY_CHAT_COMPLETION_BODY: &str = concat!(
+        "{\"model\":\"gpt-4o-mini\",\"choices\":[",
+        "{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},",
+        "\"finish_reason\":\"stop\"}]}"
+    );
 
     struct ScriptedProvider {
         name: String,
@@ -1291,6 +1416,100 @@ mod tests {
         assert!(error.to_string().contains(preset.api_key_env), "{error}");
     }
 
+    #[test]
+    fn local_provider_rejects_private_overrides_without_explicit_opt_in() {
+        let secrets = SecretScope::in_memory();
+        for base_url in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://169.254.169.254/v1",
+            "http://10.0.0.10:8080/v1",
+        ] {
+            let error = build_provider(
+                "local",
+                Some(base_url),
+                None,
+                "chat_completions",
+                &secrets,
+                false,
+            )
+            .err()
+            .expect("private local override must fail closed");
+            assert!(
+                matches!(error, HermesError::Security(_) | HermesError::Validation(_)),
+                "{base_url}: {error}"
+            );
+        }
+
+        for base_url in [
+            None,
+            Some("http://127.0.0.1:11434/v1"),
+            Some("http://localhost:11434/v1"),
+            Some("http://[::1]:11434/v1"),
+            Some("https://llm-router.inference.svc.cluster.local:443/v1"),
+        ] {
+            let provider =
+                build_provider("local", base_url, None, "chat_completions", &secrets, false)
+                    .expect("loopback or TLS local endpoint must construct");
+            assert_eq!(provider.name(), "local");
+        }
+
+        let private = build_provider(
+            "local",
+            Some("http://10.0.0.10:8080/v1"),
+            None,
+            "chat_completions",
+            &secrets,
+            true,
+        )
+        .expect("explicit opt-in must allow private local endpoints");
+        assert_eq!(private.name(), "local");
+    }
+
+    #[test]
+    fn loopback_preset_rejects_private_overrides_without_explicit_opt_in() {
+        let secrets = SecretScope::in_memory();
+        let preset = find_provider_preset("lm-studio").expect("loopback preset must be catalogued");
+        for base_url in [
+            "http://169.254.169.254/v1",
+            "https://169.254.169.254/v1",
+            "http://10.0.0.10:1234/v1",
+            "https://10.0.0.10:1234/v1",
+        ] {
+            let error = build_preset_provider(
+                preset,
+                Some(base_url),
+                None,
+                "chat_completions",
+                &secrets,
+                false,
+            )
+            .err()
+            .expect("private preset override must fail closed");
+            assert!(
+                matches!(error, HermesError::Security(_) | HermesError::Validation(_)),
+                "{base_url}: {error}"
+            );
+        }
+
+        for base_url in [None, Some("http://127.0.0.1:1234/v1")] {
+            let provider =
+                build_preset_provider(preset, base_url, None, "chat_completions", &secrets, false)
+                    .expect("loopback preset endpoint must construct");
+            assert_eq!(provider.name(), "lmstudio");
+        }
+
+        let private = build_preset_provider(
+            preset,
+            Some("http://10.0.0.10:1234/v1"),
+            None,
+            "chat_completions",
+            &secrets,
+            true,
+        )
+        .expect("explicit opt-in must allow private preset endpoints");
+        assert_eq!(private.name(), "lmstudio");
+    }
+
     type StreamStep = (Vec<crate::types::StreamChunk>, HermesResult<ChatResponse>);
 
     struct EmittingProvider {
@@ -1477,6 +1696,100 @@ mod tests {
             .build_auxiliary_provider(AuxiliaryTask::WebExtract)
             .unwrap();
         assert!(Arc::ptr_eq(&blank, &router.primary()));
+    }
+
+    #[tokio::test]
+    async fn auxiliary_different_origin_base_url_isolates_primary_credentials() {
+        async fn capture_authorization(
+            axum::extract::State(seen): axum::extract::State<Arc<Mutex<Vec<Option<String>>>>>,
+            headers: axum::http::HeaderMap,
+        ) -> impl axum::response::IntoResponse {
+            let authorization = headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            seen.lock().unwrap().push(authorization);
+            (
+                axum::http::StatusCode::OK,
+                [("content-type", "application/json")],
+                AUXILIARY_CHAT_COMPLETION_BODY,
+            )
+        }
+
+        async fn spawn_capture_server(seen: Arc<Mutex<Vec<Option<String>>>>) -> String {
+            let app = axum::Router::new()
+                .route(
+                    "/v1/chat/completions",
+                    axum::routing::post(capture_authorization),
+                )
+                .route(
+                    "/v1/alt/chat/completions",
+                    axum::routing::post(capture_authorization),
+                )
+                .with_state(seen);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let _server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            format!("http://{address}/v1")
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let auxiliary_base_url = spawn_capture_server(Arc::clone(&seen)).await;
+
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", "primary-secret").unwrap();
+
+        let mut foreign_cfg = HermesConfig {
+            provider: "openai".to_owned(),
+            base_url: Some("http://127.0.0.1:1/v1".to_owned()),
+            ..HermesConfig::default()
+        };
+        foreign_cfg.auxiliary.insert(
+            "title".to_owned(),
+            AuxiliaryRouteConfig {
+                provider: Some("openai".to_owned()),
+                model: Some("gpt-4o-mini".to_owned()),
+                base_url: Some(auxiliary_base_url.clone()),
+                ..AuxiliaryRouteConfig::default()
+            },
+        );
+        let foreign_router = ProviderRouter::from_config(&foreign_cfg, &secrets, true).unwrap();
+        let (foreign, _) = foreign_router
+            .build_auxiliary_provider(AuxiliaryTask::TitleGeneration)
+            .unwrap();
+        foreign.complete(&request(), None).await.unwrap();
+
+        let mut same_origin_cfg = HermesConfig {
+            provider: "openai".to_owned(),
+            base_url: Some(auxiliary_base_url.clone()),
+            ..HermesConfig::default()
+        };
+        same_origin_cfg.auxiliary.insert(
+            "title".to_owned(),
+            AuxiliaryRouteConfig {
+                provider: Some("openai".to_owned()),
+                model: Some("gpt-4o-mini".to_owned()),
+                base_url: Some(format!("{auxiliary_base_url}/alt")),
+                ..AuxiliaryRouteConfig::default()
+            },
+        );
+        let same_origin_router =
+            ProviderRouter::from_config(&same_origin_cfg, &secrets, true).unwrap();
+        let (same_origin, _) = same_origin_router
+            .build_auxiliary_provider(AuxiliaryTask::TitleGeneration)
+            .unwrap();
+        same_origin.complete(&request(), None).await.unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(
+            seen[0].is_none(),
+            "different-origin auxiliary route received primary credential: {:?}",
+            seen[0]
+        );
+        assert_eq!(seen[1].as_deref(), Some("Bearer primary-secret"));
     }
 
     #[test]
@@ -1832,8 +2145,13 @@ mod tests {
         let plaintext_err = ProviderRouter::from_config(&plaintext_cfg, &secrets, false)
             .err()
             .expect("lmstudio must reject plaintext non-loopback HTTP when key is configured");
+        // The private RFC1918 target is now rejected by SSRF validation before
+        // the plaintext-HTTP check, so either security-class error is correct.
         assert!(
-            matches!(plaintext_err, HermesError::Validation(_)),
+            matches!(
+                plaintext_err,
+                HermesError::Security(_) | HermesError::Validation(_)
+            ),
             "{plaintext_err}"
         );
 

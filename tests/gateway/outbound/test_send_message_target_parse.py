@@ -309,8 +309,6 @@ def test_photon_e164_target_is_explicit() -> None:
     assert chat_id == "+15551234567"
     assert thread_id is None
     assert is_explicit is True
-
-
 def test_telegram_named_private_dm_topic_is_parsed() -> None:
     """``telegram:<positive_chat_id>:<topic_name>`` splits into chat + topic name (#80483);
     numeric topics keep their shape and a named topic on a group id stays unparsed."""
@@ -324,6 +322,26 @@ def test_telegram_named_private_dm_topic_is_parsed() -> None:
             patch("plugins.platforms.telegram.standalone._telegram_format", return_value=("hi", None, False)):
         result = asyncio.run(_send_to_platform(Platform.TELEGRAM, pconfig, "722341991", "hi", thread_id="Debug"))
     assert "numeric thread id" in result["error"] and not bot.send_message.called
+
+
+def test_mattermost_thread_target_splits_chat_and_root_post() -> None:
+    """'chat_id:root_post_id' is the thread form; the composite must never
+    reach the adapter as the channel_id (every post would 403)."""
+    chat_id, thread_id, is_explicit = _parse_target_ref(
+        "mattermost", "abcdefghijklmnopqrstuvwxyz:zyxwvutsrqponmlkjihgfedcba")
+
+    assert is_explicit is True
+    assert chat_id == "abcdefghijklmnopqrstuvwxyz"
+    assert thread_id == "zyxwvutsrqponmlkjihgfedcba"
+
+
+def test_mattermost_bare_channel_target_is_explicit() -> None:
+    chat_id, thread_id, is_explicit = _parse_target_ref(
+        "mattermost", "abcdefghijklmnopqrstuvwxyz")
+
+    assert is_explicit is True
+    assert chat_id == "abcdefghijklmnopqrstuvwxyz"
+    assert thread_id is None
 
 
 def test_e164_target_still_requires_phone_platform() -> None:

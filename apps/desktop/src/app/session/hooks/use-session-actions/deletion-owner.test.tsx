@@ -10,7 +10,7 @@ import { $backgroundStatusBySession } from '@/store/composer-status'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $notifications, clearNotifications, notify } from '@/store/notifications'
-import { readPinIntents, updatePinIntent } from '@/store/pinned-sessions'
+import { readPinIntents, updatePinIntent, withoutPinIntent } from '@/store/pinned-sessions'
 import { $projectTree, getProjectTreeConnectionId, refreshProjectTree } from '@/store/projects'
 import {
   $activeSessionId,
@@ -28,6 +28,7 @@ import {
   setSessions,
   setUnlistedSessionOwnerRows
 } from '@/store/session'
+import { $unconfirmedPinWrites, resetSessionPinMirror, settleRemotePinWrite } from '@/store/session-pin-sync'
 import { $removedSessionIds, $sessionMutationsInFlight } from '@/store/session-removal'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, clearAllSessionStates, recordSessionEventScope } from '@/store/session-states'
@@ -648,6 +649,46 @@ describe('bare-id and classic deletes respect the pin journal owner and revision
     expect(readPinIntents()[lineageRoot]).toEqual(journalEdit('default', 2))
   })
 
+  it('does not clear the new gateway’s pin when a delete resolves after a switch', async () => {
+    const switchedRoot = 'switch-root'
+    const switchedTip = 'switch-tip'
+    const gatewayB = {
+      baseUrl: 'https://gw-b.example:8443',
+      connectionId: 'remote-b',
+      mode: 'remote',
+      profile: 'default',
+      token: 't',
+      wsUrl: 'ws://b'
+    } as unknown as HermesConnection
+    setConnection(localConnection)
+    updatePinIntent(switchedRoot, journalEdit('default', 1))
+    const pending = deferred<{ ok: boolean }>()
+    vi.mocked(deleteSession).mockReturnValue(pending.promise)
+    const removed = { ...row(ownerA), id: switchedTip, _lineage_root_id: switchedRoot }
+    const view = mountDeletion(ownerA)
+    let deleting!: Promise<void>
+    act(() => {
+      deleting = view.result.current.removeSession(switchedTip, removed)
+    })
+    await waitFor(() => expect(deleteSession).toHaveBeenCalledWith(switchedTip, ownerA))
+
+    setConnection(gatewayB)
+    resetSessionPinMirror()
+    withoutPinIntent(() => $pinnedSessionIds.set([switchedRoot]))
+    settleRemotePinWrite({ ...row(ownerA), connection_id: 'remote-b', id: 'gateway-b-tip', _lineage_root_id: switchedRoot }, true)
+    expect($unconfirmedPinWrites.get().has(switchedRoot)).toBe(true)
+
+    await act(async () => {
+      pending.resolve({ ok: true })
+      await deleting
+    })
+
+    expect($pinnedSessionIds.get()).toEqual([switchedRoot])
+    expect($unconfirmedPinWrites.get().has(switchedRoot)).toBe(true)
+    expect(readPinIntents('')[switchedRoot]).toBeUndefined()
+    updatePinIntent(switchedRoot, null)
+  })
+
   describe('classic shell', () => {
     beforeEach(() => $shellChoice.set(false))
     afterEach(() => $shellChoice.set(null))
@@ -657,10 +698,12 @@ describe('bare-id and classic deletes respect the pin journal owner and revision
       const removed = lineageRow(ownerA)
       setSessions([removed])
       const view = mountDeletion(ownerA)
+      $pinnedSessionIds.set(['classic-root'])
 
       await act(() => view.result.current.removeSession(lineageTip, removed))
 
       expect(readPinIntents()['classic-root']).toEqual(journalEdit('work', 1))
+      expect($pinnedSessionIds.get()).toEqual([])
     })
 
     it('keeps a newer revision written while the delete is in flight', async () => {

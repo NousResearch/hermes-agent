@@ -37,7 +37,7 @@ import {
   tombstoneSessions
 } from '@/store/session-removal'
 
-import { readPinIntents, updatePinIntent } from './pinned-sessions'
+import { readPinIntents, updatePinIntent, withoutPinIntent } from './pinned-sessions'
 import {
   $unconfirmedPinWrites,
   capturePinEdits,
@@ -217,6 +217,35 @@ describe('watchSessionPins', () => {
       expect(readPinIntents().shared).toEqual({ ...shared, profile: 'work', rev: 1 })
       expect($pinnedSessionIds.get()).toEqual(['shared'])
       expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+    })
+
+    it('settles only the captured gateway’s journal after a scope switch', () => {
+      const ownerA = row('shared', { connection_id: 'local', profile: 'default' })
+      const ownerB = row('shared', { connection_id: 'remote-b', profile: 'default' })
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(ownerA)
+
+      setConnection(remote('remote-b'))
+      resetSessionPinMirror()
+      withoutPinIntent(() => $pinnedSessionIds.set(['shared']))
+      settleRemotePinWrite(ownerB, true)
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+
+      forgetPinSyncState('shared', captured)
+
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+      expect(readPinIntents('')['shared']).toBeUndefined()
+    })
+
+    it('never drops the active gateway’s pin for an unowned secondary row', () => {
+      const secondary = row('shared', { connection_id: 'remote-b', profile: 'default' })
+      withoutPinIntent(() => $pinnedSessionIds.set(['shared']))
+      const captured = capturePinEdits(secondary)
+
+      forgetPinSyncState('shared', captured)
+
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
     })
 
     it('leaves the pin set and write guard alone when a newer revision superseded the snapshot', () => {

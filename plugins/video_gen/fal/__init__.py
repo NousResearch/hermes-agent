@@ -34,7 +34,8 @@ logger = logging.getLogger(__name__)
 # image_drop_keys (i2v endpoint rejects), audio_param_key (direct-FAL toggle key when not `generate_audio`; the managed gateway always takes
 # `generate_audio` and maps it), resolution_aliases (tool value → endpoint enum), static_payload (always required), direct_static_payload
 # (required by FAL but filled by the managed gateway, which refuses it from callers), end_image (i2v takes an optional `end_image_url`),
-# camera_param_key + camera_motions (an optional camera-move enum, sent under that key).
+# end_image_key (direct-FAL end-frame key when not `end_image_url`; managed always sends `end_image_url`), text_drop_keys (t2v endpoint
+# rejects), camera_param_key + camera_motions (an optional camera-move enum, sent under that key).
 # Media inputs (``media_ops``): video_input (edit a source clip via ``video_url``), audio_input (speech-driven avatar via ``audio_url``);
 # upscale=False hides the SeedVR pass for families whose output the managed upscaler can't bound.
 def _family(display: str, speed: str, tier: str, strengths: str, text: Optional[str], image: Optional[str], **caps: Any) -> dict[str, Any]:
@@ -44,9 +45,9 @@ def _family(display: str, speed: str, tier: str, strengths: str, text: Optional[
 
 
 _SIX_ASPECTS = ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
-# MiniMax H3 uses capitalized/2K-style resolution enums; aliases map the tool's usual values. Max tops out at 768P.
-_H3_ALIASES = {"480p": "768P", "540p": "768P", "720p": "768P", "768p": "768P", "1080p": "2K", "2k": "2K", "4k": "4K", "2160p": "4K"}
-_H3_MAX_ALIASES = {"480p": "480P", "540p": "480P", "720p": "768P", "768p": "768P", "1080p": "768P", "2k": "768P", "4k": "768P", "2160p": "768P"}
+# MiniMax H3 uses capitalized/2K-style resolution enums; aliases map the tool's usual values (480P/768P native, 2K/4K upscaled).
+_H3_ALIASES = {"480p": "480P", "540p": "480P", "720p": "768P", "768p": "768P", "1080p": "2K", "2k": "2K", "4k": "4K", "2160p": "4K"}
+_HAILUO_02_ALIASES = {"480p": "512P", "512p": "512P", "540p": "512P", "720p": "768P", "768p": "768P"}
 _H3_MAX_TURBO_ALIASES = {"480p": "480P", "540p": "480P", "720p": "768P", "768p": "768P", "1080p": "1080P", "2k": "1080P", "4k": "1080P", "2160p": "1080P"}
 # Camera enums exactly as FAL's schemas (and the managed gateway, which refuses anything else) define them.
 _LTX_25_CAMERA_MOTIONS = ("dolly_in", "dolly_out", "dolly_left", "dolly_right", "jib_up", "jib_down", "static", "focus_shift")
@@ -63,8 +64,12 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                        resolutions=("720p", "1080p", "1440p", "2160p"), resolution_aliases={"2k": "1440p", "4k": "2160p"},
                        durations=(6, 20), duration_enum=tuple(range(6, 21, 2)), duration_cap_by_resolution={"1440p": 10, "2160p": 10}, audio=True,
                        end_image=True, camera_param_key="camera_motion", camera_motions=_LTX_25_CAMERA_MOTIONS),
-    "pixverse-v6": _family("Pixverse v6", "~30-90s", "cheap", "Affordable. Negative prompts. 1-15s durations.", "fal-ai/pixverse/v6/text-to-video",
-                           "fal-ai/pixverse/v6/image-to-video", resolutions=("360p", "540p", "720p", "1080p"), durations=(1, 15), audio=True, negative=True, seed=True),
+    # Integer duration 1-15; FAL's audio toggle is `generate_audio_switch` (default off; the managed gateway maps `generate_audio`);
+    # aspect_ratio is t2v-only (i2v follows the image).
+    "pixverse-v6": _family("Pixverse v6", "~30-90s", "cheap", "Affordable. Negative prompts, optional audio, 1-15s, eight aspect ratios.",
+                           "fal-ai/pixverse/v6/text-to-video", "fal-ai/pixverse/v6/image-to-video", duration_int=True, audio_param_key="generate_audio_switch",
+                           image_drop_keys=("aspect_ratio",), aspect_ratios=("21:9", "16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16"),
+                           resolutions=("360p", "540p", "720p", "1080p"), durations=(1, 15), audio=True, negative=True, seed=True),
     "seedance-2.0-mini": _family("Seedance 2.0 Mini", "~30-90s", "cheap", "ByteDance. Faster/cheaper Seedance tier, audio + lip-sync, 4-15s.",
                                  "bytedance/seedance-2.0/mini/text-to-video", "bytedance/seedance-2.0/mini/image-to-video", aspect_ratios=_SIX_ASPECTS,
                                  resolutions=("480p", "720p"), durations=(4, 15), audio=True, end_image=True),
@@ -80,13 +85,13 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                             image_drop_keys=("aspect_ratio",), resolutions=("480p", "720p", "1080p", "4k"), durations=(4, 30), audio=True, end_image=True),  # i2v aspect is "auto" only
     "minimax-h3": _family("MiniMax H3", "~60-180s", "premium", "MiniMax frontier. Native 2K (up to 4K), 5-15s, seven aspect ratios.",
                           "minimax/h3/text-to-video", "minimax/h3/image-to-video", duration_int=True, image_drop_keys=("aspect_ratio",),  # i2v follows image
-                          aspect_ratios=_SIX_ASPECTS, resolutions=("768P", "2K", "4K"), resolution_aliases=_H3_ALIASES, durations=(5, 15), audio_native=True,
-                          end_image=True),
+                          aspect_ratios=_SIX_ASPECTS, resolutions=("480P", "768P", "2K", "4K"), resolution_aliases=_H3_ALIASES, durations=(5, 15),
+                          audio_native=True, seed=True, end_image=True),
     # i2v schema doesn't declare aspect_ratio; unlike base H3, Max declares `seed` on both endpoints; static key is in the schema's required array.
     "minimax-h3-max": _family("MiniMax H3 Max (fal post-train)", "~5-30s", "premium", "fal's post-trained MiniMax H3. Top-ranked quality/prompt "
-                              "adherence/aesthetics, 768p in seconds, 5-15s.", "minimax/h3-max/text-to-video", "minimax/h3-max/image-to-video",
-                              duration_int=True, image_drop_keys=("aspect_ratio",), aspect_ratios=_SIX_ASPECTS, resolutions=("480P", "768P"),
-                              resolution_aliases=_H3_MAX_ALIASES, durations=(5, 15), static_payload={"prompt_expansion_mode": "balanced"}, audio_native=True, seed=True,
+                              "adherence/aesthetics, 768p in seconds (1080P refinement), 5-15s.", "minimax/h3-max/text-to-video", "minimax/h3-max/image-to-video",
+                              duration_int=True, image_drop_keys=("aspect_ratio",), aspect_ratios=_SIX_ASPECTS, resolutions=("480P", "768P", "1080P"),
+                              resolution_aliases=_H3_MAX_TURBO_ALIASES, durations=(5, 15), static_payload={"prompt_expansion_mode": "balanced"}, audio_native=True, seed=True,
                               end_image=True),
     # Same schema shape as Max (required prompt_expansion_mode, no i2v aspect_ratio) but adds a 1080P tier; throughput-tuned so
     # it's the fastest premium H3 tier ($0.025-0.08/s list).
@@ -107,8 +112,9 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                       aspect_ratios=("21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"), resolutions=("720p", "1080p", "1440p", "2160p"), durations=(5, 20), audio=True),
     "grok-imagine-1.5": _family("Grok Imagine 1.5 (via FAL)", "~30-90s", "premium", "xAI. Fast stylized video with audio, 1-15s, cheap per second.",
                                 "xai/grok-imagine-video/v1.5/text-to-video", "xai/grok-imagine-video/v1.5/image-to-video", duration_int=True,
-                                image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"),  # aspect is t2v-only
-                                resolutions=("480p", "720p", "1080p"), durations=(1, 15), audio_native=True, video_input=media_ops.GROK_EDIT),
+                                image_drop_keys=("aspect_ratio",),  # aspect is t2v-only; `generate_audio` is a real toggle (unset = audio on)
+                                aspect_ratios=("21:9", "5:2", "16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"), resolutions=("480p", "720p", "1080p"),
+                                durations=(1, 15), audio=True, end_image=True, video_input=media_ops.GROK_EDIT),
     # v1.1 (Aug 2026) added text-to-video and a 360p-4k resolution enum; v1.0 was image-only.
     "gemini-omni-flash": _family("Gemini Omni Flash 1.1 (via FAL)", "~60-120s", "premium", "Google. Text & image to video with native audio, physics-grounded motion, up to 4K, 3-10s.",
                                  "google/gemini-omni-flash/v1.1/text-to-video", "google/gemini-omni-flash/v1.1/image-to-video", duration_int=True,
@@ -117,8 +123,7 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     # ─── Tiers the managed gateway already runs (#149304) ─────────────
     # Each row mirrors fal's live OpenAPI for both endpoints and the Portal FAL rule for the same ids: keys outside both are never sent.
     # end_image / camera_* are set only where the vendor i2v schema AND the Portal rule both take them. Kling 2.5 Turbo Pro names
-    # its end frame `tail_image_url` (the gateway maps `end_image_url` to it, direct FAL does not), so it stays off until the
-    # builder learns a per-family end-frame key.
+    # its end frame `tail_image_url`: direct FAL gets that key (end_image_key); the managed gateway takes `end_image_url` and maps it.
     "seedance-2.0-fast": _family("Seedance 2.0 Fast", "~30-90s", "cheap", "ByteDance. Faster Seedance 2.0 tier, audio + lip-sync, 4-15s, 480p/720p.",
                                  "bytedance/seedance-2.0/fast/text-to-video", "bytedance/seedance-2.0/fast/image-to-video", aspect_ratios=_SIX_ASPECTS,
                                  resolutions=("480p", "720p"), durations=(4, 15), audio=True, end_image=True),
@@ -146,7 +151,7 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "kling-v2.5-turbo-pro": _family("Kling 2.5 Turbo Pro", "~60-120s", "premium", "Kuaishou. Fast silent clips, 5 or 10s, negative prompts.",
                                     "fal-ai/kling-video/v2.5-turbo/pro/text-to-video", "fal-ai/kling-video/v2.5-turbo/pro/image-to-video",
                                     image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1"), durations=(5, 10), duration_enum=(5, 10),
-                                    negative=True),
+                                    negative=True, end_image=True, end_image_key="tail_image_url"),
     # Wan 2.6/2.5: string duration enums, t2v-only aspect_ratio, `seed` + `negative_prompt`.
     "wan-2.6": _family("Wan 2.6", "~60-180s", "premium", "Alibaba. 5/10/15s, 720p-1080p, multi-shot prompts.", "wan/v2.6/text-to-video",
                        "wan/v2.6/image-to-video", image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1", "4:3", "3:4"),
@@ -163,14 +168,15 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                              aspect_ratios=("16:9", "9:16", "1:1"), resolutions=("480p", "580p", "720p"), seed=True, end_image=True),
     "wan-2.2-5b": _family("Wan 2.2 5B", "~30-60s", "cheap", "Alibaba small open model, flat price per clip, 580p-720p.", "fal-ai/wan/v2.2-5b/text-to-video",
                           "fal-ai/wan/v2.2-5b/image-to-video", aspect_ratios=("16:9", "9:16", "1:1"), resolutions=("580p", "720p"), negative=True, seed=True),
-    # Hailuo (MiniMax): 6 or 10s on standard tiers, a fixed length on pro; no aspect, seed or audio keys. Hailuo 02 t2v has no
-    # resolution key, so neither endpoint gets one (the endpoint's 768P default applies).
+    # Hailuo (MiniMax): 6 or 10s on standard tiers, a fixed length on pro; no aspect, seed or audio keys. Hailuo 02 standard i2v
+    # takes resolution 512P/768P; its t2v has no resolution key (text_drop_keys), so text jobs keep the endpoint's 768P.
     "hailuo-2.3": _family("Hailuo 2.3", "~60-180s", "premium", "MiniMax. Expressive motion, 6 or 10s.", "fal-ai/minimax/hailuo-2.3/standard/text-to-video",
                           "fal-ai/minimax/hailuo-2.3/standard/image-to-video", durations=(6, 10), duration_enum=(6, 10)),
     "hailuo-2.3-pro": _family("Hailuo 2.3 Pro", "~60-180s", "premium", "MiniMax. 1080p top tier, fixed length.", "fal-ai/minimax/hailuo-2.3/pro/text-to-video",
                               "fal-ai/minimax/hailuo-2.3/pro/image-to-video"),
-    "hailuo-02": _family("Hailuo 02", "~60-180s", "cheap", "MiniMax. 768p, 6 or 10s.", "fal-ai/minimax/hailuo-02/standard/text-to-video",
-                         "fal-ai/minimax/hailuo-02/standard/image-to-video", durations=(6, 10), duration_enum=(6, 10), end_image=True),
+    "hailuo-02": _family("Hailuo 02", "~60-180s", "cheap", "MiniMax. 768p (512p i2v drafts), 6 or 10s.", "fal-ai/minimax/hailuo-02/standard/text-to-video",
+                         "fal-ai/minimax/hailuo-02/standard/image-to-video", text_drop_keys=("resolution",), resolutions=("512P", "768P"),
+                         resolution_aliases=_HAILUO_02_ALIASES, durations=(6, 10), duration_enum=(6, 10), end_image=True),
     "hailuo-02-pro": _family("Hailuo 02 Pro", "~60-180s", "premium", "MiniMax. 1080p, fixed length.", "fal-ai/minimax/hailuo-02/pro/text-to-video",
                              "fal-ai/minimax/hailuo-02/pro/image-to-video", end_image=True),
     "grok-imagine": _family("Grok Imagine (via FAL)", "~30-90s", "cheap", "xAI. Silent stylized clips, 1-15s, 480p/720p.",
@@ -198,8 +204,8 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                             "fal-ai/kling-video/v3/pro/text-to-video", "fal-ai/kling-video/v3/pro/image-to-video", image_param_key="start_image_url",
                             image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "9:16", "1:1"), durations=(3, 15), audio=True, negative=True, end_image=True),
     "kling-v3-4k": _family("Kling v3 4K", "~120-300s", "premium", "4K output, native audio (Chinese/English), 3-15s.", "fal-ai/kling-video/v3/4k/text-to-video",
-                           "fal-ai/kling-video/v3/4k/image-to-video", image_param_key="start_image_url", aspect_ratios=("16:9", "9:16", "1:1"),
-                           durations=(3, 15), audio=True, negative=True, seed=True, end_image=True),
+                           "fal-ai/kling-video/v3/4k/image-to-video", image_param_key="start_image_url", image_drop_keys=("aspect_ratio",),
+                           aspect_ratios=("16:9", "9:16", "1:1"), durations=(3, 15), audio=True, negative=True, end_image=True),  # no `seed` key
     # Kling O3: t2v declares aspect_ratio, i2v derives it from the image; string duration 3-15; generate_audio is a real toggle
     # (default off, audio-on costs more); no resolution or seed keys in the O3 schema.
     "kling-o3": _family("Kling O3 (Standard)", "~60-180s", "premium", "Kuaishou frontier. Multi-shot native storytelling, optional audio, 3-15s.",
@@ -247,9 +253,10 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                          "alibaba/happy-wan/text-to-video", "alibaba/happy-wan/image-to-video", image_param_key="start_image_url",
                          duration_int=True, audio_param_key="audio", aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"),
                          durations=(2, 45), audio=True, end_image=True),
-    "happy-wan-prime": _family("HappyWan Prime", "~60-180s", "premium", "Alibaba HappyWan top tier. Higher fidelity, 2-45s, native audio, up to 1080p.",
+    "happy-wan-prime": _family("HappyWan Prime", "~60-180s", "premium", "Alibaba HappyWan top tier. Higher fidelity, 2-45s, native audio, up to 4K.",
                                "alibaba/happy-wan/prime/text-to-video", "alibaba/happy-wan/prime/image-to-video", image_param_key="start_image_url",
-                               duration_int=True, audio_param_key="audio", aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p"),
+                               duration_int=True, audio_param_key="audio", aspect_ratios=_SIX_ASPECTS, resolutions=("480p", "720p", "1080p", "4k"),
+                               resolution_aliases={"2160p": "4k"},
                                durations=(2, 45), audio=True, end_image=True),
     # Talking avatar only: image + speech in, no text/image-to-video endpoint. Length follows `duration` (num_frames), not the audio.
     "infinitalk": _family("Infinitalk (talking avatar)", "~60-180s", "cheap", "Lip-synced talking avatar from a face image and a speech clip, 2-28s.",
@@ -380,10 +387,10 @@ def _build_payload(family: dict[str, Any], *, prompt: str, image_url: Optional[s
         # Wan 3.0 calls it `audio` on FAL; the managed gateway's public field is always `generate_audio`.
         (family["audio"] and audio is not None, "generate_audio" if managed else family.get("audio_param_key") or "generate_audio", bool(audio)),
         (family["negative"] and negative_prompt, "negative_prompt", negative_prompt),
-        (image_url and end_image_url and family["end_image"], "end_image_url", end_image_url),
+        (image_url and end_image_url and family["end_image"], "end_image_url" if managed else family.get("end_image_key") or "end_image_url", end_image_url),
         (camera_motion and family["camera_motions"], family.get("camera_param_key", ""), camera_motion),
     ) if ok}
-    for key in family.get("image_drop_keys", ()) if image_url else ():  # keys the i2v endpoint rejects outright
+    for key in family.get("image_drop_keys" if image_url else "text_drop_keys", ()):  # keys that modality's endpoint rejects outright
         payload.pop(key, None)
     statics = {**(family.get("static_payload") or {}), **({} if managed else family.get("direct_static_payload") or {})}
     for key, value in statics.items():  # constants the endpoint always requires

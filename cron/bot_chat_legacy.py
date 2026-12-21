@@ -154,6 +154,8 @@ def _dispose(path: Path, record: dict) -> bool:
             return False  # Owner not ready: discovery uncertainty is not a disposition.
         if owner is None:
             return False
+        if (record.get("job") or {}).get("execution_id") and _bot_chat_gone(home, record["id"]):
+            return _reroute(record, for_failure)
         try:
             # The same door as the first attempt (``scheduler_delivery``), so a recovered result is
             # indexed for the Inbox exactly as an immediate one: once, under its delivery id.
@@ -179,6 +181,44 @@ def _dispose(path: Path, record: dict) -> bool:
         else:
             reason = receipt.get("reason") or receipt.get("error") or "no admission"
             record.update(status="failed", error=f"Bot Chat delivery refused: {reason}")
+    return True
+
+
+def _bot_chat_gone(home: Path, key: str) -> bool:
+    """The target profile has no Bot Chat now (deleted or renamed while this result was parked) and
+    the door holds no receipt for this id. A routine never creates a Bot Chat (``cron.bot_chat_fallback``);
+    an id the door already admitted or refused still replays through it."""
+    from bots.live_delivery import _bot_chat_tip, read_delivery_result
+
+    return not _bot_chat_tip(home) and read_delivery_result(home, key) is None
+
+
+def _reroute(record: dict, for_failure: bool) -> bool:
+    """Deliver a parked routine result whose Bot Chat is gone where the scheduler sends a fire that finds
+    none (``cron.bot_chat_fallback.fallback_deliver``), resolved in the job's own profile for this fire's
+    execution: its run session in the Inbox, its creating chat, or the home channel. False (stays queued,
+    backed off) when it reached nothing."""
+    from cron.bot_chat_fallback import fallback_deliver
+    from cron.jobs import get_job
+    from cron.scheduler_delivery import _deliver_result, _resolve_single_delivery_target
+
+    parked = record["job"]
+    job = get_job(parked["id"]) if parked.get("id") else None
+    if job is None:
+        record.update(status="failed", error="its Bot Chat is gone and the routine no longer exists")
+        return True
+    job = {**job, "execution_id": parked["execution_id"]}
+    deliver = fallback_deliver(job, _resolve_single_delivery_target)
+    job.update(deliver=deliver, **({"failure_deliver": deliver} if for_failure else {}))
+    logger.warning("Job '%s': its Bot Chat is gone (a routine never creates one); delivering the parked "
+                   "result to '%s' instead", job.get("id"), deliver)
+    error = _deliver_result(job, record["content"], for_failure=for_failure)
+    # ``_deliver_result`` books whether this execution reached no target on the job (and pops its flag).
+    if error and job.get("last_delivery_reached_none") and \
+            job.get("last_delivery_reached_none_execution_id") == parked["execution_id"]:
+        _retry(record, RuntimeError(error))
+        return True
+    record.update(status="rerouted", error=error, rerouted_to=deliver)
     return True
 
 
@@ -222,6 +262,6 @@ def drain_legacy_pending() -> None:
             continue
         logger.info("Legacy Bot Chat pending record %s -> %s", path.name, record["status"])
         job = record.get("job") or {}
-        if record["status"] in ("transferred", "suppressed", "failed") and job.get("execution_id"):
+        if record["status"] in ("transferred", "rerouted", "suppressed", "failed") and job.get("execution_id"):
             # The run was held at ``delivery_queued`` while parked; the hand-off is its outcome.
             _settle_parked(record, job)

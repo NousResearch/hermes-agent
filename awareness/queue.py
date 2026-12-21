@@ -29,6 +29,7 @@ __all__ = [
     "Change",
     "ChangeSource",
     "ChangeState",
+    "EventRevision",
     "Held",
     "QueuedChange",
     "StateChange",
@@ -350,13 +351,6 @@ def _load_starts(raw: Optional[str]) -> dict[str, EventStart]:
     return known
 
 
-def known_event_starts(account: str) -> dict[str, EventStart]:
-    """The account's events as last seen, by id: (start, revision ``updated``, cancelled). Read-only: a run notes
-    what it saw only when it commits (``commit_tick(event_starts=...)``)."""
-    row = read_state(event_starts_key(account))
-    return _load_starts(row[0] if row else None)
-
-
 def revision_newer(updated: str, than: str) -> bool:
     """Whether revision ``updated`` is later than ``than`` (an unknown one is older than any)."""
     if not than:
@@ -369,25 +363,52 @@ def revision_newer(updated: str, than: str) -> bool:
         return updated > than
 
 
-def _merge_starts(conn: sqlite3.Connection, account: str, starts: Mapping[str, EventStart], now_iso: str) -> None:
-    """Inside the caller's transaction: each event's start as last seen, never an older revision over a
-    newer one, upcoming events only (a day of slack), at most ``EVENT_STARTS_KEEP`` (the soonest)."""
-    key = event_starts_key(account)
-    row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
-    known = _load_starts(row["value"] if row else None)
-    for event_id, (start, updated, *rest) in starts.items():
-        before = known.get(event_id)
-        if before is not None and before[1] and not (updated == before[1] or revision_newer(updated, before[1])):
-            continue  # an older revision delivered late
-        if not start:
-            known.pop(event_id, None)  # nothing to keep it by
+@dataclass(frozen=True)
+class EventRevision:
+    """A calendar event as one run saw it (a listed or pushed revision), in the order the run saw it.
+    ``item_id`` is its row's key when the run queues it; None for one it only notes (filtered, or the
+    first baseline's older events), which still says where the event was for a later move."""
+
+    event_id: str
+    start: str
+    updated: str
+    cancelled: bool = False
+    item_id: Optional[str] = None
+
+
+def _judge_revisions(known: dict[str, EventStart], revisions: Sequence[EventRevision]
+                     ) -> tuple[dict[str, str], set[str]]:
+    """Inside the committing transaction, against the account's events as last committed (``known``,
+    updated in place, in order): the earlier start of each queued revision that moved an event Hermes had
+    seen at another start, by item key, and the item keys of revisions older than one already seen
+    (never queued: the calendar has moved past them). The same revision again is neither stale nor a
+    move, and never takes back the move an earlier copy of it in the same run already found."""
+    moves: dict[str, str] = {}
+    stale: set[str] = set()
+    for revision in revisions:
+        before = known.get(revision.event_id)
+        if before is not None and before[1] and revision.updated != before[1] \
+                and not revision_newer(revision.updated, before[1]):
+            if revision.item_id:
+                stale.add(revision.item_id)  # an older revision delivered late
+            continue
+        if (revision.item_id and before is not None and before[0] and not before[2] and revision.start
+                and revision.start != before[0] and not revision.cancelled and revision.updated != before[1]):
+            moves.setdefault(revision.item_id, before[0])
+        if not revision.start:
+            known.pop(revision.event_id, None)  # nothing to keep it by
         else:
-            known[event_id] = (start, updated, bool(rest[0]) if rest else False)
+            known[revision.event_id] = (revision.start, revision.updated, revision.cancelled)
+    return moves, stale
+
+
+def _save_starts(conn: sqlite3.Connection, account: str, known: Mapping[str, EventStart], now_iso: str) -> None:
+    """Upcoming events only (a day of slack), at most ``EVENT_STARTS_KEEP`` (the soonest)."""
     horizon = _day_before(now_iso)
     kept = sorted(((k, v) for k, v in known.items() if _start_after(v[0], horizon)), key=lambda kv: (kv[1][0], kv[0]))
     value = json.dumps({k: list(v) for k, v in kept[:EVENT_STARTS_KEEP]}, sort_keys=True)
     conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
-                 (key, value, now_iso))
+                 (event_starts_key(account), value, now_iso))
 
 
 def _day_before(now_iso: str) -> datetime:
@@ -420,26 +441,42 @@ def read_cursor(account: str) -> Optional[str]:
 
 def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], *,
                 source: ChangeSource = ChangeSource.pull,
-                event_starts: Optional[Mapping[str, EventStart]] = None) -> int:
-    """Insert ``changes``, note ``event_starts`` (calendar events as this run saw them, queued or not)
-    and then store ``cursor``, in ONE transaction; returns how many were new. A run stopped before
-    this leaves all three as they were, so its retry sees the same moves.
+                event_revisions: Sequence[EventRevision] = ()) -> int:
+    """Insert ``changes``, judge and note ``event_revisions`` (calendar events as this run saw them,
+    queued or not) and then store ``cursor``, in ONE transaction; returns how many were new. A run
+    stopped before this leaves all three as they were, so its retry sees the same moves.
+
+    Whether a calendar revision is stale and where a moved event was are decided here, against what
+    the account last committed, never against what a run read before it: a pull and a push committing
+    revisions of one event in either order queue only the current ones, each saying where it was. A
+    stale revision's row is not inserted; a moved one's summary carries ``moved_from``.
 
     An item already queued for this account is skipped (idempotent on ``(account, item_id)``). The
     cursor is written only after every insert succeeded; ``None`` leaves the stored cursor alone."""
     now = _hermes_now().isoformat()
     added = 0
     with _transaction() as conn:
+        moves: dict[str, str] = {}
+        stale: set[str] = set()
+        if event_revisions:
+            row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (event_starts_key(account),)).fetchone()
+            known = _load_starts(row["value"] if row else None)
+            moves, stale = _judge_revisions(known, event_revisions)
+            _save_starts(conn, account, known, now)
         for change in changes:
+            if change.item_id in stale:
+                continue
+            summary = {k: v for k, v in change.summary.items() if k != "moved_from"} if event_revisions \
+                else dict(change.summary)
+            if change.item_id in moves:
+                summary["moved_from"] = moves[change.item_id]
             cur = conn.execute(
                 """INSERT OR IGNORE INTO awareness_changes
                    (account, app, item_id, kind, summary, received_at, source, state)
                    VALUES (?, ?, ?, ?, ?, ?, ?, 'new')""",
                 (account, change.app, change.item_id, change.kind,
-                 json.dumps(dict(change.summary), ensure_ascii=False), now, source.value))
+                 json.dumps(summary, ensure_ascii=False), now, source.value))
             added += cur.rowcount or 0
-        if event_starts:
-            _merge_starts(conn, account, event_starts, now)
         if cursor is not None:
             conn.execute(
                 """INSERT INTO awareness_cursors (account, cursor, updated_at) VALUES (?, ?, ?)

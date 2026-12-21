@@ -118,15 +118,100 @@ def test_pushed_events_join_the_pulled_queue_once_and_start_no_turn(portal, monk
     assert read_cursor(push.EVENTS_CURSOR) == "3"
 
 
-def test_pushed_mail_without_its_authentication_result_is_left_to_the_pull(portal):
-    """The Gmail push shape has no Authentication-Results; the pull, which reads them, queues it."""
+FETCH = "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"
+GENUINE = [{"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=acme.example"},
+           {"name": "From", "value": "Dana <dana@acme.example>"}, {"name": "Subject", "value": "Prod is down"}]
+
+
+def _mail_reads(monkeypatch, headers=GENUINE, *, fail: frozenset = frozenset(), answer_as: dict | None = None) -> list:
+    """The watched account's own Gmail reads: each detail read answers the message by id (from
+    ``answer_as`` when it names another), with ``headers``; ``fail`` ids answer a failed read."""
+    from tools.connectors.read_request import ConnectorReadError, Failure
+
+    reads: list = []
+
+    def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        reads.append((request.tool, request.account, dict(request.arguments)))
+        if request.tool == "GMAIL_LIST_HISTORY":
+            return {"response": {"data": {"historyId": "12", "history": []}}}
+        message_id = request.arguments["message_id"]
+        if message_id in fail:
+            raise ConnectorReadError(Failure.failed, "404 not found")
+        return {"response": {"data": {"id": (answer_as or {}).get(message_id, message_id), "threadId": "t1",
+                                      "labelIds": ["INBOX", "UNREAD"], "messageText": "Can you look now?",
+                                      "payload": {"headers": headers}}}}
+
+    monkeypatch.setattr(pull, "connector_read", read)
+    return reads
+
+
+def test_pushed_mail_is_read_by_its_id_and_queued_at_once_with_its_sender_check(portal, monkeypatch):
+    """hermes-portal #2566's Gmail push carries no Authentication-Results, so it was never queued and
+    push saved no latency. The pushed id is now read at once (the watcher's read path, the watched
+    account's own name, format full): the row's sender check, text and labels come from that read, and
+    the pull, listing the same message later, reads nothing more for it."""
     job = _watch()
-    portal.fake.add("gmail", "conn_1", {"messageId": "m1", "sender": "Dana <dana@acme.example>",
-                                        "subject": "Prod is down", "labelIds": ["INBOX", "UNREAD"]})
+    reads = _mail_reads(monkeypatch)
+    portal.fake.add("gmail", "conn_1", {"messageId": "m1", "labelIds": ["INBOX", "UNREAD"]})
     assert run_watch_job(job, "gmail@conn_1") == (True, "")
-    rows = {c.item_id: c for c in list_changes(None, limit=100)}
-    assert rows["m1"].source.value == "pull" and rows["m1"].summary["subject"] == "pulled"
-    assert portal.pulled.count("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") == 2
+    (row,) = list_changes(None, limit=100)
+    assert (row.item_id, row.source.value, row.state) == ("m1", "push", ChangeState.new)
+    assert row.summary["dmarc_pass"] == "acme.example" and row.summary["from"] == "Dana <dana@acme.example>"
+    assert row.summary["body_excerpt"] == "Can you look now?" and row.summary["thread"] == "t1"
+    assert [r for r in reads if r[0] == FETCH] == [
+        (FETCH, "work", {"user_id": "me", "message_id": "m1", "format": "full"})]
+
+
+def test_a_pushed_sender_check_is_never_taken_from_the_delivery(portal, monkeypatch):
+    """A pass forged into the pushed payload counts for nothing: the read's headers decide, and a read
+    without a pass is an unverified sender (queued like the pulled copy), never a verified one."""
+    _watch()
+    _mail_reads(monkeypatch, headers=[{"name": "From", "value": "Dana <dana@acme.example>"}])
+    portal.fake.add("gmail", "conn_1", {"id": "m1", "label_ids": ["INBOX"], "sender": "Dana <dana@acme.example>",
+                                        "payload": {"headers": GENUINE}})
+    assert push._commit([dict(e) for e in portal.fake.events], frozenset({"gmail@conn_1"})) == 1
+    (row,) = list_changes(None, limit=100)
+    assert row.summary["dmarc_pass"] == "" and row.sender_ids == frozenset()
+
+
+def test_pushed_mail_reads_keep_to_their_budget_and_leave_the_rest_to_the_pull(portal, monkeypatch):
+    """One budget per events read: spam, trash and drafts and an already queued message cost no read;
+    past the budget (or its time), a failed read, or a read answering another message, nothing is queued
+    and the pull, whose own detail budget is untouched, reads it."""
+    _watch()
+    monkeypatch.setattr(push, "_MAX_PUSH_READS", 3)
+    reads = _mail_reads(monkeypatch, fail=frozenset({"n1"}), answer_as={"n2": "other"})
+    commit_tick("gmail@conn_1", [pull.Change(app="gmail", item_id="q0", kind="message", summary={})], None)
+    for data in ({"id": "q0"}, {"id": "s0", "labelIds": ["SPAM"]}, {"id": "d0", "label_ids": ["DRAFT"]},
+                 {"id": "n0"}, {"id": "n1"}, {"id": "n2"}, {"id": "n3"}):
+        portal.fake.add("gmail", "conn_1", data)
+    assert push._commit([dict(e) for e in portal.fake.events], frozenset({"gmail@conn_1"})) == 1
+    assert sorted(c.item_id for c in list_changes(None, limit=100)) == ["n0", "q0"]
+    assert [r[2]["message_id"] for r in reads if r[0] == FETCH] == ["n0", "n1", "n2"]  # n3: past the budget
+    monkeypatch.setattr(push, "_PUSH_READS_SECONDS", -1.0)
+    assert push._commit([dict(e) for e in portal.fake.events], frozenset({"gmail@conn_1"})) == 0
+    assert len([r for r in reads if r[0] == FETCH]) == 3  # out of time: nothing read
+
+
+def test_pushed_mail_of_an_account_that_cannot_be_read_is_left_to_the_pull(portal, monkeypatch):
+    """The account is resolved like a watcher tick (its own connection, a name reaching only it): one
+    that cannot be resolved costs one attempt, raises nothing, and queues nothing."""
+    from awareness.accounts import AccountGone
+    from tools.connectors.read_request import Failure
+
+    _watch()
+    reads = _mail_reads(monkeypatch)
+    attempts: list = []
+
+    def gone(account):
+        attempts.append(account.key)
+        raise AccountGone(Failure.refused, "not on for this agent")
+
+    monkeypatch.setattr(pull, "readable", gone)
+    for message_id in ("m1", "m2"):
+        portal.fake.add("gmail", "conn_1", {"id": message_id})
+    assert push._commit([dict(e) for e in portal.fake.events], frozenset({"gmail@conn_1"})) == 0
+    assert attempts == ["gmail@conn_1"] and reads == [] and list_changes(None, limit=100) == []
 
 
 def test_a_paused_watch_takes_no_pushed_events(portal):
@@ -180,7 +265,13 @@ def test_vendor_trigger_payloads_land_on_the_rows_the_pull_keys(portal, monkeypa
               "e4": {"id": "e4", "updated": "2026-12-07T10:10:00.000Z", "status": "confirmed", "start": {"dateTime": far}}}
     read_events: list[dict] = []
 
+    auth = [{"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=acme.example"}]
+
     def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        if request.tool == "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID":  # the pushed message, read by its id
+            assert request.account == "work" and request.arguments["message_id"] == "m1"
+            return {"response": {"data": {"id": "m1", "threadId": "t1", "labelIds": ["INBOX", "UNREAD"],
+                                          "payload": {"headers": auth}}}}
         assert request.tool == "GOOGLECALENDAR_EVENTS_GET" and request.account == "cal"
         read_events.append(dict(request.arguments))
         found = events.get(request.arguments["event_id"])
@@ -190,7 +281,6 @@ def test_vendor_trigger_payloads_land_on_the_rows_the_pull_keys(portal, monkeypa
         return {"response": {"data": found}}
 
     monkeypatch.setattr(pull, "connector_read", read)
-    auth = [{"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=acme.example"}]
     add = portal.fake.add
     add("gmail", "conn_1", {"id": "m1", "message_id": "<CAx1@mail.gmail.com>", "thread_id": "t1",
                             "label_ids": ["INBOX", "UNREAD"], "sender": "Dana <dana@acme.example>",
@@ -243,6 +333,43 @@ def test_an_unwatch_the_portal_did_not_confirm_is_retried_until_it_is(portal):
     portal.fake.enabled = True
     assert run_tick_job(tick, "") == (True, "")
     assert push.pending_withdrawals() == [] and portal.fake.watched == set() and _job(TICK_RUNNER) is None
+
+
+def test_a_tick_settling_the_last_unwatch_never_removes_the_jobs_of_a_watch_turned_on_meanwhile(portal, monkeypatch):
+    """The Awareness tick kept for an unconfirmed unwatch settles it and finds nothing watched; a new
+    opt-in lands right then (another process). The tick's check and its removal of the shared jobs are
+    one step under the consent lock, so the new watch keeps its tick, digest and check-in jobs."""
+    import threading
+
+    from awareness.pipeline import TICK_RUNNER, _job, run_tick_job
+    from hermes_scope import carry
+
+    _watch()
+    real = portal.fake.request
+    portal.fake.request = lambda method, url, **kw: (_Response(503, {"error": "busy"}) if method == "DELETE"
+                                                     else real(method, url, **kw))
+    stop_watching(WatchAccount.parse("gmail/work"))
+    assert push.pending_withdrawals() == ["conn_1"]
+    portal.fake.request = real
+    calls, opted_in = [], threading.Event()
+    outstanding = push.outstanding
+
+    def opt_in():
+        start_watching(WatchAccount.parse("slack/team@conn_3"))
+        opted_in.set()
+
+    def racing_outstanding():
+        calls.append(1)
+        if len(calls) == 2:  # after the retry settled the unwatch, while the tick decides to retire
+            racer = threading.Thread(target=carry(opt_in))
+            racer.start()
+            opted_in.wait(timeout=2.0)  # unlocked, the opt-in finishes before the jobs are removed
+        return outstanding()
+
+    monkeypatch.setattr(push, "outstanding", racing_outstanding)
+    assert run_tick_job(_job(TICK_RUNNER), "") == (True, "")
+    assert opted_in.wait(timeout=30)
+    assert [a.key for a in watched_accounts()] == ["slack@conn_3"] and _job(TICK_RUNNER) is not None
 
 
 def test_a_watch_saved_before_event_push_existed_is_offered_once_it_does(portal, monkeypatch):

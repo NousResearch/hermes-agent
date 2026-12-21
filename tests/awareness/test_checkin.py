@@ -23,11 +23,11 @@ def turns(monkeypatch):
     from tools.connectors import read_tool
     from tools.connectors.read_request import ConnectorReadError, Failure
 
-    state = SimpleNamespace(seen=[], quiet=False, reads=[], ambient=[], failing=set(),
-                            reply="Hey, Priya assigned you LIN-42 and wants it by Friday. Want a look?")
+    state = SimpleNamespace(seen=[], quiet=False, reads=[], ambient=[], failing=set(), failing_pages=set(),
+                            workers=4, reply="Hey, Priya assigned you LIN-42 and wants it by Friday. Want a look?")
 
     def connector_read(request, **_kw):
-        if request.account in state.failing:
+        if request.account in state.failing or request.arguments.get("page") in state.failing_pages:
             raise ConnectorReadError(Failure.failed, "the app answered 500")
         return {"response": {"issues": []}}
 
@@ -54,7 +54,7 @@ def turns(monkeypatch):
                                    kwargs={"session_id": session_id}) for args in state.ambient]
         for other in others:
             other.start()
-        with DaemonThreadPoolExecutor(max_workers=4) as pool:
+        with DaemonThreadPoolExecutor(max_workers=state.workers) as pool:
             for future in [pool.submit(propagate_context_to_thread(registry.dispatch), "connector_read", args,
                                        session_id=session_id) for args in state.reads]:
                 future.result(timeout=30)
@@ -262,3 +262,21 @@ def test_a_check_in_advances_only_the_accounts_its_own_turn_read(turns, main_cha
     from awareness.pull import last_read
 
     assert last_read(untouched.key)  # the user's own read did succeed; it just is not this check-in's
+
+
+@pytest.mark.parametrize("order, workers", [("ok first", 1), ("failed first", 1), ("ok first", 4), ("failed first", 4)])
+def test_one_failed_page_keeps_the_accounts_window_whatever_the_order(turns, main_chat, watch, order, workers):
+    """An account counts as covered only when every read of it in the turn worked: a successful page
+    and a failed page of the same account leave its window where it was, in either order and in
+    parallel. The page that worked is still evidence that the account was read (status)."""
+    from awareness.pull import last_read
+
+    account = watch("linear/work@conn_7")
+    assert run_watch_job(ensure_watcher_job(account), account.key) == (True, "")
+    pages = [{"app": "linear", "tool": "LINEAR_SEARCH_ISSUES", "account": "work", "arguments": {"page": n}}
+             for n in (1, 2)]
+    turns.reads = pages if order == "ok first" else pages[::-1]
+    turns.failing_pages, turns.workers = {2}, workers
+    assert run_checkin_job(_checkin_job(), "") == (True, "")
+    assert checkin.checked_through(account.key) == ""
+    assert last_read(account.key)

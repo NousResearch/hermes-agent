@@ -17,7 +17,7 @@ from typing import Optional
 
 logger = logging.getLogger("cron.scheduler")
 
-__all__ = ["with_existing_bot_chats"]
+__all__ = ["fallback_deliver", "with_existing_bot_chats"]
 
 
 def _target_home(chat_id: str) -> Path:
@@ -30,13 +30,23 @@ def _target_home(chat_id: str) -> Path:
 def _fallback(job: dict, resolve: Callable[..., Optional[dict]]) -> Optional[dict]:
     """The Inbox (``cron.inbox.target_for``: only when this fire has a run session to file, else the
     chat that created the job), or the first home channel when no Inbox client reads this profile."""
+    return resolve(job, fallback_deliver(job, resolve))
+
+
+def fallback_deliver(job: dict, resolve: Callable[..., Optional[dict]]) -> str:
+    """The ``deliver`` token of ``_fallback``'s destination: the first home channel when no Inbox
+    client reads this profile and it has one, else ``inbox`` (which resolves to this fire's run
+    session, or the chat that created the job)."""
     from awareness.session import resolve_target
-    from cron.inbox import target_for
+    from cron.inbox import INBOX_PLATFORM
     from persistence_assembly import open_persistence, profile_scope
 
-    platform = resolve_target(open_persistence(profile_scope())).platform
-    home = resolve(job, platform) if platform else None
-    return home or target_for(job, lambda: resolve(job, "origin"))
+    store = open_persistence(profile_scope())
+    try:
+        platform = resolve_target(store).platform
+    finally:
+        store.close()
+    return platform if platform and resolve(job, platform) else INBOX_PLATFORM
 
 
 def _key(target: dict) -> tuple:

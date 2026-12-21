@@ -858,7 +858,6 @@ def test_a_concurrent_dispatch_voids_an_open_card_only_when_it_says_something(mo
     assert (snapshot.changed_by(dict(_ANA)) is None) is card_holds
 
 
-
 # ── The execution boundary: every execute transmission rechecks the approved account ──
 
 _GATEWAY = "https://tool-gateway.test"
@@ -928,10 +927,12 @@ def _sent(account="a@example.com"):
 
 
 def _legacy(error=None, account="a@example.com"):
+    """A legacy array envelope with one result: a success, or *error* (a code answered as "no such
+    tool", or a whole error object)."""
     result = {"index": 0, "connector": "outlook", "tool": "OUTLOOK_SEND_EMAIL", "data": None if error else {"id": "m1"},
               "account": account}
     if error:
-        result["error"] = {"code": error, "message": "no such tool"}
+        result["error"] = error if isinstance(error, dict) else {"code": error, "message": "no such tool"}
     return _Response(200, {"results": [result], "successCount": 0 if error else 1, "errorCount": 1 if error else 0})
 
 
@@ -939,6 +940,8 @@ _MISS = _Response(404, {"code": "TOOL_NOT_FOUND", "message": "no such tool", "fa
 _SINGLE_FORM_REJECTED = _Response(400, {"error": {"code": "VALIDATION_ERROR", "message": "tools: Required"}})
 _LABELLED_502 = _Response(502, {"error": {"code": "TRANSPORT_ERROR", "message": "upstream"}})
 _REFUSED = _Response(401, {"error": {"code": "UNAUTHORIZED", "message": "expired"}})
+_RATE_LIMITED = _Response(429, {"error": {"code": "RATE_LIMITED", "message": "slow"}}, {"Retry-After": "1"})
+_BUSY = _Response(503, {"error": {"code": "UNAVAILABLE", "message": "busy"}})
 
 
 def _approved_send(monkeypatch, args=None):
@@ -960,14 +963,8 @@ def _then(change, response):
 
 
 def _retry_backoff(monkeypatch, change):
-    wire = _Wire(_Response(429, {"error": {"code": "RATE_LIMITED", "message": "slow"}}, {"Retry-After": "1"}), _sent())
+    wire = _Wire(_RATE_LIMITED, _sent())
     _real_client(monkeypatch, wire, sleep=lambda seconds: change())
-    return wire
-
-
-def _retry_503(monkeypatch, change):
-    wire = _Wire(_then(change, _Response(503, {"error": {"code": "UNAVAILABLE", "message": "busy"}})), _sent())
-    _real_client(monkeypatch, wire)
     return wire
 
 
@@ -983,26 +980,13 @@ def _bearer_refresh(monkeypatch, change):
     return wire
 
 
-def _legacy_fallback(monkeypatch, change):
-    wire = _Wire(_then(change, _SINGLE_FORM_REJECTED), _legacy())
-    _real_client(monkeypatch, wire)
-    return wire
-
-
-def _literal_retry(monkeypatch, change):  # a miss answered without an account, then the literal-name retry
-    wire = _Wire(_then(change, _MISS), _sent())
-    _real_client(monkeypatch, wire)
-    return wire
-
-
-def _failed_then_resent(failure):
-    """A first execute that fails in transport (*failure* builds the exception), then the retry."""
+def _first_then(first, then=_sent):
+    """A first execute answered or failed with what *first* builds, then the resend *then* answers."""
     def build(monkeypatch, change):
-        wire = _Wire(_then(change, failure()), _sent())
+        wire = _Wire(_then(change, first()), then())
         _real_client(monkeypatch, wire)
         return wire
     return build
-
 
 
 def _chunked():
@@ -1041,15 +1025,16 @@ def _read_timeout():
 
 # Each builds a wire whose first execute is answered and whose next transmission is a resend; the
 # account *change* runs while the client waits to resend.
-_RESENDS = {"retry-backoff": _retry_backoff, "retry-503": _retry_503, "bearer-refresh": _bearer_refresh,
-            "legacy-fallback": _legacy_fallback, "literal-retry": _literal_retry,
-            "transient-retry": _failed_then_resent(_chunked),
-            "reset-retry": _failed_then_resent(lambda: ConnectionError("reset")),
-            "timeout-retry": _failed_then_resent(_read_timeout),
-            "oserror-retry": _failed_then_resent(lambda: OSError("broken pipe")),
-            "lost-200-retry": _failed_then_resent(_response_bearing_connection_error),
-            "refused-connect-retry": _failed_then_resent(_refused_connect),
-            "connect-timeout-retry": _failed_then_resent(_connect_timeout)}
+_RESENDS = {"retry-backoff": _retry_backoff, "retry-503": _first_then(lambda: _BUSY), "bearer-refresh": _bearer_refresh,
+            "legacy-fallback": _first_then(lambda: _SINGLE_FORM_REJECTED, _legacy),
+            "literal-retry": _first_then(lambda: _MISS),  # a miss answered without an account, then the literal name
+            "transient-retry": _first_then(_chunked),
+            "reset-retry": _first_then(lambda: ConnectionError("reset")),
+            "timeout-retry": _first_then(_read_timeout),
+            "oserror-retry": _first_then(lambda: OSError("broken pipe")),
+            "lost-200-retry": _first_then(_response_bearing_connection_error),
+            "refused-connect-retry": _first_then(_refused_connect),
+            "connect-timeout-retry": _first_then(_connect_timeout)}
 _RESEND_PATHS = list(_RESENDS)
 # The resends whose earlier transmission was answered with a refusal of the request itself (a 429,
 # a refused bearer, a rejected single-call form, a miss) or proven never to connect: the call never
@@ -1104,7 +1089,7 @@ def _tool(body):
 
 _UNCERTAIN_FIRSTS = {"lost-200": _response_bearing_connection_error, "reset": lambda: ConnectionError("reset"),
                      "read-timeout": _read_timeout,
-                     "answered-503": lambda: _Response(503, {"error": {"code": "UNAVAILABLE", "message": "busy"}})}
+                     "answered-503": lambda: _BUSY}
 _PROVEN_FIRSTS = {"refused-connect": _refused_connect, "connect-timeout": _connect_timeout}
 # The answer that invites each fallback, whether the origin is already known to want the array form, and
 # what the fallback would get.
@@ -1319,12 +1304,6 @@ def _http_error(status):
     import requests
 
     return requests.HTTPError("answered", response=_Response(status, {}))
-
-
-
-
-
-
 
 
 @pytest.mark.parametrize(("outcomes", "card_holds"), [
@@ -1612,8 +1591,7 @@ def _production_failure(name):
     import requests
 
     return {"lost-200": (200, _JSON, None), "stalled-502": (502, _JSON, None), "stalled-503": (503, _JSON, None),
-            "silent": requests.ConnectionError("reset"), "read-timeout": requests.ReadTimeout("read timed out"),
-            "chunked": requests.exceptions.ChunkedEncodingError("cut off"),
+            "silent": requests.ConnectionError("reset"), "read-timeout": _read_timeout(), "chunked": _chunked(),
             "refused-connect": _refused_connect(), "connect-timeout": _connect_timeout(),
             "rate-limited": (429, {"Retry-After": "0", **_JSON}, b'{"error": {"code": "RATE_LIMITED"}}')}[name]
 

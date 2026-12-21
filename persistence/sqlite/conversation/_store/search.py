@@ -516,9 +516,6 @@ def _fts_match_read(holder: StoreHolder, table: str, match_query: str, order_by_
     sql, params = _fts_match_sql(table, match_query, order_by_sql, **kwargs)
 
     def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-        # The marker and MATCH must see the same snapshot. A rebuild can replace the index between reads.
-        if _meta_row(conn, "fts_rebuild_high_water") is not None:
-            raise _FtsBackfillPending
         try:
             return conn.execute(sql, params).fetchall()
         except sqlite3.OperationalError:
@@ -529,9 +526,15 @@ def _fts_match_read(holder: StoreHolder, table: str, match_query: str, order_by_
                 raise
             raise attributed from exc
 
+    def read_indexed(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+        # The marker and MATCH must see the same snapshot. A rebuild can replace the index between reads.
+        if _meta_row(conn, "fts_rebuild_high_water") is not None:
+            raise _FtsBackfillPending
+        return read(conn)
+
     try:
         # One snapshot for the failed read and its probe: a peer rebuild in between must not hide the damage.
-        return [dict(row) for row in _in_one_read(holder, read)]
+        return [dict(row) for row in _in_one_read(holder, read_indexed)]
     except _RankProbeIoerr as exc:
         # The probe's IOERR outlasted the retry budget: the corruption it was diagnosing stays unattributed,
         # so it fails closed as the read reported it.

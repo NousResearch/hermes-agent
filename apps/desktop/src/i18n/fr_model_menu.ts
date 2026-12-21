@@ -17,7 +17,8 @@ export const frModelMenu = {
   localSetup: {
     title: 'Exécuter en local · gratuit, privé',
     text: (model: string, size: string) => `${model} tient sur cette machine · téléchargement de ${size}`,
-    action: 'Configurer'
+    action: 'Configurer',
+    dismiss: 'Ignorer'
   },
   limited: 'Limité',
   limitedUntil: (time: string) => `Limité jusqu’à ${time}`,

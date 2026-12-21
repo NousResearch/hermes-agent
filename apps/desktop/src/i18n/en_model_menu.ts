@@ -19,7 +19,8 @@ export const enModelMenu: Translations['shell']['modelMenu'] = {
   localSetup: {
     title: 'Run locally · free, private',
     text: (model: string, size: string) => `${model} fits this machine · ${size} download`,
-    action: 'Set up'
+    action: 'Set up',
+    dismiss: 'Dismiss'
   },
   limited: 'Limited',
   limitedUntil: (time: string) => `Limited until ${time}`,

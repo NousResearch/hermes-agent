@@ -576,7 +576,7 @@ const SettledChangedFiles: FC = () => {
     return s.message.status?.type === 'running' || !isLastMessage ? EMPTY_PARTS : s.message.parts
   })
 
-  return <ChangedFilesCard parts={settledParts} />
+  return settledParts.length ? <ChangedFilesCard parts={settledParts} /> : null
 }
 
 /**

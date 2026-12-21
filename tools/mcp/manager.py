@@ -881,6 +881,8 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
         elif status == "lazy":
             entry["tools"] = lazy_tools[name]
         entry["needs_auth"] = bool(server is not None and not live and server._auth_park is not None)
+        if server is not None and not live and server._header_auth_park is not None:
+            entry["credentials_rejected"] = True
         result.append(entry)
     return result
 

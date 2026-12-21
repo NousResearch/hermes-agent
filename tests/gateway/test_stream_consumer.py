@@ -1,6 +1,7 @@
 """Tests for GatewayStreamConsumer — media directive stripping in streaming."""
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1497,6 +1498,38 @@ class TestHasDeliveredTextAfterSegmentBreak:
 
 
 # ── Flush barrier (clarify-ordering) tests ───────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["finish", "flush"])
+async def test_worker_boundary_wakes_idle_consumer_without_a_timer_tick(monkeypatch, boundary):
+    """Freeze the preview clock. A final or clarify barrier must still reach the adapter."""
+    loop = asyncio.get_running_loop()
+    delivered = threading.Event()
+    sent = []
+
+    async def send(*, content, **kwargs):
+        sent.append(content)
+        delivered.set()
+        return SimpleNamespace(success=True, message_id="m1")
+
+    consumer = GatewayStreamConsumer(SimpleNamespace(send=send), "chat")
+    with monkeypatch.context() as patch:
+        now = loop.time()
+        patch.setattr(loop, "time", lambda: now)
+        task = asyncio.create_task(consumer.run())
+        await asyncio.sleep(0)  # Let the empty consumer park before the worker writes.
+        try:
+            consumer.on_delta("Ready to go.")
+            if boundary == "flush":
+                assert await asyncio.to_thread(consumer.flush_pending_sync, 2.0)
+            else:
+                await asyncio.to_thread(consumer.finish)
+                assert await asyncio.to_thread(delivered.wait, 2.0)
+            assert sent == ["Ready to go."]
+        finally:
+            task.cancel()
+            await task
 
 
 class TestFlushPendingSync:

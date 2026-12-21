@@ -168,7 +168,12 @@ export function PreviewAttachment({ target }: { target: string }) {
     setOpening(true)
 
     try {
-      const preview = await normalizeOrLocalPreviewTarget(requestTarget, requestCwd || undefined, { sessionId })
+      const preview = await normalizeOrLocalPreviewTarget(
+        requestTarget,
+        requestCwd || undefined,
+        { sessionId },
+        { includeLocalDirectory: true }
+      )
 
       if (
         !mountedRef.current ||
@@ -181,6 +186,12 @@ export function PreviewAttachment({ target }: { target: string }) {
 
       if (!preview) {
         throw new Error(`Could not open preview target: ${requestTarget}`)
+      }
+
+      if (preview.previewKind === 'directory' && preview.path) {
+        await openInFileManager(preview.path, true)
+
+        return
       }
 
       openPreview(preview)

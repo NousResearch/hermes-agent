@@ -50,6 +50,7 @@ import {
   type SessionControlLoop,
   type SessionControlSnapshot
 } from '@/store/session-control'
+import { $resumeVisit } from '@/store/session-resume-visit'
 import { $sessionStates } from '@/store/session-states'
 import { $todosBySession } from '@/store/todos'
 
@@ -271,7 +272,7 @@ describe('ComposerStatusStack session-control UI', () => {
     const owner = { connectionId: 'mini', profile: 'research' }
     const resumeSession = vi.fn(async () => undefined)
     const search = '?connection=mini&profile=research'
-    function Chat({ route, runtime }: { route: string; runtime: null | string }) {
+    function Chat({ cached, route, runtime }: { cached?: string; route: string; runtime: null | string }) {
       const settings = route === 'settings'
       const selected = settings ? 'incoming' : route
       useRouteResume({
@@ -287,7 +288,7 @@ describe('ComposerStatusStack session-control UI', () => {
         resumeFailedSessionId: null,
         resumeSession,
         routedSessionId: settings ? null : route,
-        runtimeIdByStoredSessionIdRef: { current: new Map([[selected, SID]]) },
+        runtimeIdByStoredSessionIdRef: { current: new Map([[cached ?? selected, SID]]) },
         selectedStoredSessionId: selected,
         selectedStoredSessionIdRef: { current: selected },
         sessionResumeRequest: $sessionResumeRequest.get(),
@@ -327,9 +328,31 @@ describe('ComposerStatusStack session-control UI', () => {
       view.rerender(<Chat route="incoming" runtime={SID} />)
       expect(resumeSession).toHaveBeenCalledTimes(1)
       expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+      expect(mockRefreshSessionControl).toHaveBeenCalledTimes(2)
       act(() => {
-        // Compression can move the URL and runtime before the new sidebar row arrives.
+        // Another tile holds focus during compression: route and selection stay on A before the sidebar row arrives.
         $sessionStates.set({ [SID]: { storedSessionId: 'tip', owner } as never })
+      })
+      view.rerender(<Chat cached="tip" route="incoming" runtime={SID} />)
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      expect(mockRefreshSessionControl).toHaveBeenCalledTimes(2)
+      expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+      expect(screen.getByRole('button', { name: /Tasks 0\/1/ })).toBeTruthy()
+      expectGoalActionsDisabled(false)
+      act(() => {
+        $sessionStates.set({
+          [SID]: { storedSessionId: 'tip', owner: { ...owner, profile: 'dev' } } as never,
+          'other-rt': { storedSessionId: 'tip', owner } as never
+        })
+        $sessionControlBySession.set({ [SID]: mockEntry(), 'other-rt': mockEntry() })
+      })
+      expect(screen.queryByRole('button', { name: /Goal active|Tasks/ })).toBeNull()
+      view.rerender(<Chat cached="tip" route="incoming" runtime="other-rt" />)
+      expect(screen.queryByRole('button', { name: /Goal active|Tasks/ })).toBeNull()
+      act(() => {
+        // Once the main pane follows compression, URL and selection advance before the new sidebar row arrives.
+        $sessionStates.set({ [SID]: { storedSessionId: 'tip', owner } as never })
+        $sessionControlBySession.set({ [SID]: mockEntry() })
         setSelectedStoredSessionId('tip')
       })
       view.rerender(<Chat route="tip" runtime={SID} />)
@@ -344,6 +367,7 @@ describe('ComposerStatusStack session-control UI', () => {
       expect(screen.queryByRole('button', { name: /Goal active/ })).toBeNull()
     } finally {
       cleanup()
+      $resumeVisit.set({ expiredSequence: 0 })
       $sessionResumeRequest.set(null)
       forgetSessionOwnerHintsForSession('incoming')
       window.history.replaceState(null, '', previous)

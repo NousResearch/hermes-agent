@@ -254,7 +254,9 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, 
                        before_send: Callable[[], str | None] | None = None) -> list:
     """``before_send`` goes to ``client.execute``, which runs it before every execute transmission,
     after the files are staged. A refusal raises :class:`~tools.connectors.gateway.errors.SendRefused`
-    and unwinds the local staging; files already uploaded stay in gateway storage, but the call is not run."""
+    and unwinds the local staging; files already uploaded stay in gateway storage. A refused first
+    send means the call did not run; a refused retry stops only the replay, and the earlier
+    transmission may have run it (``SendRefused.after_uncertain_send``)."""
     task = task_id or "default"
     results: list[dict | None] = [None] * len(planned)
     runnable = []

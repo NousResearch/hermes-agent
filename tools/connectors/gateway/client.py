@@ -16,6 +16,7 @@ from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 
 import httpx
 import requests
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ProxyError as _UrllibProxyError
 from pydantic import ValidationError
 
 from agent.redact import redact_sensitive_text
@@ -50,8 +51,9 @@ _STORAGE_PUT_ROUTE = "connectors.storage.put"
 _STORAGE_GET_ROUTE = "connectors.storage.get"
 
 _MAX_RETRIES = 1
-# The transport failures that prove no HTTP response arrived (when they carry none): retried, silent.
-_NO_RESPONSE_ERRORS = (requests.ConnectionError, requests.Timeout, ConnectionError, TimeoutError)
+# The transport failures retried under the same key when they carry no response. Retrying is not
+# proof of silence: only :func:`_never_connected` is.
+_RETRYABLE_TRANSPORT_ERRORS = (requests.ConnectionError, requests.Timeout, ConnectionError, TimeoutError)
 # Execute retries these once under the same idempotency key; the gateway replays a settled call.
 _RETRY_ONCE_STATUSES = frozenset({502, 503, 504})
 # A 429 asking for a longer wait is returned to the model rather than holding the turn.
@@ -81,7 +83,7 @@ class _Reply:
 class _Attempts:
     """What every transmission of one request (its retries, refreshed-bearer resend and legacy
     fallback) proved: each HTTP status received, and whether any failure proved neither an answer
-    nor silence. Only a request with neither is proven unanswered."""
+    nor silence (anything but a failure to connect). Only a request with neither is proven unanswered."""
 
     statuses: list[int] = field(default_factory=list)
     ambiguous: bool = False
@@ -114,6 +116,20 @@ class Transport(Protocol):
 
 def _public_storage_client() -> httpx.Client:
     return create_ssrf_safe_client(public_only=True, trust_env=False, follow_redirects=False)
+
+
+def _never_connected(exc: BaseException) -> bool:
+    """Positive proof that a failed transmission has no HTTP answer: ``requests`` failed while opening
+    the connection (to the gateway or its proxy), before any request byte. A read timeout or a reset
+    proves nothing: ``http.client`` reads the status line before the headers, so it may cut off a
+    401 or 307 whose headers never finished, and ``requests`` then raises with no response."""
+    if isinstance(exc, requests.ConnectTimeout):
+        return True
+    cause = exc.args[0] if isinstance(exc, requests.ConnectionError) and exc.args else None
+    reason = cause.reason if isinstance(cause, MaxRetryError) else None
+    if isinstance(reason, _UrllibProxyError):
+        reason = reason.original_error
+    return isinstance(reason, NewConnectionError)
 
 
 def _is_execute(url: str) -> bool:
@@ -523,12 +539,12 @@ class ConnectorClient:
         (``after_uncertain_send``): a refused resend then stops a replay, not the call.
 
         Retry eligibility and proof of silence are separate. A failure is retried (``None`` when
-        *retry_transport*) when it is a connection or timeout error carrying no response (proven
-        silent), another ``OSError`` such as ``ChunkedEncodingError`` (transient but ambiguous: it
-        may have been answered), or a failure carrying a 2xx or retry-once status. A failure carrying
-        any other status (a sign-in refusal, an unknown answer) or any other exception is raised at
-        once. Every status received goes into *attempts*; anything but proven silence marks it
-        ambiguous, so the request is never read as unanswered."""
+        *retry_transport*) when it is a connection or timeout error carrying no response, another
+        ``OSError`` such as ``ChunkedEncodingError``, or a failure carrying a 2xx or retry-once status.
+        A failure carrying any other status (a sign-in refusal, an unknown answer) or any other
+        exception is raised at once. Every status received goes into *attempts*; anything but a
+        failure to connect (:func:`_never_connected`) marks it ambiguous, so a read timeout or reset
+        that may have cut off an answer's headers is never read as unanswered."""
         if before_send is not None and (refusal := before_send()):
             raise SendRefused(refusal, after_uncertain_send=attempts.maybe_ran)
         try:
@@ -543,11 +559,10 @@ class ConnectorClient:
                 retryable = 200 <= status < 300 or status in _RETRY_ONCE_STATUSES
             elif evidence is not None:
                 attempts.ambiguous, retryable = True, False  # a response it cannot read: no proof either way
-            elif isinstance(exc, _NO_RESPONSE_ERRORS):
-                retryable = True
             else:
-                attempts.ambiguous = True
-                retryable = isinstance(exc, OSError) and not isinstance(exc, ValueError)
+                attempts.ambiguous = attempts.ambiguous or not _never_connected(exc)
+                retryable = isinstance(exc, _RETRYABLE_TRANSPORT_ERRORS) or (
+                    isinstance(exc, OSError) and not isinstance(exc, ValueError))
             if not retryable:
                 raise ToolGatewayError(f"transport failure: {type(exc).__name__}: {exc}", code="TRANSPORT_ERROR",
                                        status=attempts.statuses[-1] if attempts.statuses else None) from exc

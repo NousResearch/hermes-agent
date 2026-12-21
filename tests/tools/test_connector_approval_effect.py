@@ -1125,7 +1125,7 @@ def test_a_miss_reporting_the_approved_account_is_retried(monkeypatch):
 def test_an_answered_miss_then_a_silent_retry_keeps_the_miss_evidence(monkeypatch, miss, legacy, recorded):
     from tools.connectors import dispatch
 
-    wire = _Wire(miss, ConnectionError("reset"), ConnectionError("reset again"))
+    wire = _Wire(miss, _refused_connect(), _refused_connect())
     _real_client(monkeypatch, wire, legacy=legacy)
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
@@ -1154,34 +1154,48 @@ def _chunked():
     return requests.exceptions.ChunkedEncodingError("cut off")
 
 
-@pytest.mark.parametrize(("outcomes", "card_holds"), [
-    ((ConnectionError("reset"), ConnectionError("reset again")), True),   # no attempt got a response
-    ((TimeoutError("read"), TimeoutError("read")), True),
-    (("requests-timeout",), True),
-    ((_LABELLED_502, _LABELLED_502), False),                              # answered 502 carrying the code
-    ((_LABELLED_502, ConnectionError("reset")), False),                   # answered, then the retry was silent
-    ((_REFUSED, ConnectionError("reset"), ConnectionError("reset")), False),  # a 401 the resend replaced
-    ((_SINGLE_FORM_REJECTED, ConnectionError("reset"), ConnectionError("reset")), False),  # answered, then legacy silent
-    ((RuntimeError("transport bug"),), False),                            # unexpected: no proof, not retried
-    ((_http_error(502), _http_error(502)), False),                        # an exception carrying a response
-    ((_response_bearing_connection_error(), ConnectionError("reset")), False),
-    ((_response_bearing_connection_error(401),), False),                  # a refused sign-in: not retried
-    # Transient but ambiguous: retried once under the same key, and never proof of silence.
-    ((_chunked(), ConnectionError("reset")), False),
-    ((OSError("broken pipe"), ConnectionError("reset")), False),
-    ((ConnectionError("reset"), _chunked()), False),
-], ids=["silent", "timeout", "requests-timeout", "http-502-labelled-transport", "answered-then-silent",
-        "refused-then-silent", "legacy-fallback-then-silent", "unexpected", "response-bearing",
-        "response-bearing-connection-error", "response-bearing-401", "chunked-then-silent", "oserror-then-silent",
-        "silent-then-chunked"])
-def test_only_a_request_no_attempt_of_which_was_answered_keeps_the_card(monkeypatch, outcomes, card_holds):
+def _refused_connect():
+    """What ``requests`` raises for a refused connection: no request byte left, so no answer exists."""
+    import requests
+    from urllib3.exceptions import MaxRetryError, NewConnectionError
+
+    reason = NewConnectionError(None, "Failed to establish a new connection: [Errno 111] Connection refused")
+    return requests.ConnectionError(MaxRetryError(None, "/v1/connectors/execute", reason))
+
+
+def _connect_timeout():
     import requests
 
+    return requests.ConnectTimeout("connect timed out")
+
+
+@pytest.mark.parametrize(("outcomes", "card_holds"), [
+    ((_refused_connect(), _refused_connect()), True),                    # no attempt ever connected
+    ((_connect_timeout(), _refused_connect()), True),
+    # A reset or read timeout may cut off a status line already read: no proof of silence.
+    ((ConnectionError("reset"), ConnectionError("reset again")), False),
+    ((TimeoutError("read"), TimeoutError("read")), False),
+    ((_connect_timeout(), _read_timeout()), False),
+    ((_LABELLED_502, _LABELLED_502), False),                              # answered 502 carrying the code
+    ((_LABELLED_502, _refused_connect()), False),                         # answered, then the retry was silent
+    ((_REFUSED, _refused_connect(), _refused_connect()), False),          # a 401 the resend replaced
+    ((_SINGLE_FORM_REJECTED, _refused_connect(), _refused_connect()), False),  # answered, then legacy silent
+    ((RuntimeError("transport bug"),), False),                            # unexpected: no proof, not retried
+    ((_http_error(502), _http_error(502)), False),                        # an exception carrying a response
+    ((_response_bearing_connection_error(), _refused_connect()), False),
+    ((_response_bearing_connection_error(401),), False),                  # a refused sign-in: not retried
+    # Transient but ambiguous: retried once under the same key, and never proof of silence.
+    ((_chunked(), _refused_connect()), False),
+    ((OSError("broken pipe"), _refused_connect()), False),
+    ((_refused_connect(), _chunked()), False),
+], ids=["silent", "connect-timeout-then-silent", "reset", "timeout", "connect-then-read-timeout",
+        "http-502-labelled-transport", "answered-then-silent", "refused-then-silent", "legacy-fallback-then-silent",
+        "unexpected", "response-bearing", "response-bearing-connection-error", "response-bearing-401",
+        "chunked-then-silent", "oserror-then-silent", "silent-then-chunked"])
+def test_only_a_request_no_attempt_of_which_was_answered_keeps_the_card(monkeypatch, outcomes, card_holds):
     from tools.connectors import dispatch
     from tools.connectors.gateway import files
 
-    if outcomes == ("requests-timeout",):
-        outcomes = (requests.ConnectTimeout("connect"), requests.ReadTimeout("read"))
     # The file-schema lookup is a separate request with its own regression below.
     monkeypatch.setattr(files, "_schema", lambda client, plan: None)
     bearers = iter(["Bearer synthetic-old", "Bearer synthetic-new"])
@@ -1195,7 +1209,7 @@ def test_only_a_request_no_attempt_of_which_was_answered_keeps_the_card(monkeypa
 
 
 @pytest.mark.parametrize(("schema_outcomes", "card_holds"), [
-    ((ConnectionError("reset"), ConnectionError("reset again")), True),  # proven silent: the card stands
+    ((_refused_connect(), _refused_connect()), True),                   # proven silent: the card stands
     ((_LABELLED_502, _LABELLED_502), False),                             # answered
     ((RuntimeError("transport bug"),), False),                           # no proof of silence
 ], ids=["silent", "answered", "unexpected"])
@@ -1334,19 +1348,21 @@ class _Adapter:
         pass
 
 
-def _production_client(monkeypatch, adapter):
-    """The real default transport (``requests`` sessions) with every transmission answered by *adapter*."""
+def _production_client(monkeypatch, adapter, origin=_GATEWAY):
+    """The real default transport (``requests`` sessions) with every transmission answered by *adapter*
+    (``None`` keeps the real adapter, for a test that scripts the sockets instead)."""
     import requests
 
     from tools.connectors.gateway import bridge, client as client_mod, files
     from tools.connectors.gateway.client import ConnectorClient
 
-    monkeypatch.setattr(requests.Session, "get_adapter", lambda self, url: adapter)
+    if adapter is not None:
+        monkeypatch.setattr(requests.Session, "get_adapter", lambda self, url: adapter)
     monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", set())
     monkeypatch.setattr(files, "_schema", lambda client, plan: None)
     monkeypatch.setattr(bridge, "connectors_available", lambda: True)
     monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: ConnectorClient(
-        endpoint_resolver=lambda: _GATEWAY, header_provider=lambda url: {"Authorization": "Bearer synthetic"},
+        endpoint_resolver=lambda: origin, header_provider=lambda url: {"Authorization": "Bearer synthetic"},
         sleep=lambda seconds: None))
 
 
@@ -1394,14 +1410,12 @@ def _stalled_redirect(status):
 def test_an_answered_redirect_whose_body_stalls_is_never_proven_silence(monkeypatch, redirect, then):
     """``requests`` reads a 3xx body while resolving ``Response.next``, even with redirects off: the
     status line arrived, so a stalled body there is an answered request, never resent."""
-    import requests
-
     from tools.connectors import dispatch
     from tools.connectors.gateway import errors
     from tools.connectors.gateway.client import ConnectorClient
     from tools.connectors.gateway.merge import PlannedCall
 
-    then = requests.ConnectionError("reset") if then == "silent" else then
+    then = _refused_connect() if then == "silent" else then
     adapter = _Adapter(_stalled_redirect(redirect), then)
     _production_client(monkeypatch, adapter)
     client = ConnectorClient(endpoint_resolver=lambda: _GATEWAY,
@@ -1470,6 +1484,165 @@ def test_an_account_change_before_the_real_transports_retry_reports_what_may_hav
                                 "hint": errors.REPLAY_STOPPED_HINT}
         rendered = json.dumps(out)
         assert "may have completed" in rendered and "before it ran" not in rendered
+
+
+# ── The real HTTP parser: an answer cut off inside its headers is not silence ──
+
+_HTTP_GATEWAY = "http://tool-gateway.test"  # plain HTTP, so the scripted socket carries the parser's bytes
+_PARTIAL_401 = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Le"
+_PARTIAL_307 = b"HTTP/1.1 307 Temporary Redirect\r\nLocation: " + _HTTP_GATEWAY.encode() + b"/v1/connectors/exe"
+_FULL_401 = (b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\n"
+             b"Connection: close\r\n\r\n{}")
+
+
+class _Stream(io.RawIOBase):
+    """The bytes a connection replies with, then *then* raised (``None`` ends the stream)."""
+
+    def __init__(self, reply, then):
+        self.reply, self.then = reply, then
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if not self.reply:
+            if self.then is None:
+                return 0
+            raise self.then
+        count = min(len(buffer), len(self.reply))
+        buffer[:count], self.reply = self.reply[:count], self.reply[count:]
+        return count
+
+
+class _Socket:
+    """An in-memory socket: it takes the request, and ``http.client`` parses *reply* from it."""
+
+    def __init__(self, reply, then):
+        self.stream, self.request = _Stream(reply, then), b""
+
+    def sendall(self, data):
+        self.request += bytes(data)
+
+    def makefile(self, mode, *args, **kwargs):
+        return io.BufferedReader(self.stream)
+
+    def settimeout(self, timeout):
+        pass
+
+    def gettimeout(self):
+        return None
+
+    def close(self):
+        pass
+
+
+def _scripted_sockets(monkeypatch, *connections):
+    """Each connection ``urllib3`` opens takes the next script: an ``OSError`` raised while connecting
+    (``urllib3`` wraps it as it would a real one), or ``(reply bytes, then)`` for an opened socket.
+    Returns the sockets opened; no real socket or name lookup is made."""
+    from urllib3.util import connection
+
+    scripts, opened = list(connections), []
+
+    def create_connection(address, timeout=None, source_address=None, socket_options=None):
+        script = scripts.pop(0)
+        if isinstance(script, BaseException):
+            opened.append(None)
+            raise script
+        opened.append(_Socket(*script))
+        return opened[-1]
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(connection, "create_connection", create_connection)
+    return opened
+
+
+_PARSER_SCRIPTS = {
+    "partial-401": (_PARTIAL_401, TimeoutError("timed out")),     # status read, headers stall
+    "partial-307": (_PARTIAL_307, TimeoutError("timed out")),
+    "partial-401-reset": (_PARTIAL_401, ConnectionResetError(104, "Connection reset by peer")),
+    "read-timeout": (b"", TimeoutError("timed out")),              # connected, nothing read
+    "reset": (b"", ConnectionResetError(104, "Connection reset by peer")),
+    "refused": ConnectionRefusedError(111, "Connection refused"),   # never connected
+    "connect-timeout": TimeoutError("timed out"),
+    "full-401": (_FULL_401, None),
+}
+
+
+@pytest.mark.parametrize(("script", "proof"), [
+    ("partial-401", False), ("partial-307", False), ("partial-401-reset", False), ("read-timeout", False),
+    ("reset", False), ("refused", True), ("connect-timeout", True)])
+def test_only_a_failure_to_connect_proves_the_real_transport_unanswered(monkeypatch, script, proof):
+    """``http.client`` reads the status line before the headers; a stall there raises with no response
+    and no ``response`` hook, so only a failure while connecting is proof that nothing answered."""
+    import requests
+
+    from tools.connectors.gateway import client as client_mod
+
+    opened = _scripted_sockets(monkeypatch, _PARSER_SCRIPTS[script])
+    with pytest.raises(requests.RequestException) as raised:
+        client_mod._RequestsTransport().request("POST", f"{_HTTP_GATEWAY}/v1/connectors/execute", json={},
+                                                timeout=5)
+    assert raised.value.response is None and len(opened) == 1  # the window: no response object survives
+    if opened[0] is not None:
+        assert opened[0].request.startswith(b"POST /v1/connectors/execute HTTP/1.1")
+    assert client_mod._never_connected(raised.value) is proof
+
+
+def test_a_whole_401_through_the_real_parser_is_an_answer(monkeypatch):
+    from tools.connectors.gateway import client as client_mod
+
+    _scripted_sockets(monkeypatch, _PARSER_SCRIPTS["full-401"])
+    response = client_mod._RequestsTransport().request("POST", f"{_HTTP_GATEWAY}/v1/connectors/execute", json={},
+                                                       timeout=5)
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(("scripts", "card_holds"), [
+    # The status line arrived, then the headers stalled or reset: retried under the guard, never silence.
+    (("partial-401", "refused"), False),
+    (("partial-307", "refused"), False),
+    (("partial-401-reset", "connect-timeout"), False),
+    (("partial-401", "read-timeout"), False),
+    # Connected and then cut off before any byte: still no proof that nothing answered.
+    (("read-timeout", "refused"), False),
+    (("reset", "refused"), False),
+    (("refused", "read-timeout"), False),
+    (("refused", "reset"), False),
+    # Proven pre-connect failures on every attempt: nothing answered, the card stands.
+    (("refused", "refused"), True),
+    (("connect-timeout", "refused"), True),
+    (("refused", "connect-timeout"), True),
+], ids=lambda value: "-then-".join(value) if isinstance(value, tuple) else None)
+def test_an_answer_cut_off_in_its_headers_does_not_keep_a_stale_card(monkeypatch, scripts, card_holds):
+    """A card names account A; the request's first attempt is answered with a status the parser cannot
+    finish, and its guarded same-key retry is silent. Only proven pre-connect failures keep A."""
+    from tools.connectors import dispatch
+
+    opened = _scripted_sockets(monkeypatch, *(_PARSER_SCRIPTS[name] for name in scripts))
+    _production_client(monkeypatch, None, origin=_HTTP_GATEWAY)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "sibling"))
+    assert len(opened) == 2 and set(out) == {"error"}
+    keys = {sock.request.lower().split(b"x-idempotency-key: ", 1)[1].split(b"\r\n", 1)[0]
+            for sock in opened if sock is not None}
+    assert len(keys) <= 1  # the retry reuses the first attempt's key
+    assert card.account_current() is card_holds
+    assert _recorded() == ("a@example.com" if card_holds else None)
+    assert ("not proven unanswered" in out["error"]["message"]) is not card_holds
+
+
+def test_a_cut_off_401_then_a_silent_retry_does_not_pass_a_stale_approval(monkeypatch):
+    """The reported sequence end to end: an approval names A, the send is answered 401 cut off in its
+    headers, the guarded retry is refused a connection. The sign-in refusal drops A, not keep it."""
+    opened = _scripted_sockets(monkeypatch, _PARSER_SCRIPTS["partial-401"], _PARSER_SCRIPTS["refused"])
+    _production_client(monkeypatch, None, origin=_HTTP_GATEWAY)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(opened) == 2 and set(out) == {"error"} and "not proven unanswered" in out["error"]["message"]
+    assert _recorded() is None
 
 
 # ── Account invalidation is scoped to the profile's record for the connector, plus the global clear ──

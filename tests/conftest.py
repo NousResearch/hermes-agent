@@ -635,6 +635,30 @@ def _close_leaked_session_dbs():
 
 
 @pytest.fixture(autouse=True)
+def _shut_down_leaked_turn_executors():
+    """Shut down the gateway turn pools a test created but never shut down.
+
+    Most gateway tests build a runner (``object.__new__(GatewayRunner)`` or ``GatewayRunner(...)``)
+    and never call ``_shutdown_executor``. Its ``_UnboundedThreadExecutor`` keeps a starter thread
+    blocked on its queue forever (the bound-method target pins the executor, so GC never frees it)
+    plus a parked worker per finished item, so every such test left 2+ threads for the rest of the
+    worker process. Found by thread scan, not by runner: no import, and it covers every way a test
+    builds one. Executors whose starter predates the test (wider-scoped fixtures) are left alone.
+    """
+    before = {thread.ident for thread in threading.enumerate()}
+    yield
+    for thread in threading.enumerate():
+        target = getattr(thread, "_target", None)
+        if thread.ident in before or getattr(target, "__name__", "") != "_start_workers":
+            continue
+        executor = getattr(target, "__self__", None)
+        try:
+            executor.shutdown(wait=False, cancel_futures=True)  # parked workers exit; busy ones finish
+        except Exception:
+            pass  # teardown must never fail a passing test
+
+
+@pytest.fixture(autouse=True)
 def _neutralize_webbrowser(monkeypatch):
     """Record browser-open attempts instead of opening real browser windows."""
     import webbrowser as _webbrowser

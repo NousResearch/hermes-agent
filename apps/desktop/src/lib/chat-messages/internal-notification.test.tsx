@@ -167,6 +167,27 @@ describe('internal_notification rows', () => {
     expect(internalDelegation.asyncResult).toBe('BUILD_BAD\nPartial output:\nPARTIAL_777')
     expect([chatMessageText(hookRow), hookRow.asyncResult]).toEqual([WRAPPERS.hookWakeTitle, 'HOOK_BODY'])
 
+    // Failure formats without task sections keep their details (agent/completion_notices/rendering.py).
+    const [childFailed, batchCrashed] = toChatMessages([
+      {
+        role: 'user',
+        content:
+          '[ASYNC DELEGATION TASK FAILED — d_2, task 2/3]\nOne subagent in a background fan-out you dispatched has failed.\n' +
+          `Task: lint\nStatus: failed   Duration: 4s\nError: LINT_BAD\n\n${FOOTER}`,
+        display_kind: 'internal_notification'
+      },
+      {
+        role: 'user',
+        content: `[ASYNC DELEGATION BATCH COMPLETE — d_3]\nA background fan-out unit finished.\n--- ERROR ---\nThe batch did not complete successfully: OOM\n\n${FOOTER}`,
+        display_kind: 'internal_notification'
+      }
+    ])
+
+    expect([childFailed.asyncResult, batchCrashed.asyncResult]).toEqual([
+      'Task: lint\nStatus: failed   Duration: 4s\nError: LINT_BAD',
+      'The batch did not complete successfully: OOM'
+    ])
+
     // Every catalog's changes-requested ask line (locales/*.yaml gateway.kanban.wake.review_detail).
     for (const ask of WRAPPERS.kanbanReviewInstructions) {
       const [row] = toChatMessages([

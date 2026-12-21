@@ -95,7 +95,22 @@ class _Reader:
         except (ConnectorReadError, AccountGone) as exc:
             raise WatcherBroken(exc.failure, str(exc)) from exc
         note_read(self.account.key)
-        return response
+        return _mcp_feed_payload(response) if mcp else response
+
+
+def _mcp_feed_payload(response: Any) -> Any:
+    """Decode JSON returned as a FastMCP string only for feed extraction.
+
+    Script callers keep the SDK's original structuredContent, including its result wrapper.
+    """
+    if isinstance(response, dict) and set(response) == {"result"} and isinstance(response["result"], str):
+        try:
+            payload = json.loads(response["result"])
+        except (ValueError, RecursionError):
+            return response
+        if isinstance(payload, (dict, list)):
+            return payload
+    return response
 
 
 def account_reader(account: WatchAccount) -> tuple[str, Callable[[str, Mapping[str, Any]], Any]]:

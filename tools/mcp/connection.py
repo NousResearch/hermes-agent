@@ -121,6 +121,7 @@ class MCPServerTask:
 
     def __init__(self, name: str):
         self.name = name
+        self._draft_probe = False
         self._generation: int = 0
         self._oauth_suppressed_for_revival: bool = False
         self.session: Optional[Any] = None
@@ -609,6 +610,24 @@ class MCPServerTask:
             return base
         return min(base * (2 ** self._parked_probe_failures), _models._PARKED_PROBE_BACKOFF_MAX)
 
+    @classmethod
+    async def probe_draft(cls, config: dict) -> int:
+        """One transport lifetime, no supervisor, live identity, callbacks or registry writes."""
+        from hermes_cli.profiles_run_elsewhere import require_home_runs_here  # health: allow PLC0415 -- keep CLI profile policy off the MCP engine startup path
+
+        require_home_runs_here()
+        server = cls("__draft_probe__")
+        server._draft_probe = True
+        rendered = _transport._require_rendered_remote(server.name, _transport._interpolate_env_vars(config))
+        if rendered.get("auth") or _transport._suspicious_mcp_issues(server.name, rendered):
+            raise ValueError("Invalid draft configuration")
+        rendered.update(sampling={"enabled": False}, elicitation={"enabled": False})
+        if not await server._prepare_run(rendered):
+            raise ValueError("Invalid draft endpoint")
+        transport = server._run_http if server._is_http() else server._run_stdio
+        await transport(rendered)
+        return len(server._tools)
+
     async def _prepare_run(self, config: dict) -> bool:
         self._config = config
         self.tool_timeout = _resolve_tool_timeout(config)
@@ -1025,8 +1044,11 @@ class MCPServerTask:
         from hermes_cli.version_info import get_version_info  # health: allow PLC0415 -- avoid startup import of CLI version helper
         from mcp.types import Implementation  # health: allow PLC0415 -- keep mcp SDK lazy on startup
 
+        client_info = Implementation(name="hermes-agent", version=get_version_info().base_version)
+        if self._draft_probe:
+            return {"client_info": client_info}
         kwargs: dict = {
-            "client_info": Implementation(name="hermes-agent", version=get_version_info().base_version),
+            "client_info": client_info,
             "message_handler": self._make_message_handler(),
             "logging_callback": self._make_logging_callback(),
         }
@@ -1084,6 +1106,9 @@ class MCPServerTask:
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
         self._reconnecting = False
         self.session = session
+        if self._draft_probe:
+            await self._discover_tools()
+            return "shutdown"
         if mark_lifecycle:
             self._mark_lifecycle_started()
         await self._discover_tools()
@@ -1244,7 +1269,10 @@ class MCPServerTask:
         command = config.get("command")
         if not command:
             raise ValueError(f"MCP server '{self.name}' has no 'command' in config")
-        inputs, _ = _connect_inputs(self.name, config)
+        if self._draft_probe:
+            inputs = list(_transport._stdio_launch(config, draft=True))
+        else:
+            inputs, _ = _connect_inputs(self.name, config)
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
@@ -1256,17 +1284,21 @@ class MCPServerTask:
             attach_self_to_kill_on_close_job()
         except Exception:
             logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
-        await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
-        pids_before = _lifecycle._snapshot_child_pids()
+        # A draft owns only the SDK context, never the saved servers' process ledger.
+        pids_before = None
         new_pids: set = set()
-        _write_stderr_log_header(self.name)
-        stderr = _StderrTee(_get_mcp_stderr_log())
+        if not self._draft_probe:
+            await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
+            pids_before = _lifecycle._snapshot_child_pids()
+            _write_stderr_log_header(self.name)
+        stderr = _StderrTee(None if self._draft_probe else _get_mcp_stderr_log())
         try:
             async with stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
-                new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
-                if new_pids:
-                    _track_spawned_children(self.name, new_pids)
-                self._stdio_child_pids = set(new_pids)
+                if pids_before is not None:
+                    new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
+                    if new_pids:
+                        _track_spawned_children(self.name, new_pids)
+                    self._stdio_child_pids = set(new_pids)
                 async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
                     connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
                     return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
@@ -1287,7 +1319,8 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         self._sends_header_credentials = bool(configured_header_names)
         url, headers = inputs
-        logger.debug("MCP server '%s': connecting to %s", self.name, url)
+        if not self._draft_probe:
+            logger.debug("MCP server '%s': connecting to %s", self.name, url)
         self._http_rejection = {}
         mode = str(config.get("protocol", "auto")).lower().strip()
         if mode in ("legacy", "handshake") and not any(key.lower() == "mcp-protocol-version" for key in headers):

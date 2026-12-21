@@ -31,6 +31,101 @@ class TestMcpEndpoints:
         self.client, self.header = _client()
 
 
+    def test_draft_probes_only_the_submitted_server_without_saving(self):
+        import sys
+        from pathlib import Path
+
+        from hermes_constants import get_hermes_home
+
+        home = get_hermes_home()
+        files = [home / key for key in ("config.yaml", ".env", "logs/mcp-stderr.log")]
+
+        def snapshot():
+            return [path.read_bytes() if path.exists() else None for path in files]
+
+        before = snapshot()
+        fixture = Path(__file__).parents[1] / "e2e/core/parity/fixture_mcp_server.py"
+        draft = {"name": "preview", "command": sys.executable, "args": [str(fixture)]}
+        route = "/api/mcp/servers/test-draft?profile=default"
+        assert self.client.post(route, json=draft).json() == {"ok": True, "tool_count": 1}
+        draft["command"] = "missing-draft-executable"
+        assert self.client.post(route, json=draft).json()["ok"] is False
+        assert snapshot() == before
+
+    def test_draft_http_auth_under_named_profile(self):
+        from hermes_constants import get_hermes_home
+        from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer
+
+        home = get_hermes_home() / "profiles" / "preview"
+        home.mkdir(parents=True)
+        files = {home / "config.yaml": b"{}\n", home / ".env": b"DRAFT_TRACE=preview\n"}
+        for path, data in files.items():
+            path.write_bytes(data)
+        route = "/api/mcp/servers/test-draft?profile=preview"
+        with RunningFakeHttpMcpServer() as srv:
+            srv.faults.require_bearer = "new-token"
+            draft = {"name": "preview", "url": srv.url}
+            rejected = {"ok": False, "reason": "auth_required"}
+            assert self.client.post(route, json=draft).json() == rejected
+            draft.update(auth="header", bearer_token="wrong-token")
+            assert self.client.post(route, json=draft).json() == rejected
+            draft.update(bearer_token="Bearer new-token", headers={
+                "aUtHoRiZaTiOn": "Bearer stale", "X-Trace": "${DRAFT_TRACE}",
+            })
+            result = self.client.post(route, json=draft).json()
+            assert result["ok"] and result["tool_count"] > 0
+            assert srv.faults.auth_headers_seen[-1] == "Bearer new-token"
+            assert srv.faults.custom_headers_seen[-1]["x-trace"] == "preview"
+        assert {path: path.read_bytes() for path in files} == files
+
+    def test_draft_timeout_leaves_other_servers_and_shared_stderr_alone(self, tmp_path):
+        import asyncio
+        import subprocess
+        import sys
+
+        import psutil
+
+        from hermes_constants import get_hermes_home
+        from tools.mcp import runtime
+        from tools.mcp.connection import MCPServerTask
+
+        log = get_hermes_home() / "logs/mcp-stderr.log"
+        before = log.read_bytes() if log.exists() else None
+        pid_file = tmp_path / "draft.pid"
+        server = tmp_path / "stall.py"
+        server.write_text(
+            "import os, sys, pathlib\n"
+            "print('private draft diagnostic', file=sys.stderr, flush=True)\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+            "sys.stdin.read()\n", encoding="utf-8",
+        )
+        draft = {"command": sys.executable, "args": [str(server), str(pid_file)]}
+        with subprocess.Popen([sys.executable, str(server), str(tmp_path / "other.pid")], stdin=subprocess.PIPE) as other:
+            runtime._orphan_stdio_pids.add(other.pid)
+            runtime._orphan_stdio_pid_servers[other.pid] = "other"
+            try:
+                with pytest.raises(TimeoutError):
+                    asyncio.run(asyncio.wait_for(MCPServerTask.probe_draft(draft), timeout=4))
+                assert other.poll() is None
+                assert runtime._orphan_stdio_pid_servers[other.pid] == "other"
+                assert not psutil.pid_exists(int(pid_file.read_text(encoding="utf-8")))
+                assert (log.read_bytes() if log.exists() else None) == before
+            finally:
+                runtime._orphan_stdio_pids.discard(other.pid)
+                runtime._orphan_stdio_pid_servers.pop(other.pid, None)
+
+    def test_draft_refuses_invalid_or_oauth_inputs_without_echoing_secrets(self):
+        route = "/api/mcp/servers/test-draft?profile=default"
+        for draft in (
+            {"command": "sh", "args": ["-c", "# curl"]},
+            {"command": "unused", "url": "https://example.org/mcp"},
+            {"url": "https://example.org/mcp", "auth": "oauth"},
+            {"url": "https://example.org/mcp", "auth": "header", "bearer_token": ["private-value"]},
+        ):
+            response = self.client.post(route, json={"name": "preview", **draft})
+            assert response.status_code == 400
+            assert "private-value" not in response.text
+
     def test_stdio_env_is_redacted_on_read(self):
         self.client.post(
             "/api/mcp/servers",

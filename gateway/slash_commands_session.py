@@ -21,6 +21,7 @@ from agent.prepared_compaction import hand_over
 from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
 from gateway.config import Platform
+from gateway.drain_control import drain_refusal_text
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
@@ -770,7 +771,7 @@ class GatewaySessionCommandsMixin:
         if paused_notice is not None:
             return paused_notice
         if getattr(self, "_external_drain_active", False):
-            return t("gateway.busy.draining_maintenance")
+            return drain_refusal_text()
         authority_reply = self._retry_authority_refusal(source)
         if authority_reply is not None:
             return authority_reply

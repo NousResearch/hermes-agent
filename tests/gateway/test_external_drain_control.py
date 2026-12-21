@@ -70,6 +70,27 @@ class TestSuppressNotification:
         assert dc.drain_notification_suppressed() is True
 
 
+class TestUpdateDrain:
+    """An update drain names its release so refused turns are told the agent is updating."""
+
+    def test_update_target_parsed_only_for_update_reason(self):
+        assert dc.parse_update_target({"reason": "update", "target_version": "v1.0.9"}) == "v1.0.9"
+        assert dc.parse_update_target({"target_version": "v1.0.9"}) is None
+        assert dc.parse_update_target({"reason": "update", "target_version": 9}) is None
+
+    def test_refusal_names_the_release(self, home):
+        from agent.i18n import t
+
+        dc.write_drain_request(principal="nas", update_to="v1.0.9")
+        assert dc.drain_refusal_text() == t("gateway.busy.draining_update", version="v1.0.9")
+
+    def test_refusal_without_release_is_maintenance(self, home):
+        from agent.i18n import t
+
+        dc.write_drain_request(principal="nas")
+        assert dc.drain_refusal_text() == t("gateway.busy.draining_maintenance")
+
+
 # ---------------------------------------------------------------------------
 # Instantiation-epoch staleness (NS-570: orphaned marker on durable volume)
 # ---------------------------------------------------------------------------

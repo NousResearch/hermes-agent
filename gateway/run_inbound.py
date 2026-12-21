@@ -21,6 +21,7 @@ from pathlib import Path
 
 from agent.i18n import t
 from gateway.config import Platform
+from gateway.drain_control import drain_refusal_text
 from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
@@ -1427,7 +1428,7 @@ class GatewayInboundMixin(
             # only fall to zero. Reversible.
             if self._external_drain_active:
                 logger.info("Refusing new turn for session %s — external drain active.", _quick_key)
-                return t("gateway.busy.draining_maintenance")
+                return drain_refusal_text()
 
         # Claim this session before any await: many awaits sit between here and _run_agent
         # registering the real AIAgent; without this sentinel a second message during any of them

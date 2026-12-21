@@ -1,10 +1,12 @@
-"""Display-only Codex commentary projection shared by REST and gateway history.
+"""Display-only assistant projections shared by REST and gateway history.
 
 Provider items and the stored reasoning string remain untouched for model replay.
 Only the projected fields may be used for public transcript text.
 """
 
 import json
+import re
+from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -26,6 +28,33 @@ def _owning_home(home):
 # display_metadata flag on a ``hold_stream`` turn's published reply: its commentary items stay for
 # model replay, but the transform never saw them, so no history projection shows them.
 COMMENTARY_WITHHELD = "commentary_withheld"
+
+
+def _reply_media(row: dict) -> list[str]:
+    content = row.get("content")
+    if not isinstance(content, str) or row.get("tool_calls") or row.get("display_kind"):
+        return []
+    metadata = row.get("display_metadata")
+    if isinstance(metadata, dict) and (metadata.get("interrupted") or metadata.get("model_only")):
+        return []
+    # Compare through the end of the line: two different paths can share a prefix with spaces.
+    return re.findall(r"\bMEDIA:[ \t]*(\S[^\r\n]*)", content)
+
+
+def project_verification_drafts(rows: list[dict]) -> Iterator[dict]:
+    """Keep REST page positions, but hide a rejected attachment repeated by the next final.
+
+    Check adjacency before either renderer skips rows or drops finish_reason.
+    """
+    for index, row in enumerate(rows):
+        if (isinstance(row, dict) and row.get("finish_reason") == "verify_hook_continue"
+                and row.get("role") == "assistant" and index + 1 < len(rows)):
+            final = rows[index + 1]
+            if (isinstance(final, dict) and final.get("role") == "assistant"
+                    and final.get("finish_reason") == "stop"
+                    and (media := _reply_media(row)) and media == _reply_media(final)):
+                row = {**row, "display_kind": "hidden", "display_reasoning": ""}
+        yield row
 
 
 def visible_commentary(text: str, *, strip_thinking=None) -> str:

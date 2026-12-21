@@ -299,13 +299,26 @@ def _sidebar_targets_fingerprint(
     include_storage_state: bool = False,
 ) -> tuple[Any, ...]:
     targets = _scoped_profile_targets(log_label, profile)
+    projects_db_path = None
+    if include_projects_db:
+        from hermes_cli import projects_db
+        projects_db_path = projects_db.projects_db_path
     entries = []
     for name, home in targets:
         home_path = Path(home)
         scope = profile_scope(home=home_path)
         db_path = store_location(scope)
         db_fp = (str(db_path), _sidebar_db_fingerprint(db_path)) if db_path is not None else None
-        projects_fp = _sidebar_db_fingerprint(home_path / "projects.db") if include_projects_db else None
+        projects_fp = None
+        if projects_db_path:
+            shared_projects = projects_db_path(home_path)
+            legacy_projects = home_path / "projects.db"
+            projects_paths = [shared_projects]
+            if legacy_projects != shared_projects:
+                projects_paths.append(legacy_projects)
+            projects_fp = tuple(
+                (str(path), _sidebar_db_fingerprint(path)) for path in projects_paths
+            )
         storage_fp = storage_health(scope).storage_state().value if include_storage_state else None
         entries.append((
             name, str(home_path), db_fp, _stat_fingerprint(home_path / "config.yaml"),

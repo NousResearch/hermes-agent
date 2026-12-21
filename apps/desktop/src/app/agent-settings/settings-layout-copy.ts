@@ -25,15 +25,15 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       execution: 'Execution'
     },
     summaries: {
-      model: 'Context window, subagents and multi-model setups',
-      chat: 'Attachments and timezone',
+      model: 'Subagents and multi-model setups',
+      chat: 'Additional chat options',
       memory: 'Budgets and compression tuning',
       workspace: 'Repository discovery, shell environment and file limits',
       limits: 'Retries, timeouts and output limits',
-      safety: 'Timeouts, allowlists and recovery',
-      browser: 'Browser profile and private network access',
+      safety: 'Approval timeouts, reload confirmation and private URLs',
+      browser: 'Private network access and local URL routing',
       providers: 'Custom endpoints and environment variables',
-      tools: 'API keys and endpoints for the services some toolsets call'
+      tools: 'Toolsets and tool-use enforcement'
     },
     rows: {
       'display.personality': ['Personality', 'The default style for new chats. You can still steer tone in any chat.'],
@@ -63,15 +63,15 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       execution: 'Exécution'
     },
     summaries: {
-      model: 'Fenêtre de contexte, sous-agents et configurations multi-modèles',
-      chat: 'Pièces jointes et fuseau horaire',
+      model: 'Sous-agents et configurations multi-modèles',
+      chat: 'Options de discussion supplémentaires',
       memory: 'Budgets et réglage de la compression',
       workspace: 'Découverte des dépôts, environnement du shell et limites de fichiers',
       limits: 'Nouvelles tentatives, délais et limites de sortie',
-      safety: 'Délais, listes d’autorisation et récupération',
-      browser: 'Profil de navigateur et accès au réseau privé',
+      safety: 'Délais d’approbation, confirmation de rechargement et URL privées',
+      browser: 'Accès au réseau privé et routage des URL locales',
       providers: 'Points de terminaison personnalisés et variables d’environnement',
-      tools: 'Clés API et points de terminaison des services utilisés par certains outils'
+      tools: 'Toolsets et application de l’usage des outils'
     },
     rows: {
       'display.personality': [
@@ -110,15 +110,15 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       execution: 'Ausführung'
     },
     summaries: {
-      model: 'Kontextfenster, Subagenten und Multi-Modell-Setups',
-      chat: 'Anhänge und Zeitzone',
+      model: 'Subagenten und Multi-Modell-Setups',
+      chat: 'Weitere Chat-Optionen',
       memory: 'Budgets und Komprimierung',
       workspace: 'Repository-Suche, Shell-Umgebung und Dateilimits',
       limits: 'Wiederholungen, Zeitlimits und Ausgabegrenzen',
-      safety: 'Zeitlimits, Freigabelisten und Wiederherstellung',
-      browser: 'Browserprofil und Zugriff aufs private Netzwerk',
+      safety: 'Zeitlimits für Freigaben, Neuladebestätigung und private URLs',
+      browser: 'Zugriff aufs private Netzwerk und lokales URL-Routing',
       providers: 'Eigene Endpunkte und Umgebungsvariablen',
-      tools: 'API-Schlüssel und Endpunkte für Dienste, die manche Toolsets aufrufen'
+      tools: 'Toolsets und Durchsetzung der Tool-Nutzung'
     },
     rows: {
       'display.personality': [
@@ -151,15 +151,15 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       execution: 'Ejecución'
     },
     summaries: {
-      model: 'Ventana de contexto, subagentes y configuraciones multimodelo',
-      chat: 'Adjuntos y zona horaria',
+      model: 'Subagentes y configuraciones multimodelo',
+      chat: 'Opciones adicionales de chat',
       memory: 'Presupuestos y ajuste de la compresión',
       workspace: 'Descubrimiento de repositorios, entorno del shell y límites de archivos',
       limits: 'Reintentos, tiempos de espera y límites de salida',
-      safety: 'Tiempos de espera, listas permitidas y recuperación',
-      browser: 'Perfil del navegador y acceso a la red privada',
+      safety: 'Tiempos de aprobación, confirmación de recarga y URL privadas',
+      browser: 'Acceso a la red privada y enrutamiento de URL locales',
       providers: 'Endpoints personalizados y variables de entorno',
-      tools: 'Claves API y endpoints de los servicios que usan algunas herramientas'
+      tools: 'Conjuntos de herramientas y aplicación del uso de herramientas'
     },
     rows: {
       'display.personality': [
@@ -201,15 +201,15 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       execution: '実行'
     },
     summaries: {
-      model: 'コンテキストウィンドウ、サブエージェント、複数モデルの構成',
-      chat: '添付ファイルとタイムゾーン',
+      model: 'サブエージェントと複数モデルの構成',
+      chat: 'チャットの追加オプション',
       memory: '上限と圧縮の調整',
       workspace: 'リポジトリの検出、シェル環境、ファイルの上限',
       limits: '再試行、タイムアウト、出力の上限',
-      safety: 'タイムアウト、許可リスト、復元',
-      browser: 'ブラウザープロフィールとプライベートネットワークへのアクセス',
+      safety: '承認のタイムアウト、再読み込みの確認、プライベート URL',
+      browser: 'プライベートネットワークへのアクセスとローカル URL のルーティング',
       providers: 'カスタムエンドポイントと環境変数',
-      tools: '一部のツールセットが呼び出すサービスの API キーとエンドポイント'
+      tools: 'ツールセットとツール使用の適用'
     },
     rows: {
       'display.personality': ['パーソナリティ', '新しいチャットの既定の話し方です。チャットごとに調整もできます。'],
@@ -233,15 +233,15 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
   zh: {
     groups: { responses: '回复', memory: '记忆', longChats: '长对话', project: '项目', execution: '执行' },
     summaries: {
-      model: '上下文窗口、子智能体和多模型配置',
-      chat: '附件和时区',
+      model: '子智能体和多模型配置',
+      chat: '更多聊天选项',
       memory: '预算与压缩调整',
       workspace: '仓库发现、Shell 环境和文件限制',
       limits: '重试、超时和输出限制',
-      safety: '超时、允许列表和恢复',
-      browser: '浏览器配置文件和私有网络访问',
+      safety: '审批超时、重新加载确认和私有 URL',
+      browser: '私有网络访问和本地 URL 路由',
       providers: '自定义端点和环境变量',
-      tools: '部分工具集调用的服务所需的 API 密钥和端点'
+      tools: '工具集和工具使用约束'
     },
     rows: {
       'display.personality': ['个性', '新对话的默认风格。你仍可在任何对话中调整语气。'],
@@ -265,15 +265,15 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
   'zh-hant': {
     groups: { responses: '回覆', memory: '記憶', longChats: '長對話', project: '專案', execution: '執行' },
     summaries: {
-      model: '內容視窗、子智慧體與多模型設定',
-      chat: '附件與時區',
+      model: '子智慧體與多模型設定',
+      chat: '更多對話選項',
       memory: '預算與壓縮調整',
       workspace: '儲存庫探索、Shell 環境與檔案限制',
       limits: '重試、逾時與輸出限制',
-      safety: '逾時、允許清單與復原',
-      browser: '瀏覽器設定檔與私人網路存取',
+      safety: '核准逾時、重新載入確認與私人 URL',
+      browser: '私人網路存取與本機 URL 路由',
       providers: '自訂端點與環境變數',
-      tools: '部分工具集呼叫的服務所需的 API 金鑰與端點'
+      tools: '工具集與工具使用約束'
     },
     rows: {
       'display.personality': ['個性', '新對話的預設風格。你仍可在任何對話中調整語氣。'],
@@ -303,15 +303,15 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       execution: 'Выполнение'
     },
     summaries: {
-      model: 'Окно контекста, субагенты и многомодельные настройки',
-      chat: 'Вложения и часовой пояс',
+      model: 'Субагенты и многомодельные настройки',
+      chat: 'Дополнительные параметры чата',
       memory: 'Лимиты и настройка сжатия',
       workspace: 'Поиск репозиториев, окружение оболочки и лимиты файлов',
       limits: 'Повторы, тайм-ауты и лимиты вывода',
-      safety: 'Тайм-ауты, списки разрешений и восстановление',
-      browser: 'Профиль браузера и доступ к частной сети',
+      safety: 'Тайм-ауты подтверждений, подтверждение перезагрузки и частные URL',
+      browser: 'Доступ к частной сети и маршрутизация локальных URL',
       providers: 'Свои эндпоинты и переменные окружения',
-      tools: 'API-ключи и эндпоинты сервисов, которые вызывают некоторые наборы инструментов'
+      tools: 'Наборы инструментов и контроль использования инструментов'
     },
     rows: {
       'display.personality': ['Характер', 'Стиль новых чатов по умолчанию. Тон можно менять в любом чате.'],
@@ -344,15 +344,15 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       execution: 'التنفيذ'
     },
     summaries: {
-      model: 'نافذة السياق والوكلاء الفرعيون وإعدادات النماذج المتعددة',
-      chat: 'المرفقات والمنطقة الزمنية',
+      model: 'الوكلاء الفرعيون وإعدادات النماذج المتعددة',
+      chat: 'خيارات محادثة إضافية',
       memory: 'الحدود وضبط الضغط',
       workspace: 'اكتشاف المستودعات وبيئة الصدفة وحدود الملفات',
       limits: 'إعادة المحاولة والمهلات وحدود المخرجات',
-      safety: 'المهلات وقوائم السماح والاسترداد',
-      browser: 'ملف المتصفح والوصول إلى الشبكة الخاصة',
+      safety: 'مهلات الموافقة وتأكيد إعادة التحميل وعناوين URL الخاصة',
+      browser: 'الوصول إلى الشبكة الخاصة وتوجيه عناوين URL المحلية',
       providers: 'نقاط نهاية مخصصة ومتغيرات البيئة',
-      tools: 'مفاتيح API ونقاط النهاية للخدمات التي تستدعيها بعض مجموعات الأدوات'
+      tools: 'مجموعات الأدوات وفرض استخدام الأدوات'
     },
     rows: {
       'display.personality': ['الشخصية', 'الأسلوب الافتراضي للمحادثات الجديدة. يمكنك تعديل النبرة في أي محادثة.'],

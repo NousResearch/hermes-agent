@@ -286,7 +286,9 @@ async def test_replace_queued_keeps_the_committed_quote_when_the_edit_omits_it(t
     interactive(authority.persistence)
     monkeypatch.setattr(authority, '_schedule', lambda ref: None)
     with db:
-        quoted = await authority.submit(ACTOR, _quoted_submission('quoted'))
+        original = _quoted_submission('quoted')
+        original.payload['clarify_batch'] = True
+        quoted = await authority.submit(ACTOR, original)
         reply = await _call(_connection(authority), 'prompt.replace_queued',
                             admission_id=quoted.admission_id, submission_id='quoted-edited',
                             text='why, edited?')
@@ -294,6 +296,7 @@ async def test_replace_queued_keeps_the_committed_quote_when_the_edit_omits_it(t
         replaced = next(row for row in authority.persistence.admissions.list(session_id='s')
                         if row.request_id == 'quoted-edited')
         assert replaced.payload['display_v1']['reply_to'] == REPLY
+        assert replaced.payload['cli_turn_v1'] == {'clarify_batch': True}
 
 
 @pytest.mark.asyncio

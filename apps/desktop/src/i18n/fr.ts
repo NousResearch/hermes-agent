@@ -1047,7 +1047,7 @@ export const frOverrides = {
         lockedDesc:
           "Détecté. L'agent vous demandera de le déverrouiller lorsqu'il en a besoin, ou déverrouillez maintenant.",
         unlockedDesc:
-          "Déverrouillé pour cette session. Se verrouille automatiquement après 30 minutes d'inactivité ou lorsque Hermes se ferme.",
+          'Reste déverrouillé jusqu’à ce que vous sélectionniez Verrouiller ou que Hermes s’arrête. Les tâches planifiées et les discussions conservent ainsi leur accès. Les sessions interactives de 1Password peuvent expirer plus tôt.',
         statusLocked: 'Verrouillé',
         statusNotDetected: 'Non détecté',
         statusOff: 'Désactivé',
@@ -2044,6 +2044,7 @@ export const frOverrides = {
         "Hermes n'est pas installé sur l'hôte distant. Installez-le là-bas (curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh) ou définissez le chemin Hermes.",
       sshErrPlatform:
         'Plateforme distante non prise en charge. Le mode SSH de Hermes Desktop supporte les hôtes distants Linux, macOS et Windows.',
+      sshRetryPaused: (seconds: number) => `Nouvelle tentative suspendue pendant ${seconds} s.`,
       sshErrTimeout: "Expiration de la connexion SSH. L'hôte peut être inaccessible ou en veille.",
       sshErrUpdateRequired: "Mettez à jour Hermes sur l'hôte distant avant de vous connecter avec Desktop SSH.",
       sshErrInteractiveAuth:
@@ -4334,6 +4335,15 @@ export const frOverrides = {
     queueResume: 'Reprendre',
     queueResumeTip: "Mis en pause par Arrêter — reprendre l'envoi des tours en file d'attente",
     queueLostNote: 'Tour perdu pendant le redémarrage',
+    workerChecking: 'Vérification de l’exécution précédente',
+    workerPaused: 'Discussion en pause. L’exécution précédente est peut-être encore en cours.',
+    workerStillPaused: 'Toujours en pause. L’exécution précédente est peut-être encore en cours.',
+    workerCheckAgain: 'Vérifier à nouveau',
+    workerInspect: 'Voir la progression',
+    workerLeavePaused: 'Laisser en pause',
+    workerCheckFailed: 'Échec de la vérification. Cette discussion reste en pause.',
+    workerNoProgress: 'Aucune progression enregistrée pour le moment.',
+    workerReadFailed: 'Impossible de lire la progression enregistrée.',
     restoreImageDraft: "Restaurer le brouillon d'image",
     queueCancelFailed: "Impossible de retirer le tour en file d'attente",
     queueLostDiscard: 'Ignorer',
@@ -4415,6 +4425,9 @@ export const frOverrides = {
       goalDoneTurns: turns => `${turns} tour${turns === 1 ? '' : 's'}`,
       goalTurn: turn => `Tour ${turn}`,
       goalActions: "Actions de l'objectif",
+      copyGoal: 'Copier l’objectif',
+      editGoal: 'Modifier l’objectif',
+      stopGoal: 'Arrêter l’objectif',
       viewDetails: 'Voir les détails',
       addCriterion: 'Ajouter un critère',
       addCriterionDialogTitle: 'Ajouter un critère',
@@ -5307,6 +5320,7 @@ export const frOverrides = {
     zoneMenuLabel: title => `Options de zone pour ${title}`,
     lastTabKeptTitle: 'Le dernier onglet reste affiché',
     resizePanes: 'Redimensionner les panneaux',
+    closePane: 'Fermer le panneau et conserver les onglets',
     lastTabKeptBody:
       "Cette zone doit conserver au moins un onglet visible. Affichez d'abord un autre onglet ou repliez toute la barre latérale.",
     toggleStripTab: title => `Afficher ou masquer l'onglet ${title}`,
@@ -5998,6 +6012,9 @@ export const frOverrides = {
       "Aucun backend connecté ne revendique encore cette ancienne conversation ; elle est donc ouverte comme transcription en lecture seule. Son historique est intact, mais l'envoi reste désactivé jusqu'à ce qu'un backend la prenne en charge.",
     readOnlyTranscriptSendBlocked:
       "Cette conversation est ouverte comme transcription en lecture seule — l'envoi est désactivé.",
+    machineUnreachable: machine => (machine ? `${machine} est injoignable` : 'Machine injoignable'),
+    chatUpdatesPaused: 'Actualisation et envoi en pause',
+    sessionReconnectFailed: 'Impossible de reconnecter cette session',
     resumeStrandedTitle: 'Impossible de charger cette session',
     resumeStrandedBody:
       "La connexion à cette session a échoué et les nouvelles tentatives automatiques ont été abandonnées. Vérifiez que la Gateway est en cours d'exécution, puis réessayez.",

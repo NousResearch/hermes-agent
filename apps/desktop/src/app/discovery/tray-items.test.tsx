@@ -1,21 +1,53 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $routineSelection } from '@/app/routines/routines-store'
+import { type BillingApi, BillingApiProvider } from '@/app/settings/billing/api'
+import type { SubscriptionStateResponse } from '@/app/settings/billing/types'
+import type { HermesConnection } from '@/global'
 import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { $cronJobs } from '@/store/cron'
+import { $freeTierRoute, setFreeTierRoute } from '@/store/free-tier'
 import { $dismissedFreeTierNoticeIds, $freeTierNotices, setFreeTierNotices } from '@/store/free-tier-notices'
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
+import { _resetMobileAppPaidPlanForTests, forgetMobileAppPlan } from '@/store/mobile-app-notice'
 import { $trayCleared, $traySeen } from '@/store/notification-tray'
+import { $connection, $gatewayState } from '@/store/session'
 import { $backendUpdateApply, $updateOverlayOpen, $updateOverlayTarget, resetUpdateApplyState } from '@/store/updates'
 import type { CronJob } from '@/types/cron'
 
 import { discoveryCopy } from './discovery-copy'
 import { NotificationBell } from './notification-tray'
-import { notificationTray } from './tray-items'
+import { EditorialTrayCard, notificationTray } from './tray-items'
 
 const copy = discoveryCopy('en')
+
+function SettingsAt() {
+  return <p>Settings page {useLocation().search}</p>
+}
+
+const mobileMocks = vi.hoisted(() => ({
+  email: 'a@example.com' as null | string,
+  route: { connectionId: 'local' as null | string, profile: 'default' }
+}))
+
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  activeGatewayRoute: () => mobileMocks.route
+}))
+
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  listOAuthProviders: async () => ({
+    providers: [
+      {
+        id: 'nous',
+        status: mobileMocks.email ? { account_email: mobileMocks.email, logged_in: true } : { logged_in: false }
+      }
+    ]
+  })
+}))
 
 /** One routine whose newest run finished. `last_run_silent: false` is what the scheduler records
  *  for a run that produced output; silent ticks record true. */
@@ -65,6 +97,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  $connection.set(null)
+  $gatewayState.set('idle')
+  $freeTierRoute.set(null)
+  mobileMocks.route = { connectionId: 'local', profile: 'default' }
+  mobileMocks.email = 'a@example.com'
+  _resetMobileAppPaidPlanForTests()
 })
 
 describe('the routine result in the notifications tray', () => {
@@ -77,7 +115,8 @@ describe('the routine result in the notifications tray', () => {
 
     fireEvent.click(bell())
     const entry = within(tray()).getByText('Daily brief').closest('article')!
-    expect(within(entry).getByText(copy.tray.newBadge)).toBeTruthy()
+    expect(entry.hasAttribute('data-unread')).toBe(true)
+    expect(within(entry).getByText(copy.tray.unread)).toBeTruthy()
 
     fireEvent.click(within(entry).getByRole('button', { name: copy.routineResult.action }))
 
@@ -92,7 +131,7 @@ describe('the routine result in the notifications tray', () => {
 
     fireEvent.click(
       within(within(tray()).getByText('Daily brief').closest('article')!).getByRole('button', {
-        name: copy.tray.dismiss
+        name: copy.tray.dismissNamed('Daily brief')
       })
     )
     expect(within(tray()).queryByText('Daily brief')).toBeNull()
@@ -152,6 +191,158 @@ describe('the routine result in the notifications tray', () => {
 
     fireEvent.click(bell())
     expect(within(tray()).queryByText('Daily brief')).toBeNull()
+  })
+})
+
+describe('the Hermes Mobile item in the notifications tray', () => {
+  const subscription = (paid: boolean | null, loggedIn = true): SubscriptionStateResponse => ({
+    can_change_plan: true,
+    context: 'personal',
+    current: null,
+    is_admin: true,
+    logged_in: loggedIn,
+    ok: true,
+    org_id: 'org-1',
+    org_name: 'Org',
+    paid_plan: paid,
+    portal_url: null,
+    role: 'OWNER',
+    tiers: []
+  })
+
+  type Fetch = BillingApi['fetchSubscriptionState']
+  const paid: Fetch = async () => ({ data: subscription(true), ok: true })
+  const free: Fetch = async () => ({ data: subscription(false), ok: true })
+  const local = { baseUrl: 'http://127.0.0.1:9119', isFullscreen: false, mode: 'local' } as HermesConnection
+
+  function renderWithPlan(fetch: Fetch) {
+    const openExternal = vi.fn()
+    vi.stubGlobal('hermesDesktop', { openExternal })
+    $connection.set(local)
+    $gatewayState.set('open')
+
+    render(
+      <BillingApiProvider value={{ fetchSubscriptionState: fetch } as BillingApi}>
+        <MemoryRouter initialEntries={['/']}>
+          <NotificationBell />
+          <Routes>
+            <Route element={<SettingsAt />} path="/settings" />
+            <Route element={null} path="*" />
+          </Routes>
+        </MemoryRouter>
+      </BillingApiProvider>
+    )
+
+    return openExternal
+  }
+
+  const row = () => within(tray()).getByText(copy.mobileApp.title).closest('article')!
+  const cloudAction = () => within(row()).queryByRole('button', { name: copy.mobileApp.cloudAction })
+
+  const reopen = async () => {
+    fireEvent.click(bell())
+    fireEvent.click(bell())
+    await act(async () => {})
+  }
+
+  /** The window moves to another route (connection + profile), signed in there as `email`. */
+  const switchRoute = (connectionId: string, email: string) =>
+    act(() => {
+      mobileMocks.route = { connectionId, profile: 'default' }
+      mobileMocks.email = email
+      $connection.set({ ...local })
+    })
+
+  it('offers a paid Nous Portal subscriber the app and a transfer to the Hermes Cloud their plan includes', async () => {
+    const openExternal = renderWithPlan(paid)
+
+    expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
+    fireEvent.click(bell())
+
+    expect(await within(row()).findByRole('button', { name: copy.mobileApp.cloudAction })).toBeTruthy()
+    expect(within(row()).getByText(copy.mobileApp.cloudDescription)).toBeTruthy()
+    fireEvent.click(within(row()).getByRole('button', { name: new RegExp(copy.mobileApp.action) }))
+    expect(openExternal).toHaveBeenCalledWith('https://hermesagent.com/mobile')
+
+    fireEvent.click(bell())
+    fireEvent.click(within(row()).getByRole('button', { name: copy.mobileApp.cloudAction }))
+    // Lands on Settings ▸ Backup & Transfer at its Transfer to Hermes Cloud section.
+    expect(screen.getByText('Settings page ?tab=backup&section=transfer')).toBeTruthy()
+  })
+
+  const refused: Fetch = async () => ({ ok: false, refusal: { kind: 'transport', message: 'down' } })
+  const outage: Fetch = async () => ({ data: { ...subscription(null), error: 'portal down' }, ok: true })
+  const unidentified: Fetch = async () => ({ data: subscription(null), ok: true })
+  const signedOut = () => (mobileMocks.email = null)
+  const freeTierRoute = () => setFreeTierRoute(true)
+  const cloud = () => $connection.set({ ...local, mode: 'remote', remoteKind: 'cloud' })
+
+  it.each([
+    ['on Free', free, null, 1],
+    ['not signed in to Nous Portal', paid, signedOut, 0],
+    ['on the free-tier route', paid, freeTierRoute, 0],
+    ['whose agent already runs on Hermes Cloud', paid, cloud, 0],
+    ['when the read is refused', refused, null, 2],
+    ['when the Portal lookup failed', outage, null, 2],
+    ['whose plan the Portal cannot identify', unidentified, null, 2]
+  ] as const)('offers only the app to a person %s', async (_, answer, setup, reads) => {
+    const fetch = vi.fn<Fetch>(answer)
+    renderWithPlan(fetch)
+    act(() => {
+      setup?.()
+    })
+    fireEvent.click(bell())
+
+    await act(async () => {})
+    expect(within(row()).getByRole('button', { name: new RegExp(copy.mobileApp.action) })).toBeTruthy()
+    expect(within(row()).getByText(copy.mobileApp.description)).toBeTruthy()
+    expect(cloudAction()).toBeNull()
+
+    // Only a failed or unidentified read is asked again when the tray next shows the item.
+    fetch.mockImplementation(paid)
+    await reopen()
+    expect(fetch).toHaveBeenCalledTimes(reads)
+    expect(!!cloudAction()).toBe(reads === 2)
+  })
+
+  it('keeps each verdict to its route and account, drops a late answer, and asks again on a plan change', async () => {
+    let answerA: (paidOnA: Awaited<ReturnType<Fetch>>) => void = () => {}
+    const fetch = vi.fn<Fetch>(() => new Promise(resolve => (answerA = resolve)))
+    renderWithPlan(fetch)
+    fireEvent.click(bell())
+    await act(async () => {})
+
+    // The window moves to B (Free) while A's read is still out; A's paid answer lands late.
+    fetch.mockImplementation(free)
+    switchRoute('cloud-b', 'b@example.com')
+    await act(async () => {})
+    await act(async () => answerA({ data: subscription(true), ok: true }))
+    expect(cloudAction()).toBeNull()
+
+    // Back on A, A is asked for itself and is paid; B's Free answer is not A's.
+    fetch.mockImplementation(paid)
+    switchRoute('local', 'a@example.com')
+    await act(async () => {})
+    expect(cloudAction()).toBeTruthy()
+
+    // On B again: still Free, until B upgrades in the app.
+    fetch.mockImplementation(free)
+    switchRoute('cloud-b', 'b@example.com')
+    await act(async () => {})
+    expect(cloudAction()).toBeNull()
+    fetch.mockImplementation(paid)
+    await act(async () => forgetMobileAppPlan())
+    expect(cloudAction()).toBeTruthy()
+  })
+
+  it('lists the item only once the backend is connected, not when its address is merely known', () => {
+    renderWithPlan(paid)
+    act(() => $gatewayState.set('connecting'))
+    fireEvent.click(bell())
+    expect(within(tray()).queryByText(copy.mobileApp.title)).toBeNull()
+
+    act(() => $gatewayState.set('open'))
+    expect(within(tray()).getByText(copy.mobileApp.title)).toBeTruthy()
   })
 })
 
@@ -232,13 +423,14 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     fireEvent.click(bell())
 
     const row = noticeRow('Trial ends in 2 days')
-    expect(row.className).toBe('discovery-tray-notice')
-    expect(row.getAttribute('data-tone')).toBe('warning')
+    expect(row.className).toBe('discovery-tray-card')
+    expect(row.getAttribute('data-category')).toBe('cloud')
+    expect(row.querySelector('[data-pixel-icon="cloud"]')).not.toBeNull()
     expect(within(row).getByText('Upgrade to keep your Cloud Agent running.')).toBeTruthy()
     // The design's heads-up row is the title alone; a notice may add its own pill when it sends one.
     expect(row.querySelector('.free-tier-notice-pill')).toBeNull()
 
-    fireEvent.click(within(row).getByRole('button', { name: 'Upgrade plan' }))
+    fireEvent.click(within(row).getByRole('button', { name: /Upgrade plan/ }))
     expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/pricing')
   })
 
@@ -263,13 +455,13 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     fireEvent.click(bell())
 
     const row = noticeRow('Cloud Agent paused')
-    expect(row.getAttribute('data-tone')).toBe('danger')
+    expect(row.getAttribute('data-category')).toBe('cloud')
     expect(
       within(row).getByText('Your trial ended. Your chats and connected apps are kept for 14 days.')
     ).toBeTruthy()
     expect(within(row).queryByText('Plus active')).toBeNull()
 
-    fireEvent.click(within(row).getByRole('button', { name: 'Upgrade plan' }))
+    fireEvent.click(within(row).getByRole('button', { name: /Upgrade plan/ }))
     expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/pricing')
   })
 
@@ -299,7 +491,7 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     expect(within(row).getByText('Plus active').className).toBe('free-tier-notice-pill')
     expect(within(row).getByText('Your Cloud Agent is awake and synced across devices.')).toBeTruthy()
 
-    fireEvent.click(within(row).getByRole('button', { name: 'Manage plan' }))
+    fireEvent.click(within(row).getByRole('button', { name: /Manage plan/ }))
     expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/manage-subscription')
   })
 
@@ -314,7 +506,7 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     )
 
     fireEvent.click(bell())
-    fireEvent.click(within(noticeRow('Cloud Agent paused')).getByRole('button', { name: 'Upgrade plan' }))
+    fireEvent.click(within(noticeRow('Cloud Agent paused')).getByRole('button', { name: /Upgrade plan/ }))
 
     expect($freeTierSignIn.get().status).toBe('requested')
   })
@@ -330,7 +522,11 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     )
 
     fireEvent.click(bell())
-    fireEvent.click(within(noticeRow('Cloud Agent paused')).getByRole('button', { name: copy.tray.dismiss }))
+    fireEvent.click(
+      within(noticeRow('Cloud Agent paused')).getByRole('button', {
+        name: copy.tray.dismissNamed('Cloud Agent paused')
+      })
+    )
 
     expect(notificationTray.$listed.get().some(({ id }) => id === 'free-tier-notice')).toBe(false)
     expect($dismissedFreeTierNoticeIds.get()).toContain('tray:trial-ended')
@@ -349,6 +545,69 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
 
     fireEvent.click(bell())
     const row = noticeRow('Plus plan active')
-    expect(within(row).queryByRole('button', { name: copy.tray.dismiss })).toBeNull()
+    expect(within(row).queryByRole('button', { name: copy.tray.dismissNamed('Plus plan active') })).toBeNull()
+  })
+
+  it('restores the read state of a returning notice while the tray stays open', () => {
+    const saved = { id: 'saved', placement: 'tray' as const, title: 'Saved notice', dismissible: false }
+    const fresh = { id: 'fresh', placement: 'tray' as const, title: 'Fresh notice' }
+    setFreeTierNotices([saved])
+    renderShell()
+    fireEvent.click(bell())
+    const markAll = within(tray()).getByRole('button', { name: copy.tray.markAllRead })
+    fireEvent.click(markAll)
+    expect(noticeRow(saved.title).querySelector('[data-emphasis="primary"]')).toBeTruthy()
+
+    act(() => setFreeTierNotices([fresh, saved]))
+    expect(noticeRow(fresh.title).hasAttribute('data-unread')).toBe(true)
+    act(() => setFreeTierNotices([saved]))
+    expect(bell().getAttribute('aria-description')).toBeNull()
+    expect(noticeRow(saved.title).hasAttribute('data-unread')).toBe(false)
+    expect(markAll.hasAttribute('disabled')).toBe(true)
+  })
+
+  it('keeps a non-dismissible #167739 notice visible and loud after its action ran', () => {
+    const spy = stubDesktop()
+    renderShell()
+
+    act(() =>
+      setFreeTierNotices([
+        {
+          id: 'must-stay',
+          placement: 'tray',
+          title: 'Cloud Agent paused',
+          body: 'Your trial ended.',
+          ctaLabel: 'Upgrade plan',
+          ctaUrl: 'https://portal.nousresearch.com/pricing',
+          dismissible: false
+        }
+      ])
+    )
+
+    fireEvent.click(bell())
+    fireEvent.click(noticeRow('Cloud Agent paused').querySelector('button.discovery-tray-card-cta')!)
+    expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/pricing')
+
+    // Reading is not resolution: the condition is still live, still loud, still without an ×.
+    fireEvent.click(bell())
+    const row = noticeRow('Cloud Agent paused')
+    expect(within(row).queryByRole('button', { name: copy.tray.dismissNamed('Cloud Agent paused') })).toBeNull()
+    expect(row.querySelector('button.discovery-tray-card-cta')?.getAttribute('data-emphasis')).toBe('primary')
+  })
+})
+
+describe('an editorial card with a broken sent date', () => {
+  it('drops the date instead of throwing on an unparseable timestamp', () => {
+    render(
+      <MemoryRouter>
+        <EditorialTrayCard
+          notice={{ category: 'article', headline: 'Undated note', id: 'undated', publishedAt: 'the other day' }}
+          unseen
+        />
+      </MemoryRouter>
+    )
+
+    const card = screen.getByText('Undated note').closest('article')!
+    expect(card.querySelector('time')).toBeNull()
   })
 })

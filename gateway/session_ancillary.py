@@ -50,10 +50,26 @@ async def subagent_control(connection, ref, params, *, steer):
     target = physical_target(connection.authority, ref)  # reads storage: before the event lock
     with live.event_stream.lock:
         _require_current_route(connection.authority, ref, target=target)
-        child = next((r['agent'] for r in _owner_objects(connection.authority, ref)[1] if r.get('subagent_id') == sub), None)
+        parent, records = _owner_objects(connection.authority, ref)
+        child = next((r['agent'] for r in records if r.get('subagent_id') == sub), None)
+    if not steer and child is None:  # not live yet: this session's own continue may hold it before its start
+        from agent.subagents.auto_resume import stop_unregistered_continue
+        recorded = await asyncio.to_thread(stop_unregistered_continue, parent, sub)
+        with live.event_stream.lock:  # it attached meanwhile: stop the running child itself
+            if connection.authority.sessions.get(ref.session_id) is not live:
+                raise AuthorityRefusal('stale_generation')
+            _require_current_route(connection.authority, ref, target=target)
+            owner, records = _owner_objects(connection.authority, ref)
+            if owner is not parent:
+                raise AuthorityRefusal('stale_generation')
+            if recorded:
+                return {'found': True, 'subagent_id': sub}
+            child = next((r['agent'] for r in records if r.get('subagent_id') == sub), None)
+        if child is None and recorded is None:
+            raise AuthorityRefusal('storage_unavailable')
     if not steer:
-        from agent.interrupt_compat import request_hard_interrupt
-        return {'found': child is not None and bool(request_hard_interrupt(child, f'Interrupted via Desktop ({sub})')),
+        from agent.subagents.registry import interrupt_child
+        return {'found': interrupt_child(child, sub, source='Desktop'),
                 'subagent_id': sub}
     from agent.subagents import registry
     with registry._active_subagents_lock:  # linearized with the child's final steer drain

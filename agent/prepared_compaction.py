@@ -541,8 +541,12 @@ class PreparedCompaction:
             return True  # another path owns compaction, or history is rewritten every turn
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
             return True
-        if compressor.awaiting_real_usage_after_compression or compressor._fallback_compression_streak >= 2:
-            return True  # no real usage yet, or the summary model is benched after repeated fallbacks
+        if (
+            compressor.awaiting_real_usage_after_compression
+            or compressor._fallback_compression_streak >= 2
+            or getattr(getattr(compressor, "_refill_watch", None), "tripped", False)
+        ):
+            return True  # no real usage yet, summary model benched, or rapid-refill pause active
         tokens = compressor.last_prompt_tokens
         band_floor = int(compressor.threshold_tokens * (1 - PREPARE_BAND_RATIO))
         if tokens <= 0 or compressor.threshold_tokens <= 0 or tokens < band_floor:

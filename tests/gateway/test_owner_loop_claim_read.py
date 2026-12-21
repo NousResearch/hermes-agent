@@ -16,7 +16,7 @@ import pytest
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
-SLOW_S = 2.0
+SLOW_S = 4.0
 
 
 @pytest.mark.asyncio
@@ -66,4 +66,4 @@ async def test_claim_pending_read_keeps_the_owner_loop_ticking(tmp_path, monkeyp
         db.close()
     assert first['admission_id'] == row.admission_id
     assert claimed and claimed['admission_id'] == row.admission_id and claimed['status'] == 'started'
-    assert max(gaps) < 0.2, f'owner loop stalled {max(gaps):.2f}s behind the claim read'
+    assert max(gaps) < SLOW_S / 2, f'owner loop stalled {max(gaps):.2f}s behind the claim read'

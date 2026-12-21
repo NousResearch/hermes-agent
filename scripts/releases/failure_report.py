@@ -113,7 +113,7 @@ def _work_lines(log: str) -> Iterator[tuple[str, str]]:
 
 def _network_error(log: str, start: str, end: str, *, previous: str, shared_end: bool) -> bool:
     """Compare whole UTC seconds, the precision of the Actions jobs API."""
-    pending = earlier_error = False
+    pending = earlier_error = in_header = False
     opening = start == end
     for second, body in _work_lines(log):
         if not start <= second <= end:
@@ -126,13 +126,18 @@ def _network_error(log: str, start: str, end: str, *, previous: str, shared_end:
             continue
         if shared_end and second == end:
             first_line, opening = opening, False
-            # A sub-second step starts with its own Run header in this same second.
+            # A sub-second step starts with its own Run header in this same second;
+            # skip echoed script source inside it until ##[endgroup].
             if first_line and body.startswith("##[group]Run "):
+                in_header = True
                 continue
             # The timeout can precede the runner exit by milliseconds, then cleanup
             # starts in that same second. Without an error to bound it, trust none of it.
             if earlier_error or body.startswith(("Post job cleanup.", "##[group]Run ")):
                 return False
+            if in_header:
+                in_header = not body.startswith("##[endgroup]")
+                continue
             pending = pending or bool(INFRA_LOG.search(body))
             if error:
                 return pending

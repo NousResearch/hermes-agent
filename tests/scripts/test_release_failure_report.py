@@ -140,6 +140,26 @@ def test_shared_start_error_blocks_shared_end_rerun(monkeypatch):
     assert not infra_red([fast_row], lambda _: "2026-12-08T09:40:00.005Z error TS2304\n"
                                                "2026-12-08T09:40:00.050Z ##[group]Run ./next.sh\n" + fast_fail)
     assert not infra_red([fast_row], lambda _: "2026-12-08T09:40:00.010Z Post job cleanup.\n" + fast_fail)
+    # Echoed script source inside the opening Run group is ignored until ##[endgroup].
+    echo_head = ("2026-12-08T09:40:00.010Z ##[group]Run if true; then\n"
+                 "2026-12-08T09:40:00.011Z   echo \"::error::Operation timed out: waiting\"\n"
+                 "2026-12-08T09:40:00.012Z ##[endgroup]\n")
+    fast_exit = "2026-12-08T09:40:00.150Z ##[error]Process completed with exit code 1.\n"
+    assert not infra_red([fast_row], lambda _: echo_head + fast_exit)
+    assert infra_red([fast_row], lambda _: echo_head + fast_fail)
+    # Unclosed opening Run group stops immediately at cleanup or a second Run header.
+    unclosed = "2026-12-08T09:40:00.010Z ##[group]Run python scripts/stage.py\n"
+    assert not infra_red([fast_row], lambda _: unclosed + fast_fail)
+    assert not infra_red([fast_row], lambda _: unclosed + "2026-12-08T09:40:00.020Z Post job cleanup.\n"
+                                               "2026-12-08T09:40:00.021Z ##[endgroup]\n" + fast_fail)
+    assert not infra_red([fast_row], lambda _: unclosed + "2026-12-08T09:40:00.020Z ##[group]Run ./next.sh\n"
+                                               "2026-12-08T09:40:00.021Z ##[endgroup]\n" + fast_fail)
+    # A literal ##[error] inside the echoed Run group neither triggers nor suppresses a real timeout after it.
+    err_head = ("2026-12-08T09:40:00.010Z ##[group]Run cat <<'EOF'\n"
+                "2026-12-08T09:40:00.011Z ##[error]Operation timed out\n"
+                "2026-12-08T09:40:00.012Z ##[endgroup]\n")
+    assert not infra_red([fast_row], lambda _: err_head + fast_exit)
+    assert infra_red([fast_row], lambda _: err_head + fast_fail)
 
 
 def test_passing_check_output_that_spans_the_setup_boundary_is_not_infra():

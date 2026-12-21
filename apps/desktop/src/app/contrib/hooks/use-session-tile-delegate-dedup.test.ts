@@ -422,4 +422,188 @@ describe('useSessionTileDelegate resumeTile deduplication', () => {
       'c2'
     ])
   })
+
+  it('backfills the second repeated call_0 on a truncated warm tile refresh without falsely filling an anchored lagging refresh', async () => {
+    const sub = '11111111-2222-4333-8444-555555555555'
+    const runRefresh = async (idSuffix: string, firstResult: string, storedResult: string, includePrompt: boolean) => {
+      const stream = {
+        id: `assistant-stream-${idSuffix}`,
+        role: 'assistant' as const,
+        pending: true,
+        parts: [
+          {
+            type: 'tool-call' as const,
+            toolCallId: 'call_0',
+            toolName: 'terminal',
+            args: {},
+            argsText: '{}',
+            result: firstResult
+          },
+          { type: 'tool-call' as const, toolCallId: 'call_0', toolName: 'terminal', args: {}, argsText: '{}' }
+        ]
+      }
+      const initial = {
+        ...createClientSessionState(`stored-${idSuffix}`, [
+          { id: `user-${sub}`, role: 'user', parts: [textPart('run the release checks')] },
+          stream
+        ]),
+        busy: true,
+        streamId: stream.id
+      }
+      const states = { current: new Map<string, ClientSessionState>([[`rt-${idSuffix}`, initial]]) }
+      const update = vi.fn((_id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        const next = updater(states.current.get(_id)!)
+        states.current.set(_id, next)
+
+        return next
+      })
+      const messages = [
+        ...(includePrompt
+          ? [
+              {
+                id: 199,
+                role: 'user',
+                content: 'run the release checks',
+                timestamp: 199,
+                display_metadata: { submission_id: sub }
+              }
+            ]
+          : []),
+        {
+          id: 200,
+          role: 'assistant',
+          content: '',
+          timestamp: 200,
+          tool_calls: [{ id: 'call_0', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+        },
+        { id: 201, role: 'tool', content: storedResult, tool_call_id: 'call_0', tool_name: 'terminal', timestamp: 201 }
+      ]
+      vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+        session_id: `stored-${idSuffix}`,
+        messages,
+        pagination: { limit: 120, offset: 0, order: 'latest', returned: messages.length, has_more: false }
+      } as never)
+      vi.mocked(getOlderSessionMessages).mockResolvedValue({ session_id: `stored-${idSuffix}`, messages: [] } as never)
+      renderTile(vi.fn(), {
+        runtimeIdByStoredSessionIdRef: { current: new Map([[`stored-${idSuffix}`, `rt-${idSuffix}`]]) },
+        sessionStateByRuntimeIdRef: states,
+        updateSessionState: update
+      })
+      await sessionTileDelegate()!.resumeTile(`stored-${idSuffix}`, { refreshTranscript: true })
+      vi.mocked(getOlderSessionMessages).mockReset()
+
+      return states.current.get(`rt-${idSuffix}`)!.messages.find(message => message.id === stream.id)
+    }
+
+    const truncated = await runRefresh('dup-trunc', 'first', 'second', false)
+    expect(truncated?.parts.map(part => (part.type === 'tool-call' ? (part.result ?? null) : part.type))).toEqual([
+      'first',
+      'second'
+    ])
+
+    const truncatedSame = await runRefresh('dup-same', 'ok', 'ok', false)
+    expect(truncatedSame?.parts.map(part => (part.type === 'tool-call' ? (part.result ?? null) : part.type))).toEqual([
+      'ok',
+      'ok'
+    ])
+
+    const anchored = await runRefresh('dup-anch', 'first', 'first', true)
+    expect(anchored?.parts.map(part => (part.type === 'tool-call' ? (part.result ?? null) : part.type))).toEqual([
+      'first',
+      null
+    ])
+  })
+
+  it.each([true, false])(
+    'does not anchor a repeated prompt onto an earlier submission with a conflicting submissionId (cached prior turn: %s)',
+    async hasPriorTurn => {
+      const stream = {
+        id: 'assistant-stream-new',
+        role: 'assistant' as const,
+        pending: true,
+        parts: [{ type: 'tool-call' as const, toolCallId: 'call_0', toolName: 'terminal', args: {}, argsText: '{}' }]
+      }
+      const initial = {
+        ...createClientSessionState('stored-conflict', [
+          ...(hasPriorTurn
+            ? [
+                {
+                  id: 'u-1',
+                  role: 'user' as const,
+                  rowId: 1,
+                  submissionId: 'old-sub',
+                  parts: [textPart('run the release checks')]
+                },
+                {
+                  id: 'a-2',
+                  role: 'assistant' as const,
+                  rowId: 2,
+                  parts: [
+                    {
+                      type: 'tool-call' as const,
+                      toolCallId: 'call_0',
+                      toolName: 'terminal',
+                      args: {},
+                      argsText: '{}',
+                      result: 'old-result'
+                    }
+                  ]
+                }
+              ]
+            : []),
+          { id: 'user-new-sub', role: 'user', parts: [textPart('run the release checks')] },
+          stream
+        ]),
+        busy: true,
+        streamId: stream.id
+      }
+      const states = { current: new Map<string, ClientSessionState>([['rt-conflict', initial]]) }
+      const update = vi.fn((_id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        const next = updater(states.current.get(_id)!)
+        states.current.set(_id, next)
+
+        return next
+      })
+      vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+        session_id: 'stored-conflict',
+        messages: [
+          {
+            id: 1,
+            role: 'user',
+            content: 'run the release checks',
+            timestamp: 1,
+            display_metadata: { submission_id: 'old-sub' }
+          },
+          {
+            id: 2,
+            role: 'assistant',
+            content: '',
+            timestamp: 2,
+            tool_calls: [{ id: 'call_0', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+          },
+          { id: 3, role: 'tool', content: 'old-result', tool_call_id: 'call_0', tool_name: 'terminal', timestamp: 3 }
+        ]
+      } as never)
+
+      renderTile(vi.fn(), {
+        runtimeIdByStoredSessionIdRef: { current: new Map([['stored-conflict', 'rt-conflict']]) },
+        sessionStateByRuntimeIdRef: states,
+        updateSessionState: update
+      })
+
+      await sessionTileDelegate()!.resumeTile('stored-conflict', { refreshTranscript: true })
+      const refreshed = states.current.get('rt-conflict')!
+      expect(refreshed.messages.filter(message => message.role === 'user').map(message => message.id)).toEqual([
+        expect.not.stringContaining('user-new-sub'),
+        'user-new-sub'
+      ])
+      const assistants = refreshed.messages.filter(message => message.role === 'assistant')
+      expect(assistants).toHaveLength(2)
+      expect(assistants[0].id).not.toBe(stream.id)
+      expect(assistants[0].parts[0]).toMatchObject({ toolCallId: 'call_0', result: 'old-result' })
+      expect(assistants[1].id).toBe(stream.id)
+      expect(assistants[1].parts[0]).toMatchObject({ toolCallId: 'call_0' })
+      expect('result' in assistants[1].parts[0] ? assistants[1].parts[0].result : undefined).toBeUndefined()
+    }
+  )
 })

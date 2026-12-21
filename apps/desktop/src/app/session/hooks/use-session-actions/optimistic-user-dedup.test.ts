@@ -3,7 +3,14 @@ import { describe, expect, it } from 'vitest'
 import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
 import { type ChatMessage, type ChatMessagePart, textPart } from '@/lib/chat-messages'
 
-import { overlayConcurrentMessageChanges, preserveLocalPendingTurnMessages, reconcileDurableHistory } from './utils'
+import { mergeToolOnlyTurn, pageReplyCommittingLiveRow } from './committed-reply'
+import { optimisticUserMatchesCommitted } from './optimistic-user-dedup'
+import {
+  overlayConcurrentMessageChanges,
+  preserveLocalPendingTurnMessages,
+  reconcileDurableHistory,
+  reconcileResumeMessages
+} from './utils'
 
 const SUB = '11111111-2222-4333-8444-555555555555'
 const REPEAT_SUB = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
@@ -291,5 +298,248 @@ describe('prose-less tool-only live turn reconciliation', () => {
       ['c1', 'passed'],
       ['c2', null]
     ])
+  })
+
+  it('reconcileDurableHistory backfills live completed tool results into a waiting stored superset even when unchanged during overlay', () => {
+    const live = msg('assistant-stream-sid', 'assistant', [tool('c1', 'terminal', 'live-done')], { pending: true })
+    const fold = msg('history-row-102', 'assistant', [pendingTool('c1'), tool('c2', 'terminal', 'stored-done')], {
+      rowId: 102
+    })
+    const baseline = [prevReply, optUser, live]
+
+    const reconciled = reconcileDurableHistory([prevReply, storedUser, fold], baseline)
+    expect(reconciled.map(message => message.id)).toEqual([prevReply.id, storedUser.id, fold.id])
+    expect(reconciled[2].rowId).toBe(102)
+    expect(reconciled[2].pending).not.toBe(true)
+    expect(
+      reconciled[2].parts.map(part => (part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type))
+    ).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const overlaid = overlayConcurrentMessageChanges(reconciled, baseline, baseline)
+    expect(overlaid.map(message => message.id)).toEqual([prevReply.id, storedUser.id, fold.id])
+    expect(
+      overlaid[2].parts.map(part => (part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type))
+    ).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    // Symmetric partial completions merge while keeping authoritative identity and liveness.
+    const partialLive = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [tool('c1', 'terminal', 'live-done'), pendingTool('c2')],
+      {
+        pending: true
+      }
+    )
+    const partialReconciled = reconcileDurableHistory([prevReply, storedUser, fold], [prevReply, optUser, partialLive])
+    expect(partialReconciled[2].id).toBe(fold.id)
+    expect(partialReconciled[2].pending).not.toBe(true)
+    expect(
+      partialReconciled[2].parts.map(part =>
+        part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type
+      )
+    ).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    // Shifted global ordinals still backfill when preserveLocalPendingTurnMessages aligns on prevReply.
+    const earlierReply = msg('history-row-90', 'assistant', [textPart('older')], { rowId: 90 })
+    const shifted = reconcileDurableHistory([prevReply, storedUser, fold], [earlierReply, prevReply, optUser, live])
+    expect(shifted[2].id).toBe(fold.id)
+    expect(
+      shifted[2].parts.map(part => (part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type))
+    ).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    // Already-complete stored row is preserved by reference when live carries no new results.
+    const doneFold = msg('history-row-103', 'assistant', [tool('c1', 'terminal', 'stored-done')], { rowId: 103 })
+    const waitingLive = msg('assistant-stream-sid', 'assistant', [pendingTool('c1')], { pending: true })
+    const kept = reconcileDurableHistory([prevReply, storedUser, doneFold], [prevReply, optUser, waitingLive])
+    expect(kept[2]).toBe(doneFold)
+  })
+
+  it('aligns repeated toolCallIds to the suffix on truncated pages and to the prefix when anchored', () => {
+    const liveTwo = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [tool('call_0', 'terminal', 'first'), pendingTool('call_0', 'terminal')],
+      { pending: true }
+    )
+    const storedSecond = msg('history-row-200', 'assistant', [tool('call_0', 'terminal', 'second')], { rowId: 200 })
+
+    // Truncated prompt-less page: the sole stored call_0 belongs to the second (waiting) occurrence.
+    const truncated = reconcileDurableHistory([storedSecond], [optUser, liveTwo])
+    expect(
+      truncated[0].parts.map(part => (part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type))
+    ).toEqual([
+      ['call_0', 'first'],
+      ['call_0', 'second']
+    ])
+
+    // Anchored page: a lagging 1-call stored row belongs to the first call_0, leaving the second waiting.
+    const storedFirst = msg('history-row-102', 'assistant', [tool('call_0', 'terminal', 'first')], { rowId: 102 })
+    const anchoredLagging = reconcileDurableHistory([prevReply, storedUser, storedFirst], [prevReply, optUser, liveTwo])
+    expect(
+      anchoredLagging[2].parts.map(part =>
+        part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type
+      )
+    ).toEqual([
+      ['call_0', 'first'],
+      ['call_0', null]
+    ])
+
+    // Anchored superset: lagging live first call_0 backfills slot 0 without being consumed by completed slot 1.
+    const storedSecondDoneFirst = msg(
+      'history-row-102',
+      'assistant',
+      [pendingTool('call_0', 'terminal'), tool('call_0', 'terminal', 'second')],
+      { rowId: 102 }
+    )
+    const liveFirstDone = msg('assistant-stream-sid', 'assistant', [tool('call_0', 'terminal', 'first')], {
+      pending: true
+    })
+    const prefixBackfill = reconcileDurableHistory(
+      [prevReply, storedUser, storedSecondDoneFirst],
+      [prevReply, optUser, liveFirstDone]
+    )
+    expect(
+      prefixBackfill[2].parts.map(part =>
+        part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type
+      )
+    ).toEqual([
+      ['call_0', 'first'],
+      ['call_0', 'second']
+    ])
+
+    // Multi-occurrence truncated suffix and distinct-args disambiguation.
+    const liveThree = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [tool('call_0', 'terminal', 'first'), tool('call_0', 'terminal', 'second'), pendingTool('call_0', 'terminal')],
+      { pending: true }
+    )
+    const storedTailTwo = msg(
+      'history-row-201',
+      'assistant',
+      [tool('call_0', 'terminal', 'second'), tool('call_0', 'terminal', 'third')],
+      { rowId: 201 }
+    )
+    const mergedTail = mergeToolOnlyTurn(liveThree, storedTailTwo, { storedTruncated: true })
+    expect(mergedTail?.parts.map(part => (part.type === 'tool-call' ? (part.result ?? null) : part.type))).toEqual([
+      'first',
+      'second',
+      'third'
+    ])
+
+    const storedLagTwo = msg(
+      'history-row-202',
+      'assistant',
+      [tool('call_0', 'terminal', 'first'), tool('call_0', 'terminal', 'second')],
+      { rowId: 202 }
+    )
+    const mergedLag = mergeToolOnlyTurn(liveThree, storedLagTwo, { storedTruncated: true })
+    expect(mergedLag?.parts.map(part => (part.type === 'tool-call' ? (part.result ?? null) : part.type))).toEqual([
+      'first',
+      'second',
+      null
+    ])
+
+    const callWithArgs = (cmd: string, result?: unknown): ChatMessagePart =>
+      ({
+        type: 'tool-call',
+        toolCallId: 'call_0',
+        toolName: 'terminal',
+        args: { cmd },
+        argsText: JSON.stringify({ cmd }),
+        ...(result !== undefined ? { result } : {})
+      }) as ChatMessagePart
+    const liveArgs = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [callWithArgs('ls', 'one'), callWithArgs('pwd'), callWithArgs('date')],
+      {
+        pending: true
+      }
+    )
+    const storedArgs = msg('history-row-203', 'assistant', [callWithArgs('pwd', 'two')], { rowId: 203 })
+    const mergedArgs = mergeToolOnlyTurn(liveArgs, storedArgs, { storedTruncated: true })
+    expect(mergedArgs?.parts.map(part => (part.type === 'tool-call' ? (part.result ?? null) : part.type))).toEqual([
+      'one',
+      'two',
+      null
+    ])
+  })
+
+  it('rejects text-fallback matching and tool-only placement across conflicting submissionIds', () => {
+    const oldUser = msg('history-row-1', 'user', [textPart('run the release checks')], {
+      rowId: 1,
+      submissionId: 'old-sub'
+    })
+    const legacyUser = msg('history-row-1', 'user', [textPart('run the release checks')], { rowId: 1 })
+    const oldFold = msg('history-row-2', 'assistant', [tool('call_0', 'terminal', 'old-result')], { rowId: 2 })
+    const newOpt = msg('user-new-sub', 'user', [textPart('run the release checks')])
+    const newStream = msg('assistant-stream-new', 'assistant', [pendingTool('call_0', 'terminal')], { pending: true })
+
+    expect(optimisticUserMatchesCommitted(newOpt, oldUser)).toBe(false)
+    expect(optimisticUserMatchesCommitted(newOpt, legacyUser)).toBe(true)
+    expect(
+      optimisticUserMatchesCommitted(
+        { ...newOpt, attachmentRefs: ['a.png'] },
+        { ...oldUser, attachmentRefs: ['a.png'] }
+      )
+    ).toBe(false)
+    expect(
+      optimisticUserMatchesCommitted(newOpt, {
+        ...oldUser,
+        submissionIds: ['old-sub', 'new-sub']
+      })
+    ).toBe(true)
+
+    expect(pageReplyCommittingLiveRow([oldUser, oldFold], () => true, newStream, [oldUser, newOpt, newStream])).toBe(-1)
+    expect(preserveLocalPendingTurnMessages([oldUser, oldFold], [newOpt]).map(message => message.id)).toEqual([
+      oldUser.id,
+      oldFold.id,
+      newOpt.id
+    ])
+
+    const reconciled = reconcileDurableHistory([oldUser, oldFold], [newOpt])
+    const overlaid = overlayConcurrentMessageChanges(reconciled, [newOpt], [newOpt, newStream])
+    expect(overlaid.map(message => message.id)).toEqual([oldUser.id, oldFold.id, newOpt.id, newStream.id])
+    expect(overlaid[1].parts).toEqual(oldFold.parts)
+    expect(
+      overlaid[3].parts.map(part => (part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type))
+    ).toEqual([['call_0', null]])
+
+    const directOverlay = overlayConcurrentMessageChanges(
+      [oldUser, oldFold],
+      [oldUser, newOpt],
+      [oldUser, newOpt, newStream]
+    )
+    expect(directOverlay.map(message => message.id)).toEqual([oldUser.id, oldFold.id, newStream.id])
+    expect(
+      directOverlay[2].parts.map(part =>
+        part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type
+      )
+    ).toEqual([['call_0', null]])
+
+    // Conflicting prompt submission also keeps an earlier turn's fold from being overwritten by a reused call_0.
+    const doneNewStream = msg('assistant-stream-new', 'assistant', [tool('call_0', 'terminal', 'new-result')], {
+      pending: true
+    })
+    const separateTurns = reconcileDurableHistory([oldUser, oldFold], [oldUser, newOpt, doneNewStream])
+    expect(separateTurns.map(message => message.id)).toEqual([oldUser.id, oldFold.id, newOpt.id, doneNewStream.id])
+    expect(separateTurns[1].parts).toEqual(oldFold.parts)
+
+    // And does not copy attachmentRefs from a distinct submission onto the older user row.
+    const [reconciledOldUser] = reconcileResumeMessages([oldUser], [{ ...newOpt, attachmentRefs: ['a.png'] }])
+    expect(reconciledOldUser.attachmentRefs).toBeUndefined()
   })
 })

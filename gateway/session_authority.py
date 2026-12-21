@@ -1346,7 +1346,7 @@ class SessionAuthority:
             row = admission_row(await authority_persistence(self).aio.admissions.get(admission_id=requested))
         return self._receipt(row)
 
-    async def interrupt(self, actor, ref, generation):
+    async def interrupt(self, actor, ref, generation, *, on_stopped=None):
         self.authorize(actor, ref, 'session:control')
         handle = self._handle(ref)
         if handle.execution_generation != generation:
@@ -1355,8 +1355,7 @@ class SessionAuthority:
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
         if handle.execution_state == 'running':
-            # Latches are written under the lock adopt_agent takes on the executor thread, BEFORE the
-            # agent is called: an adoption racing the call consumes them. The agent is called outside it.
+            # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
                 if adopted_generation != generation:
@@ -1371,15 +1370,17 @@ class SessionAuthority:
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
-            from gateway.session_managed_worker import wait_for_hold_stop
-            await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it
-        # Stop hard-cancels this turn (aborts compression too). Background delegations are not the
-        # turn: they keep running and report back; `/stop` and session close/reset end them.
+        # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
         from agent.interrupt_compat import request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
+        if on_stopped is not None:
+            on_stopped()  # after Stop is latched/delivered, strictly before wait_for_hold_stop awaits
+        if handle.execution_state == 'running':
+            from gateway.session_managed_worker import wait_for_hold_stop
+            await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it
         return self._handle(ref)
 
     async def _classic_turn_holds(self, route):

@@ -391,21 +391,27 @@ def test_suppressed_cron_prune_reaps_old_suppressed_cron_fires(backend, scope_a)
         _suppressed("sup-parent", old),
         dict(_suppressed("sup-child", old), parent_session_id="sup-parent"),
         _suppressed("sup-pinned", old),
+        _suppressed("sup-inbox", old),
+        _payload("sup-telegram", source="telegram", messages=[], started_at=old, ended_at=old + 1,
+                 end_reason="cron_suppressed", title="not a cron row"),
     )
     assert store_a.sessions.set_pinned(SessionId("sup-pinned"), True)
+    # A pre-agent failure's notice filed into the Inbox (cron/inbox.py) lives on the suppressed row.
+    store_a.sessions.patch_model_config_at_tip(SessionId("sup-inbox"), {"cron_inbox": {"job_id": "j", "preview": "failed"}})
     epoch = store_a.runtime.begin_epoch(instance_id="sup-test")
     store_a.admissions.admit(epoch=epoch, principal_id="human", session_id="sup-busy", request_id="req", payload={"input": "work"})
     assert store_a.admissions.claim(epoch=epoch, session_id="sup-busy") is not None
     # CONTRACT: an ended, empty, childless cron row the gate suppressed is deleted once it ENDED more
     # than RETRY_HORIZON_S ago, despite its title; a row that ended inside the retry horizon (even one
-    # started long ago), and a ran, other-reason, busy, parent or pinned row is kept.
+    # started long ago), and a ran, other-reason, busy, parent, pinned, Inbox-filed or non-cron row is kept.
     # CONTRACT: the open-empty prune never touches an ended row.
     assert store_a.maintenance.prune_stale_open_empty_sessions(media_root=MEDIA_ROOT) == ()
     assert set(store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT)) == {
         SessionId("sup-old"), SessionId("sup-child")}
     for sid in ("sup-old", "sup-child"):
         assert store_a.sessions.get(SessionId(sid)) is None, sid
-    for sid in ("sup-young", "sup-late", "sup-recent", "sup-ran", "sup-other", "sup-busy", "sup-parent", "sup-pinned"):
+    for sid in ("sup-young", "sup-late", "sup-recent", "sup-ran", "sup-other", "sup-busy", "sup-parent", "sup-pinned",
+                "sup-inbox", "sup-telegram"):
         assert store_a.sessions.get(SessionId(sid)) is not None, sid
     # CONTRACT: a reaped suppressed fire is retired like a deleted one.
     with pytest.raises(RetiredSessionError):

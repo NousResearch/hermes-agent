@@ -794,9 +794,13 @@ def test_gateway_housekeeping_reaps_suppressed_fires_with_auto_prune_off(owner, 
                                                         ((old, 8), (ran, 8), (recent, 2))])
             # The runner's startup maintenance already ran the reap (nothing old then) and stamped it.
             assert db.state_meta.get('last_suppressed_cron_reap')
+            transcripts = {sid: owner.home / 'sessions' / f'{sid}.jsonl' for sid in (old, recent)}
+            for path in transcripts.values():
+                path.write_text('{}\n', encoding='utf-8')
             rewind()
             await asyncio.to_thread(_housekeeping_state_db_maintenance)
             assert db.sessions.get(old) is None
+            assert not transcripts[old].exists() and transcripts[recent].exists()
             with raw_holder(db)._read_ctx() as conn:
                 assert conn.execute('SELECT 1 FROM state_meta WHERE key=?', (policy_key() + old,)).fetchone() is None
             for sid in (later, ran, recent, 'old-chat'):
@@ -825,3 +829,41 @@ def test_gateway_housekeeping_never_creates_an_unused_profiles_store(tmp_path, m
     monkeypatch.setenv('HERMES_HOME', str(home))
     _housekeeping_state_db_maintenance()
     assert not (home / 'state.db').exists()
+
+
+def test_suppressed_fire_filed_into_the_inbox_survives_the_reap(owner, monkeypatch):
+    """A monitor source failure ends its fire cron_suppressed before any agent exists, and its failure
+    notice is filed into the Inbox on that message-less row: the reap keeps it, unread, past the
+    retry horizon, while a gated fire of the same age goes."""
+    from cron import jobs, scheduler, scheduler_pregate
+    from gateway.session_inbox import _list
+    # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222);
+    # with the pre-gate active, a broken monitor_script returns before admission and creates no row.
+    monkeypatch.setattr(scheduler_pregate, 'pregate_and_submit', _ungated_submit)
+    gated = _jobs(owner.home)['gate']
+    _script(owner.home, 'broken.py', 'raise SystemExit(3)')
+    broken = jobs.create_job(prompt='summarise the change', name='broken monitor', monitor_script='broken.py',
+                             schedule='every 1h', deliver='inbox', model='fake-model')
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            prior = {r['admission_id'] for r in _admissions(db)}
+            _make_due(broken['id'])
+            assert await asyncio.to_thread(scheduler.tick, verbose=False) == 1
+            await _settled(authority)
+            await asyncio.to_thread(scheduler.drain_delivery_queue, {}, None)  # the housekeeping drain
+            filed = next(r for r in _admissions(db) if r['admission_id'] not in prior)['target_session_id']
+            assert db.sessions.get(filed).end_reason == 'cron_suppressed'
+            assert [(i['session_id'], i['unread']) for i in _list(db, 50)['items']] == [(filed, True)]
+            plain = (await _fire(owner, authority, db, gated, script='gate', suppressed=True, fallback=True))['target_session_id']
+            raw_holder(db)._execute_write(lambda conn: conn.executemany(
+                'UPDATE sessions SET started_at=started_at-?, last_activity_at=last_activity_at-?, '
+                'ended_at=ended_at-? WHERE id=?', [(8 * 86400,) * 3 + (sid,) for sid in (filed, plain)]))
+            assert await asyncio.to_thread(db.maintenance.prune_suppressed_cron_sessions,
+                                           media_root=str(owner.home / 'media')) == (plain,)
+            assert [(i['session_id'], i['unread']) for i in _list(db, 50)['items']] == [(filed, True)]
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())

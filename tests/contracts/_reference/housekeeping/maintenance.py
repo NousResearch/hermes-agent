@@ -21,7 +21,7 @@ from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, SessionId
 from persistence.authority.vocabulary import RETRY_HORIZON_S
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptRow, TranscriptView
-from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord
+from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord, parse_model_config
 from persistence.housekeeping.maintenance import (
     CRON_SUPPRESSED_END_REASON,
     GHOST_SESSION_MIN_AGE,
@@ -396,6 +396,7 @@ class InMemoryMaintenance:
         return self._reap_empty(lambda sid, row, parents: (
             row["source"] == "cron" and row.get("end_reason") == CRON_SUPPRESSED_END_REASON
             and row["ended_at"] is not None and row["ended_at"].timestamp() < retry_cutoff
+            and parse_model_config(row.get("model_config")).get("cron_inbox") is None
             and sid not in parents), media_root)
 
     def _reap_empty(self, selects: Callable[[str, dict, set], bool], media_root: str) -> tuple[SessionId, ...]:

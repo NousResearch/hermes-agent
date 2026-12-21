@@ -33,7 +33,7 @@ from persistence.housekeeping.maintenance import (
 )
 
 from .._backend import SQLiteStore, register_repository, translated
-from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS
+from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS, _sql_json_extract
 from ..conversation._store.core import _delete_unreferenced_system_prompts
 from ..conversation._store.retirement import _local_conversations, retire_prunable
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
@@ -490,10 +490,12 @@ class SQLiteSessionMaintenance(SessionPortability):
         )
 
     def prune_suppressed_cron_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
-        # A suppressed fire's row and receipt serve exact cron retry/recover until the retry horizon.
+        # A suppressed fire's row and receipt serve exact cron retry/recover until the retry horizon. A pre-agent
+        # failure ends cron_suppressed too, and its notice filed into the Inbox (cron/inbox.py) lives on the row.
         retry_cutoff = time.time() - RETRY_HORIZON_S
         return self._reap_empty(
             f"source = 'cron' AND end_reason = ? AND ended_at IS NOT NULL AND ended_at < ? "
+            f"AND {_sql_json_extract('model_config', '$.cron_inbox')} IS NULL "
             f"AND {_not_pinned_sql('sessions')} "
             "AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = sessions.id)",
             (CRON_SUPPRESSED_END_REASON, retry_cutoff), media_root,

@@ -20,7 +20,7 @@ from tools.connectors.gateway.errors import ToolGatewayError, proven_unanswered
 from tools.connectors.gateway.file_paths import Location, location, require_target
 from tools.connectors.gateway.file_schema import FileInput, model_schema, walk_file_inputs
 from tools.connectors.gateway.file_storage import entries, scan, stage, upload_files
-from tools.connectors.gateway.merge import ACCOUNT_UNREPORTED, UNANSWERED_SEND, PlannedCall
+from tools.connectors.gateway.merge import UNANSWERED_SEND, CallTrace, PlannedCall
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.connectors.gateway.wire import CONNECTOR_FILE_MAX_BYTES
 from tools.user_device.routes import DeviceRequestError
@@ -224,12 +224,12 @@ def _failure(exc: Exception, default: str) -> dict:
 _TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
 
 
-def _prepare_failure(exc: Exception) -> dict:
+def _prepare_failure(exc: Exception, trace: CallTrace) -> dict:
     result = _failure(exc, "FILE_UPLOAD_FAILED")
     if proven_unanswered(exc):
         # A preparation request (a cold schema lookup, staging) got no response and the call was not
-        # sent: like an unanswered send, it says nothing about the account. Never shown to the model.
-        result[ACCOUNT_UNREPORTED] = UNANSWERED_SEND
+        # sent: like an unanswered send, it says nothing about the account.
+        trace.account_unreported = UNANSWERED_SEND
     if not isinstance(exc, ToolGatewayError):
         return result
     transient = exc.status in _TRANSIENT_STATUSES or exc.code == "TRANSPORT_ERROR"
@@ -251,12 +251,17 @@ _FAILURES = (ToolGatewayError, OutboundFileError, DeviceRequestError, OSError, V
 
 
 def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, *,
-                       before_send: Callable[[], str | None] | None = None) -> list:
+                       before_send: Callable[[], str | None] | None = None,
+                       traces: list[CallTrace] | None = None) -> list:
     """``before_send`` goes to ``client.execute``, which runs it before every execute transmission,
     after the files are staged. A refusal raises :class:`~tools.connectors.gateway.errors.SendRefused`
     and unwinds the local staging; files already uploaded stay in gateway storage. A refused first
     send means the call did not run; a refused retry stops only the replay, and the earlier
-    transmission may have run it (``SendRefused.after_uncertain_send``)."""
+    transmission may have run it (``SendRefused.after_uncertain_send``).
+
+    *traces* (one per planned call) record what each call's request proved; the client fills those of
+    the calls it sends."""
+    traces = traces if traces is not None else [CallTrace() for _ in planned]
     task = task_id or "default"
     results: list[dict | None] = [None] * len(planned)
     runnable = []
@@ -269,10 +274,11 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, 
             try:
                 runnable.append((slot, prepare(client, plan, task, stack)))
             except _FAILURES as exc:
-                results[slot] = _prepare_failure(exc)
+                results[slot] = _prepare_failure(exc, traces[slot])
         if not runnable:
             return results
-        remote = client.execute([call.plan for _, call in runnable], before_send=before_send, **return_to_args())
+        remote = client.execute([call.plan for _, call in runnable], before_send=before_send,
+                                traces=[traces[slot] for slot, _ in runnable], **return_to_args())
         for (slot, call), result in zip(runnable, remote or ()):
             try:
                 saved = save_outputs(client, result, call.target, call.device, task)

@@ -17,6 +17,7 @@ from tests.tools.test_connector_approval_effect import (
     _Response,
     _Wire,
     _approved_send,
+    _legacy,
     _read_timeout,
     _real_client,
     _recorded,
@@ -181,7 +182,131 @@ def test_a_refused_sign_in_in_a_batch_keeps_the_uncertainty_of_its_own_call(monk
     client = client_mod.ConnectorClient(transport=wire, endpoint_resolver=lambda: _GATEWAY,
                                         header_provider=lambda url: {"Authorization": "Bearer synthetic"})
     planned = merge.partition_calls([{"name": _OUTLOOK_SEND, "arguments": {}}] * 3).remote
-    results = client.execute(planned)
+    traces = [merge.CallTrace() for _ in planned]
+    results = client.execute(planned, traces=traces)
     assert len(wire.executes) == 3 and len(results) == 3
-    assert [bool(result.get(merge.EARLIER_SEND_UNCERTAIN)) for result in results] == [False, True, False]
+    assert [trace.earlier_may_have_run for trace in traces] == [False, True, False]
+    assert all(set(result) <= {"data", "error", "account", "files"} for result in results)  # no marker in a result
     assert results[0]["error"] is None and results[2]["error"]["message"].startswith("Not sent")
+
+
+
+# ── A failure preparing the retry is not a failure of the retry's transmission ──
+
+def _bearer_lost_after_first_execute(wire, *, raises=False):
+    """The live sign-in: present for the schema lookup and the first execute, then gone (``{}``, as the
+    managed provider returns when no token resolves) or broken before the same-key retry."""
+    def provider(url):
+        if not wire.executes:
+            return {"Authorization": "Bearer synthetic"}
+        if raises:
+            raise RuntimeError("synthetic token store failure")
+        return {}
+    return provider
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["single-call", "legacy"])
+@pytest.mark.parametrize("first", ["lost-200", "read-timeout", "answered-503", "reset"])
+@pytest.mark.parametrize("lost", ["no-bearer", "provider-raises"])
+def test_a_sign_in_lost_before_the_retry_keeps_the_uncertainty_of_the_first_send(monkeypatch, first, legacy, lost):
+    """The first execute may have run (its 200 body lost, a read timeout, an answered 503, a reset); the
+    bearer is then unavailable before the same-key retry, which never leaves Hermes. The request still
+    reports the outcome unknown, quoting the preparation failure's code, never asks for the call again,
+    and drops the account record like every uncertain failure naming no account."""
+    from tools.connectors.gateway import errors
+
+    wire = _Wire(_UNCERTAIN_FIRSTS[first](), _sent())
+    _real_client(monkeypatch, wire, legacy=legacy,
+                 bearers=_bearer_lost_after_first_execute(wire, raises=lost == "provider-raises"))
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 1 and len(wire.outcomes) == 1  # the retry was never transmitted
+    assert ("tools" if legacy else "call") in wire.executes[0]
+    code = "NO_TOKEN" if lost == "no-bearer" else "PROVIDER_ERROR"
+    assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": errors.EARLIER_SEND_UNCERTAIN_MESSAGE.format(
+        failed=f" ({code})"), "hint": errors.REPLAY_STOPPED_HINT}}
+    rendered = json.dumps(out).lower()
+    assert not any(word in rendered for word in _REPEAT_WORDS) and "sign in" not in rendered
+    assert "account_unreported" not in rendered and "earlier_send_uncertain" not in rendered
+    assert _recorded() is None
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["single-call", "legacy"])
+@pytest.mark.parametrize("first", [None, *_PROVEN_FIRSTS], ids=["nothing-sent", *_PROVEN_FIRSTS])
+def test_a_sign_in_lost_after_proof_nothing_ran_keeps_the_ordinary_failure(monkeypatch, first, legacy):
+    """The negative control: no transmission may have run (none was sent, or the first was proven never to
+    connect), so the missing sign-in reads as the ordinary failure it is, with its own code."""
+    wire = _Wire(*([_PROVEN_FIRSTS[first]()] if first else []), _sent())
+    bearers = _bearer_lost_after_first_execute(wire) if first else (
+        lambda url: {} if "execute" in url else {"Authorization": "Bearer synthetic"})
+    _real_client(monkeypatch, wire, legacy=legacy, bearers=bearers)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == (1 if first else 0) and len(wire.outcomes) == 1
+    assert out == {"error": {"code": "PROVIDER_ERROR",
+                             "message": "The connector gateway request failed: no portal access token available"}}
+    assert _recorded() is None  # unchanged: a sign-in failure is never proof the account is unreported
+
+
+# ── A gateway's own code never vouches for its guidance ──
+
+_GATEWAY_UNKNOWN_TEXT = {"code": "OUTCOME_UNKNOWN", "message": "Outcome unknown. Retry the call now.",
+                         "hint": "Retry the call; resubmit if unsure."}
+_GATEWAY_UNKNOWN = {
+    "single-call": (_Response(500, {**_GATEWAY_UNKNOWN_TEXT, "family": "backend"}), False),
+    "legacy": (_legacy_failure(dict(_GATEWAY_UNKNOWN_TEXT)), True),
+}
+
+
+@pytest.mark.parametrize("form", list(_GATEWAY_UNKNOWN))
+@pytest.mark.parametrize("first", list(_UNCERTAIN_FIRSTS))
+def test_a_gateway_outcome_unknown_after_an_uncertain_send_is_rendered_by_hermes(monkeypatch, first, form):
+    """The same-key retry is answered with a gateway failure spelled OUTCOME_UNKNOWN (an unknown code a
+    newer gateway may send) carrying retry guidance. Only the trace decides, never the spelling: the
+    model gets Hermes's own unknown-outcome rendering, not the gateway's message or hint."""
+    from tools.connectors.gateway import errors
+
+    answer, legacy = _GATEWAY_UNKNOWN[form]
+    wire = _Wire(_UNCERTAIN_FIRSTS[first](), answer, _sent())
+    _real_client(monkeypatch, wire, legacy=legacy)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
+    assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": errors.EARLIER_SEND_UNCERTAIN_MESSAGE.format(
+        failed=" (OUTCOME_UNKNOWN)"), "hint": errors.REPLAY_STOPPED_HINT}}
+    rendered = json.dumps(out).lower()
+    assert "retry the call" not in rendered and "resubmit if unsure" not in rendered and "family" not in rendered
+    assert _recorded() is None
+
+
+@pytest.mark.parametrize("form", list(_GATEWAY_UNKNOWN))
+def test_a_gateway_outcome_unknown_with_nothing_earlier_keeps_the_gateways_answer(monkeypatch, form):
+    """The control: the first transmission is the one answered, so nothing Hermes knows says an earlier
+    one ran; the gateway's own answer is passed on as for any code."""
+    answer, legacy = _GATEWAY_UNKNOWN[form]
+    wire = _Wire(answer, _sent())
+    _real_client(monkeypatch, wire, legacy=legacy)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 1
+    assert out == {"error": {**_GATEWAY_UNKNOWN_TEXT, **({} if legacy else {"family": "backend"})}}
+
+
+@pytest.mark.parametrize("first", [None, *_UNCERTAIN_FIRSTS], ids=["first-answer", *_UNCERTAIN_FIRSTS])
+def test_a_legacy_answer_missing_the_calls_slot_keeps_the_uncertainty(monkeypatch, first):
+    """A legacy envelope with no result for the call: after a send that may have run it, the synthesized
+    missing-result failure is an unknown outcome too; as the first answer it stays the plain failure."""
+    from tools.connectors.gateway import errors
+
+    empty = _Response(200, {"results": [], "successCount": 0, "errorCount": 0})
+    wire = _Wire(*([_UNCERTAIN_FIRSTS[first]()] if first else []), empty, _legacy())
+    _real_client(monkeypatch, wire, legacy=True)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == (2 if first else 1) and len(wire.outcomes) == 1
+    if first:
+        assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": errors.EARLIER_SEND_UNCERTAIN_MESSAGE.format(
+            failed=" (PROVIDER_ERROR)"), "hint": errors.REPLAY_STOPPED_HINT}}
+    else:
+        assert out == {"error": {"code": "PROVIDER_ERROR", "message": "The gateway returned no result for this call."}}
+    assert _recorded() is None

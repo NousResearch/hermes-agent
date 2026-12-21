@@ -819,6 +819,15 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
 VOICE_TRANSCRIPT_METADATA_KEY = "voice_live_transcript"
 
 
+def without_voice_transcript(message: Any) -> Any:
+    """``message`` without its recorded spoken transcript: model-only speech that display views and
+    unrelated handoffs must not carry (a copy when it had one; anything else unchanged)."""
+    metadata = message.get("display_metadata") if isinstance(message, dict) else None
+    if not isinstance(metadata, dict) or VOICE_TRANSCRIPT_METADATA_KEY not in metadata:
+        return message
+    return {**message, "display_metadata": {k: v for k, v in metadata.items() if k != VOICE_TRANSCRIPT_METADATA_KEY}}
+
+
 def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: Optional[set[str]] = None) -> Any:
     """A row's ``content`` (or ``text``) plus what a GPT-Live delegation said aloud before it: the model
     saw that only in the row's voice note (#160155), and the row records it under

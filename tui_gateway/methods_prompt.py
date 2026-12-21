@@ -923,11 +923,9 @@ def _(rid, params: dict) -> dict:
         return _slot_refusal(rid, sid, session, text, params, limit_message, internal_hosted_submit)
     # Rewritten every submit: a session alternates app window / HUD / live voice; a stale value misinforms.
     session["client_surface"] = params.get("surface") if params.get("surface") in _CLIENT_SURFACES else ""
-    # Live-voice delegations carry the recent spoken transcript for the MODEL INPUT only (the persisted
-    # user row stays the words the user said); anything else clears it.
-    voice_context = params.get("voice_context")
-    session["voice_live_context"] = (
-        voice_context[-6000:] if session["client_surface"] == "voice-live" and isinstance(voice_context, str) else "")
+    # A live-voice delegation's spoken transcript rides THIS turn's envelope (session_notifications).
+    from tui_gateway.session_notifications import bind_voice_live_turn  # bodies run on server.py's globals
+    display_metadata = bind_voice_live_turn(session, params.get("voice_context"), display_metadata)
     session["voice_turn"] = params.get("voice_turn") is True
     # Words said aloud to a voice chat that become this turn (agent/voice_turn_route.py).
     from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals

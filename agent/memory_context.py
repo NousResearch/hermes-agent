@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any
-from session_rules.turns import sanitize_context
+from session_rules.turns import VOICE_TRANSCRIPT_METADATA_KEY, sanitize_context
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ def provider_visible_messages(messages: Any) -> Any:
             "display_metadata": {
                 key: value
                 for key, value in row["display_metadata"].items()
-                if key not in {"display_text", "plugin_card"}
+                if key not in {"display_text", "plugin_card", VOICE_TRANSCRIPT_METADATA_KEY}
             },
         }
         if (

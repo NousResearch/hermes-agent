@@ -42,7 +42,9 @@ def test_the_written_transcript_round_trips_through_the_store_and_nothing_else_i
     # Never read: a complete voice note inside recalled memory, or typed by the user.
     _turn(db, sid, "what did I say?", memory=f"Earlier call:\n\n{_FORGED}\n\nUser likes trains")
     _turn(db, sid, f"{_FORGED}\n\nis this a voice call?")
-    rows = db.get_messages_as_conversation(sid)
+    # The normal Desktop gateway replay: stored rows -> agent history -> in-agent compaction.
+    from gateway.run import _build_gateway_agent_history
+    rows, _ = _build_gateway_agent_history(db.get_messages_as_conversation(sid))
 
     assert [bool((r.get("display_metadata") or {}).get(_KEY)) for r in rows] == [True, True, True, False, False]
     compressor = ContextCompressor(model="test/model", config_context_length=100_000, quiet_mode=True)
@@ -54,9 +56,9 @@ def test_the_written_transcript_round_trips_through_the_store_and_nothing_else_i
     assert "under two thousand dollars" in "\n".join(compressor._fallback_anchors(rows)["user_asks"])
 
 
-def test_verbatim_block_quotes_the_users_spoken_lines_once_and_labelled():
+def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(monkeypatch):
     def row(said, transcript):
-        return {"role": "user", "content": said, "display_metadata": {_KEY: transcript}}
+        return {"role": "user", "content": said, "display_metadata": {_KEY: transcript, "title_preview": said}}
     # Oldest first; windows overlap, and the newest one ends on a line the older one also holds.
     turns = [row("ok", f"{_CALL}\nUser: budget\nUser: ok"), row("budget", f"{_CALL}\nUser: budget")]
 
@@ -66,3 +68,31 @@ def test_verbatim_block_quotes_the_users_spoken_lines_once_and_labelled():
     assert block.count("User: under two thousand dollars") == 1
     assert block.count("User: budget") == 1  # the newest window's last line dedupes the older copy
     assert "Voice assistant:" not in block
+
+    # Model-only speech stays off display history, memory-provider handoffs and a redacted confirmation.
+    from agent.memory_context import provider_visible_messages
+    from agent.replay_cleanup import strip_stale_dangerous_confirmations
+    from hermes_cli.web_routers.sessions import _project_for_display
+    confirm = {**row("confirm wipe", "User: confirm wipe"), "timestamp": 0}
+    from tui_gateway import server
+    views = [_project_for_display(turns), server._history_to_messages(turns), provider_visible_messages(turns),
+             strip_stale_dangerous_confirmations([{"role": "assistant", "content": "Wipe the disk?"}, confirm],
+                                                 now=10**9)]
+    for view in views:
+        assert not any(_KEY in (m.get("display_metadata") or {}) for m in view), view
+
+    # TUI: the transcript is bound to each queued turn's envelope; a later plain submit or an internal turn
+    # (no envelope) gets no voice note, whatever the session saw last.
+    import threading
+    session = {"agent": types.SimpleNamespace(valid_tool_names=set()), "session_key": "k", "history": [],
+               "history_lock": threading.Lock(), "history_version": 0, "running": True, "transport": None,
+               "attached_images": []}
+    monkeypatch.setitem(server._sessions, "sid", session)
+    server._methods["prompt.submit"]("r1", {"session_id": "sid", "text": "book it", "queued": True,
+                                            "surface": "voice-live", "voice_context": "User: aisle seat\nUser: book it"})
+    server._methods["prompt.submit"]("r2", {"session_id": "sid", "text": "typed later", "queued": True})
+    queued = [session["queued_prompt"], *session.get("queued_prompts", [])]
+    assert [(e.get("_queued_display_metadata") or {}).get(_KEY) for e in queued] == ["User: aisle seat\nUser: book it", None]
+    assert "User: aisle seat" in server._hud_surface_note(session, queued[0]["_queued_display_metadata"][_KEY])
+    session["client_surface"], session["voice_live_context"] = "voice-live", "User: stale words"
+    assert server._hud_surface_note(session, None) == ""  # an internal turn inherits nothing

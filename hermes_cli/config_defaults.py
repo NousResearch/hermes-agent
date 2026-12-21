@@ -1381,8 +1381,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
             }
         },
     },
-    # Skills — external skill directories shared across tools/agents. Paths are expanded (~, ${VAR})
-    # and resolved; read-only — creation goes to ~/.hermes/skills/ unless create_dir redirects it.
+    # Skills — external skill directories shared across tools/agents; paths are expanded (~, ${VAR}) and resolved.
+    # Not read-only: existing skills are edited in place. New ones go to ~/.hermes/skills/ or create_dir.
     "skills": {
         "external_dirs": [],   # e.g. ["~/.agents/skills", "/shared/team-skills"]
         "index_desc_limit": 60,  # skill-index description chars (60..1024); wider routes better, costs tokens

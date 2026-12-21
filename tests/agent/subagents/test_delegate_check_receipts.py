@@ -53,6 +53,12 @@ def test_the_parent_receives_the_childs_own_check_results_through_the_result_ent
     batch = [{**entry, "task_index": 0}, sibling, isolated]
     mark_shared_workspace(batch)
     assert [r["current"] for r in batch[0]["checks"]["runs"]] == [False]
+    # So did one that only wrote through execute_code, and one that timed out (nobody knows what it changed).
+    for other in ({"task_index": 1, "status": "completed", "checks": build_receipts(_transcript(("execute_code", {}, {"status": "success"})))},
+                  {"task_index": 1, "status": "timeout", "summary": None}):
+        pair = [{"task_index": 0, "status": "completed", "checks": build_receipts(_transcript(GREEN))}, other]
+        mark_shared_workspace(pair)
+        assert [r["current"] for r in pair[0]["checks"]["runs"]] == [False], other
     assert [r["current"] for r in isolated["checks"]["runs"]] == [True]  # its own worktree: untouched by siblings
     assert "STALE (another subagent in this batch changed files in the same workspace)" in _format_async_delegation(
         {"delegation_id": "d1", "is_batch": True, "goals": ["a", "b", "c"], "results": batch})

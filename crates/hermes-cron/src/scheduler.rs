@@ -45,7 +45,20 @@ pub const MAX_CRON_PROMPT_BYTES: usize = 8192;
 /// Maximum byte length of a sanitized cron run summary.
 pub const MAX_CRON_SUMMARY_BYTES: usize = 4096;
 
+/// Maximum byte length of a cron run summary before redaction.
+///
+/// Larger executor output is truncated at a UTF-8 character boundary before
+/// redaction so multi-megabyte summaries cannot exhaust CPU or memory.
+pub const MAX_CRON_SUMMARY_PRE_REDACT_BYTES: usize = 64 * 1024;
+
+/// Upper bound for the scheduler poll interval (24 hours).
+pub const MAX_POLL_INTERVAL: Duration = Duration::from_hours(24);
+
+/// Upper bound for a single job execution timeout (24 hours).
+pub const MAX_JOB_TIMEOUT: Duration = Duration::from_hours(24);
+
 const MIN_JOB_TIMEOUT: Duration = Duration::from_secs(1);
+const MIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const INITIAL_TICK_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_TICK_BACKOFF: Duration = Duration::from_secs(60);
 const CANCEL_SETTLE_GRACE: Duration = Duration::from_millis(200);
@@ -115,6 +128,11 @@ pub struct CronScheduler {
     semaphore: Arc<Semaphore>,
     create_lock: Arc<Mutex<()>>,
     in_flight_jobs: Arc<Mutex<HashSet<String>>>,
+    /// Serializes `delete_job` with the post-execution critical section in
+    /// `execute_and_record` (final job-existence check, run persistence, and
+    /// delivery enqueue) so a delete can never interleave between recording
+    /// a run and enqueuing its outbound delivery.
+    delivery_delete_lock: Arc<Mutex<()>>,
     max_concurrency: usize,
     missed_run_policy: MissedRunPolicy,
     job_timeout: Duration,
@@ -162,6 +180,7 @@ impl CronScheduler {
             semaphore: Arc::new(Semaphore::new(max_concurrency)),
             create_lock: Arc::new(Mutex::new(())),
             in_flight_jobs: Arc::new(Mutex::new(HashSet::new())),
+            delivery_delete_lock: Arc::new(Mutex::new(())),
             max_concurrency,
             missed_run_policy,
             job_timeout: DEFAULT_JOB_TIMEOUT,
@@ -179,9 +198,10 @@ impl CronScheduler {
         self
     }
 
-    /// Override the per-job execution timeout (clamped to at least 1 second).
+    /// Override the per-job execution timeout (clamped to between one second
+    /// and [`MAX_JOB_TIMEOUT`]).
     pub fn with_job_timeout(mut self, timeout: Duration) -> Self {
-        self.job_timeout = timeout.max(MIN_JOB_TIMEOUT);
+        self.job_timeout = timeout.clamp(MIN_JOB_TIMEOUT, MAX_JOB_TIMEOUT);
         self
     }
 
@@ -277,6 +297,11 @@ impl CronScheduler {
             ));
         }
         if let Some(target) = target.as_deref() {
+            if target.trim().is_empty() {
+                return Err(HermesError::Validation(
+                    "cron job target must not be empty".to_owned(),
+                ));
+            }
             if target.len() > MAX_CRON_TARGET_BYTES {
                 return Err(HermesError::Validation(format!(
                     "cron job target exceeds maximum length of {MAX_CRON_TARGET_BYTES} bytes"
@@ -352,7 +377,17 @@ impl CronScheduler {
     }
 
     /// Delete a job, returning whether it existed.
+    ///
+    /// Deletion is serialized against the post-execution record-and-deliver
+    /// critical section in `execute_and_record` through `delivery_delete_lock`:
+    /// a delete either commits before that section starts (the in-flight
+    /// completion then observes the missing job and skips both run
+    /// persistence and the delivery enqueue) or waits until the run is
+    /// recorded and its delivery enqueued. The lock is held only around the
+    /// fast synchronous store delete and never together with `create_lock`
+    /// or `in_flight_jobs`.
     pub fn delete_job(&self, id: &str) -> HermesResult<bool> {
+        let _delete_guard = lock_mutex(&self.delivery_delete_lock);
         self.store.delete_cron_job(id)
     }
 
@@ -479,6 +514,7 @@ impl CronScheduler {
 
     fn claim_lease_secs(&self) -> u64 {
         self.job_timeout
+            .min(MAX_JOB_TIMEOUT)
             .as_secs()
             .saturating_add(60)
             .max(hermes_storage::store::DEFAULT_CRON_LEASE_SECS)
@@ -714,12 +750,14 @@ impl CronScheduler {
         now: OffsetDateTime,
         executor: &dyn JobExecutor,
     ) -> HermesResult<CronRunRecord> {
+        // Acquire the in-flight guard before fetching the job so a concurrent
+        // run or delete cannot interleave between the lookup and the claim.
+        let in_flight = InFlightJobGuard::try_acquire(&self.in_flight_jobs, id)
+            .ok_or_else(|| HermesError::Conflict(format!("cron job '{id}' is already running")))?;
         let lookup_id = id.to_owned();
         let job = run_blocking_store(&self.store, move |store| store.get_cron_job(&lookup_id))
             .await?
             .ok_or_else(|| HermesError::NotFound(format!("cron job '{id}'")))?;
-        let in_flight = InFlightJobGuard::try_acquire(&self.in_flight_jobs, id)
-            .ok_or_else(|| HermesError::Conflict(format!("cron job '{id}' is already running")))?;
         let permit = self.semaphore.acquire().await.map_err(|error| {
             HermesError::Cancelled(format!(
                 "cron execution semaphore closed unexpectedly: {error}"
@@ -755,15 +793,21 @@ impl CronScheduler {
     /// so slow executions never block subsequent ticks or shutdown. Transient
     /// storage/tick errors are logged and retried with exponential backoff
     /// (1 s to 60 s, reset on success) instead of terminating the loop.
+    /// `poll_interval` must be non-zero; it is clamped to between 10
+    /// milliseconds and [`MAX_POLL_INTERVAL`] so poll sleeps can never
+    /// overflow or silently halt the loop.
     pub async fn run_loop(
         self: Arc<Self>,
         executor: Arc<dyn JobExecutor>,
         poll_interval: Duration,
         shutdown: watch::Receiver<bool>,
     ) -> HermesResult<()> {
+        if poll_interval.is_zero() {
+            return Err(SchedulerConfigError::ZeroPollInterval.into_hermes());
+        }
         self.run_loop_with_backoff(
             executor,
-            poll_interval,
+            clamp_poll_interval(poll_interval),
             shutdown,
             INITIAL_TICK_BACKOFF,
             MAX_TICK_BACKOFF,
@@ -784,6 +828,7 @@ impl CronScheduler {
         if poll_interval.is_zero() {
             return Err(SchedulerConfigError::ZeroPollInterval.into_hermes());
         }
+        let poll_interval = clamp_poll_interval(poll_interval);
         if *shutdown.borrow() || shutdown.has_changed().is_err() {
             return Ok(());
         }
@@ -792,7 +837,7 @@ impl CronScheduler {
         let mut backoff = base_backoff;
         let mut has_error_backoff = false;
         let mut deferred = false;
-        let mut next_poll = Some(tokio::time::Instant::now());
+        let mut next_poll = tokio::time::Instant::now();
         let mut running_jobs = JoinSet::new();
 
         tracing::info!(
@@ -803,15 +848,15 @@ impl CronScheduler {
         );
 
         loop {
-            let sleep = sleep_until_optional(next_poll);
+            let sleep = tokio::time::sleep_until(next_poll);
             tokio::pin!(sleep);
             tokio::select! {
                 biased;
                 () = wait_for_shutdown(&mut shutdown) => break,
                 completed = running_jobs.join_next(), if !running_jobs.is_empty() => {
-                    log_completed_job(completed);
+                    log_completed_job(completed, self.secrets.as_ref());
                     if deferred && !has_error_backoff {
-                        next_poll = Some(tokio::time::Instant::now());
+                        next_poll = tokio::time::Instant::now();
                     }
                 }
                 () = &mut sleep => {
@@ -828,15 +873,16 @@ impl CronScheduler {
                                     "cron tick dispatched"
                                 );
                             }
-                            next_poll = tokio::time::Instant::now().checked_add(poll_interval);
+                            next_poll = poll_deadline(poll_interval);
                         }
                         Err(error) => {
+                            let detail = redact_log_text(&error.to_string(), self.secrets.as_ref());
                             tracing::warn!(
-                                %error,
+                                error = %detail,
                                 backoff_ms = %backoff.as_millis(),
                                 "cron scheduler tick failed; backing off"
                             );
-                            next_poll = tokio::time::Instant::now().checked_add(backoff);
+                            next_poll = poll_deadline(backoff);
                             has_error_backoff = true;
                             backoff = backoff
                                 .checked_mul(2)
@@ -848,7 +894,7 @@ impl CronScheduler {
             }
         }
 
-        drain_running_jobs(&mut running_jobs, drain_grace).await;
+        drain_running_jobs(&mut running_jobs, drain_grace, self.secrets.as_ref()).await;
         tracing::info!("cron scheduler stopped");
         Ok(())
     }
@@ -875,7 +921,7 @@ impl CronScheduler {
         let summary = self.sanitize_summary(raw_summary);
         tracing::warn!(
             job_id = %job.id,
-            job_name = %job.name,
+            job_name = %redact_log_text(&job.name, self.secrets.as_ref()),
             reason = %summary,
             "cron job has an unusable stored schedule"
         );
@@ -907,19 +953,20 @@ impl CronScheduler {
         executor: &dyn JobExecutor,
         shutdown: Option<watch::Receiver<bool>>,
     ) -> HermesResult<Option<CronRunRecord>> {
+        let secrets = self.secrets.as_ref();
         let started = serde_json::json!({
             "event": "cron_run_started",
             "job_id": &job.id,
-            "job_name": &job.name,
+            "job_name": redact_log_text(&job.name, secrets),
             "platform": &job.platform,
-            "target": &job.target,
+            "target": job.target.as_deref().map(|target| redact_log_text(target, secrets)),
             "started_at": format_time(now),
         });
         tracing::info!(event = %started, "cron job dispatch started");
 
         let dispatch_job = duplicate_job(&job);
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        let job_timeout = self.job_timeout;
+        let job_timeout = self.job_timeout.min(MAX_JOB_TIMEOUT);
         let run_start = tokio::time::Instant::now();
         let (ok, raw_summary) = {
             let mut exec_future = executor.execute_with_cancel(dispatch_job, cancel_rx);
@@ -971,12 +1018,45 @@ impl CronScheduler {
             summary,
         };
         let to_store = duplicate_run(&run);
-        let recorded_id = run_blocking_store(&self.store, move |store| match claim_generation {
-            Some(generation) => store.complete_scheduled_cron_run(&to_store, generation),
-            None => store.record_cron_run(&to_store).map(Some),
+        let liveness_job_id = job.id.clone();
+        let delivery_queue = self.delivery_queue.clone();
+        let delivery_delete_lock = Arc::clone(&self.delivery_delete_lock);
+        let recorded = run_blocking_store(&self.store, move |store| {
+            // Delete-serialized critical section: `delete_job` holds the same
+            // lock around `delete_cron_job`, so a concurrent delete either
+            // commits before this section (the checks below observe the
+            // missing job and skip both run persistence and the delivery
+            // enqueue) or waits until the run is recorded and its delivery
+            // enqueued — it can never interleave between the two. The guard
+            // spans only fast synchronous store/queue calls and is never
+            // held across an await, and neither `in_flight_jobs` nor
+            // `create_lock` is ever acquired while it is held.
+            let _delete_guard = lock_mutex(&delivery_delete_lock);
+            let run_id = match claim_generation {
+                Some(generation) => store.complete_scheduled_cron_run(&to_store, generation)?,
+                // Manual runs have no claim generation, so verify the job still
+                // exists before recording a run or enqueueing a delivery; a job
+                // deleted mid-execution must not produce a stray post-delete run.
+                None => {
+                    if store.get_cron_job(&liveness_job_id)?.is_some() {
+                        Some(store.record_cron_run(&to_store)?)
+                    } else {
+                        None
+                    }
+                }
+            };
+            let Some(run_id) = run_id else {
+                return Ok(PostExecutionOutcome::Skipped);
+            };
+            let mut delivered_run = duplicate_run(&to_store);
+            delivered_run.id = run_id;
+            let delivery = delivery_queue.as_ref().and_then(|queue| {
+                build_run_delivery(&job, &delivered_run).map(|item| queue.enqueue(item))
+            });
+            Ok(PostExecutionOutcome::Persisted { run_id, delivery })
         })
         .await?;
-        let Some(run_id) = recorded_id else {
+        let PostExecutionOutcome::Persisted { run_id, delivery } = recorded else {
             tracing::info!(
                 job_id = %run.job_id,
                 status = %run.status,
@@ -985,8 +1065,24 @@ impl CronScheduler {
             return Ok(None);
         };
         run.id = run_id;
-        if let Some(queue) = self.delivery_queue.as_ref() {
-            enqueue_run_delivery(Arc::clone(queue), &job, &run).await;
+        match delivery {
+            Some(Ok(true)) => tracing::debug!(
+                job_id = %run.job_id,
+                run_id = %run.id,
+                "cron run delivery enqueued"
+            ),
+            Some(Ok(false)) => tracing::debug!(
+                job_id = %run.job_id,
+                run_id = %run.id,
+                "cron run delivery already queued"
+            ),
+            Some(Err(error)) => tracing::warn!(
+                job_id = %run.job_id,
+                run_id = %run.id,
+                error = %redact_log_text(&error.to_string(), secrets),
+                "cron run delivery enqueue failed"
+            ),
+            None => {}
         }
 
         let finished = serde_json::json!({
@@ -1011,6 +1107,20 @@ struct ReadyJob {
 enum ClaimOutcome {
     Claimed(i64),
     Done(Option<CronRunRecord>),
+}
+
+/// Outcome of the delete-serialized post-execution critical section.
+enum PostExecutionOutcome {
+    /// The job was deleted, paused, or superseded while in flight, so
+    /// neither a run nor a delivery was recorded.
+    Skipped,
+    /// The run was persisted with `run_id`; `delivery` holds the enqueue
+    /// outcome when the job was eligible for an outbound delivery and
+    /// `None` otherwise.
+    Persisted {
+        run_id: i64,
+        delivery: Option<HermesResult<bool>>,
+    },
 }
 
 struct DueScan {
@@ -1066,32 +1176,29 @@ where
         })?
 }
 
-/// Enqueue one durable delivery for a completed run without failing the run.
+/// Build one durable delivery for a completed run, or `None` when the job
+/// has no non-empty `platform` and `target` pair.
 ///
-/// Delivery is skipped for jobs without a non-empty `platform` and `target`.
-/// Enqueue runs on the blocking pool (it performs file I/O under a
-/// process-local lock) and any failure is logged with [`tracing::warn!`]
-/// without payload content, never failing the recorded run. The
-/// `replay_marker` is deterministic (`cron:{job_id}:{run_id}`) so replays
-/// deduplicate on the queue.
-async fn enqueue_run_delivery(queue: Arc<DeliveryQueue>, job: &CronJobRecord, run: &CronRunRecord) {
+/// The `replay_marker` is deterministic (`cron:{job_id}:{run_id}`) so replays
+/// deduplicate on the queue. The item is enqueued inside the blocking
+/// record-and-deliver critical section in `execute_and_record` (it performs
+/// file I/O under a process-local queue lock); enqueue failures are logged
+/// with `secrets`-redacted errors and never fail the recorded run.
+fn build_run_delivery(job: &CronJobRecord, run: &CronRunRecord) -> Option<DeliveryItem> {
     let platform = job.platform.trim();
     if platform.is_empty() {
-        return;
+        return None;
     }
-    let Some(target) = job
+    let target = job
         .target
         .as_deref()
         .map(str::trim)
-        .filter(|target| !target.is_empty())
-    else {
-        return;
-    };
+        .filter(|target| !target.is_empty())?;
     let created_at_epoch_secs = run
         .finished_at
         .unwrap_or_else(OffsetDateTime::now_utc)
         .unix_timestamp();
-    let item = DeliveryItem::new_run_delivery(
+    Some(DeliveryItem::new_run_delivery(
         job.id.clone(),
         run.id.to_string(),
         platform.to_owned(),
@@ -1099,32 +1206,7 @@ async fn enqueue_run_delivery(queue: Arc<DeliveryQueue>, job: &CronJobRecord, ru
         run.summary.clone(),
         format!("cron:{}:{}", job.id, run.id),
         created_at_epoch_secs,
-    );
-    let enqueued = tokio::task::spawn_blocking(move || queue.enqueue(item)).await;
-    match enqueued {
-        Ok(Ok(true)) => tracing::debug!(
-            job_id = %job.id,
-            run_id = %run.id,
-            "cron run delivery enqueued"
-        ),
-        Ok(Ok(false)) => tracing::debug!(
-            job_id = %job.id,
-            run_id = %run.id,
-            "cron run delivery already queued"
-        ),
-        Ok(Err(error)) => tracing::warn!(
-            job_id = %job.id,
-            run_id = %run.id,
-            error = %error,
-            "cron run delivery enqueue failed"
-        ),
-        Err(error) => tracing::warn!(
-            job_id = %job.id,
-            run_id = %run.id,
-            error = %error,
-            "cron run delivery enqueue task failed"
-        ),
-    }
+    ))
 }
 
 /// Maximum late-only start spread for a cron occurrence (one hour).
@@ -1297,7 +1379,8 @@ fn format_time(value: OffsetDateTime) -> String {
 }
 
 fn sanitize_summary(raw: &str, secrets: Option<&SecretScope>) -> String {
-    let redacted = Redactor::redact_text(raw, secrets);
+    let bounded = truncate_char_boundary(raw, MAX_CRON_SUMMARY_PRE_REDACT_BYTES);
+    let redacted = Redactor::redact_text(bounded, secrets);
     let mut cleaned = String::with_capacity(redacted.len().min(MAX_CRON_SUMMARY_BYTES));
     for ch in redacted.chars() {
         let mapped = match ch {
@@ -1313,6 +1396,31 @@ fn sanitize_summary(raw: &str, secrets: Option<&SecretScope>) -> String {
     cleaned
 }
 
+/// Truncate `value` to at most `max_bytes` without splitting a UTF-8 character.
+fn truncate_char_boundary(value: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(value.len());
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
+/// Redact `text` for structured tracing fields and strip ASCII control
+/// characters (`\r`, `\n`, tabs, and other non-printables) so secrets never
+/// reach logs and log-injection payloads cannot forge additional log lines.
+fn redact_log_text(text: &str, secrets: Option<&SecretScope>) -> String {
+    let redacted = Redactor::redact_text(text, secrets);
+    let mut cleaned = String::with_capacity(redacted.len());
+    for ch in redacted.chars() {
+        match ch {
+            '\r' | '\n' | '\t' => cleaned.push(' '),
+            ch if ch.is_control() => {}
+            ch => cleaned.push(ch),
+        }
+    }
+    cleaned
+}
+
 #[derive(Default)]
 struct DispatchOutcome {
     started: usize,
@@ -1320,10 +1428,19 @@ struct DispatchOutcome {
     deferred: bool,
 }
 
-fn log_completed_job(completed: Option<Result<HermesResult<Option<CronRunRecord>>, JoinError>>) {
+fn log_completed_job(
+    completed: Option<Result<HermesResult<Option<CronRunRecord>>, JoinError>>,
+    secrets: Option<&SecretScope>,
+) {
     match completed {
-        Some(Err(error)) => tracing::warn!(%error, "cron job task panicked"),
-        Some(Ok(Err(error))) => tracing::warn!(%error, "cron job failed while persisting outcome"),
+        Some(Err(error)) => tracing::warn!(
+            error = %redact_log_text(&error.to_string(), secrets),
+            "cron job task panicked"
+        ),
+        Some(Ok(Err(error))) => tracing::warn!(
+            error = %redact_log_text(&error.to_string(), secrets),
+            "cron job failed while persisting outcome"
+        ),
         Some(Ok(Ok(_))) | None => {}
     }
 }
@@ -1331,6 +1448,7 @@ fn log_completed_job(completed: Option<Result<HermesResult<Option<CronRunRecord>
 async fn drain_running_jobs(
     running_jobs: &mut JoinSet<HermesResult<Option<CronRunRecord>>>,
     drain_grace: Duration,
+    secrets: Option<&SecretScope>,
 ) {
     if running_jobs.is_empty() {
         return;
@@ -1344,7 +1462,7 @@ async fn drain_running_jobs(
             None => Some(running_jobs.join_next().await),
         };
         match next {
-            Some(completed @ Some(_)) => log_completed_job(completed),
+            Some(completed @ Some(_)) => log_completed_job(completed, secrets),
             Some(None) => break,
             None => {
                 tracing::warn!(
@@ -1366,11 +1484,22 @@ fn shutdown_requested(shutdown: Option<&watch::Receiver<bool>>) -> bool {
     shutdown.is_some_and(|receiver| *receiver.borrow() || receiver.has_changed().is_err())
 }
 
-async fn sleep_until_optional(deadline: Option<tokio::time::Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
-    }
+/// Clamp a scheduler poll interval into `MIN_POLL_INTERVAL..=MAX_POLL_INTERVAL`
+/// so poll sleeps can never overflow or silently halt the loop.
+fn clamp_poll_interval(poll_interval: Duration) -> Duration {
+    poll_interval.clamp(MIN_POLL_INTERVAL, MAX_POLL_INTERVAL)
+}
+
+/// Compute the next poll deadline for `wait` without ever yielding `None`.
+///
+/// A `checked_add` overflow (only possible with a near-`Duration::MAX` wait,
+/// which callers clamp anyway) falls back to one second in the future so the
+/// poll loop can never silently halt on `std::future::pending()`.
+fn poll_deadline(wait: Duration) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    now.checked_add(wait)
+        .or_else(|| now.checked_add(Duration::from_secs(1)))
+        .unwrap_or(now)
 }
 
 async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
@@ -2746,6 +2875,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn redact_log_text_redacts_job_name_secrets_and_control_characters() {
+        let directory = tempdir().unwrap();
+        let mut secrets = SecretScope::load(&directory.path().join(".env"), false).unwrap();
+        let secret = concat!("job-", "name-secret-token-77");
+        secrets.set("JOB_NAME_SECRET", secret).unwrap();
+
+        // A job name routed through the unusable-schedule tracing path must
+        // never leak its secret or forge extra log lines.
+        let raw_name = format!("invoice\r\n{secret}\treport\x1bfinal");
+        let redacted = redact_log_text(&raw_name, Some(&secrets));
+
+        assert!(!redacted.contains(secret));
+        assert!(redacted.contains("[REDACTED]"));
+        assert!(!redacted.contains('\r'));
+        assert!(!redacted.contains('\n'));
+        assert!(!redacted.chars().any(char::is_control));
+    }
+
     #[tokio::test]
     async fn queued_job_going_stale_while_waiting_for_permit_is_skipped() {
         let (scheduler, store) = test_scheduler(1, MissedRunPolicy::Skip);
@@ -2926,5 +3074,239 @@ mod tests {
         assert_eq!(store.list_cron_runs(&job.id, 10).unwrap().len(), 1);
         let updated = store.get_cron_job(&job.id).unwrap().unwrap();
         assert_eq!(updated.last_status.as_deref(), Some("success"));
+    }
+
+    #[test]
+    fn with_job_timeout_clamps_duration_max_and_keeps_lease_bounded() {
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let scheduler = CronScheduler::new(store, 1, MissedRunPolicy::RunOnce)
+            .unwrap()
+            .with_job_timeout(Duration::MAX);
+        assert_eq!(scheduler.job_timeout(), MAX_JOB_TIMEOUT);
+        let lease_secs = scheduler.claim_lease_secs();
+        assert_ne!(lease_secs, u64::MAX);
+        assert!(lease_secs <= MAX_JOB_TIMEOUT.as_secs() + 60);
+    }
+
+    #[test]
+    fn clamp_poll_interval_clamps_duration_max_and_zero() {
+        assert_eq!(clamp_poll_interval(Duration::MAX), MAX_POLL_INTERVAL);
+        assert_eq!(clamp_poll_interval(Duration::ZERO), MIN_POLL_INTERVAL);
+        assert_eq!(
+            clamp_poll_interval(Duration::from_millis(5)),
+            MIN_POLL_INTERVAL
+        );
+    }
+
+    #[test]
+    fn sanitize_summary_bounds_oversized_input_and_redacts_secrets() {
+        let token = concat!("sk-", "0123456789abcdef");
+        let mut raw = String::from("leaked ");
+        raw.push_str(token);
+        raw.push_str(&"x".repeat(256 * 1024));
+        raw.push(' ');
+        raw.push_str(token);
+        assert!(raw.len() > MAX_CRON_SUMMARY_PRE_REDACT_BYTES);
+
+        let sanitized = sanitize_summary(&raw, None);
+
+        assert!(sanitized.len() <= MAX_CRON_SUMMARY_BYTES);
+        assert!(!sanitized.contains(token));
+        assert!(sanitized.contains("[REDACTED]"));
+        assert!(!sanitized.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn create_job_rejects_whitespace_only_target() {
+        let (scheduler, _store) = test_scheduler(2, MissedRunPolicy::RunOnce);
+        for target in ["", "   ", " \t\r\n "] {
+            assert!(
+                matches!(
+                    scheduler.create_job(
+                        "ok",
+                        "* * * * *",
+                        "work",
+                        "test",
+                        Some(target.to_owned())
+                    ),
+                    Err(HermesError::Validation(message))
+                        if message.contains("target must not be empty")
+                ),
+                "expected whitespace-only target rejection for {target:?}"
+            );
+        }
+        assert!(
+            scheduler
+                .create_job("ok", "* * * * *", "work", "test", Some("sess-1".to_owned()))
+                .is_ok()
+        );
+        assert!(
+            scheduler
+                .create_job("ok", "* * * * *", "work", "test", None)
+                .is_ok()
+        );
+        assert_eq!(scheduler.list_jobs().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn run_job_now_on_missing_job_returns_not_found_and_releases_guard() {
+        let (scheduler, _store) = test_scheduler(1, MissedRunPolicy::RunOnce);
+        // The in-flight guard is acquired before the store lookup, so a missing
+        // job must release it cleanly instead of stranding a phantom entry that
+        // would turn a retry into a Conflict.
+        for _ in 0..2 {
+            let error = scheduler
+                .run_job_now("missing", OffsetDateTime::now_utc(), &success_executor())
+                .await
+                .unwrap_err();
+            assert!(matches!(error, HermesError::NotFound(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn run_job_now_deleted_mid_execution_records_no_stray_run_or_delivery() {
+        let directory = tempdir().unwrap();
+        let queue = Arc::new(DeliveryQueue::open(directory.path()).unwrap());
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let scheduler = Arc::new(
+            CronScheduler::new(store.clone(), 1, MissedRunPolicy::RunOnce)
+                .unwrap()
+                .with_delivery_queue(Arc::clone(&queue)),
+        );
+        let now = utc(2026, 12, 12, 10, 0);
+        let mut job = create_job(&scheduler, "vanishing", "* * * * *");
+        job.target = Some("sess-1".to_owned());
+        store.upsert_cron_job(&job).unwrap();
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let executor = {
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            move |_job: CronJobRecord| -> JobFuture<'static> {
+                let started = Arc::clone(&started);
+                let release = Arc::clone(&release);
+                Box::pin(async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(JobDispatchResult {
+                        ok: true,
+                        summary: "stray".to_owned(),
+                    })
+                })
+            }
+        };
+
+        let handle = tokio::spawn({
+            let scheduler = Arc::clone(&scheduler);
+            let id = job.id.clone();
+            async move { scheduler.run_job_now(&id, now, &executor).await }
+        });
+        timeout(Duration::from_secs(1), started.notified())
+            .await
+            .unwrap();
+        assert!(scheduler.delete_job(&job.id).unwrap());
+        release.notify_one();
+        let result = timeout(Duration::from_secs(1), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(result, Err(HermesError::NotFound(_))));
+        assert!(store.list_cron_runs(&job.id, 10).unwrap().is_empty());
+        assert_eq!(queue.status().unwrap().pending, 0);
+    }
+
+    #[tokio::test]
+    async fn deleting_an_in_flight_scheduled_job_records_no_run_or_delivery() {
+        let directory = tempdir().unwrap();
+        let queue = Arc::new(DeliveryQueue::open(directory.path()).unwrap());
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let scheduler = Arc::new(
+            CronScheduler::new(store.clone(), 1, MissedRunPolicy::RunOnce)
+                .unwrap()
+                .with_delivery_queue(Arc::clone(&queue)),
+        );
+        let now = utc(2026, 12, 12, 10, 0);
+        let mut job = create_job(&scheduler, "vanishing-scheduled", "* * * * *");
+        job.target = Some("sess-1".to_owned());
+        store.upsert_cron_job(&job).unwrap();
+        mark_due(&store, &job.id, now);
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let executor = {
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            move |_job: CronJobRecord| -> JobFuture<'static> {
+                let started = Arc::clone(&started);
+                let release = Arc::clone(&release);
+                Box::pin(async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(JobDispatchResult {
+                        ok: true,
+                        summary: "stray post-delete summary".to_owned(),
+                    })
+                })
+            }
+        };
+
+        let tick = tokio::spawn({
+            let scheduler = Arc::clone(&scheduler);
+            async move { scheduler.tick_once(now, &executor).await }
+        });
+        timeout(Duration::from_secs(1), started.notified())
+            .await
+            .unwrap();
+        // The delete commits while the executor is still in flight — before
+        // the delete-serialized record-and-deliver critical section starts —
+        // so that section must observe the missing job and skip both run
+        // persistence and the delivery enqueue.
+        assert!(scheduler.delete_job(&job.id).unwrap());
+        release.notify_one();
+        let runs = timeout(Duration::from_secs(1), tick)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(runs.is_empty());
+        assert!(store.list_cron_runs(&job.id, 10).unwrap().is_empty());
+        assert_eq!(queue.status().unwrap().pending, 0);
+        assert!(store.get_cron_job(&job.id).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_job_waits_for_the_record_and_delivery_critical_section() {
+        let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
+        let job = create_job(&scheduler, "serialized-delete", "* * * * *");
+
+        // Model an in-flight `execute_and_record` critical section by holding
+        // the lock it takes across run persistence and delivery enqueue; the
+        // holder runs on the blocking pool so the async runtime never blocks.
+        let lock = Arc::clone(&scheduler.delivery_delete_lock);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = tokio::task::spawn_blocking(move || {
+            let _guard = lock_mutex(&lock);
+            held_tx.send(()).expect("critical-section holder signal");
+            release_rx.recv().expect("critical-section holder release");
+        });
+        held_rx.recv().unwrap();
+
+        let deleter = tokio::task::spawn_blocking({
+            let scheduler = Arc::clone(&scheduler);
+            let id = job.id.clone();
+            move || scheduler.delete_job(&id)
+        });
+        // The delete is blocked on the same lock the record+delivery section
+        // holds, so a job can never be cascaded away between a run being
+        // recorded and its delivery being enqueued.
+        sleep(Duration::from_millis(100)).await;
+        assert!(!deleter.is_finished());
+
+        release_tx.send(()).unwrap();
+        holder.await.unwrap();
+        assert!(deleter.await.unwrap().unwrap());
+        assert!(store.get_cron_job(&job.id).unwrap().is_none());
     }
 }

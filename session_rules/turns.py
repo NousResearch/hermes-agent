@@ -814,6 +814,22 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
     return handoff, candidate
 
 
+def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: Optional[set[str]] = None) -> Any:
+    """A row's ``content`` (or ``text``) plus what a GPT-Live delegation said aloud before it, which
+    lives only in the user row's ``api_content`` note (#160155). With ``quoted_lines`` (the verbatim
+    block): only the user's own spoken lines not already quoted, since delegation windows overlap."""
+    text = msg.get("content") if text is None else text
+    if msg.get("role") != "user" or not isinstance(text, str):
+        return text
+    from speech.voice.live_policy import voice_live_transcript
+    spoken = voice_live_transcript(msg.get("api_content")).splitlines()
+    if quoted_lines is not None:
+        spoken = [line for line in spoken if line.startswith("User:") and line not in quoted_lines]
+        quoted_lines.update(spoken)
+    head = "[Spoken in the live voice call before this message (transcript, newest last):\n"
+    return f"{text}\n{head}" + "\n".join(spoken) + "]" if spoken else text
+
+
 def user_originated_turn_view(message: Any) -> Optional[dict[str, Any]]:
     """Return the live human-authored projection of a user row, if any."""
     return split_user_originated_turn(message)[1]

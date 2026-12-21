@@ -354,8 +354,10 @@ cases the newer account record is kept. Hermes never sends an automatic fallback
 form an earlier gateway needs, or the tool's literal name after the usual one was not found) while
 an earlier request's outcome is unknown, even when the account did not change: the fallback is a new
 request the gateway cannot match to the first, so it could repeat the action. The result is
-`OUTCOME_UNKNOWN` then too. A redirect from the gateway is not followed, so it cannot
-resend the call past that check; a redirect counts as an answer even when its body never arrives.
+`OUTCOME_UNKNOWN` then too. The same applies when the retry itself fails (an expired connection,
+another error, or a refused sign-in): the result is `OUTCOME_UNKNOWN`, and it keeps only what repairs
+the connection (the reconnect link or card), never an instruction to send the call again. A redirect
+from the gateway is not followed, so it cannot resend the call past that check; a redirect counts as an answer even when its body never arrives.
 Attachments staged before that check may already be in the gateway's file storage.
 This checks Hermes's own record, not the app: a change Hermes has not been told about, or one made
 after the call is sent, is not caught.

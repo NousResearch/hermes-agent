@@ -5,11 +5,13 @@ Per-tool execute failures are result entries, not exceptions; connection links a
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Mapping, Optional
 
 from tools.connectors.turn import CARD, LINK, SIDE
 
 __all__ = [
+    "EARLIER_SEND_UNCERTAIN_MESSAGE",
     "FALLBACK_WITHHELD_MESSAGE",
     "REPLAY_STOPPED_CODE",
     "REPLAY_STOPPED_HINT",
@@ -25,6 +27,7 @@ __all__ = [
     "proven_unanswered",
     "refuse_fresh_request",
     "render_connection_required",
+    "uncertain_outcome",
 ]
 
 
@@ -45,6 +48,8 @@ class ToolGatewayError(RuntimeError):
         self.status = status
         self.request_id = request_id
         self.retryable = retryable
+        # Set by the client when an earlier transmission of the failed request may have run the call.
+        self.earlier_send_uncertain = False
 
 
 class GatewayAuthError(ToolGatewayError):
@@ -101,6 +106,11 @@ REPLAY_STOPPED_HINT = (
 FALLBACK_WITHHELD_MESSAGE = (
     "STOPPED: Hermes did not send its automatic fallback request, because an earlier attempt was already "
     "sent and its outcome is unknown: the action may have completed. Do NOT retry or resubmit it.")
+# A request that failed after an earlier transmission of it may have run the call.
+EARLIER_SEND_UNCERTAIN_MESSAGE = (
+    "STOPPED: an earlier attempt of this call was already sent and its outcome is unknown: the action may "
+    "have completed. Hermes's automatic retry of it then failed{failed}, which does not show whether the "
+    "earlier attempt ran. Do NOT retry or resubmit it.")
 
 
 def refuse_fresh_request(guard: Optional[Callable[[], Optional[str]]], *, earlier_may_have_run: bool) -> None:
@@ -246,3 +256,42 @@ def _default_message(code: str, connector: Optional[str]) -> str:
     if code == "CONNECTION_EXPIRED":
         return f"{app} connection for this account has expired and must be reconnected."
     return f"{app} is not connected for this account."
+
+
+# Connection repair after an uncertain send: the link or card, never an invitation to rerun the call.
+_UNCERTAIN_LINK_HINTS = {
+    "CONNECTION_REQUIRED": "This app is not connected. Show the user the connect_url to connect it.",
+    "CONNECTION_EXPIRED": "The connection expired. Show the user the connect_url to reconnect.",
+}
+_UNCERTAIN_REPAIR_NOTE = "Reconnecting does not show whether the earlier attempt ran."
+# Only a plain code is quoted from the failed answer; its message and hint may invite a resubmission.
+_QUOTABLE_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+_REPAIR_KEYS = ("connect_url", "connection_id")
+
+
+def uncertain_outcome(error: Mapping[str, Any], *, surface: str = LINK) -> dict[str, Any]:
+    """The one model-facing shape of a failed call an earlier transmission of whose request may have
+    run it, whatever the failure (returned or raised, single-call or legacy, link or not): the outcome
+    is unknown, and nothing in it asks for the call again. The failure's message, hint, details and
+    retry flags are dropped, since a "retry the call" was written for a request that never ran; only
+    its plain code is quoted. A connection failure keeps what repairs the connection (the connector,
+    account, and link or card) with a repair hint that does not invite a rerun."""
+    code = str(error.get("code") or "")
+    failed = f" ({code})" if _QUOTABLE_CODE.fullmatch(code) else ""
+    payload: dict[str, Any] = {"code": REPLAY_STOPPED_CODE, "message": EARLIER_SEND_UNCERTAIN_MESSAGE.format(failed=failed)}
+    connector = error.get("connector")
+    if isinstance(connector, str) and connector:
+        payload["connector"] = connector
+    hint = REPLAY_STOPPED_HINT
+    if code in _HINTS:
+        payload.update({key: error[key] for key in _REPAIR_KEYS if isinstance(error.get(key), str) and error[key]})
+        if surface != LINK:
+            payload.pop("connect_url", None)
+        if surface == CARD:
+            payload["connect_card_available"] = True
+        repair = _HINTS[code][surface] if surface != LINK else (
+            _UNCERTAIN_LINK_HINTS[code] if "connect_url" in payload else None)
+        if repair:
+            hint = f"{repair} {_UNCERTAIN_REPAIR_NOTE} {REPLAY_STOPPED_HINT}"
+    payload["hint"] = hint
+    return payload

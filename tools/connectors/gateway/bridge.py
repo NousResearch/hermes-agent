@@ -25,6 +25,7 @@ from tools.connectors.gateway.merge import (
     REFUSED_SEND,
     UNANSWERED_SEND,
     fill_remote_failure,
+    settle_uncertain,
     splice_remote_results,
 )
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
@@ -157,7 +158,9 @@ def run_remote(
 
     The literal retry is a fresh-key request, so a miss whose request may already have run the call
     (an earlier transmission was cut off or answered 5xx) gets none (:func:`refuse_fresh_request`); it
-    reports the outcome as unknown instead. Only a retry a plain miss licensed starts fresh evidence."""
+    reports the outcome as unknown instead. Only a retry a plain miss licensed starts fresh evidence.
+    Every other failure such a request ends with, returned or raised, leaves through
+    :func:`~tools.connectors.gateway.merge.settle_uncertain`, which never asks for the call again."""
     try:
         available = (availability or connectors_available)()
     except Exception:
@@ -192,9 +195,7 @@ def run_remote(
             retry = [planned[slot] for slot in retried]
             for slot, entry in zip(retried, _execute(connect, retry, task_id, dispatch_id, before_send)):
                 entries[slot] = _after_miss(entries[slot], entry)
-    for entry in entries:
-        entry.pop(EARLIER_SEND_UNCERTAIN, None)
-    return entries
+    return [settle_uncertain(entry) for entry in entries]
 
 
 def _after_miss(miss: dict[str, Any], retry: dict[str, Any]) -> dict[str, Any]:
@@ -234,9 +235,12 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
         entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
         # Only a request no attempt of which got an HTTP response says nothing about the account; an
         # auth refusal or any answered error stays an unknown-account result.
-        if proven_unanswered(exc):
-            for entry in entries:
+        for entry in entries:
+            if proven_unanswered(exc):
                 entry[ACCOUNT_UNREPORTED] = UNANSWERED_SEND
+            if exc.earlier_send_uncertain:  # the same evidence and code a returned failure carries
+                entry[EARLIER_SEND_UNCERTAIN] = True
+                entry["error"]["code"] = exc.code
         return entries
     except Exception:
         logger.exception("Connector execute for dispatch %s failed unexpectedly", dispatch_id)

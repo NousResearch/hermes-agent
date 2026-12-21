@@ -1879,16 +1879,23 @@
 
 /* ── Notification tray QR code ───────────────────────────────────────────────────────────────── */
 
+/* The code's own white tile: the quiet zone a phone camera needs. It is the card's one white
+   surface in both modes, so the code never sits on a tinted panel. */
 :root[data-shell='portal'] .discovery-tray-qr-frame {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  padding: 0.25rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
+  padding: 0.75rem;
+  border-radius: var(--portal-radius-tray-qr);
   background-color: var(--portal-raw-pure-white);
+}
+
+/* On a light card the white tile needs an edge of its own, or it reads as a hole in the card; on
+   dark the white itself is the edge. A ring, not a border: nothing about the tile reflows per mode. */
+:root[data-shell='portal']:not(.dark) .discovery-tray-qr-frame {
+  box-shadow: 0 0 0 1px var(--portal-raw-ink-8);
 }
 
 :root[data-shell='portal'] .discovery-tray-qr-image {
@@ -1904,16 +1911,14 @@
   background-color: color-mix(in srgb, var(--portal-raw-black) 8%, transparent);
 }
 
+/* The tile, and — for a caller that has one — its caption beside it. No frame around the pair: the
+   white square is the only thing the eye has to land on. */
 :root[data-shell='portal'] .discovery-tray-card-qr {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
   margin-block-start: 0.5rem;
-  padding: 0.625rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
-  background-color: var(--portal-surface-elevated);
 }
 
 :root[data-shell='portal'] .discovery-tray-card-qr-caption {

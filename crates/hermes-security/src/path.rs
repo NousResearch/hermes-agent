@@ -33,6 +33,8 @@ use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::sync::Arc;
 
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+use rustix::fs::linkat;
 #[cfg(unix)]
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType as RustixFileType, Mode, OFlags, fchmod, fstat, fsync, mkdirat,
@@ -49,6 +51,16 @@ use crate::SecurityViolation;
 
 /// Maximum directory nesting depth visited by [`PathPolicy::walk_files_read`].
 const MAX_WALK_DEPTH: usize = 256;
+
+/// Maximum number of entries accepted from one directory during a walk.
+const MAX_WALK_DIR_ENTRIES: usize = 65_536;
+
+/// Maximum cumulative number of entries accepted during one walk.
+const MAX_WALK_TOTAL_ENTRIES: usize = 262_144;
+
+/// Maximum number of path components accepted for one confined path.
+#[cfg(unix)]
+const MAX_PATH_COMPONENTS: usize = 256;
 
 /// Maximum attempts when creating a unique sibling temporary file.
 const TEMP_FILE_MAX_ATTEMPTS: usize = 16;
@@ -405,16 +417,23 @@ impl PathPolicy {
         fchmod(dir_fd, Mode::from_raw_mode(0o700)).map_err(std::io::Error::from)
     }
 
-    /// Open or create `path` as a mode-0700 directory without following its leaf.
+    /// Open or create `path` as a mode-0700 directory without following any
+    /// symbolic link in its parent chain or at its leaf.
     ///
     /// Trailing separators are stripped before splitting the parent and leaf so a
-    /// symlink cannot hide behind a trailing slash. Missing parent directories are
-    /// created, and permission changes apply only to the returned descriptor.
+    /// symlink cannot hide behind a trailing slash. The filesystem root `/` is
+    /// rejected outright. Parent components are walked one step at a time from `/`
+    /// (absolute paths) or the current directory (relative paths) with
+    /// `openat(..., O_DIRECTORY | O_NOFOLLOW)`, creating missing components with
+    /// `mkdirat(..., 0o700)` and re-opening on an `EEXIST` race. The final leaf is
+    /// opened or created with mode `0o700`, tightened with `fchmod(0o700)`, and
+    /// verified to carry no group or other permission bits.
     ///
     /// # Errors
     ///
-    /// Returns an error if `path` is empty or has a non-normal leaf, a symbolic
-    /// link or non-directory is encountered, or any filesystem operation fails.
+    /// Returns an error if `path` is empty, names `/`, has a non-normal leaf or a
+    /// `..` parent component, traverses a symbolic link, is not a directory, or
+    /// any filesystem operation fails.
     #[cfg(unix)]
     pub fn open_or_create_private_dir(path: &Path) -> std::io::Result<OwnedFd> {
         let bytes = path.as_os_str().as_bytes();
@@ -432,79 +451,93 @@ impl PathPolicy {
                 ),
             )
         };
-        if cleaned.as_os_str().is_empty() {
+        if cleaned.as_os_str().is_empty() || cleaned == Path::new("/") {
             return Err(invalid_path());
         }
 
-        let (parent, leaf) = if cleaned == Path::new("/") {
-            (Path::new("/"), ".")
-        } else {
-            let raw = cleaned.as_os_str().as_bytes();
-            let leaf_start = raw
-                .iter()
-                .rposition(|byte| *byte == b'/')
-                .map_or(0, |index| index + 1);
-            let raw_leaf = &raw[leaf_start..];
-            if raw_leaf.is_empty()
-                || raw_leaf == b"."
-                || raw_leaf == b".."
-                || !matches!(cleaned.components().next_back(), Some(Component::Normal(_)))
-            {
-                return Err(invalid_path());
-            }
-            let Some(leaf) = OsStr::from_bytes(raw_leaf).to_str() else {
-                return Err(invalid_path());
-            };
-            let parent = match cleaned.parent() {
-                Some(parent) if !parent.as_os_str().is_empty() => parent,
-                _ => Path::new("."),
-            };
-            (parent, leaf)
+        let raw = cleaned.as_os_str().as_bytes();
+        let leaf_start = raw
+            .iter()
+            .rposition(|byte| *byte == b'/')
+            .map_or(0, |index| index + 1);
+        let raw_leaf = &raw[leaf_start..];
+        if raw_leaf.is_empty()
+            || raw_leaf == b"."
+            || raw_leaf == b".."
+            || !matches!(cleaned.components().next_back(), Some(Component::Normal(_)))
+        {
+            return Err(invalid_path());
+        }
+        let Some(leaf) = OsStr::from_bytes(raw_leaf).to_str() else {
+            return Err(invalid_path());
+        };
+        validate_at_file_name(leaf, "private directory leaf")?;
+        let parent = match cleaned.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
         };
 
-        let parent_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let parent_fd = match openat(CWD, parent, parent_flags, Mode::empty()) {
-            Ok(fd) => fd,
-            Err(Errno::NOENT) => {
-                std::fs::create_dir_all(parent)?;
-                openat(CWD, parent, parent_flags, Mode::empty()).map_err(std::io::Error::from)?
-            }
-            Err(error) => return Err(std::io::Error::from(error)),
-        };
         let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let open_leaf = || {
-            openat(&parent_fd, leaf, dir_flags, Mode::empty()).map_err(|error| {
-                let is_symlink = match error {
-                    Errno::LOOP => true,
-                    Errno::NOTDIR => {
-                        statat(&parent_fd, leaf, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
-                            RustixFileType::from_raw_mode(stat.st_mode) == RustixFileType::Symlink
-                        })
+        let anchor = if cleaned.is_absolute() {
+            Path::new("/")
+        } else {
+            Path::new(".")
+        };
+        let mut ancestor_fd =
+            openat(CWD, anchor, dir_flags, Mode::empty()).map_err(std::io::Error::from)?;
+        let mut parent_components = 0_usize;
+        for component in parent.components() {
+            match component {
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(name) => {
+                    parent_components += 1;
+                    if parent_components > MAX_PATH_COMPONENTS {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!(
+                                "private directory path '{}' exceeds the maximum parent depth of {MAX_PATH_COMPONENTS}",
+                                path.display()
+                            ),
+                        ));
                     }
-                    _ => false,
-                };
-                if is_symlink {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("private directory leaf '{leaf}' is a symlink"),
-                    )
-                } else {
-                    std::io::Error::from(error)
+                    ancestor_fd =
+                        open_or_create_private_parent_at(ancestor_fd.as_fd(), name, path)?;
                 }
-            })
+                Component::ParentDir | Component::Prefix(_) => return Err(invalid_path()),
+            }
+        }
+
+        let parent_fd = ancestor_fd.as_fd();
+        let leaf_name = OsStr::new(leaf);
+        let open_leaf = || {
+            openat(parent_fd, leaf_name, dir_flags, Mode::empty())
+                .map_err(|error| private_dir_component_error(parent_fd, leaf_name, path, error))
         };
         let dir_fd = match open_leaf() {
             Ok(fd) => fd,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match Self::mkdir_private_at(&parent_fd, leaf) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(error),
+                match mkdirat(parent_fd, leaf_name, Mode::from_raw_mode(0o700)) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(error) => {
+                        return Err(private_dir_component_error(
+                            parent_fd, leaf_name, path, error,
+                        ));
+                    }
                 }
                 open_leaf()?
             }
             Err(error) => return Err(error),
         };
+        let stat = fstat(dir_fd.as_fd()).map_err(std::io::Error::from)?;
+        if RustixFileType::from_raw_mode(stat.st_mode) != RustixFileType::Directory {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotADirectory,
+                format!(
+                    "private directory leaf '{}' is not a directory",
+                    path.display()
+                ),
+            ));
+        }
         fchmod(dir_fd.as_fd(), Mode::from_raw_mode(0o700)).map_err(std::io::Error::from)?;
         let stat = fstat(dir_fd.as_fd()).map_err(std::io::Error::from)?;
         if stat.st_mode & 0o077 != 0 {
@@ -723,6 +756,12 @@ impl PathPolicy {
             file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
+            let _ = inspect_write_target_at(
+                dir_fd.as_fd(),
+                OsStr::new(file_name),
+                Path::new(file_name),
+            )
+            .map_err(io_error_from_hermes)?;
             renameat(dir_fd, &temp_name, dir_fd, file_name).map_err(std::io::Error::from)?;
             fsync(dir_fd).map_err(std::io::Error::from)
         })();
@@ -816,7 +855,9 @@ impl PathPolicy {
     /// Rename one directory entry beneath `parent_fd` without replacing `new_name`.
     ///
     /// Linux and macOS use `RENAME_NOREPLACE` as one atomic operation. Other Unix
-    /// targets first require a no-follow target lookup to return `ENOENT`.
+    /// targets publish regular files with an atomic `linkat` (failing with
+    /// `AlreadyExists` when the target exists) followed by `unlinkat` of the old
+    /// name.
     ///
     /// # Errors
     ///
@@ -1246,6 +1287,7 @@ impl PathPolicy {
                 ))
                 .into());
             }
+            let mut total_entries = 0_usize;
             let mut stack: Vec<(PathBuf, usize)> = vec![(start.clone(), 0)];
             while let Some((dir, depth)) = stack.pop() {
                 let read_dir = match std::fs::read_dir(&dir) {
@@ -1255,8 +1297,13 @@ impl PathPolicy {
                         continue;
                     }
                 };
-                let mut entries: Vec<std::fs::DirEntry> = read_dir.filter_map(Result::ok).collect();
-                entries.sort_by_key(std::fs::DirEntry::file_name);
+                let entries = collect_walk_directory_entries(
+                    read_dir,
+                    &dir,
+                    &mut total_entries,
+                    MAX_WALK_DIR_ENTRIES,
+                    MAX_WALK_TOTAL_ENTRIES,
+                )?;
                 for entry in entries.into_iter().rev() {
                     let name = entry.file_name();
                     let child = entry.path();
@@ -1301,11 +1348,33 @@ impl PathPolicy {
         V: FnMut(&Path, File) -> HermesResult<ControlFlow<()>>,
     {
         let start_resolved = self.root.join(&start_rel);
-        let mut frames = vec![WalkFrame::new(start_dir, start_rel, &start_resolved)];
+        let mut total_entries = 0_usize;
+        let mut frames = vec![WalkFrame::new(
+            start_dir,
+            start_rel,
+            &start_resolved,
+            &mut total_entries,
+        )?];
         while let Some(frame) = frames.last_mut() {
-            let Some((name, entry_type)) = frame.entries.pop() else {
+            let Some((name, raw_entry_type)) = frame.entries.pop() else {
                 frames.pop();
                 continue;
+            };
+            let child_rel = frame.rel.join(&name);
+            let entry_type = if raw_entry_type == RustixFileType::Unknown {
+                match statat(frame.dir.as_fd(), &name, AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(stat) => RustixFileType::from_raw_mode(stat.st_mode),
+                    Err(error) => {
+                        tracing::warn!(
+                            path = %child_rel.display(),
+                            %error,
+                            "skipping search entry with unreadable metadata"
+                        );
+                        continue;
+                    }
+                }
+            } else {
+                raw_entry_type
             };
             if matches!(
                 entry_type,
@@ -1317,10 +1386,10 @@ impl PathPolicy {
             ) {
                 continue;
             }
-            if entry_type == RustixFileType::Directory && skip_dir(&name) {
+            let skip_dir_checked = entry_type == RustixFileType::Directory;
+            if skip_dir_checked && skip_dir(&name) {
                 continue;
             }
-            let child_rel = frame.rel.join(&name);
             let fd = match openat(
                 frame.dir.as_fd(),
                 &name,
@@ -1353,7 +1422,10 @@ impl PathPolicy {
                 if visit(&child_rel, file)?.is_break() {
                     break;
                 }
-            } else if meta.is_dir() && !skip_dir(&name) {
+            } else if meta.is_dir() {
+                if !skip_dir_checked && skip_dir(&name) {
+                    continue;
+                }
                 if frames.len() >= MAX_WALK_DEPTH {
                     tracing::warn!(
                         path = %child_rel.display(),
@@ -1363,11 +1435,13 @@ impl PathPolicy {
                     continue;
                 }
                 let child_resolved = self.root.join(&child_rel);
-                frames.push(WalkFrame::new(
+                let next_frame = WalkFrame::new(
                     OwnedFd::from(file),
                     child_rel,
                     &child_resolved,
-                ));
+                    &mut total_entries,
+                )?;
+                frames.push(next_frame);
             }
         }
         Ok(())
@@ -1420,6 +1494,9 @@ impl PathPolicy {
             match component {
                 Component::CurDir => {}
                 Component::Normal(part) => {
+                    if steps.len() >= MAX_PATH_COMPONENTS || depth >= MAX_PATH_COMPONENTS {
+                        return Err(path_depth_error(label, path));
+                    }
                     steps.push(WalkStep::Normal(part.to_os_string()));
                     depth += 1;
                 }
@@ -1439,6 +1516,9 @@ impl PathPolicy {
                         ))
                         .into());
                     };
+                    if steps.len() >= MAX_PATH_COMPONENTS {
+                        return Err(path_depth_error(label, path));
+                    }
                     depth = next_depth;
                     steps.push(WalkStep::Parent);
                 }
@@ -1474,6 +1554,9 @@ impl PathPolicy {
                     return Ok((stack, Some(name.clone())));
                 }
                 WalkStep::Normal(name) => {
+                    if stack.len() >= MAX_PATH_COMPONENTS {
+                        return Err(path_depth_error(label, original));
+                    }
                     let parent_fd = stack
                         .last()
                         .map_or_else(|| self.root_dir.as_fd(), |(_, fd)| fd.as_fd());
@@ -1529,6 +1612,9 @@ impl PathPolicy {
                 ))
                 .into());
             };
+            if stack.len() >= MAX_PATH_COMPONENTS {
+                return Err(path_depth_error(label, path));
+            }
             let parent_fd = stack
                 .last()
                 .map_or_else(|| self.root_dir.as_fd(), |(_, fd)| fd.as_fd());
@@ -1574,6 +1660,26 @@ fn validate_at_file_name(name: &str, label: &str) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
+fn path_depth_error(label: &str, path: &Path) -> HermesError {
+    SecurityViolation::PathEscape(format!(
+        "{label} '{}' exceeds the maximum path depth of {MAX_PATH_COMPONENTS} components",
+        path.display()
+    ))
+    .into()
+}
+
+/// Rename `old_name` to `new_name` beneath `parent_fd` without replacing an
+/// existing target.
+///
+/// Linux and macOS use `renameat2(..., RENAME_NOREPLACE)` (`renameat_with`) as
+/// one atomic operation. Other Unix targets use a `linkat` followed by
+/// `unlinkat`: `linkat` fails with `AlreadyExists` when `new_name` exists, so
+/// the fallback provides exclusive creation for regular files without
+/// overwriting an existing entry. If the process crashes between the two
+/// calls, both names may remain as hard links to the same inode; crash recovery
+/// must remove the leftover old name instead of assuming atomic rename
+/// semantics.
+#[cfg(unix)]
 fn rename_noreplace_os_at(
     parent_fd: BorrowedFd<'_>,
     old_name: &OsStr,
@@ -1592,17 +1698,16 @@ fn rename_noreplace_os_at(
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        match statat(parent_fd, new_name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(_) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "rename target already exists",
-                ));
-            }
-            Err(Errno::NOENT) => {}
-            Err(err) => return Err(std::io::Error::from(err)),
+        // Exclusive hard-link publication for regular files: `linkat` reports
+        // EEXIST instead of replacing `new_name`. A crash before `unlinkat`
+        // leaves both names pointing at the same inode (see the doc comment).
+        linkat(parent_fd, old_name, parent_fd, new_name, AtFlags::empty())
+            .map_err(rename_noreplace_error)?;
+        if let Err(error) = unlinkat(parent_fd, old_name, AtFlags::empty()) {
+            let _ = unlinkat(parent_fd, new_name, AtFlags::empty());
+            return Err(std::io::Error::from(error));
         }
-        renameat(parent_fd, old_name, parent_fd, new_name).map_err(rename_noreplace_error)
+        Ok(())
     }
 }
 
@@ -1782,6 +1887,60 @@ fn relative_from_stack(stack: &[(OsString, OwnedFd)], tail: Option<&OsStr>) -> P
     out
 }
 
+/// Reserve one walk entry against per-directory and cumulative budgets.
+///
+/// Returns a security error before the caller pushes or sorts the entry when
+/// either budget would be exceeded.
+fn reserve_walk_entry(
+    directory: &Path,
+    directory_entries: usize,
+    total_entries: &mut usize,
+    max_dir_entries: usize,
+    max_total_entries: usize,
+) -> HermesResult<()> {
+    if directory_entries >= max_dir_entries {
+        return Err(SecurityViolation::PathEscape(format!(
+            "directory '{}' exceeds the maximum of {max_dir_entries} entries during walk",
+            directory.display()
+        ))
+        .into());
+    }
+    if *total_entries >= max_total_entries {
+        return Err(SecurityViolation::PathEscape(format!(
+            "directory walk exceeds the maximum of {max_total_entries} total entries"
+        ))
+        .into());
+    }
+    *total_entries = total_entries.saturating_add(1);
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn collect_walk_directory_entries(
+    read_dir: std::fs::ReadDir,
+    directory: &Path,
+    total_entries: &mut usize,
+    max_dir_entries: usize,
+    max_total_entries: usize,
+) -> HermesResult<Vec<std::fs::DirEntry>> {
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        reserve_walk_entry(
+            directory,
+            entries.len(),
+            total_entries,
+            max_dir_entries,
+            max_total_entries,
+        )?;
+        entries.push(entry);
+    }
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    Ok(entries)
+}
+
 #[cfg(unix)]
 struct WalkFrame {
     dir: OwnedFd,
@@ -1791,7 +1950,30 @@ struct WalkFrame {
 
 #[cfg(unix)]
 impl WalkFrame {
-    fn new(dir: OwnedFd, rel: PathBuf, resolved: &Path) -> Self {
+    fn new(
+        dir: OwnedFd,
+        rel: PathBuf,
+        resolved: &Path,
+        total_entries: &mut usize,
+    ) -> HermesResult<Self> {
+        Self::new_with_limits(
+            dir,
+            rel,
+            resolved,
+            total_entries,
+            MAX_WALK_DIR_ENTRIES,
+            MAX_WALK_TOTAL_ENTRIES,
+        )
+    }
+
+    fn new_with_limits(
+        dir: OwnedFd,
+        rel: PathBuf,
+        resolved: &Path,
+        total_entries: &mut usize,
+        max_dir_entries: usize,
+        max_total_entries: usize,
+    ) -> HermesResult<Self> {
         let mut entries = Vec::new();
         match Dir::read_from(dir.as_fd()) {
             Ok(mut reader) => {
@@ -1802,6 +1984,13 @@ impl WalkFrame {
                             if bytes == b"." || bytes == b".." {
                                 continue;
                             }
+                            reserve_walk_entry(
+                                resolved,
+                                entries.len(),
+                                total_entries,
+                                max_dir_entries,
+                                max_total_entries,
+                            )?;
                             entries
                                 .push((OsStr::from_bytes(bytes).to_os_string(), entry.file_type()));
                         }
@@ -1825,7 +2014,7 @@ impl WalkFrame {
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         entries.reverse();
-        Self { dir, rel, entries }
+        Ok(Self { dir, rel, entries })
     }
 }
 
@@ -1854,6 +2043,105 @@ fn open_or_create_dir_at(
     }
     openat(parent_fd, name, dir_flags, Mode::empty())
         .map_err(|err| classify_open_error(parent_fd, name, step_path, label, err))
+}
+
+#[cfg(unix)]
+fn open_or_create_private_parent_at(
+    parent_fd: BorrowedFd<'_>,
+    name: &OsStr,
+    display_path: &Path,
+) -> std::io::Result<OwnedFd> {
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut created = false;
+    let fd = match openat(parent_fd, name, dir_flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => {
+            match mkdirat(parent_fd, name, Mode::from_raw_mode(0o700)) {
+                Ok(()) => created = true,
+                Err(Errno::EXIST) => {}
+                Err(error) => {
+                    return Err(private_dir_component_error(
+                        parent_fd,
+                        name,
+                        display_path,
+                        error,
+                    ));
+                }
+            }
+            match openat(parent_fd, name, dir_flags, Mode::empty()) {
+                Ok(fd) => fd,
+                Err(error) => {
+                    return Err(private_dir_component_error(
+                        parent_fd,
+                        name,
+                        display_path,
+                        error,
+                    ));
+                }
+            }
+        }
+        Err(error) => {
+            return Err(private_dir_component_error(
+                parent_fd,
+                name,
+                display_path,
+                error,
+            ));
+        }
+    };
+    let stat = fstat(fd.as_fd()).map_err(std::io::Error::from)?;
+    if RustixFileType::from_raw_mode(stat.st_mode) != RustixFileType::Directory {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            format!(
+                "private directory parent '{}' is not a directory",
+                display_path.display()
+            ),
+        ));
+    }
+    if created && stat.st_mode & 0o077 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "private directory parent '{}' retains group or other permissions",
+                display_path.display()
+            ),
+        ));
+    }
+    Ok(fd)
+}
+
+#[cfg(unix)]
+fn private_dir_component_error(
+    parent_fd: BorrowedFd<'_>,
+    name: &OsStr,
+    display_path: &Path,
+    error: Errno,
+) -> std::io::Error {
+    let is_symlink = match error {
+        Errno::LOOP => true,
+        Errno::NOTDIR => is_symlink_at(parent_fd, name),
+        _ => false,
+    };
+    if is_symlink {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "private directory path '{}' traverses or names a symlink",
+                display_path.display()
+            ),
+        )
+    } else if error == Errno::NOTDIR {
+        std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            format!(
+                "private directory path '{}' traverses a non-directory component",
+                display_path.display()
+            ),
+        )
+    } else {
+        std::io::Error::from(error)
+    }
 }
 
 #[cfg(unix)]
@@ -1911,6 +2199,17 @@ fn inspect_write_target_at(
         }
         Err(Errno::NOENT) => Ok(None),
         Err(err) => Err(std::io::Error::from(err).into()),
+    }
+}
+
+#[cfg(unix)]
+fn io_error_from_hermes(error: HermesError) -> std::io::Error {
+    match error {
+        HermesError::Io(error) => error,
+        HermesError::Security(message) => {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+        }
+        other => std::io::Error::other(other.to_string()),
     }
 }
 
@@ -2131,5 +2430,351 @@ mod tests {
             .unwrap_or_else(|error| panic!("rename to absent target: {error}"));
         assert!(!source.exists());
         assert!(directory.path().join("renamed").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_or_create_private_dir_rejects_root_and_invalid_paths() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root_mode_before = std::fs::metadata("/")
+            .unwrap_or_else(|error| panic!("stat filesystem root: {error}"))
+            .permissions()
+            .mode()
+            & 0o777;
+        for invalid in [
+            Path::new("/"),
+            Path::new("//"),
+            Path::new(""),
+            Path::new("."),
+            Path::new(".."),
+        ] {
+            let error = PathPolicy::open_or_create_private_dir(invalid)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "accepted invalid private directory path {}",
+                        invalid.display()
+                    )
+                });
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "unexpected error kind for {}: {error}",
+                invalid.display()
+            );
+        }
+        let root_mode_after = std::fs::metadata("/")
+            .unwrap_or_else(|error| panic!("stat filesystem root: {error}"))
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            root_mode_before, root_mode_after,
+            "open_or_create_private_dir modified the filesystem root permissions"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_or_create_private_dir_creates_nested_private_directories() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("create temporary directory: {error}"));
+        let target = directory.path().join("nested/deep/private");
+        let dir_fd = PathPolicy::open_or_create_private_dir(&target)
+            .unwrap_or_else(|error| panic!("create nested private directory: {error}"));
+        let stat = fstat(dir_fd.as_fd())
+            .unwrap_or_else(|error| panic!("stat private directory descriptor: {error}"));
+        assert_eq!(
+            RustixFileType::from_raw_mode(stat.st_mode),
+            RustixFileType::Directory
+        );
+        assert_eq!(stat.st_mode & 0o777, 0o700);
+
+        for created in [
+            directory.path().join("nested"),
+            directory.path().join("nested/deep"),
+            target.clone(),
+        ] {
+            let mode = std::fs::metadata(&created)
+                .unwrap_or_else(|error| panic!("stat {}: {error}", created.display()))
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700, "{}", created.display());
+        }
+
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|error| panic!("loosen private directory: {error}"));
+        let tightened = PathPolicy::open_or_create_private_dir(&target)
+            .unwrap_or_else(|error| panic!("re-open private directory: {error}"));
+        let stat = fstat(tightened.as_fd())
+            .unwrap_or_else(|error| panic!("stat re-opened private directory: {error}"));
+        assert_eq!(stat.st_mode & 0o777, 0o700);
+
+        let outside = directory.path().join("outside");
+        std::fs::create_dir(&outside)
+            .unwrap_or_else(|error| panic!("create outside directory: {error}"));
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|error| panic!("set outside directory mode: {error}"));
+        let linked_leaf = directory.path().join("linked-leaf");
+        symlink(&outside, &linked_leaf)
+            .unwrap_or_else(|error| panic!("create symlink leaf: {error}"));
+        let error = PathPolicy::open_or_create_private_dir(&linked_leaf)
+            .err()
+            .unwrap_or_else(|| panic!("accepted a symlinked private directory leaf"));
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        let outside_mode = std::fs::metadata(&outside)
+            .unwrap_or_else(|error| panic!("stat outside directory: {error}"))
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(outside_mode, 0o755, "symlink leaf target was modified");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_or_create_private_dir_refuses_symlinked_parent_ancestors() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("create temporary directory: {error}"));
+        let real_parent = directory.path().join("real");
+        std::fs::create_dir(&real_parent)
+            .unwrap_or_else(|error| panic!("create real parent: {error}"));
+        let linked_parent = directory.path().join("linked");
+        symlink(&real_parent, &linked_parent)
+            .unwrap_or_else(|error| panic!("create symlinked parent: {error}"));
+
+        let target = linked_parent.join("private");
+        let error = PathPolicy::open_or_create_private_dir(&target)
+            .err()
+            .unwrap_or_else(|| panic!("accepted a symlinked parent ancestor"));
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(
+            !real_parent.join("private").exists(),
+            "private directory was created through the symlinked ancestor"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_read_refuses_paths_deeper_than_max_components() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("create temporary directory: {error}"));
+        let policy = PathPolicy::new(directory.path())
+            .unwrap_or_else(|error| panic!("create path policy: {error}"));
+
+        let mut too_deep = PathBuf::new();
+        for index in 0..=MAX_PATH_COMPONENTS {
+            too_deep.push(format!("d{index}"));
+        }
+        let error = policy.open_read(&too_deep).err().unwrap_or_else(|| {
+            panic!("accepted path deeper than {MAX_PATH_COMPONENTS} components")
+        });
+        match error {
+            HermesError::Security(message) => {
+                assert!(
+                    message.contains("maximum path depth"),
+                    "unexpected message: {message}"
+                );
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        let mut repeated = PathBuf::new();
+        for index in 0..=(MAX_PATH_COMPONENTS / 2) {
+            repeated.push(format!("d{index}"));
+            repeated.push(Path::new(".."));
+        }
+        let error = policy
+            .open_read(&repeated)
+            .err()
+            .unwrap_or_else(|| panic!("accepted an overlong traversal path"));
+        match error {
+            HermesError::Security(message) => {
+                assert!(
+                    message.contains("maximum path depth"),
+                    "unexpected message: {message}"
+                );
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_in_dir_refuses_non_regular_targets() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("create temporary directory: {error}"));
+        let dir_fd = openat(
+            CWD,
+            directory.path(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap_or_else(|error| panic!("open temporary directory: {error}"));
+
+        let outside = directory.path().join("outside.txt");
+        std::fs::write(&outside, b"preserve outside contents")
+            .unwrap_or_else(|error| panic!("write outside file: {error}"));
+        let link = directory.path().join("victim.txt");
+        symlink(&outside, &link).unwrap_or_else(|error| panic!("create symlink target: {error}"));
+
+        let error = PathPolicy::write_atomic_in_dir(&dir_fd, "victim.txt", b"replacement bytes")
+            .err()
+            .unwrap_or_else(|| panic!("atomic write accepted a symlink target"));
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            std::fs::read(&outside)
+                .unwrap_or_else(|error| panic!("read outside file: {error}"))
+                .as_slice(),
+            b"preserve outside contents".as_slice()
+        );
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap_or_else(|error| panic!("stat symlink target: {error}"))
+                .file_type()
+                .is_symlink()
+        );
+
+        std::fs::create_dir(directory.path().join("folder"))
+            .unwrap_or_else(|error| panic!("create non-regular target: {error}"));
+        let error = PathPolicy::write_atomic_in_dir(&dir_fd, "folder", b"replacement bytes")
+            .err()
+            .unwrap_or_else(|| panic!("atomic write accepted a non-regular target"));
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+
+        PathPolicy::write_atomic_in_dir(&dir_fd, "regular.txt", b"fresh contents")
+            .unwrap_or_else(|error| panic!("atomic write to absent target: {error}"));
+        assert_eq!(
+            std::fs::read(directory.path().join("regular.txt"))
+                .unwrap_or_else(|error| panic!("read written file: {error}"))
+                .as_slice(),
+            b"fresh contents".as_slice()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_files_read_calls_skip_dir_once_per_directory() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("create temporary directory: {error}"));
+        let workspace = directory.path();
+        std::fs::create_dir_all(workspace.join("alpha/nested"))
+            .unwrap_or_else(|error| panic!("create nested directories: {error}"));
+        std::fs::create_dir_all(workspace.join("beta"))
+            .unwrap_or_else(|error| panic!("create beta directory: {error}"));
+        std::fs::write(workspace.join("root.txt"), b"root")
+            .unwrap_or_else(|error| panic!("write root file: {error}"));
+        std::fs::write(workspace.join("alpha/nested/leaf.txt"), b"leaf")
+            .unwrap_or_else(|error| panic!("write nested file: {error}"));
+
+        let policy = PathPolicy::new(workspace)
+            .unwrap_or_else(|error| panic!("create path policy: {error}"));
+        let mut skipped: Vec<String> = Vec::new();
+        let mut visited: Vec<PathBuf> = Vec::new();
+        let resolved = policy
+            .walk_files_read(
+                Path::new("."),
+                |name| {
+                    skipped.push(name.to_string_lossy().into_owned());
+                    false
+                },
+                |path, _file| {
+                    visited.push(path.to_path_buf());
+                    Ok(ControlFlow::Continue(()))
+                },
+            )
+            .unwrap_or_else(|error| panic!("walk workspace files: {error}"));
+        assert_eq!(resolved, policy.root().to_path_buf());
+        skipped.sort();
+        let expected_skipped = ["alpha", "beta", "nested"].map(String::from);
+        assert_eq!(skipped.as_slice(), expected_skipped.as_slice());
+        visited.sort();
+        let expected_visited = [
+            PathBuf::from("alpha/nested/leaf.txt"),
+            PathBuf::from("root.txt"),
+        ];
+        assert_eq!(visited.as_slice(), expected_visited.as_slice());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_entry_budgets_fail_closed_per_directory_and_cumulatively() {
+        let mut total = 0_usize;
+        reserve_walk_entry(Path::new("dir"), 0, &mut total, 2, 10)
+            .unwrap_or_else(|error| panic!("rejected entry within directory budget: {error}"));
+        reserve_walk_entry(Path::new("dir"), 1, &mut total, 2, 10)
+            .unwrap_or_else(|error| panic!("rejected entry within directory budget: {error}"));
+        let per_dir = reserve_walk_entry(Path::new("dir"), 2, &mut total, 2, 10)
+            .err()
+            .unwrap_or_else(|| panic!("accepted a directory entry over its budget"));
+        assert!(
+            matches!(
+                &per_dir,
+                HermesError::Security(message) if message.contains("maximum of 2 entries")
+            ),
+            "unexpected error: {per_dir:?}"
+        );
+
+        total = 0;
+        for _ in 0..2 {
+            reserve_walk_entry(Path::new("dir"), 0, &mut total, 10, 2)
+                .unwrap_or_else(|error| panic!("rejected entry within cumulative budget: {error}"));
+        }
+        assert_eq!(total, 2);
+        let cumulative = reserve_walk_entry(Path::new("dir"), 0, &mut total, 10, 2)
+            .err()
+            .unwrap_or_else(|| panic!("accepted a directory entry over the cumulative budget"));
+        assert!(
+            matches!(
+                &cumulative,
+                HermesError::Security(message)
+                    if message.contains("maximum of 2 total entries")
+            ),
+            "unexpected error: {cumulative:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_frame_refuses_directory_over_limit_before_sorting() {
+        let directory = tempfile::tempdir()
+            .unwrap_or_else(|error| panic!("create temporary directory: {error}"));
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(directory.path().join(name), b"x")
+                .unwrap_or_else(|error| panic!("write {name}: {error}"));
+        }
+        let dir_fd = openat(
+            CWD,
+            directory.path(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap_or_else(|error| panic!("open temporary directory: {error}"));
+        let mut total = 0_usize;
+        let error = WalkFrame::new_with_limits(
+            dir_fd,
+            PathBuf::new(),
+            directory.path(),
+            &mut total,
+            2,
+            MAX_WALK_TOTAL_ENTRIES,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("accepted a directory over its entry budget"));
+        assert!(
+            matches!(
+                &error,
+                HermesError::Security(message) if message.contains("maximum of 2 entries")
+            ),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(total, 2);
     }
 }

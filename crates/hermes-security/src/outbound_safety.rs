@@ -502,7 +502,9 @@ fn canonical_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>, OutboundPathDenial
     for root in roots {
         match std::fs::canonicalize(root) {
             Ok(path) => canonical.push(path),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                canonical.push(resolve_through_existing_ancestor(root)?);
+            }
             Err(_) => return Err(OutboundPathDenial::IoError),
         }
     }
@@ -1043,16 +1045,20 @@ impl<'a> OutboundUploadScanner<'a> {
     /// `display_path` is the caller-visible path that must satisfy the outbound
     /// read and upload policies; `canonical_path` is the pre-resolved path under
     /// the caller's confinement root; `file` is the exact descriptor the caller
-    /// opened for that path. The descriptor's identity is inspected before and
-    /// after the bounded read and the returned bytes are the bytes that were
-    /// scanned, so a concurrent rename or symlink swap cannot substitute a
-    /// different file between validation and use.
+    /// opened for that path. On Unix the descriptor's `fstat` device and inode
+    /// must be a regular file matching the no-follow metadata of `canonical_path`,
+    /// and its identity is inspected before and after the bounded read. The
+    /// returned bytes are the bytes that were scanned, so a concurrent rename or
+    /// symlink swap cannot substitute a different file between validation and use.
     pub fn scan_and_read_pinned_file(
         &self,
         display_path: &Path,
         canonical_path: &Path,
         file: &std::fs::File,
     ) -> Result<VerifiedUploadPayload, UploadScanOutcome> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
         if let Err(denial) = self.policy.check_read_path(display_path) {
             return Err(UploadScanOutcome::BlockedPath(denial));
         }
@@ -1068,6 +1074,23 @@ impl<'a> OutboundUploadScanner<'a> {
 
         #[cfg(unix)]
         {
+            let Ok(path_metadata) = std::fs::symlink_metadata(canonical_path) else {
+                return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+            };
+            let Ok(descriptor_metadata) = file.metadata() else {
+                return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+            };
+            if !descriptor_metadata.file_type().is_file() {
+                return Err(UploadScanOutcome::BlockedPath(
+                    OutboundPathDenial::NotRegularFile,
+                ));
+            }
+            if !path_metadata.file_type().is_file()
+                || (descriptor_metadata.dev(), descriptor_metadata.ino())
+                    != (path_metadata.dev(), path_metadata.ino())
+            {
+                return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+            }
             self.read_pinned_file(canonical_path, file)
         }
         #[cfg(not(unix))]
@@ -2096,7 +2119,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn pinned_scan_reads_the_opened_descriptor_after_a_symlink_swap() {
+    fn pinned_scan_refuses_the_descriptor_after_a_symlink_swap() {
         let fixture = Fixture::new();
         let inside = fixture.workspace.join("inside.txt");
         std::fs::write(&inside, b"original inside bytes").unwrap();
@@ -2111,14 +2134,120 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &inside).unwrap();
 
         let scanner = OutboundUploadScanner::new(&fixture.policy, None);
+        assert_eq!(
+            scanner.scan_and_read_pinned_file(&inside, &canonical, &file),
+            Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_scan_succeeds_when_descriptor_matches_validated_path() {
+        let fixture = Fixture::new();
+        let path = fixture.workspace.join("pinned-match.txt");
+        std::fs::write(&path, b"verified pinned descriptor bytes").unwrap();
+        let canonical = std::fs::canonicalize(&path).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let scanner = OutboundUploadScanner::new(&fixture.policy, None);
         let payload = scanner
-            .scan_and_read_pinned_file(&inside, &canonical, &file)
+            .scan_and_read_pinned_file(&path, &canonical, &file)
             .unwrap();
         assert_eq!(
             payload.bytes.as_slice(),
-            b"original inside bytes".as_slice()
+            b"verified pinned descriptor bytes".as_slice()
         );
         assert_eq!(payload.canonical_path, canonical);
+        assert_eq!(
+            payload.identity,
+            scanned_file_identity(&std::fs::metadata(&path).unwrap())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_scan_refuses_descriptor_identity_mismatch() {
+        let fixture = Fixture::new();
+        let declared_path = fixture.workspace.join("declared.txt");
+        let decoy_path = fixture.workspace.join("decoy.txt");
+        std::fs::write(&declared_path, b"declared file bytes").unwrap();
+        std::fs::write(&decoy_path, b"decoy file bytes").unwrap();
+        let mismatched_file = std::fs::File::open(&decoy_path).unwrap();
+        let declared_canonical = std::fs::canonicalize(&declared_path).unwrap();
+        let scanner = OutboundUploadScanner::new(&fixture.policy, None);
+        assert_eq!(
+            scanner.scan_and_read_pinned_file(
+                &declared_path,
+                &declared_canonical,
+                &mismatched_file
+            ),
+            Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError))
+        );
+
+        let directory_handle = std::fs::File::open(&fixture.workspace).unwrap();
+        assert_eq!(
+            scanner.scan_and_read_pinned_file(
+                &declared_path,
+                &declared_canonical,
+                &directory_handle
+            ),
+            Err(UploadScanOutcome::BlockedPath(
+                OutboundPathDenial::NotRegularFile
+            ))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_existent_symlinked_root_is_resolved_and_rejected_by_callers() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = Fixture::new();
+        let base = fixture.temporary_directory.path();
+        let real_profiles = base.join("real-profiles");
+        std::fs::create_dir_all(&real_profiles).unwrap();
+        let linked_profiles = base.join("linked-profiles");
+        symlink(&real_profiles, &linked_profiles).unwrap();
+
+        let configured_sibling = linked_profiles.join("sibling");
+        let resolved_sibling = std::fs::canonicalize(&real_profiles)
+            .unwrap()
+            .join("sibling");
+        let canonical = canonical_roots(std::slice::from_ref(&configured_sibling)).unwrap();
+        assert_eq!(
+            canonical.as_slice(),
+            std::slice::from_ref(&resolved_sibling)
+        );
+
+        let policy = OutboundSafetyPolicy::from_profile_homes(
+            [fixture.home.clone()],
+            fixture.active.clone(),
+            fixture.root_profile.clone(),
+            [configured_sibling],
+        );
+        let store_target = resolved_sibling.join("vault").join("artifact.bin");
+        assert_denied(
+            &policy.check_outbound_path(&store_target),
+            OutboundPathDenial::HermesCredentialStore,
+        );
+        assert_denied(
+            &policy.check_read_path(&store_target),
+            OutboundPathDenial::HermesCredentialStore,
+        );
+        assert_denied(
+            &policy.check_write_path(&store_target),
+            OutboundPathDenial::HermesCredentialStore,
+        );
+        assert_denied(
+            &policy.check_outbound_upload(&store_target),
+            OutboundPathDenial::NotRegularFile,
+        );
+
+        std::fs::create_dir_all(store_target.parent().unwrap()).unwrap();
+        std::fs::write(&store_target, b"ordinary test data").unwrap();
+        assert_denied(
+            &policy.check_outbound_upload(&store_target),
+            OutboundPathDenial::HermesCredentialStore,
+        );
     }
 
     #[cfg(unix)]

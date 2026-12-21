@@ -837,3 +837,22 @@ def test_read_only_runtime_db_raises_an_unwritable_errno(hermes_env):
         jobs.save_jobs([record])
     assert raised.value.errno in store_health.UNWRITABLE_ERRNOS
     assert isinstance(raised.value.__cause__, sqlite3.Error)
+
+
+def test_pending_cleanup_on_full_disk_keeps_committed_jobs_readable(hermes_env, monkeypatch):
+    import errno
+    from cron import jobs, runtime_state, store_health
+
+    def full_disk(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "journal cleanup failed")
+
+    directory = hermes_env / "cron"
+    with monkeypatch.context() as m:
+        m.setattr(runtime_state, "acknowledge_pending_definitions", full_disk)
+        job = jobs.create_job(prompt="ping", schedule="every 2h")
+        assert jobs.load_jobs()[0]["id"] == job["id"]
+        assert runtime_state.load_pending_definitions(directory)[0] is not None
+        assert store_health.degraded_record(directory) is not None
+
+    assert jobs.load_jobs()[0]["id"] == job["id"]
+    assert runtime_state.load_pending_definitions(directory)[0] is None

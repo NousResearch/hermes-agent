@@ -135,7 +135,14 @@ def _recover_pending_definitions() -> None:
                 logger.warning(
                     "Discarding an interrupted cron save's pending definitions: %s was changed "
                     "after that save started, so the newer file is kept", store.jobs_file)
-        acknowledge_pending_definitions(store.cron_dir, generation_id or "", applied=applied)
+        try:
+            acknowledge_pending_definitions(store.cron_dir, generation_id or "", applied=applied)
+        except OSError as exc:
+            # Only cleanup may be deferred. A failed definition rewrite above must still
+            # stop the load rather than expose an old schedule with new run state.
+            if exc.errno not in store_health.UNWRITABLE_ERRNOS:
+                raise
+            store_health.note_unwritable(exc, "cron journal cleanup deferred", "load", cron_dir=store.cron_dir)
 
 
 def _normalize_repeat_completed(jobs: list[dict[str, Any]]) -> bool:

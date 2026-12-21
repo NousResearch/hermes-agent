@@ -22,8 +22,8 @@ from awareness.calendar_listings import SideRead, frozen_horizon, moved_out_chan
 from awareness.consent import WatchAccount, watch_change_lock, watched_accounts
 from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, calendar_at_commit, caught_up
 from awareness.people_signals import sent_from_watcher
-from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventRevision, commit_tick, delete_state, known_item_ids,
-                             prune, read_cursor, read_state, record_event, resume_key, watch_generation,
+from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventRevision, commit_tick, delete_state,
+                             detail_progress_key, known_item_ids, prune, read_cursor, read_state, record_event, resume_key, watch_generation,
                              write_state)
 from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import builtin_script, check_run
@@ -363,13 +363,15 @@ def event_revision(item: Mapping[str, Any], item_id: Optional[str], moved_out_of
     start = path_get(item, ("start", "dateTime")) or path_get(item, ("start", "date"))
     original = path_get(item, ("originalStartTime", "dateTime")) or path_get(item, ("originalStartTime", "date"))
     series = item.get("recurringEventId")
+    title = item.get("summary")
     return EventRevision(own=_ownership(item), event_id=event_id, start=start if isinstance(start, str) else "",
                          series=series if isinstance(series, str) else "",
                          recurring=bool(item.get("recurrence")) and not series,
                          original_start=original if isinstance(original, str) else "",
                          updated=str(item.get("updated") or ""), cancelled=item.get("status") == "cancelled",
                          item_id=item_id, moved_out_of=moved_out_of if item_id else "",
-                         cancelled_within=cancelled_within if item_id else "")
+                         cancelled_within=cancelled_within if item_id else "",
+                         title=title.strip() if isinstance(title, str) else "")
 
 
 def _ownership(item: Mapping[str, Any]) -> Optional[bool]:
@@ -452,6 +454,72 @@ def _partial_cursor(definition: WatcherDefinition, items: list[Mapping[str, Any]
         stamps = [stamp for stamp in stamps if _as_number(stamp) < _as_number(cut)]
     stamps = [stamp for stamp in stamps if stamp] + ([cursor] if cursor else [])
     return max(stamps, key=_as_number) if stamps else cursor
+
+
+@dataclass(frozen=True)
+class _DetailProgress:
+    """The items a tick cut short by the detail budget already read in full and committed (queued, or
+    filtered with no row) that its cursor could not move past: every message of one Gmail history
+    record shares the record's stamp, so a record of more than ``_MAX_DETAILS`` unread messages keeps
+    the cursor before it. Without these the next tick would read the same first ones again (filtered
+    mail leaves no row to skip it by) and never reach the rest. Kept only for the cursor and watch they
+    were read at, and saved only after the commit: a crash in between re-reads them, never skips one."""
+
+    cursor: str
+    generation: Optional[str]
+    done: frozenset[str]
+
+    @classmethod
+    def load(cls, account: str, cursor: Optional[str], generation: Optional[str]) -> frozenset[str]:
+        stored = read_state(detail_progress_key(account)) if cursor is not None else None
+        try:
+            raw = json.loads(stored[0]) if stored is not None else None
+        except ValueError:
+            return frozenset()
+        if not isinstance(raw, dict) or raw.get("cursor") != cursor or raw.get("generation") != generation \
+                or not isinstance(raw.get("done"), list):
+            return frozenset()
+        return frozenset(str(item_id) for item_id in raw["done"])
+
+    @classmethod
+    def after(cls, definition: WatcherDefinition, listed: list[Mapping[str, Any]], done_before: frozenset[str],
+              pending: list[Mapping[str, Any]], handled: int, cursor: Optional[str],
+              generation: Optional[str]) -> _DetailProgress:
+        """What the next tick at ``cursor`` need not read again after a tick cut short by the detail
+        budget (``handled`` of the ``pending`` items): the ``listed`` items read in full by it or an
+        earlier tick that a listing from ``cursor`` still lists; nothing for an uncut tick or no cursor."""
+        cut = handled < len(pending)
+        read_through = {*done_before, *(item_key(definition, item) for item in pending[:handled])} if cut else set()
+        done: set[str] = set()
+        for item in listed if cursor else ():
+            key = item_key(definition, item)
+            if key is not None and key in read_through and not _behind(definition, item, str(cursor)):
+                done.add(key)
+        return cls(cursor=str(cursor or ""), generation=generation, done=frozenset(done))
+
+    def keep(self, definition: WatcherDefinition, account: str) -> None:
+        """Saved when anything is left to skip; otherwise the account keeps none."""
+        if definition.detail is None:
+            return
+        if not self.done:
+            delete_state(detail_progress_key(account))
+            return
+        write_state(detail_progress_key(account), json.dumps(
+            {"cursor": self.cursor, "generation": self.generation, "done": sorted(self.done)}))
+
+
+def _unread(definition: WatcherDefinition, account: str, cursor: Optional[str], generation: Optional[str],
+            listed: list[Mapping[str, Any]]) -> tuple[frozenset[str], list[Mapping[str, Any]]]:
+    """The ids an earlier tick at this cursor already read and committed, and the listed items left."""
+    done = _DetailProgress.load(account, cursor, generation) if definition.detail else frozenset()
+    return done, [item for item in listed if item_key(definition, item) not in done] if done else listed
+
+
+def _behind(definition: WatcherDefinition, item: Mapping[str, Any], cursor: str) -> bool:
+    """Whether an ascending feed listed from ``cursor`` lists ``item`` no more."""
+    stamp = str(item.get("_stamp") or "")
+    return bool(definition.item_stamp and not definition.newest_first and stamp
+                and _as_number(stamp) <= _as_number(cursor))
 
 
 def _next_cursor(definition: WatcherDefinition, response: Any, items: list[Mapping[str, Any]],
@@ -600,13 +668,15 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
     else:
         listing = _fetch(reader, definition.feed, definition.items, definition, query_values, scoped=True,
                          page=first_page)
-    items, handled = _with_details(reader, definition, account.key, listing.items, values)
+    # Items an earlier tick at this cursor already read and committed are not read (or judged) again.
+    done, pending = _unread(definition, account.key, cursor, generation, listing.items)
+    items, handled = _with_details(reader, definition, account.key, pending, values)
     side = read_side_listings(definition, _side_reader(reader, definition, account.key), account.key, cursor,
                               started, values, lambda: current_watch(account.key, generation))
     window_keys = {key for key in (item_key(definition, item) for item in items) if key}
     beyond = dataclasses.replace(side.moved_out, items=[
         item for item in side.moved_out.items if item_key(definition, item) not in window_keys])
-    complete = listing.complete and handled == len(listing.items)
+    complete = listing.complete and handled == len(pending)
     rule = FILTERS[definition.app]
     ctx = TickContext(now=started, window_days=definition.window_days, cursor=cursor,
                       horizon=frozen_horizon(values) if definition.window_days else None)
@@ -662,14 +732,18 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
         new_cursor = _next_cursor(definition, listing.response, items, cursor, str(values["now"]))
         if backlog and high and definition.cursor_from is CursorFrom.max_item:
             new_cursor = _highest([new_cursor, high])
-    elif listing.next_page and handled == len(listing.items) and _resumable(definition):
+    elif listing.next_page and handled == len(pending) and _resumable(definition):
         low = _lowest([backlog.low if backlog else None, *(str(i.get("_stamp") or "") for i in listing.items)])
         # No older message this tick: the anchor day alone filled the budget; continue it by page.
         stalled = bool(backlog and backlog.low and low == backlog.low)
         page = _resume_page(definition, listing.next_page)
         new_cursor, resume = cursor, _Backlog(page=page, values=dict(values), high=high, low=low, stalled=stalled)
     else:
-        new_cursor = _partial_cursor(definition, listing.items, handled, cursor)
+        new_cursor = _partial_cursor(definition, pending, handled, cursor)
+    # Cut by the detail budget: what was read in full is remembered with the cursor it stays behind
+    # (a first tick's cursor comes from its start call, past everything listed: nothing to remember).
+    progress = _DetailProgress.after(definition, listing.items, done, pending, handled,
+                                     None if start_response is not None else new_cursor, generation)
     check_run()
     dropped: set[str] = set()
     seen = len(items) + len(beyond.items)
@@ -689,6 +763,7 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
             resume.save(account.key)
         elif backlog is not None:
             delete_state(resume_key(account.key))
+        progress.keep(definition, account.key)
         side.save(account.key)
         record_event("tick", account=account.key, items=seen, filtered=filtered)
         if automated:  # clear machine mail sorted without a model call: counts among the items sorted

@@ -76,7 +76,7 @@ def retain_refused_turn_for_display(
     def _do(conn) -> bool:
         rewind_in_transaction(
             holder, conn, session_id, target_row_id,
-            preserve_compaction_handoff=preserve_handoff, expected_active_ids=expected_active_ids)
+            preserve_compaction_handoff=preserve_handoff, machine_opened=True, expected_active_ids=expected_active_ids)
         row = conn.execute(
             "SELECT display_kind, display_metadata FROM messages WHERE id = ? AND session_id = ?",
             (target_row_id, session_id)).fetchone()

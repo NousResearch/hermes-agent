@@ -172,6 +172,23 @@ def test_a_carrier_head_keeps_its_handoff_and_shows_once_as_refused(backend, sco
     assert [m.content for m in display if m.display_kind == CONTENT_REFUSED_DISPLAY_KIND] == [carrier]
 
 
+@pytest.mark.parametrize("fields, shown", [
+    ({"display_kind": "internal_notification"}, 1),
+    ({"display_kind": "hidden", "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}, 0),
+], ids=["notification", "plugin-notice"])
+def test_a_carrier_a_machine_wrote_leaves_the_model_and_keeps_its_handoff(backend, scope_a, fields, shown):
+    carrier = f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n{_SUMMARY_END_MARKER}\n\nthe refused notice"
+    store, ids = _store(backend, scope_a, *PRIOR, ("user", carrier, fields), ("assistant", "failed", {}))
+
+    assert store.messages.retain_refused_turn_for_display(S, notice=NOTICE, boundary_row_id=ids[2]) is True
+
+    model = store.messages.read_conversation(S)
+    assert [(m.role, m.content) for m in model[:2]] == [("user", "hello"), ("assistant", "hi there")]
+    assert len(model) == 3 and "old task" in model[2].content and "the refused notice" not in model[2].content
+    display = store.messages.read_conversation(S, ConversationRequest(view=TranscriptView.DISPLAY))
+    assert len([m for m in display if m.display_kind == CONTENT_REFUSED_DISPLAY_KIND]) == shown
+
+
 def test_a_refused_carrier_unwrapped_for_display_keeps_its_refused_tag(backend, scope_a):
     carrier = f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n{_SUMMARY_END_MARKER}\n\nthe refused ask"
     store, ids = _store(backend, scope_a, ("user", "older ask", {}), ("assistant", "done", {}), ("user", carrier, {}),

@@ -7,6 +7,7 @@ committed at admission as the row's top-level ``display_v1`` and bound to the de
 execution, so a Desktop composer's own hidden send and the next human turn are never marked.
 """
 import asyncio
+import io
 import json
 from dataclasses import asdict
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ import pytest
 import pytest_asyncio
 
 from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
+from tests.gateway.fixtures.local_recovery_probe import Model
 from tests.waiting import async_wait_until
 
 NOTICE = "[opencode] your run stopped: PRIVATE_NOTICE_TEXT"
@@ -385,6 +387,61 @@ def test_a_real_daemon_stores_the_hidden_row_marked_and_answers_it_like_any_plug
     assert by_text["HUMAN_TEXT"] == (None, by_text["HUMAN_TEXT"][1]) and (
         PLUGIN_NOTICE_METADATA_KEY not in by_text["HUMAN_TEXT"][1])
     assert [content for role, content, *_ in rows if role == "assistant"][:1] == ["RECOVERY_ACK_HIDDEN_TEXT"]
+
+
+class _SafetyFilter(Model):
+    """The loopback model behind a provider's safety filter, which judges the whole request: a refused text left
+    in the history would refuse every later turn too."""
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if b"REFUSED_TEXT" not in body:
+            self.rfile = io.BytesIO(body)
+            return super().do_POST()
+        self.server.requests.append(json.loads(body))
+        refusal = json.dumps({"error": {"code": "content_policy_violation", "message": "safety filter"}}).encode()
+        self.send_response(400)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(refusal)))
+        self.end_headers()
+        self.wfile.write(refusal)
+
+
+@pytest.mark.parametrize("command, kept", [
+    ("inj-hidden", []),  # nobody was shown the notice, so nobody is shown that it was refused
+    ("inj", [("user", "REFUSED_TEXT", "content_refused")]),
+], ids=["hidden-notice", "ordinary-injection"])
+def test_a_refused_injection_leaves_the_answered_exchange_before_it_alone(tmp_path, monkeypatch, command, kept):
+    """End to end through ``gateway.run``: the provider refuses the turn a plugin started. Only that turn is
+    rewound: what the person asked before it, and the answer, stay on screen and in the model's next request."""
+    from persistence.conversation.messages import ConversationRequest, TranscriptView
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import conversation
+    from tests.gateway import test_plugin_keyless_inject as harness
+    from tests.gateway.test_cli_plugin_command_in_gateway import _Wire
+
+    monkeypatch.setattr(harness, "Model", _SafetyFilter)
+    with harness.keyless_gateway(tmp_path) as (desc, home, work, _log, peer):
+        wire = _Wire(home, desc)
+        try:
+            sid = wire.call("session.create", request_id="refused-e2e", source="cli", toolsets=[],
+                            cwd=str(work))["session_id"]
+            wire.call("prompt.submit", session_id=sid, input_id="before", text="BEFORE")
+            session_id = harness.landed_once(home, peer, "BEFORE")
+            wire.call("slash.exec", session_id=sid, command=f"/{command} REFUSED_TEXT")
+            harness.landed_once(home, peer, "REFUSED_TEXT")
+            wire.call("prompt.submit", session_id=sid, input_id="after", text="AFTER")
+            harness.landed_once(home, peer, "AFTER")
+        finally:
+            wire.close()
+    with open_persistence(profile_scope(home=home)) as store:
+        shown = [(m["role"], m["content"], m.get("display_kind")) for m in conversation(
+            store, session_id, ConversationRequest(view=TranscriptView.DISPLAY))]
+    before = [("user", "BEFORE"), ("assistant", "RECOVERY_ACK_BEFORE")]
+    assert [(m["role"], m["content"]) for m in peer.requests[-1]["messages"] if m["role"] != "system"] == [
+        *before, ("user", "AFTER")]
+    assert shown == [*((*row, None) for row in before), *kept,
+                     ("user", "AFTER", None), ("assistant", "RECOVERY_ACK_AFTER", None)]
 
 
 @pytest.mark.asyncio

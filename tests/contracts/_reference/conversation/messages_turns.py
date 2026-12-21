@@ -33,14 +33,16 @@ def _scaffold_message(scaffold: Mapping[str, Any]) -> NewMessage:
         compressed_summary=bool(scaffold.get("_compressed_summary")), message_uid=scaffold.get("message_uid") or None)
 
 
-def _split_target(row: _StoredRow, expected_content: Any, preserve_handoff: bool) -> Optional[NewMessage]:
-    """Check an active rewind target (``SessionMessagesMixin._split_rewind_target``) and return the scaffold row to keep, if any."""
+def _split_target(row: _StoredRow, expected_content: Any, preserve_handoff: bool, machine_opened: bool = False) -> Optional[NewMessage]:
+    """Check an active rewind target (``SessionMessagesMixin._split_rewind_target``) and return the scaffold row to keep, if any. ``machine_opened`` also takes a carrier whose own text no person wrote."""
     if row.visibility is not RowVisibility.ACTIVE:
         raise RewindTargetUnavailable("rewind target is not active")
     m = row.message
     handoff, live = policy.split_user_originated_turn(
         {"role": m.role, "content": m.content, "display_kind": m.display_kind, "display_metadata": m.display_metadata, "_compressed_summary": m.compressed_summary})
     if live is None:
+        if machine_opened and handoff is not None:
+            return _scaffold_message(handoff)
         raise RewindTargetUnavailable("rewind target is not a user-originated turn")
     if expected_content is not None and policy.loaded_view("user", live.get("content")) != expected_content:
         raise RewindRefused(SessionId(""), "target_changed")
@@ -103,8 +105,9 @@ class MessageTurnsMixin(MessageBase):
         return rewound, scaffold
 
     def _rewind_rows(self, scope: ProfileScope, session_id: SessionId, target_row_id: int, expected_active_ids: tuple[MessageId, ...], *,
-                     expected_content: Any = None, preserve_handoff: bool = False) -> tuple[int, Optional[_StoredRow], _StoredRow]:
-        """The rewind write of ``_rewind_to`` for a target row id; the target's content is pinned only when ``expected_content`` is given, and checked as a user-originated turn only then or with ``preserve_handoff``. Returns the rows rewound, the scaffold row and the target row."""
+                     expected_content: Any = None, preserve_handoff: bool = False,
+                     machine_opened: bool = False) -> tuple[int, Optional[_StoredRow], _StoredRow]:
+        """The rewind write of ``_rewind_to`` for a target row id; the target's content is pinned only when ``expected_content`` is given, and checked as a user-originated turn (or, with ``machine_opened``, a carrier) only then or with ``preserve_handoff``. Returns the rows rewound, the scaffold row and the target row."""
         stale = self._refuse_live_leases(scope, session_id, ("compaction", "turn"))
         self._refuse_compression_closed(scope, session_id)
         transcript = self._created(scope, session_id)
@@ -118,7 +121,7 @@ class MessageTurnsMixin(MessageBase):
         replacement = None
         if preserve_handoff or expected_content is not None:
             try:
-                replacement = _split_target(target, expected_content, preserve_handoff)
+                replacement = _split_target(target, expected_content, preserve_handoff, machine_opened)
             except RewindRefused:
                 raise RewindRefused(session_id, "target_changed") from None
         # Stale leases are reclaimed only once every refusal has passed.
@@ -147,7 +150,8 @@ class MessageTurnsMixin(MessageBase):
             except RewindTargetUnavailable:
                 return False
             target_row_id, preserve_handoff, expected_active_ids = int(plan.target_row_id), plan.scaffold is not None, plan.expected_active_ids
-        _rewound, _scaffold, target = self._rewind_rows(scope, session_id, target_row_id, expected_active_ids, preserve_handoff=preserve_handoff)
+        _rewound, _scaffold, target = self._rewind_rows(scope, session_id, target_row_id, expected_active_ids, preserve_handoff=preserve_handoff,
+                                                        machine_opened=True)
         # A plugin notice's text was never shown to a person, so it is rewound but not shown again.
         if is_plugin_notice(target.message.display_kind, target.message.display_metadata):
             self._bump_transcript_revision(scope, session_id)

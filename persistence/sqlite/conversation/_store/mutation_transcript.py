@@ -10,7 +10,7 @@ from persistence.sqlite.conversation._store.uid_carry import link_legacy_display
 
 
 def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
-                          preserve_compaction_handoff=False, expected_active_ids=None,
+                          preserve_compaction_handoff=False, machine_opened=False, expected_active_ids=None,
                           expected_target_content=None):
     _check_transcript_write_guards(holder,
         conn, session_id, None, reject_active_turn_lease=True, reject_active_compression_lock=True)
@@ -28,7 +28,8 @@ def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
             f"rewind target must be a 'user' message (got role={target_row.get('role')!r}, id={target_message_id})")
     replacement_message_id = replacement = None
     if preserve_compaction_handoff or expected_target_content is not None:
-        replacement = _split_rewind_target(holder, target_row, expected_target_content, preserve_compaction_handoff)
+        replacement = _split_rewind_target(
+            holder, target_row, expected_target_content, preserve_compaction_handoff, machine_opened)
     ids = [r[0] for r in conn.execute("SELECT id FROM messages WHERE session_id = ? AND id >= ? AND active = 1",
                                      (session_id, target_message_id)).fetchall()]
     if ids:

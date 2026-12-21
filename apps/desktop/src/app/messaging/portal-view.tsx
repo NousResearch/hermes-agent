@@ -142,9 +142,7 @@ export function MessagingPortal({
     releaseSheet()
   }, [releaseSheet, scopeKey])
 
-  const pendingCounts = Object.fromEntries(
-    Object.entries(pendingByPlatform).map(([id, rows]) => [id, rows.length])
-  )
+  const pendingCounts = Object.fromEntries(Object.entries(pendingByPlatform).map(([id, rows]) => [id, rows.length]))
   const sheetHasEdits = sheetPlatform
     ? hasChanges(platformChanges(sheetPlatform, edits[sheetPlatform.id] || {}))
     : false

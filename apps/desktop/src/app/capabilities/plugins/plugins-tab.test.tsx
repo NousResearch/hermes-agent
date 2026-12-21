@@ -177,8 +177,12 @@ describe('pluginControlGroup', () => {
     render(
       <>
         {pluginControlGroup([
-          <button key="a" type="button">A</button>,
-          <button key="b" type="button">B</button>
+          <button key="a" type="button">
+            A
+          </button>,
+          <button key="b" type="button">
+            B
+          </button>
         ])}
       </>
     )
@@ -810,7 +814,10 @@ describe('PluginsTab catalog UX', () => {
   })
 
   it('hides an installed default and its feed card but offers it again after removal', async () => {
-    seedCatalog([weatherEntry, { ...weatherEntry, name: 'other-plugin', repo: 'https://github.com/example/other-plugin' }])
+    seedCatalog([
+      weatherEntry,
+      { ...weatherEntry, name: 'other-plugin', repo: 'https://github.com/example/other-plugin' }
+    ])
     $agentPlugins.set([
       {
         catalog_default: true,
@@ -971,7 +978,9 @@ describe('PluginsTab catalog UX', () => {
       expect(await screen.findByText('demo-weather')).toBeTruthy()
       expect(screen.queryByText('weather-plugin')).toBeNull()
       expect(fetchCatalog).not.toHaveBeenCalled()
-      expect(screen.queryByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeNull()
+      expect(
+        screen.queryByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+      ).toBeNull()
       expect(screen.getByRole('link', { name: 'Browse the plugin catalog' }).getAttribute('href')).toBe(
         '/capabilities?tab=plugins'
       )
@@ -1046,10 +1055,14 @@ describe('PluginsTab catalog UX', () => {
       expect(await screen.findByRole('button', { name: git })).toBeTruthy()
     })
 
-    it('does not show the library\'s failure: it never asked for the library', async () => {
+    it("does not show the library's failure: it never asked for the library", async () => {
       queryClient.setQueryData(['public-catalog', 'plugins'], undefined)
       await queryClient
-        .fetchQuery({ queryKey: ['public-catalog', 'plugins'], queryFn: () => Promise.reject(new Error('catalog down')), retry: false })
+        .fetchQuery({
+          queryKey: ['public-catalog', 'plugins'],
+          queryFn: () => Promise.reject(new Error('catalog down')),
+          retry: false
+        })
         .catch(() => undefined)
       $agentPlugins.set([])
       requestGateway.mockImplementation(async () => ({ plugins: [] }))
@@ -1133,7 +1146,10 @@ describe('PluginsTab catalog UX', () => {
       $pluginDecisions.set({})
       publishPlugin(
         { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
-        { activate: () => patchPlugin('kanban', { status: 'loaded' }), deactivate: () => patchPlugin('kanban', { status: 'disabled' }) }
+        {
+          activate: () => patchPlugin('kanban', { status: 'loaded' }),
+          deactivate: () => patchPlugin('kanban', { status: 'disabled' })
+        }
       )
 
       try {
@@ -1159,7 +1175,10 @@ describe('PluginsTab catalog UX', () => {
       $pluginDecisions.set({ kanban: true })
       publishPlugin(
         { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' },
-        { activate: () => patchPlugin('kanban', { status: 'loaded' }), deactivate: () => patchPlugin('kanban', { status: 'disabled' }) }
+        {
+          activate: () => patchPlugin('kanban', { status: 'loaded' }),
+          deactivate: () => patchPlugin('kanban', { status: 'disabled' })
+        }
       )
 
       try {
@@ -1265,7 +1284,9 @@ describe('PluginsTab catalog UX', () => {
       })
 
       expect(await screen.findByText('weather-plugin')).toBeTruthy()
-      expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
+      expect(
+        screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+      ).toBeTruthy()
     })
 
     it('says so in a line when nothing is installed', async () => {
@@ -1377,7 +1398,9 @@ describe('PluginsTab catalog UX', () => {
       renderPlugins({ profile: 'workbot' })
     })
 
-    expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+    ).toBeTruthy()
   })
 
   it('uninstalls a standalone desktop plugin through Electron only after the confirm dialog is accepted', async () => {
@@ -1598,9 +1621,27 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
   }
 
   it.each([
-    { label: 'Portal Agent Settings', redesigned: true, agentLayout: true, installedOnly: true, restartBtn: 'Restart Hermes' },
-    { label: 'Portal Capabilities cards', redesigned: true, agentLayout: false, installedOnly: false, restartBtn: 'Restart Hermes' },
-    { label: 'Classic List detail', redesigned: false, agentLayout: false, installedOnly: false, restartBtn: 'Restart gateway' }
+    {
+      label: 'Portal Agent Settings',
+      redesigned: true,
+      agentLayout: true,
+      installedOnly: true,
+      restartBtn: 'Restart Hermes'
+    },
+    {
+      label: 'Portal Capabilities cards',
+      redesigned: true,
+      agentLayout: false,
+      installedOnly: false,
+      restartBtn: 'Restart Hermes'
+    },
+    {
+      label: 'Classic List detail',
+      redesigned: false,
+      agentLayout: false,
+      installedOnly: false,
+      restartBtn: 'Restart gateway'
+    }
   ])(
     'surfaces restart-required badge and banner in $label, clears on toggle-off, and stays scoped to its profile',
     async ({ redesigned, agentLayout, installedOnly, restartBtn }) => {
@@ -1709,10 +1750,7 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
   )
 
   it('stays normal active without a restart badge when restart_required is false or omitted', async () => {
-    for (const reply of [
-      { ok: true, restart_required: false, gateway_reloaded: true },
-      { ok: true }
-    ]) {
+    for (const reply of [{ ok: true, restart_required: false, gateway_reloaded: true }, { ok: true }]) {
       cleanup()
       $shellChoice.set(true)
       const pluginRow = {
@@ -1758,7 +1796,12 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
       if (params?.action === 'toggle') {
         currentStatus = params.enable ? 'enabled' : 'disabled'
 
-        return { ok: true, restart_required: true, gateway_reloaded: false, plugin: { ...pluginRow, status: currentStatus } }
+        return {
+          ok: true,
+          restart_required: true,
+          gateway_reloaded: false,
+          plugin: { ...pluginRow, status: currentStatus }
+        }
       }
 
       return { plugins: [{ ...pluginRow, status: currentStatus }] }

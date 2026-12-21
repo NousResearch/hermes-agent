@@ -79,21 +79,36 @@ describe('terminal error message.complete frames', () => {
               await delta(text)
             }
             if (shape === 'sealed') {
-              await act(() => stream.handleEvent({ payload: { text, already_streamed: true }, session_id: SID, type: 'message.interim' }))
+              await act(() =>
+                stream.handleEvent({
+                  payload: { text, already_streamed: true },
+                  session_id: SID,
+                  type: 'message.interim'
+                })
+              )
             }
             const events = [
-              () => act(() => stream.handleEvent({ payload: { message: 'Disconnected' }, session_id: SID, type: 'error' })),
-              () => completeWithError({ text: position === 2 ? 'Vis' : '', partial: position === 2 && !!text, error: 'Disconnected unexpectedly' })
+              () =>
+                act(() => stream.handleEvent({ payload: { message: 'Disconnected' }, session_id: SID, type: 'error' })),
+              () =>
+                completeWithError({
+                  text: position === 2 ? 'Vis' : '',
+                  partial: position === 2 && !!text,
+                  error: 'Disconnected unexpectedly'
+                })
             ]
             if (reverse) {
               events.reverse()
             }
-            events.splice(position, 0, () => act(() => {
-              const state = getState()
-              stream.states.set(SID, { ...state, messages: [...state.messages,
-                { role: 'user', id: prompt, parts: [{ type: 'text', text: 'Next' }] }
-              ] })
-            }))
+            events.splice(position, 0, () =>
+              act(() => {
+                const state = getState()
+                stream.states.set(SID, {
+                  ...state,
+                  messages: [...state.messages, { role: 'user', id: prompt, parts: [{ type: 'text', text: 'Next' }] }]
+                })
+              })
+            )
             for (const event of events) {
               await event()
             }
@@ -101,10 +116,19 @@ describe('terminal error message.complete frames', () => {
             expect(replies.map(m => [chatMessageText(m), m.error, Boolean(m.interim)])).toEqual([
               [text, 'Disconnected unexpectedly', false]
             ])
-            for (const [id, started] of [['first', false], ['second', false], ['third', true]] as const) {
-              stream.states.set(SID, seedSubmitTurn(getState(), Date.now(), id, () => ({
-                id, role: 'user', parts: [{ type: 'text', text: 'Retry' }]
-              })))
+            for (const [id, started] of [
+              ['first', false],
+              ['second', false],
+              ['third', true]
+            ] as const) {
+              stream.states.set(
+                SID,
+                seedSubmitTurn(getState(), Date.now(), id, () => ({
+                  id,
+                  role: 'user',
+                  parts: [{ type: 'text', text: 'Retry' }]
+                }))
+              )
               if (started) {
                 await start()
               }
@@ -116,9 +140,11 @@ describe('terminal error message.complete frames', () => {
                 await event()
               }
             }
-            expect(getState().messages.filter(m => m.error).map(m => m.error)).toEqual([
-              'Disconnected unexpectedly', 'first', 'second', 'third'
-            ])
+            expect(
+              getState()
+                .messages.filter(m => m.error)
+                .map(m => m.error)
+            ).toEqual(['Disconnected unexpectedly', 'first', 'second', 'third'])
             cleanup()
           }
         }
@@ -134,48 +160,68 @@ describe('terminal error message.complete frames', () => {
     await start()
     await completeWithError({ text: '', error: 'Disconnected' })
     expect(getState().messages.map(m => [chatMessageText(m), m.error])).toEqual([
-      ['Earlier', undefined], ['', 'Disconnected']
+      ['Earlier', undefined],
+      ['', 'Disconnected']
     ])
   })
 
-  it.each(['heartbeat', 'queued', 'bare first', 'complete first'])('retains the detailed failure across %s', async shape => {
-    mountStream()
-    await start()
-    await delta('Visible')
-    const detail = 'Stream closed before completion'
-    const bareFirst = shape === 'heartbeat' || shape === 'bare first'
-    if (shape === 'heartbeat') {
-      await act(() => stream.handleEvent({ payload: { running: false }, session_id: SID, type: 'session.info' }))
+  it.each(['heartbeat', 'queued', 'bare first', 'complete first'])(
+    'retains the detailed failure across %s',
+    async shape => {
+      mountStream()
+      await start()
+      await delta('Visible')
+      const detail = 'Stream closed before completion'
+      const bareFirst = shape === 'heartbeat' || shape === 'bare first'
+      if (shape === 'heartbeat') {
+        await act(() => stream.handleEvent({ payload: { running: false }, session_id: SID, type: 'session.info' }))
+      }
+      const bare = () =>
+        act(() =>
+          stream.handleEvent({
+            payload: { message: bareFirst ? detail : 'Stream closed' },
+            session_id: SID,
+            type: 'error'
+          })
+        )
+      if (bareFirst) {
+        await bare()
+      }
+      await completeWithError({ text: '', error: bareFirst ? 'Stream closed' : detail })
+      if (shape === 'queued') {
+        const state = getState()
+        stream.states.set(SID, {
+          ...state,
+          messages: [
+            ...state.messages,
+            { role: 'user', id: `user-queued-${SID}`, parts: [{ type: 'text', text: 'Next' }] }
+          ]
+        })
+      }
+      if (!bareFirst) {
+        await bare()
+      }
+      const expected = [['Visible', detail]]
+      expect(
+        getState()
+          .messages.filter(m => m.role === 'assistant')
+          .map(m => [chatMessageText(m), m.error])
+      ).toEqual(expected)
     }
-    const bare = () => act(() => stream.handleEvent({
-      payload: { message: bareFirst ? detail : 'Stream closed' }, session_id: SID, type: 'error'
-    }))
-    if (bareFirst) {
-      await bare()
-    }
-    await completeWithError({ text: '', error: bareFirst ? 'Stream closed' : detail })
-    if (shape === 'queued') {
-      const state = getState()
-      stream.states.set(SID, { ...state, messages: [...state.messages,
-        { role: 'user', id: `user-queued-${SID}`, parts: [{ type: 'text', text: 'Next' }] }
-      ] })
-    }
-    if (!bareFirst) {
-      await bare()
-    }
-    const expected = [['Visible', detail]]
-    expect(getState().messages.filter(m => m.role === 'assistant').map(m => [chatMessageText(m), m.error])).toEqual(expected)
-  })
+  )
 
   it('keeps the heartbeat reply available for its own completion after a separate compression error', async () => {
     mountStream()
     await start()
     await delta('Answer')
     await act(() => stream.handleEvent({ payload: { running: false }, session_id: SID, type: 'session.info' }))
-    await act(() => stream.handleEvent({ payload: { message: 'compression failed: busy' }, session_id: SID, type: 'error' }))
+    await act(() =>
+      stream.handleEvent({ payload: { message: 'compression failed: busy' }, session_id: SID, type: 'error' })
+    )
     await complete({ text: 'Answer', status: 'complete' })
     expect(getState().messages.map(m => [chatMessageText(m), m.error])).toEqual([
-      ['Answer', undefined], ['', 'compression failed: busy']
+      ['Answer', undefined],
+      ['', 'compression failed: busy']
     ])
   })
 
@@ -184,9 +230,12 @@ describe('terminal error message.complete frames', () => {
     await start()
     await delta('Already visible')
     await completeWithError({ text: '', error: 'Stream closed' })
-    await act(() => stream.handleEvent({ payload: { message: 'compression failed: busy' }, session_id: SID, type: 'error' }))
+    await act(() =>
+      stream.handleEvent({ payload: { message: 'compression failed: busy' }, session_id: SID, type: 'error' })
+    )
     expect(getState().messages.map(m => [chatMessageText(m), m.error])).toEqual([
-      ['Already visible', 'Stream closed'], ['', 'compression failed: busy']
+      ['Already visible', 'Stream closed'],
+      ['', 'compression failed: busy']
     ])
   })
 

@@ -104,8 +104,7 @@ function mergeModels(parts: readonly AnalyticsResponse[]): AnalyticsModelEntry[]
   return [...byModel.values()].sort(
     (left, right) =>
       (n(right.input_tokens) + n(right.output_tokens) || n(right.api_calls)) -
-        (n(left.input_tokens) + n(left.output_tokens) || n(left.api_calls)) ||
-      left.model.localeCompare(right.model)
+        (n(left.input_tokens) + n(left.output_tokens) || n(left.api_calls)) || left.model.localeCompare(right.model)
   )
 }
 

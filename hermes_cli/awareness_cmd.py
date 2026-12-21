@@ -85,13 +85,25 @@ def _status(args) -> int:
     for row in table:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
     for r in report.accounts:
-        print(f"{labels.get(r.account, r.account)}: {_evidence_line(r)}.")
+        line = _NOT_RUNNING_ASIDE if _stands_aside(r.account) else _evidence_line(r)
+        print(f"{labels.get(r.account, r.account)}: {line}.")
     print(f"Triage calls: {report.triage_calls}. Wakes: {report.wakes}. Digest cost: ${report.digest_cost_usd:.4f}. "
           f"Come-back notes: ${report.comeback_cost_usd:.4f}. Total model cost: ${report.total_cost_usd:.4f}.")
     print(f"Waiting: {report.waiting}. In the next digest: {report.in_digest}.")
     if report.triage_model:
         print(f"Sorted by {report.triage_model} (auxiliary.awareness).")
     return 0
+
+
+# A legacy (name-keyed) grant standing aside for the account it names, which the user turned off
+# beside it: it reads nothing, so it is never described as checked or watched on a cadence.
+_NOT_RUNNING_ASIDE = "not running: you turned off the account it names, so it reads nothing until you watch again"
+
+
+def _stands_aside(key: str) -> bool:
+    from awareness.watch_jobs import stands_aside
+
+    return stands_aside(key)
 
 
 def _evidence_line(row) -> str:

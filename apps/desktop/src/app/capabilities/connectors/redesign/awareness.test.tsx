@@ -848,18 +848,37 @@ describe('independent re-review (0eeef0cc)', () => {
   })
 
   it('a legacy grant never stands for an account the user turned off beside it: Off, and offered to stop', async () => {
-    const legacy = entry({ app: 'gmail', declined_connections: ['conn_1'], key: 'gmail', label: 'gmail' })
+    // As the backend reports it: it reads nothing, so it is inactive (not running), never on a cadence.
+    const legacy = entry({ app: 'gmail', declined_connections: ['conn_1'], inactive: true, key: 'gmail', label: 'gmail' })
     const sole = { alias: null, app: 'gmail', connectionId: 'conn_1', kind: 'hosted', name: 'work', only: true } as const
 
     expect(watchedEntry({ accounts: [legacy] } as unknown as AwarenessStatusResult, sole)).toBeUndefined()
+    // Nor a replacement under the same name (a reconnect's new connection): only a new watch consents.
+    const replacement = { ...sole, connectionId: 'conn_2' }
+    expect(watchedEntry({ accounts: [legacy] } as unknown as AwarenessStatusResult, replacement)).toBeUndefined()
 
-    serveAwareness([legacy])
-    const { container } = renderWith(<Watch accounts={[ACCOUNT]} card={GMAIL} />)
+    const request = serveAwareness([legacy])
+    const { container } = renderWith(
+      <>
+        <Watch accounts={[ACCOUNT]} card={GMAIL} />
+        <AwarenessPanel cards={[GMAIL]} profile={SCOPE} />
+      </>
+    )
 
     expect((await screen.findByRole('switch', { name: 'Let Hermes watch work' })).getAttribute('aria-checked')).toBe(
       'false'
     )
-    expect(container.querySelector('[data-awareness-grant="gmail"]')).not.toBeNull()
+    // The panel never shows it watching on a cadence: not running, no reach line.
+    await waitFor(() => expect(container.querySelector('[data-awareness-account="gmail"]')).not.toBeNull())
+    const row = container.querySelector('[data-awareness-account="gmail"]') as HTMLElement
+    expect(within(row).getByText('Watching · not running: its watcher is off or missing')).toBeTruthy()
+    expect(row.querySelector('[data-slot="awareness-account-reach"]')).toBeNull()
+
+    // Its Stop stays on the app page and removes exactly that grant.
+    const grant = container.querySelector('[data-awareness-grant="gmail"]') as HTMLElement
+    fireEvent.click(within(grant).getByRole('button', { name: 'Stop this watch' }))
+    await waitFor(() => expect(container.querySelector('[data-awareness-grant="gmail"]')).toBeNull())
+    expect(calls(request, 'awareness.watch.set')).toEqual([{ account: 'gmail', exact: true, on: false }])
   })
 
   it('a bare legacy grant with two accounts is offered to stop, exactly, and binds to neither', async () => {

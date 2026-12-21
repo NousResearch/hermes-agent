@@ -338,7 +338,7 @@ def test_a_new_watch_keeps_a_stop_s_mark_through_its_replacement_lookups(monkeyp
 
 
 @pytest.mark.parametrize("stopped_when", ["before-the-tick", "during-the-lookup"])
-def test_an_account_turned_off_stays_off_beside_a_legacy_grant_until_watched_again(monkeypatch, stopped_when):
+def test_an_account_turned_off_stays_off_beside_a_legacy_grant_until_watched_again(monkeypatch, capsys, stopped_when):
     """An exact stop of gmail@conn_1 beside a separately held bare "gmail": after its cleanup finished
     (whether before the legacy watcher's tick or during its lookup), no later tick of the legacy grant
     moves it into conn_1, which would turn conn_1 back on. The legacy grant stays (it never reads conn_1,
@@ -378,6 +378,19 @@ def test_an_account_turned_off_stays_off_beside_a_legacy_grant_until_watched_aga
     assert watcher_job(stopped) is None and read_cursor(legacy.key) == "10"
     rows = {a.key: a for a in awareness_overview().accounts}
     assert rows["gmail"].declined_connections == ("conn_1",)
+    # It reads nothing, so it is not running (no cadence, no coverage), whatever its job says.
+    assert (rows["gmail"].inactive, rows["gmail"].paused, rows["gmail"].check_every_minutes,
+            rows["gmail"].coverage) == (True, False, None, "")
+    assert rows["mcp:notes"].inactive is False  # an unrelated grant is untouched
+    from types import SimpleNamespace
+
+    from hermes_cli.awareness_cmd import _status
+
+    capsys.readouterr()
+    assert _status(SimpleNamespace(json=False)) == 0
+    printed = capsys.readouterr().out
+    assert "gmail: not running: you turned off the account it names, so it reads nothing until you watch again." in printed
+    assert "mcp:notes: not running" not in printed
     from hermes_cli.connectors_cmd import _is_watched, _watched_keys
 
     # `hermes connectors accounts` no longer marks conn_1 watching through the legacy grant either.
@@ -388,6 +401,64 @@ def test_an_account_turned_off_stays_off_beside_a_legacy_grant_until_watched_aga
     assert [a.key for a in watched_accounts()] == ["gmail@conn_1", "mcp:notes"]  # re-keyed in place
     assert read_cursor("gmail@conn_1") == "10"
     assert watch_jobs.declined_destinations(legacy) == []
+
+
+@pytest.mark.parametrize("named_by", ["the-same-name", "a-name-from-before-a-rename"])
+def test_a_legacy_grant_an_exact_stop_disqualified_never_moves_to_a_replacement(monkeypatch, named_by):
+    """gmail@conn_1 is stopped exactly beside a legacy "gmail/work" that names it (by its name now, or by
+    the name it had before a rename). The user then reconnects: conn_2, also named "work". The legacy
+    grant must not move to the replacement on its own (that would watch it with no consent given):
+    disqualified, it reads nothing and every status says not running, until the user watches again.
+    A legacy grant naming another account is untouched. Watching conn_2 explicitly is the reconsent."""
+    from awareness import watch_jobs
+    from awareness.overview import awareness_overview
+    from awareness.push import WITHDRAWN
+    from hermes_cli.connectors_cmd import _is_watched, _watched_keys, _watched_labels
+
+    rows = [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"},
+            {"connector": "gmail", "connectionId": "conn_3", "alias": "personal"}]
+    addressed = _portal(monkeypatch, rows)
+    for name in ("mirror_watch",):
+        monkeypatch.setattr(watch_jobs, name, lambda account, on: None)
+    monkeypatch.setattr(watch_jobs, "ensure_mirrored", lambda account: None)
+    monkeypatch.setattr(watch_jobs, "owe_withdrawal", lambda account: True)
+    monkeypatch.setattr(watch_jobs, "withdraw_owed", lambda account: WITHDRAWN)
+    stopped = WatchAccount.parse("gmail/work@conn_1")
+    set_watching(stopped, True)
+    stopped_job = ensure_watcher_job(stopped)
+    commit_tick(stopped.key, [], "10")
+    legacy, unrelated = WatchAccount.parse("gmail/work"), WatchAccount.parse("gmail/personal")
+    for account in (legacy, unrelated):
+        set_watching(account, True)  # saved by older builds, beside it
+        commit_tick(account.key, [], "20")
+    assert _is_watched({"connector": "gmail", "connectionId": "conn_x", "alias": "Work"}, set(_watched_keys()))
+    if named_by == "a-name-from-before-a-rename":
+        rows[0]["alias"] = "home"  # renamed in the Portal; its watcher's next tick takes the new name
+        assert run_watch_job(stopped_job, stopped.key) == (True, "")
+        assert {a.key: a.label for a in watched_accounts()}["gmail@conn_1"] == "gmail/home"
+
+    stop_watching(WatchAccount.parse("gmail@conn_1"), exact=True)
+    rows[0]["disabled"] = True  # the user reconnects: a new connection under the old name
+    rows.append({"connector": "gmail", "connectionId": "conn_2", "alias": "work"})
+    addressed.clear()
+
+    for _tick in range(2):
+        assert run_watch_job(ensure_watcher_job(legacy), legacy.key) == (True, "")
+    assert run_watch_job(ensure_watcher_job(unrelated), unrelated.key) == (True, "")
+
+    assert sorted(a.key for a in watched_accounts()) == ["gmail/work", "gmail@conn_3"]  # the unrelated one moved
+    assert addressed == ["personal"]  # nothing read for "work"
+    state = {a.key: a for a in awareness_overview().accounts}
+    assert (state["gmail/work"].inactive, state["gmail/work"].check_every_minutes) == (True, None)
+    assert state["gmail@conn_3"].inactive is False
+    row = {"connector": "gmail", "connectionId": "conn_2", "alias": "Work"}
+    assert not _is_watched(row, set(_watched_keys())) and _watched_labels("gmail") == ["gmail/personal"]
+
+    start_watching(WatchAccount.parse("gmail/work@conn_2"))  # the user's explicit watch: the reconsent
+
+    assert sorted(a.key for a in watched_accounts()) == ["gmail@conn_2", "gmail@conn_3"]
+    assert watch_jobs.declined_destinations(legacy) == [] and not watch_jobs.stands_aside(legacy.key)
+    assert _is_watched(row, set(_watched_keys()))
 
 
 @pytest.mark.parametrize("destination", ["held-separately", "turned-off"])

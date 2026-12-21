@@ -90,9 +90,12 @@ def _watched_keys() -> list[str]:
 
 
 def _watched_labels(app: str) -> list[str]:
+    """The app's watched accounts as the list says "watching": never a legacy grant an exact stop
+    disqualified (it reads nothing until the user watches again)."""
     from awareness.consent import watched_accounts
+    from awareness.watch_jobs import stands_aside
 
-    return sorted({a.label for a in watched_accounts() if a.app == app})
+    return sorted({a.label for a in watched_accounts() if a.app == app and not stands_aside(a.key)})
 
 
 def _accounts(args) -> int:
@@ -123,16 +126,15 @@ def _accounts(args) -> int:
 
 def _is_watched(row: dict[str, Any], watched: set[str]) -> bool:
     """An entry with a connection id matches only that connection (a new account reusing a removed
-    one's name is not watched); a name-keyed entry matches by name, except an account the user turned
-    off beside it (the legacy grant never reads or moves into it)."""
-    from awareness.watch_jobs import declines
+    one's name is not watched); a name-keyed entry matches by name as watching saves it (lowercase),
+    unless an exact stop disqualified it (it reads nothing until the user watches again)."""
+    from awareness.watch_jobs import stands_aside
 
     app = str(row.get("connector", "")).lower()
-    by_id = f"{app}@{row['connectionId']}" if row.get("connectionId") else ""
-    if by_id and by_id in watched:
+    if row.get("connectionId") and f"{app}@{row['connectionId']}" in watched:
         return True
-    named = [app, f"{app}/{row['alias']}" if row.get("alias") else ""]
-    return any(key in watched and not (by_id and declines(key, by_id)) for key in named if key)
+    named = [app, f"{app}/{str(row['alias']).lower()}" if row.get("alias") else ""]
+    return any(key in watched and not stands_aside(key) for key in named if key)
 
 
 _NOT_SIGNED_IN_WATCH = ("Not signed in to Nous Portal: the watcher will report itself broken until you sign in "

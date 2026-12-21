@@ -36,8 +36,8 @@ class AccountOverview:
     broken: Optional[str]
     # Watched, but its watcher job is missing or disabled (not paused): nothing reads it now.
     inactive: bool = False
-    # A legacy (name-keyed) grant only: the connection ids of accounts the user turned off beside it.
-    # It never moves into them or reads them, so it does not stand for them as watching.
+    # A legacy (name-keyed) grant only: the connection ids of the accounts whose exact stop disqualified
+    # it. Non-empty: it reads nothing until the user watches again, so it stands for no account.
     declined_connections: tuple[str, ...] = ()
     # How it is covered: "feed" (its watcher pulls on a schedule) or "checkin" (no change feed: the
     # read-only check-in looks a few times a day). Evidence only, from ``status_report``.
@@ -140,8 +140,10 @@ def _account(account, row, broken: dict[str, str], running: frozenset[str]) -> A
 
     job = watcher_job(account) or {}
     declined = tuple(key.partition("@")[2] for key in declined_destinations(account) if "@" in key)
-    paused = bool(job) and job.get("state") == "paused"
-    inactive = account.key not in running and not paused
+    # A legacy grant an exact stop disqualified reads nothing (``watch_jobs.stands_aside``: no move, no
+    # read, until the user watches again): not running, whatever its job says, never on a cadence.
+    paused = bool(job) and job.get("state") == "paused" and not declined
+    inactive = (account.key not in running and not paused) or bool(declined)
     checkin = row is not None and row.coverage == "checkin"
     read_ok = (row.last_checked or None) if row else None
     ran, ran_status = job.get("last_run_at"), job.get("last_status")

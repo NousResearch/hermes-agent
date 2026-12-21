@@ -239,8 +239,8 @@ export function watchedEntry(
       entry =>
         !entry.connection_id &&
         entry.app === target.app &&
-        // Never an account the user turned off beside it: the legacy grant does not read it.
-        !(entry.declined_connections ?? []).includes(target.connectionId) &&
+        // Never once an exact stop disqualified it: it reads nothing, for this account or a replacement.
+        !(entry.declined_connections ?? []).length &&
         // A bare-app entry names one account only while the app has exactly one; never every account.
         ((target.only && entry.label === target.app) ||
           (target.alias !== null && entry.label === `${target.app}/${target.alias}`))

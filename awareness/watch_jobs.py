@@ -67,36 +67,61 @@ def _held(key: str) -> bool:
     return any(a.key == key for a in watched_accounts())
 
 
-# The user's "off" for one account, kept for a separate legacy grant that would otherwise move into it:
-# ``watch_declined:<legacy key>><destination key>``. An exact stop of an id-keyed account writes it for
-# every legacy grant still held that names it (the same app, no connection id, its label or the bare
-# app); it outlives the stop's cleanup, so no later tick of that legacy grant re-enables the stopped
-# account. Only that pair is refused. An explicit watch of the destination clears every record naming
-# it; stopping the legacy grant clears its own.
+# The user's "off" for one account, kept on each separate legacy (name-keyed) grant that names it:
+# ``watch_declined:<legacy key>><stopped key>``. An exact stop of an id-keyed account writes it for
+# every held legacy grant of the app that names it by any name it was watched under (the bare app, its
+# label now, or an earlier one: ``_NAMES``). The record disqualifies that legacy grant from every
+# automatic move, into the stopped account or any replacement (a reconnect under the same name gets a
+# new connection id): only the user's explicit watch consents again. It outlives the stop's cleanup.
+# A watch of the stopped account, or of whatever the legacy grant names, clears it; stopping the
+# legacy grant clears its own. Legacy grants naming other accounts are untouched.
 _DECLINED = "watch_declined:"
+# Every label a watched account had under Hermes (a rename, or the name it was saved by before its
+# connection id was known): an older legacy grant may still name it so.
+_NAMES = "watch_names:"
 
 
 def _declined_key(legacy: str, destination: str) -> str:
     return f"{_DECLINED}{legacy}>{destination}"
 
 
+def _names_of(account: WatchAccount) -> set[str]:
+    import json
+
+    saved = read_state(_NAMES + account.key)
+    earlier = json.loads(saved[0]) if saved else []
+    return {account.label, *(name for name in earlier if isinstance(name, str))}
+
+
+def _remember_name(key: str, label: str) -> None:
+    import json
+
+    saved = read_state(_NAMES + key)
+    names = json.loads(saved[0]) if saved else []
+    if label not in names:
+        write_state(_NAMES + key, json.dumps([*names, label]))
+
+
 def _legacy_naming(destination: WatchAccount) -> list[WatchAccount]:
-    """The held legacy grants that resolve into ``destination`` (an id-keyed hosted account)."""
+    """The held legacy grants that name ``destination`` (an id-keyed hosted account), by the bare app
+    or any name the account was watched under."""
     if not destination.connection_id or destination.app is None:
         return []
+    names = _names_of(destination) | {destination.app}
     return [a for a in watched_accounts() if a.app == destination.app and a.connection_id is None
-            and a.label in (destination.label, destination.app)]
+            and a.label in names]
 
 
 def declined_destinations(legacy: WatchAccount) -> list[str]:
-    """The keys of the stopped accounts ``legacy`` must not move into (the user turned them off)."""
+    """The keys of the stopped accounts that disqualified ``legacy``; non-empty = it moves nowhere and
+    reads nothing until the user watches again."""
     prefix = f"{_DECLINED}{legacy.key}>"
     return [key[len(prefix):] for key in state_keys(prefix)]
 
 
-def declines(legacy_key: str, destination_key: str) -> bool:
-    """Whether the legacy grant ``legacy_key`` stands aside for ``destination_key`` (turned off beside it)."""
-    return read_state(_declined_key(legacy_key, destination_key)) is not None
+def stands_aside(legacy_key: str) -> bool:
+    """Whether the legacy grant ``legacy_key`` is disqualified by an exact stop (reads nothing)."""
+    return bool(state_keys(f"{_DECLINED}{legacy_key}>"))
 
 
 def _forget_declined(*, legacy: Optional[str] = None, destination: Optional[str] = None) -> None:
@@ -112,12 +137,12 @@ def _movable(old: WatchAccount, new: WatchAccount) -> bool:
     cleanup or a new watch of it), and the grant must be held by exactly one side: the source (a move
     starting, or one interrupted before its consent step) or the destination (one interrupted after
     it). Neither: the grant was withdrawn, maybe while the account was being looked up. Both: two
-    separate grants, never merged by a move. And never from a legacy grant into an account the user
-    turned off beside it (``_DECLINED``), which outlives that stop's cleanup."""
+    separate grants, never merged by a move. And never from a legacy grant an exact stop disqualified
+    (``_DECLINED``), into the stopped account or any replacement of it."""
     if any(read_state(_STOPPING + key) is not None for key in {old.key, new.key}):
         return False
-    if declines(old.key, new.key):
-        return False  # the user turned the destination off; this legacy grant never re-enables it
+    if stands_aside(old.key):
+        return False  # the user turned off what it names: only an explicit watch consents again
     if old.key == new.key:
         return _held(old.key)
     return _held(old.key) != _held(new.key)
@@ -151,6 +176,8 @@ def _move_unchecked(old: WatchAccount, new: WatchAccount) -> None:
                 update_job(job["id"], {"script": builtin_script(WATCH_RUNNER, new.key), "name": f"Watch {new.label}"})
             else:
                 remove_job(job["id"])  # both exist (watched twice): keep one
+    if new.connection_id and old.label != new.label:
+        _remember_name(new.key, old.label)  # renamed, or saved by a name: an older legacy grant may use it
     rekey(old, new)
 
 
@@ -190,7 +217,9 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
             # interrupted below must still be finished by the next tick). Never earlier: until this
             # lock the key's stop, still asking the Portal, owns it.
             delete_state(_STOPPING + account.key)
-            _forget_declined(destination=account.key)
+            # The user's explicit watch is the reconsent: the legacy grant it resolves to, and any
+            # record naming this account, no longer stand aside.
+            _forget_declined(destination=account.key, legacy=stored.key)
             _move(stored, account)
         elif stored is not None:
             account = stored
@@ -200,7 +229,7 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
         set_watching(account, True)
         cancel_withdrawal(account)  # watched again before the Portal confirmed the stop: the new choice wins
         delete_state(_STOPPING + account.key)
-        _forget_declined(destination=account.key)
+        _forget_declined(destination=account.key, legacy=account.key)  # the user's watch is its reconsent
     from awareness.comeback import seed_last_seen
 
     seed_last_seen()
@@ -264,6 +293,7 @@ def stop_watching(account: WatchAccount, *, report: bool = False, exact: bool = 
             removed = bool(job) and remove_job(job["id"])
             delete_state(_STOPPING + account.key)  # its job is gone: nothing left to carry a move
             _forget_declined(legacy=account.key)  # a stopped legacy grant has nothing left to refuse
+            delete_state(_NAMES + account.key)  # its names were for this stop's records
             if not watched_accounts() and not outstanding():
                 remove_pipeline_jobs()  # else the Awareness tick keeps retrying until the Portal settles
             elif portal == UNCONFIRMED:

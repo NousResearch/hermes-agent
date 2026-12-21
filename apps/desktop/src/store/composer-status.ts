@@ -36,7 +36,9 @@ import {
 } from './runtime-gone'
 import { $sessions, lineageAliases } from './session'
 import { ambientRequestFor, sessionRebindCount } from './session-gone-latch'
+import { runtimeSessionOwner } from './session-runtime-owners'
 import { $sessionStates, requestForOwnedSession } from './session-states'
+import { sameSessionOwner } from './session-tile-identity'
 import { $storedIdByRuntime } from './stored-id-by-runtime'
 import { $subagentsBySession, type SubagentProgress } from './subagents'
 import { $todosBySession } from './todos'
@@ -480,13 +482,63 @@ const toBackgroundItem = (proc: GatewayProcessEntry): ComposerStatusItem => {
 const sameItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
   a.state === b.state && a.title === b.title && a.output === b.output && a.exitCode === b.exitCode
 
+// A resumed pane can leave the previous runtime mounted. Its last running
+// snapshot must not outlive a newer authoritative list for the same chat.
+// Only the lineage tip covers its ancestors, never the other way round.
+function retireSupersededRows(sid: string, running: ReadonlySet<string>, issued: number) {
+  const background = $backgroundStatusBySession.get()
+  if (!Object.keys(background).some(id => id !== sid)) {
+    return
+  }
+
+  const stored = storedIdForRuntime(sid)
+  const rows = sessionsWithHydratedProjects($sessions.get(), $portalProjectSessions.get())
+  const aliases = lineageAliases(stored, rows)
+
+  if (hasAmbiguousRosterRoute(aliases, $liveWorkRosterRoutes.get())) {
+    return
+  }
+
+  const owner = runtimeSessionOwner(sid)
+  const tip = aliases.length > 1 ? rows.find(row => row.id === stored) : undefined
+
+  for (const [other, items] of Object.entries(background)) {
+    if (other === sid || (refreshAppliedBySession.get(other) ?? 0) > issued) {
+      continue
+    }
+
+    const key = storedIdForRuntime(other)
+    const peer = runtimeSessionOwner(other)
+    if (key !== stored && key !== tip?._lineage_root_id && !tip?._lineage_ids?.includes(key)) {
+      continue
+    }
+
+    if (owner !== peer && !sameSessionOwner(owner, peer)) {
+      continue
+    }
+
+    const kept = items.filter(item => item.state !== 'running' || running.has(item.id))
+
+    if (kept.length !== items.length) {
+      refreshAppliedBySession.set(other, issued)
+      writeBackground(other, kept, backgroundWrittenAt.get(items))
+      noteBackgroundSettled(other, kept, items)
+    }
+  }
+}
+
 /**
  * Layout-stable sync of the registry snapshot into the store: existing rows
  * keep their position (status flips happen in place, never reorder), new
  * processes append, dismissed ids stay gone, and unchanged rows keep their
  * object identity so memoised rows skip re-rendering.
  */
-export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessEntry[]) {
+export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessEntry[], issued = ++refreshSequence) {
+  retireSupersededRows(
+    sid,
+    new Set(procs.filter(proc => proc.status !== 'exited').map(proc => proc.session_id ?? '')),
+    issued
+  )
   const dismissed = dismissedBySession.get(sid)
 
   const fresh = new Map(
@@ -585,7 +637,7 @@ export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessE
 // background spawn) never overwrites a newer snapshot, while overlapping reads
 // that each outlive the 5s poll still land, and a newer read that fails doesn't
 // discard an older success.
-const refreshIssuedBySession = new Map<string, number>()
+let refreshSequence = 0
 const refreshAppliedBySession = new Map<string, number>()
 
 // Coalesce `agent.terminal.output` discovery probes per (session, process) so a
@@ -647,8 +699,7 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
     return
   }
 
-  const seq = (refreshIssuedBySession.get(sid) ?? 0) + 1
-  refreshIssuedBySession.set(sid, seq)
+  const seq = ++refreshSequence
   const rebinds = sessionRebindCount(sid)
 
   try {
@@ -664,7 +715,7 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
     }
 
     refreshAppliedBySession.set(sid, seq)
-    reconcileBackgroundProcesses(sid, result?.processes ?? [])
+    reconcileBackgroundProcesses(sid, result?.processes ?? [], seq)
     // The binding answered, so it is healthy: refund the stored session's
     // recovery budget (a heal that stuck must not count against the next one).
     noteRuntimeAlive(sid)
@@ -754,7 +805,7 @@ export function resetSessionBackground(sid: string) {
   }
 
   // Every read already in flight belongs to the abandoned timeline.
-  refreshAppliedBySession.set(sid, refreshIssuedBySession.get(sid) ?? 0)
+  refreshAppliedBySession.set(sid, refreshSequence)
   const prefix = `${sid}\0`
 
   for (const key of outputProbeAtByKey.keys()) {

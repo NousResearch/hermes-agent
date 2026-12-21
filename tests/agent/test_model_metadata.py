@@ -361,7 +361,14 @@ class TestDefaultContextLengths:
         ("step-3.7-flash", 262_144),
         ("step-router-v1", 262_144),
     ])
-    def test_stepfun_uses_the_endpoint_advertised_window(self, model, advertised):
+    @pytest.mark.parametrize("provider, base_url", [
+        ("stepfun", "https://api.stepfun.ai/v1"),
+        ("stepfun-cn", "https://api.stepfun.com/v1"),
+        ("stepfun-plan", "https://api.stepfun.ai/step_plan/v1"),
+        ("stepfun-plan-cn", "https://api.stepfun.com/step_plan/v1"),
+        ("custom", "https://api.stepfun.com/step_plan/v1"),
+    ])
+    def test_stepfun_uses_the_endpoint_advertised_window(self, model, advertised, provider, base_url):
         """StepFun is a *known* provider (``_URL_TO_PROVIDER`` maps api.stepfun.com/.ai), so step 2's
         custom-endpoint probe never runs for it; without the provider-aware branch every Step Plan
         model resolved to the 256K fallback — step-5-preview (1M, 2026-09) came out 4x too small.
@@ -377,7 +384,7 @@ class TestDefaultContextLengths:
              patch("agent.model_metadata._query_ollama_api_show", return_value=None), \
              patch("agent.models_dev.fetch_models_dev", return_value={}):
             assert get_model_context_length(
-                model, provider="stepfun", base_url="https://api.stepfun.com/step_plan/v1", api_key="k"
+                model, provider=provider, base_url=base_url, api_key="k"
             ) == advertised
         assert advertised != DEFAULT_FALLBACK_CONTEXT
 

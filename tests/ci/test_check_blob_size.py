@@ -141,6 +141,18 @@ def test_working_tree_mode_sees_unstaged_and_untracked_files(repo):
     ]
 
 
+def test_working_tree_mode_judges_disk_not_the_object_store(repo):
+    # A clean path's id is its index blob, which the store may not hold (a blobless partial clone):
+    # cat-file then fetched each one from the remote, serially, or spun. The bytes on disk decide.
+    base = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, {"docs/shot.png": _binary(LIMIT + 1)})
+    blob = _git(repo, "rev-parse", "HEAD:docs/shot.png")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    os.utime(repo / "docs/shot.png", (1_000_000_000, 1_000_000_000))  # not racily clean: diff reads the file
+    _git(repo, "update-index", "-q", "--refresh")
+    assert _offenders(repo, base, None) == [("docs/shot.png", "binary", "A")]
+
+
 def test_untracked_copy_of_base_content_adds_no_bytes(repo):
     # Staging the copy would pass (its blob is already in the base); so must leaving it untracked.
     base = _git(repo, "rev-parse", "HEAD")

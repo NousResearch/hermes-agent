@@ -237,7 +237,7 @@ def test_credential_files_are_refused_by_the_guarded_reader(uploads, tmp_path, m
 
 
 def test_large_character_views_bypass_inline_resize():
-    from tools.fal_media_inputs import _exact_uploads, _inline_staged, stage_media_batch
+    from tools.fal_media_inputs import _inline_with_exact, stage_media_batch
     import random
     from PIL import Image
 
@@ -245,7 +245,14 @@ def test_large_character_views_bypass_inline_resize():
     Image.frombytes("RGBA", (600, 300), random.Random(7).randbytes(600 * 300 * 4)).save(buf, format="PNG")
     source = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
     with stage_media_batch([(source, "image")] * 8) as batch:
-        slots = _exact_uploads(batch, set(range(8)))
+        urls, slots = _inline_with_exact(batch, set(range(8)), direct=True)
         assert slots == set(range(8))
-        assert _inline_staged(batch, skip=slots) == [source] * 8
+        assert urls == [source] * 8
+        with pytest.raises(ValueError, match="inline limit"):
+            _inline_with_exact(batch, set(range(8)), direct=False)
         assert batch.staged[0].read() == buf.getvalue()
+    view = _png(500, 500)
+    with stage_media_batch([(source, "image")] * 4 + [(view, "image")] * 2) as batch:
+        for direct in (True, False):
+            urls, slots = _inline_with_exact(batch, {4, 5}, direct=direct)
+            assert not slots and urls[-2:] == [view, view] and urls[0] != source

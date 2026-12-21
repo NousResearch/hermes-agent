@@ -1200,6 +1200,11 @@ function normalizeDisplayMathForMarkdown(text: string): string {
 }
 
 function normalizeProseMath(text: string): string {
+  // No dollar math or currency, LaTeX delimiters, or [/math] and [/inline] tags.
+  if (!text.includes('$') && !text.includes('\\') && !text.includes('[/')) {
+    return text
+  }
+
   // remark-math requires multiline display delimiters on their own lines.
   // Normalize those locally before the dependency handles inline forms;
   // its compact `$$body$$` rewrite makes the first equation line metadata

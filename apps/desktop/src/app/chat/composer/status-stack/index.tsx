@@ -143,7 +143,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, displaySessionId)
-  const goalOwnerKey = useGoalDialogOwner(storedSessionId, actionSessionId, binding.ownerRouteKey).ownerKey
+  const goalOwnerKey = useGoalDialogOwner(binding.goalStoredId, actionSessionId, binding.ownerRouteKey).ownerKey
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -380,7 +380,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       <GoalDialogsHost
         ownerRouteKey={binding.ownerRouteKey}
         runtimeId={actionSessionId}
-        storedSessionId={storedSessionId}
+        storedSessionId={binding.goalStoredId}
       />
       <StatusTray
         outputs={previewRows.length > 0}

@@ -18,7 +18,7 @@ import {
 } from '@/store/session'
 import { $sessionControlBySession } from '@/store/session-control'
 import { isSessionOwnerRoute, sessionOwnerMatchesRoute } from '@/store/session-request-router'
-import { $resumeVisit, activePopoutVisit } from '@/store/session-resume-visit'
+import { $resumeVisit, activePopoutVisit, popoutSuccessorAnchor } from '@/store/session-resume-visit'
 import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from '@/store/session-runtime-owners'
 import { $sessionStates } from '@/store/session-states'
 import { sameSessionOwner } from '@/store/session-tile-identity'
@@ -57,6 +57,7 @@ interface StatusBinding {
   displaySessionId: null | string
   /** `JSON.stringify([connectionId, profile])` of the routed owner, or '' when the route names none. */
   ownerRouteKey: string
+  goalStoredId: null | string
   durableId: null | string
   previewTodos: boolean
   storedBound: boolean
@@ -189,8 +190,24 @@ export function useStatusBinding(sessionId: null | string): StatusBinding {
     return owner ? JSON.stringify([owner.connectionId, owner.profile]) : ''
   })
 
+  // Anchor only the editor, not the runtime used for actions. The selection
+  // can already name the successor while the URL still names the original.
+  const goalStoredId = useStoresSelector(
+    [$resumeVisit, $sessions, $sessionResumeRequest, $sessionStates, $runtimeSessionOwnersVersion],
+    () => {
+      const request = $resumeVisit.get().request
+      if (!request || !storedSessionId || !routedId || storedSessionId === request.sessionId) {
+        return storedSessionId
+      }
+      const owner = statusRouteOwner(routedId, search, bound ? sessionId : null)
+      const anchor = popoutSuccessorAnchor(storedSessionId, sessionId, owner)
+      return anchor && (routedId === storedSessionId || routedId === anchor) ? anchor : storedSessionId
+    }
+  )
+
   return {
     actionSessionId,
+    goalStoredId,
     displaySessionId,
     ownerRouteKey,
     durableId,

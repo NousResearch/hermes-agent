@@ -1325,6 +1325,19 @@ def _list_row(row: sqlite3.Row) -> dict[str, Any]:
     return s
 
 
+def _copy_session_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    copied: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        for key, value in item.items():
+            if isinstance(value, list):
+                item[key] = list(value)
+            elif isinstance(value, dict):
+                item[key] = dict(value)
+        copied.append(item)
+    return copied
+
+
 def list_sessions_rich(
     holder: StoreHolder, source: str | None = None, sources: list[str] | None = None, exclude_sources: list[str] | None = None,
     cwd_prefix: str | None = None, limit: int = 20, offset: int = 0, include_children: bool = False,
@@ -1342,154 +1355,186 @@ def list_sessions_rich(
     archived must still return. ``local_created_sources`` restricts ``source='local'``
     rows to those surfaces before LIMIT/OFFSET. ``workspace_key``: the ``hermes -c`` folder rule."""
     holder.flush_for_read()  # rows carry token/cost totals
-    where_clauses, params = _session_filter_where(
-        exclude_children=not include_children, source=source, sources=sources, session_key=session_key,
-        exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
-        archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
-        local_created_sources=local_created_sources, workspace_key=workspace_key, include_hidden=include_hidden,
-    )
-    heads = {}
-    from persistence.sqlite.conversation._store.local import exclude_superseded_segments
-    if not include_children:
-        # A local reset lineage is one conversation (hermes_state_local.local_lineage_index):
-        # earlier segments leave the page in SQL, before LIMIT/OFFSET, not after it.
-        heads = exclude_superseded_segments(holder, where_clauses, params)
-    where_sql = _where_sql(where_clauses)
-    # Shared projection head of the three list queries (whitespace is part of the SQL text).
-    preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
-    select_head = (
-        f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
-        + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
-        + f",\n                    {preview_expr},\n                    "
-    )
-    prompt_join = (
-        "" if compact_rows else "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash"
-    )
-    from_sessions = f"FROM sessions s\n                {prompt_join}"
-    if order_by_last_active:
-        # The CTE walks compression-continuation edges forward from the admitted
-        # rows; MAX over the chain gives effective_last_active in SQL. Do NOT
-        # require child.started_at >= parent.ended_at: races insert the
-        # continuation before ended_at is written.
-        #
-        # The page is ranked and cut on ids alone (``page``); only its rows then
-        # pay for the projection. Projecting in the ranked query made SQLite
-        # build every admitted row's full result — s.*, the resolved system
-        # prompt, the preview subquery over message content — before LIMIT:
-        # 4-11s per page at 25k rows, for LIMIT 1 as much as LIMIT 200.
-        #
-        # Unless a search needs every row's chain (it matches a row's own id and
-        # title through it), only rows that HAVE a child seed the walk. A
-        # childless row's chain is itself alone, so its MAX is just its own
-        # last_active, which the outer COALESCE reads directly. Seeding every
-        # admitted row made the CTE + GROUP BY materialise the whole table on
-        # every page: ~12s of a 13s list on a 25k-session store where 1 row had
-        # a child, at LIMIT 1 or 200.
-        id_needle = (id_query or "").strip().lower()
-        search_needle = (search_query or "").strip().lower()
-        seed_where = where_sql if (id_needle or search_needle) else _where_sql(where_clauses + [
-            "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
-        outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)
-        query = f"""
-                WITH RECURSIVE chain(root_id, cur_id) AS (
-                    SELECT s.id, s.id FROM sessions s {seed_where}
-                    UNION ALL
-                    SELECT c.root_id, child.id
-                    FROM chain c
-                    JOIN sessions parent ON parent.id = c.cur_id
-                    JOIN sessions child ON child.parent_session_id = c.cur_id
-                    WHERE parent.end_reason = 'compression'
-                      AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
-                      AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
-                      AND NOT ({_RESET_CHILD_SQL.format(a='child')})
-                      AND COALESCE(child.source, '') != 'tool'
-                      {_SUBAGENT_CHILD_CLAUSE}
-                ),
-                chain_max AS (
-                    SELECT
-                        root_id,
-                        MAX({_sql_session_last_active_by_id("cur_id")}) AS effective_last_active
-                    FROM chain
-                    GROUP BY root_id
-                ),
-                page AS (
-                    SELECT s.id AS page_id,
-                        COALESCE(cm.effective_last_active, {_sql_session_last_active("s")},
-                                 {_sql_in_window("s.started_at")}) AS effective_last_active
-                    FROM sessions s
-                    LEFT JOIN chain_max cm ON cm.root_id = s.id
-                    {outer_where}
-                    ORDER BY effective_last_active DESC, s.started_at DESC, s.id DESC
+
+    def _compute() -> list[dict[str, Any]]:
+        where_clauses, params = _session_filter_where(
+            exclude_children=not include_children, source=source, sources=sources, session_key=session_key,
+            exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
+            archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
+            local_created_sources=local_created_sources, workspace_key=workspace_key, include_hidden=include_hidden,
+        )
+        heads = {}
+        from persistence.sqlite.conversation._store.local import exclude_superseded_segments
+        if not include_children:
+            # A local reset lineage is one conversation (hermes_state_local.local_lineage_index):
+            # earlier segments leave the page in SQL, before LIMIT/OFFSET, not after it.
+            heads = exclude_superseded_segments(holder, where_clauses, params)
+        where_sql = _where_sql(where_clauses)
+        # Shared projection head of the three list queries (whitespace is part of the SQL text).
+        preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
+        select_head = (
+            f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
+            + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
+            + f",\n                    {preview_expr},\n                    "
+        )
+        prompt_join = (
+            "" if compact_rows else "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash"
+        )
+        from_sessions = f"FROM sessions s\n                {prompt_join}"
+        if order_by_last_active:
+            # The CTE walks compression-continuation edges forward from the admitted
+            # rows; MAX over the chain gives effective_last_active in SQL. Do NOT
+            # require child.started_at >= parent.ended_at: races insert the
+            # continuation before ended_at is written.
+            #
+            # The page is ranked and cut on ids alone (``page``); only its rows then
+            # pay for the projection. Projecting in the ranked query made SQLite
+            # build every admitted row's full result — s.*, the resolved system
+            # prompt, the preview subquery over message content — before LIMIT:
+            # 4-11s per page at 25k rows, for LIMIT 1 as much as LIMIT 200.
+            #
+            # Unless a search needs every row's chain (it matches a row's own id and
+            # title through it), only rows that HAVE a child seed the walk. A
+            # childless row's chain is itself alone, so its MAX is just its own
+            # last_active, which the outer COALESCE reads directly. Seeding every
+            # admitted row made the CTE + GROUP BY materialise the whole table on
+            # every page: ~12s of a 13s list on a 25k-session store where 1 row had
+            # a child, at LIMIT 1 or 200.
+            id_needle = (id_query or "").strip().lower()
+            search_needle = (search_query or "").strip().lower()
+            seed_where = where_sql if (id_needle or search_needle) else _where_sql(where_clauses + [
+                "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
+            outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)
+            query = f"""
+                    WITH RECURSIVE chain(root_id, cur_id) AS (
+                        SELECT s.id, s.id FROM sessions s {seed_where}
+                        UNION ALL
+                        SELECT c.root_id, child.id
+                        FROM chain c
+                        JOIN sessions parent ON parent.id = c.cur_id
+                        JOIN sessions child ON child.parent_session_id = c.cur_id
+                        WHERE parent.end_reason = 'compression'
+                          AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
+                          AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
+                          AND NOT ({_RESET_CHILD_SQL.format(a='child')})
+                          AND COALESCE(child.source, '') != 'tool'
+                          {_SUBAGENT_CHILD_CLAUSE}
+                    ),
+                    chain_max AS (
+                        SELECT
+                            root_id,
+                            MAX({_sql_session_last_active_by_id("cur_id")}) AS effective_last_active
+                        FROM chain
+                        GROUP BY root_id
+                    ),
+                    page AS (
+                        SELECT s.id AS page_id,
+                            COALESCE(cm.effective_last_active, {_sql_session_last_active("s")},
+                                     {_sql_in_window("s.started_at")}) AS effective_last_active
+                        FROM sessions s
+                        LEFT JOIN chain_max cm ON cm.root_id = s.id
+                        {outer_where}
+                        ORDER BY effective_last_active DESC, s.started_at DESC, s.id DESC
+                        LIMIT ? OFFSET ?
+                    )
+                    {select_head}{_sql_session_last_active("s")} AS last_active,
+                        page.effective_last_active AS _effective_last_active
+                    FROM page
+                    JOIN sessions s ON s.id = page.page_id
+                    {prompt_join}
+                    ORDER BY _effective_last_active DESC, s.started_at DESC, s.id DESC
+                """
+            query_params = params + params + id_params + [limit, offset]  # WHERE binds twice (seed + outer)
+        else:
+            query = f"""
+                    {select_head}{_sql_session_last_active("s")} AS last_active
+                    {from_sessions}
+                    {where_sql}
+                    ORDER BY s.started_at DESC
                     LIMIT ? OFFSET ?
-                )
-                {select_head}{_sql_session_last_active("s")} AS last_active,
-                    page.effective_last_active AS _effective_last_active
-                FROM page
-                JOIN sessions s ON s.id = page.page_id
-                {prompt_join}
-                ORDER BY _effective_last_active DESC, s.started_at DESC, s.id DESC
-            """
-        params = params + params + id_params + [limit, offset]  # WHERE binds twice (seed + outer)
-    else:
-        query = f"""
-                {select_head}{_sql_session_last_active("s")} AS last_active
-                {from_sessions}
-                {where_sql}
-                ORDER BY s.started_at DESC
-                LIMIT ? OFFSET ?
-            """
-        params.extend([limit, offset])
-    try:
-        rows = holder._read_all(query, params)
-    except sqlite3.OperationalError as exc:
-        # Like the tip walk, a reader on a pre-created_source store can only check markers.
-        if not order_by_last_active or "no such column: parent.created_source" not in str(exc):
-            raise
-        rows = holder._read_all(query.replace(_SUBAGENT_CHILD_CLAUSE, ""), params)
-    sessions = [_list_row(row) for row in rows]
-    # Pinned back-fill runs BEFORE compression projection so a back-filled root
-    # projects to its tip like any other row. Do not inherit the archived
-    # constraint: the sidebar lists with include_archived=False, and a pin
-    # must stay reachable even when that row is also archived.
-    if include_pinned:
-        seen_ids = {s["id"] for s in sessions}
-        pinned_clauses, pinned_params = _session_filter_where(
-            exclude_children=not include_children, source=source, sources=sources,
-            session_key=session_key, exclude_sources=exclude_sources, cwd_prefix=cwd_prefix,
-            min_message_count=min_message_count, archived_only=False, include_archived=True,
-            include_subagents=include_subagents, local_created_sources=local_created_sources,
-            workspace_key=workspace_key, include_hidden=include_hidden or archived_only,
-        )
+                """
+            query_params = params + [limit, offset]
+        try:
+            rows = holder._read_all(query, query_params)
+        except sqlite3.OperationalError as exc:
+            # Like the tip walk, a reader on a pre-created_source store can only check markers.
+            if not order_by_last_active or "no such column: parent.created_source" not in str(exc):
+                raise
+            rows = holder._read_all(query.replace(_SUBAGENT_CHILD_CLAUSE, ""), query_params)
+        sessions = [_list_row(row) for row in rows]
+        # Pinned back-fill runs BEFORE compression projection so a back-filled root
+        # projects to its tip like any other row. Do not inherit the archived
+        # constraint: the sidebar lists with include_archived=False, and a pin
+        # must stay reachable even when that row is also archived.
+        if include_pinned:
+            seen_ids = {s["id"] for s in sessions}
+            pinned_clauses, pinned_params = _session_filter_where(
+                exclude_children=not include_children, source=source, sources=sources,
+                session_key=session_key, exclude_sources=exclude_sources, cwd_prefix=cwd_prefix,
+                min_message_count=min_message_count, archived_only=False, include_archived=True,
+                include_subagents=include_subagents, local_created_sources=local_created_sources,
+                workspace_key=workspace_key, include_hidden=include_hidden or archived_only,
+            )
+            if heads:
+                exclude_superseded_segments(holder, pinned_clauses, pinned_params)
+            pinned_clauses.append("s.pinned = 1")
+            pinned_where = _where_sql(pinned_clauses)
+            pinned_query = f"""
+                    {select_head}{_sql_session_last_active("s")} AS last_active
+                    {from_sessions}
+                    {pinned_where}
+                    ORDER BY s.started_at DESC
+                """
+            for row in holder._read_all(pinned_query, pinned_params):
+                s = _list_row(row)
+                if s["id"] not in seen_ids:
+                    seen_ids.add(s["id"])
+                    sessions.append(s)
+        if project_compression_tips and not include_children:
+            from persistence.sqlite.conversation._store.session_list import (
+                project_compression_tips as _project_compression_tips,
+            )
+            sessions = _project_compression_tips(holder, sessions, compact_rows, include_preview=include_preview)
         if heads:
-            exclude_superseded_segments(holder, pinned_clauses, pinned_params)
-        pinned_clauses.append("s.pinned = 1")
-        pinned_where = _where_sql(pinned_clauses)
-        pinned_query = f"""
-                {select_head}{_sql_session_last_active("s")} AS last_active
-                {from_sessions}
-                {pinned_where}
-                ORDER BY s.started_at DESC
-            """
-        for row in holder._read_all(pinned_query, pinned_params):
-            s = _list_row(row)
-            if s["id"] not in seen_ids:
-                seen_ids.add(s["id"])
-                sessions.append(s)
-    if project_compression_tips and not include_children:
-        from persistence.sqlite.conversation._store.session_list import (
-            project_compression_tips as _project_compression_tips,
-        )
-        sessions = _project_compression_tips(holder, sessions, compact_rows, include_preview=include_preview)
-    if heads:
-        from persistence.sqlite.conversation._store.local import annotate_local_lineages
-        sessions = annotate_local_lineages(sessions, heads)
-    if include_preview:
-        from persistence.sqlite.conversation._store.portability import hydrate_branch_first_messages
-        hydrate_branch_first_messages(holder, sessions)
-    # last_read_at is lineage-stamped, so root and tip watermarks agree.
-    for s in sessions:
-        s["unread"] = session_unread(s)
-    return sessions
+            from persistence.sqlite.conversation._store.local import annotate_local_lineages
+            sessions = annotate_local_lineages(sessions, heads)
+        if include_preview:
+            from persistence.sqlite.conversation._store.portability import hydrate_branch_first_messages
+            hydrate_branch_first_messages(holder, sessions)
+        # last_read_at is lineage-stamped, so root and tip watermarks agree.
+        for s in sessions:
+            s["unread"] = session_unread(s)
+        return sessions
+
+    cached_read = getattr(holder, "_cached_read", None)
+    if cached_read is None:
+        return _compute()
+    cache_key = (
+        "list_sessions_rich",
+        source,
+        None if sources is None else tuple(sources),
+        None if exclude_sources is None else tuple(exclude_sources),
+        cwd_prefix,
+        limit,
+        offset,
+        bool(include_children),
+        min_message_count,
+        bool(project_compression_tips),
+        bool(order_by_last_active),
+        bool(include_archived),
+        bool(archived_only),
+        id_query,
+        search_query,
+        bool(compact_rows),
+        bool(include_pinned),
+        session_key,
+        bool(include_hidden),
+        bool(include_subagents),
+        None if local_created_sources is None else tuple(local_created_sources),
+        workspace_key,
+        bool(include_preview),
+    )
+    return cached_read(cache_key, _compute, copy_result=_copy_session_rows)
 
 
 def session_previews_batch(holder: StoreHolder, session_ids: Sequence[str]) -> dict[str, str]:

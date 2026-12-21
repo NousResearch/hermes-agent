@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import AbstractContextManager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVar, overload
@@ -279,6 +279,58 @@ class ReadHolder(Protocol):
     """Read-only holder surface shared by ``StoreHolder`` and single-connection receipt views."""
 
     def _read_ctx(self) -> AbstractContextManager[sqlite3.Connection]: ...
+    def _read_cache_token(self) -> Optional[tuple[int, int, int, Optional[tuple]]]:
+        """Return a cross-process-safe generation token for read caching, or None when uncacheable."""
+        try:
+            st = os.stat(self.db_path)
+            ident: Optional[tuple] = (st.st_dev, st.st_ino)
+        except OSError:
+            return None
+
+        def _probe(conn: sqlite3.Connection) -> tuple[int, int, int]:
+            dv = int(conn.execute("PRAGMA data_version").fetchone()[0])
+            sv = int(conn.execute("PRAGMA main.schema_version").fetchone()[0])
+            return id(conn), dv, sv
+
+        cid, dv, sv = self._read_retrying_ioerr(_probe)
+        with self._read_cache_lock:
+            prev = self._conn_data_versions.get(cid)
+            if prev is None or prev != dv:
+                self._conn_data_versions[cid] = dv
+                self._external_epoch += 1
+                self._read_cache.clear()
+            return (self._write_epoch, self._external_epoch, sv, ident)
+
+    def _cached_read(
+        self,
+        cache_key: tuple,
+        compute: Callable[[], T],
+        *,
+        copy_result: Callable[[T], T],
+    ) -> T:
+        """Run ``compute()`` with bounded caching invalidated by in-process writes,
+        ``PRAGMA data_version``, ``PRAGMA main.schema_version``, and file identity."""
+        if self._pinned_read_conn() is not None:
+            return compute()
+        token_before = self._read_cache_token()
+        if token_before is None:
+            return compute()
+        with self._read_cache_lock:
+            cached = self._read_cache.get(cache_key)
+            if cached is not None and cached[0] == token_before:
+                self._read_cache.move_to_end(cache_key)
+                return copy_result(cached[1])
+        result = compute()
+        token_after = self._read_cache_token()
+        if token_after == token_before:
+            stored = copy_result(result)
+            with self._read_cache_lock:
+                self._read_cache[cache_key] = (token_after, stored)
+                self._read_cache.move_to_end(cache_key)
+                while len(self._read_cache) > self._READ_CACHE_MAX:
+                    self._read_cache.popitem(last=False)
+        return result
+
     def _read_one(self, sql: str, params: Any = ()) -> Optional[sqlite3.Row]: ...
     def _read_all(self, sql: str, params: Any = ()) -> list[sqlite3.Row]: ...
     def flush_token_counts(self) -> bool: ...
@@ -318,6 +370,7 @@ class StoreHolder:
     _FTS_MERGE_EVERY_N_WRITES, _FTS_MERGE_MAX_PAGES_PER_INDEX, _FTS_MERGE_COMMANDS_PER_PASS = 1000, 500, 4
     # Accounting workers retire when idle so a bound-method target can't keep an abandoned holder alive.
     _TOKEN_WRITER_IDLE_SECONDS = 30.0
+    _READ_CACHE_MAX = 64
     # Set by the backend on the holder that replaces one the shutdown sweep closed under a live handle.
     _reopen_notice = False
     # Set by the registry's ``close_all`` (gateway shutdown) on every holder it closes.
@@ -395,6 +448,11 @@ class StoreHolder:
         # Set when close() begins; an in-flight reader then closes its own connection
         # instead of re-populating a pool nobody will drain again.
         self._read_conns_closed = False
+        self._write_epoch = 0
+        self._external_epoch = 0
+        self._conn_data_versions: dict[int, int] = {}
+        self._read_cache_lock = threading.Lock()
+        self._read_cache: OrderedDict[tuple, tuple[tuple[int, int, int, Optional[tuple]], Any]] = OrderedDict()
         # Read-open failure backoff is a TIMESTAMP, not a sticky bool: the likeliest trigger
         # is transient EMFILE, and a permanent flag would demote every reader forever.
         self._read_open_failed_at = 0.0
@@ -698,6 +756,8 @@ class StoreHolder:
     def _close_read_conn(self, conn) -> None:
         """Close a pooled read connection and release its permit even when the close fails (withholding
         it would narrow the read path forever). Over-releasing the BoundedSemaphore raises ValueError."""
+        with self._read_cache_lock:
+            self._conn_data_versions.pop(id(conn), None)
         try:
             self._close_conn_logged(conn, "read-conn")
         finally:
@@ -1033,6 +1093,9 @@ class StoreHolder:
                         fn_started = True
                         result = fn(conn)
                         conn.commit()
+                        with self._read_cache_lock:
+                            self._write_epoch += 1
+                            self._read_cache.clear()
                     except BaseException:
                         try:
                             conn.rollback()
@@ -1130,6 +1193,58 @@ class StoreHolder:
                 rowcount = conn.execute("SELECT changes()").fetchone()[0]
             return rowcount
         return self._execute_write(_do, patience_s=patience_s)
+
+    def _read_cache_token(self) -> Optional[tuple[int, int, int, Optional[tuple]]]:
+        """Return a cross-process-safe generation token for read caching, or None when uncacheable."""
+        try:
+            st = os.stat(self.db_path)
+            ident: Optional[tuple] = (st.st_dev, st.st_ino)
+        except OSError:
+            return None
+
+        def _probe(conn: sqlite3.Connection) -> tuple[int, int, int]:
+            dv = int(conn.execute("PRAGMA data_version").fetchone()[0])
+            sv = int(conn.execute("PRAGMA main.schema_version").fetchone()[0])
+            return id(conn), dv, sv
+
+        cid, dv, sv = self._read_retrying_ioerr(_probe)
+        with self._read_cache_lock:
+            prev = self._conn_data_versions.get(cid)
+            if prev is None or prev != dv:
+                self._conn_data_versions[cid] = dv
+                self._external_epoch += 1
+                self._read_cache.clear()
+            return (self._write_epoch, self._external_epoch, sv, ident)
+
+    def _cached_read(
+        self,
+        cache_key: tuple,
+        compute: Callable[[], T],
+        *,
+        copy_result: Callable[[T], T],
+    ) -> T:
+        """Run ``compute()`` with bounded caching invalidated by in-process writes,
+        ``PRAGMA data_version``, ``PRAGMA main.schema_version``, and file identity."""
+        if self._pinned_read_conn() is not None:
+            return compute()
+        token_before = self._read_cache_token()
+        if token_before is None:
+            return compute()
+        with self._read_cache_lock:
+            cached = self._read_cache.get(cache_key)
+            if cached is not None and cached[0] == token_before:
+                self._read_cache.move_to_end(cache_key)
+                return copy_result(cached[1])
+        result = compute()
+        token_after = self._read_cache_token()
+        if token_after == token_before:
+            stored = copy_result(result)
+            with self._read_cache_lock:
+                self._read_cache[cache_key] = (token_after, stored)
+                self._read_cache.move_to_end(cache_key)
+                while len(self._read_cache) > self._READ_CACHE_MAX:
+                    self._read_cache.popitem(last=False)
+        return result
 
     def _read_one(self, sql: str, params: Any = ()) -> Optional[sqlite3.Row]:
         """``fetchone()`` of one read-only statement via ``_read_ctx``."""
@@ -1601,6 +1716,10 @@ class StoreHolder:
                     # Only a clean close ends the generation; retain the recorded
                     # identity when retiring an unsafe handle.
                     self._db_sidecar_identity = {}
+        with self._read_cache_lock:
+            self._write_epoch += 1
+            self._conn_data_versions.clear()
+            self._read_cache.clear()
         self._read_budget.unregister(self)  # idempotent: a never-registered (failed-init) handle is a no-op
 
     def __del__(self) -> None:

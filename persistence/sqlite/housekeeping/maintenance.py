@@ -745,8 +745,10 @@ class SQLiteSessionMaintenance(SessionPortability):
                     conn.rollback()
 
     def session_projection_digest(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[tuple[str, ...], bytes]]:
+        from persistence.sqlite.gateway._hosted_rooms_common import table_columns
+
         with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
-            available = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+            available = table_columns(conn, "sessions")
             fields = tuple(field for field in SESSION_PROJECTION_FIELDS if field in available)
             if not fields:
                 return None
@@ -759,6 +761,8 @@ class SQLiteSessionMaintenance(SessionPortability):
             return fields, digest.digest()
 
     def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
+        from persistence.sqlite.gateway._hosted_rooms_common import table_columns
+
         if max_rows < 0 or max_outside < 0:
             raise ValueError("max_rows and max_outside must be non-negative")
         with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
@@ -766,7 +770,7 @@ class SQLiteSessionMaintenance(SessionPortability):
             if own_snapshot:
                 conn.execute("BEGIN")
             try:
-                available = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+                available = table_columns(conn, "sessions")
                 if "id" not in available:
                     return None
                 fields = tuple(col for col in SESSION_PROJECTION_FIELDS if col in available)

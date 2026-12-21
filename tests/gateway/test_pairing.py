@@ -524,6 +524,7 @@ class TestRevoke:
         revoke_done = threading.Event()
         revoke_result = []
         real_load = dashboard._load_json_for_update
+        started = []
 
         def revoke_in_other_process():
             revoke_result.append(cli.revoke("telegram", "carol"))
@@ -531,7 +532,8 @@ class TestRevoke:
 
         def load_then_let_revoke_run(path):
             data = real_load(path)
-            if path == approved_path and not revoke_result and threading.current_thread().name == "dashboard":
+            if path == approved_path and not started and threading.current_thread().name == "dashboard":
+                started.append(True)
                 threading.Thread(target=revoke_in_other_process, daemon=True).start()
                 # Unserialized stores let the revoke finish inside this window; serialized ones
                 # are seen blocking on the pairing lock instead.

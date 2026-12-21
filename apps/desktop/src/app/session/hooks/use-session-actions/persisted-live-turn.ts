@@ -52,9 +52,8 @@ function candidateTurn(
       const id = rowId(row)
       // REST keeps the provider envelope in content. Compare the actual
       // displayed occurrence, just as we do for the cached correction below.
-      const steer = id === undefined
-        ? undefined
-        : turnMessages.find(message => message.role === 'user' && message.rowId === id)
+      const steer =
+        id === undefined ? undefined : turnMessages.find(message => message.role === 'user' && message.rowId === id)
       if (!steer || userText(chatMessageText(steer)) !== userText(corrections[intervals.length - 1] ?? '')) {
         return null
       }
@@ -223,7 +222,9 @@ export function reconcilePersistedLiveTurn(
     }
     // _apply_active_turn_redirect writes an empty checkpoint and an untagged
     // correction. Never cross a possible new opening prompt on that evidence.
-    const plainRedirect = row.content === '' && next.display_kind == null &&
+    const plainRedirect =
+      row.content === '' &&
+      next.display_kind == null &&
       userText(String(next.content ?? '')) !== userText(inflight.user ?? '')
     return next.display_kind !== 'steer' && !plainRedirect
   })

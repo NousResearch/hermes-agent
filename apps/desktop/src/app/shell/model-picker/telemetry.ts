@@ -232,7 +232,11 @@ function emit(name: WebTelemetryEventName, payload: Record<string, unknown>): bo
   return true
 }
 
-export function trackModelPickerOpened({ filterState, inputMethod = 'unknown', pickerOpenId }: PickerTelemetryContext): boolean {
+export function trackModelPickerOpened({
+  filterState,
+  inputMethod = 'unknown',
+  pickerOpenId
+}: PickerTelemetryContext): boolean {
   if (openedPickers.has(pickerOpenId)) {
     return false
   }

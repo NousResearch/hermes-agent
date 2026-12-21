@@ -272,7 +272,12 @@ describe('ComposerStatusStack session-control UI', () => {
     const owner = { connectionId: 'mini', profile: 'research' }
     const resumeSession = vi.fn(async () => undefined)
     const search = '?connection=mini&profile=research'
-    function Chat({ cached, offline, route, runtime }: {
+    function Chat({
+      cached,
+      offline,
+      route,
+      runtime
+    }: {
       cached?: string
       offline?: boolean
       route: string
@@ -293,7 +298,9 @@ describe('ComposerStatusStack session-control UI', () => {
         resumeFailedSessionId: null,
         resumeSession,
         routedSessionId: settings ? null : route,
-        runtimeIdByStoredSessionIdRef: { current: new Map([[cached ?? selected, route === 'other' ? 'other-rt' : SID]]) },
+        runtimeIdByStoredSessionIdRef: {
+          current: new Map([[cached ?? selected, route === 'other' ? 'other-rt' : SID]])
+        },
         selectedStoredSessionId: selected,
         selectedStoredSessionIdRef: { current: selected },
         sessionResumeRequest: $sessionResumeRequest.get(),

@@ -1010,8 +1010,8 @@ describe('mergeInFlightMessages', () => {
 function journalCuts(saved: ChatMessage[], parts: ChatMessage['parts']) {
   const id = `saved-${saved.filter(row => row.role === 'assistant').length}`
   return parts.flatMap((part, i) => {
-    const ends = part.type === 'reasoning' || part.type === 'text'
-      ? [{ ...part, text: part.text.slice(0, 4) }, part] : [part]
+    const ends =
+      part.type === 'reasoning' || part.type === 'text' ? [{ ...part, text: part.text.slice(0, 4) }, part] : [part]
     return ends.map(end => [...saved, assistant(id, '', { parts: [...parts.slice(0, i), end] })])
   })
 }
@@ -1035,9 +1035,12 @@ function* journalLayouts() {
           stored.push(assistant(`history-${i}`, '', { rowId: i + 1, durableComplete: false, parts: [...parts] }))
         }
         const reply = assistant(sealed ? `inflight-assistant-segment-${i}-rt` : 'assistant-stream-rt', `Answer${i}`, {
-          interim: sealed, pending: !sealed
+          interim: sealed,
+          pending: !sealed
         })
-        if (parts.length === 1) { reply.parts.unshift(parts[0]) }
+        if (parts.length === 1) {
+          reply.parts.unshift(parts[0])
+        }
         stored.push(reply)
         parts.push(reply.parts.at(-1)!)
         cuts.push(...journalCuts(saved, parts))
@@ -1080,7 +1083,9 @@ function* journalLayouts() {
         yield { stored, cuts }
 
         // The projection is one Markdown block, even when tools interrupted it.
-        if (proseAt === rounds) { continue }
+        if (proseAt === rounds) {
+          continue
+        }
         for (const [before, after] of [
           ['| File | Status |\n| --- | --- |', '\n| config | OK |'],
           ['Use **blue', ' now**.'],
@@ -1103,14 +1108,20 @@ function* journalLayouts() {
 
 describe('mid-turn redirect corrections', () => {
   it('renders the further cut of a turn once, including mid-thought and mid-answer', () => {
-    const view = renderHook((rows: ChatMessage[]) => useRuntimeMessageRepository(rows), { initialProps: [] as ChatMessage[] })
+    const view = renderHook((rows: ChatMessage[]) => useRuntimeMessageRepository(rows), {
+      initialProps: [] as ChatMessage[]
+    })
     const options = { sameActiveTurn: true, keepPending: true }
     function checkRendered(messages: ChatMessage[], stored: ChatMessage[]) {
       view.rerender(messages)
-      const rendered = view.result.current.messages.flatMap(({ message }) => message.content.map(p =>
-        p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type))
-      expect(rendered).toEqual(stored.flatMap(row => row.parts.map(p =>
-        p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type)))
+      const rendered = view.result.current.messages.flatMap(({ message }) =>
+        message.content.map(p => (p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type))
+      )
+      expect(rendered).toEqual(
+        stored.flatMap(row =>
+          row.parts.map(p => (p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type))
+        )
+      )
     }
     for (const { stored, cuts } of journalLayouts()) {
       for (const cut of cuts) {
@@ -1125,32 +1136,44 @@ describe('mid-turn redirect corrections', () => {
           const live = cut.with(-1, { ...last, parts: [...last.parts, progress] })
           // For divergent live progress, distinguish stored prose from an
           // unverified text-only backend dump (#76444).
-          const durable = stored.map((row, i) => row.pending ? { ...row, rowId: i + 1 } : row)
+          const durable = stored.map((row, i) => (row.pending ? { ...row, rowId: i + 1 } : row))
           const merged = mergeInFlightMessages(durable, live, { sameActiveTurn: true, keepPending: true })
-          expect(merged.messages.flatMap(row => row.parts)).toEqual(expect.arrayContaining([
-            ...stored.flatMap(row => row.parts), progress
-          ]))
+          expect(merged.messages.flatMap(row => row.parts)).toEqual(
+            expect.arrayContaining([...stored.flatMap(row => row.parts), progress])
+          )
         }
       }
       // The journal may also be ahead of a durable tool round. Extending
       // that thought in place must be stable on subsequent recovery.
-      const earlier = stored.map(row => row.durableComplete === false ? {
-        ...row, parts: row.parts.map(part => part.type === 'reasoning' ? { ...part, text: part.text.slice(0, 4) } : part)
-      } : row)
+      const earlier = stored.map(row =>
+        row.durableComplete === false
+          ? {
+              ...row,
+              parts: row.parts.map(part =>
+                part.type === 'reasoning' ? { ...part, text: part.text.slice(0, 4) } : part
+              )
+            }
+          : row
+      )
       const full = cuts.at(-1)!
       const recovered = mergeInFlightMessages(earlier, full, options).messages
       expect.soft(recovered).toEqual(stored)
       expect(mergeInFlightMessages(recovered, full, options).messages).toEqual(recovered)
       // Unrelated thoughts in that slot are separate occurrences, not
       // extensions. Neither can be deleted or added again on replay.
-      const distinct = earlier.map(row => row.durableComplete === false ? {
-        ...row, parts: row.parts.map(part => part.type === 'reasoning' ? { ...part, text: 'Different' } : part)
-      } : row)
+      const distinct = earlier.map(row =>
+        row.durableComplete === false
+          ? {
+              ...row,
+              parts: row.parts.map(part => (part.type === 'reasoning' ? { ...part, text: 'Different' } : part))
+            }
+          : row
+      )
       const combined = mergeInFlightMessages(distinct, full, options).messages
       expect(mergeInFlightMessages(combined, full, options).messages).toEqual(combined)
-      expect(combined.flatMap(row => row.parts)).toEqual(expect.arrayContaining([
-        ...distinct.flatMap(row => row.parts), ...stored.flatMap(row => row.parts)
-      ]))
+      expect(combined.flatMap(row => row.parts)).toEqual(
+        expect.arrayContaining([...distinct.flatMap(row => row.parts), ...stored.flatMap(row => row.parts)])
+      )
     }
 
     // Cut the same turn twice, in both orders, including mid-response.
@@ -1234,21 +1257,32 @@ describe('mid-turn redirect corrections', () => {
     Object.assign(first.parts[0], { result: 'ok', completedAt: 42 })
     const second = assistant('saved-2', 'Rebuilt.', { pending: true })
     const live = assistant('assistant-stream-runtime', 'New direction.', { pending: true })
-    const segment = (n: number, text: string) => assistant(`inflight-assistant-segment-${n}-runtime`, text, {
-      interim: true, pending: false
-    })
+    const segment = (n: number, text: string) =>
+      assistant(`inflight-assistant-segment-${n}-runtime`, text, {
+        interim: true,
+        pending: false
+      })
     const base = [
-      prompt, segment(0, 'First.'), user('user-inflight-correction-0-runtime', 'Change'),
-      segment(1, 'Rebuilt.'), user('user-inflight-correction-1-runtime', 'Again'), live,
+      prompt,
+      segment(0, 'First.'),
+      user('user-inflight-correction-0-runtime', 'Change'),
+      segment(1, 'Rebuilt.'),
+      user('user-inflight-correction-1-runtime', 'Again'),
+      live,
       user('user-queued-runtime', 'Next')
     ]
     const tail = [prompt, first, user('steer', 'Change'), second]
     const options = { keepPending: true, sameActiveTurn: true }
 
-    const durable = { ...first, id: 'history-2', rowId: 2, interim: false, durableComplete: false,
-      parts: [first.parts[1], first.parts[0]] }
-    const stored = base.with(1, durable)
-      .with(2, { ...base[2], id: 'history-5', rowId: 5 })
+    const durable = {
+      ...first,
+      id: 'history-2',
+      rowId: 2,
+      interim: false,
+      durableComplete: false,
+      parts: [first.parts[1], first.parts[0]]
+    }
+    const stored = base.with(1, durable).with(2, { ...base[2], id: 'history-5', rowId: 5 })
     const toolOnly = tail.with(1, { ...first, parts: first.parts.slice(0, 1) })
     // REST has the call/result, but the following prose is still projected.
     const storedCall = { ...assistantWithTool('history-2', '').parts[0], result: 'ok' }
@@ -1259,12 +1293,15 @@ describe('mid-turn redirect corrections', () => {
     expect(serialized[1].parts[0]).toMatchObject({ result: {}, completedAt: 42 })
     for (const owner of [base, stored, split]) {
       const snapshots = [tail.slice(0, 2), tail, toolOnly.slice(0, 2), toolOnly]
-      if (owner !== base) { snapshots.push(serialized) }
+      if (owner !== base) {
+        snapshots.push(serialized)
+      }
       for (const saved of snapshots) {
         const result = mergeInFlightMessages(owner, saved, options)
         expect.soft(result.messages.map(chatMessageText)).toEqual(owner.map(chatMessageText))
         expect.soft(result.messages[1]).toMatchObject(owner === base ? { ...owner[1], parts: first.parts } : owner[1])
-        expect.soft(result.messages.flatMap(row => row.parts).filter(part => part.type === 'tool-call'))
+        expect
+          .soft(result.messages.flatMap(row => row.parts).filter(part => part.type === 'tool-call'))
           .toEqual([first.parts[0]])
         expect.soft(result.streamId).toBe(live.id)
         expect.soft(mergeInFlightMessages(result.messages, saved, options)).toEqual(result)
@@ -1297,7 +1334,9 @@ describe('mid-turn redirect corrections', () => {
     expect(result.messages.map(chatMessageText)).toEqual(['Look', 'hurry up', expected])
     expect(result.streamId).toBe('live')
     expect(result.messages.at(-1)).toMatchObject({
-      id: 'live', pending: true, parts: [...saved.parts.slice(0, 2), { type: 'text', text: expected }]
+      id: 'live',
+      pending: true,
+      parts: [...saved.parts.slice(0, 2), { type: 'text', text: expected }]
     })
   })
 
@@ -1316,7 +1355,9 @@ describe('mid-turn redirect corrections', () => {
       const storedB = { ...user('dbB', 'B'), submissionId: choose() ? 'second' : undefined }
       const run = corrected ? [user('a', 'A'), { ...storedB, id: 'b' }, user('c', 'C')] : []
       const stored = corrected ? [storedB, user('dbC', 'C')] : []
-      const live = assistantWithTool('assistant-stream-runtime', rewrite ? 'Updated reply' : 'New image', { pending: true })
+      const live = assistantWithTool('assistant-stream-runtime', rewrite ? 'Updated reply' : 'New image', {
+        pending: true
+      })
       const saved = assistantWithTool(sameId ? live.id : 'saved', 'New image analysis')
       const checking = { type: 'reasoning' as const, text: 'Checking' }
       saved.parts[0] = { type: 'tool-call', toolName: 'terminal', toolCallId: 'tc-1', args: {} }
@@ -1381,13 +1422,21 @@ describe('mid-turn redirect corrections', () => {
   })
 
   it('anchors repeated corrections on the latest stored occurrence on REST fallback', async () => {
-    const { recoverFallbackInFlightTurn } = await import('@/app/session/hooks/use-session-actions/fallback-journal-recovery')
+    const { recoverFallbackInFlightTurn } =
+      await import('@/app/session/hooks/use-session-actions/fallback-journal-recovery')
     const prompt = user('user-00000000-0000-0000-0000-000000000001', 'Look')
     const messages = [prompt, user('a', 'A'), user('b', 'B'), user('a2', 'A'), assistant('assistant-stream-1', 'reply')]
     persistInFlightTurnState(journalState({ messages }))
     vi.advanceTimersByTime(400)
     const base = [prompt, user('dbA', 'A'), user('dbB', 'B')]
-    const result = await recoverFallbackInFlightTurn('stored-1', null, { messages: [] }, base, () => true, () => base)
+    const result = await recoverFallbackInFlightTurn(
+      'stored-1',
+      null,
+      { messages: [] },
+      base,
+      () => true,
+      () => base
+    )
     expect(result.messages.map(chatMessageText)).toEqual(['Look', 'A', 'B', 'A', 'reply'])
   })
 
@@ -1411,7 +1460,8 @@ describe('mid-turn redirect corrections', () => {
     live.parts.unshift({ type: 'reasoning', text: 'Checking' })
     live.parts.push({ type: 'tool-call', toolCallId: 'tc-2', toolName: 'search', args: {} })
     const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
-      sameActiveTurn: true, keepPending: true
+      sameActiveTurn: true,
+      keepPending: true
     })
     expect(result.messages.at(-1)?.parts).toEqual(live.parts)
   })
@@ -1446,7 +1496,8 @@ describe('mid-turn redirect corrections', () => {
     saved.parts.unshift(...reasoning)
     live.parts.unshift(...appendReasoningPart(reasoning, ' the image'))
     const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
-      sameActiveTurn: true, keepPending: true
+      sameActiveTurn: true,
+      keepPending: true
     })
     expect(result.messages.at(-1)?.parts).toEqual(live.parts)
   })
@@ -1465,9 +1516,11 @@ describe('mid-turn redirect corrections', () => {
     const first = { ...user('first', 'A'), submissionId: 'one' }
     const second = { ...user('second', 'B'), submissionId: 'two' }
     const batch = { ...user('batch', 'A B'), submissionId: 'one', submissionIds: ['one', 'two'] }
-    const resume = (users: ChatMessage[]) => mergeInFlightMessages(
-      [batch, assistant('live', 'Updated', { pending: true })], [...users, assistant('saved', 'Original analysis')]
-    )
+    const resume = (users: ChatMessage[]) =>
+      mergeInFlightMessages(
+        [batch, assistant('live', 'Updated', { pending: true })],
+        [...users, assistant('saved', 'Original analysis')]
+      )
     expect(resume([first, second])).toEqual(resume([batch]))
   })
 
@@ -1478,7 +1531,8 @@ describe('mid-turn redirect corrections', () => {
     saved.parts.unshift({ type: 'reasoning', text: 'Checking', parentId: 'A' })
     live.parts.unshift({ type: 'reasoning', text: 'Checking', parentId: 'B' })
     const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
-      sameActiveTurn: true, keepPending: true
+      sameActiveTurn: true,
+      keepPending: true
     })
     expect(result.messages.at(-1)?.parts).toEqual([saved.parts[0], ...live.parts])
   })

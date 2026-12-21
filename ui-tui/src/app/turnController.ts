@@ -376,7 +376,10 @@ class TurnController {
   // while `interrupted`) instead of racing the still-unwinding turn — the race
   // duplicated the user bubble, leaked a "queued: …" note, and surfaced the
   // cancelled turn's "[interrupted]" reply.
-  async interruptTurn({ appendMessage, gw, sid, sys }: InterruptDeps, opts: { keepBusy?: boolean; userStop?: boolean } = {}) {
+  async interruptTurn(
+    { appendMessage, gw, sid, sys }: InterruptDeps,
+    opts: { keepBusy?: boolean; userStop?: boolean } = {}
+  ) {
     if (gw.isCanonical) {
       const destination = captureDestination()
       const info = getUiState().info
@@ -384,14 +387,20 @@ class TurnController {
       const isActiveTurn = () => {
         const current = getUiState()
 
-        return current.sid === sid && isCurrentDestination(destination) && current.busy && !this.interrupted &&
+        return (
+          current.sid === sid &&
+          isCurrentDestination(destination) &&
+          current.busy &&
+          !this.interrupted &&
           current.info?.execution_epoch === info?.execution_epoch &&
           current.info?.execution_generation === info?.execution_generation
+        )
       }
 
       try {
         const response = await gw.request<SessionInterruptResponse>('session.interrupt', {
-          session_id: sid, execution_generation: info?.execution_generation,
+          session_id: sid,
+          execution_generation: info?.execution_generation,
           // Ink stops the goal, not the FIFO. Older owners reject even an explicit false.
           ...(opts.userStop && typeof info?.queue_held === 'boolean' ? { hold_queue: false } : {})
         })
@@ -1125,7 +1134,16 @@ class TurnController {
     // parked archive into this one.
     this.segmentMessages = []
     this.pendingSegmentTools = []
-    patchTurnState({ activity: [], outcome: '', streamPendingTools: [], streamSegments: [], subagents: [], toolTokens: 0, tools: [], turnTrail: [] })
+    patchTurnState({
+      activity: [],
+      outcome: '',
+      streamPendingTools: [],
+      streamSegments: [],
+      subagents: [],
+      toolTokens: 0,
+      tools: [],
+      turnTrail: []
+    })
   }
 
   upsertSubagent(

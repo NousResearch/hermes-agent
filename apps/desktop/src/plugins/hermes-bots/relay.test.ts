@@ -97,7 +97,12 @@ function respondWith(handler: (call: RelayCall) => unknown) {
 
   ;(hostMock.requestProfile as ReturnType<typeof vi.fn>).mockImplementation(
     async (target: ProfileRoute, method: string, params: Record<string, unknown>) => {
-      const call = { connectionId: target.connectionId, method, params: structuredClone(params ?? {}), route: structuredClone(target) }
+      const call = {
+        connectionId: target.connectionId,
+        method,
+        params: structuredClone(params ?? {}),
+        route: structuredClone(target)
+      }
 
       calls.push(call)
 
@@ -213,7 +218,10 @@ describe('push-notified drain (#93091)', () => {
     // The first tick asks each route once (#147756: a claim left by an earlier
     // Desktop is announced by nothing). Idle cost is what follows it.
     await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
-    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual(['a', 'b'])
+    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual([
+      'a',
+      'b'
+    ])
     calls.length = 0
 
     await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS - 1000)
@@ -331,7 +339,10 @@ describe('the 30s drain does not open a gateway socket with nothing to deliver (
     // The first tick asks each route once (#147756: a claim left by an earlier
     // Desktop is announced by nothing). Idle cost is what follows it.
     await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
-    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual(['a', 'b'])
+    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual([
+      'a',
+      'b'
+    ])
     calls.length = 0
 
     await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
@@ -349,7 +360,10 @@ describe('the 30s drain does not open a gateway socket with nothing to deliver (
     // The first tick asks each route once (#147756: a claim left by an earlier
     // Desktop is announced by nothing). Idle cost is what follows it.
     await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
-    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual(['a', 'b'])
+    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual([
+      'a',
+      'b'
+    ])
     calls.length = 0
 
     await pushAndSettle(1, { connectionId: 'a' })
@@ -395,7 +409,12 @@ describe('relay-route socket retention (#93594)', () => {
     // route, since each profile home holds its own roster; the local source is never polled.
     // Two profiles of one connection are not peers: no profiles.list, nothing pinned.
     expect(calls).toEqual([
-      { connectionId: 'remote-primary', method: 'bot_relay.roster.sync', params: { agents: [] }, route: route('remote-primary', { primary: true }) },
+      {
+        connectionId: 'remote-primary',
+        method: 'bot_relay.roster.sync',
+        params: { agents: [] },
+        route: route('remote-primary', { primary: true })
+      },
       {
         connectionId: 'remote-primary',
         method: 'bot_relay.roster.sync',
@@ -900,7 +919,9 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
   it('tells peers which machine each row reaches, without passing its install id around', async () => {
     // Two Desktops that register one machine publish the same hash, so a gateway shows it once.
     const calls = respondWith(call =>
-      call.method === 'profiles.list' ? { install_id: 'install-of-' + call.connectionId, profiles: [{ name: 'p' }] } : {}
+      call.method === 'profiles.list'
+        ? { install_id: 'install-of-' + call.connectionId, profiles: [{ name: 'p' }] }
+        : {}
     )
 
     const { startBotRelay, stopBotRelay } = await loadRelay()
@@ -910,8 +931,9 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
     await vi.waitFor(() => expect(calls.filter(call => call.method === 'bot_relay.roster.sync')).toHaveLength(2))
 
     const install = (to: string) =>
-      (calls.find(call => call.method === 'bot_relay.roster.sync' && call.connectionId === to)!.params.agents as any[])[0]
-        .install
+      (
+        calls.find(call => call.method === 'bot_relay.roster.sync' && call.connectionId === to)!.params.agents as any[]
+      )[0].install
 
     expect(install('a')).toMatch(/^[0-9a-f]{32}$/)
     expect(install('a')).not.toBe(install('b'))
@@ -1036,17 +1058,25 @@ describe('the drain loop wires drain → deliver → reply', () => {
     hostMock.profileRoutes = vi.fn(async () => [route('a'), ops, route('b')])
 
     const calls = respondWith(call => {
-      if (call.method === 'bot_relay.outbox.drain') {return { envelopes: call.route.profile === 'ops' ? [envelope] : [] }}
+      if (call.method === 'bot_relay.outbox.drain') {
+        return { envelopes: call.route.profile === 'ops' ? [envelope] : [] }
+      }
 
-      if (call.method === 'bot_relay.deliver') {return {status: 'settled', delivery_id: envelope.id, admission_id: 'admission', reply: 'isolated'}}
+      if (call.method === 'bot_relay.deliver') {
+        return { status: 'settled', delivery_id: envelope.id, admission_id: 'admission', reply: 'isolated' }
+      }
 
       return {}
     })
 
-    const {startBotRelay, stopBotRelay} = await loadRelay()
+    const { startBotRelay, stopBotRelay } = await loadRelay()
     startBotRelay()
     await pushAndSettle()
-    expect(calls.find(call => call.method === 'bot_relay.deliver')?.route).toEqual({...route('b'), profile: 'ops', targetProfile: 'ops'})
+    expect(calls.find(call => call.method === 'bot_relay.deliver')?.route).toEqual({
+      ...route('b'),
+      profile: 'ops',
+      targetProfile: 'ops'
+    })
     expect(calls.find(call => call.method === 'bot_relay.reply')?.route).toEqual(ops)
     stopBotRelay()
   })
@@ -1057,21 +1087,31 @@ describe('the drain loop wires drain → deliver → reply', () => {
 
     const calls = respondWith(call => {
       if (call.method === 'bot_relay.outbox.drain') {
-        if (call.connectionId !== 'a' || drained) {return { envelopes: [] }}
+        if (call.connectionId !== 'a' || drained) {
+          return { envelopes: [] }
+        }
         drained = true
 
         return { envelopes: [envelope] }
       }
 
-      if (call.method === 'bot_delivery.list') {return { sender: 'ops', deliveries: [] }}
+      if (call.method === 'bot_delivery.list') {
+        return { sender: 'ops', deliveries: [] }
+      }
 
       if (call.method === 'bot_relay.deliver') {
         attempts += 1
 
-        if (attempts === 1) {throw new Error('socket lost after commit')}
+        if (attempts === 1) {
+          throw new Error('socket lost after commit')
+        }
 
-        return { status: attempts === 2 ? 'queued' : 'settled', delivery_id: envelope.id,
-          admission_id: 'exact-admission', reply: attempts === 2 ? '' : 'exact reply' }
+        return {
+          status: attempts === 2 ? 'queued' : 'settled',
+          delivery_id: envelope.id,
+          admission_id: 'exact-admission',
+          reply: attempts === 2 ? '' : 'exact reply'
+        }
       }
 
       return {}
@@ -1087,7 +1127,10 @@ describe('the drain loop wires drain → deliver → reply', () => {
     const deliveries = calls.filter(call => call.method === 'bot_relay.deliver')
     expect(deliveries).toHaveLength(3)
     expect(deliveries.every(call => call.params.id === envelope.id)).toBe(true)
-    expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({id: envelope.id, reply: 'exact reply'})
+    expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({
+      id: envelope.id,
+      reply: 'exact reply'
+    })
     stopBotRelay()
   })
 
@@ -1095,11 +1138,19 @@ describe('the drain loop wires drain → deliver → reply', () => {
     // A same-id resend after the FIFO refused the delivery (nothing committed) answers the
     // declared refused result: terminal, so the refusal reaches the sender instead of staying retained.
     const calls = respondWith(call => {
-      if (call.method === 'bot_relay.outbox.drain') {return { envelopes: call.connectionId === 'a' ? [envelope] : [] }}
+      if (call.method === 'bot_relay.outbox.drain') {
+        return { envelopes: call.connectionId === 'a' ? [envelope] : [] }
+      }
 
       if (call.method === 'bot_relay.deliver') {
-        return { status: 'failed', refused: true, delivery_id: envelope.id, error: 'Bot Chat delivery refused',
-          reason: 'agent_blocked', reply: '' }
+        return {
+          status: 'failed',
+          refused: true,
+          delivery_id: envelope.id,
+          error: 'Bot Chat delivery refused',
+          reason: 'agent_blocked',
+          reply: ''
+        }
       }
 
       return {}
@@ -1109,7 +1160,9 @@ describe('the drain loop wires drain → deliver → reply', () => {
     startBotRelay()
     await pushAndSettle()
     expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({
-      id: envelope.id, error: 'Bot Chat delivery refused', reason: 'agent_blocked'
+      id: envelope.id,
+      error: 'Bot Chat delivery refused',
+      reason: 'agent_blocked'
     })
     stopBotRelay()
   })
@@ -1119,7 +1172,9 @@ describe('the drain loop wires drain → deliver → reply', () => {
       if (call.method === 'bot_relay.outbox.drain' && call.connectionId === 'a') {
         return { envelopes: [{ ...envelope, canonical_delivery_v1: true }] }
       }
-      if (call.method === 'bot_delivery.list') {throw new Error('method not found')}
+      if (call.method === 'bot_delivery.list') {
+        throw new Error('method not found')
+      }
 
       return { reply: 'legacy' }
     })
@@ -1134,8 +1189,12 @@ describe('the drain loop wires drain → deliver → reply', () => {
 
   it('does not replay an identity-less legacy turn on the timer or a later push', async () => {
     const calls = respondWith(call => {
-      if (call.method === 'bot_relay.outbox.drain' && call.connectionId === 'a') {return { envelopes: [envelope] }}
-      if (call.method === 'bot_relay.deliver') {return { reply: 'legacy' }}
+      if (call.method === 'bot_relay.outbox.drain' && call.connectionId === 'a') {
+        return { envelopes: [envelope] }
+      }
+      if (call.method === 'bot_relay.deliver') {
+        return { reply: 'legacy' }
+      }
 
       return {}
     })
@@ -1151,9 +1210,13 @@ describe('the drain loop wires drain → deliver → reply', () => {
 
   it('retains an answer with neither an admission nor a refusal', async () => {
     const calls = respondWith(call => {
-      if (call.method === 'bot_relay.outbox.drain') {return { envelopes: call.connectionId === 'a' ? [envelope] : [] }}
+      if (call.method === 'bot_relay.outbox.drain') {
+        return { envelopes: call.connectionId === 'a' ? [envelope] : [] }
+      }
 
-      if (call.method === 'bot_relay.deliver') {return { status: 'failed', delivery_id: envelope.id, error: 'lost' }}
+      if (call.method === 'bot_relay.deliver') {
+        return { status: 'failed', delivery_id: envelope.id, error: 'lost' }
+      }
 
       return {}
     })
@@ -1449,10 +1512,20 @@ describe('the drain loop does not let one delivery hold every other gateway’s 
   // and the sender's waiter is finite.
   type RelayEnvelopeFixture = { id: string; message: string; target_connection: string; target_profile: string }
   const toB: RelayEnvelopeFixture = { id: 'env-1', message: 'long job', target_connection: 'b', target_profile: 'ops' }
-  const toA: RelayEnvelopeFixture = { id: 'env-2', message: 'quick one', target_connection: 'a', target_profile: 'default' }
+  const toA: RelayEnvelopeFixture = {
+    id: 'env-2',
+    message: 'quick one',
+    target_connection: 'a',
+    target_profile: 'default'
+  }
   // Canonical `bot_relay.deliver` answers carry the exact delivery identity;
   // a reply without it is retained for recovery, never ACKed to the sender.
-  const settled = (id: string, reply: string) => ({ status: 'settled', delivery_id: id, admission_id: `adm-${id}`, reply })
+  const settled = (id: string, reply: string) => ({
+    status: 'settled',
+    delivery_id: id,
+    admission_id: `adm-${id}`,
+    reply
+  })
 
   it('claims every outbox first and delivers to different targets concurrently', async () => {
     let releaseB!: (value: { reply: string }) => void
@@ -1616,7 +1689,13 @@ describe('a reply that settles after admission reaches the sender on its own (#1
   // `queued` until `finished` holds that turn's reply. The outbox signal fires
   // for a new envelope only, so nothing below fires it after the send.
   const MINUTE = 60_000
-  const first = { canonical_delivery_v1: true, id: 'env-1', message: 'status?', target_connection: 'b', target_profile: 'default' }
+  const first = {
+    canonical_delivery_v1: true,
+    id: 'env-1',
+    message: 'status?',
+    target_connection: 'b',
+    target_profile: 'default'
+  }
   const second = { ...first, id: 'env-2' }
 
   function gateways() {
@@ -1631,7 +1710,9 @@ describe('a reply that settles after admission reaches the sender on its own (#1
 
     const calls = respondWith(call => {
       // v0.22.5 already advertises durable admission, but predates bot_delivery.list.
-      if (call.method === 'runtime.describe') {return { capabilities: ['durable-admission-v1'] }}
+      if (call.method === 'runtime.describe') {
+        return { capabilities: ['durable-admission-v1'] }
+      }
 
       if (call.method === 'bot_relay.outbox.drain' && call.connectionId === 'a') {
         const answered = new Set(state.replies.map(reply => reply.id))
@@ -1655,7 +1736,12 @@ describe('a reply that settles after admission reaches the sender on its own (#1
 
         const reply = state.finished.get(id)
 
-        return { status: reply === undefined ? 'queued' : 'settled', delivery_id: id, admission_id: `adm-${id}`, reply: reply ?? '' }
+        return {
+          status: reply === undefined ? 'queued' : 'settled',
+          delivery_id: id,
+          admission_id: `adm-${id}`,
+          reply: reply ?? ''
+        }
       }
 
       if (call.method === 'bot_relay.reply' && !state.replies.some(reply => reply.id === call.params.id)) {

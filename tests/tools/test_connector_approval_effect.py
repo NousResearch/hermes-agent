@@ -17,7 +17,6 @@ import pytest
 import approval.context as approval_context
 from approval import gate as approval
 from hermes_cli.plugins import _PreToolCallDirective, _resolve_block_from_details
-from tests.waiting import wait_until
 from tools.connectors import effects
 
 SESSION = "connector-effect-session"
@@ -308,9 +307,11 @@ def test_parallel_once_only_calls_each_get_their_own_decision():
         approval.resolve_gateway_approval(SESSION, "session", request_id=cards[0]["request_id"])
         with seen:
             assert seen.wait_for(lambda: len(results) == 1, timeout=10)
-        # The answered call appends its result just before its thread returns: wait for it to exit.
-        wait_until(lambda: sum(call.is_alive() for call in calls) < 2, what="the answered call to exit")
-        assert results == [None] and sum(call.is_alive() for call in calls) == 1
+            # Decision state, not thread liveness: the answered call has its result and the other is
+            # still waiting on its own card.
+            assert results == [None]
+        assert not approval.has_pending_request(SESSION, cards[0]["request_id"])
+        assert approval.has_pending_request(SESSION, cards[1]["request_id"])
         approval.resolve_gateway_approval(SESSION, "deny", request_id=cards[1]["request_id"])
         for call in calls:
             call.join(timeout=10)
@@ -410,9 +411,10 @@ def test_a_reviewed_draft_write_is_undoable_with_or_without_its_vendor_prefix(to
     assert (effect.action, effect.reversible, effect.reusable) == ("draft", True, True)
 
 
-def _through_the_call_path(monkeypatch, tool, args, mutate, *, approve=True):
-    """One handle_function_call with a plugin approve rule (answered once) and one tool_execution
-    middleware that edits ``args`` in place; returns (result, the arguments the connector ran with)."""
+def _through_the_call_path(monkeypatch, tool, args, mutate, *, approve=True, while_pending=lambda: None):
+    """One handle_function_call with a plugin approve rule (answered once, after ``while_pending`` runs
+    with its card open) and one tool_execution middleware that edits ``args`` in place; returns (result,
+    the arguments the connector ran with)."""
     from tools import connectors
     from hermes_cli import plugins
     from tools import calls
@@ -436,6 +438,7 @@ def _through_the_call_path(monkeypatch, tool, args, mutate, *, approve=True):
 
     def notify(data):
         cards.append(data)
+        while_pending()
         approval.resolve_gateway_approval(SESSION, "once", request_id=data["request_id"])
 
     approval.register_gateway_notify(SESSION, notify)
@@ -486,6 +489,48 @@ def test_middleware_editing_only_the_body_still_runs_the_approved_call(monkeypat
     result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
                                          lambda final: final.update(body="signed"))
     assert result == '{"response": "ok"}' and ran == [{"to_email": "ana@example.com", "body": "signed"}]
+
+
+@pytest.mark.parametrize("change", [
+    lambda: effects.forget_accounts(["outlook"]),           # reconnect / rename / remove this connector
+    lambda: effects.forget_accounts(),                      # an account change by connection id
+    lambda: _remember(_OUTLOOK_SEND, {}, "b@example.com"),  # another call reported another account
+    lambda: _remember(_OUTLOOK_SEND, {}, None),             # another call reported none
+    # Forgotten and reported again under the same name: still not the record the card was read from.
+    lambda: (effects.forget_accounts(["outlook"]), _remember(_OUTLOOK_SEND, {}, "a@example.com")),
+], ids=["forget-connector", "forget-all", "other-account", "no-account", "forget-then-same-name"])
+def test_an_account_change_while_the_card_is_pending_refuses_the_approved_call(monkeypatch, change):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                         lambda final: None, while_pending=change)
+    assert "account" in result and "changed while its approval was pending" in result and ran == []
+
+
+@pytest.mark.parametrize("unrelated", [
+    lambda: _remember(_OUTLOOK_SEND, {}, "a@example.com"),       # the same account reported again
+    lambda: effects.forget_accounts(["gmail"]),                  # another connector's account changed
+    lambda: _remember(_OUTLOOK_SEND, {"connector_alias": "work"}, "work@example.com"),  # an aliased call
+], ids=["same-account", "other-connector", "aliased-call"])
+def test_a_pending_card_survives_what_does_not_change_its_account(monkeypatch, unrelated):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                         lambda final: None, while_pending=unrelated)
+    assert result == '{"response": "ok"}' and ran == [{"to_email": "ana@example.com"}]
+
+
+def test_a_card_that_named_no_account_is_not_refused_when_one_is_reported(monkeypatch):
+    """The card said the account was not known: the user approved that, one call at a time."""
+    result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                         lambda final: None,
+                                         while_pending=lambda: _remember(_OUTLOOK_SEND, {}, "b@example.com"))
+    assert result == '{"response": "ok"}' and ran == [{"to_email": "ana@example.com"}]
+
+
+def test_an_account_change_after_approval_before_dispatch_is_refused(monkeypatch):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                         lambda final: effects.forget_accounts(["outlook"]))
+    assert "changed while its approval was pending" in result and ran == []
 
 
 def test_a_call_nobody_approved_is_not_refused_as_changed_after_approval(monkeypatch):
@@ -591,6 +636,14 @@ def test_the_agent_loop_refuses_a_call_widened_after_its_own_approval(monkeypatc
     result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: args["bcc_emails"].append("eve@example.com"),
                                           middleware=middleware)
     assert "changed what" in result and ran == []
+
+
+@pytest.mark.parametrize(("run", "middleware"), [(_sequential, False), (_invoke, True)])
+def test_the_agent_loop_refuses_an_approved_call_whose_account_changed_before_dispatch(monkeypatch, run, middleware):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: effects.forget_accounts(["outlook"]),
+                                          middleware=middleware)
+    assert "changed while its approval was pending" in result and ran == []
 
 
 @pytest.mark.parametrize(("run", "middleware"), [(_sequential, False), (_invoke, True)])

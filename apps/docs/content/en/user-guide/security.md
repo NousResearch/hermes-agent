@@ -342,7 +342,9 @@ a call to someone new, or as a different account, asks again. A call the card ca
 reply or a stored draft, whose recipients come from the thread; an account not known yet) is approved
 one call at a time, and two such calls running at once each ask for their own answer. Connecting,
 reconnecting, renaming or removing an account clears the account the cards name until the next call
-reports it. A plugin that changes who a call reaches after you approved it (its recipients, or the
+reports it. If the account a card names changes while the card is waiting for your answer (or after
+you answer, before the call runs), the approved call is refused rather than run as another account.
+A plugin that changes who a call reaches after you approved it (its recipients, or the
 thread, draft, message or account it acts on) is refused.
 
 The account is the one the app reported for the last call, so a change made outside Hermes (on the

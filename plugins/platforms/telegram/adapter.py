@@ -191,7 +191,7 @@ _MEDIA_KIND_KEYS = {
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, shared_sender_suffix
 from plugins.platforms.telegram.telegram_audio_meta import (
     _coerce_duration_seconds, _probe_video_geometry, _probe_voice_duration_seconds, _video_thumbnail_jpeg, audio_player_fields)
-from plugins.platforms.telegram.telegram_dm_topic_send import dead_topic_may_reroute, dead_topic_retry_kwargs, private_chat, topic_gone
+from plugins.platforms.telegram.telegram_dm_topic_send import dead_topic_may_reroute, dead_topic_retry_kwargs, private_chat, thread_fallback_raw, topic_gone
 from plugins.platforms.telegram.telegram_entities import (
     addressing_sources, addressing_text, expand_link_entities, expand_quote_link_entities, rich_message_filter, rich_message_text)
 from plugins.platforms.telegram.telegram_held_inbound import TelegramHeldInboundMixin
@@ -1041,9 +1041,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return any(marker in str(error).lower() for marker in ("message to be replied not found", "reply message not found"))
 
     async def _send_with_dm_topic_reply_anchor_retry(
-        self, send_fn: Any, send_kwargs: dict[str, Any], metadata: Optional[dict[str, Any]], media_label: str, reset_media: Optional[Any] = None, deadline: Optional[float] = None) -> Any:
+        self, send_fn: Any, send_kwargs: dict[str, Any], metadata: Optional[dict[str, Any]], media_label: str, reset_media: Optional[Any] = None, deadline: Optional[float] = None, thread_fallback: Optional[dict[str, Any]] = None) -> Any:
         """Send private-topic media, retrying a deleted anchor or a dead topic one step at a time. Serialized per chat with
-        ``send()`` so a file upload cannot land between two chunks of the text it accompanies. ``deadline`` bounds each try."""
+        ``send()`` so a file upload cannot land between two chunks of the text it accompanies. ``deadline`` bounds each try.
+        ``thread_fallback`` (a mutable dict) records the dropped thread id when the dead topic falls back to the chat root."""
         async with self._media_send_slot(send_kwargs.get("chat_id")):
             same_thread_retried = False  # a one-off "thread not found" flake retries the same thread first, as send() does
             while True:  # anchor drop / same thread once / chat root, so it ends
@@ -1057,6 +1058,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     elif gone and send_kwargs.get("message_thread_id") and not same_thread_retried:
                         same_thread_retried = True
                     elif gone and (send_kwargs.get("message_thread_id") or send_kwargs.get("direct_messages_topic_id")):
+                        if thread_fallback is not None:
+                            thread_fallback.setdefault(
+                                "requested_thread_id",
+                                send_kwargs.get("message_thread_id") or send_kwargs.get("direct_messages_topic_id"))
                         send_kwargs = dead_topic_retry_kwargs(send_kwargs)  # the topic is gone: chat root, no anchor
                         self._prune_stale_dm_topic_binding(send_kwargs.get("chat_id"), self._metadata_thread_id(metadata), metadata=metadata)
                     else:
@@ -4795,7 +4800,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return caption[:1024] if caption else None
 
     async def _send_voice_bubble(self, audio_file, chat_id, reply_to, metadata, caption, duration_secs,
-                                 send_fn=None, media_key="voice", **media_kwargs):
+                                 send_fn=None, media_key="voice", thread_fallback=None, **media_kwargs):
         """sendVoice (or sendAudio via ``send_fn``/``media_key``) with caption variants: MarkdownV2 when it
         fits 1024 chars, plain fallback when the Bot API rejects the entities; anything else is a real error."""
         # Render caption markdown (#32029): auto-TTS captions carry the agent's markdown reply, which showed
@@ -4818,7 +4823,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             try:
                 return await self._send_media(
                     send_fn or self._bot.send_voice, chat_id, reply_to, metadata, media_key,
-                    reset_media=lambda: audio_file.seek(0), **{media_key: audio_file}, caption=_cap_text,
+                    reset_media=lambda: audio_file.seek(0), thread_fallback=thread_fallback,
+                    **{media_key: audio_file}, caption=_cap_text,
                     parse_mode=_cap_parse_mode, duration=duration_secs, **media_kwargs)
             except Exception as _cap_error:
                 if _cap_parse_mode is not None and is_entity_parse_error(_cap_error):
@@ -4838,6 +4844,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return SendResult(success=False, error="Not connected")
         _transcoded_voice_path: Optional[str] = None
         source_path = audio_path  # a deferred flood re-upload transcodes again (the temp file is removed below)
+        thread_fallback: dict[str, Any] = {}
         try:
             if not os.path.exists(audio_path):
                 return SendResult(success=False, error=self._missing_media_path_error("Audio", audio_path))
@@ -4857,7 +4864,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             with open(audio_path, "rb") as audio_file:  # noqa: ASYNC230 -- file handle is streamed to the upload; a local open() is non-blocking in practice
                 ext = os.path.splitext(audio_path)[1].lower()
                 if ext in {".ogg", ".opus"}:  # round playable voice bubble
-                    msg = await self._send_voice_bubble(audio_file, chat_id, reply_to, metadata, caption, _duration_secs)
+                    msg = await self._send_voice_bubble(
+                        audio_file, chat_id, reply_to, metadata, caption, _duration_secs, thread_fallback=thread_fallback)
                 elif ext in {".mp3", ".m4a"}:  # Bot API sendAudio only accepts MP3 / M4A
                     player = await asyncio.to_thread(audio_player_fields, audio_path)
                     cover_path = player.pop("thumbnail_path", None)
@@ -4866,7 +4874,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     try:
                         msg = await self._send_voice_bubble(
                             audio_file, chat_id, reply_to, metadata, caption, _duration_secs,
-                            send_fn=self._bot.send_audio, media_key="audio", **player)
+                            send_fn=self._bot.send_audio, media_key="audio", thread_fallback=thread_fallback, **player)
                     finally:
                         if cover_path:
                             with contextlib.suppress(OSError):
@@ -4874,7 +4882,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 else:  # formats Telegram can't play natively (.wav, .flac, ...)
                     return await self.send_document(
                         chat_id=chat_id, file_path=audio_path, caption=caption, reply_to=reply_to, metadata=metadata)
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=str(msg.message_id),
+                              raw_response=thread_fallback_raw(thread_fallback))
         except Exception as e:
             if (recovered := await self._media_flood_recover(e, chat_id, lambda p: self.send_voice(
                     chat_id, p or source_path, caption, reply_to, metadata, **kwargs), f"voice {os.path.basename(source_path)}",
@@ -5013,10 +5022,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             logger.warning("[%s] Blocked unsafe image URL (SSRF protection)", self.name)
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
         photo_caption = self._caption_1024(caption)
+        thread_fallback: dict[str, Any] = {}
         try:
             msg = await self._send_media(
-                self._bot.send_photo, chat_id, reply_to, metadata, "URL photo", photo=image_url, caption=photo_caption)
-            return SendResult(success=True, message_id=str(msg.message_id))
+                self._bot.send_photo, chat_id, reply_to, metadata, "URL photo", thread_fallback=thread_fallback,
+                photo=image_url, caption=photo_caption)
+            return SendResult(success=True, message_id=str(msg.message_id),
+                              raw_response=thread_fallback_raw(thread_fallback))
         except Exception as e:
             def redo(_path=None):
                 return self.send_image(chat_id, image_url, caption, reply_to, metadata)
@@ -5032,8 +5044,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     resp.raise_for_status()
                     image_data = await read_httpx_body_with_limit(resp, media_type="image")
                 msg = await self._send_media(
-                    self._bot.send_photo, chat_id, reply_to, metadata, "uploaded photo", photo=image_data, caption=photo_caption)
-                return SendResult(success=True, message_id=str(msg.message_id))
+                    self._bot.send_photo, chat_id, reply_to, metadata, "uploaded photo", thread_fallback=thread_fallback,
+                    photo=image_data, caption=photo_caption)
+                return SendResult(success=True, message_id=str(msg.message_id),
+                                  raw_response=thread_fallback_raw(thread_fallback))
             except Exception as e2:
                 if (recovered := await self._media_flood_recover(e2, chat_id, redo, "uploaded photo", metadata=metadata) or _unconfirmed(e2, "uploaded photo", as_failure=True)):
                     return recovered  # the byte upload follows the same flood contract as the URL send
@@ -5047,10 +5061,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not self._bot:
             return SendResult(success=False, error="Not connected")
         try:
+            thread_fallback: dict[str, Any] = {}
             msg = await self._send_media(
-                self._bot.send_animation, chat_id, reply_to, metadata, "animation", animation=animation_url,
-                caption=self._caption_1024(caption))
-            return SendResult(success=True, message_id=str(msg.message_id))
+                self._bot.send_animation, chat_id, reply_to, metadata, "animation", thread_fallback=thread_fallback,
+                animation=animation_url, caption=self._caption_1024(caption))
+            return SendResult(success=True, message_id=str(msg.message_id),
+                              raw_response=thread_fallback_raw(thread_fallback))
         except Exception as e:
             if (recovered := await self._media_flood_recover(
                     e, chat_id, lambda _p: self.send_animation(chat_id, animation_url, caption, reply_to, metadata), "animation", metadata=metadata)

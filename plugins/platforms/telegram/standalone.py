@@ -185,7 +185,21 @@ def _is_telegram_parse_error(error) -> bool:
     return is_entity_parse_error(error)
 
 
-async def _telegram_send_text_chunk(bot, chat_id, chunk, parse_mode, has_html, text_kwargs, outcome=None):
+def _record_thread_fallback(tracker, requested_thread_id) -> None:
+    """Note a dead topic route dropped for the chat root (cron clears the origin from this)."""
+    if tracker is not None:
+        tracker["thread_fallback"] = True
+        tracker.setdefault("requested_thread_id", requested_thread_id)
+
+
+def _thread_fallback_fields(tracker) -> dict:
+    if not tracker or not tracker.get("thread_fallback"):
+        return {}
+    return {"thread_fallback": True, "requested_thread_id": tracker.get("requested_thread_id")}
+
+
+async def _telegram_send_text_chunk(bot, chat_id, chunk, parse_mode, has_html, text_kwargs, outcome=None,
+                                    thread_fallback=None):
     """One text chunk with adapter-matching fallbacks: thread-not-found -> retry without
     ``message_thread_id`` (dropped from ``text_kwargs`` for later chunks too); parse failure
     -> plain text. A rejected HTML chunk (an unsupported tag beside supported ones) first
@@ -199,8 +213,10 @@ async def _telegram_send_text_chunk(bot, chat_id, chunk, parse_mode, has_html, t
         # Thread not found — retry without message_thread_id so the message still delivers (matching the
         # gateway adapter's fallback behaviour, issue #27012).
         if _is_telegram_thread_not_found(md_error) and text_kwargs.get("message_thread_id") is not None:
+            requested = text_kwargs.pop("message_thread_id")
+            _record_thread_fallback(thread_fallback, requested)
             logger.warning("Thread %s not found in _send_telegram, retrying without message_thread_id",
-                           text_kwargs.pop("message_thread_id"))
+                           requested)
             return await send(chunk, parse_mode)
         if not _is_telegram_parse_error(md_error):
             raise
@@ -216,7 +232,7 @@ async def _telegram_send_text_chunk(bot, chat_id, chunk, parse_mode, has_html, t
 
 
 async def _telegram_send_one_media(bot, chat_id, media_path, is_voice, *, caption, parse_mode, has_html,
-                                   thread_kwargs, force_document):
+                                   thread_kwargs, force_document, thread_fallback=None):
     """Upload one file with adapter-matching fallbacks (thread-not-found -> no
     ``message_thread_id``; caption parse failure -> plain caption); retries re-seek the file."""
     ext = os.path.splitext(media_path)[1].lower()
@@ -259,8 +275,10 @@ async def _telegram_send_one_media(bot, chat_id, media_path, is_voice, *, captio
                 return await upload()
             except Exception as media_err:
                 if _is_telegram_thread_not_found(media_err) and media_kwargs.get("message_thread_id"):
+                    requested = media_kwargs.pop("message_thread_id")
+                    _record_thread_fallback(thread_fallback, requested)
                     logger.warning("Thread %s not found for media send, retrying without message_thread_id",
-                                   media_kwargs.pop("message_thread_id"))
+                                   requested)
                 elif media_kwargs.get("parse_mode") and is_entity_parse_error(media_err, ("parse", "caption")):
                     logger.warning("Caption parse failed for media send, retrying plain: %s",
                                    _sanitize_error_text(media_err))
@@ -379,7 +397,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
     from gateway.platforms._shared import DeliveryOutcome
     # One record across the rich attempt, every chunk and every retry: what landed (ids) and what
     # may have. ``last_msg`` is the final receipt for the success envelope.
-    last_msg, outcome = None, DeliveryOutcome()
+    last_msg, outcome, thread_fallback = None, DeliveryOutcome(), {}
     try:
         from plugins.platforms.telegram.telegram_outbound import (
             is_visually_empty, notification_kwargs, resolve_notifications_mode, send_album_standalone,
@@ -421,11 +439,14 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
             chunks = split_formatted_mdv2(formatted, 4096, BasePlatformAdapter.truncate_message, utf16_len)
         for chunk in chunks:
             last_msg = await _telegram_send_text_chunk(
-                bot, int_chat_id, chunk, send_parse_mode, _has_html, text_kwargs, outcome=outcome)
+                bot, int_chat_id, chunk, send_parse_mode, _has_html, text_kwargs,
+                outcome=outcome, thread_fallback=thread_fallback)
             outcome.landed(getattr(last_msg, "message_id", None))
         if album := _telegram_album_paths(media_files, force_document, _tg_caption):
             result = await send_album_standalone(bot, extra or {}, chat_id, album, thread_id=thread_id, notify=notify)
             detail = result.raw_response or {}
+            if detail.get("thread_fallback"):
+                _record_thread_fallback(thread_fallback, detail.get("requested_thread_id"))
             warnings += [_sanitize_error_text(f"Failed to send Telegram photo {path}: {err}")
                          for path, err in detail.get("failed", ())]
             if detail.get("ambiguous"):
@@ -453,14 +474,16 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
             try:
                 last_msg = await _telegram_send_one_media(
                     bot, int_chat_id, media_path, is_voice, caption=_tg_caption, parse_mode=send_parse_mode,
-                    has_html=_has_html, thread_kwargs=thread_kwargs, force_document=force_document)
+                    has_html=_has_html, thread_kwargs=thread_kwargs, force_document=force_document,
+                    thread_fallback=thread_fallback)
             except Exception as e:
                 last_msg = _record_media_failure(e, media_path, warnings, last_msg)
         if last_msg is None:
-            return {"error": _NO_DELIVERABLE, **({"warnings": warnings} if warnings else {})}
+            return {"error": _NO_DELIVERABLE, **({"warnings": warnings} if warnings else {}),
+                    **_thread_fallback_fields(thread_fallback)}
         return _success(chat_id, warnings, **({"message_id": str(last_msg.message_id)}
                                               if last_msg.message_id is not None else {}),
-                        **outcome.split_fields())
+                        **outcome.split_fields(), **_thread_fallback_fields(thread_fallback))
     except ImportError:
         return {"error": "python-telegram-bot not installed. Run: "
                 f"{install_hint('telegram')}", "retryable": True}
@@ -469,8 +492,9 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
         # Nothing sent (cron may replay it) only when this request never left or was refused, no
         # receipt came back (``last_msg``: a chunk or the album) and ``outcome`` saw no earlier try
         # that may have posted it.
-        return outcome.failure(_error(f"Telegram send failed: {e}"), never_sent=last_msg is None and (
-            kinds.send_error_kind(e) in (kinds.REFUSED, kinds.FLOOD, kinds.UNSENT)))
+        return {**outcome.failure(_error(f"Telegram send failed: {e}"), never_sent=last_msg is None and (
+            kinds.send_error_kind(e) in (kinds.REFUSED, kinds.FLOOD, kinds.UNSENT))),
+            **_thread_fallback_fields(thread_fallback)}
 
 
 async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_files=None, force_document=False,

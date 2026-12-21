@@ -126,7 +126,8 @@ def test_dead_origin_topic_is_forgotten_after_the_fallback():
     from unittest.mock import patch
     job = _job("telegram:167384518", dict(TELEGRAM_ORIGIN))
     assert _resolved(job)["thread_id"] == "631677"
-    with patch("cron.jobs.update_job") as update_job:
+    with patch("cron.jobs.get_job", return_value={"id": "j1", "origin": dict(TELEGRAM_ORIGIN)}), \
+            patch("cron.jobs.update_job") as update_job:
         sd._origin.forget_dead_origin_thread(job, "631677")
     update_job.assert_called_once_with("j1", {"origin": job["origin"]})
     assert _resolved(job)["thread_id"] is None
@@ -168,3 +169,29 @@ def test_forget_clears_only_the_stored_thread_when_the_store_still_matches():
     expected = {key: value for key, value in stored.items() if key != "thread_id"}
     update_job.assert_called_once_with("j1", {"origin": expected})
     assert job["origin"] == expected
+
+
+def test_forget_does_not_resurrect_an_origin_another_writer_removed():
+    """A profile-distribution merge/external edit cleared the stored origin while this fire was
+    delivering: the clear must leave the store's newer state alone instead of writing the stale
+    in-memory origin back (minus the dead thread)."""
+    from unittest.mock import patch
+    job = _job("telegram:167384518", dict(TELEGRAM_ORIGIN))
+    original = dict(job["origin"])
+    with patch("cron.jobs.get_job", return_value={"id": "j1"}), \
+            patch("cron.jobs.update_job") as update_job:
+        sd._origin.forget_dead_origin_thread(job, "631677")
+    update_job.assert_not_called()
+    assert job["origin"] == original
+
+
+def test_forget_does_not_resurrect_a_deleted_job():
+    """The stored job was deleted by another writer during the fire: nothing to write back."""
+    from unittest.mock import patch
+    job = _job("telegram:167384518", dict(TELEGRAM_ORIGIN))
+    original = dict(job["origin"])
+    with patch("cron.jobs.get_job", return_value=None), \
+            patch("cron.jobs.update_job") as update_job:
+        sd._origin.forget_dead_origin_thread(job, "631677")
+    update_job.assert_not_called()
+    assert job["origin"] == original

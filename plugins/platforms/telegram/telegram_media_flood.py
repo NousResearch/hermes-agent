@@ -101,15 +101,16 @@ class TelegramMediaFloodMixin:
 
     async def _send_media(
         self, send_fn: Any, chat_id: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]], media_label: str,
-        reset_media: Optional[Any] = None, **media_kwargs: Any) -> Any:
+        reset_media: Optional[Any] = None, thread_fallback: Optional[dict[str, Any]] = None, **media_kwargs: Any) -> Any:
         """Send one native media payload with thread routing + DM-topic anchor retry; a failure Telegram
-        provably never posted repeats (``telegram_media_retry``)."""
+        provably never posted repeats (``telegram_media_retry``). ``thread_fallback`` records a dead
+        topic route dropped for the chat root (the callers attach it to the SendResult)."""
         from plugins.platforms.telegram.adapter import _MEDIA_SEND_DEADLINE, _MEDIA_SEND_READ_TIMEOUT
         budget, deadline = scaled_budgets(media_sources(media_kwargs), _MEDIA_SEND_DEADLINE, _MEDIA_SEND_READ_TIMEOUT)  # #133093
         _, kwargs = self._media_send_kwargs(chat_id, reply_to, metadata)
         return await send_media_retrying(lambda: self._send_with_dm_topic_reply_anchor_retry(
             send_fn, {**kwargs, **budget, **media_kwargs}, metadata, media_label, reset_media=reset_media,
-            deadline=deadline), reset_media, media_label)
+            deadline=deadline, thread_fallback=thread_fallback), reset_media, media_label)
 
     async def _send_local_file(
         self, label: str, path: str, chat_id, reply_to, metadata, media_key: str, build_kwargs, on_error,
@@ -130,12 +131,14 @@ class TelegramMediaFloodMixin:
             source = path
 
         what = f"{media_key} {os.path.basename(path)}"
+        thread_fallback: dict[str, Any] = {}
         try:
             with await asyncio.to_thread(open, path, "rb") as f:
                 msg = await self._send_media(
                     getattr(self._bot, f"send_{media_key}"), chat_id, reply_to, metadata, media_key,
-                    reset_media=lambda: f.seek(0), **build_kwargs(f))
-            return SendResult(success=True, message_id=str(msg.message_id))
+                    reset_media=lambda: f.seek(0), thread_fallback=thread_fallback, **build_kwargs(f))
+            from plugins.platforms.telegram.telegram_dm_topic_send import thread_fallback_raw
+            return SendResult(success=True, message_id=str(msg.message_id), raw_response=thread_fallback_raw(thread_fallback))
         except Exception as e:  # health: allow BLE001 -- upload boundary: flood recovery or the caller's on_error (which logs) owns every failure
             recovered = await self._media_flood_recover(e, chat_id, redo, what, source, metadata)
             if recovered is not None:

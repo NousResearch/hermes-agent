@@ -441,7 +441,8 @@ class TestDeadOriginThreadForgotten:
         job = _job("631677")
         result = _SendResult(message_id=1234, raw_response={
             "thread_fallback": True, "requested_thread_id": "631677"})
-        with patch("cron.jobs.update_job") as update_job:
+        with patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job") as update_job:
             error, router_calls, _ = _run(job, "Nightly report.", result)
         assert error is not None and "was not found" in error
         assert len(router_calls) == 1
@@ -467,3 +468,58 @@ class TestDeadOriginThreadForgotten:
         assert error is not None and "was not found" in error
         assert job["origin"]["thread_id"] == "17"
         update_job.assert_not_called()
+
+    def test_standalone_thread_fallback_clears_the_origin_thread(self):
+        """The out-of-process lane reports the dead-topic fallback too: its success result clears
+        the origin thread and records the 'was not found' delivery error, like the live lane."""
+        job = _job("631677")
+        live_result = _SendResult(success=False, error="live adapter unavailable")
+        standalone = {"success": True, "message_id": 9,
+                      "thread_fallback": True, "requested_thread_id": 631677}
+        with patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job") as update_job:
+            error, router_calls, standalone_calls = _run(
+                job, "Nightly report.", live_result, standalone_result=standalone)
+        assert len(router_calls) == 1 and len(standalone_calls) == 1
+        assert error is not None and "was not found" in error
+        assert "thread_id" not in job["origin"]
+        update_job.assert_called_once_with(job["id"], {"origin": job["origin"]})
+
+    def test_standalone_fallback_for_another_lane_keeps_the_origin_thread(self):
+        """A dead thread on an explicitly addressed non-origin lane must not clear the origin."""
+        job = {**_job("17"), "deliver": "telegram:-1009999999999:17"}
+        live_result = _SendResult(success=False, error="live adapter unavailable")
+        standalone = {"success": True, "message_id": 9,
+                      "thread_fallback": True, "requested_thread_id": 17}
+        with patch("cron.jobs.update_job") as update_job:
+            error, _, standalone_calls = _run(
+                job, "Nightly report.", live_result, standalone_result=standalone)
+        assert len(standalone_calls) == 1
+        assert error is not None and "was not found" in error
+        assert job["origin"]["thread_id"] == "17"
+        update_job.assert_not_called()
+
+    def test_media_thread_fallback_clears_the_origin_thread(self, tmp_path):
+        """A media-only delivery whose adapter fell back to the chat root clears the origin thread
+        and records the dead-thread delivery error."""
+        media = tmp_path / "report.png"
+        media.write_bytes(b"\x89PNG\r\n\x1a\n")
+        job = _job("631677")
+        sent = []
+
+        def fake_send_media(adapter, chat_id, media_files, metadata, loop, job_arg, platform=None,
+                            force_document=False):
+            sent.append(list(media_files))
+            job_arg["_media_thread_fallback"] = "631677"
+            return []
+
+        with patch("cron.scheduler_delivery._send_media_via_adapter", side_effect=fake_send_media), \
+                patch("gateway.platforms.base.BasePlatformAdapter.filter_media_delivery_paths",
+                      side_effect=lambda files, **_kw: files), \
+                patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job") as update_job:
+            error, _, _ = _run(job, f"Nightly report.\nMEDIA:{media}", _SendResult(message_id=1234))
+        assert len(sent) == 1
+        assert error is not None and "was not found" in error
+        assert "thread_id" not in job["origin"]
+        update_job.assert_called_once_with(job["id"], {"origin": job["origin"]})

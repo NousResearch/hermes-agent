@@ -35,8 +35,9 @@ def forget_dead_origin_thread(job: dict, requested_thread_id: Any) -> None:
     origin so the next fire resolves to the chat. Under the jobs lock, re-read the stored origin
     and clear only while its thread id is still the rejected one — another writer (a profile
     distribution merge importing the job) may have moved it during this fire, and its newer value
-    must not be overwritten with the origin this fire was handed. A dead thread that is not the
-    origin's (an explicitly addressed lane) leaves the origin alone. Never raises.
+    must not be overwritten with the origin this fire was handed. A stored job/origin that disappeared
+    is left alone rather than resurrected from this fire's stale in-memory copy. A dead thread that is
+    not the origin's (an explicitly addressed lane) leaves the origin alone. Never raises.
     """
     origin = job.get("origin")
     if not isinstance(origin, dict) or origin.get("thread_id") is None:
@@ -47,11 +48,15 @@ def forget_dead_origin_thread(job: dict, requested_thread_id: Any) -> None:
         from cron.jobs import _jobs_lock, get_job, update_job
         with _jobs_lock():
             stored = get_job(job["id"])
-            current = stored.get("origin") if stored else None
-            if isinstance(current, dict) and str(current.get("thread_id")) != str(requested_thread_id):
+            if stored is None or not isinstance(stored.get("origin"), dict):
+                # The stored job or its origin was removed by another writer during this fire: its
+                # newer state wins — never write this fire's stale in-memory origin back.
+                return
+            current = stored["origin"]
+            if str(current.get("thread_id")) != str(requested_thread_id):
                 job["origin"] = current
                 return
-            updated = {key: value for key, value in (current or origin).items() if key != "thread_id"}
+            updated = {key: value for key, value in current.items() if key != "thread_id"}
             job["origin"] = updated
             update_job(job["id"], {"origin": updated})
     except Exception:

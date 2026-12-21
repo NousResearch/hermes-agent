@@ -152,6 +152,8 @@ async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, met
             with contextlib.suppress(Exception):
                 fh.seek(0)
 
+    thread_fallback: dict = {}
+
     async def send(meta: Optional[dict]) -> None:
         from plugins.platforms.telegram.adapter import _MEDIA_SEND_DEADLINE
         from plugins.platforms.telegram.telegram_media_budget import scaled_budgets
@@ -161,7 +163,7 @@ async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, met
             try:
                 await adapter._send_with_dm_topic_reply_anchor_retry(
                     adapter._bot.send_media_group, {**kwargs, **budget, "media": media}, meta, "media group",
-                    reset_media=reset, deadline=deadline)
+                    reset_media=reset, deadline=deadline, thread_fallback=thread_fallback)
                 return
             except Exception as err:
                 if (kinds.send_error_kind(err) != kinds.SERVER_ERROR
@@ -175,16 +177,19 @@ async def _send_chunk(adapter: Any, chat_id: str, media: list, opened: list, met
 
     try:
         await send(metadata)
-        return metadata
     except Exception as err:
         if not _stale_topic(adapter, err, metadata):
             raise
-    stale = adapter._metadata_thread_id(metadata)
-    logger.warning("[%s] Thread %s not found for media group, retrying without message_thread_id", adapter.name, stale)
-    adapter._prune_stale_dm_topic_binding(chat_id, stale, metadata=metadata)
-    metadata = _without_thread(metadata)
-    reset()
-    await send(metadata)
+        stale = adapter._metadata_thread_id(metadata)
+        logger.warning("[%s] Thread %s not found for media group, retrying without message_thread_id", adapter.name, stale)
+        thread_fallback.setdefault("requested_thread_id", stale)
+        adapter._prune_stale_dm_topic_binding(chat_id, stale, metadata=metadata)
+        metadata = _without_thread(metadata)
+        reset()
+        await send(metadata)
+    if thread_fallback:
+        metadata = {**(metadata or {}), "thread_fallback": True,
+                    "requested_thread_id": thread_fallback.get("requested_thread_id")}
     return metadata
 
 
@@ -246,7 +251,9 @@ async def send_photo_album(
             delivered, ambiguous = delivered or each_delivered, ambiguous or each_ambiguous
         else:
             refused = list(photos)
-    detail = {"failed": failed, "deferred": deferred, "linked": linked, "refused": refused, "ambiguous": ambiguous} \
-        if failed or linked or refused or ambiguous else None
+    detail = {"failed": failed, "deferred": deferred, "linked": linked, "refused": refused, "ambiguous": ambiguous}
+    if metadata and metadata.get("thread_fallback"):
+        detail.update(thread_fallback=True, requested_thread_id=metadata.get("requested_thread_id"))
+    detail = detail if (failed or linked or refused or ambiguous or detail.get("thread_fallback")) else None
     error = None if delivered or refused else "all images failed to send" + (f": {failed[0][1]}" if failed else "")
     return SendResult(success=delivered, error=error, raw_response=detail)

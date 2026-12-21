@@ -12,7 +12,7 @@ mode, ``RoutingRepository.delete_topic_binding``) stops inbound recovery steerin
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 
 def private_chat(chat_id: Any) -> bool:
@@ -41,3 +41,10 @@ def dead_topic_retry_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     if private_chat(kwargs.get("chat_id")):
         retry.pop("reply_to_message_id", None)
     return retry
+
+
+def thread_fallback_raw(thread_fallback: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Raw-response marker for a media send that dropped a dead topic route (cron clears the origin)."""
+    if not thread_fallback:
+        return None
+    return {"thread_fallback": True, "requested_thread_id": thread_fallback.get("requested_thread_id")}

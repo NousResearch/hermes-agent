@@ -224,12 +224,84 @@ def build_identify_payload() -> dict[str, Any]:
     return payload
 
 
-def build_status_payload() -> dict[str, Any]:
-    """Default ``status`` answer — current runtime status, answered live."""
+def _parse_status_portal_param(params: Optional[dict[str, Any]]) -> bool:
+    if params is None:
+        return False
+    if not isinstance(params, dict):
+        raise ValueError("status params must be a JSON object")
+    portal = params.get("portal", False)
+    if not isinstance(portal, bool):
+        raise ValueError("portal must be a boolean")
+    return portal
+
+
+def _read_peer_access() -> int:
+    try:
+        from hermes_cli.dashboard_auth.peer_pass import peer_access_contract
+        return peer_access_contract()
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return 0
+
+
+def _read_configured_platforms() -> Optional[set[str]]:
+    try:
+        from hermes_cli.web_server_gateway import _load_configured_gateway_platforms
+        return _load_configured_gateway_platforms()
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None
+
+
+def _build_portal_status_fields(runtime: dict[str, Any]) -> dict[str, Any]:
+    """Derived, publicly projected status fields matching an unverified ``/api/status`` response."""
+    from gateway.status import (
+        derive_gateway_busy, derive_gateway_drainable, normalize_updated_at, parse_active_agents,
+    )
+    from gateway.status_report.public import (
+        merge_profile_gateway_platforms, project_gateway_platforms, public_exit_reason, public_platform_entry,
+    )
+    from hermes_cli.isolated_scope import scope_to_launch_profile
+    from hermes_cli.web_server_gateway import _collect_profile_gateway_topology_cached
+    from hermes_cli.web_server_lifecycle import _resolve_restart_drain_timeout
+
+    gateway_state = runtime.get("gateway_state")
+    active_agents = parse_active_agents(runtime.get("active_agents", 0))
+    exit_reason = None if gateway_state == "stopped" else public_exit_reason(
+        runtime.get("exit_reason"), state=gateway_state)
+    topology = _collect_profile_gateway_topology_cached()
+    raw_platforms = runtime.get("platforms")
+    projected = project_gateway_platforms(
+        raw_platforms if isinstance(raw_platforms, dict) else {},
+        _read_configured_platforms(), gateway_state not in {"stopped", "startup_failed"}, gateway_state,
+    )
+    merged = merge_profile_gateway_platforms(projected, topology.get("profile_platforms") or {})
+    return {
+        "active_agents": active_agents,
+        "updated_at": normalize_updated_at(runtime.get("updated_at")),
+        "gateway_exit_reason": exit_reason,
+        "gateway_busy": derive_gateway_busy(
+            gateway_running=True, gateway_state=gateway_state, active_agents=active_agents),
+        "gateway_drainable": derive_gateway_drainable(gateway_running=True, gateway_state=gateway_state),
+        "restart_drain_timeout": _resolve_restart_drain_timeout(),
+        "profiles": scope_to_launch_profile(topology.get("profiles") or []),
+        "peer_access": _read_peer_access(),
+        "gateway_platforms": {key: public_platform_entry(value) for key, value in merged.items()},
+    }
+
+
+def build_status_payload(params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Default ``status`` answer — current runtime status, answered live.
+
+    Pass ``{"portal": True}`` to append the derived, publicly projected fields shared with
+    ``/api/status``; omitting ``params`` or passing ``{"portal": False}`` preserves the exact
+    legacy payload shape with no extra keys or lazy dashboard imports.
+    """
     from gateway.status import read_runtime_status
     from gateway.run_sessions_only import identity_fields
-    return {**(read_runtime_status() or {}), "protocol": CONTROL_PROTOCOL_VERSION,
-            "answered_at": time.time(), "answering_pid": os.getpid(), **identity_fields()}
+    portal = _parse_status_portal_param(params)
+    runtime = read_runtime_status() or {}
+    payload = {**runtime, "protocol": CONTROL_PROTOCOL_VERSION,
+               "answered_at": time.time(), "answering_pid": os.getpid(), **identity_fields()}
+    return {**payload, **_build_portal_status_fields(runtime)} if portal else payload
 
 
 class GatewayControlServer:
@@ -557,7 +629,7 @@ def query_gateway_control_checked(
     With ``require_absent_pipe``, a Windows access refusal is inconclusive, not proof that a
     legacy gateway has no listener. Never raises."""
     payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
-    if params:
+    if params is not None:
         payload["params"] = params
     request = json.dumps(payload).encode("utf-8") + b"\n"
     try:

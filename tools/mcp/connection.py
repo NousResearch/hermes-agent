@@ -795,10 +795,10 @@ class MCPServerTask:
         return True
 
     async def _wait_out_rate_limit(self) -> bool:
-        """Sleep through what is left of the last 429's ``Retry-After`` (capped at the parked self-probe
-        interval). A reconnect signal (a discovery pass, a first-use connect) does not cut it short: the
-        server asked every client to hold off. False when shutdown interrupts the wait."""
-        wait = min(self._rate_limit_wait() or 0.0, _models._PARKED_RETRY_INTERVAL)
+        """Sleep through what is left of the last 429's ``Retry-After``. A reconnect signal (a discovery
+        pass, a first-use connect) does not cut it short: the server asked every client to hold off. False
+        when shutdown interrupts the wait."""
+        wait = self._rate_limit_wait() or 0.0
         if wait <= 0:
             return True
         logger.info("MCP server '%s': rate limited (HTTP 429), waiting %.0fs as its Retry-After asks before "
@@ -818,6 +818,8 @@ class MCPServerTask:
         outcome = await self._wait_for_reconnect_or_shutdown(timeout=delay)
         if outcome == "reconnect":
             budget.backoff = 1.0
+            # A reconnect signal ends the backoff early, never a Retry-After shorter than the backoff.
+            await self._wait_out_rate_limit()
         elif outcome == "self-probe":
             budget.backoff = min(budget.backoff * 2, _models._MAX_BACKOFF_SECONDS)
 
@@ -1242,9 +1244,20 @@ class MCPServerTask:
         return self._http_rejection.get("status") == 429
 
     def _rate_limit_wait(self) -> Optional[float]:
-        """Seconds left on the last 429's ``Retry-After``; None when no rate limit named a wait."""
+        """Seconds left on the last 429's ``Retry-After``, capped at the parked self-probe interval (the one
+        cap every wait, error and connect cooldown share); None when no rate limit named a wait."""
         retry_at = self._http_rejection.get("retry_at") if self._rate_limited() else None
-        return None if retry_at is None else max(0.0, retry_at - time.monotonic())
+        if retry_at is None:
+            return None
+        return min(max(0.0, retry_at - time.monotonic()), _models._PARKED_RETRY_INTERVAL)
+
+    def _rate_limit_failure(self, handshake_before) -> Optional[Exception]:
+        """The connect error for a 429 that failed this attempt: during the first connect any 429 (the
+        handshake or the initial ``tools/list``); on a live session only a failed re-handshake, so an old
+        429 on a tool call cannot relabel a later network drop."""
+        if not self._rate_limited() or (self._ever_connected and self.initialize_result is not handshake_before):
+            return None
+        return _errors._rate_limited_error(self.name, self._http_rejection, self._rate_limit_wait())
 
     def _credentials_rejection(self, handshake_before) -> Optional[McpCredentialsRejectedError]:
         if not self._credentials_rejection_recorded() or self.initialize_result is not handshake_before:
@@ -1255,7 +1268,7 @@ class MCPServerTask:
         try:
             return await self._serve_transport(self._sse_transport(*common, read_timeout=read_timeout), "SSE", connect_timeout)
         except Exception as exc:
-            rejected = self._credentials_rejection(handshake_before)
+            rejected = self._credentials_rejection(handshake_before) or self._rate_limit_failure(handshake_before)
             if rejected is not None:
                 raise rejected from exc
             raise
@@ -1353,8 +1366,9 @@ class MCPServerTask:
             if rejected is not None:
                 raise rejected from exc
             http_detail = _describe_http_failure(exc, self._http_rejection)
-            if self._rate_limited() and self.initialize_result is handshake_before:
-                raise _errors._rate_limited_error(self.name, self._http_rejection, self._rate_limit_wait()) from exc
+            rate_limited = self._rate_limit_failure(handshake_before)
+            if rate_limited is not None:
+                raise rate_limited from exc
             if self._ever_connected or common[-1] or not _is_streamable_http_rejection(exc):
                 if http_detail != str(_unwrap_exception_group(exc)):
                     raise ConnectionError(f"MCP server '{self.name}': Streamable HTTP connect failed ({http_detail})") from exc
@@ -1367,7 +1381,7 @@ class MCPServerTask:
                 if self._ever_connected:
                     raise
                 self._sse_fallback = False
-                rejected = self._credentials_rejection(handshake_before)
+                rejected = self._credentials_rejection(handshake_before) or self._rate_limit_failure(handshake_before)
                 if rejected is not None:
                     raise rejected from sse_exc
                 raise ConnectionError(

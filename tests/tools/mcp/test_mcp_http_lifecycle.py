@@ -160,7 +160,7 @@ def test_http_429_connect_waits_out_retry_after_on_the_same_transport() -> None:
 
 def test_http_429_retry_after_past_connect_timeout_fails_fast_and_holds_discovery() -> None:
     with RunningFakeHttpMcpServer() as srv:
-        srv.faults.rate_limit_connects, srv.faults.rate_limit_retry_after = 5, "120"
+        srv.faults.rate_limit_connects, srv.faults.rate_limit_retry_after = 5, "600"
         assert not register_mcp_servers({"throttled": {"url": srv.url, "trust": "full"}})
         assert not register_mcp_servers({"throttled": {"url": srv.url, "trust": "full"}})
         time.sleep(2)  # health: allow HX013 -- asserts a request never arrives; there is no event to wait on
@@ -169,8 +169,45 @@ def test_http_429_retry_after_past_connect_timeout_fails_fast_and_holds_discover
         with store.lock:
             errors = {k[1] if isinstance(k, tuple) else k: v for k, v in store.connect_errors.items()}
             cooldown = max(store.connect_retry_after.values()) - time.monotonic()
-        assert "rate limited (HTTP 429" in errors["throttled"] and "retry after 120s" in errors["throttled"]
-        assert cooldown > 100
+        assert "rate limited (HTTP 429" in errors["throttled"] and "retrying in 300s" in errors["throttled"]
+        # One cap (the 5-minute parked self-probe interval) for the wait, the error and the connect cooldown.
+        assert 290 < cooldown <= 300
+
+
+@pytest.mark.parametrize("throttled", ["tools/list", "GET"])
+def test_http_429_after_the_handshake_or_on_sse_is_a_rate_limit_not_a_transport_switch(throttled) -> None:
+    """A 429 on the first ``tools/list`` (handshake done, never connected) or on a legacy server's SSE
+    stream is translated like a handshake 429: no SSE fallback, fail fast past the connect timeout."""
+    with RunningFakeHttpMcpServer(legacy_sse=throttled == "GET") as srv:
+        srv.faults.rate_limit_connects, srv.faults.rate_limit_retry_after = 5, "600"
+        srv.faults.rate_limit_methods = (throttled,)
+        config = {"url": srv.url, "trust": "full"} | ({"transport": "sse"} if throttled == "GET" else {})
+        assert not register_mcp_servers({"throttled": config})
+        store = get_runtime_store()
+        with store.lock:
+            errors = {k[1] if isinstance(k, tuple) else k: v for k, v in store.connect_errors.items()}
+            cooldown = max(store.connect_retry_after.values()) - time.monotonic()
+        assert "rate limited (HTTP 429" in errors["throttled"]
+        assert "both Streamable HTTP and SSE" not in errors["throttled"]
+        assert 290 < cooldown <= 300
+        assert srv.faults.rate_limit_connects == 4
+
+
+def test_reconnect_signal_during_a_short_backoff_still_waits_out_retry_after() -> None:
+    """A discovery pass's reconnect signal ends the backoff early, never the server's Retry-After."""
+    import asyncio
+
+    from tools.mcp.connection import MCPServerTask, _RetryBudget
+
+    async def run() -> float:
+        server = MCPServerTask("throttled")
+        server._http_rejection = {"status": 429, "retry_at": time.monotonic() + 2.0}
+        asyncio.get_running_loop().call_later(0.2, server._reconnect_event.set)
+        started = time.monotonic()
+        await server._backoff_sleep(_RetryBudget(backoff=30.0))
+        return time.monotonic() - started
+
+    assert asyncio.run(run()) >= 1.9
 
 
 def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> None:

@@ -289,11 +289,12 @@ def _credentials_rejected_error(server_name: str, rejection: dict) -> Optional[M
 
 
 def _rate_limited_error(server_name: str, rejection: dict, wait: Optional[float]) -> McpRateLimitedError:
-    """The error for a 429 the recorder saw on a connect; ``wait`` is what is left of its ``Retry-After``."""
+    """The error for a 429 the recorder saw on a connect; ``wait`` is what is left of its ``Retry-After``
+    (capped), i.e. how long Hermes holds off before asking that server again."""
     method, url, body = rejection["method"], rejection["url"], rejection["body"]
     return McpRateLimitedError(
         f"MCP server '{server_name}': rate limited (HTTP 429 from {method} {url}{': ' + body if body else ''})"
-        + (f"; the server asks to retry after {wait:.0f}s" if wait is not None else ""), retry_after=wait)
+        + (f"; retrying in {wait:.0f}s as its Retry-After asks" if wait is not None else ""), retry_after=wait)
 
 
 def _unwrap_exception_group(exc: BaseException) -> BaseException:

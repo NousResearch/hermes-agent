@@ -1,10 +1,4 @@
-"""JSON-RPC handlers and live-session hot-swap for OAuth provider auth health.
-
-Exposes ``provider.auth.status`` and ``provider.auth.refresh`` and forwards
-``ProviderAuthHealth`` transitions onto the gateway event stream as
-``provider.auth.changed``. Bodies are rebound onto server.py's globals
-(``method_ctx.bind_module``).
-"""
+"""JSON-RPC handlers and live-session hot-swap for OAuth provider auth health."""
 
 from __future__ import annotations
 
@@ -22,19 +16,21 @@ if TYPE_CHECKING:
     def _err(rid: Any, code: int, message: str, data: Any = None) -> dict: ...
 
 _registry = HandlerRegistry()
-method = _registry.method
-_profile_scoped = _registry.profile_scoped
-
+method, _profile_scoped = _registry.method, _registry.profile_scoped
 _AUTH_HEALTH_ERR = 5410
-_listener_lock = threading.Lock()
+_listener_lock, _authorities_lock = threading.Lock(), threading.Lock()
 _listener_unsubscribe: Optional[Callable[[], None]] = None
-_authorities_lock = threading.Lock()
 _registered_authorities: weakref.WeakSet[Any] = weakref.WeakSet()
 logger = logging.getLogger(__name__)
 
+_PROVIDER_REFRESHER_SPEC: dict[str, tuple[str, dict[str, Any]]] = {
+    "openai-codex": ("_try_refresh_codex_client_credentials", {"force": False}),
+    "nous": ("_try_refresh_nous_client_credentials", {"force": False}),
+    "anthropic": ("_try_refresh_anthropic_client_credentials", {}),
+}
+
 
 def register_session_authority(authority: Any) -> None:
-    """Register a live ``SessionAuthority`` so OAuth recovery can hot-swap its resident agents."""
     if authority is None:
         return
     with _authorities_lock:
@@ -44,114 +40,76 @@ def register_session_authority(authority: Any) -> None:
             return
 
 
-_PROVIDER_REFRESHER_SPEC: dict[str, tuple[str, dict[str, Any]]] = {
-    "openai-codex": ("_try_refresh_codex_client_credentials", {"force": False}),
-    "nous": ("_try_refresh_nous_client_credentials", {"force": False}),
-    "anthropic": ("_try_refresh_anthropic_client_credentials", {}),
-}
-
-
 def _session_matches_home(rec: Any, owner_home_key: Optional[str]) -> bool:
-    """True when *rec* belongs to *owner_home_key* (missing ``profile_home`` = launch home, never wildcard)."""
     if not owner_home_key:
         return True
     rec_home = rec.get("profile_home") if isinstance(rec, dict) else getattr(rec, "profile_home", None)
     try:
         from hermes_constants import get_process_hermes_home, hermes_home_key
 
-        effective = Path(rec_home) if rec_home else get_process_hermes_home()
-        return hermes_home_key(effective) == owner_home_key
+        return hermes_home_key(Path(rec_home) if rec_home else get_process_hermes_home()) == owner_home_key
     except (OSError, TypeError, ValueError):
         return False
 
 
 def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None) -> int:
-    """Refresh cached auth clients on open sessions matching *(provider, owner_home)*."""
     slug = (provider or "").strip().lower()
     spec = _PROVIDER_REFRESHER_SPEC.get(slug)
     if not spec:
         return 0
     method_name, kwargs = spec
-    owner_key: Optional[str] = None
-    if owner_home is not None:
-        from hermes_constants import hermes_home_key
+    from gateway.session_provider_auth import refresh_authority_provider_credentials, refresh_single_agent_credentials
+    from hermes_constants import hermes_home_key
 
-        owner_key = hermes_home_key(owner_home)
-
+    owner_key = hermes_home_key(owner_home) if owner_home is not None else None
     swapped = 0
     with _authorities_lock:
         authorities = list(_registered_authorities)
-    if authorities:
-        from gateway.session_provider_auth import refresh_authority_provider_credentials
-
-        for authority in authorities:
-            try:
-                swapped += int(
-                    refresh_authority_provider_credentials(
-                        authority, slug, method_name, kwargs, owner_home=owner_home
-                    )
-                    or 0
-                )
-            except Exception:
-                logger.warning("SessionAuthority credential refresh failed for %s", slug, exc_info=True)
+    for authority in authorities:
+        try:
+            swapped += int(refresh_authority_provider_credentials(authority, slug, method_name, kwargs, owner_home=owner_home) or 0)
+        except Exception:
+            logger.warning("SessionAuthority credential refresh failed for %s", slug, exc_info=True)
 
     seen_ids: set[int] = set()
     with (globals().get("_sessions_lock") or nullcontext()):
         sessions = list(globals().get("_sessions", {}).values())
-
-    from gateway.session_provider_auth import refresh_single_agent_credentials
-
     for rec in sessions:
         if not _session_matches_home(rec, owner_key):
             continue
         agent = rec.get("agent") if isinstance(rec, dict) else getattr(rec, "agent", None)
-        if agent is None or id(agent) in seen_ids:
-            continue
-        seen_ids.add(id(agent))
-        if refresh_single_agent_credentials(agent, slug, method_name, kwargs):
-            swapped += 1
+        if agent is not None and id(agent) not in seen_ids:
+            seen_ids.add(id(agent))
+            if refresh_single_agent_credentials(agent, slug, method_name, kwargs):
+                swapped += 1
     return swapped
 
 
 def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
-    """Route ``provider.auth.changed`` from one snapshot to peers authorized for *owner_home* (fail closed)."""
     payload = health.to_payload()
     try:
         from hermes_constants import get_process_hermes_home, hermes_home_key
 
-        owner_key = hermes_home_key(owner_home)
-        launch_key = hermes_home_key(get_process_hermes_home())
-        transports_lock = globals().get("_live_transports_lock")
-        live_transports = globals().get("_live_transports")
-        event_frame = globals().get("_event_frame")
-        if transports_lock is not None and live_transports is not None and callable(event_frame):
-            with transports_lock:
-                peers = list(live_transports)
-            if not peers:
-                # Stdio-only gateway (no live websocket transports): emit on stdout ONLY if stdio is RPC.
-                _emit = globals().get("_emit")
-                if owner_key == launch_key and globals().get("_stdio_is_rpc_channel") and callable(_emit):
-                    _emit("provider.auth.changed", "", payload)
+        owner_key, launch_key = hermes_home_key(owner_home), hermes_home_key(get_process_hermes_home())
+        lock, live, event_frame = globals().get("_live_transports_lock"), globals().get("_live_transports"), globals().get("_event_frame")
+        if lock is not None and live is not None and callable(event_frame):
+            with lock:
+                peers = list(live)
+            if peers:
+                recipients = [
+                    p for p in peers
+                    if getattr(p, "host_scoped", False)
+                    or ((bound := getattr(p, "skin_home", None)) and hermes_home_key(Path(bound)) == owner_key)
+                    or (not getattr(p, "skin_home", None) and owner_key == launch_key)
+                ]
+                if recipients:
+                    frame = event_frame("provider.auth.changed", "", payload)
+                    for peer in recipients:
+                        try:
+                            peer.write(frame)
+                        except Exception:
+                            logger.debug("Peer write failed for provider.auth.changed", exc_info=True)
                 return
-            recipients = [
-                peer
-                for peer in peers
-                if getattr(peer, "host_scoped", False)
-                or (
-                    (bound := getattr(peer, "skin_home", None))
-                    and hermes_home_key(Path(bound)) == owner_key
-                )
-                or (not getattr(peer, "skin_home", None) and owner_key == launch_key)
-            ]
-            if not recipients:
-                return
-            frame = event_frame("provider.auth.changed", "", payload)
-            for peer in recipients:
-                try:
-                    peer.write(frame)
-                except Exception:
-                    logger.debug("Peer write failed for provider.auth.changed", exc_info=True)
-            return
         _emit = globals().get("_emit")
         if owner_key == launch_key and globals().get("_stdio_is_rpc_channel") and callable(_emit):
             _emit("provider.auth.changed", "", payload)
@@ -212,8 +170,7 @@ def _(rid, params: dict) -> dict:
     if not provider:
         return _err(rid, 4002, "provider is required")
     try:
-        health = report_provider_auth_restored(provider)
-        return _ok(rid, {"health": health.to_payload()})
+        return _ok(rid, {"health": report_provider_auth_restored(provider).to_payload()})
     except Exception as exc:
         logger.warning("provider.auth.refresh failed for %s", provider, exc_info=True)
         return _err(rid, _AUTH_HEALTH_ERR, str(exc))

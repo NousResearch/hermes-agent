@@ -444,9 +444,10 @@ def test_exception_rate_limited_and_transient_auth_errors_do_not_blame_credentia
 @pytest.mark.parametrize(
     "result_kwargs",
     [
-        {"reason": "rate_limit", "failure_retryable": True},
-        {"reason": "", "error": "stream closed unexpectedly"},
-        {"reason": "billing", "billing_block": True, "usage_window_message": "Window limit reached."},
+        {"reason": "rate_limit", "failure_retryable": True, "failure_resets_at": 1900000000.0},
+        {"reason": "", "error": "stream ended prematurely"},
+        {"reason": "billing", "billing_block": True, "usage_window_message": "Window limit reached.",
+         "failure_resets_at": 1900000000.0},
         {"reason": "rate_limit", "free_tier": {"kind": "rate_limited", "message": "Slow down"}},
     ],
     ids=["rate_limit", "stream_drop", "usage_window", "free_tier_retryable"],
@@ -462,6 +463,7 @@ def test_tools_may_have_run_clears_retryable_on_every_error_surface_branch(resul
     assert after_tools is not None
     assert after_tools["retryable"] is False
     assert after_tools["tools_may_have_run"] is True
+    assert "resets_at" not in after_tools
 
 
 def test_turn_tool_tally_exports_tools_may_have_run_through_worker_and_gateway_projection():

@@ -129,6 +129,8 @@ export interface ErrorSurface {
    *  limit (best first) and the credits option — the card's one-click buttons
    *  (agent/plan_limits.py). Absent on older backends. */
   usageLimit?: UsageLimitSurface
+  /** True when a tool of the failed turn may already have run (suppresses blind prompt retry). */
+  toolsMayHaveRun?: boolean
 }
 
 export interface UsageLimitSuggestion {
@@ -255,6 +257,10 @@ export function resolveAuthErrorSurface(
   return surface
 }
 
+function toolsMayHaveRunField(raw: { tools_may_have_run?: unknown }): Pick<ErrorSurface, 'toolsMayHaveRun'> {
+  return raw.tools_may_have_run === true ? { toolsMayHaveRun: true } : {}
+}
+
 /** Validate a wire payload into an ErrorSurface, or null when absent/garbled. */
 // health: allow CC -- usage-window: one branch for the optional usageLimit payload (parsed in parseUsageLimit); over target on main
 export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurface | null {
@@ -276,6 +282,7 @@ export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurf
     provider_label?: unknown
     resets_at?: unknown
     retryable?: unknown
+    tools_may_have_run?: unknown
     usage_limit?: unknown
   }
 
@@ -302,7 +309,8 @@ export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurf
       ? { resetsAt: raw.resets_at }
       : {}),
     ...(usageLimit ? { usageLimit } : {}),
-    ...freeModelField(raw)
+    ...freeModelField(raw),
+    ...toolsMayHaveRunField(raw)
   }
 
   return resolveAuthErrorSurface(parsed, errorText) ?? parsed
@@ -597,7 +605,17 @@ function endpointActions(surface: ErrorSurface, key: ErrorCardKey): ErrorCardAct
   return null
 }
 
-export function errorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
+const BLIND_RETRY_ACTIONS: ReadonlySet<ErrorActionId> = new Set(['retry', 'retry_at_reset'])
+
+function stripBlindRetryActions(actions: ErrorCardActions): ErrorCardActions {
+  const kept = [actions.primary, actions.secondary].filter(
+    (action): action is ErrorActionId => action != null && !BLIND_RETRY_ACTIONS.has(action)
+  )
+
+  return kept[1] ? { primary: kept[0], secondary: kept[1] } : { primary: kept[0] ?? null }
+}
+
+function rawErrorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
   if (!surface) {
     return { primary: 'retry' }
   }
@@ -654,6 +672,12 @@ export function errorCardActions(surface: ErrorSurface | null | undefined): Erro
 
   // Another provider only helps when the provider side failed (not the gateway or the disk).
   return { primary: SWITCH_PROVIDER_LAYERS.includes(surface.layer) ? 'switch_provider' : null }
+}
+
+export function errorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
+  const actions = rawErrorCardActions(surface)
+
+  return surface?.toolsMayHaveRun === true ? stripBlindRetryActions(actions) : actions
 }
 
 /** Whether the card for this failure offers `action` (as its main action or second option). */

@@ -188,6 +188,7 @@ def _apply_effect_evidence(surface: dict, result: dict) -> dict:
     if result.get("tools_may_have_run") is True:
         surface["retryable"] = False
         surface["tools_may_have_run"] = True
+        surface.pop("resets_at", None)
     return surface
 
 

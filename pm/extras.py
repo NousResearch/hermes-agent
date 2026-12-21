@@ -106,8 +106,9 @@ def _platform_gates() -> dict[str, str]:
     ``repo_root`` names another tree (a builder staging one, a test fixture)
     must never answer for this checkout later in the process.
     ``_PLATFORM_GATES``, when set, overrides the table for every tree."""
-    if _PLATFORM_GATES is not None:
-        return _PLATFORM_GATES
+    override = _PLATFORM_GATES
+    if override is not None:
+        return override
     from pm.paths import repo_root
 
     root = repo_root()
@@ -124,7 +125,7 @@ def _platform_gates() -> dict[str, str]:
         if isinstance(table, dict):
             gates = {str(k): str(v) for k, v in table.items()}
     except (OSError, ValueError):
-        pass
+        return {}  # never cached: a transient read failure is retried next call
     _GATES_BY_ROOT[root] = gates
     return gates
 

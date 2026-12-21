@@ -8,6 +8,7 @@ test patches on ``update_cmd`` stay effective).
 import logging
 import os
 import shlex
+import shutil
 from contextlib import nullcontext, suppress
 import subprocess
 import sys
@@ -610,6 +611,58 @@ def _git_is_trampoline(git_cmd: list) -> bool:
     ``<prefix>\\libexec\\git-core\\git.exe`` (``ucrt64`` from 2.56 on x64, ``mingw64`` before). See #87876.
     """
     return _probe_fork_bomb(git_cmd) is True
+
+
+def _update_git_candidates(platform: str | None = None) -> list[str]:
+    """Absolute install locations a PATH-less ``git`` still commonly lives at (#66416).
+
+    Updates launched from GUI contexts (desktop hand-off, launchd) can run with a
+    PATH that omits ``/usr/bin``, so the update must not treat PATH's answer as the
+    only one. The Windows list mirrors ``plugins_cmd._resolve_git_executable``;
+    ``/opt/homebrew`` (Apple Silicon) and ``/usr/local`` (Intel) cover Homebrew
+    installs, and ``/usr/bin/git`` is Apple's stable shim.
+    """
+    effective = platform or sys.platform
+    if effective == "win32":
+        roots = [
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        ]
+        local = os.environ.get("LOCALAPPDATA", "")
+        if local:
+            roots.append(os.path.join(local, "Programs"))
+        return [os.path.join(root, "Git", sub, "git.exe") for root in roots for sub in ("cmd", "bin")]
+    if effective == "darwin":
+        return [
+            "/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/local/opt/git/bin/git", "/usr/bin/git",
+        ]
+    return ["/usr/bin/git", "/usr/local/bin/git", "/bin/git"]
+
+
+def _resolve_update_git(platform: str | None = None) -> Optional[str]:
+    """The git binary ``hermes update`` runs, or ``None`` when nothing usable is found.
+
+    A bare ``"git"`` relies on PATH, and updates launched from GUI contexts can run
+    with a PATH that omits every git location (macOS desktop hand-off, launchd),
+    which killed the update with ``spawn ENOENT`` before the first fetch (#66416).
+    PATH (``shutil.which``) wins when it answers; otherwise the usual absolute
+    install locations stand in. Every hit is validated by
+    ``is_usable_git_executable`` so macOS's uninstalled CLT stub (it opens Apple's
+    install dialog when launched) is never chosen over a real git.
+    """
+    from hermes_platform.resolver.git import is_usable_git_executable
+
+    found = shutil.which("git")
+    if found and is_usable_git_executable(found, platform=platform):
+        return found
+    return next(
+        (
+            candidate
+            for candidate in _update_git_candidates(platform)
+            if os.path.isfile(candidate) and is_usable_git_executable(candidate, platform=platform)
+        ),
+        None,
+    )
 
 
 def _portable_git_candidates() -> list:

@@ -164,9 +164,21 @@ def collect_superseded_generations(project_root: Path) -> None:
 _METADATA_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
 
 
-def _is_read_only_gateway_status(command: list[str]) -> bool:
-    """Whether *command* is the recovery diagnostic that must not run an update tail."""
-    return command[:2] == ["gateway", "status"]
+def _is_read_only_state_compat_check(command: list[str]) -> bool:
+    """Whether *command* requests the read-only ``hermes update --check-state-compat`` probe."""
+    if command[:1] != ["update"]:
+        return False
+    for token in command[1:]:
+        if token == "--":
+            return False
+        if token == "--check-state-compat":
+            return True
+    return False
+
+
+def _is_read_only_launch_diagnostic(command: list[str]) -> bool:
+    """Whether *command* is a read-only recovery/preflight diagnostic that skips launch completion."""
+    return command[:2] == ["gateway", "status"] or _is_read_only_state_compat_check(command)
 
 
 def completion_pending_path(project_root: Path) -> Path:
@@ -679,10 +691,10 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     command = command_argv(argv)
     if (command[:1] == ["pm"]
             or _METADATA_FLAGS & set(argv)
-            # This is the recovery path shown by the Desktop when a pending update has
-            # fenced the gateway. Completing that same tail first can take minutes and
-            # leaves the user without the fence diagnosis or a usable restart remedy.
-            or _is_read_only_gateway_status(command)
+            # Read-only recovery/preflight diagnostics (`gateway status` and
+            # `update --check-state-compat`): completing a pending tail or syncing
+            # deps first would mutate the install or block diagnosis for minutes.
+            or _is_read_only_launch_diagnostic(command)
             or os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes")
             or not (root / ".git").exists()
             or not (root / "pyproject.toml").is_file()):

@@ -3,13 +3,18 @@ import argparse
 import json
 import shutil
 
+import pytest
+
 from hermes_cli import update_completion
 from hermes_cli.subcommands.update import build_update_parser
 from tests.hermes_cli.test_update_completion_process import transition
 
 
-def test_restart_deferral_crosses_real_completion_process(transition):
+@pytest.mark.parametrize("paused", [True, False])
+def test_restart_deferral_crosses_real_completion_process(transition, capsys, paused):
     root, _git, _old, _new, request = transition
+    if not paused:
+        request["windows_resume"] = None
     parser = argparse.ArgumentParser()
     build_update_parser(parser.add_subparsers(), cmd_update=lambda args: None)
     request["no_gateway_restart"] = parser.parse_args(["update", "--no-gateway-restart"]).no_gateway_restart
@@ -24,8 +29,13 @@ def test_restart_deferral_crosses_real_completion_process(transition):
 
     assert result["exit_code"] == 0
     assert result["receipt"]["outcome"] == "success"
-    assert result["windows_resume"]["resume_needed"] is False
+    output = capsys.readouterr().out
+    assert "Fleet restart deferred" in output
+    assert ("resume gateways paused for this update" in output) is paused
+    if paused:
+        assert result["windows_resume"]["resume_needed"] is False
     events = [json.loads(line)["name"] for line in (root / "events.jsonl").read_text().splitlines()]
-    assert {"prepare", "build", "maintenance", "deferred", "emergency_resume"} <= set(events)
+    assert {"prepare", "build", "maintenance", "deferred"} <= set(events)
+    assert ("emergency_resume" in events) is paused
     assert "restart" not in events and "verify" not in events
     assert marker.read_text() == "pending"

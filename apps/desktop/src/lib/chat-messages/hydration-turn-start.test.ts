@@ -83,4 +83,3 @@ describe('a message Hermes posted into its ongoing chat', () => {
     ])
   })
 })
-

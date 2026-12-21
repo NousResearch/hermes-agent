@@ -55,7 +55,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: e2e-desktop-core-${{ inputs.commit != '' && github.run_id || github.ref }}
+  group: e2e-desktop-core-${{ (inputs.commit != '' || github.event_name == 'schedule') && github.run_id || github.ref }}
   # A stable run is on the default branch. It must not queue behind or cancel a push.
   cancel-in-progress: ${{ inputs.commit == '' }}
 

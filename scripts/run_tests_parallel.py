@@ -309,7 +309,34 @@ def _select_files(
             _SKIP_PARTS = set()
 
         files = _discover_files(roots)
+    files = _affected_only(files, args.affected_base, repo_root) if args.affected else files
     return _apply_pytest_ignores(files, pytest_passthrough, repo_root), roots
+
+
+def _affected_only(files: list[Path], base: str, repo_root: Path) -> list[Path]:
+    """--affected: the files among ``files`` that scripts/ci/test_impact.py selects for the working
+    tree against ``base``; every one of them when it says FULL or fails. Nothing selected exits 0."""
+    with tempfile.TemporaryDirectory() as tmp:
+        listing = Path(tmp) / "affected.txt"
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(repo_root / "scripts" / "ci" / "test_impact.py"), "--base", base,
+                 "--output", str(listing)],
+                cwd=repo_root, capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL,
+                timeout=900, check=False)
+            lines = proc.stdout.strip().splitlines()
+            status = lines[-1] if proc.returncode == 0 and lines else f"FULL selector failed (exit {proc.returncode})"
+            selected = set(listing.read_text(encoding="utf-8-sig").split()) if status.startswith("SELECTED") else None
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            status, selected = f"FULL selector failed ({exc})", None
+    print(f"▶ --affected (vs {base}): {status}", flush=True)
+    if selected is None:
+        return files
+    kept = [f for f in files if Path(_format_file(f, repo_root)).as_posix() in selected]
+    if not kept:
+        print("  no test file can reach this change", flush=True)
+        sys.exit(0)
+    return kept
 
 
 def _read_files_from(spec: str) -> list[str]:
@@ -1389,8 +1416,13 @@ def _add_pooled_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_run_shape_arguments(parser: argparse.ArgumentParser) -> None:
-    """--fail-on-skip and --split-over: what counts as a pass, and how a slow file runs."""
+    """--fail-on-skip, --split-over and --affected: what counts as a pass, how a slow file runs, which files run."""
     parser.add_argument("--fail-on-skip", action="store_true", help="Fail the run if any test is skipped.")
+    parser.add_argument("--affected", action="store_true", help=(
+        "Keep only the files scripts/ci/test_impact.py selects for the working tree (untracked files too) "
+        "against its merge-base with --affected-base; all of them when it says FULL or fails."))
+    parser.add_argument("--affected-base", default="origin/main", metavar="REF",
+                        help="Base ref for --affected (default: origin/main).")
     parser.add_argument(
         "--split-over",
         metavar="SECONDS",
@@ -1571,7 +1603,7 @@ def main() -> int:
         "-h", "--help", "-j", "--jobs", "--paths", "--include-integration",
         "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--write-slice-weights", "--files",
         "--files-from", "--fail-on-skip", "--require-paths", "--pooled", "--no-pooled", "--split-over",
-        "--batch-size", "--shuffle", "--strict-pooled",
+        "--batch-size", "--shuffle", "--strict-pooled", "--affected", "--affected-base",
     }
     # pytest short flags that consume the NEXT token as their value.
     PYTEST_VALUE_FLAGS = {"-k", "-m", "-p", "-o", "-c", "-r", "-W"}

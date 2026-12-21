@@ -40,10 +40,54 @@ permissions:
 
 # Cancel in-progress runs for the same ref
 concurrency:
-  group: tests-${{ (github.ref_type == 'tag' || inputs.commit != '') && github.run_id || github.ref }}
+  group: tests-${{ (github.ref_type == 'tag' || inputs.commit != '' || github.event_name == 'schedule') && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' && inputs.commit == '' }}
 
 jobs:
+  select:
+    # Pull requests only (inputs.affected). ONE job decides which test files run and every slice
+    # below runs its share of that one answer, so a slice never decides on its own. Anything
+    # unexpected (not a merge commit, the selector failing) answers "full": every slice runs the
+    # whole suite. A failed or skipped select job leaves no answer, which the slices read as "full".
+    name: Select affected test files
+    if: inputs.affected
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 2
+
+      - name: Select
+        id: select
+        # The checkout is GitHub's merge commit: its first parent is the base it merged onto, so
+        # HEAD^1..HEAD is exactly the PR's change. The selector needs only the standard library.
+        run: |
+          set -uo pipefail
+          status="FULL no merge commit to diff"
+          if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" = 3 ]; then
+            status="$(python3 scripts/ci/test_impact.py --base HEAD^1 --head HEAD \
+              --output affected-tests.txt)" || status="FULL selector failed"
+          fi
+          echo "Test selection: $status" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$status" in
+            "SELECTED 0 "*) echo mode=none ;;
+            SELECTED*) echo mode=selected ;;
+            *) echo mode=full ;;
+          esac >> "$GITHUB_OUTPUT"
+
+      - name: Upload the selection
+        if: steps.select.outputs.mode == 'selected'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: affected-tests
+          path: affected-tests.txt
+          retention-days: 1
+
   test:
     # Six 16-core slices instead of one box: on one runner the suite is ~10 min of
     # nearly fully packed work, and a single bigger runner (96-core) scaled ~1.8x for
@@ -53,6 +97,12 @@ jobs:
     # run_tests_parallel.py partitions from the checkout alone, so every slice agrees
     # on the split without a planning job.
     name: Run tests (${{ matrix.slice }}/6)
+    needs: select
+    # Runs whether select ran or was skipped (pushes, the nightly run); skipped when it selected nothing.
+    if: ${{ !cancelled() && !(needs.select.result == 'success' && needs.select.outputs.mode == 'none') }}
+    env:
+      # selected / full; no answer from select (skipped or failed) means full.
+      TEST_SELECTION: ${{ needs.select.result == 'success' && needs.select.outputs.mode || 'full' }}
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 30
     strategy:
@@ -114,27 +164,12 @@ jobs:
           restore-keys: |
             test-durations-
 
-      - name: Select affected test files
-        # Pull requests only (inputs.affected): the checkout is GitHub's merge commit, so its first
-        # parent is the base it merged onto and HEAD^1..HEAD is exactly the PR's change. Anything
-        # unexpected (not a merge commit, fetch or selector failure) runs the whole suite.
-        id: affected
-        if: inputs.affected
-        run: |
-          set -uo pipefail
-          mode=full
-          if git fetch --no-tags --quiet --depth=2 origin "$(git rev-parse HEAD)" \
-              && [ "$(git rev-list --parents -n 1 HEAD | wc -w)" = 3 ]; then
-            status="$("$HERMES_PYTHON" scripts/ci/test_impact.py --base HEAD^1 --head HEAD \
-              --output "$RUNNER_TEMP/affected-tests.txt")" || status="FULL selector failed"
-            echo "$status"
-            case "$status" in
-              "SELECTED 0 "*) mode=none ;;
-              SELECTED*) mode=selected ;;
-            esac
-          fi
-          echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          echo "Test selection: ${status:-FULL no merge commit to diff}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Download the selection
+        if: env.TEST_SELECTION == 'selected'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: affected-tests
+          path: ${{ runner.temp }}
 
       - name: Run tests
         # Per-file isolation via scripts/run_tests.sh: each test file runs
@@ -144,11 +179,10 @@ jobs:
         #
         # No --files: the runner discovers the suite itself. The discovered
         # set is identical to the list the removed matrix job used to pass in.
-        # A pull request runs its selection instead: each slice takes its
-        # share of the selected files (a slice may get none).
-        if: steps.affected.outputs.mode != 'none'
+        # A pull request runs the select job's answer instead: each slice
+        # takes its share of the selected files (a slice may get none).
         run: |
-          if [ "${{ steps.affected.outputs.mode }}" = selected ]; then
+          if [ "$TEST_SELECTION" = selected ]; then
             scripts/run_tests.sh --files-from "$RUNNER_TEMP/affected-tests.txt"
           else
             just test-all

@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: bootstrap-installer-${{ (github.ref_type == 'tag' || inputs.commit != '') && github.run_id || github.ref }}
+  group: bootstrap-installer-${{ (github.ref_type == 'tag' || inputs.commit != '' || github.event_name == 'schedule') && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' && inputs.commit == '' }}
 
 jobs:

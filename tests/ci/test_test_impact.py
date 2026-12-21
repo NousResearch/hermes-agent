@@ -18,6 +18,7 @@ _TREE = {
     "pkg/other.py": "OTHER = 2\n",
     "pkg/data/table.json": "{}\n",
     "pkg/reader.py": "NAME = 'table.json'\n",
+    "plugins/demo/__init__.py": "",
     "tests/__init__.py": "",
     "tests/test_eager.py": "import pkg.eager\n",
     "tests/test_lazy.py": "from pkg.lazy import use\n",
@@ -25,9 +26,12 @@ _TREE = {
     "tests/test_patch_string.py": "from unittest import mock\nP = mock.patch('pkg.leaf.VALUE', 2)\n",
     "tests/test_other.py": "import pkg.other\n",
     "tests/test_reader.py": "import pkg.reader\n",
+    "tests/test_any_name.py": "import importlib\ndef test_x(name):\n    importlib.import_module(name)\n",
+    "tests/test_in_pkg.py": "import importlib\ndef test_x(n):\n    importlib.import_module(f'pkg.{n}')\n",
     "tests/sub/__init__.py": "",
     "tests/sub/conftest.py": "import pkg.other\n",
     "tests/sub/test_under_conftest.py": "def test_x():\n    pass\n",
+    "tests/sub/test_conftest.py": "import pkg.leaf\n",
     "loose.cfg": "x = 1\n",
 }
 
@@ -41,28 +45,40 @@ def _repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_selects_exactly_the_tests_that_reach_a_change(tmp_path):
+def test_selection_is_complete_for_every_edge_kind_and_nothing_else(tmp_path):
     root = _repo(tmp_path)
 
     def picked(*changed: str) -> tuple[str | None, set[str]]:
         reason, tests, total = test_impact.select(list(changed), root=root)
-        assert total == 7
+        assert total == 10
         return reason, set(tests)
 
-    # Module-level import, one lazy hop from the change, and a mock.patch string all reach it;
-    # an unrelated test and a test past two lazy hops do not.
-    assert picked("pkg/leaf.py") == (None, {
-        "tests/test_eager.py", "tests/test_lazy.py", "tests/test_patch_string.py",
+    # A test loading a computed module name could load anything, so it runs for every change.
+    always = {"tests/test_any_name.py"}
+    # Module-level import, one lazy hop, a mock.patch string and a computed name inside the package
+    # all reach the change; an unrelated test, one past two lazy hops, and a test under a conftest
+    # that does not reach it are not selected. test_conftest.py is a test, not a conftest.
+    assert picked("pkg/leaf.py") == (None, always | {
+        "tests/test_eager.py", "tests/test_lazy.py", "tests/test_patch_string.py", "tests/test_in_pkg.py",
+        "tests/sub/test_conftest.py",
+    })
+    # A conftest's imports run for every test under it, so reaching the conftest selects its subtree.
+    assert picked("pkg/other.py") == (None, always | {
+        "tests/test_other.py", "tests/test_in_pkg.py", "tests/sub/test_under_conftest.py", "tests/sub/test_conftest.py",
     })
     # A package __init__ runs before every module in it.
     assert picked("pkg/__init__.py")[1] >= {"tests/test_eager.py", "tests/test_lazy.py", "tests/test_other.py"}
     # A conftest selects every test under it; a changed test selects itself.
-    assert picked("tests/sub/conftest.py") == (None, {"tests/sub/test_under_conftest.py"})
-    assert picked("tests/test_other.py") == (None, {"tests/test_other.py"})
+    assert picked("tests/sub/conftest.py") == (None, always | {"tests/sub/test_under_conftest.py",
+                                                                "tests/sub/test_conftest.py"})
+    assert picked("tests/test_other.py") == (None, always | {"tests/test_other.py"})
     # A data file maps to the code that names it; one nothing names runs everything.
-    assert picked("pkg/data/table.json") == (None, {"tests/test_reader.py"})
+    assert picked("pkg/data/table.json") == (None, always | {"tests/test_reader.py", "tests/test_in_pkg.py"})
     assert picked("loose.cfg")[0] == "no Python file names loose.cfg"
-    # The harness and dependency manifests run everything; prose runs nothing.
+    # Untraceable changes run everything: a deleted or renamed module (its importers can no longer be
+    # resolved), a plugin (loaded by path), the harness and dependency manifests. Prose runs nothing.
+    assert picked("pkg/gone.py")[0] == "pkg/gone.py was deleted or renamed"
+    assert picked("plugins/demo/__init__.py")[0] is not None
     assert picked("tests/conftest.py")[0] is not None
     assert picked("pyproject.toml")[0] is not None
     assert picked("docs/notes.md") == (None, set())

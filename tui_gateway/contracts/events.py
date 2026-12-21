@@ -411,10 +411,21 @@ class ReactionPayload(Payload):
 event("reaction", ReactionPayload, doc="Affection reaction detected in the user's message (hearts etc.).")
 
 
+class ReviewSkillChange(Payload):
+    """One skill write the background review applied. The publisher caps the text."""
+
+    name: str
+    action: str
+    file: str = ""
+    old: str = ""
+    new: str = ""
+
+
 class ReviewSummaryPayload(Payload):
     """``server`` background_review_callback."""
 
     text: str
+    changes: list[ReviewSkillChange] = Field(default_factory=list)
 
 
 event("review.summary", ReviewSummaryPayload, doc="Background review of the last turn finished.")

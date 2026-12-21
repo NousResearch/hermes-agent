@@ -27,6 +27,7 @@ import { useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { CompactMarkdown } from '@/components/chat/compact-markdown'
+import { FILE_EDIT_SHELL_CLASS, FileEditCard } from '@/components/chat/file-edit-card'
 import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { DisclosureRow } from '@/components/chat/disclosure-row'
 import {
@@ -131,7 +132,7 @@ const TOOL_SECTION_LABEL_CLASS = 'mb-1 text-[length:calc(0.65rem*var(--conversat
 const TOOL_SECTION_SURFACE_CLASS =
   'max-h-20 max-w-full overflow-auto bg-transparent px-2 py-1.5 text-(--ui-text-secondary)'
 
-const TOOL_EXPANDED_SHELL_CLASS = 'rounded-[0.3125rem] border border-(--ui-stroke-tertiary)'
+const TOOL_EXPANDED_SHELL_CLASS = FILE_EDIT_SHELL_CLASS
 
 const TOOL_SECTION_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed')
 
@@ -729,6 +730,74 @@ function ToolEntry({ part }: ToolEntryProps) {
     return null
   }
 
+  const toggleDisclosure = hasExpandableContent
+    ? () => {
+        // Opening a row is newer intent than an earlier group collapse.
+        if (!open && runDisclosureId) {
+          setToolDisclosureOpen(runDisclosureId, true)
+        }
+
+        setToolDisclosureOpen(disclosureId, !open)
+      }
+    : undefined
+
+  const heading = (
+    <span
+      className="flex min-w-0 items-center gap-1.5"
+      title={isFileEdit && view.subtitle ? view.subtitle : undefined}
+    >
+      <ToolGlyph
+        copy={copy}
+        filePath={isFileEdit ? view.subtitle : undefined}
+        icon={view.icon}
+        legendary={memoryLegendary}
+        status={leadingStatus(isPending, view.status)}
+      />
+      <ToolTitle
+        isPending={isPending}
+        legendary={memoryLegendary}
+        status={view.status}
+        title={view.title}
+        titleAction={view.titleAction}
+      />
+      {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
+      {/* Diff line counts keep the diff palette; they are not success / danger statuses. */}
+      {showDiffStats && diffStats && (
+        <span className="flex shrink-0 items-center gap-1 font-mono text-[length:calc(0.625rem*var(--conversation-meta-scale,1))] tabular-nums">
+          {diffStats.added > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>}
+          {diffStats.removed > 0 && <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>}
+        </span>
+      )}
+      {!isFileEdit && !isPending && view.durationLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">{view.durationLabel}</span>}
+      <UserDeviceBadge args={stablePart.args} innerToolName={innerToolName} toolName={toolName} />
+    </span>
+  )
+
+  // A drawn file edit is the same card a review diff uses. Other tools keep the
+  // general row below, because their body is not a diff.
+  if (isFileEdit && showInlineDiff && view.inlineDiff && !showDetail && !hasSearchHits && !view.imageUrl && !isTruncatedPreview) {
+    return (
+      <FileEditCard
+        action={dismissAction}
+        copyLabel={copyAction.label}
+        copyText={copyText}
+        diff={view.inlineDiff}
+        enterRef={enterRef}
+        extra={
+          showPayload ? (
+            <ToolPayloadDisclosure args={stablePart.args} maxChars={maxRenderChars} result={stablePart.result} />
+          ) : undefined
+        }
+        heading={heading}
+        onToggle={toggleDisclosure}
+        open={open}
+        path={view.subtitle}
+        scaffold
+        trailing={trailing}
+      />
+    )
+  }
+
   return (
     <div
       className={cn(
@@ -748,51 +817,12 @@ function ToolEntry({ part }: ToolEntryProps) {
           caretDurationMs={TOOL_DRAWER_HEIGHT_MS}
           caretEase={TOOL_DRAWER_HEIGHT_EASE}
           instantMotion={instantMotion}
-          onToggle={
-            hasExpandableContent
-              ? () => {
-                  // Opening a row is newer intent than an earlier group collapse.
-                  if (!open && runDisclosureId) {
-                    setToolDisclosureOpen(runDisclosureId, true)
-                  }
-
-                  setToolDisclosureOpen(disclosureId, !open)
-                }
-              : undefined
-          }
+          onToggle={toggleDisclosure}
           open={open}
           toggleRef={toggleRef}
           trailing={trailing}
         >
-          <span
-            className="flex min-w-0 items-center gap-1.5"
-            title={isFileEdit && view.subtitle ? view.subtitle : undefined}
-          >
-            <ToolGlyph
-              copy={copy}
-              filePath={isFileEdit ? view.subtitle : undefined}
-              icon={view.icon}
-              legendary={memoryLegendary}
-              status={leadingStatus(isPending, view.status)}
-            />
-            <ToolTitle
-              isPending={isPending}
-              legendary={memoryLegendary}
-              status={view.status}
-              title={view.title}
-              titleAction={view.titleAction}
-            />
-            {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
-            {/* Diff line counts keep the diff palette; they are not success / danger statuses. */}
-            {showDiffStats && diffStats && (
-              <span className="flex shrink-0 items-center gap-1 font-mono text-[length:calc(0.625rem*var(--conversation-meta-scale,1))] tabular-nums">
-                {diffStats.added > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>}
-                {diffStats.removed > 0 && <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>}
-              </span>
-            )}
-            {!isFileEdit && !isPending && view.durationLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">{view.durationLabel}</span>}
-            <UserDeviceBadge args={stablePart.args} innerToolName={innerToolName} toolName={toolName} />
-          </span>
+          {heading}
         </DisclosureRow>
       </div>
       <ToolDrawerBody focusRef={toggleRef} open={open}>

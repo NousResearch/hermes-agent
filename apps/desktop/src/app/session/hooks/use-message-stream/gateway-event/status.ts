@@ -181,11 +181,43 @@ function noticeRowId(messages: ChatMessage[], id: string, text: string): null | 
   return drawn === 'copy' || drawnNotice(messages, rowId, text) === 'copy' ? null : rowId
 }
 
+function reviewChangesFromPayload(payload: unknown): ChatMessage['reviewChanges'] {
+  const raw = payload && typeof payload === 'object' && 'changes' in payload ? payload.changes : undefined
+
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+
+  const changes = raw.flatMap(item => {
+    if (!item || typeof item !== 'object') {
+      return []
+    }
+
+    const row = item as { action?: unknown; file?: unknown; name?: unknown; new?: unknown; old?: unknown }
+
+    if (typeof row.name !== 'string' || typeof row.action !== 'string') {
+      return []
+    }
+
+    return [
+      {
+        action: row.action,
+        name: row.name,
+        ...(typeof row.file === 'string' ? { file: row.file } : {}),
+        ...(typeof row.old === 'string' ? { old: row.old } : {}),
+        ...(typeof row.new === 'string' ? { new: row.new } : {})
+      }
+    ]
+  })
+
+  return changes.length ? changes : undefined
+}
+
 /** Append a transcript notice row once per event, however many times that event reaches the renderer. */
 function appendNoticeOnce(
   deps: GatewayEventDeps,
   sessionId: string,
-  row: { at: number; entrance?: boolean; id: string; text: string }
+  row: { at: number; entrance?: boolean; id: string; reviewChanges?: ChatMessage['reviewChanges']; text: string }
 ): void {
   const { at, text } = row
   const id = noticeRowId(deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.messages ?? [], row.id, text)
@@ -199,7 +231,19 @@ function appendNoticeOnce(
   deps.updateSessionState(sessionId, state =>
     noticeRowId(state.messages, row.id, text) === null
       ? state
-      : { ...state, messages: [...state.messages, { id, role: 'system', parts: [textPart(text, at)], timestamp: at }] }
+      : {
+          ...state,
+          messages: [
+            ...state.messages,
+            {
+              id,
+              role: 'system',
+              parts: [textPart(text, at)],
+              timestamp: at,
+              ...(row.reviewChanges ? { reviewChanges: row.reviewChanges } : {})
+            }
+          ]
+        }
   )
 }
 
@@ -349,7 +393,13 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
 
       // Only this live arrival earns the row's one-shot entrance (HADESK-590);
       // reconnect replays, remounts, chat switches and reloads render it settled.
-      appendNoticeOnce(deps, sessionId, { at: occurredAt, entrance: !event.replayed, id, text: `review:${text}` })
+      appendNoticeOnce(deps, sessionId, {
+        at: occurredAt,
+        entrance: !event.replayed,
+        id,
+        reviewChanges: reviewChangesFromPayload(payload),
+        text: `review:${text}`
+      })
     }
 
     return true

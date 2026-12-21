@@ -116,7 +116,8 @@ def start_cold_refine(runner, source, session_key, session_id, history, focus, *
         runner._thread_metadata_for_source(source), platform=source.platform))
     started = concurrent.futures.Future()
 
-    def deliver(message):
+    def deliver(message, changes=None):
+        del changes  # messaging chats stay one line; the drawer is the desktop event
         if adapter is not None:
             safe_schedule_threadsafe(adapter.send(source.chat_id, str(message), metadata=metadata), loop,
                                      logger=logger, log_message="cold /refine summary delivery scheduling failed",

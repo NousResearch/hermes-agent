@@ -3,6 +3,7 @@ import './review-note.css'
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
 import { type CSSProperties, type FC, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { FileEditCard } from '@/components/chat/file-edit-card'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { claimReviewEntrance, REVIEW_ENTRANCE_DURATION_MS, settleReviewEntrance } from '@/lib/review-entrance'
@@ -79,9 +80,28 @@ type Phase = 'playing' | 'settled'
 interface ReviewNoteProps {
   label: string
   detail: string
+  changes?: Array<{ action: string; file?: string; name: string; new?: string; old?: string }>
 }
 
-export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
+function skillUnifiedDiff(change: { new?: string; old?: string }): string {
+  const linesOf = (text: string | undefined, mark: '-' | '+') => {
+    if (!text) {
+      return []
+    }
+
+    const lines = text.split('\n')
+
+    if (lines.length > 1 && lines[lines.length - 1] === '') {
+      lines.pop()
+    }
+
+    return lines.map(line => `${mark}${line}`)
+  }
+
+  return [...linesOf(change.old, '-'), ...linesOf(change.new, '+')].join('\n')
+}
+
+export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail, changes }) => {
   const messageId = useAuiState(s => s.message.id)
   const instant = useDrawerMotionInstant()
   const titleRef = useRef<HTMLSpanElement>(null)
@@ -135,6 +155,7 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
     : undefined
 
   return (
+    <div className="flex w-full min-w-0 flex-col self-start">
     <MessagePrimitive.Root
       className="review-entrance relative flex w-full min-w-0 max-w-full items-start gap-1.5 self-start py-0.5"
       data-review-entrance={playing ? 'playing' : 'settled'}
@@ -166,6 +187,27 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
       )}
       {playing && offset !== null && <ReviewSparkles offset={offset} titleRef={titleRef} />}
     </MessagePrimitive.Root>
+    {changes?.length ? (
+      <div className="flex w-full min-w-0 flex-col gap-2 py-1 pl-5" data-slot="aui_review-diff">
+        {changes.map((change, index) => {
+          const diff = skillUnifiedDiff(change)
+
+          if (!diff) {
+            return null
+          }
+
+          return (
+            <FileEditCard
+              diff={diff}
+              key={`${change.name}-${change.file ?? ''}-${index}`}
+              path={change.file || 'SKILL.md'}
+              title={change.file || change.name}
+            />
+          )
+        })}
+      </div>
+    ) : null}
+    </div>
   )
 }
 

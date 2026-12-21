@@ -55,6 +55,32 @@ def test_local_review_summary_follows_the_turn_settlement_and_is_never_fenced():
     assert adapter_sends == []
 
 
+def test_local_review_summary_keeps_skill_changes_through_send():
+    published = []
+    turn, adapter_sends = _runner(Platform.LOCAL, published)
+    send, _release = turn._make_bg_review_callbacks()
+    changes = [{'name': 'humanizer', 'action': 'patch', 'file': 'SKILL.md', 'old': 'alpha', 'new': 'beta'}]
+    send("💾 Self-improvement review: Skill 'humanizer' patched", changes=changes)
+    assert published == [(
+        's', 'review.summary',
+        {'text': "💾 Self-improvement review: Skill 'humanizer' patched", 'changes': changes},
+    )]
+    assert adapter_sends == []
+
+
+def test_queued_review_summary_keeps_skill_changes_until_release():
+    published = []
+    turn, _ = _runner(Platform.TELEGRAM, published)
+    sent = []
+    turn._send_status_text = lambda text, metadata, msg: sent.append(text)
+    send, release = turn._make_bg_review_callbacks()
+    changes = [{'name': 'humanizer', 'action': 'patch', 'old': 'a', 'new': 'b'}]
+    send('💾 Skill patched', changes=changes)
+    assert sent == []
+    release()
+    assert sent == ['💾 Skill patched'] and published == []
+
+
 def test_platform_review_summary_still_waits_for_the_post_delivery_release():
     published = []
     turn, _ = _runner(Platform.TELEGRAM, published)

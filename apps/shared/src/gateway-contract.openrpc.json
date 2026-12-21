@@ -39618,6 +39618,41 @@
         "title": "ResumePhaseStatus",
         "type": "string"
       },
+      "ReviewSkillChange": {
+        "additionalProperties": false,
+        "description": "One skill write the background review applied. The publisher caps the text.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "file": {
+            "default": "",
+            "title": "File",
+            "type": "string"
+          },
+          "old": {
+            "default": "",
+            "title": "Old",
+            "type": "string"
+          },
+          "new": {
+            "default": "",
+            "title": "New",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "action"
+        ],
+        "title": "ReviewSkillChange",
+        "type": "object"
+      },
       "ReviewSummaryPayload": {
         "additionalProperties": false,
         "description": "``server`` background_review_callback.",
@@ -39625,6 +39660,13 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewSkillChange"
+            },
+            "title": "Changes",
+            "type": "array"
           }
         },
         "required": [

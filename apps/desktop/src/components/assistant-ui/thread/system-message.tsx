@@ -232,6 +232,10 @@ const SystemMessageBody: FC = () => {
     s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string }
   )
 
+  const reviewChanges = useAuiState(s => s.message.metadata.custom?.reviewChanges) as
+    | Array<{ action: string; file?: string; name: string; new?: string; old?: string }>
+    | undefined
+
   // A safety-refused turn, kept for display only: the user's own message, greyed
   // and non-interactive, with a short notice. Not a user bubble, not a reply.
   if (contentRefused) {
@@ -274,7 +278,7 @@ const SystemMessageBody: FC = () => {
   if (reviewNote?.groups) {
     // A newly arriving review plays its one-shot entrance (HADESK-590); every
     // other mount renders the same row settled.
-    return <ReviewNote detail={reviewNote.groups.detail.trim()} label={reviewNote.groups.label.trim()} />
+    return <ReviewNote changes={reviewChanges} detail={reviewNote.groups.detail.trim()} label={reviewNote.groups.label.trim()} />
   }
 
   const steerNote = text.match(STEER_NOTE_RE)

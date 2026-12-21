@@ -6793,6 +6793,15 @@ export interface ReactionPayload {
 /** ``server`` background_review_callback. */
 export interface ReviewSummaryPayload {
   text: string
+  changes?: ReviewSkillChange[]
+}
+/** One skill write the background review applied. The publisher caps the text. */
+export interface ReviewSkillChange {
+  name: string
+  action: string
+  file?: string
+  old?: string
+  new?: string
 }
 /** ``gateway.session_completion_notes`` after a plugin card's note row committed. */
 export interface PluginCardPayload {

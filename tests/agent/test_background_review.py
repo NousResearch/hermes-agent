@@ -765,7 +765,7 @@ def test_stale_review_cleanup_cannot_clear_or_signal_newer_review(monkeypatch):
 
 import json as _json
 
-from agent.background_review import summarize_background_review_actions
+from agent.background_review import collect_review_skill_changes, summarize_background_review_actions
 
 
 def _memory_add_review():
@@ -849,6 +849,59 @@ def test_skill_patch_off_silent_verbose_shows_diff():
     )
     assert len(verbose) == 1
     assert "demo" in verbose[0] and "→" in verbose[0]
+
+
+def test_batch_skill_patch_keeps_the_text_the_result_drops():
+    messages = [
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "call_batch",
+                    "function": {
+                        "name": "skill_manage",
+                        "arguments": _json.dumps(
+                            {
+                                "operations": [
+                                    {
+                                        "action": "patch",
+                                        "name": "humanizer",
+                                        "old_string": "alpha",
+                                        "new_string": "beta",
+                                    },
+                                    {
+                                        "action": "patch",
+                                        "name": "claude-design",
+                                        "old_string": "one",
+                                        "new_string": "two",
+                                        "file_path": "references/x.md",
+                                    },
+                                ]
+                            }
+                        ),
+                    },
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_batch",
+            "content": _json.dumps(
+                {
+                    "success": True,
+                    "operations_applied": 2,
+                    "results": [
+                        {"name": "humanizer", "action": "patch", "success": True},
+                        {"name": "claude-design", "action": "patch", "success": True},
+                    ],
+                }
+            ),
+        },
+    ]
+    changes = collect_review_skill_changes(messages, [])
+    assert [row["name"] for row in changes] == ["humanizer", "claude-design"]
+    assert changes[0]["old"] == "alpha" and changes[0]["new"] == "beta"
+    assert changes[1]["file"] == "references/x.md" and changes[1]["new"] == "two"
 
 
 def _interrupt_scoped_agent() -> AIAgent:

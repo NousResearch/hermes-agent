@@ -68,6 +68,12 @@ def _available_skill_files(skill_dir: Path) -> dict[str, list[str]]:
     return {k: groups[k] for k in (*_SUPPORT_DIRS, "other") if k in groups}
 
 
+class _LinkedFileResult(str):
+    """Carry the source to the repeat-view check without exposing it in the JSON."""
+
+    source: Path
+
+
 def _serve_skill_file(
     skill_root: Path, file_path: str, label: str, *, hint: str | None = None,
     list_available: bool = False, read_error_prefix: bool = False, mark_read: bool = False) -> str:
@@ -80,29 +86,34 @@ def _serve_skill_file(
     if has_traversal_component(file_path):
         return _fail("Path traversal ('..') is not allowed.", **extra)
     target = skill_root / file_path
-    if path_error := validate_within_dir(target, skill_root):
+    source = target.resolve()
+    if path_error := validate_within_dir(source, skill_root):
         return _fail(path_error, **extra)
     # is_file(), not exists(): a bare directory must take the not-found branch.
-    if not target.is_file():
+    if not source.is_file():
         listing = {} if not list_available else {
             "available_files": _available_skill_files(skill_root),
             "hint": "Use one of the available file paths listed above"}
         return _fail(f"File '{file_path}' not found in skill '{label}'.", **listing)
     try:
-        content = _read_skill_text(target)
+        content = _read_skill_text(source)
     except UnicodeDecodeError:
-        return _json({
+        result = _LinkedFileResult(_json({
             "success": True, "name": label, "file": file_path, "is_binary": True,
-            "content": f"[Binary file: {target.name}, size: {target.stat().st_size} bytes]"})
+            "content": f"[Binary file: {target.name}, size: {source.stat().st_size} bytes]"}))
+        result.source = source
+        return result
     except Exception as exc:
         if not read_error_prefix:
             raise
         return _fail(f"Failed to read '{file_path}': {exc}")
     if mark_read:
         _mark_background_review_read(target)
-    return _json({
+    result = _LinkedFileResult(_json({
         "success": True, "name": label, "file": file_path, "content": content,
-        "file_type": target.suffix})
+        "file_type": target.suffix}))
+    result.source = source
+    return result
 
 
 def _mark_background_review_read(path: Path) -> None:

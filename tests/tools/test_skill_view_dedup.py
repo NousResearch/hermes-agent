@@ -76,6 +76,21 @@ class TestSkillViewDedup:
         r2 = _view("demo-dedup-skill", file_path="references/guide.md")
         assert r2.get("dedup") is True
 
+    def test_reference_aliases_share_the_latest_delivered_revision(self, skills_home):
+        name, path = "demo-dedup-skill", "references/guide.md"
+        guide = skills_home / "skills" / name / path
+        original = "long reference\n" * 100
+        guide.write_text(original, encoding="utf-8")
+        assert _view(name, path)["content"] == original
+        guide.write_text("new", encoding="utf-8")
+        assert _view(name, "./" + path)["content"] == "new"
+        guide.write_text(original, encoding="utf-8")
+        assert _view(name, path).get("content") == original
+        alias = _view(name, "references//guide.md")
+        assert alias["dedup"] and alias["file"] == "references//guide.md"
+        guide.write_text("short", encoding="utf-8")
+        assert _view(name, path)["content"] == _view(name, "./" + path)["content"] == "short"
+
     def test_different_tasks_do_not_share_cache(self, skills_home):
         _view("demo-dedup-skill", task="task-A")
         r = _view("demo-dedup-skill", task="task-B")

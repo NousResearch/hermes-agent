@@ -934,6 +934,7 @@ describe('ComposerStatusStack session-control UI', () => {
     fireEvent.click(saveButton())
     await waitFor(() =>
       expect(mockRunSessionControlAction).toHaveBeenCalledWith('rt-2', 'goal.edit', {
+        expected_created_at: 100,
         expected_title: title,
         text: typed
       })
@@ -1013,6 +1014,7 @@ describe('ComposerStatusStack session-control UI', () => {
     fireEvent.click(add())
     await waitFor(() =>
       expect(mockRunSessionControlAction).toHaveBeenCalledWith('rt-1', 'subgoal.add', {
+        expected_created_at: 100,
         expected_title: 'Execute complete work order',
         text: 'Docs updated'
       })
@@ -1036,20 +1038,23 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(await screen.findByRole('alert')).toBeTruthy()
     expect(mockRunSessionControlAction).toHaveBeenCalledTimes(1)
 
-    // The bare refusal of the new key: the owner is read again (same round) and the add goes once without it.
+    // An older gateway refuses each guard key it does not know, before touching the goal: the owner
+    // is read again (same round) before every weaker form, and each form is sent once.
     const reads = mockReadFresh.mock.calls.length
     mockRunSessionControlAction.mockReset()
     mockRunSessionControlAction
+      .mockRejectedValueOnce(new Error('invalid_params'))
       .mockRejectedValueOnce(new Error('invalid_params'))
       .mockResolvedValueOnce({ type: 'exec' })
     fireEvent.click(add())
     await waitFor(() =>
       expect(mockRunSessionControlAction.mock.calls).toEqual([
+        ['rt-1', 'subgoal.add', { expected_created_at: 100, expected_title: title, text: 'Docs updated' }],
         ['rt-1', 'subgoal.add', { expected_title: title, text: 'Docs updated' }],
         ['rt-1', 'subgoal.add', { text: 'Docs updated' }]
       ])
     )
-    expect(mockReadFresh.mock.calls.length).toBe(reads + 2)
+    expect(mockReadFresh.mock.calls.length).toBe(reads + 3)
 
     // A goal replaced between the two tries is caught by the re-check: no untitled add lands on it.
     await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
@@ -1064,6 +1069,81 @@ describe('ComposerStatusStack session-control UI', () => {
     fireEvent.click(add())
     expect(await screen.findByRole('alert')).toBeTruthy()
     expect(mockRunSessionControlAction).toHaveBeenCalledTimes(1)
+  })
+
+  it('edits through an older gateway that only knows expected_title, never dropping that guard', async () => {
+    const title = 'Ship the release'
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': goalEntry(title) })
+    render(stackAt('rt-1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ship it better' } })
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    mockRunSessionControlAction
+      .mockRejectedValueOnce(new Error('invalid_params'))
+      .mockRejectedValueOnce(new Error('invalid_params'))
+    fireEvent.click(saveButton())
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(mockRunSessionControlAction.mock.calls).toEqual([
+      ['rt-1', 'goal.edit', { expected_created_at: 100, expected_title: title, text: 'Ship it better' }],
+      ['rt-1', 'goal.edit', { expected_title: title, text: 'Ship it better' }]
+    ])
+  })
+
+  it('recovers Save after a failed owner read: retried on its own, on a fresh refresh, and by hand', async () => {
+    const title = 'Ship the release'
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': goalEntry(title) })
+    // Every read fails: the cached entry still shows the goal, and Save must not trust it.
+    mockReadFresh.mockRejectedValue(new Error('timeout'))
+    render(stackAt('rt-1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ship it better' } })
+    await waitFor(() => expect(mockReadFresh.mock.calls.length).toBeGreaterThanOrEqual(2), { timeout: 3000 })
+    expect(saveButton().disabled).toBe(true)
+
+    // A new snapshot applied by the store's own refresh triggers a fresh read; only its answer counts.
+    mockReadFresh.mockImplementation(async (id: string) => $sessionControlBySession.get()[id]!.snapshot!)
+    act(() =>
+      $sessionControlBySession.set({
+        'rt-1': mockEntry({
+          snapshot: sampleSnapshot({ goal: sampleGoal({ created_at: 100, title }), revision: 'rev-2' })
+        })
+      })
+    )
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+
+    // And by hand: the waiting note offers Retry after a failure, keeping the draft.
+    act(() => $gatewayState.set('closed'))
+    mockReadFresh.mockRejectedValue(new Error('timeout'))
+    act(() => $gatewayState.set('open'))
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    mockReadFresh.mockImplementation(async (id: string) => $sessionControlBySession.get()[id]!.snapshot!)
+    fireEvent.click(retry)
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Ship it better')
+  })
+
+  it('keeps text typed after Save was clicked when the save completes late', async () => {
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': goalEntry('Ship the release') })
+    render(stackAt('rt-1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Submitted wording' } })
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    let finish: (value: unknown) => void = () => {}
+    mockRunSessionControlAction.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalled())
+
+    // Another pane took the dialog over and the user kept typing before the reply landed.
+    const [key, drafts] = Object.entries($goalDialogDrafts.get())[0]!
+    act(() => $goalDialogDrafts.set({ [key]: { edit: { ...drafts.edit!, text: 'Newer wording' } } }))
+    await act(async () => {
+      finish({ type: 'exec' })
+      await new Promise(resolve => setTimeout(resolve, 50))
+    })
+    expect($goalDialogDrafts.get()[key]?.edit?.text).toBe('Newer wording')
   })
 
   it('reopens a kept editor with its text when its chat is selected again after a recycle', async () => {

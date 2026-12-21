@@ -37,6 +37,7 @@ import {
   $sessionControlBySession,
   readFreshSessionControl,
   runSessionControlAction,
+  type SessionControlActionArgs,
   type SessionControlGoal
 } from '@/store/session-control'
 import type { SessionInfo } from '@/types/hermes'
@@ -157,34 +158,56 @@ interface OwnerRead {
   failed: boolean
 }
 
+/** Automatic re-reads after a failed one (1 s, 2 s, 4 s); the dialog's Retry is the manual path. */
+const OWNER_READ_RETRIES = 3
+
 /**
  * A fresh, successful read of the owner, redone every time the link to the owning machine (re)opens
  * or the runtime changes, even for an unchanged runtime id (a warm reconnect). A cached snapshot is
- * never trusted to enable Save; a failed read keeps Save waiting.
+ * never trusted to enable Save; a failed read keeps Save waiting, and is retried: a few times on its
+ * own, whenever the shared entry applies a NEW snapshot (a successful refresh elsewhere: still only
+ * a trigger, the answer comes from a fresh read), and on demand.
  */
-function useFreshOwnerRead(linkOpen: boolean, runtimeId: null | string, active: boolean): null | OwnerRead {
+function useFreshOwnerRead(linkOpen: boolean, runtimeId: null | string, active: boolean, revision?: string) {
   const [read, setRead] = useState<null | OwnerRead>(null)
+  const epoch = `${active}|${linkOpen}|${runtimeId ?? ''}`
+  const [retry, setRetry] = useState({ epoch, manual: 0, n: 0 })
+  const attempt = retry.epoch === epoch ? retry : { epoch, manual: 0, n: 0 }
+
+  useEffect(() => setRead(null), [epoch])
 
   useEffect(() => {
-    setRead(null)
-
     if (!linkOpen || !runtimeId || !active) {
       return
     }
 
     let live = true
+    let timer: ReturnType<typeof setTimeout> | undefined
 
     readFreshSessionControl(runtimeId).then(
       snapshot => live && setRead({ failed: false, goal: snapshot.goal ?? null, runtimeId }),
-      () => live && setRead({ failed: true, goal: null, runtimeId })
+      () => {
+        if (!live) {
+          return
+        }
+
+        setRead({ failed: true, goal: null, runtimeId })
+
+        if (attempt.n < OWNER_READ_RETRIES) {
+          timer = setTimeout(() => setRetry({ ...attempt, n: attempt.n + 1 }), 1000 * 2 ** attempt.n)
+        }
+      }
     )
 
     return () => {
       live = false
+      clearTimeout(timer)
     }
-  }, [active, linkOpen, runtimeId])
+    // `attempt` is fully named by epoch, n and manual.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, linkOpen, runtimeId, attempt.n, attempt.manual, revision])
 
-  return read
+  return { read, retry: () => setRetry({ epoch, manual: attempt.manual + 1, n: 0 }) }
 }
 
 /** A goal is the round a dialog was opened against: same text AND same creation (a same-text
@@ -222,8 +245,9 @@ function saveBlocker({ linkOpen, live, read, runtimeId }: Readiness, round: Goal
   return isSameGoalRound(read.goal, round) ? null : ctrl.goalChangedReopen
 }
 
-/** A bare `invalid_params` (no detail) is how a gateway predating `expected_title` on `subgoal.add`
- *  refuses the key; a replaced goal on a current gateway always carries a detail. */
+/** A bare `invalid_params` (no detail) is how a gateway predating a round guard (`expected_title` on
+ *  `subgoal.add`, `expected_created_at` on either) refuses the key before touching the goal; a
+ *  replaced goal on a current gateway always carries a detail. */
 function refusedUnknownParam(error: unknown): boolean {
   if (!(error instanceof Error) || error.cause) {
     return false
@@ -237,16 +261,37 @@ function refusedUnknownParam(error: unknown): boolean {
 interface Commit {
   action: 'goal.edit' | 'subgoal.add'
   draftId: string
+  /** The draft's exact text when Save was clicked: finishing never removes newer typing. */
+  raw: string
   round: GoalRound
   slot: GoalDialogSlot
   text: string
 }
 
+/** The guards to send, strongest first; each next one is only for a gateway that refused the last. */
+function guardLadder(c: Commit): SessionControlActionArgs[] {
+  const { createdAt, title } = c.round
+  const ladder: SessionControlActionArgs[] = []
+
+  if (createdAt !== null) {
+    ladder.push({ expected_created_at: createdAt, expected_title: title, text: c.text })
+  }
+
+  ladder.push({ expected_title: title, text: c.text })
+
+  if (c.action === 'subgoal.add') {
+    ladder.push({ text: c.text })
+  }
+
+  return ladder
+}
+
 /**
  * Explicit save: re-read the owner (must succeed), check the goal round and that the draft is still
- * the one being sent, then send with `expected_title`. Only when an older gateway refuses that one
- * parameter is Add criterion re-validated the same way and sent once without it. Finishing removes
- * exactly this draft, never a newer one.
+ * the one being sent, then send with the round's guards (`expected_title`, `expected_created_at`).
+ * Only when an older gateway refuses a guard key itself (nothing applied) is the same check redone
+ * and the next weaker form sent, once each. Finishing removes exactly this draft, and only while it
+ * still holds the submitted text: typing after Save (in another pane, after a handoff) is kept.
  */
 async function commitGoalDialog(runtimeId: string, owner: () => null | string, ownerAtClick: null | string, c: Commit) {
   const validate = async () => {
@@ -262,20 +307,28 @@ async function commitGoalDialog(runtimeId: string, owner: () => null | string, o
     }
   }
 
-  await validate()
+  const [first, ...weaker] = guardLadder(c)
+  let args = first
 
-  try {
-    await runSessionControlAction(runtimeId, c.action, { text: c.text, expected_title: c.round.title })
-  } catch (error) {
-    if (c.action !== 'subgoal.add' || !refusedUnknownParam(error)) {
-      throw error
-    }
-
+  for (;;) {
     await validate()
-    await runSessionControlAction(runtimeId, c.action, { text: c.text })
+
+    try {
+      await runSessionControlAction(runtimeId, c.action, args)
+
+      break
+    } catch (error) {
+      const next = weaker.shift()
+
+      if (!next || !refusedUnknownParam(error)) {
+        throw error
+      }
+
+      args = next
+    }
   }
 
-  finishGoalDialogDraft(c.slot, c.draftId)
+  finishGoalDialogDraft(c.slot, c.draftId, c.raw)
 }
 
 /**
@@ -295,7 +348,12 @@ export function GoalDialogsHost({ runtimeId, storedSessionId }: GoalDialogsHostP
   const { drafts, presenting } = useOwnedDrafts(owner)
   const entry = useSessionValue($sessionControlBySession, runtimeId)
   const linkOpen = useMachineLinkOpen(owner.connectionId)
-  const read = useFreshOwnerRead(linkOpen, runtimeId, presenting && Boolean(drafts))
+  const { read, retry } = useFreshOwnerRead(
+    linkOpen,
+    runtimeId,
+    presenting && Boolean(drafts),
+    entry?.snapshot?.revision
+  )
   const pending = Boolean(entry?.pendingAction)
   const edit = drafts?.edit
   const criterion = drafts?.criterion
@@ -314,12 +372,15 @@ export function GoalDialogsHost({ runtimeId, storedSessionId }: GoalDialogsHostP
 
   const readiness: Readiness = { linkOpen, live: entry?.snapshot?.goal, read, runtimeId }
   const blocker = (round: GoalRound) => saveBlocker(readiness, round, ctrl, t.desktop.chatUpdatesPaused)
+  // The manual path: a read that failed (and is not being retried on its own any more) can be redone.
+  const onRetry = linkOpen && read?.failed ? retry : undefined
 
   const save =
     (slot: GoalDialogSlot, action: Commit['action'], draft: { id: string; round: GoalRound }) => (text: string) =>
       commitGoalDialog(runtimeId ?? '', () => ownerRef.current, ownerKey, {
         action,
         draftId: draft.id,
+        raw: goalDialogDraftById(slot, draft.id)?.text ?? text,
         round: draft.round,
         slot,
         text
@@ -335,6 +396,7 @@ export function GoalDialogsHost({ runtimeId, storedSessionId }: GoalDialogsHostP
           draft={edit}
           onCancel={() => finishGoalDialogDraft('edit', edit.id)}
           onChange={next => setGoalEditDraft(ownerKey, next)}
+          onRetry={onRetry}
           onSave={save('edit', 'goal.edit', edit)}
         />
       )}
@@ -346,6 +408,7 @@ export function GoalDialogsHost({ runtimeId, storedSessionId }: GoalDialogsHostP
           draft={criterion}
           onCancel={() => finishGoalDialogDraft('criterion', criterion.id)}
           onChange={next => setGoalCriterionDraft(ownerKey, next)}
+          onRetry={onRetry}
           onSave={save('criterion', 'subgoal.add', criterion)}
         />
       )}
@@ -380,12 +443,27 @@ function useSubmit(ctrl: Ctrl, onSave: (text: string) => Promise<unknown>) {
   return { error, saving, submit }
 }
 
-function DialogNotes({ blocker, error }: { blocker: null | string; error: null | string }) {
+function DialogNotes({
+  blocker,
+  error,
+  onRetry
+}: {
+  blocker: null | string
+  error: null | string
+  onRetry?: () => void
+}) {
+  const { t } = useI18n()
+
   return (
     <>
       {blocker && (
         <div className="text-xs text-muted-foreground" data-slot="goal-dialog-waiting" role="status">
           {blocker}
+          {onRetry && (
+            <Button className="ml-2 h-auto p-0 text-xs" onClick={onRetry} type="button" variant="link">
+              {t.common.retry}
+            </Button>
+          )}
         </div>
       )}
       {error && (
@@ -405,10 +483,21 @@ interface DialogProps<D> {
   draft: D
   onCancel: () => void
   onChange: (draft: D) => void
+  /** Re-read the owner after a failed read; Save stays disabled until a read succeeds. */
+  onRetry?: () => void
   onSave: (text: string) => Promise<unknown>
 }
 
-function GoalEditor({ blocker, busy: pending, ctrl, draft, onCancel, onChange, onSave }: DialogProps<GoalEditDraft>) {
+function GoalEditor({
+  blocker,
+  busy: pending,
+  ctrl,
+  draft,
+  onCancel,
+  onChange,
+  onRetry,
+  onSave
+}: DialogProps<GoalEditDraft>) {
   const { t } = useI18n()
   const textarea = useRef<HTMLTextAreaElement | null>(null)
   const { error, saving, submit } = useSubmit(ctrl, onSave)
@@ -451,7 +540,7 @@ function GoalEditor({ blocker, busy: pending, ctrl, draft, onCancel, onChange, o
             rows={6}
             value={draft.text}
           />
-          <DialogNotes blocker={blocker} error={error} />
+          <DialogNotes blocker={blocker} error={error} onRetry={onRetry} />
           <DialogFooter>
             <Button disabled={busy} onClick={onCancel} type="button" variant="ghost">
               {t.common.cancel}
@@ -473,6 +562,7 @@ function CriterionDialog({
   draft,
   onCancel,
   onChange,
+  onRetry,
   onSave
 }: DialogProps<GoalCriterionDraft>) {
   const { t } = useI18n()
@@ -501,7 +591,7 @@ function CriterionDialog({
               value={draft.text}
             />
           </div>
-          <DialogNotes blocker={blocker} error={error} />
+          <DialogNotes blocker={blocker} error={error} onRetry={onRetry} />
           <DialogFooter>
             <Button disabled={busy} onClick={onCancel} type="button" variant="ghost">
               {t.common.cancel}

@@ -28,3 +28,24 @@ def test_subgoal_add_never_lands_on_a_same_title_goal_set_after_it_was_read(herm
     with pytest.raises(RuntimeError, match="Goal changed while saving"):
         stale.add_subgoal("For the first round", expected_title="Ship it")
     assert GoalManager(session_id="subgoal-cas").state.subgoals == []
+
+
+def test_a_same_title_goal_set_again_is_another_round(hermes_home):
+    """``expected_created_at`` names the round: the same text set again later refuses edit and add."""
+    _validate("goal.edit", {"text": "x", "expected_title": "Ship it", "expected_created_at": 1.5})
+    _validate("subgoal.add", {"text": "x", "expected_title": "Ship it", "expected_created_at": 1.5})
+    for bad in ({"text": "x", "expected_title": "Ship it", "expected_created_at": True},
+                {"index": 1, "expected_created_at": 1.5}):
+        with pytest.raises(Exception):
+            _validate("goal.edit" if "text" in bad else "subgoal.remove", bad)
+
+    manager = GoalManager(session_id="subgoal-round")
+    manager.set("Ship it")
+    opened = manager.state.created_at
+    manager.state.created_at = opened + 1  # what a replacement with the same text looks like
+    manager._save()
+    with pytest.raises(ValueError, match="Goal changed"):
+        manager.add_subgoal("late", expected_title="Ship it", expected_created_at=opened)
+    with pytest.raises(ValueError, match="Goal changed"):
+        manager.edit("Ship it twice", expected_title="Ship it", expected_created_at=opened)
+    assert manager.add_subgoal("now", expected_title="Ship it", expected_created_at=opened + 1) == "now"

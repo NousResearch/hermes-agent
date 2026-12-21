@@ -331,18 +331,23 @@ def _(rid, params: dict) -> dict:
 
 def _validate_action_args(rid, action: str, args: dict):
     """Validate the only actions with input before any manager is constructed."""
+    created = args.get("expected_created_at")
+    if action in {"goal.edit", "subgoal.add"} and created is not None and (
+        isinstance(created, bool) or not isinstance(created, (int, float))
+    ):
+        return None, _err(rid, 4004, "goal round must be a number")  # ty: ignore[unresolved-reference]  # bound by method_ctx
     if action == "goal.edit":
         text, expected = args.get("text"), args.get("expected_title")
         if not isinstance(text, str) or not text.strip() or not isinstance(expected, str):
             return None, _err(rid, 4004, "goal text and original title are required")  # ty: ignore[unresolved-reference]  # bound by method_ctx
-        return {"text": text.strip(), "expected_title": expected}, None
+        return {"text": text.strip(), "expected_title": expected, "expected_created_at": created}, None
     if action == "subgoal.add":
         text, expected = args.get("text"), args.get("expected_title")
         if not isinstance(text, str) or not (text := text.strip()):
             return None, _err(rid, 4004, "subgoal text is required")
         if expected is not None and not isinstance(expected, str):
             return None, _err(rid, 4004, "subgoal goal title must be a string")  # ty: ignore[unresolved-reference]  # bound by method_ctx
-        return {"text": text, "expected_title": expected}, None
+        return {"text": text, "expected_title": expected, "expected_created_at": created}, None
     if action == "subgoal.remove":
         index = args.get("index")
         if type(index) is not int:
@@ -382,8 +387,8 @@ def _execute_subgoal_action(session_key: str, action: str, args: dict) -> dict:
 
     manager = GoalManager(session_id=session_key)
     if action == "subgoal.add":
-        expected = args.get("expected_title")
-        text = manager.add_subgoal(args["text"], **({"expected_title": expected} if expected is not None else {}))
+        guards = {k: args[k] for k in ("expected_title", "expected_created_at") if args.get(k) is not None}
+        text = manager.add_subgoal(args["text"], **guards)
         return {"result": {"type": "exec", "output": f"✓ Added subgoal {len(manager.state.subgoals)}: {text}"}}
     if action == "subgoal.remove":
         index = args["index"]

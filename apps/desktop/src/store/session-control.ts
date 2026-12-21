@@ -102,7 +102,9 @@ export type SessionControlAction =
   | 'subgoal.clear'
   | 'subgoal.remove'
 
-export type SessionControlActionArgs = { index: number } | { text: string; expected_title?: string }
+export type SessionControlActionArgs =
+  | { index: number }
+  | { text: string; expected_title?: string; expected_created_at?: number }
 
 export interface SessionControlDispatch {
   goalResume?: string

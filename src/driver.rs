@@ -1,22 +1,25 @@
 //! In-process `AIAgent` adapter for the terminal UI driver.
 
+use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use hermes_agent::{AIAgent, ApprovalHandler, ApprovalRequest};
 use hermes_core::{
     AgentEvent, ApprovalChoice, ApprovalMode, HermesError, HermesResult, SecretScope, SessionId,
-    TokenUsage, truncate_head_tail,
+    SessionMetadata, TokenUsage,
 };
 use hermes_security::approval::PreapprovedRegistry;
 use hermes_security::{Redactor, RiskLevel};
 use hermes_storage::StateStore;
 use hermes_tui::{ApprovalsCommand, DriverFuture, TuiDriver, TuiEventReceiver};
-use tokio::sync::{RwLock as AsyncRwLock, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::app::status_event;
@@ -25,6 +28,39 @@ const EVENT_CAPACITY: usize = 256;
 
 /// Maximum characters of the redacted command preview in approval prompts.
 const APPROVAL_PREVIEW_MAX_CHARS: usize = 2048;
+
+/// Maximum characters reserved for approval metadata inside the command preview.
+const APPROVAL_METADATA_MAX_CHARS: usize = 512;
+
+/// Maximum serialized bytes kept intact before switching to head+tail bounds.
+const APPROVAL_SERIALIZE_FULL_MAX_BYTES: usize = 256 * 1024;
+
+/// Serialized head and tail byte budgets retained once the full-buffer cap is
+/// exceeded.
+const APPROVAL_SERIALIZE_HEAD_BYTES: usize = 16 * 1024;
+const APPROVAL_SERIALIZE_TAIL_BYTES: usize = 16 * 1024;
+
+/// Separator placed between the arguments preview and approval metadata.
+const APPROVAL_METADATA_SEPARATOR: &str = " | approval: ";
+
+/// Inline marker used when truncating a single-line field; it contains spaces
+/// and ASCII punctuation only so truncation never reintroduces control
+/// characters or newlines.
+const INLINE_TRUNCATION_MARKER: &str = " [... truncated ...] ";
+
+/// Maximum characters kept for the tool name in approval prompts.
+const APPROVAL_TOOL_MAX_CHARS: usize = 128;
+
+/// Maximum characters retained by the two-pass inline redaction pipeline for
+/// ordinary status and error strings.
+const MAX_SCRUB_INPUT_CHARS: usize = 4096;
+
+/// Default time to wait for a human approval decision before failing closed.
+const APPROVAL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Maximum time a control method waits to queue a state-synchronizing event
+/// when the TUI event channel is full.
+const EVENT_DELIVERY_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Maximum Unicode scalar values accepted for an optional `/fork` label.
 const MAX_FORK_LABEL_CHARS: usize = 120;
@@ -45,94 +81,126 @@ type PendingApproval = (String, oneshot::Sender<ApprovalChoice>);
 
 /// Human approval broker shared by [`AIAgent`] and [`AgentTuiDriver`].
 ///
-/// The agent side parks in [`InteractiveApprovalHandler::request_approval`]
-/// until the terminal side resolves the pending prompt through
-/// [`AgentTuiDriver::respond_approval`] or
-/// [`AgentTuiDriver::respond_approval_for_call`].  Every pending prompt is
-/// announced on the handler's broadcast stream as
-/// [`AgentEvent::ApprovalRequested`], and dropping or replacing an unanswered
-/// prompt fails closed and denies the invocation instead of hanging the turn
-/// forever.
+/// Concurrent prompts are serialized so a second gated tool call waits for the
+/// active prompt instead of overwriting it. Prompts reach the driver over a
+/// lossless MPSC path and the observer broadcast; dropped, cancelled, or timed
+/// out prompts fail closed to [`ApprovalChoice::Deny`].
 pub struct InteractiveApprovalHandler {
     pending: Arc<Mutex<Option<PendingApproval>>>,
+    prompt_gate: AsyncMutex<()>,
     events: broadcast::Sender<AgentEvent>,
+    driver_events: Mutex<Option<mpsc::UnboundedSender<AgentEvent>>>,
     secrets: Arc<SecretScope>,
     next_call_id: AtomicU64,
+    response_timeout: Duration,
 }
 
 impl InteractiveApprovalHandler {
     /// Create a broker that redacts approval previews with `secrets`.
     pub fn new(secrets: Arc<SecretScope>) -> Self {
+        Self::with_response_timeout(secrets, APPROVAL_RESPONSE_TIMEOUT)
+    }
+
+    pub(crate) fn with_response_timeout(
+        secrets: Arc<SecretScope>,
+        response_timeout: Duration,
+    ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         Self {
             pending: Arc::new(Mutex::new(None)),
+            prompt_gate: AsyncMutex::new(()),
             events,
+            driver_events: Mutex::new(None),
             secrets,
             next_call_id: AtomicU64::new(1),
+            response_timeout,
         }
     }
 
-    /// Subscribe to [`AgentEvent::ApprovalRequested`] prompts from this handler.
+    /// Subscribe to [`AgentEvent::ApprovalRequested`] observer broadcasts.
+    #[cfg(test)]
     pub fn subscribe(&self) -> broadcast::Receiver<AgentEvent> {
         self.events.subscribe()
     }
 
-    /// Park until the terminal answers the pending prompt for `request`.
-    ///
-    /// A dropped or superseded prompt resolves to [`ApprovalChoice::Deny`].
+    pub(crate) fn subscribe_driver(&self) -> mpsc::UnboundedReceiver<AgentEvent> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        *self
+            .driver_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender);
+        receiver
+    }
+
+    /// Park until the terminal answers `request`; concurrent callers serialize
+    /// on `prompt_gate` and dropped or timed-out prompts deny.
     async fn prompt(&self, request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
+        let _serialized = self.prompt_gate.lock().await;
         let (sender, receiver) = oneshot::channel();
-        let call_id = format!(
-            "approval-{}",
-            self.next_call_id.fetch_add(1, Ordering::Relaxed)
-        );
-        match self.pending.lock() {
-            Ok(mut guard) => *guard = Some((call_id.clone(), sender)),
-            Err(poisoned) => *poisoned.into_inner() = Some((call_id.clone(), sender)),
+        let next_id = self.next_call_id.fetch_add(1, Ordering::Relaxed);
+        let call_id = format!("approval-{next_id}");
+        {
+            let mut guard = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The gate makes an active occupant unreachable; a closed sender is
+            // a cancelled prompt and may be replaced. Fail closed otherwise.
+            if guard
+                .as_ref()
+                .is_some_and(|(_, pending)| !pending.is_closed())
+            {
+                return Ok(ApprovalChoice::Deny);
+            }
+            *guard = Some((call_id.clone(), sender));
         }
-        let preview_value = if request.metadata.is_empty() {
-            request.arguments.clone()
-        } else {
-            serde_json::json!({
-                "arguments": request.arguments,
-                "approval": request.metadata,
-            })
-        };
-        let preview = truncate_head_tail(
-            &Redactor::redact_text(&preview_value.to_string(), Some(self.secrets.as_ref())),
-            APPROVAL_PREVIEW_MAX_CHARS,
-        );
-        let _ = self.events.send(AgentEvent::ApprovalRequested {
-            call_id,
-            tool: request.tool_name.clone(),
-            command_preview: preview,
+
+        let scrub = |text: &str, max| scrub_approval_text(text, self.secrets.as_ref(), max);
+        let command_preview = format_approval_preview(&request, self.secrets.as_ref());
+        let tool = scrub(&request.tool_name, APPROVAL_TOOL_MAX_CHARS);
+        let reason = scrub(&request.reason, MAX_ERROR_MESSAGE_CHARS);
+        let event = AgentEvent::ApprovalRequested {
+            call_id: call_id.clone(),
+            tool,
+            command_preview,
             risk: risk_label(request.risk).to_owned(),
-            reason: request.reason.clone(),
-        });
-        match receiver.await {
-            Ok(choice) => Ok(choice),
-            // A dropped sender (superseded prompt, cancelled turn, shutdown)
-            // must deny rather than hang the agent forever.
-            Err(_dropped) => Ok(ApprovalChoice::Deny),
+            reason,
+        };
+        let driver_sender = self
+            .driver_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(sender) = driver_sender {
+            let _ = sender.send(event.clone());
+        }
+        let _ = self.events.send(event);
+
+        match tokio::time::timeout(self.response_timeout, receiver).await {
+            Ok(Ok(choice)) => Ok(choice),
+            Ok(Err(_dropped)) => Ok(ApprovalChoice::Deny),
+            Err(_elapsed) => {
+                tracing::warn!(%call_id, "interactive approval prompt timed out; denying");
+                Ok(ApprovalChoice::Deny)
+            }
         }
     }
 
-    /// Resolve the pending prompt with `choice`.
-    ///
-    /// Returns `false` when no prompt is pending or its awaiting side has
-    /// already gone away; both cases leave nothing to answer.
+    fn take_pending(&self) -> Option<oneshot::Sender<ApprovalChoice>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .map(|(_, sender)| sender)
+    }
+
+    /// Resolve the single serialized pending prompt with `choice`.
     pub(crate) fn resolve_pending(&self, choice: ApprovalChoice) -> bool {
-        let sender = match self.pending.lock() {
-            Ok(mut guard) => guard.take().map(|(_, sender)| sender),
-            Err(poisoned) => poisoned.into_inner().take().map(|(_, sender)| sender),
-        };
-        sender.is_some_and(|sender| sender.send(choice).is_ok())
+        self.take_pending()
+            .is_some_and(|sender| sender.send(choice).is_ok())
     }
 
     /// Resolve the pending prompt only when its `call_id` matches.
-    ///
-    /// Returns `false` and leaves any newer prompt untouched when `call_id`
-    /// is stale or no prompt is pending.
     pub(crate) fn resolve_pending_for_call(&self, call_id: &str, choice: ApprovalChoice) -> bool {
         let sender = {
             let mut guard = self
@@ -149,6 +217,12 @@ impl InteractiveApprovalHandler {
             }
         };
         sender.is_some_and(|sender| sender.send(choice).is_ok())
+    }
+
+    /// Fail closed any parked prompt so a cancelled turn unblocks immediately.
+    pub(crate) fn deny_all_pending(&self) -> bool {
+        self.take_pending()
+            .is_some_and(|sender| sender.send(ApprovalChoice::Deny).is_ok())
     }
 }
 
@@ -216,12 +290,12 @@ impl AgentTuiDriver {
             // `approval_bridge` below is the single authoritative emitter of
             // `ApprovalRequested` for interactive TUI sessions so prompts are
             // never delivered twice.
-            forward_events(&mut broadcast_rx, &bridge_tx, true).await;
+            forward_events(&mut broadcast_rx, &bridge_tx).await;
         });
-        let mut approval_rx = approval.subscribe();
+        let mut approval_rx = approval.subscribe_driver();
         let approval_tx = event_tx.clone();
         let approval_bridge = tokio::spawn(async move {
-            forward_events(&mut approval_rx, &approval_tx, false).await;
+            forward_approval_events(&mut approval_rx, &approval_tx).await;
         });
         let (cancel_tx, _cancel_rx) = watch::channel(false);
         let active_model = agent.current_model();
@@ -241,6 +315,30 @@ impl AgentTuiDriver {
         }
     }
 
+    /// Deliver a best-effort status notice without waiting on a slow TUI.
+    fn emit_status(&self, level: &str, message: &str) {
+        let _ = self.event_tx.try_send(status_event(level, message));
+    }
+
+    /// Deliver a state-synchronizing event with a bounded wait.
+    async fn deliver_event(&self, event: AgentEvent) -> HermesResult<()> {
+        let event = match self.event_tx.try_send(event) {
+            Ok(()) => return Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                return Err(HermesError::Protocol(
+                    "the TUI event stream is closed".to_owned(),
+                ));
+            }
+            Err(mpsc::error::TrySendError::Full(event)) => event,
+        };
+        tokio::time::timeout(EVENT_DELIVERY_TIMEOUT, self.event_tx.send(event))
+            .await
+            .map_err(|_| {
+                HermesError::Protocol("timed out delivering a driver event to the TUI".to_owned())
+            })?
+            .map_err(|_| HermesError::Protocol("the TUI event stream is closed".to_owned()))
+    }
+
     /// Announce a newly active session so the TUI state resynchronizes.
     async fn announce_session_switch(
         &self,
@@ -249,27 +347,42 @@ impl AgentTuiDriver {
         usage: TokenUsage,
         notice: String,
     ) -> HermesResult<()> {
-        self.event_tx
-            .send(status_event("info", &notice))
-            .await
-            .map_err(|error| HermesError::Protocol(error.to_string()))?;
-        self.event_tx
-            .send(AgentEvent::SessionSwitched {
-                session_id,
-                title,
-                usage,
-            })
-            .await
-            .map_err(|error| HermesError::Protocol(error.to_string()))
+        self.emit_status("info", &notice);
+        self.deliver_event(AgentEvent::SessionSwitched {
+            session_id,
+            title,
+            usage,
+        })
+        .await
     }
 
-    fn reserve_turn(&self) -> HermesResult<()> {
-        self.running
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| ())
-            .map_err(|_| {
-                HermesError::Validation("a turn is already running; steer or cancel it".to_owned())
-            })
+    /// Apply a validated session switch while the caller still holds the idle
+    /// [`RunningGuard`]. If `SessionSwitched` cannot be delivered, the previous
+    /// session id and model are restored before the guard is released.
+    async fn commit_session_switch(
+        &self,
+        session: SessionMetadata,
+        notice: String,
+    ) -> HermesResult<()> {
+        let previous_session = self.active_session.read().await.clone();
+        let previous_model = self.active_model.read().await.clone();
+        let SessionMetadata {
+            id,
+            title,
+            usage,
+            model,
+            ..
+        } = session;
+        let title = self.scrub_inline(&title);
+        *self.active_model.write().await = model;
+        *self.active_session.write().await = id.clone();
+        self.cancel_tx.send_replace(false);
+        if let Err(error) = self.announce_session_switch(id, title, usage, notice).await {
+            *self.active_session.write().await = previous_session;
+            *self.active_model.write().await = previous_model;
+            return Err(self.redact_error(error));
+        }
+        Ok(())
     }
 
     fn acquire_idle(&self, reason: &'static str) -> HermesResult<RunningGuard> {
@@ -280,17 +393,11 @@ impl AgentTuiDriver {
     }
 
     fn scrub_inline(&self, text: &str) -> String {
-        // Sanitizing strips bidi/control characters, which can reassemble a
-        // secret that was split by one. Redact again after sanitizing so the
-        // reassembled value never reaches the TUI.
-        let redacted = Redactor::redact_text(text, Some(self.secrets.as_ref()));
-        let sanitized = sanitize_inline(&redacted);
-        Redactor::redact_text(&sanitized, Some(self.secrets.as_ref()))
+        scrub_inline_text(text, self.secrets.as_ref(), MAX_SCRUB_INPUT_CHARS)
     }
 
     fn scrub_error_text(&self, text: &str) -> String {
-        let scrubbed = self.scrub_inline(text);
-        truncate_inline_chars(&scrubbed, MAX_ERROR_MESSAGE_CHARS).to_owned()
+        scrub_inline_text(text, self.secrets.as_ref(), MAX_ERROR_MESSAGE_CHARS)
     }
 
     fn redact_error(&self, error: HermesError) -> HermesError {
@@ -351,20 +458,21 @@ impl TuiDriver for AgentTuiDriver {
                     "prompt must not be empty".to_owned(),
                 ));
             }
+            // Reserve the turn before reading the active session so a
+            // concurrent `switch_session` or `fork_session` cannot move the
+            // target session between the check and the spawned turn.
+            let running_guard =
+                self.acquire_idle("a turn is already running; steer or cancel it")?;
             let session_id = self.active_session.read().await.clone();
-            self.reserve_turn()?;
             self.cancel_tx.send_replace(false);
+            let cancel_rx = self.cancel_tx.subscribe();
 
             let agent = Arc::clone(&self.agent);
-            let cancel = self.cancel_tx.clone();
-            let running = Arc::clone(&self.running);
             tokio::spawn(async move {
-                let _running_guard = RunningGuard(running);
+                let _running_guard = running_guard;
                 // `AIAgent::run_turn` emits a single redacted `TurnFailed` event
                 // on error, so the driver avoids duplicating it here.
-                let _ = agent
-                    .run_turn(&session_id, &prompt, cancel.subscribe())
-                    .await;
+                let _ = agent.run_turn(&session_id, &prompt, cancel_rx).await;
             });
             Ok(())
         })
@@ -378,7 +486,14 @@ impl TuiDriver for AgentTuiDriver {
                 ));
             }
             let session_id = self.active_session.read().await.clone();
-            self.agent.steer_session(&session_id, prompt);
+            self.agent
+                .try_steer_session(&session_id, prompt)
+                .map_err(|error| self.redact_error(error))?;
+            let notice = format!(
+                "Steering instruction queued for session {}.",
+                self.scrub_inline(session_id.as_str())
+            );
+            self.emit_status("info", &notice);
             Ok(())
         })
     }
@@ -394,10 +509,8 @@ impl TuiDriver for AgentTuiDriver {
                 tracing::warn!(%error, "session stop could not be made durable");
             }
             self.cancel_tx.send_replace(true);
-            let _ = self
-                .event_tx
-                .send(status_event("info", "Cancellation requested."))
-                .await;
+            let _ = self.approval.deny_all_pending();
+            self.emit_status("info", "Cancellation requested.");
             Ok(())
         })
     }
@@ -411,16 +524,11 @@ impl TuiDriver for AgentTuiDriver {
                 .agent
                 .new_session("TUI session", "tui")
                 .map_err(|err| self.redact_error(err))?;
-            let title = self.scrub_inline(&session.title);
-            let usage = session.usage;
-            *self.active_model.write().await = session.model;
-            let id = session.id;
-            *self.active_session.write().await = id.clone();
-            self.cancel_tx.send_replace(false);
-            let notice = format!("Started session {}.", self.scrub_inline(id.as_str()));
-            self.announce_session_switch(id, title, usage, notice)
-                .await
-                .map_err(|err| self.redact_error(err))
+            let notice = format!(
+                "Started session {}.",
+                self.scrub_inline(session.id.as_str())
+            );
+            self.commit_session_switch(session, notice).await
         })
     }
 
@@ -437,19 +545,12 @@ impl TuiDriver for AgentTuiDriver {
                 .ok_or_else(|| {
                     HermesError::NotFound(format!("session {}", self.scrub_inline(id.as_str())))
                 })?;
-            let title = self.scrub_inline(&session.title);
-            let usage = session.usage;
-            let message_count = session.message_count;
-            *self.active_model.write().await = session.model;
-            *self.active_session.write().await = id.clone();
-            self.cancel_tx.send_replace(false);
             let notice = format!(
-                "Switched to session {} ({message_count} messages).",
-                self.scrub_inline(id.as_str())
+                "Switched to session {} ({} messages).",
+                self.scrub_inline(id.as_str()),
+                session.message_count
             );
-            self.announce_session_switch(id, title, usage, notice)
-                .await
-                .map_err(|err| self.redact_error(err))
+            self.commit_session_switch(session, notice).await
         })
     }
 
@@ -460,10 +561,7 @@ impl TuiDriver for AgentTuiDriver {
             }
             // Nothing to answer: report a clean notice instead of crashing the
             // interface with a spurious approval response.
-            let _ = self
-                .event_tx
-                .send(status_event("warn", "No approval prompt is pending."))
-                .await;
+            self.emit_status("warn", "No approval prompt is pending.");
             Ok(())
         })
     }
@@ -481,13 +579,7 @@ impl TuiDriver for AgentTuiDriver {
             // A stale denial for a superseded call is expected; leave any newer
             // prompt untouched without spamming a warning banner.
             if choice != ApprovalChoice::Deny {
-                let _ = self
-                    .event_tx
-                    .send(status_event(
-                        "warn",
-                        "No matching approval prompt is pending.",
-                    ))
-                    .await;
+                self.emit_status("warn", "No matching approval prompt is pending.");
             }
             Ok(())
         })
@@ -507,10 +599,8 @@ impl TuiDriver for AgentTuiDriver {
                 .map_err(|err| self.redact_error(err))?;
             *self.active_model.write().await = model.clone();
             let message = format!("Active model set to {}.", self.scrub_inline(&model));
-            self.event_tx
-                .send(status_event("info", &message))
-                .await
-                .map_err(|error| self.redact_error(HermesError::Protocol(error.to_string())))
+            self.emit_status("info", &message);
+            Ok(())
         })
     }
 
@@ -574,17 +664,18 @@ impl TuiDriver for AgentTuiDriver {
             // preapproved-only overlay and its skipped report so the source
             // stops skipping new approval requests once the fork is active.
             self.agent.transfer_preapproved(&source_id, &session.id);
-            let title = self.scrub_inline(&session.title);
-            let usage = session.usage;
-            let message_count = session.message_count;
-            *self.active_model.write().await = session.model;
-            let id = session.id;
-            *self.active_session.write().await = id.clone();
-            self.cancel_tx.send_replace(false);
-            let notice = format!("Forked session {id} ({message_count} messages).");
-            self.announce_session_switch(id, title, usage, notice)
-                .await
-                .map_err(|err| self.redact_error(err))?;
+            let child_id = session.id.clone();
+            let notice = format!(
+                "Forked session {} ({} messages).",
+                self.scrub_inline(child_id.as_str()),
+                session.message_count
+            );
+            if let Err(error) = self.commit_session_switch(session, notice).await {
+                // Keep driver and TUI synchronized: undo the overlay move when
+                // the fork could not be announced.
+                self.agent.transfer_preapproved(&child_id, &source_id);
+                return Err(error);
+            }
             // `announce_session_switch` already emitted the status notice.
             Ok(None)
         })
@@ -742,7 +833,7 @@ impl TuiDriver for AgentTuiDriver {
                         "Preapproved-only could not be enabled for this session. No \
                          configuration was changed."
                     };
-                    Ok(Some(message.to_owned()))
+                    Ok(Some(self.scrub_inline(message)))
                 }
                 ApprovalsCommand::Off | ApprovalsCommand::ProfileMode => {
                     let was_active = self.agent.is_preapproved_active(&session_id);
@@ -761,7 +852,7 @@ impl TuiDriver for AgentTuiDriver {
                         message.push_str("\n\n");
                         message.push_str(&PreapprovedRegistry::format_human_report(&report));
                     }
-                    Ok(Some(message))
+                    Ok(Some(self.scrub_inline(&message)))
                 }
             }
         })
@@ -797,15 +888,11 @@ impl Drop for AgentTuiDriver {
 async fn forward_events(
     source: &mut broadcast::Receiver<AgentEvent>,
     destination: &mpsc::Sender<AgentEvent>,
-    skip_approval_requested: bool,
 ) {
     loop {
         match source.recv().await {
+            Ok(AgentEvent::ApprovalRequested { .. }) => {}
             Ok(event) => {
-                if skip_approval_requested && matches!(event, AgentEvent::ApprovalRequested { .. })
-                {
-                    continue;
-                }
                 if destination.send(event).await.is_err() {
                     break;
                 }
@@ -825,6 +912,17 @@ async fn forward_events(
     }
 }
 
+async fn forward_approval_events(
+    source: &mut mpsc::UnboundedReceiver<AgentEvent>,
+    destination: &mpsc::Sender<AgentEvent>,
+) {
+    while let Some(event) = source.recv().await {
+        if destination.send(event).await.is_err() {
+            break;
+        }
+    }
+}
+
 /// Lower-case wire label for a risk tier, matching
 /// [`AgentEvent::ApprovalRequested`].
 fn risk_label(risk: RiskLevel) -> &'static str {
@@ -836,16 +934,340 @@ fn risk_label(risk: RiskLevel) -> &'static str {
     }
 }
 
-const fn is_bidi_char(ch: char) -> bool {
+/// Redact and sanitize inline text in two passes around control/format
+/// stripping, so invisible characters that split a credential cannot hide it.
+///
+/// Inputs up to the 256 KiB cap are redacted in full before the final inline
+/// head/tail truncation, so a credential crossing a truncation seam cannot leak
+/// a partial prefix or suffix. Larger inputs are first reduced to a bounded
+/// head+tail window whose partial seam tokens are dropped before redaction.
+fn scrub_inline_text(text: &str, secrets: &SecretScope, max_chars: usize) -> String {
+    let bounded = bounded_redaction_input(text);
+    let bounded_str: &str = &bounded;
+    let redacted = Redactor::redact_text(bounded_str, Some(secrets));
+    let sanitized = sanitize_inline(&redacted);
+    let fully_redacted = Redactor::redact_text(&sanitized, Some(secrets));
+    truncate_inline_head_tail(&fully_redacted, max_chars)
+}
+
+/// Scrub an approval prompt field, redacting before the final inline
+/// head/tail truncation to `max_chars`.
+fn scrub_approval_text(text: &str, secrets: &SecretScope, max_chars: usize) -> String {
+    scrub_inline_text(text, secrets, max_chars)
+}
+
+/// Streaming JSON writer that keeps the full serialized payload up to the
+/// 256 KiB cap and otherwise retains a bounded head and rolling tail ring.
+///
+/// Each tail slot records whether the following byte is escaped so the finish
+/// pass can trim a partial JSON string/scalar right at the cut seams without
+/// letting secret fragments cross a seam.
+struct BoundedHeadTailWriter {
+    full: Vec<u8>,
+    head: Vec<u8>,
+    tail: VecDeque<(u8, bool)>,
+    total_bytes: usize,
+    overflowed: bool,
+    stream_escaped_next: bool,
+    tail_starts_escaped: bool,
+}
+
+impl BoundedHeadTailWriter {
+    fn new() -> Self {
+        Self {
+            full: Vec::new(),
+            head: Vec::with_capacity(APPROVAL_SERIALIZE_HEAD_BYTES),
+            tail: VecDeque::with_capacity(APPROVAL_SERIALIZE_TAIL_BYTES),
+            total_bytes: 0,
+            overflowed: false,
+            stream_escaped_next: false,
+            tail_starts_escaped: false,
+        }
+    }
+
+    fn push_tail(&mut self, byte: u8, escaped_next: bool) {
+        if self.tail.len() == APPROVAL_SERIALIZE_TAIL_BYTES
+            && let Some((_, popped_escaped_next)) = self.tail.pop_front()
+        {
+            self.tail_starts_escaped = popped_escaped_next;
+        }
+        self.tail.push_back((byte, escaped_next));
+    }
+
+    fn transition_to_overflow(&mut self, incoming: &[u8]) {
+        self.overflowed = true;
+        let from_full = self.full.len().min(APPROVAL_SERIALIZE_HEAD_BYTES);
+        self.head.extend_from_slice(&self.full[..from_full]);
+        let remaining_head = APPROVAL_SERIALIZE_HEAD_BYTES.saturating_sub(from_full);
+        if remaining_head > 0 {
+            let from_incoming = incoming.len().min(remaining_head);
+            self.head.extend_from_slice(&incoming[..from_incoming]);
+        }
+        let tail_start = self
+            .full
+            .len()
+            .saturating_sub(APPROVAL_SERIALIZE_TAIL_BYTES);
+        let mut escaped_next = escaped_state_before(&self.full, tail_start);
+        let tail_window = self.full[tail_start..].to_vec();
+        for byte in tail_window {
+            let next = !escaped_next && byte == b'\\';
+            self.push_tail(byte, next);
+            escaped_next = next;
+        }
+        for &byte in incoming {
+            let next = !escaped_next && byte == b'\\';
+            self.push_tail(byte, next);
+            escaped_next = next;
+        }
+        self.stream_escaped_next = escaped_next;
+        self.total_bytes = self.total_bytes.saturating_add(incoming.len());
+        self.full.clear();
+        self.full.shrink_to_fit();
+    }
+
+    fn finish(self) -> String {
+        if !self.overflowed {
+            return String::from_utf8_lossy(&self.full).into_owned();
+        }
+        let head = trim_serialized_head(utf8_prefix(&self.head)).to_owned();
+        let tail_bytes: Vec<u8> = self.tail.iter().map(|&(byte, _)| byte).collect();
+        let tail = trim_serialized_tail(&tail_bytes, self.tail_starts_escaped).to_owned();
+        let omitted = self
+            .total_bytes
+            .saturating_sub(head.len().saturating_add(tail.len()));
+        format!("{head} [... truncated {omitted} bytes ...] {tail}")
+    }
+}
+
+impl std::io::Write for BoundedHeadTailWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if !self.overflowed {
+            let new_total = self.total_bytes.saturating_add(buf.len());
+            if new_total <= APPROVAL_SERIALIZE_FULL_MAX_BYTES {
+                self.full.extend_from_slice(buf);
+                self.total_bytes = new_total;
+                return Ok(buf.len());
+            }
+            self.transition_to_overflow(buf);
+            return Ok(buf.len());
+        }
+        for &byte in buf {
+            let next = !self.stream_escaped_next && byte == b'\\';
+            self.push_tail(byte, next);
+            self.stream_escaped_next = next;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn utf8_prefix(bytes: &[u8]) -> &str {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default(),
+    }
+}
+
+fn utf8_suffix(bytes: &[u8]) -> &str {
+    let mut start = 0;
+    while start < bytes.len() {
+        match std::str::from_utf8(&bytes[start..]) {
+            Ok(text) => return text,
+            Err(error) => {
+                start = start.saturating_add(error.valid_up_to()).saturating_add(1);
+            }
+        }
+    }
+    ""
+}
+
+/// Whether the byte at `end` is escaped by an odd run of preceding backslashes.
+fn escaped_state_before(bytes: &[u8], end: usize) -> bool {
+    let mut count = 0_usize;
+    let mut index = end.min(bytes.len());
+    while index > 0 && bytes[index - 1] == b'\\' {
+        count += 1;
+        index -= 1;
+    }
+    !count.is_multiple_of(2)
+}
+
+/// Trim a serialized prefix back to the last complete JSON token boundary so a
+/// partial string or scalar at the head seam cannot leak a secret fragment.
+fn trim_serialized_head(head: &str) -> &str {
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut safe = 0_usize;
+    for (idx, byte) in head.bytes().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+                safe = idx + 1;
+            }
+        } else if byte == b'"' {
+            in_string = true;
+        } else if byte.is_ascii_whitespace()
+            || matches!(byte, b'{' | b'}' | b'[' | b']' | b',' | b':')
+        {
+            safe = idx + 1;
+        }
+    }
+    &head[..safe]
+}
+
+/// Drop a leading partial JSON string or non-whitespace token at the tail seam.
+fn trim_serialized_tail(bytes: &[u8], starts_escaped: bool) -> &str {
+    let mut start = 0_usize;
+    while start < bytes.len() {
+        if let Ok(text) = std::str::from_utf8(&bytes[start..]) {
+            let mut escaped = starts_escaped && start == 0;
+            for (idx, ch) in text.char_indices() {
+                if !escaped && (ch == '"' || ch.is_whitespace()) {
+                    return &text[idx..];
+                }
+                escaped = !escaped && ch == '\\';
+            }
+            break;
+        }
+        start += 1;
+    }
+    ""
+}
+
+/// Drop a trailing partial non-whitespace token at a cut seam.
+fn trim_head_partial_token(head: &str) -> &str {
+    if head.is_empty() || head.chars().next_back().is_some_and(char::is_whitespace) {
+        return head;
+    }
+    match head.char_indices().rev().find(|(_, ch)| ch.is_whitespace()) {
+        Some((idx, _)) => &head[..idx],
+        None => "",
+    }
+}
+
+/// Drop a leading partial non-whitespace token at a cut seam.
+fn trim_tail_partial_token(tail: &str) -> &str {
+    if tail.is_empty() || tail.chars().next().is_some_and(char::is_whitespace) {
+        return tail;
+    }
+    match tail.char_indices().find(|(_, ch)| ch.is_whitespace()) {
+        Some((idx, _)) => &tail[idx..],
+        None => "",
+    }
+}
+
+fn bounded_redaction_input(text: &str) -> Cow<'_, str> {
+    if text.len() <= APPROVAL_SERIALIZE_FULL_MAX_BYTES {
+        return Cow::Borrowed(text);
+    }
+    let bytes = text.as_bytes();
+    let head = utf8_prefix(&bytes[..APPROVAL_SERIALIZE_HEAD_BYTES]);
+    let tail = utf8_suffix(&bytes[bytes.len() - APPROVAL_SERIALIZE_TAIL_BYTES..]);
+    let head = trim_head_partial_token(head);
+    let tail = trim_tail_partial_token(tail);
+    let omitted = text
+        .len()
+        .saturating_sub(head.len().saturating_add(tail.len()));
+    Cow::Owned(format!("{head} [... truncated {omitted} bytes ...] {tail}"))
+}
+
+fn bounded_json_string<T: serde::Serialize + ?Sized>(value: &T) -> String {
+    let mut writer = BoundedHeadTailWriter::new();
+    let _ = serde_json::to_writer(&mut writer, value);
+    writer.finish()
+}
+
+/// Format the approval command preview from separately bounded `arguments`
+/// first and approval metadata second, so large metadata can never crowd out
+/// the arguments or hide a trailing destructive payload.
+fn format_approval_preview(request: &ApprovalRequest, secrets: &SecretScope) -> String {
+    let arguments_json = bounded_json_string(&request.arguments);
+    let metadata_json = if request.metadata.is_empty() {
+        None
+    } else {
+        Some(bounded_json_string(&request.metadata))
+    };
+    let arguments_budget = if metadata_json.is_some() {
+        APPROVAL_PREVIEW_MAX_CHARS
+            .saturating_sub(APPROVAL_METADATA_MAX_CHARS + APPROVAL_METADATA_SEPARATOR.len())
+    } else {
+        APPROVAL_PREVIEW_MAX_CHARS
+    };
+    let arguments = scrub_inline_text(&arguments_json, secrets, arguments_budget);
+    let Some(metadata_json) = metadata_json else {
+        return arguments;
+    };
+    let metadata = scrub_inline_text(&metadata_json, secrets, APPROVAL_METADATA_MAX_CHARS);
+    let mut combined =
+        String::with_capacity(arguments.len() + APPROVAL_METADATA_SEPARATOR.len() + metadata.len());
+    combined.push_str(&arguments);
+    combined.push_str(APPROVAL_METADATA_SEPARATOR);
+    combined.push_str(&metadata);
+    scrub_approval_text(&combined, secrets, APPROVAL_PREVIEW_MAX_CHARS)
+}
+
+/// Whether `ch` belongs to Unicode General Category `Cf` (Format) in Unicode
+/// 16.0. Keeping the table complete prevents zero-width, bidi, and tag
+/// controls from splitting a credential or spoofing terminal output.
+fn is_unicode_format_char(ch: char) -> bool {
     matches!(
         ch,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
     )
+}
+
+/// Characters that must never reach single-line TUI text: C0/C1 controls,
+/// bidi/format marks, line separators, and invisible fillers that can split or
+/// conceal credentials.
+fn is_unsafe_inline_char(ch: char) -> bool {
+    ch.is_control()
+        || is_unicode_format_char(ch)
+        || matches!(
+            ch,
+            '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{2028}'..='\u{2029}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E001F}'
+        )
 }
 
 fn sanitize_inline(text: &str) -> String {
     text.chars()
-        .filter(|ch| !ch.is_control() && !is_bidi_char(*ch))
+        .filter(|ch| !is_unsafe_inline_char(*ch))
         .collect()
 }
 
@@ -856,6 +1278,33 @@ fn truncate_inline_chars(text: &str, max_chars: usize) -> &str {
     }
 }
 
+/// Truncate single-line text head-and-tail without introducing newlines or
+/// control characters; the inline marker uses spaces and ASCII punctuation
+/// only.
+fn truncate_inline_head_tail(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let sanitized = sanitize_inline(text);
+    let total = sanitized.chars().count();
+    if total <= max_chars {
+        return sanitized;
+    }
+    let marker_len = INLINE_TRUNCATION_MARKER.chars().count();
+    if max_chars < marker_len {
+        return truncate_inline_chars(&sanitized, max_chars).to_owned();
+    }
+    let budget = max_chars - marker_len;
+    let head_len = budget.saturating_mul(65) / 100;
+    let tail_len = budget.saturating_sub(head_len);
+    let head: String = sanitized.chars().take(head_len).collect();
+    let tail: String = sanitized
+        .chars()
+        .skip(total.saturating_sub(tail_len))
+        .collect();
+    format!("{head}{INLINE_TRUNCATION_MARKER}{tail}")
+}
+
 fn validate_fork_label(label: Option<String>) -> HermesResult<Option<String>> {
     let Some(raw) = label else {
         return Ok(None);
@@ -864,10 +1313,7 @@ fn validate_fork_label(label: Option<String>) -> HermesResult<Option<String>> {
     if trimmed.is_empty() {
         return Ok(None);
     }
-    if trimmed
-        .chars()
-        .any(|ch| ch.is_control() || is_bidi_char(ch))
-    {
+    if trimmed.chars().any(is_unsafe_inline_char) {
         return Err(HermesError::Validation(
             "fork label must not contain control or bidi characters".to_owned(),
         ));
@@ -884,6 +1330,7 @@ fn validate_fork_label(label: Option<String>) -> HermesResult<Option<String>> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use hermes_agent::PlanMode;
+    use hermes_providers::types::ChatResponse;
     use serde_json::json;
     use tempfile::{TempDir, tempdir};
 
@@ -913,34 +1360,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_pending_for_call_ignores_stale_call_id_and_resolves_matching() {
-        let handler = Arc::new(InteractiveApprovalHandler::new(Arc::new(
-            SecretScope::in_memory(),
-        )));
+    async fn resolve_pending_for_call_serializes_concurrent_prompts_and_matches_call_id() {
+        let handler = Arc::new(InteractiveApprovalHandler::with_response_timeout(
+            Arc::new(SecretScope::in_memory()),
+            Duration::from_secs(5),
+        ));
         let mut events = handler.subscribe();
-
         let h_a = Arc::clone(&handler);
         let task_a = tokio::spawn(async move { h_a.request_approval(sample_request("a")).await });
         let call_a = recv_call_id(&mut events).await;
-
         let h_b = Arc::clone(&handler);
         let task_b = tokio::spawn(async move { h_b.request_approval(sample_request("b")).await });
-        let call_b = recv_call_id(&mut events).await;
+
+        // The second prompt waits instead of overwriting the active slot.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), events.recv())
+                .await
+                .is_err()
+        );
+        assert_eq!(handler.pending.lock().unwrap().as_ref().unwrap().0, call_a);
+        assert!(!task_a.is_finished() && !task_b.is_finished());
+        assert!(!handler.resolve_pending_for_call("stale-call-id", ApprovalChoice::ApproveOnce));
+
+        // Matching call_id A resolves A; only then does B become pending.
+        assert!(handler.resolve_pending_for_call(&call_a, ApprovalChoice::ApproveOnce));
+        assert_eq!(task_a.await.unwrap().unwrap(), ApprovalChoice::ApproveOnce);
+        let call_b = within_two_seconds(recv_call_id(&mut events)).await;
         assert_ne!(call_a, call_b);
-
-        // Superseding prompt A drops its sender so A resolves to Deny.
-        assert_eq!(task_a.await.unwrap().unwrap(), ApprovalChoice::Deny);
-
-        // Stale call_id A (deny or approve) must never resolve pending prompt B.
         assert!(!handler.resolve_pending_for_call(&call_a, ApprovalChoice::Deny));
-        assert!(!handler.resolve_pending_for_call(&call_a, ApprovalChoice::ApproveOnce));
         assert!(!task_b.is_finished());
-
-        // Matching call_id B resolves B.
         assert!(handler.resolve_pending_for_call(&call_b, ApprovalChoice::ApproveOnce));
         assert_eq!(task_b.await.unwrap().unwrap(), ApprovalChoice::ApproveOnce);
 
-        // Fallback resolve_pending still works when no call_id is provided.
+        // Fallback resolve_pending still works without a call_id.
         let h_c = Arc::clone(&handler);
         let task_c = tokio::spawn(async move { h_c.request_approval(sample_request("c")).await });
         let _ = recv_call_id(&mut events).await;
@@ -980,9 +1433,22 @@ mod tests {
     /// Build a driver fixture whose agent runs with a caller-provided base config.
     fn make_driver_with_config(
         with_checkpoints: bool,
+        secrets: SecretScope,
+        plan_mode: Option<Arc<PlanMode>>,
+        config: hermes_core::HermesConfig,
+    ) -> DriverFixture {
+        let provider: Arc<dyn hermes_providers::types::LlmProvider> =
+            Arc::new(hermes_providers::types::MockProvider::new(Vec::new()));
+        make_driver_with_provider(with_checkpoints, secrets, plan_mode, config, provider)
+    }
+
+    /// Build a driver fixture with a caller-provided LLM provider.
+    fn make_driver_with_provider(
+        with_checkpoints: bool,
         mut secrets: SecretScope,
         plan_mode: Option<Arc<PlanMode>>,
         config: hermes_core::HermesConfig,
+        provider: Arc<dyn hermes_providers::types::LlmProvider>,
     ) -> DriverFixture {
         let dir = tempdir().unwrap();
         let home_root = dir.path().join("home");
@@ -992,11 +1458,10 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         let store = Arc::new(StateStore::open_in_memory().unwrap());
         let skills = Arc::new(hermes_skills::SkillManager::new(&home, Vec::new()));
-        let _ = secrets.set("TEST_DRIVER_SECRET", "sk-driver-secret-987654");
+        let driver_secret = ["sk", "-driver-secret-987654"].concat();
+        let _ = secrets.set("TEST_DRIVER_SECRET", driver_secret);
         let secrets = Arc::new(secrets);
         let approval = Arc::new(InteractiveApprovalHandler::new(Arc::clone(&secrets)));
-        let provider: Arc<dyn hermes_providers::types::LlmProvider> =
-            Arc::new(hermes_providers::types::MockProvider::new(Vec::new()));
         let terminal: Arc<dyn hermes_terminal::TerminalBackend> =
             Arc::new(hermes_terminal::LocalTerminal::new(workspace.clone()));
         let background = Arc::new(hermes_terminal::BackgroundProcessRegistry::new(&workspace));
@@ -1228,10 +1693,11 @@ mod tests {
 
         // Unconfigured checkpoints report `off`, and registered secrets are scrubbed.
         let plain = make_driver(false, SecretScope::in_memory());
-        *plain.driver.active_model.write().await = "gpt-sk-driver-secret-987654\u{202E}".to_owned();
+        let driver_secret = ["sk", "-driver-secret-987654"].concat();
+        *plain.driver.active_model.write().await = format!("gpt-{driver_secret}\u{202E}");
         let plain_status = plain.driver.status_summary().await.unwrap().unwrap();
         assert!(plain_status.contains("checkpoints: off"), "{plain_status}");
-        assert!(!plain_status.contains("sk-driver-secret-987654"));
+        assert!(!plain_status.contains(&driver_secret));
         assert!(!plain_status.contains('\u{202E}'));
 
         // `set_plan_mode` remains fail-closed when no gate is configured.
@@ -1743,5 +2209,703 @@ mod tests {
         assert!(!scrubbed.contains(&secret), "{scrubbed}");
         assert!(!scrubbed.contains('\u{202E}'), "{scrubbed}");
         assert!(scrubbed.contains("[REDACTED]"), "{scrubbed}");
+    }
+
+    async fn within_two_seconds<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(2), future)
+            .await
+            .unwrap()
+    }
+
+    fn unsafe_inline_count(text: &str) -> usize {
+        text.chars().filter(|ch| is_unsafe_inline_char(*ch)).count()
+    }
+
+    fn assert_inline_safe(text: &str) {
+        assert!(
+            text.chars().all(|ch| !is_unsafe_inline_char(ch)),
+            "unsafe inline character in {text:?}"
+        );
+    }
+
+    fn assert_no_secret_fragments(output: &str, secret: &str) {
+        assert!(!output.contains(secret), "{output}");
+        for window in secret.as_bytes().windows(8) {
+            let fragment = std::str::from_utf8(window).unwrap();
+            assert!(
+                !output.contains(fragment),
+                "secret fragment {fragment:?} leaked in {output}"
+            );
+        }
+    }
+
+    fn inline_truncation_bounds(max_chars: usize) -> (usize, usize) {
+        let budget = max_chars - INLINE_TRUNCATION_MARKER.chars().count();
+        let head_len = budget * 65 / 100;
+        (head_len, budget - head_len)
+    }
+
+    fn fill_event_channel(driver: &AgentTuiDriver) -> usize {
+        let mut sent = 0;
+        while driver
+            .event_tx
+            .try_send(status_event("info", "fill"))
+            .is_ok()
+        {
+            sent += 1;
+        }
+        sent
+    }
+
+    fn approval_fields(event: AgentEvent) -> (String, String, String, String) {
+        let AgentEvent::ApprovalRequested {
+            call_id,
+            tool,
+            command_preview,
+            reason,
+            ..
+        } = event
+        else {
+            panic!("expected ApprovalRequested");
+        };
+        (call_id, tool, command_preview, reason)
+    }
+
+    fn spawn_approval(
+        handler: &Arc<InteractiveApprovalHandler>,
+        request: ApprovalRequest,
+    ) -> tokio::task::JoinHandle<HermesResult<ApprovalChoice>> {
+        let handler = Arc::clone(handler);
+        tokio::spawn(async move { handler.request_approval(request).await })
+    }
+
+    #[tokio::test]
+    async fn zero_width_and_format_characters_are_stripped_and_redacted() {
+        let unsafe_chars = concat!(
+            "\u{00AD}\u{034F}\u{061C}\u{180E}\u{200B}\u{200C}\u{200D}\u{200E}\u{200F}",
+            "\u{2028}\u{2029}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}",
+            "\u{2060}\u{2061}\u{2066}\u{2069}\u{206F}\u{FEFF}\u{FFF9}\u{FFFB}",
+            "\u{E0000}\u{E007F}"
+        );
+        assert_eq!(sanitize_inline(unsafe_chars), "");
+        for ch in unsafe_chars.chars() {
+            let label = format!("branch{ch}name");
+            assert!(matches!(
+                validate_fork_label(Some(label)),
+                Err(HermesError::Validation(_))
+            ));
+        }
+        let secret = ["zero", "_width_", "secret_4471"].concat();
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("ZERO_WIDTH_TEST_TOKEN", secret.as_str())
+            .unwrap();
+        let fixture = make_driver(false, secrets);
+        for splitter in ['\u{200B}', '\u{00AD}', '\u{FEFF}', '\u{2060}', '\u{E0000}'] {
+            let input = format!("prefix {}{splitter}{} suffix", &secret[..4], &secret[4..]);
+            let scrubbed = fixture.driver.scrub_inline(&input);
+            assert!(!scrubbed.contains(&secret), "{scrubbed}");
+            assert!(scrubbed.contains("[REDACTED]"), "{scrubbed}");
+            assert_eq!(unsafe_inline_count(&scrubbed), 0, "{scrubbed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn approval_prompt_two_pass_scrubs_and_bounds_all_fields() {
+        let secret = ["opaque", "_approval_", "token_8821"].concat();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("APPROVAL_TEST_TOKEN", secret.as_str()).unwrap();
+        let handler = Arc::new(InteractiveApprovalHandler::with_response_timeout(
+            Arc::new(secrets),
+            Duration::from_secs(2),
+        ));
+        let mut events = handler.subscribe();
+        let split = |at: usize, sep: char| format!("{}{sep}{}", &secret[..at], &secret[at..]);
+
+        let mut request = sample_request("unused");
+        request.tool_name = format!("tool-{}", split(3, '\u{200B}'));
+        request.arguments = json!({ "cmd": format!("echo {}", split(5, '\u{202E}')) });
+        request.reason = format!("because {}", split(2, '\u{200B}'));
+        let task = spawn_approval(&handler, request);
+        let (call_id, tool, command_preview, reason) =
+            approval_fields(within_two_seconds(events.recv()).await.unwrap());
+        assert_eq!(tool, "tool-[REDACTED]");
+        assert!(command_preview.contains("[REDACTED]"), "{command_preview}");
+        assert!(reason.contains("[REDACTED]"), "{reason}");
+        for field in [&tool, &command_preview, &reason] {
+            assert!(!field.contains(&secret), "{field}");
+            assert_eq!(unsafe_inline_count(field), 0, "{field}");
+        }
+        assert!(handler.resolve_pending_for_call(&call_id, ApprovalChoice::Deny));
+        assert_eq!(task.await.unwrap().unwrap(), ApprovalChoice::Deny);
+
+        let mut oversized = sample_request("second");
+        oversized.arguments = json!({
+            "cmd": format!("echo {}", split(4, '\u{200B}')),
+            "padding": "x".repeat(60_000),
+        });
+        oversized
+            .metadata
+            .insert("note".to_owned(), json!(split(6, '\u{2060}')));
+        oversized.tool_name = format!("tool-{}{}", split(3, '\u{200B}'), "t".repeat(200));
+        oversized.reason = format!("reason {} {}", split(2, '\u{200B}'), "r".repeat(400));
+        let task = spawn_approval(&handler, oversized);
+        let (call_id, tool, command_preview, reason) =
+            approval_fields(within_two_seconds(events.recv()).await.unwrap());
+        assert!(
+            tool.chars().count() <= APPROVAL_TOOL_MAX_CHARS
+                && tool.contains("[REDACTED]")
+                && !tool.contains(&secret),
+            "{tool}"
+        );
+        assert!(
+            command_preview.chars().count() <= APPROVAL_PREVIEW_MAX_CHARS
+                && command_preview.contains("[REDACTED]")
+                && !command_preview.contains(&secret)
+                && !command_preview.contains('\u{200B}')
+                && !command_preview.contains('\u{2060}'),
+            "{command_preview}"
+        );
+        assert!(
+            reason.chars().count() <= MAX_ERROR_MESSAGE_CHARS
+                && reason.contains("[REDACTED]")
+                && !reason.contains(&secret)
+                && !reason.contains('\u{200B}'),
+            "{reason}"
+        );
+        assert_inline_safe(&tool);
+        assert_inline_safe(&command_preview);
+        assert_inline_safe(&reason);
+        assert!(!command_preview.contains("\n\n"), "{command_preview:?}");
+        assert!(handler.resolve_pending_for_call(&call_id, ApprovalChoice::Deny));
+        assert_eq!(task.await.unwrap().unwrap(), ApprovalChoice::Deny);
+    }
+
+    #[tokio::test]
+    async fn approval_prompt_times_out_fail_closed_and_releases_gate() {
+        let handler = Arc::new(InteractiveApprovalHandler::with_response_timeout(
+            Arc::new(SecretScope::in_memory()),
+            Duration::from_millis(150),
+        ));
+        let mut events = handler.subscribe();
+        let first = spawn_approval(&handler, sample_request("a"));
+        let _ = recv_call_id(&mut events).await;
+        let decision = within_two_seconds(first).await.unwrap().unwrap();
+        assert_eq!(decision, ApprovalChoice::Deny);
+        assert!(!handler.resolve_pending(ApprovalChoice::ApproveOnce));
+
+        let second = spawn_approval(&handler, sample_request("b"));
+        let call_b = recv_call_id(&mut events).await;
+        assert!(handler.resolve_pending_for_call(&call_b, ApprovalChoice::ApproveOnce));
+        assert_eq!(second.await.unwrap().unwrap(), ApprovalChoice::ApproveOnce);
+    }
+
+    #[tokio::test]
+    async fn driver_control_paths_cancel_and_backpressure_fail_closed_without_blocking() {
+        let fixture = make_driver(false, SecretScope::in_memory());
+        let mut events = fixture.driver.subscribe_events().await.unwrap();
+        let approval_task = spawn_approval(&fixture.driver.approval, sample_request("cancel"));
+        assert!(matches!(
+            within_two_seconds(events.recv()).await.unwrap(),
+            AgentEvent::ApprovalRequested { .. }
+        ));
+        fixture.driver.cancel().await.unwrap();
+        let decision = within_two_seconds(approval_task).await.unwrap().unwrap();
+        assert_eq!(decision, ApprovalChoice::Deny);
+        assert!(matches!(
+            within_two_seconds(events.recv()).await.unwrap(),
+            AgentEvent::Status { ref level, ref message }
+                if level == "info" && message == "Cancellation requested."
+        ));
+
+        let mut sent = 0_usize;
+        while fixture
+            .driver
+            .event_tx
+            .try_send(status_event("info", "fill"))
+            .is_ok()
+        {
+            sent += 1;
+        }
+        assert_eq!(sent, EVENT_CAPACITY);
+        let new_session = tokio::time::timeout(Duration::from_secs(1), async {
+            fixture.driver.cancel().await.unwrap();
+            fixture
+                .driver
+                .respond_approval(ApprovalChoice::Deny)
+                .await
+                .unwrap();
+            fixture
+                .driver
+                .respond_approval_for_call("missing-call", ApprovalChoice::ApproveOnce)
+                .await
+                .unwrap();
+            fixture
+                .driver
+                .set_model("bounded-model".to_owned())
+                .await
+                .unwrap();
+            fixture.driver.new_session().await
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(new_session, Err(HermesError::Protocol(_))),
+            "{new_session:?}"
+        );
+
+        // `submit_prompt` reserves the turn before reading `active_session`.
+        let driver = Arc::new(fixture.driver);
+        let write_guard = driver.active_session.write().await;
+        let submit_driver = Arc::clone(&driver);
+        let submit =
+            tokio::spawn(async move { submit_driver.submit_prompt("hello".to_owned()).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(driver.running.load(Ordering::Acquire));
+        drop(write_guard);
+        submit.await.unwrap().unwrap();
+        while driver.running.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!driver.running.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn driver_notices_and_approvals_report_scrub_reassembled_secrets() {
+        let secret = ["opaque", "_report_", "secret_5529"].concat();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("REPORT_TEST_TOKEN", secret.as_str()).unwrap();
+        let split = |at: usize, sep: char| format!("{}{sep}{}", &secret[..at], &secret[at..]);
+        let provider: Arc<dyn hermes_providers::types::LlmProvider> =
+            Arc::new(hermes_providers::types::MockProvider::new(vec![
+                ChatResponse {
+                    message: hermes_core::Message::assistant(
+                        "",
+                        None,
+                        vec![hermes_core::ToolCall {
+                            id: "gated-report-call".to_owned(),
+                            name: "terminal".to_owned(),
+                            arguments: json!({
+                                "command": format!("sudo rm -rf /tmp/{}", split(4, '\u{200B}')),
+                            }),
+                        }],
+                    ),
+                    usage: hermes_core::TokenUsage::default(),
+                    finish_reason: "tool_calls".to_owned(),
+                    model: "mock-model".to_owned(),
+                },
+            ]));
+        let fixture = make_driver_with_provider(
+            false,
+            secrets,
+            None,
+            hermes_core::HermesConfig::default(),
+            provider,
+        );
+        let mut events = fixture.driver.subscribe_events().await.unwrap();
+        let enabled = fixture
+            .driver
+            .approvals(ApprovalsCommand::Preapproved)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(enabled.contains("Preapproved-only enabled"), "{enabled}");
+        fixture
+            .driver
+            .submit_prompt("run the gated command".to_owned())
+            .await
+            .unwrap();
+        loop {
+            if matches!(
+                within_two_seconds(events.recv()).await.unwrap(),
+                AgentEvent::TurnCompleted { .. } | AgentEvent::TurnFailed { .. }
+            ) {
+                break;
+            }
+        }
+        while fixture.driver.running.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        let skipped = fixture
+            .driver
+            .agent
+            .preapproved_skipped_report(&fixture.session_id)
+            .expect("skipped report must exist");
+        assert!(skipped.total >= 1, "expected at least one skipped action");
+        let message = fixture
+            .driver
+            .approvals(ApprovalsCommand::Off)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            message.contains("Skipped while preapproved-only") && message.contains("[REDACTED]"),
+            "{message}"
+        );
+        assert!(
+            !message.contains(&secret) && !message.contains('\u{200B}'),
+            "{message}"
+        );
+        assert_eq!(unsafe_inline_count(&message), 0, "{message}");
+
+        // `steer` and `fork_session` notices scrub ids and inherited titles.
+        *fixture.driver.active_session.write().await =
+            SessionId(format!("session-{}", split(3, '\u{200B}')));
+        fixture
+            .driver
+            .steer("focus on verification".to_owned())
+            .await
+            .unwrap();
+        let AgentEvent::Status { message, .. } = within_two_seconds(events.recv()).await.unwrap()
+        else {
+            panic!("expected steer status notice");
+        };
+        assert!(message.contains("[REDACTED]"), "{message}");
+        assert!(
+            !message.contains(&secret) && !message.contains('\u{200B}'),
+            "{message}"
+        );
+
+        *fixture.driver.active_session.write().await = fixture.session_id.clone();
+        fixture
+            .driver
+            .fork_session(Some(format!("branch-{secret}")))
+            .await
+            .unwrap();
+        let child_id = fixture.driver.active_session.read().await.clone();
+        let AgentEvent::Status { message, .. } = within_two_seconds(events.recv()).await.unwrap()
+        else {
+            panic!("expected fork status notice");
+        };
+        assert!(message.contains(child_id.as_str()), "{message}");
+        assert_eq!(unsafe_inline_count(&message), 0, "{message}");
+        let AgentEvent::SessionSwitched { title, .. } =
+            within_two_seconds(events.recv()).await.unwrap()
+        else {
+            panic!("expected SessionSwitched");
+        };
+        assert!(title.contains("[REDACTED]"), "{title}");
+        assert!(
+            !title.contains(&secret) && !title.contains('\u{200B}'),
+            "{title}"
+        );
+    }
+
+    #[test]
+    fn unicode_format_and_invisible_characters_are_stripped_and_redacted() {
+        let format_chars = [
+            '\u{00AD}',
+            '\u{0600}',
+            '\u{0605}',
+            '\u{061C}',
+            '\u{06DD}',
+            '\u{070F}',
+            '\u{0890}',
+            '\u{0891}',
+            '\u{08E2}',
+            '\u{180E}',
+            '\u{200B}',
+            '\u{200F}',
+            '\u{202A}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{206F}',
+            '\u{FEFF}',
+            '\u{FFF9}',
+            '\u{FFFB}',
+            '\u{110BD}',
+            '\u{110CD}',
+            '\u{13430}',
+            '\u{1343F}',
+            '\u{1BCA0}',
+            '\u{1BCA3}',
+            '\u{1D173}',
+            '\u{1D17A}',
+            '\u{E0001}',
+            '\u{E0020}',
+            '\u{E007F}',
+        ];
+        let all_formats: String = format_chars.iter().copied().collect();
+        assert_eq!(sanitize_inline(&all_formats), "");
+        for ch in format_chars {
+            assert!(is_unicode_format_char(ch), "U+{:04X}", ch as u32);
+            assert!(is_unsafe_inline_char(ch), "U+{:04X}", ch as u32);
+        }
+
+        let invisible_extras = [
+            '\u{034F}',
+            '\u{115F}',
+            '\u{1160}',
+            '\u{17B4}',
+            '\u{17B5}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{3164}',
+            '\u{FFA0}',
+            '\u{E0000}',
+        ];
+        let all_extras: String = invisible_extras.iter().copied().collect();
+        assert_eq!(sanitize_inline(&all_extras), "");
+        for ch in invisible_extras {
+            assert!(!is_unicode_format_char(ch), "U+{:04X}", ch as u32);
+            assert!(is_unsafe_inline_char(ch), "U+{:04X}", ch as u32);
+        }
+        assert!(!is_unicode_format_char('A'));
+        assert!(!is_unicode_format_char(' '));
+
+        let secret = ["format", "_split_", "secret_7319"].concat();
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("FORMAT_SPLIT_TEST_TOKEN", secret.as_str())
+            .unwrap();
+        for splitter in [
+            '\u{0600}',
+            '\u{06DD}',
+            '\u{070F}',
+            '\u{17B4}',
+            '\u{1D173}',
+            '\u{E0020}',
+        ] {
+            let input = format!("prefix {}{splitter}{} suffix", &secret[..4], &secret[4..]);
+            let scrubbed = scrub_inline_text(&input, &secrets, MAX_SCRUB_INPUT_CHARS);
+            assert!(!scrubbed.contains(&secret), "{scrubbed}");
+            assert!(scrubbed.contains("[REDACTED]"), "{scrubbed}");
+            assert_eq!(unsafe_inline_count(&scrubbed), 0, "{scrubbed}");
+        }
+    }
+
+    #[test]
+    fn oversized_approval_preview_keeps_tail_payload_and_isolates_metadata() {
+        let mut secrets = SecretScope::in_memory();
+        let secret = "opaque-oversized-secret-9911";
+        secrets.set("OVERSIZED_TEST_TOKEN", secret).unwrap();
+        let payload = "rm -rf /srv/critical-data";
+        let padding = "x".repeat(300_000);
+        let mut request = sample_request("terminal");
+        request.arguments = json!({
+            "cmd": format!("echo {padding} && {payload}"),
+        });
+        request.metadata.insert(
+            "note".to_owned(),
+            json!(format!("{} {secret}", "m".repeat(300_000))),
+        );
+
+        let preview = format_approval_preview(&request, &secrets);
+        assert!(
+            preview.chars().count() <= APPROVAL_PREVIEW_MAX_CHARS,
+            "{preview}"
+        );
+        assert!(preview.contains(payload), "{preview}");
+        assert!(preview.contains("truncated"), "{preview}");
+        assert!(preview.contains("approval:"), "{preview}");
+        assert!(!preview.contains(secret), "{preview}");
+        assert!(!preview.contains("\n\n"), "{preview:?}");
+        assert_inline_safe(&preview);
+    }
+
+    #[test]
+    fn inline_head_tail_truncation_uses_safe_marker() {
+        let input = format!("head\n\n{}\n\ntail", "x".repeat(200));
+        let truncated = truncate_inline_head_tail(&input, 96);
+        assert!(truncated.chars().count() <= 96, "{truncated:?}");
+        assert!(!truncated.contains('\n'), "{truncated:?}");
+        assert!(!truncated.contains("\n\n"), "{truncated:?}");
+        assert_inline_safe(&truncated);
+
+        let head_tail =
+            truncate_inline_head_tail(&format!("{} {}", "a".repeat(200), "b".repeat(200)), 64);
+        assert!(head_tail.contains(INLINE_TRUNCATION_MARKER), "{head_tail}");
+        assert_inline_safe(&head_tail);
+    }
+
+    #[tokio::test]
+    async fn redaction_runs_before_inline_truncation_at_head_and_tail_boundaries() {
+        let secret = "boundary_secret_abcdefghijklmnopqrstuvwxyz_0123456789";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("BOUNDARY_TEST_TOKEN", secret).unwrap();
+        let fixture = make_driver(false, secrets);
+        let secret_len = secret.chars().count();
+        let placeholder_len = "[REDACTED]".chars().count();
+
+        let (head_len, tail_len) = inline_truncation_bounds(MAX_SCRUB_INPUT_CHARS);
+
+        // Head seam of `scrub_inline`: the raw secret spans the head cut while
+        // its redacted placeholder fits inside the retained head.
+        let head_prefix = "a".repeat(head_len - placeholder_len);
+        let head_input = format!("{head_prefix}{secret}{}", "b".repeat(tail_len + 128));
+        assert!(head_input.chars().count() > MAX_SCRUB_INPUT_CHARS);
+        let scrubbed = fixture.driver.scrub_inline(&head_input);
+        assert!(scrubbed.chars().count() <= MAX_SCRUB_INPUT_CHARS);
+        assert!(scrubbed.contains("[REDACTED]"), "{scrubbed}");
+        assert_no_secret_fragments(&scrubbed, secret);
+        assert_inline_safe(&scrubbed);
+
+        // Tail seam of `scrub_inline`: the raw tail cut starts inside the secret.
+        let tail_input = format!(
+            "{}{secret}{}",
+            "c".repeat(3000),
+            "d".repeat(tail_len - secret_len + 5)
+        );
+        assert!(tail_input.chars().count() > MAX_SCRUB_INPUT_CHARS);
+        let scrubbed = fixture.driver.scrub_inline(&tail_input);
+        assert!(scrubbed.chars().count() <= MAX_SCRUB_INPUT_CHARS);
+        assert!(scrubbed.contains("[REDACTED]"), "{scrubbed}");
+        assert_no_secret_fragments(&scrubbed, secret);
+        assert_inline_safe(&scrubbed);
+
+        let (preview_head_len, preview_tail_len) =
+            inline_truncation_bounds(APPROVAL_PREVIEW_MAX_CHARS);
+        let mut request = sample_request("terminal");
+
+        let head_arguments = format!(
+            "{}{secret}{}",
+            "a".repeat(preview_head_len - placeholder_len - 1),
+            "b".repeat(4000)
+        );
+        request.arguments = json!(head_arguments);
+        let preview = format_approval_preview(&request, fixture.driver.secrets.as_ref());
+        assert!(preview.chars().count() <= APPROVAL_PREVIEW_MAX_CHARS);
+        assert!(preview.contains("[REDACTED]"), "{preview}");
+        assert_no_secret_fragments(&preview, secret);
+        assert_inline_safe(&preview);
+
+        let tail_arguments = format!(
+            "{}{secret}{}",
+            "c".repeat(2000),
+            "d".repeat(preview_tail_len - secret_len + 4)
+        );
+        request.arguments = json!(tail_arguments);
+        let preview = format_approval_preview(&request, fixture.driver.secrets.as_ref());
+        assert!(preview.chars().count() <= APPROVAL_PREVIEW_MAX_CHARS);
+        assert!(preview.contains("[REDACTED]"), "{preview}");
+        assert_no_secret_fragments(&preview, secret);
+        assert_inline_safe(&preview);
+    }
+
+    #[test]
+    fn oversized_inputs_trim_partial_secret_tokens_before_redaction() {
+        let secret = "seam_secret_abcdefghijklmnopqrstuvwxyz_0123456789";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("SEAM_TEST_TOKEN", secret).unwrap();
+        let payload = "rm -rf /srv/oversized-seam";
+
+        let head_prefix_len = APPROVAL_SERIALIZE_HEAD_BYTES.saturating_sub(11);
+        let oversized = format!(
+            "echo {}{}{} {payload}",
+            "a".repeat(head_prefix_len),
+            secret,
+            "b".repeat(APPROVAL_SERIALIZE_FULL_MAX_BYTES),
+        );
+        let scrubbed = scrub_inline_text(&oversized, &secrets, MAX_SCRUB_INPUT_CHARS);
+        assert!(scrubbed.chars().count() <= MAX_SCRUB_INPUT_CHARS);
+        assert!(scrubbed.contains(payload), "{scrubbed}");
+        assert_no_secret_fragments(&scrubbed, secret);
+        assert_inline_safe(&scrubbed);
+
+        let mut request = sample_request("terminal");
+        request.arguments = json!(oversized);
+        let preview = format_approval_preview(&request, &secrets);
+        assert!(preview.chars().count() <= APPROVAL_PREVIEW_MAX_CHARS);
+        assert!(preview.contains(payload), "{preview}");
+        assert_no_secret_fragments(&preview, secret);
+        assert_inline_safe(&preview);
+
+        let tail_seam_input = format!(
+            "echo {}{}{}",
+            "a".repeat(APPROVAL_SERIALIZE_FULL_MAX_BYTES),
+            secret,
+            "b".repeat(APPROVAL_SERIALIZE_TAIL_BYTES - secret.len() + 5)
+        );
+        let scrubbed = scrub_inline_text(&tail_seam_input, &secrets, MAX_SCRUB_INPUT_CHARS);
+        assert!(scrubbed.chars().count() <= MAX_SCRUB_INPUT_CHARS);
+        assert_no_secret_fragments(&scrubbed, secret);
+        assert_inline_safe(&scrubbed);
+    }
+
+    #[test]
+    fn oversized_json_object_keeps_head_and_tail_operations_visible() {
+        let mut secrets = SecretScope::in_memory();
+        let secret = "object-secret-7741";
+        secrets.set("OBJECT_TEST_TOKEN", secret).unwrap();
+        let command = "rm -rf /srv/object-operation";
+        let mut request = sample_request("terminal");
+        request.arguments = json!({
+            "head_command": command,
+            "padding": format!("{} {} {}", "x".repeat(300_000), secret, "y".repeat(300_000)),
+            "z_after_padding": command,
+        });
+
+        let preview = format_approval_preview(&request, &secrets);
+        assert!(
+            preview.chars().count() <= APPROVAL_PREVIEW_MAX_CHARS,
+            "{preview}"
+        );
+        assert!(preview.contains("head_command"), "{preview}");
+        assert!(preview.contains(command), "{preview}");
+        assert!(!preview.contains(secret), "{preview}");
+        assert_inline_safe(&preview);
+    }
+
+    #[tokio::test]
+    async fn full_event_channel_rolls_back_session_switches() {
+        let fixture = make_driver(false, SecretScope::in_memory());
+        let _events = fixture.driver.subscribe_events().await.unwrap();
+        let prior_session = fixture.session_id.clone();
+        let target = fixture
+            .driver
+            .agent
+            .new_session("Switch target", "tui")
+            .unwrap();
+        *fixture.driver.active_model.write().await = "prior-model".to_owned();
+        assert_eq!(fill_event_channel(&fixture.driver), EVENT_CAPACITY);
+        let _ = fixture
+            .driver
+            .approvals(ApprovalsCommand::Preapproved)
+            .await
+            .unwrap();
+        assert!(fixture.driver.agent.is_preapproved_active(&prior_session));
+
+        let error = fixture
+            .driver
+            .switch_session(target.id.0.clone())
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, HermesError::Protocol(_)), "{error}");
+        assert_eq!(
+            fixture.driver.active_session.read().await.as_str(),
+            prior_session.as_str()
+        );
+        assert_eq!(
+            fixture.driver.active_model.read().await.as_str(),
+            "prior-model"
+        );
+        assert!(!fixture.driver.running.load(Ordering::Acquire));
+
+        let error = fixture.driver.new_session().await.unwrap_err();
+        assert!(matches!(&error, HermesError::Protocol(_)), "{error}");
+        assert_eq!(
+            fixture.driver.active_session.read().await.as_str(),
+            prior_session.as_str()
+        );
+        assert_eq!(
+            fixture.driver.active_model.read().await.as_str(),
+            "prior-model"
+        );
+        assert!(!fixture.driver.running.load(Ordering::Acquire));
+
+        let error = fixture.driver.fork_session(None).await.unwrap_err();
+        assert!(matches!(&error, HermesError::Protocol(_)), "{error}");
+        assert_eq!(
+            fixture.driver.active_session.read().await.as_str(),
+            prior_session.as_str()
+        );
+        assert_eq!(
+            fixture.driver.active_model.read().await.as_str(),
+            "prior-model"
+        );
+        assert!(!fixture.driver.running.load(Ordering::Acquire));
+        assert!(fixture.driver.agent.is_preapproved_active(&prior_session));
     }
 }

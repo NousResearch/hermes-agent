@@ -2413,33 +2413,47 @@ mod driver_tests {
         let harness = DriverHarness::new();
         let mut prompts = harness.approval.subscribe();
 
-        // Wait for each prompt to be stored before superseding it, so the
-        // test never depends on task scheduling order.
+        // Concurrent approval prompts serialize instead of overwriting the active
+        // pending slot, preventing prompt-substitution races.
         let first = spawn_approval(
             Arc::clone(&harness.approval),
             approval_request(&harness.session_id, "first"),
         );
+        let first_event = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(5), prompts.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-            AgentEvent::ApprovalRequested { .. }
+            first_event,
+            AgentEvent::ApprovalRequested { ref command_preview, .. }
+                if command_preview.contains("first")
         ));
+
         let second = spawn_approval(
             Arc::clone(&harness.approval),
             approval_request(&harness.session_id, "second"),
         );
-        assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(5), prompts.recv())
+        // The second prompt must wait until the first is resolved rather than
+        // replacing it mid-flight.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), prompts.recv())
                 .await
-                .unwrap()
-                .unwrap(),
-            AgentEvent::ApprovalRequested { .. }
-        ));
+                .is_err()
+        );
 
-        // The superseded prompt fails closed to Deny instead of hanging.
+        assert!(harness.approval.resolve_pending(ApprovalChoice::Deny));
         assert_eq!(first.await.unwrap(), ApprovalChoice::Deny);
+
+        // Once the first finishes, the second prompt becomes active.
+        let second_event = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            second_event,
+            AgentEvent::ApprovalRequested { ref command_preview, .. }
+                if command_preview.contains("second")
+        ));
         assert!(
             harness
                 .approval

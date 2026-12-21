@@ -1131,7 +1131,7 @@ function visiblePoll(intervalMs: number, tick: () => void): () => void {
   // messaging lists even when the previous pass was 200ms ago. Interval ticks
   // always run; only an event-triggered pass waits out this floor.
   const focusCooldownMs = Math.min(intervalMs, 5_000)
-  let lastRunAt = 0
+  let lastRunAt = -Infinity
 
   const viewed = () =>
     windowIsActivelyViewed({ focused: document.hasFocus(), visibilityState: document.visibilityState })

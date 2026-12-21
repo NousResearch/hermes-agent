@@ -8,19 +8,6 @@ import { adoptBotSectionsFromMeta } from './user-sections'
 
 type RosterSnapshot = Awaited<ReturnType<ReturnType<typeof rosterQueryOptions>['queryFn']>>
 
-/** The headless publisher runs while no Bots pane is on screen: a calm
- *  background backstop, not the pane's live 5s poll. It also must not keep
- *  refetching behind a hidden or unfocused window. */
-const ROSTER_BACKSTOP_POLL_MS = 30_000
-
-function publisherOptions(activeConnectionId: null | string | undefined) {
-  return {
-    ...rosterQueryOptions(activeConnectionId),
-    refetchInterval: ROSTER_BACKSTOP_POLL_MS,
-    refetchIntervalInBackground: false
-  }
-}
-
 /**
  * The roster's publisher where the shell hosts no Bots pane (the redesign's Agents page): the
  * pane is otherwise the only thing that keeps the shared roster state live, and every other
@@ -31,7 +18,7 @@ function publisherOptions(activeConnectionId: null | string | undefined) {
  * Returns the stop function.
  */
 export function startRosterPublisher(): () => void {
-  const observer = new QueryObserver(queryClient, publisherOptions(host.state.connectionId.get()))
+  const observer = new QueryObserver(queryClient, rosterQueryOptions(host.state.connectionId.get()))
   let published: { profiles?: unknown; sources?: unknown } = {}
 
   const publish = (data: RosterSnapshot | undefined) => {
@@ -57,7 +44,7 @@ export function startRosterPublisher(): () => void {
   publish(observer.getCurrentResult().data)
 
   const stopConnection = host.state.connectionId.listen(connectionId =>
-    observer.setOptions(publisherOptions(connectionId))
+    observer.setOptions(rosterQueryOptions(connectionId))
   )
 
   const stopGateway = host.state.gateway.listen(state => {

@@ -159,4 +159,34 @@ describe('cron jobs no-op polls', () => {
     expect(listener).toHaveBeenCalledTimes(1)
     expect($cronJobs.get()[0]).toMatchObject({ enabled: false, id: 'daily-digest' })
   })
+
+  it('publishes when an undefined key is replaced by a different key with the same key count', () => {
+    commitCronJobsRequest(beginCronJobsRequest('all'), [{ ...job, profile: undefined }])
+    const listener = vi.fn()
+    const stop = $cronJobs.listen(listener)
+
+    try {
+      commitCronJobsRequest(beginCronJobsRequest('all'), [{ ...job, last_error: 'failed' }])
+    } finally {
+      stop()
+    }
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect($cronJobs.get()[0]).toMatchObject({ id: 'daily-digest', last_error: 'failed' })
+  })
+
+  it('publishes when a nested array field changes', () => {
+    commitCronJobsRequest(beginCronJobsRequest('all'), [{ ...job, skills: ['search'] }])
+    const listener = vi.fn()
+    const stop = $cronJobs.listen(listener)
+
+    try {
+      commitCronJobsRequest(beginCronJobsRequest('all'), [{ ...job, skills: ['search', 'fetch'] }])
+    } finally {
+      stop()
+    }
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect($cronJobs.get()[0]?.skills).toEqual(['search', 'fetch'])
+  })
 })

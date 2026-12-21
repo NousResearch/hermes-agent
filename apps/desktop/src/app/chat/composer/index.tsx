@@ -593,8 +593,6 @@ export const ChatBar = memo(function ChatBar({
       }
     }
 
-    sync($threadScrolledUpBySession.get())
-
     return $threadScrolledUpBySession.subscribe(sync)
   }, [scrollSessionId])
 

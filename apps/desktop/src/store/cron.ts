@@ -125,7 +125,21 @@ function sameCronValue(prev: unknown, next: unknown): boolean {
     return false
   }
 
-  if (Array.isArray(prev) !== Array.isArray(next)) {
+  if (Array.isArray(prev)) {
+    if (!Array.isArray(next) || prev.length !== next.length) {
+      return false
+    }
+
+    for (let i = 0; i < prev.length; i += 1) {
+      if (!sameCronValue(prev[i], next[i])) {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  if (Array.isArray(next)) {
     return false
   }
 
@@ -134,8 +148,10 @@ function sameCronValue(prev: unknown, next: unknown): boolean {
 
   return (
     prevKeys.length === nextKeys.length &&
-    prevKeys.every(key =>
-      sameCronValue((prev as Record<string, unknown>)[key], (next as Record<string, unknown>)[key])
+    prevKeys.every(
+      key =>
+        Object.hasOwn(next, key) &&
+        sameCronValue((prev as Record<string, unknown>)[key], (next as Record<string, unknown>)[key])
     )
   )
 }

@@ -1,6 +1,6 @@
 import './connector-card.css'
 
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 
 import { SCAFFOLD_META_CLASS, ScaffoldRow, WORK_STATUS_SUCCESS_CLASS } from '@/components/chat/scaffold-row'
 import { WIDGET_SHELL_CLASS } from '@/components/chat/widget-shell'
@@ -128,7 +128,7 @@ export function ConnectorRow({ action, children, connector, cue, mark, markLabel
   )
 }
 
-export function ConnectorSummary({
+export const ConnectorSummary = memo(function ConnectorSummary({
   connector,
   detail,
   status,
@@ -164,4 +164,4 @@ export function ConnectorSummary({
       </ScaffoldRow>
     </div>
   )
-}
+})

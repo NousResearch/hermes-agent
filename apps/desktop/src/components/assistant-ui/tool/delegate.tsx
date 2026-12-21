@@ -1,7 +1,7 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type FC, useMemo } from 'react'
+import { type FC, memo, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useSessionSlice } from '@/lib/use-session-slice'
@@ -41,7 +41,11 @@ function taskOf(row: {
  * stays open, and once every child finishes the summary folds the list into
  * "2 tasks complete".
  */
-export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> = ({ args, result, toolCallId }) => {
+export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> = memo(function DelegateTool({
+  args,
+  result,
+  toolCallId
+}) {
   const sessionId = useStore(useSessionView().$runtimeId)
   const live = useSessionSlice($subagentsBySession, sessionId)
 
@@ -60,4 +64,4 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
       <WorkTaskList tasks={tasks} />
     </div>
   )
-}
+})

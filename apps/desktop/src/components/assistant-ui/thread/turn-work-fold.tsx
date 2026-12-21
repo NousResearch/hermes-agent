@@ -1,6 +1,6 @@
 import { useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { createContext, type ReactNode, use } from 'react'
+import { createContext, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
@@ -467,52 +467,61 @@ export function useWorkFolded(messageId: string, index: number): boolean {
  * the fold keeps, or a failure, still shows. A leaf rather than a class on the
  * message root, so a turn settling never re-renders the root.
  */
-export function FoldedMessageMark(): ReactNode {
-  const messageId = useAuiState(s => s.message.id)
-  const whole = cutoffFor(use(TurnWorkFoldContext), messageId) === ALL_PARTS
+export const FoldedMessageMark = memo(function FoldedMessageMark(): ReactNode {
+  const fold = use(TurnWorkFoldContext)
+  const hidden = useAuiState(s => {
+    if (cutoffFor(fold, s.message.id) !== ALL_PARTS) {
+      return false
+    }
 
-  const keepsSomething = useAuiState(
-    s =>
+    return !(
       s.message.status?.type === 'incomplete' ||
       s.message.content.some(
         part =>
           (part.type === 'tool-call' && keepsWhenWorkFolded({ result: part.result, toolName: part.toolName })) ||
           (part.type === 'text' && part.text.trim() !== '')
       )
-  )
-
-  return whole && !keepsSomething ? <span aria-hidden className="hidden" data-slot="aui_work-folded-message" /> : null
-}
-
-function SettledTasks({ tasks }: { tasks: readonly TurnWorkTask[] }) {
-  const live = useSessionSlice($subagentsBySession, useStore(useSessionView().$runtimeId))
-  const rows = tasks.map((task, index) => {
-    // A later turn can repeat the goal. Only enrich from this call's own child.
-    const child = live.find(
-      row =>
-        row.id === `delegate-tool:${task.id}` ||
-        (task.delegationId && row.delegationId === task.delegationId && row.taskIndex === index && row.goal === task.goal)
     )
-
-    if (!child) {
-      return task
-    }
-
-    const steps = child.stream.filter(entry => entry.kind !== 'summary').map(entry => entry.text)
-    const sessionId = task.sessionId ?? child.sessionId
-
-    return {
-      ...task,
-      ...(sessionId ? { sessionId } : {}),
-      activity: [...steps, ...task.activity]
-    }
   })
 
+  return hidden ? <span aria-hidden className="hidden" data-slot="aui_work-folded-message" /> : null
+})
+
+const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly TurnWorkTask[] }) {
+  const live = useSessionSlice($subagentsBySession, useStore(useSessionView().$runtimeId))
+  const rows = useMemo(() => {
+    if (live.length === 0) {
+      return tasks
+    }
+
+    return tasks.map((task, index) => {
+      // A later turn can repeat the goal. Only enrich from this call's own child.
+      const child = live.find(
+        row =>
+          row.id === `delegate-tool:${task.id}` ||
+          (task.delegationId && row.delegationId === task.delegationId && row.taskIndex === index && row.goal === task.goal)
+      )
+
+      if (!child) {
+        return task
+      }
+
+      const steps = child.stream.filter(entry => entry.kind !== 'summary').map(entry => entry.text)
+      const sessionId = task.sessionId ?? child.sessionId
+
+      return {
+        ...task,
+        ...(sessionId ? { sessionId } : {}),
+        activity: [...steps, ...task.activity]
+      }
+    })
+  }, [live, tasks])
+
   return <WorkTaskList tasks={rows} />
-}
+})
 
 /** The single line a finished turn's work folds into. */
-export function TurnWorkSummary({
+export const TurnWorkSummary = memo(function TurnWorkSummary({
   action,
   actions,
   durationS,
@@ -573,7 +582,7 @@ export function TurnWorkSummary({
       </ScaffoldRow>
     </div>
   )
-}
+})
 
 type WorkCopy = Translations['assistant']['thread']['work']
 

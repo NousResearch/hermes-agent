@@ -14,6 +14,7 @@ pub mod detached;
 pub mod guard;
 pub mod media_upload;
 pub mod protocol;
+pub mod public_status;
 pub(crate) mod responses_api;
 pub mod server;
 pub mod slack_socket;

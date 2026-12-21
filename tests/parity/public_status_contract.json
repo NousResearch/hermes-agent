@@ -1,0 +1,558 @@
+{
+  "upstream_sha": "8849af4ecf7d595356b8fb1b1a1a670a8857d77c",
+  "upstream_paths": [
+    "gateway/status_report/public.py",
+    "gateway/status.py",
+    "agent/monitoring/gateway_health.py",
+    "hermes_constants.py"
+  ],
+  "derivation": "Upstream Python oracle extraction covering public gateway status allowlist projection, profile-platform key validation, writer-stamp stripping, exit-reason classification, and RFC3339 timestamp normalization.",
+  "family": "public_status_contract",
+  "description": "Deterministic public gateway status projection, allowlisted platform entry filtering, private writer-stamp stripping, multi-profile merge, bounded exit-reason classification, and timestamp normalization.",
+  "cases": [
+    {
+      "name": "key_valid_basic",
+      "kind": "is_profile_platform_status_key",
+      "key": "work:telegram",
+      "expected": true
+    },
+    {
+      "name": "key_valid_hyphen_underscore",
+      "kind": "is_profile_platform_status_key",
+      "key": "prod_01:custom-plugin_2",
+      "expected": true
+    },
+    {
+      "name": "key_reject_plain",
+      "kind": "is_profile_platform_status_key",
+      "key": "telegram",
+      "expected": false
+    },
+    {
+      "name": "key_reject_uppercase_profile",
+      "kind": "is_profile_platform_status_key",
+      "key": "Work:telegram",
+      "expected": false
+    },
+    {
+      "name": "key_reject_uppercase_platform",
+      "kind": "is_profile_platform_status_key",
+      "key": "work:Telegram",
+      "expected": false
+    },
+    {
+      "name": "key_reject_leading_dash",
+      "kind": "is_profile_platform_status_key",
+      "key": "-bad:telegram",
+      "expected": false
+    },
+    {
+      "name": "key_reject_double_colon",
+      "kind": "is_profile_platform_status_key",
+      "key": "a:b:c",
+      "expected": false
+    },
+    {
+      "name": "key_reject_empty_platform",
+      "kind": "is_profile_platform_status_key",
+      "key": "work:",
+      "expected": false
+    },
+    {
+      "name": "key_reject_spaces",
+      "kind": "is_profile_platform_status_key",
+      "key": "work:tele gram",
+      "expected": false
+    },
+    {
+      "name": "key_reject_65_chars",
+      "kind": "is_profile_platform_status_key",
+      "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:telegram",
+      "expected": false
+    },
+    {
+      "name": "allow_plain_configured",
+      "kind": "status_platform_key_allowed",
+      "key": "telegram",
+      "configured": [
+        "telegram",
+        "discord"
+      ],
+      "expected": true
+    },
+    {
+      "name": "deny_plain_unconfigured",
+      "kind": "status_platform_key_allowed",
+      "key": "slack",
+      "configured": [
+        "telegram",
+        "discord"
+      ],
+      "expected": false
+    },
+    {
+      "name": "allow_plain_none_configured",
+      "kind": "status_platform_key_allowed",
+      "key": "slack",
+      "configured": null,
+      "expected": true
+    },
+    {
+      "name": "allow_namespaced_valid_none_configured",
+      "kind": "status_platform_key_allowed",
+      "key": "work:telegram",
+      "configured": null,
+      "expected": true
+    },
+    {
+      "name": "deny_namespaced_invalid_even_when_none_configured",
+      "kind": "status_platform_key_allowed",
+      "key": "BAD:telegram",
+      "configured": null,
+      "expected": false
+    },
+    {
+      "name": "allow_namespaced_valid_ignores_configured_set",
+      "kind": "status_platform_key_allowed",
+      "key": "work:slack",
+      "configured": [
+        "telegram"
+      ],
+      "expected": true
+    },
+    {
+      "name": "entry_full_allowlisted_drops_private",
+      "kind": "public_platform_entry",
+      "value": {
+        "state": "connected",
+        "error_code": "telegram_polling_conflict",
+        "error_message": "https://secret:tok@api.example.com failed",
+        "needs_attention": true,
+        "retrying_since": "2026-12-20T10:00:00Z",
+        "updated_at": "2026-12-21T08:30:00+00:00",
+        "writer_pid": 12345,
+        "writer_start_time": 999999.0,
+        "extra_arbitrary": "secret"
+      },
+      "expected": {
+        "state": "connected",
+        "error_code": "telegram_polling_conflict",
+        "needs_attention": true,
+        "retrying_since": "2026-12-20T10:00:00+00:00",
+        "updated_at": "2026-12-21T08:30:00+00:00"
+      }
+    },
+    {
+      "name": "entry_unknown_state_coerced",
+      "kind": "public_platform_entry",
+      "value": {
+        "state": "exploded",
+        "needs_attention": "yes"
+      },
+      "expected": {
+        "state": "unknown"
+      }
+    },
+    {
+      "name": "entry_prose_error_code_dropped",
+      "kind": "public_platform_entry",
+      "value": {
+        "state": "fatal",
+        "error_code": "Invalid token=sk-123"
+      },
+      "expected": {
+        "state": "fatal"
+      }
+    },
+    {
+      "name": "entry_uppercase_error_code_dropped",
+      "kind": "public_platform_entry",
+      "value": {
+        "state": "retrying",
+        "error_code": "AUTH_FAILED"
+      },
+      "expected": {
+        "state": "retrying"
+      }
+    },
+    {
+      "name": "entry_naive_timestamp_utc",
+      "kind": "public_platform_entry",
+      "value": {
+        "state": "running",
+        "updated_at": "2026-12-21T08:30:00"
+      },
+      "expected": {
+        "state": "running",
+        "updated_at": "2026-12-21T08:30:00+00:00"
+      }
+    },
+    {
+      "name": "entry_garbage_timestamp_dropped",
+      "kind": "public_platform_entry",
+      "value": {
+        "state": "ok",
+        "updated_at": "not-a-timestamp",
+        "retrying_since": ""
+      },
+      "expected": {
+        "state": "ok"
+      }
+    },
+    {
+      "name": "entry_non_dict_empty",
+      "kind": "public_platform_entry",
+      "value": "not-a-dict",
+      "expected": {}
+    },
+    {
+      "name": "entry_all_allowed_states_paused",
+      "kind": "public_platform_entry",
+      "value": {
+        "state": "paused",
+        "needs_attention": false
+      },
+      "expected": {
+        "state": "paused",
+        "needs_attention": false
+      }
+    },
+    {
+      "name": "project_running_configured",
+      "kind": "project_gateway_platforms",
+      "gateway_platforms": {
+        "telegram": {
+          "state": "connected",
+          "writer_pid": 42,
+          "writer_start_time": 1.0
+        },
+        "discord": {
+          "state": "fatal",
+          "error_code": "auth_failed",
+          "writer_pid": 42
+        },
+        "slack": {
+          "state": "fatal"
+        },
+        "work:matrix": {
+          "state": "fatal",
+          "writer_pid": 99
+        },
+        "INVALID:matrix": {
+          "state": "connected"
+        }
+      },
+      "configured": [
+        "telegram",
+        "discord"
+      ],
+      "gateway_running": true,
+      "gateway_state": "running",
+      "expected": {
+        "telegram": {
+          "state": "connected"
+        },
+        "discord": {
+          "state": "fatal",
+          "error_code": "auth_failed"
+        },
+        "work:matrix": {
+          "state": "fatal"
+        }
+      }
+    },
+    {
+      "name": "project_stopped_clears_all",
+      "kind": "project_gateway_platforms",
+      "gateway_platforms": {
+        "telegram": {
+          "state": "connected",
+          "writer_pid": 42,
+          "writer_start_time": 1.0
+        },
+        "discord": {
+          "state": "fatal",
+          "error_code": "auth_failed",
+          "writer_pid": 42
+        },
+        "slack": {
+          "state": "fatal"
+        },
+        "work:matrix": {
+          "state": "fatal",
+          "writer_pid": 99
+        },
+        "INVALID:matrix": {
+          "state": "connected"
+        }
+      },
+      "configured": [
+        "telegram",
+        "discord"
+      ],
+      "gateway_running": false,
+      "gateway_state": "stopped",
+      "expected": {}
+    },
+    {
+      "name": "project_startup_failed_keeps_only_fatal",
+      "kind": "project_gateway_platforms",
+      "gateway_platforms": {
+        "telegram": {
+          "state": "connected",
+          "writer_pid": 42,
+          "writer_start_time": 1.0
+        },
+        "discord": {
+          "state": "fatal",
+          "error_code": "auth_failed",
+          "writer_pid": 42
+        },
+        "slack": {
+          "state": "fatal"
+        },
+        "work:matrix": {
+          "state": "fatal",
+          "writer_pid": 99
+        },
+        "INVALID:matrix": {
+          "state": "connected"
+        }
+      },
+      "configured": [
+        "telegram",
+        "discord"
+      ],
+      "gateway_running": false,
+      "gateway_state": "startup_failed",
+      "expected": {
+        "discord": {
+          "state": "fatal",
+          "error_code": "auth_failed"
+        },
+        "work:matrix": {
+          "state": "fatal"
+        }
+      }
+    },
+    {
+      "name": "project_running_none_configured_still_filters_bad_namespaced",
+      "kind": "project_gateway_platforms",
+      "gateway_platforms": {
+        "telegram": {
+          "state": "connected",
+          "writer_pid": 42,
+          "writer_start_time": 1.0
+        },
+        "discord": {
+          "state": "fatal",
+          "error_code": "auth_failed",
+          "writer_pid": 42
+        },
+        "slack": {
+          "state": "fatal"
+        },
+        "work:matrix": {
+          "state": "fatal",
+          "writer_pid": 99
+        },
+        "INVALID:matrix": {
+          "state": "connected"
+        }
+      },
+      "configured": null,
+      "gateway_running": true,
+      "gateway_state": "running",
+      "expected": {
+        "telegram": {
+          "state": "connected"
+        },
+        "discord": {
+          "state": "fatal",
+          "error_code": "auth_failed"
+        },
+        "slack": {
+          "state": "fatal"
+        },
+        "work:matrix": {
+          "state": "fatal"
+        }
+      }
+    },
+    {
+      "name": "merge_skips_active_and_existing_and_strips_private",
+      "kind": "merge_profile_gateway_platforms",
+      "gateway_platforms": {
+        "telegram": {
+          "state": "connected"
+        },
+        "ops:discord": {
+          "state": "paused"
+        }
+      },
+      "profile_platforms": {
+        "default": {
+          "telegram": {
+            "state": "fatal"
+          }
+        },
+        "ops": {
+          "discord": {
+            "state": "fatal"
+          },
+          "matrix": {
+            "state": "retrying",
+            "writer_pid": 7,
+            "writer_start_time": 2.0
+          },
+          "bad:colon": {
+            "state": "connected"
+          }
+        },
+        "BAD_PROF": {
+          "slack": {
+            "state": "connected"
+          }
+        }
+      },
+      "active": "default",
+      "expected": {
+        "telegram": {
+          "state": "connected"
+        },
+        "ops:discord": {
+          "state": "paused"
+        },
+        "ops:matrix": {
+          "state": "retrying"
+        }
+      }
+    },
+    {
+      "name": "exit_none_running",
+      "kind": "public_exit_reason",
+      "reason": null,
+      "state": "running",
+      "expected": null
+    },
+    {
+      "name": "exit_none_startup_failed_preserves_none",
+      "kind": "public_exit_reason",
+      "reason": null,
+      "state": "startup_failed",
+      "expected": null
+    },
+    {
+      "name": "exit_valid_code_passthrough",
+      "kind": "public_exit_reason",
+      "reason": "loop_liveness_watchdog",
+      "state": "stopped",
+      "expected": "loop_liveness_watchdog"
+    },
+    {
+      "name": "exit_prose_auth_outranks_rate_limit",
+      "kind": "public_exit_reason",
+      "reason": "401 Unauthorized rate limit exceeded",
+      "state": "stopped",
+      "expected": "auth_failed"
+    },
+    {
+      "name": "exit_prose_rate_limit",
+      "kind": "public_exit_reason",
+      "reason": "HTTP 429 rate limit hit",
+      "state": "stopped",
+      "expected": "rate_limited"
+    },
+    {
+      "name": "exit_prose_timeout",
+      "kind": "public_exit_reason",
+      "reason": "Gateway handshake timed out after 30s",
+      "state": "stopped",
+      "expected": "timeout"
+    },
+    {
+      "name": "exit_prose_network",
+      "kind": "public_exit_reason",
+      "reason": "DNS name resolution failed for api.example.com",
+      "state": "stopped",
+      "expected": "network_error"
+    },
+    {
+      "name": "exit_prose_config",
+      "kind": "public_exit_reason",
+      "reason": "Missing required bot token config",
+      "state": "startup_failed",
+      "expected": "auth_failed"
+    },
+    {
+      "name": "exit_prose_signal",
+      "kind": "public_exit_reason",
+      "reason": "Received SIGTERM from supervisor",
+      "state": "stopped",
+      "expected": "signal"
+    },
+    {
+      "name": "exit_prose_planned_stop",
+      "kind": "public_exit_reason",
+      "reason": "Graceful shutdown requested",
+      "state": "stopped",
+      "expected": "planned_stop"
+    },
+    {
+      "name": "exit_prose_startup_failed_unknown_fallback",
+      "kind": "public_exit_reason",
+      "reason": "Unexpected crash",
+      "state": "startup_failed",
+      "expected": "startup_failed"
+    },
+    {
+      "name": "exit_prose_unknown",
+      "kind": "public_exit_reason",
+      "reason": "Something completely unusual happened",
+      "state": "stopped",
+      "expected": "unknown"
+    },
+    {
+      "name": "ts_z_suffix",
+      "kind": "normalize_updated_at",
+      "value": "2026-12-21T08:30:00Z",
+      "expected": "2026-12-21T08:30:00+00:00"
+    },
+    {
+      "name": "ts_naive_utc",
+      "kind": "normalize_updated_at",
+      "value": "2026-12-21T08:30:00",
+      "expected": "2026-12-21T08:30:00+00:00"
+    },
+    {
+      "name": "ts_offset",
+      "kind": "normalize_updated_at",
+      "value": "2026-12-21T10:30:00+02:00",
+      "expected": "2026-12-21T10:30:00+02:00"
+    },
+    {
+      "name": "ts_epoch_plausible",
+      "kind": "normalize_updated_at",
+      "value": 1700000000,
+      "expected": "2023-11-14T22:13:20+00:00"
+    },
+    {
+      "name": "ts_epoch_too_old",
+      "kind": "normalize_updated_at",
+      "value": 900000000,
+      "expected": null
+    },
+    {
+      "name": "ts_bool_rejected",
+      "kind": "normalize_updated_at",
+      "value": true,
+      "expected": null
+    },
+    {
+      "name": "ts_invalid_str",
+      "kind": "normalize_updated_at",
+      "value": "yesterday",
+      "expected": null
+    }
+  ]
+}

@@ -37,7 +37,7 @@ use hermes_security::{PairingGate, Redactor};
 use hermes_storage::{SessionOrigin, StateStore, WebhookEventClaim, WebhookEventStatus};
 use hmac::{Hmac, Mac};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tokio::net::TcpListener;
@@ -1459,7 +1459,15 @@ pub(crate) struct RuntimeState {
     msgraph_client_state: Option<Zeroizing<String>>,
     pub(crate) redaction_secrets: Arc<SecretScope>,
     pub(crate) approval_broker: Option<Arc<GatewayApprovalBroker>>,
-    telegram_health: Option<Arc<TelegramPollerHealth>>,
+    pub(crate) telegram_health: Option<Arc<TelegramPollerHealth>>,
+    /// Raw runtime platform entries keyed by platform name or `<profile>:<platform>`.
+    pub(crate) gateway_platforms: Map<String, Value>,
+    /// Configured platform names; `None` passes plain platform keys through.
+    pub(crate) configured_platforms: Option<HashSet<String>>,
+    /// Whether the gateway process is currently running for status projection.
+    pub(crate) gateway_running: bool,
+    /// Current gateway lifecycle state used for status projection.
+    pub(crate) gateway_state: Option<String>,
     web_dist_dir: Option<PathBuf>,
     pub(crate) hermes_home: Option<PathBuf>,
     /// Explicit workspace root override used by the dashboard files API.
@@ -3156,6 +3164,10 @@ fn runtime_from_gateway(
         redaction_secrets,
         approval_broker: state.approval_broker.clone(),
         telegram_health: state.telegram_health.clone(),
+        gateway_platforms: Map::new(),
+        configured_platforms: None,
+        gateway_running: true,
+        gateway_state: Some("running".to_owned()),
         web_dist_dir: state.web_dist_dir.clone(),
         hermes_home,
         workspace_root: None,
@@ -8666,6 +8678,10 @@ pub(crate) struct TestRouterOptions {
     pub(crate) msgraph_client_state: Option<Zeroizing<String>>,
     pub(crate) approval_broker: Option<Arc<GatewayApprovalBroker>>,
     pub(crate) telegram_health: Option<Arc<TelegramPollerHealth>>,
+    pub(crate) gateway_platforms: Map<String, Value>,
+    pub(crate) configured_platforms: Option<HashSet<String>>,
+    pub(crate) gateway_running: bool,
+    pub(crate) gateway_state: Option<String>,
     pub(crate) web_dist_dir: Option<PathBuf>,
     pub(crate) hermes_home: Option<PathBuf>,
     pub(crate) workspace_root: Option<PathBuf>,
@@ -8697,6 +8713,10 @@ impl Default for TestRouterOptions {
             msgraph_client_state: None,
             approval_broker: None,
             telegram_health: None,
+            gateway_platforms: Map::new(),
+            configured_platforms: None,
+            gateway_running: true,
+            gateway_state: Some("running".to_owned()),
             web_dist_dir: None,
             hermes_home: None,
             workspace_root: None,
@@ -8806,6 +8826,10 @@ fn build_runtime_for_test_with_options(
         redaction_secrets,
         approval_broker: options.approval_broker,
         telegram_health: options.telegram_health,
+        gateway_platforms: options.gateway_platforms,
+        configured_platforms: options.configured_platforms,
+        gateway_running: options.gateway_running,
+        gateway_state: options.gateway_state,
         web_dist_dir: options.web_dist_dir,
         hermes_home: options.hermes_home,
         workspace_root: options.workspace_root,
@@ -8867,6 +8891,10 @@ pub(crate) async fn serve_for_test(
         redaction_secrets: Arc::new(SecretScope::in_memory()),
         approval_broker: None,
         telegram_health: None,
+        gateway_platforms: Map::new(),
+        configured_platforms: None,
+        gateway_running: true,
+        gateway_state: Some("running".to_owned()),
         web_dist_dir: None,
         hermes_home: None,
         workspace_root: None,

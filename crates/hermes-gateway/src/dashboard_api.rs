@@ -1161,16 +1161,43 @@ async fn api_status(State(state): State<Arc<RuntimeState>>) -> Response {
     })
     .await;
     match counts {
-        Ok((session_count, job_count)) => (
-            StatusCode::OK,
-            Json(json!({
-                "status": "ok",
-                "version": env!("CARGO_PKG_VERSION"),
-                "session_count": session_count,
-                "job_count": job_count
-            })),
-        )
-            .into_response(),
+        Ok((session_count, job_count)) => {
+            let mut gateway_platforms = state.gateway_platforms.clone();
+            if let Some(health) = state.telegram_health.as_ref() {
+                let telegram_state = match health.status() {
+                    crate::telegram_poller::TelegramHealthStatus::Starting => "connecting",
+                    crate::telegram_poller::TelegramHealthStatus::Ready => "connected",
+                    crate::telegram_poller::TelegramHealthStatus::Degraded => "retrying",
+                    crate::telegram_poller::TelegramHealthStatus::Stopped => "disconnected",
+                };
+                if !gateway_platforms.contains_key("telegram") {
+                    gateway_platforms.insert(
+                        "telegram".to_owned(),
+                        json!({
+                            "state": telegram_state,
+                            "needs_attention": !health.is_ready(),
+                        }),
+                    );
+                }
+            }
+            let platforms = crate::public_status::project_public_platform_map(
+                &gateway_platforms,
+                state.configured_platforms.as_ref(),
+                state.gateway_running,
+                state.gateway_state.as_deref(),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ok",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "session_count": session_count,
+                    "job_count": job_count,
+                    "platforms": platforms
+                })),
+            )
+                .into_response()
+        }
         Err(error) => store_failure(&error),
     }
 }
@@ -3074,7 +3101,7 @@ mod tests {
     use hermes_cron::{CronScheduler, JobDispatchResult, JobExecutor, JobFuture, MissedRunPolicy};
     use hermes_security::PairingGate;
     use hermes_storage::{CronJobRecord, CronRunRecord, StateStore};
-    use serde_json::{Value, json};
+    use serde_json::{Map, Value, json};
     use tempfile::{TempDir, tempdir};
     use time::{Duration, OffsetDateTime};
     use tokio::net::TcpListener;
@@ -3295,6 +3322,49 @@ mod tests {
         dashboard_fixture_with_options(Some("dashboard-token"), true).await
     }
 
+    async fn dashboard_fixture_with_runtime_platforms(
+        configured_platforms: Option<HashSet<String>>,
+        gateway_platforms: Map<String, Value>,
+        gateway_running: bool,
+        gateway_state: Option<&str>,
+    ) -> DashboardFixture {
+        let home = tempdir().unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let session = test_session();
+        store.create_session(&session).unwrap();
+        store.upsert_cron_job(&test_job()).unwrap();
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"dashboard-public-status-pairing").unwrap(),
+        ));
+        let (router, _, _) = build_router_for_test_with_options(
+            Arc::new(DashboardAgent),
+            Arc::clone(&pairing),
+            TestRouterOptions {
+                bearer_token: Some(Zeroizing::new("dashboard-token".to_owned())),
+                store: Some(Arc::clone(&store)),
+                gateway_platforms,
+                configured_platforms,
+                gateway_running,
+                gateway_state: gateway_state.map(str::to_owned),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        DashboardFixture {
+            base: format!("http://{address}"),
+            session,
+            home,
+            store,
+            pairing,
+            server,
+        }
+    }
+
     async fn spawn_router(router: Router) -> (String, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -3404,6 +3474,167 @@ mod tests {
                 .unwrap()
                 .status(),
             StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn api_status_projects_platform_entries_through_public_allowlist() {
+        let raw_platforms = Map::from_iter([
+            (
+                "telegram".to_owned(),
+                json!({
+                    "state": "connected",
+                    "error_code": "telegram_polling_conflict",
+                    "error_message": "token=status-secret-token https://secret:credential@api.example.invalid",
+                    "needs_attention": true,
+                    "retrying_since": "2026-12-20T10:00:00Z",
+                    "updated_at": "2026-12-21T08:30:00.250000Z",
+                    "writer_pid": 4242,
+                    "writer_start_time": 1234.5,
+                    "arbitrary_extra": "extra-must-not-leak"
+                }),
+            ),
+            (
+                "discord".to_owned(),
+                json!({
+                    "state": "exploded",
+                    "error_code": "NOT A CODE",
+                    "error_message": "discord-error-must-not-leak",
+                    "writer_pid": 99
+                }),
+            ),
+            (
+                "slack".to_owned(),
+                json!({
+                    "state": "fatal",
+                    "error_code": "auth_failed",
+                    "error_message": "slack-error-must-not-leak"
+                }),
+            ),
+            (
+                "work:matrix".to_owned(),
+                json!({
+                    "state": "fatal",
+                    "error_code": "matrix_auth_failed",
+                    "writer_pid": 7,
+                    "error_message": "matrix-error-must-not-leak"
+                }),
+            ),
+            (
+                "INVALID:matrix".to_owned(),
+                json!({
+                    "state": "connected",
+                    "error_message": "invalid-key-must-not-leak"
+                }),
+            ),
+        ]);
+        let configured = Some(HashSet::from(["telegram".to_owned(), "discord".to_owned()]));
+        let fixture = dashboard_fixture_with_runtime_platforms(
+            configured,
+            raw_platforms,
+            true,
+            Some("running"),
+        )
+        .await;
+        let client = test_client();
+        let response = client
+            .get(format!("{}/api/status", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.text().await.unwrap();
+        for forbidden in [
+            "status-secret-token",
+            "credential@api.example.invalid",
+            "discord-error-must-not-leak",
+            "slack-error-must-not-leak",
+            "matrix-error-must-not-leak",
+            "invalid-key-must-not-leak",
+            "extra-must-not-leak",
+            "writer_pid",
+            "writer_start_time",
+            "error_message",
+        ] {
+            assert!(
+                !body.contains(forbidden),
+                "public status leaked {forbidden}"
+            );
+        }
+        let status: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(status["status"], "ok");
+        assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(status["session_count"], 1);
+        assert_eq!(status["job_count"], 1);
+        let platforms = status["platforms"].as_object().unwrap();
+        assert_eq!(platforms.len(), 3);
+        let telegram = platforms.get("telegram").unwrap().as_object().unwrap();
+        assert_eq!(
+            telegram.get("state").and_then(Value::as_str),
+            Some("connected")
+        );
+        assert_eq!(
+            telegram.get("error_code").and_then(Value::as_str),
+            Some("telegram_polling_conflict")
+        );
+        assert_eq!(
+            telegram.get("needs_attention").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            telegram.get("retrying_since").and_then(Value::as_str),
+            Some("2026-12-20T10:00:00+00:00")
+        );
+        assert_eq!(
+            telegram.get("updated_at").and_then(Value::as_str),
+            Some("2026-12-21T08:30:00.250000+00:00")
+        );
+        assert_eq!(telegram.len(), 5);
+        let discord = platforms.get("discord").unwrap().as_object().unwrap();
+        assert_eq!(
+            discord.get("state").and_then(Value::as_str),
+            Some("unknown")
+        );
+        assert_eq!(discord.len(), 1);
+        let matrix = platforms.get("work:matrix").unwrap().as_object().unwrap();
+        assert_eq!(matrix.get("state").and_then(Value::as_str), Some("fatal"));
+        assert_eq!(
+            matrix.get("error_code").and_then(Value::as_str),
+            Some("matrix_auth_failed")
+        );
+        assert_eq!(matrix.len(), 2);
+        assert!(!platforms.contains_key("slack"));
+        assert!(!platforms.contains_key("INVALID:matrix"));
+
+        let stopped_fixture = dashboard_fixture_with_runtime_platforms(
+            None,
+            Map::from_iter([(
+                "telegram".to_owned(),
+                json!({
+                    "state": "connected",
+                    "error_message": "stopped-error-must-not-leak"
+                }),
+            )]),
+            false,
+            Some("stopped"),
+        )
+        .await;
+        let stopped_status: Value = client
+            .get(format!("{}/api/status", stopped_fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(stopped_status["platforms"], json!({}));
+        assert!(
+            !stopped_status
+                .to_string()
+                .contains("stopped-error-must-not-leak")
         );
     }
 

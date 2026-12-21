@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 40 checked-in fixture families contain 1514 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
+The 41 checked-in fixture families contain 1562 cases; `gateway_prompt_submit_contract.json` and `gateway_ws_rpc_contract.json` use structured contract fields rather than a `cases` array:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -35,6 +35,7 @@ The 40 checked-in fixture families contain 1514 cases; `gateway_prompt_submit_co
 | `platform_media_markers_contract.json` | `crates/hermes-platforms/tests/parity_golden_media_markers.rs` | Fail-closed MEDIA marker extraction with exact text stripping, first-seen deduplication, and policy filtering for remote, local, credential, traversal, and Hermes-store targets. |
 | `project_verify_contract.json` | `crates/hermes-terminal/tests/parity_golden_verify.rs` | Exact argv-only recipe, loopback readiness URL, and container service output parsing contracts. |
 | `prompt_caching_contract.json` | `crates/hermes-providers/tests/parity_golden_prompt_caching.rs` | Anthropic prompt caching breakpoint budget (max 4), `5m`/`1h`/default ephemeral TTL tiers, static system prefix splits, whitespace skipping, one-shot skipping, and idempotent re-planning. |
+| `public_status_contract.json` | `crates/hermes-gateway/tests/parity_golden_public_status.rs` | Public gateway status allowlist projection, profile-platform key validation, private writer-stamp stripping, multi-profile merge, exit-reason classification, and RFC3339 timestamp normalization across 48 deterministic cases. |
 | `replay_store_read_projection_contract.json` | `crates/hermes-core/tests/parity_golden_replay_recovery.rs` | Bounded side-effect policy, bridged call normalization, durable batch span merging, ownership matching, and store-read orphan notice projection across 40 deterministic cases. |
 | `replay_tool_call_reconciliation_contract.json` | `crates/hermes-core/tests/parity_golden_replay_ids.rs` | Bounded replay tool-call identifier expansion, coalescing, unique variant ownership, provisional finish reasons, and chat tool-result reconciliation across 44 deterministic cases. |
 | `sandbox_config_contract.json` | `crates/hermes-sandbox/tests/parity_golden_sandbox_config.rs` | Fail-closed code-language parsing metadata plus Modal and Daytona endpoint and sandbox identifier validation. |

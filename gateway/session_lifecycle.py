@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from gateway.session_persistence import RESUME_RESET, _apply_to_held_row, _held_row_entry
 from gateway.session_routing_state import SessionStoreHost
-from persistence.conversation.sessions import parse_model_config
+from persistence.conversation.sessions import END_REASON_COMPRESSION, parse_model_config
 from session_rules.session_ids import new_session_id
 
 if TYPE_CHECKING:
@@ -116,6 +116,9 @@ class StopDurableTarget:
     expected_resume_marked_at: Optional[datetime]
 
 
+_MAX_LINEAGE_HOPS = 32
+
+
 class SessionLifecycleMixin(SessionStoreHost):
     """SessionStore explicit boundaries and crash-recovery markers."""
 
@@ -153,6 +156,81 @@ class SessionLifecycleMixin(SessionStoreHost):
         # A delegate subagent's row is never a chat's conversation: a route left naming one (written while
         # the subagent captured the thread, #138210) is stale, so recovery hands the chat back to its owner.
         return row is None or row.end_reason is not None or is_delegate_child_row(row.as_session_row())
+
+    def _is_live_compression_descendant(self, routed_session_id: str, live_session_id: str,
+                                        session_key: Optional[str] = None) -> bool:
+        """True iff the live agent is mid-rotation from, or already on, a genuine compression
+        descendant of the routed session (#172021). The routed row must have ended with
+        ``compression`` and every hop must be a canonical compression edge (not a delegate, reset
+        or branch child; same ``session_key`` when both rows carry one). Two shapes pass:
+
+        * ``live != routed``: *live* is an unended row reached from *routed* by such edges.
+        * ``live == routed``: the publish window of ``publish_compression_child`` — the parent is
+          already ended and the unended child already inserted (one transaction) but the agent has
+          not yet swapped ``session_id``. Only while the parent's compression lease is still held
+          and a genuine unended direct child exists; a stale agent left on an old compressed row
+          matches neither and stays reapable.
+
+        Any missing row, DB error, other end reason, cycle or chain over ``_MAX_LINEAGE_HOPS`` -> False."""
+        if not routed_session_id or not live_session_id:
+            return False
+        try:
+            answered, routed = self._owned_row(routed_session_id, session_key)
+            if not answered or routed is None or routed.end_reason != END_REASON_COMPRESSION:
+                return False
+            answered, live = self._owned_row(live_session_id, session_key)
+            if not answered or live is None:
+                return False
+            if live.end_reason is not None and not (
+                    live.end_reason == END_REASON_COMPRESSION and self._compression_publish_in_window(live, session_key)):
+                return False
+            if routed_session_id == live_session_id:
+                return True
+            seen = {live_session_id}
+            current = live
+            for _ in range(_MAX_LINEAGE_HOPS):
+                parent_id = current.parent_session_id
+                if not parent_id or parent_id in seen:
+                    return False
+                if not self._is_compression_edge(current, session_key):
+                    return False
+                if parent_id == routed_session_id:
+                    return True
+                seen.add(parent_id)
+                answered, current = self._owned_row(parent_id, session_key)
+                if not answered or current is None or current.end_reason != END_REASON_COMPRESSION:
+                    return False
+        except Exception:
+            logger.debug("compression lineage check failed", exc_info=True)
+        return False
+
+    def _is_compression_edge(self, child, session_key: Optional[str]) -> bool:
+        """*child* is a genuine compression continuation: not delegate/reset/branch (markers or
+        ``created_source``), and its ``session_key`` agrees with the route's when both are set."""
+        if is_delegate_child_row(child.as_session_row()):
+            return False
+        config = parse_model_config(getattr(child, "model_config", None))
+        if any(marker in config for marker in ("_reset_from", "_branched_from", "_delegate_from")):
+            return False
+        child_key = getattr(child, "session_key", None)
+        return not (session_key and child_key and child_key != session_key)
+
+    def _compression_publish_in_window(self, routed, session_key: Optional[str]) -> bool:
+        """The routed (compression-ended) row's compression lease is still held and it has an
+        unended genuine compression child: the agent is between the atomic publish and its
+        ``session_id`` swap."""
+        store = self._persistence_for_key(session_key) if session_key else self._persistence_for_session_id(routed.session_id)
+        if not store:
+            return False
+        holder = store.coordination.get_compression_lock_holder(session_id=routed.session_id)
+        if not (isinstance(holder, str) and holder):
+            return False
+        tip_chain = store.lineage.chain(routed.session_id)
+        if len(tip_chain) < 2:
+            return False
+        child = store.sessions.get(tip_chain[1])
+        return (child is not None and child.end_reason is None and child.parent_session_id == routed.session_id
+                and self._is_compression_edge(child, session_key) and store.lineage.is_compression_child(child))
 
     def _is_delegate_child_in_db(self, session_id: str, session_key: Optional[str] = None) -> bool:
         """True when *session_id*'s row exists and is a subagent's row no chat owns (``is_delegate_child_row``).

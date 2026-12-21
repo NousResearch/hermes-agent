@@ -7,7 +7,7 @@ import type { CatalogSource } from '@/types/skill-catalog'
 import official from './provider-fixtures/official-ready.json'
 import search from './provider-fixtures/search-first-page.json'
 import updatesReadyFixture from './provider-fixtures/updates-ready.json'
-import { buildSkillCatalog, providerUpdateVerdict } from './skill-catalog-data'
+import { buildSkillCatalog, inventoryGeneration, providerUpdateVerdict } from './skill-catalog-data'
 
 const source = official.provider_sources[0] as CatalogSource
 const identifier = search.results[0].identifier
@@ -70,8 +70,19 @@ describe('providerUpdateVerdict', () => {
     expect(providerUpdateVerdict(identifier, updatesReady, [source], '3')).toBe('unknown')
     // The row describes the local version, or carries no version at all: it stands.
     expect(providerUpdateVerdict(identifier, updatesReady, [source], '1')).toBe('update_available')
-    expect(providerUpdateVerdict(identifier, { updates: [{ ...checkRow, installed_version: null }] }, [source], '2')).toBe('update_available')
+    expect(providerUpdateVerdict(identifier, { updates: [{ ...checkRow, installed_version: null }] }, [source], '1')).toBe('update_available')
+    // A checked latest version that is already installed is never offered, bound or not.
+    expect(providerUpdateVerdict(identifier, { updates: [{ ...checkRow, installed_version: null, installation_revision: null }] }, [source], '2', 'r2')).toBe('current')
     expect(providerUpdateVerdict(identifier, updatesReady, [source])).toBe('update_available')
+  })
+
+  it('binds an unbound check row to the inventory generation it was asked about', () => {
+    const unbound = { updates: [{ ...checkRow, installed_version: null, installation_revision: null }] }
+    const askedAt = (version: string, revision: string) => ({ ...unbound, inventory: { [identifier]: inventoryGeneration(version, revision) } })
+
+    expect(providerUpdateVerdict(identifier, askedAt('1', 'r1'), [source], '1', 'r1')).toBe('update_available')
+    // Inventory moved after the check answered: the answer is not about this install.
+    expect(providerUpdateVerdict(identifier, askedAt('1', 'r1'), [source], '1', 'r9')).toBe('unknown')
   })
 })
 

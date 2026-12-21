@@ -74,7 +74,7 @@ export const jaCatalog = {
     review: (action: string) => `${action}を確認`,
     confirm: (action: string) => `${action}を確定`,
     actions: { install: 'インストール', update: '更新', uninstall: 'アンインストール' },
-    managed: 'このソースからインストールされています。ローカルで編集できます。ローカルで変更がある場合、更新や削除の前に確認します。',
+    managed: 'このソースからインストールされています。更新と削除は先に確認されます。ローカルでの変更の扱いはソースが決めます。',
     loading: 'ソースを読み込み中…',
     empty: 'このソースに一致するスキルはありません。',
     signIn: 'このソースを閲覧するには、提供元プラグインでサインインしてください。',
@@ -85,6 +85,8 @@ export const jaCatalog = {
     recover: '元の操作を復旧',
     setup: 'セットアップの案内のみです。確定してもこれらの手順は実行されません。',
     more: (source: string) => `${source}をさらに読み込む`,
+    scanVerdict: 'スキャン判定',
+    verdicts: { safe: '安全', caution: '注意', dangerous: '危険', unknown: '不明' },
     preview: 'スキルのプレビュー',
     status: {
       not_installed: '未インストール', installed: 'インストール済み', removed: 'このソース外で削除済み',

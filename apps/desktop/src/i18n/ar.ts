@@ -122,7 +122,7 @@ export const arOverrides = {
       review: (action: string) => `مراجعة ${action}`,
       confirm: (action: string) => `تأكيد ${action}`,
       actions: { install: 'التثبيت', update: 'التحديث', uninstall: 'إلغاء التثبيت' },
-      managed: 'مثبّت من هذا المصدر. يمكنك تعديله محليًا. إذا كانت لديك تعديلات محلية، يطلب التحديث أو الإزالة التأكيد أولًا.',
+      managed: 'مثبّت من هذا المصدر. تتم مراجعة التحديث والإزالة أولًا؛ ويحدد المصدر كيفية التعامل مع التعديلات المحلية.',
       loading: 'جارٍ تحميل المصدر…',
       empty: 'لا توجد مهارات مطابقة في هذا المصدر.',
       signIn: 'سجّل الدخول عبر الإضافة المزوِّدة لتصفّح هذا المصدر.',
@@ -133,6 +133,8 @@ export const arOverrides = {
       recover: 'استعادة العملية الأصلية',
       setup: 'إرشادات إعداد فقط. التأكيد لا ينفّذ هذه التعليمات.',
       more: (source: string) => `تحميل المزيد من ${source}`,
+      scanVerdict: 'نتيجة الفحص',
+      verdicts: { safe: 'آمن', caution: 'تحذير', dangerous: 'خطير', unknown: 'غير معروف' },
       preview: 'معاينة المهارة',
       status: {
         not_installed: 'غير مثبّتة', installed: 'مثبّتة', removed: 'أُزيلت خارج هذا المصدر',

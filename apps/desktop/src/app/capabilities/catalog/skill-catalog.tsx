@@ -22,7 +22,7 @@ import { useProviderAction } from './provider-action'
 import { useProviderCatalog, useProviderUpdates } from './provider-catalog'
 import { ProviderActions, ProviderDetail, ProviderNotices } from './provider-detail'
 import { ProviderReviewDialog } from './provider-review-dialog'
-import { buildSkillCatalog } from './skill-catalog-data'
+import { buildSkillCatalog, inventoryGeneration } from './skill-catalog-data'
 import { bootstrapKey, sourceLifecycle } from './source-lifecycle'
 
 interface SkillCatalogProps {
@@ -42,6 +42,9 @@ interface SkillCatalogProps {
   onDetailExit?: () => void
   renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean) => ReactNode
   renderInstalledAction?: (skill: SkillInfo, surface?: 'detail' | 'item') => ReactNode | false
+  /** The agent's on/off switch for a source-managed install. Enabling is an agent preference,
+   *  not a source action, so it sits beside the reviewed actions; no other local action does. */
+  renderManagedToggle?: (skill: SkillInfo) => ReactNode
 }
 
 /** The profile's installed skills as catalog rows, with the lookups the browser matches the public
@@ -95,6 +98,11 @@ const providerSourceLabels = memoArgs((sources: CatalogSource[]) =>
   sources.length ? Object.fromEntries(sources.map(source => [source.id, source.label])) : undefined
 )
 
+/** The managed installs' generations an update check is asked about. */
+const managedInventory = memoArgs((skills: SkillInfo[]) => Object.fromEntries(skills
+  .filter(skill => skill.provenance === 'provider' && skill.identifier)
+  .map(skill => [skill.identifier!, inventoryGeneration(skill.installed_version, skill.installation_revision)])))
+
 const supplementalEntries = memoArgs((catalog: ReturnType<typeof installedSkillCatalog>, ...entries: CatalogEntry[]) =>
   entries.length ? [...catalog.entries, ...entries.filter(entry => !catalog.skillsById.has(entry.id))] : catalog.entries
 )
@@ -140,7 +148,8 @@ function ScopedSkillCatalog({
   onDetailEscape,
   onDetailExit,
   renderInstalledDetail,
-  renderInstalledAction
+  renderInstalledAction,
+  renderManagedToggle
 }: SkillCatalogProps) {
   const { t } = useI18n()
   const h = t.skills.hub
@@ -215,7 +224,8 @@ function ScopedSkillCatalog({
 
   const providerSources = stableProviderSources(...published.sources)
   const bootstrapPending = officialPending || (hasHubSkills && hubPending)
-  const check = useProviderUpdates(profile, { hasHubSkills, hasManagedSkills, bootstrapPending }, providerSources)
+  const inventory = managedInventory(skills)
+  const check = useProviderUpdates(profile, { hasHubSkills, hasManagedSkills, bootstrapPending }, providerSources, inventory)
   const updatesData = check.data
 
   // A source retry goes back to the bootstrap that published its descriptor.
@@ -316,10 +326,21 @@ function ScopedSkillCatalog({
         return skill && renderDetailPane ? renderDetailPane(skill) : null
       }}
       renderInstalledAction={(entry, surface) => {
-        if (entry.provider) { return <ProviderActions disabled={!!providerAction.state} entry={entry} onAction={(item, action) => void providerAction.begin(item, action)} /> }
         const skill = catalog.skillsById.get(entry.id)
 
-        return skill && !skill.provider && renderInstalledAction ? renderInstalledAction(skill, surface) : null
+        if (!skill?.provider) {
+          if (entry.provider) { return <ProviderActions disabled={!!providerAction.state} entry={entry} onAction={(item, action) => void providerAction.begin(item, action)} /> }
+
+          return skill && renderInstalledAction ? renderInstalledAction(skill, surface) : null
+        }
+        // A managed install keeps the agent's switch, also before its descriptor arrives;
+        // generic local actions never apply to it.
+        const toggle = renderManagedToggle?.(skill) ?? null
+
+        return entry.provider ? <span className="inline-flex flex-wrap items-center gap-2">
+          {toggle}
+          <ProviderActions disabled={!!providerAction.state} entry={entry} onAction={(item, action) => void providerAction.begin(item, action)} />
+        </span> : toggle
       }}
       renderInstalledDetail={(entry, inDialog) => {
         if (entry.provider) { return <ProviderDetail entry={entry} key={entry.id} profile={profile} /> }

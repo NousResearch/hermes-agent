@@ -709,8 +709,10 @@ it.each(['official', 'hub'] as const)('waits for the pending %s bootstrap before
 it('keeps generic row actions unavailable during descriptor bootstrap', async () => {
   api.mockImplementation(() => new Promise(() => undefined))
   const managed = { name: 'Managed', description: '', category: '', enabled: true, provenance: 'provider', provider: search.results[0].provider, identifier, target_relative_path: 'team/example', installed_version: '1', latest_version: '1', managed_state: 'installed', installation_revision: 'r1', actions: ['uninstall'] } as SkillInfo
-  render(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} renderInstalledAction={() => <button>Generic row delete</button>} renderInstalledDetail={() => null} skills={[managed]} /></QueryClientProvider>)
+  render(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} renderInstalledAction={() => <button>Generic row delete</button>} renderInstalledDetail={() => null} renderManagedToggle={skill => <button>Toggle {skill.name}</button>} skills={[managed]} /></QueryClientProvider>)
   expect(screen.queryByRole('button', { name: 'Generic row delete' })).toBeNull()
+  // The agent's enable switch is a preference, not a source action: it does not wait for the descriptor.
+  expect(screen.getByRole('button', { name: 'Toggle Managed' })).toBeTruthy()
 })
 
 it.each(['hidden', 'failed'] as const)('settles managed details when provider bootstrap is %s', async scenario => {

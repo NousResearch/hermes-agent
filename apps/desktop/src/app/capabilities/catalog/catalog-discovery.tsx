@@ -20,11 +20,11 @@ import { catalogCategories } from './catalog-query'
 /** Fewest cards a category needs for its own shelf; smaller ones share "More to explore". */
 const MIN_SHELF = 3
 
-/** The provider sources with a further page, and the one fetch that loads them. */
+/** The provider sources with a further page, and the fetch that loads the next page of the named ones. */
 export interface SourceMore {
   sources: string[]
   pending: boolean
-  onMore: () => void
+  onMore: (sources: string[]) => void
 }
 
 /** A provider's "Load more" in the shelf idiom: under the rows it extends, for the sources with a page left
@@ -38,7 +38,7 @@ export function ProviderMoreButton({ more, sources, labels }: { more: SourceMore
   }
 
   return (
-    <Button className="mt-4" disabled={more.pending} onClick={more.onMore} size="sm" variant="text">
+    <Button className="mt-4" disabled={more.pending} onClick={() => more.onMore(pending)} size="sm" variant="text">
       {t.catalog.provider.more(pending.map(source => labels?.[source] ?? source).join(', '))}
     </Button>
   )

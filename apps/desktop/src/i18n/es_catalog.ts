@@ -6,7 +6,7 @@ export const esCatalog = {
     review: (action: string) => `Revisar ${action}`,
     confirm: (action: string) => `Confirmar ${action}`,
     actions: { install: 'la instalación', update: 'la actualización', uninstall: 'la desinstalación' },
-    managed: 'Instalado desde esta fuente. Puedes editarlo localmente. Si tienes cambios locales, actualizar o eliminar pide confirmación primero.',
+    managed: 'Instalado desde esta fuente. Las actualizaciones y la eliminación se revisan primero; la fuente decide cómo se tratan los cambios locales.',
     loading: 'Cargando la fuente…',
     empty: 'Esta fuente no tiene skills que coincidan.',
     signIn: 'Inicia sesión a través del plugin proveedor para explorar esta fuente.',
@@ -17,6 +17,8 @@ export const esCatalog = {
     recover: 'Recuperar la operación original',
     setup: 'Solo indicaciones de configuración. Confirmar no ejecuta estas instrucciones.',
     more: (source: string) => `Cargar más de ${source}`,
+    scanVerdict: 'Veredicto del análisis',
+    verdicts: { safe: 'seguro', caution: 'precaución', dangerous: 'peligroso', unknown: 'desconocido' },
     preview: 'Vista previa de la skill',
     status: {
       not_installed: 'No instalada', installed: 'Instalada', removed: 'Eliminada fuera de esta fuente',

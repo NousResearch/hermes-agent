@@ -96,7 +96,7 @@ export const enCatalog: CatalogTranslations = {
     review: (action: string) => `Review ${action}`,
     confirm: (action: string) => `Confirm ${action}`,
     actions: { install: 'install', update: 'update', uninstall: 'uninstall' },
-    managed: 'Installed from this source. You can edit it locally. If you have local edits, an update or removal asks first.',
+    managed: 'Installed from this source. Updates and removal are reviewed first; the source decides how local edits are handled.',
     loading: 'Loading source…',
     empty: 'This source has no matching skills.',
     signIn: 'Sign in through the providing plugin to browse this source.',
@@ -107,6 +107,8 @@ export const enCatalog: CatalogTranslations = {
     recover: 'Recover original operation',
     setup: 'Setup guidance only. Confirming does not run these instructions.',
     more: (source: string) => `Load more ${source}`,
+    scanVerdict: 'Scan verdict',
+    verdicts: { safe: 'safe', caution: 'caution', dangerous: 'dangerous', unknown: 'unknown' },
     preview: 'Skill preview',
     status: {
       not_installed: 'Not installed', installed: 'Installed', removed: 'Removed outside this source',

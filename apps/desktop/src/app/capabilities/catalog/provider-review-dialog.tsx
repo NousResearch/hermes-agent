@@ -19,8 +19,11 @@ interface ReviewFindingsProps {
 function ReviewFindings({ review, busy, acknowledged, onAcknowledge }: ReviewFindingsProps) {
   const { t } = useI18n()
 
+  const c = t.catalog.provider
+
   return <>
-    <p>{review.scan.summary}</p>
+    <p data-verdict={review.scan.verdict}>{c.scanVerdict}: <strong>{c.verdicts[review.scan.verdict] ?? review.scan.verdict}</strong></p>
+    {review.scan.summary && <p>{review.scan.summary}</p>}
     <ul className="space-y-3">{review.scan.findings.map(finding => <li key={finding.id}>
       <p>{finding.severity} · {finding.category} · {finding.file}{finding.line ? `:${finding.line}` : ''}</p>
       {finding.acknowledgement_required ? <label className="flex items-start gap-2">
@@ -28,7 +31,7 @@ function ReviewFindings({ review, busy, acknowledged, onAcknowledge }: ReviewFin
         <span>{finding.description}</span>
       </label> : <p>{finding.description}</p>}
     </li>)}</ul>
-    {review.setup_guidance.length > 0 && <section><p>{t.catalog.provider.setup}</p>{review.setup_guidance.map(step => <div key={step.id}><h4>{step.summary}</h4><p className="whitespace-pre-wrap">{step.detail}</p></div>)}</section>}
+    {review.setup_guidance.length > 0 && <section><p>{c.setup}</p>{review.setup_guidance.map(step => <div key={step.id}><h4>{step.summary}</h4><p className="whitespace-pre-wrap">{step.detail}</p></div>)}</section>}
   </>
 }
 

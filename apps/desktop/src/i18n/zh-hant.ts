@@ -132,7 +132,7 @@ export const zhHantOverrides = {
       review: (action: string) => `審查${action}`,
       confirm: (action: string) => `確認${action}`,
       actions: { install: '安裝', update: '更新', uninstall: '解除安裝' },
-      managed: '從此來源安裝。可以在本機編輯。如有本機變更，更新或移除前會先確認。',
+      managed: '從此來源安裝。更新和移除會先經過審查；如何處理本機變更由來源決定。',
       loading: '正在載入來源…',
       empty: '此來源沒有符合的技能。',
       signIn: '請透過提供此來源的外掛程式登入後再瀏覽。',
@@ -143,6 +143,8 @@ export const zhHantOverrides = {
       recover: '復原原始操作',
       setup: '僅為設定指引。確認不會執行這些說明。',
       more: (source: string) => `載入更多${source}`,
+      scanVerdict: '掃描結論',
+      verdicts: { safe: '安全', caution: '注意', dangerous: '危險', unknown: '未知' },
       preview: '技能預覽',
       status: {
         not_installed: '未安裝', installed: '已安裝', removed: '已在此來源之外移除',

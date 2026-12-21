@@ -6,7 +6,7 @@ export const deCatalog = {
     review: (action: string) => `${action} prüfen`,
     confirm: (action: string) => `${action} bestätigen`,
     actions: { install: 'Installation', update: 'Aktualisierung', uninstall: 'Deinstallation' },
-    managed: 'Aus dieser Quelle installiert. Lokale Bearbeitung ist erlaubt. Bei lokalen Änderungen fragen Update und Entfernen zuerst nach.',
+    managed: 'Aus dieser Quelle installiert. Updates und Entfernen werden zuerst geprüft; die Quelle legt fest, wie mit lokalen Änderungen umgegangen wird.',
     loading: 'Quelle wird geladen…',
     empty: 'Diese Quelle enthält keine passenden Skills.',
     signIn: 'Melden Sie sich über das bereitstellende Plugin an, um diese Quelle zu durchsuchen.',
@@ -17,6 +17,8 @@ export const deCatalog = {
     recover: 'Ursprünglichen Vorgang wiederherstellen',
     setup: 'Nur Einrichtungshinweise. Die Bestätigung führt diese Anweisungen nicht aus.',
     more: (source: string) => `Mehr laden: ${source}`,
+    scanVerdict: 'Prüfergebnis',
+    verdicts: { safe: 'sicher', caution: 'Vorsicht', dangerous: 'gefährlich', unknown: 'unbekannt' },
     preview: 'Skill-Vorschau',
     status: {
       not_installed: 'Nicht installiert', installed: 'Installiert', removed: 'Außerhalb dieser Quelle entfernt',

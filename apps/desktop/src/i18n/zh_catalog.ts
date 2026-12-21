@@ -72,7 +72,7 @@ export const zhCatalog = {
     review: (action: string) => `审查${action}`,
     confirm: (action: string) => `确认${action}`,
     actions: { install: '安装', update: '更新', uninstall: '卸载' },
-    managed: '从此来源安装。可以在本地编辑。如有本地更改，更新或删除前会先确认。',
+    managed: '从此来源安装。更新和删除会先经过审查；如何处理本地更改由来源决定。',
     loading: '正在加载来源…',
     empty: '此来源没有匹配的技能。',
     signIn: '请通过提供此来源的插件登录后再浏览。',
@@ -83,6 +83,8 @@ export const zhCatalog = {
     recover: '恢复原始操作',
     setup: '仅为设置指引。确认不会执行这些说明。',
     more: (source: string) => `加载更多${source}`,
+    scanVerdict: '扫描结论',
+    verdicts: { safe: '安全', caution: '注意', dangerous: '危险', unknown: '未知' },
     preview: '技能预览',
     status: {
       not_installed: '未安装', installed: '已安装', removed: '已在此来源之外移除',

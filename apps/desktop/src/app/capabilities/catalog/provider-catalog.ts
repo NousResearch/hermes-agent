@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { type ProfileScope, profileScopeKey } from '@/api/client'
 import { type ProviderSearchPage, searchProvider } from '@/api/skill-catalog'
@@ -11,6 +11,7 @@ import type { CatalogSource } from '@/types/skill-catalog'
 
 import { parseCatalog } from './catalog-data'
 import type { SourceMore } from './catalog-discovery'
+import type { CheckedUpdates } from './skill-catalog-data'
 
 export const PROVIDER_CATALOG_KEY = 'skill-provider-catalog'
 export const PROVIDER_PREVIEW_KEY = 'skill-provider-preview'
@@ -28,12 +29,26 @@ type SourceCursors = Record<string, string | null>
  * becoming ready re-checks its installs instead of reading a stale answer as current.
  * Profiles without managed installs keep the stock mount-time check.
  */
-export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills: boolean; hasManagedSkills: boolean; bootstrapPending: boolean }, sources: CatalogSource[]) {
-  const checkSources = flags.hasManagedSkills ? sources.filter(source => source.state === 'ready').map(source => source.id) : []
+export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills: boolean; hasManagedSkills: boolean; bootstrapPending: boolean }, sources: CatalogSource[], inventory: Record<string, string> = {}) {
+  const readySources = sources.filter(source => source.state === 'ready').map(source => source.id)
+  const checkSources = flags.hasManagedSkills ? readySources : []
+  const scope = profileScopeKey(profile)
+  const readyKey = readySources.join('\n')
+
+  // A check answered for a source that has since lost readiness is not current when it returns:
+  // drop it, so the source becoming ready again re-checks instead of reading the old answer.
+  useEffect(() => {
+    if (!flags.bootstrapPending) { retireUpdateChecks(scope, readyKey ? readyKey.split('\n') : []) }
+  }, [scope, readyKey, flags.bootstrapPending])
 
   const check = useQuery({
-    queryKey: [...HUB_SOURCES_KEY, 'updates', profileScopeKey(profile), checkSources],
-    queryFn: () => getSkillHubUpdates(profile),
+    queryKey: [...HUB_SOURCES_KEY, 'updates', scope, checkSources],
+    // Each answer carries the inventory generation it was asked about, so a row that
+    // names neither version nor revision cannot be read against a later install.
+    queryFn: async (): Promise<CheckedUpdates> => {
+      const asked = inventory
+      return { ...await getSkillHubUpdates(profile), inventory: asked }
+    },
     enabled: flags.hasManagedSkills ? !flags.bootstrapPending && (flags.hasHubSkills || checkSources.length > 0) : flags.hasHubSkills,
     // An answer naming a checked source whose check failed leaves that source's installs without
     // a verdict: it is shown with a retry and not kept for the stale time, so the next mount re-asks.
@@ -46,6 +61,14 @@ export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills:
   const failures = requestFailed ? [] : checkFailures(check.data, checkSources)
 
   return { data: check.data, requestFailed, failures, refetch: check.refetch }
+}
+
+/** Evict scoped update checks that covered a source no longer ready. */
+export function retireUpdateChecks(scope: string, ready: string[]) {
+  queryClient.removeQueries({
+    queryKey: [...HUB_SOURCES_KEY, 'updates', scope],
+    predicate: query => Array.isArray(query.queryKey[3]) && (query.queryKey[3] as string[]).some(id => !ready.includes(id))
+  })
 }
 
 /** The checked sources whose `/hub/updates` check failed; their managed installs have no verdict. */
@@ -84,6 +107,9 @@ export function useProviderCatalog(sources: CatalogSource[], profile: ProfileSco
   const ready = sources.filter(source => source.state === 'ready' && source.searchable)
   const scope = profileScopeKey(profile)
   const liveKey = ready.map(source => source.id).join('\n')
+  // The sources one "Load more" names. A further page follows only their cursors: another
+  // shelf's cursor stays where it is until its own button asks for it.
+  const requested = useRef<string[] | null>(null)
 
   useEffect(() => {
     retireSourceCaches(scope, liveKey ? liveKey.split('\n') : [])
@@ -91,12 +117,17 @@ export function useProviderCatalog(sources: CatalogSource[], profile: ProfileSco
 
   const result = useInfiniteQuery({
     queryKey: [PROVIDER_CATALOG_KEY, scope, ready.map(source => source.id), query],
-    queryFn: async ({ pageParam, signal }: { pageParam: SourceCursors; signal?: AbortSignal }): Promise<SourcePage[]> => Promise.all(Object.entries(pageParam).map(async ([source, cursor]) => {
-      try { return { source, ...await searchProvider(profile, source, query, cursor, signal) } }
-      catch (error) { return { source, results: [], next_cursor: null, provider_errors: [{ source, code: 'provider_unavailable', message: String(error instanceof Error ? error.message : error) }] } }
-    })),
+    queryFn: async ({ pageParam, signal }: { pageParam: SourceCursors; signal?: AbortSignal }): Promise<SourcePage[]> => {
+      const only = requested.current
+      requested.current = null
+
+      return Promise.all(Object.entries(pageParam).filter(([source]) => !only || only.includes(source)).map(async ([source, cursor]) => {
+        try { return { source, ...await searchProvider(profile, source, query, cursor, signal) } }
+        catch (error) { return { source, results: [], next_cursor: null, provider_errors: [{ source, code: 'provider_unavailable', message: String(error instanceof Error ? error.message : error) }] } }
+      }))
+    },
     initialPageParam: Object.fromEntries(ready.map(source => [source.id, null] as const)) as SourceCursors,
-    getNextPageParam: nextPageParam,
+    getNextPageParam: (_last: SourcePage[], pages: SourcePage[][]) => nextPageParam(pages),
     enabled: ready.length > 0,
     staleTime: 60_000,
     retry: false
@@ -110,22 +141,42 @@ export function useProviderCatalog(sources: CatalogSource[], profile: ProfileSco
     ...(page.timed_out ?? [])
   ])
 
-  // The sources whose last page left a cursor: each one's shelf ends with the "Load more" that fetches them.
-  const fetched = result.data?.pages
-  const next = fetched?.length ? nextPageParam(fetched[fetched.length - 1], fetched) : undefined
+  // The sources whose latest page left a cursor: each one's shelf ends with the "Load more" that fetches it.
+  const next = result.data?.pages.length ? nextPageParam(result.data.pages) : undefined
+
   const sourceMore: SourceMore | undefined = next
-    ? { sources: Object.keys(next), pending: result.isFetchingNextPage, onMore: () => void result.fetchNextPage() }
+    ? {
+        sources: Object.keys(next),
+        pending: result.isFetchingNextPage,
+        onMore: only => {
+          requested.current = only
+          void result.fetchNextPage({ cancelRefetch: false }).finally(() => { if (requested.current === only) { requested.current = null } })
+        }
+      }
     : undefined
 
   return { ...result, entries, failures, sourceMore }
 }
 
-/** The sources with a cursor the earlier pages have not already followed; `undefined` ends paging. */
-function nextPageParam(last: SourcePage[], pages: SourcePage[][]): SourceCursors | undefined {
-  const followed = pages.slice(0, -1).flat()
-  const next: SourceCursors = Object.fromEntries(last
-    .filter(page => page.next_cursor && !followed.some(previous => previous.source === page.source && previous.next_cursor === page.next_cursor))
-    .map(page => [page.source, page.next_cursor!] as const))
+/**
+ * Each source's cursor from its latest page, unless that page repeated the cursor its previous page
+ * already followed; `undefined` ends paging. Sources page independently, so a source's latest page
+ * need not be the last page fetched.
+ */
+function nextPageParam(pages: SourcePage[][]): SourceCursors | undefined {
+  const bySource = new Map<string, SourcePage[]>()
+
+  for (const page of pages.flat()) { bySource.set(page.source, [...(bySource.get(page.source) ?? []), page]) }
+
+  const next: SourceCursors = {}
+
+  for (const [source, sourcePages] of bySource) {
+    const latest = sourcePages[sourcePages.length - 1]
+
+    if (latest.next_cursor && !sourcePages.slice(0, -1).some(previous => previous.next_cursor === latest.next_cursor)) {
+      next[source] = latest.next_cursor
+    }
+  }
 
   return Object.keys(next).length ? next : undefined
 }

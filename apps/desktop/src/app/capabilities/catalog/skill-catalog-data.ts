@@ -7,6 +7,12 @@ import { usageOf } from '../skills/skills-data'
 
 import { type CatalogEntry, parseCatalog } from './catalog-data'
 
+/** A `/hub/updates` answer with the managed inventory generation (identifier → version and revision) it was asked about. */
+export type CheckedUpdates = SkillHubUpdatesResponse & { inventory?: Record<string, string> }
+
+/** One managed install's inventory generation, as `CheckedUpdates.inventory` records it. */
+export const inventoryGeneration = (version?: string | null, revision?: string | null) => `${version ?? ''}\u0000${revision ?? ''}`
+
 export type ProviderUpdateVerdict = 'update_available' | 'current' | 'unknown'
 
 /**
@@ -20,19 +26,24 @@ export type ProviderUpdateVerdict = 'update_available' | 'current' | 'unknown'
  * Unknown offers no update: the check decides, never the row's generic offers.
  *
  * Inventory can advance before the check refreshes. A changed revision identifies
- * a stale row even when the provider omits the installed version.
+ * a stale row even when the provider omits the installed version, and an answer asked
+ * about another inventory generation is stale even when its row names neither. A
+ * checked latest version that is already installed is never offered.
  */
-export function providerUpdateVerdict(identifier: string, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[], installedVersion?: string | null, installedRevision?: string | null): ProviderUpdateVerdict {
+export function providerUpdateVerdict(identifier: string, updatesData: CheckedUpdates | undefined, sources: CatalogSource[], installedVersion?: string | null, installedRevision?: string | null): ProviderUpdateVerdict {
   const source = identifier.split(':')[0]
 
   if (!updatesData || sources.find(candidate => candidate.id === source)?.state !== 'ready') { return 'unknown' }
   const row = updatesData.updates.find(candidate => candidate.state && candidate.identifier === identifier)
 
   if (row) {
+    if (installedVersion && row.latest_version === installedVersion) { return 'current' }
     const versionChanged = installedVersion && row.installed_version && row.installed_version !== installedVersion
     const revisionChanged = installedRevision && row.installation_revision && row.installation_revision !== installedRevision
+    const asked = updatesData.inventory?.[identifier]
+    const generationChanged = asked !== undefined && asked !== inventoryGeneration(installedVersion, installedRevision)
 
-    if (versionChanged || revisionChanged) { return installedVersion && row.latest_version === installedVersion ? 'current' : 'unknown' }
+    if (versionChanged || revisionChanged || generationChanged) { return 'unknown' }
 
     return row.state === 'update_available' || row.state === 'current' ? row.state : 'unknown'
   }
@@ -48,7 +59,7 @@ export function providerUpdateVerdict(identifier: string, updatesData: SkillHubU
  * the check has answered for it, and a skill at its latest version must not read "Review
  * update" for that window. Uninstall is never withheld.
  */
-function providerInstall(skill: SkillInfo, verdict: ProviderUpdateVerdict, updatesData: SkillHubUpdatesResponse | undefined): { management: CatalogManagedInstallation; updateAvailable: boolean } {
+function providerInstall(skill: SkillInfo, verdict: ProviderUpdateVerdict, updatesData: CheckedUpdates | undefined): { management: CatalogManagedInstallation; updateAvailable: boolean } {
   const management = skill as CatalogManagedInstallation
 
   if (verdict === 'update_available') {
@@ -61,7 +72,7 @@ function providerInstall(skill: SkillInfo, verdict: ProviderUpdateVerdict, updat
   return { management: { ...management, actions: (management.actions ?? []).filter(action => action !== 'update') }, updateAvailable: false }
 }
 
-export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesResponse | undefined, officialData: { skills: OfficialSkillInfo[] } | undefined, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[], managedCheckFailed = false) {
+export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesResponse | undefined, officialData: { skills: OfficialSkillInfo[] } | undefined, updatesData: CheckedUpdates | undefined, sources: CatalogSource[], managedCheckFailed = false) {
   const registeredSources = new Set(sources.map(source => source.id))
   const managedUpdates = managedCheckFailed ? undefined : updatesData
 

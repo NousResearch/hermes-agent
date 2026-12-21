@@ -6,7 +6,7 @@ export const frCatalog = {
     review: (action: string) => `Vérifier ${action}`,
     confirm: (action: string) => `Confirmer ${action}`,
     actions: { install: 'l’installation', update: 'la mise à jour', uninstall: 'la désinstallation' },
-    managed: 'Installé depuis cette source. Vous pouvez le modifier localement. Si vous avez des modifications locales, une mise à jour ou une suppression demande d’abord confirmation.',
+    managed: 'Installé depuis cette source. Les mises à jour et la suppression sont d’abord examinées ; la source décide du traitement des modifications locales.',
     loading: 'Chargement de la source…',
     empty: 'Cette source ne contient aucune compétence correspondante.',
     signIn: 'Connectez-vous via le plugin fournisseur pour parcourir cette source.',
@@ -17,6 +17,8 @@ export const frCatalog = {
     recover: 'Récupérer l’opération d’origine',
     setup: 'Instructions de configuration uniquement. La confirmation n’exécute pas ces instructions.',
     more: (source: string) => `Charger plus : ${source}`,
+    scanVerdict: 'Verdict de l’analyse',
+    verdicts: { safe: 'sûr', caution: 'prudence', dangerous: 'dangereux', unknown: 'inconnu' },
     preview: 'Aperçu de la compétence',
     status: {
       not_installed: 'Non installée', installed: 'Installée', removed: 'Supprimée hors de cette source',

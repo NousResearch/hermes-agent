@@ -127,6 +127,8 @@ class SshWorkspaceFs:
         return fallback
 
     def list_dir(self, path: str, hidden_names: set[str] | frozenset[str]) -> dict[str, Any]:
+        """Entries of *path*. One reached through a symlink (itself, or a linked directory above it) also
+        carries ``resolvedPath``, where it really is, for the caller to vet."""
         target = self.normalize(path)
         quoted = shlex.quote(target)
         command = f"""
@@ -134,30 +136,44 @@ p={quoted}
 if [ ! -e "$p" ] && [ ! -L "$p" ]; then printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; fi
 if [ ! -d "$p" ]; then printf '__HERMES_FS_ERROR__:ENOTDIR\\n'; exit 45; fi
 if [ ! -r "$p" ]; then printf '__HERMES_FS_ERROR__:EACCES\\n'; exit 46; fi
+real=$(cd -P -- "$p" 2>/dev/null && pwd -P && printf x) && real=${{real%?x}} &&
+  printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$real" | base64 | tr -d '\\r\\n')"
 for child in "$p"/* "$p"/.[!.]* "$p"/..?*; do
   [ -e "$child" ] || [ -L "$child" ] || continue
   name=${{child##*/}}
   name64=$(printf '%s' "$name" | base64 | tr -d '\\r\\n')
   path64=$(printf '%s' "$child" | base64 | tr -d '\\r\\n')
   if [ -d "$child" ]; then kind=d; else kind=f; fi
-  printf '%s\\t%s\\t%s\\n' "$name64" "$path64" "$kind"
+  link64=
+  if [ -L "$child" ]; then
+    link64=$( (realpath "$child" 2>/dev/null || readlink -f "$child" 2>/dev/null) | base64 | tr -d '\\r\\n')
+  fi
+  printf '%s\\t%s\\t%s\\t%s\\n' "$name64" "$path64" "$kind" "$link64"
 done
 """
         result = self._execute(command)
         if result.get("returncode") != 0:
             return {"entries": [], "error": self._error_code(result.get("output", ""), "read-error")}
 
-        entries = []
+        entries, real_dir = [], target
         try:
             for line in result.get("output", "").splitlines():
                 if not line.strip():
                     continue
-                name64, path64, kind = line.split("\t", 2)
+                if line.startswith("__HERMES_FS_TARGET__:"):
+                    real_dir = base64.b64decode(line.split(":", 1)[1], validate=True).decode("utf-8", errors="replace")
+                    continue
+                name64, path64, kind, *link64 = line.split("\t")
                 name = base64.b64decode(name64, validate=True).decode("utf-8", errors="replace")
                 child_path = base64.b64decode(path64, validate=True).decode("utf-8", errors="replace")
                 if name in hidden_names:
                     continue
-                entries.append({"name": name, "path": child_path, "isDirectory": kind == "d"})
+                entry = {"name": name, "path": child_path, "isDirectory": kind == "d"}
+                linked = base64.b64decode("".join(link64), validate=True).decode("utf-8", errors="replace")
+                resolved = linked.removesuffix("\n") or posixpath.join(real_dir, name)
+                if resolved != child_path:
+                    entry["resolvedPath"] = resolved
+                entries.append(entry)
         except (ValueError, UnicodeError, binascii.Error) as exc:
             raise SshWorkspaceFsError("EIO", "SSH filesystem returned an invalid directory listing") from exc
 

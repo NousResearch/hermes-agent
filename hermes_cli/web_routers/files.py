@@ -1325,7 +1325,8 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
         except Exception as exc:
             _raise_fs_backend_error(exc)
         # Entry paths are the SSH host's own: hide its credential stores as the local scan does.
-        listing["entries"] = [e for e in listing["entries"] if not _is_sensitive_path(PurePosixPath(e["path"]))]
+        listing["entries"] = [e for e in listing["entries"] if not any(
+            _is_sensitive_path(PurePosixPath(p)) for p in (e["path"], e.pop("resolvedPath", e["path"])))]
         return listing
     target = _agent_fs_path(path, profile_home=_fs_profile_home(profile))
     await asyncio.to_thread(_hosted_fs_read_guard, target, request)

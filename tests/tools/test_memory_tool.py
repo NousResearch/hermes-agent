@@ -160,6 +160,28 @@ def test_single_pending_patch_defers_budget_and_keeps_lookup_evidence(store):
     assert store._entries_for("memory") == ["milk hot"]
 
 
+@pytest.mark.parametrize("route", ["add", "patch", "replace", "batch"])
+def test_memory_newline_equivalents_match_reopened_budget(store, route):
+    text = "tea\nhot"
+    assert store.add("memory", text)["success"]
+    if route != "add":
+        assert store.add("memory", "old")["success"]
+    store.memory_char_limit = len(text)
+    if route == "batch":
+        ops = [{"action": "patch", "old_text": "old", "content": "tea\rhot"}]
+        assert store.resolve_batch_entries("memory", ops)["success"]
+        result = store.apply_batch("memory", ops)
+    elif route == "add":
+        result = store.add("memory", "tea\r\nhot")
+    else:
+        result = getattr(store, route)("memory", "old", "tea\r\nhot")
+    assert result["success"] and result["entry_count"] == 1
+    fresh = MemoryStore()
+    fresh.load_from_disk()
+    assert store._entries_for("memory") == fresh._entries_for("memory") == [text]
+    assert store.committed_version("memory") == fresh.committed_version("memory")
+
+
 @pytest.mark.parametrize("route", ["patch", "replace", "batch"])
 def test_edit_to_existing_fact_matches_reload(store, route):
     # Seed fits exactly; the longer edit fits only if the duplicate is removed first.

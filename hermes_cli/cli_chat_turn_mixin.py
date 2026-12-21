@@ -304,7 +304,13 @@ class CLIChatTurnMixin:
                 self._prompt_start_time = time.time()
                 self._prompt_duration = 0.0
                 # Daemon: closing the terminal tab (SIGHUP) must not be kept alive by it.
-                agent_thread = threading.Thread(target=self._chat_run_agent, args=(turn, message), daemon=True)
+                def _run_agent():
+                    try:
+                        self._chat_run_agent(turn, message)
+                    finally:  # wake the monitor: the reply's last line prints now, not at its next poll
+                        self._interrupt_queue.put(None)
+
+                agent_thread = threading.Thread(target=_run_agent, daemon=True)
                 agent_thread.start()
                 interrupt_msg = self._chat_monitor_agent_thread(turn, agent_thread)
                 self._chat_settle_turn(turn)
@@ -661,6 +667,7 @@ class CLIChatTurnMixin:
                 self._invalidate(min_interval=0.15)
                 continue
             if not interrupt_msg:
+                agent_thread.join(timeout=0.05)  # None = the agent thread's wake as it ends
                 continue
             # With a clarify question active, Enter routes to the clarify queue; anything
             # landing here is a race — don't interrupt, park it as the next turn.

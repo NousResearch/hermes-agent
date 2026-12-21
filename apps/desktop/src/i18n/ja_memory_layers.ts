@@ -28,5 +28,37 @@ export const jaMemoryLayers: MemoryLayersTranslations = {
   off: 'オフ',
   onlyFile: file => `${file} のみ`,
   builtinDesc:
-    'MEMORY.md と USER.md は外部プロバイダーとは別の Hermes 自身のメモリです。どちらも既定でセッションに読み込まれ、設定 › メモリとコンテキストのメモリとユーザープロファイルの切り替えでそれぞれオフにできます。プロバイダーはこのレイヤーに追加されるもので、置き換えることはありません。'
+    'MEMORY.md と USER.md は外部プロバイダーとは別の Hermes 自身のメモリです。どちらも既定でセッションに読み込まれ、設定 › メモリとコンテキストのメモリとユーザープロファイルの切り替えでそれぞれオフにできます。プロバイダーはこのレイヤーに追加されるもので、置き換えることはありません。',
+  details: {
+    title: '記憶された詳細',
+    desc: n => `Journey に保存された ${n} 件の詳細を検索：プロフィール情報、環境メモ、日付未確認のエントリ。`,
+    descEmpty: 'Hermes があなたと環境について保存した内容を検索します（Journey と同じエントリ）。',
+    open: '検索',
+    dialogTitle: '記憶された詳細',
+    dialogDesc: 'このプロフィールのプロフィール情報（USER.md）と環境メモ（MEMORY.md）。検索はプレビューだけでなく各エントリの全文を対象にします。',
+    searchPlaceholder: '記憶された詳細を検索',
+    filters: {
+      all: 'すべて',
+      profile: 'プロフィール情報',
+      environment: '環境メモ',
+      unverified: '日付未確認',
+    },
+    loading: '記憶された詳細を読み込み中…',
+    loadFailed: '記憶された詳細を読み込めませんでした。',
+    retry: '再試行',
+    empty: 'このプロフィールにはまだ何も保存されていません。',
+    noMatches: '一致するエントリはありません。',
+    clearSearch: '検索とフィルターをクリア',
+    matchFurther: '本文の後半に一致：',
+    sourceLabel: { profile: 'プロフィール情報', memory: '環境メモ' },
+    dateUnverified: '日付未確認',
+    dateUnverifiedDesc: 'この日付はメモリファイルの最終保存日時であり、Hermes がこのエントリを学習した日時ではありません。',
+    dateUnknown: '日付不明',
+    savedOn: date => `ファイル保存日 ${date}`,
+    back: '結果に戻る',
+    edit: '編集',
+    cancel: 'キャンセル',
+    save: '保存',
+    saving: '保存中…',
+  }
 }

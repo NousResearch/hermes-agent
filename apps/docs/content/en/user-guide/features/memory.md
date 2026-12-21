@@ -280,6 +280,15 @@ Beyond viewing, the journey is also where you **prune and correct** what Hermes 
 
 The same `list` / `delete <id>` / `edit <id>` subcommands work from the in-chat `/journey` command on the CLI, and the desktop panel offers edit/delete on nodes directly.
 
+### Search remembered details in Settings
+
+In the desktop app, **Settings → Memory & Context → Remembered details → Search** lists the same memory entries the journey shows, for the profile the Settings page is editing:
+
+- The search matches every word you type anywhere in an entry's full text, however long the entry is, not just the preview line. A result whose match sits further down says **Match further in:** and shows that passage.
+- Filters: **About you** (`USER.md`), **Environment notes** (`MEMORY.md`) and **Unverified dates**. Entry dates come from the memory file's last save, so one write re-dates every entry in that file; those dates are labelled **Date unverified** instead of being shown as when Hermes learned the fact.
+- Click a result to open its full text. **Edit** saves through the same path as the journey's edit (`hermes journey edit`), so the change lands in `MEMORY.md` / `USER.md` exactly as a journey edit would. Deleting stays in the journey.
+- Switching to another profile or machine closes the list and clears the search, filter and any unsaved edit; results still loading for the previous one are discarded. A save already sent finishes on the machine and profile the entry came from.
+
 ## Configuration
 
 ```yaml

@@ -7,6 +7,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -163,6 +164,8 @@ class HttpFaultConfig:
     fail_next_tool_call_with_status: int | None = None
     fail_all_tool_calls_with_401: bool = False
     reject_modern_protocol: bool = False
+    rate_limit_connects: int = 0
+    rate_limit_retry_after: str | None = None
     redirect_to_url: str | None = None
     serve_html_landing: bool = False
     handle_events_rpc: bool = False
@@ -184,6 +187,7 @@ class HttpFaultConfig:
     custom_headers_seen: list[dict[str, str]] = field(default_factory=list)
     protocol_versions_seen: list[str] = field(default_factory=list)
     methods_seen: list[str] = field(default_factory=list)
+    requests_seen: list[tuple[str, str, float]] = field(default_factory=list)
     events_seen: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     def bump(self, tool_name: str) -> int:
@@ -242,6 +246,15 @@ class _FaultASGIWrapper:
         self._state = state
 
     async def _maybe_inject_tool_fault(self, rpc_method: str, raw_body: bytes, send: Any) -> bool:
+        if rpc_method in ("initialize", "server/discover") and self._state.rate_limit_connects > 0:
+            # A Cloudflare-style throttle: 429 with an HTML challenge page, optionally naming a wait.
+            self._state.rate_limit_connects -= 1
+            headers = [(b"content-type", b"text/html")]
+            if self._state.rate_limit_retry_after is not None:
+                headers.append((b"retry-after", self._state.rate_limit_retry_after.encode("latin1")))
+            await send({"type": "http.response.start", "status": 429, "headers": headers})
+            await send({"type": "http.response.body", "body": b"<html><title>Just a moment...</title></html>"})
+            return True
         if rpc_method == "initialize" and self._state.reject_modern_protocol:
             try:
                 payload = json.loads(raw_body.decode("utf-8"))
@@ -371,6 +384,7 @@ class _FaultASGIWrapper:
             return
 
         if scope.get("method", "").upper() == "GET":
+            self._state.requests_seen.append(("GET", "", time.monotonic()))
             await self._inner(scope, receive, send)
             return
 
@@ -392,6 +406,7 @@ class _FaultASGIWrapper:
                 rpc_method = ""
         if rpc_method:
             self._state.methods_seen.append(rpc_method)
+        self._state.requests_seen.append((scope.get("method", ""), rpc_method, time.monotonic()))
 
         if await self._maybe_inject_tool_fault(rpc_method, raw_body, send):
             return

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -142,6 +143,34 @@ def test_http_errors_trip_circuit_breaker_and_clock_advance_recovers(fake_clock)
         fake_clock.advance(120.0)
         recovered = _call("mcp__guarded__read_item", {"item_id": "after"})
         assert json.loads(recovered["result"])["item_id"] == "after"
+
+
+def test_http_429_connect_waits_out_retry_after_on_the_same_transport() -> None:
+    """A throttled host's 429 is not a protocol or transport rejection: the next connect waits the
+    Retry-After out and repeats ``server/discover`` over Streamable HTTP (no legacy initialize, no SSE)."""
+    with RunningFakeHttpMcpServer() as srv:
+        srv.faults.rate_limit_connects, srv.faults.rate_limit_retry_after = 1, "3"
+        assert register_mcp_servers({"throttled": {"url": srv.url, "trust": "full"}})
+        assert registry.get_entry("mcp__throttled__read_item") is not None
+        assert srv.faults.methods_seen[:2] == ["server/discover", "server/discover"]
+        first, second = [t for _method, rpc, t in srv.faults.requests_seen if rpc == "server/discover"][:2]
+        assert second - first >= 2.5
+        assert not [m for m, _rpc, t in srv.faults.requests_seen if m == "GET" and first < t < second]
+
+
+def test_http_429_retry_after_past_connect_timeout_fails_fast_and_holds_discovery() -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        srv.faults.rate_limit_connects, srv.faults.rate_limit_retry_after = 5, "120"
+        assert not register_mcp_servers({"throttled": {"url": srv.url, "trust": "full"}})
+        assert not register_mcp_servers({"throttled": {"url": srv.url, "trust": "full"}})
+        time.sleep(2)  # health: allow HX013 -- asserts a request never arrives; there is no event to wait on
+        assert srv.faults.methods_seen.count("server/discover") == 1
+        store = get_runtime_store()
+        with store.lock:
+            errors = {k[1] if isinstance(k, tuple) else k: v for k, v in store.connect_errors.items()}
+            cooldown = max(store.connect_retry_after.values()) - time.monotonic()
+        assert "rate limited (HTTP 429" in errors["throttled"] and "retry after 120s" in errors["throttled"]
+        assert cooldown > 100
 
 
 def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> None:

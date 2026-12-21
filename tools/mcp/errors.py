@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shlex
+import time
 from pathlib import Path
 from dataclasses import dataclass
 from dataclasses import replace as _dc_replace
@@ -25,6 +26,7 @@ from hermes_platform.resolver.base import Effort
 from hermes_platform.resolver.core import CheckState
 from typing import Any, List, Optional
 from urllib.parse import urlparse
+from agent.retry_utils import parse_retry_after_seconds
 from tools.mcp.models import _exc_str, _sanitize_error
 
 logger = logging.getLogger("tools.mcp.client")
@@ -156,6 +158,16 @@ class McpCredentialsRejectedError(ConnectionError):
         self.status = status
 
 
+class McpRateLimitedError(ConnectionError):
+    """An HTTP MCP server answered a connect with 429. A throttled host says nothing about protocol or
+    transport support, so no fallback runs; ``retry_after`` (seconds, None when the server named none)
+    is the wait its ``Retry-After`` header asked for."""
+
+    def __init__(self, message: str, retry_after: Optional[float]):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 # Streamable-HTTP rejection statuses an SSE-only server (or its load balancer) produces for the
 # chunked ``initialize`` POST: Bad Request, Method Not Allowed, Not Acceptable, Length Required.
 _STREAMABLE_REJECT_STATUSES = (400, 405, 406, 411)
@@ -215,7 +227,9 @@ def _make_http_rejection_recorder(sink: dict):
     parse as a JSON-RPC error into the opaque ``-32603 Server returned an error response`` — the
     status and the server's own words (e.g. ``400 {"code":-32020,"message":"Unsupported
     MCP-Protocol-Version"}``) never reach the exception, so this is the only place they can be
-    observed. SSE bodies are never read (a stream would block the hook).
+    observed. SSE bodies are never read (a stream would block the hook). A 429 also stores ``retry_at``,
+    the monotonic deadline its ``Retry-After`` header names (None when absent), so the reconnect loop
+    waits the server out instead of hammering a rate-limited host.
 
     Every response to a ``tools/call`` POST also lands in the sending handler's :data:`_TOOL_CALL_STATUSES`
     under the request's JSON-RPC id: a folded 401 is the only sign that call needs sign-in. The last leg
@@ -236,9 +250,11 @@ def _make_http_rejection_recorder(sink: dict):
             except Exception:
                 body = ""
         from agent.redact import redact_sensitive_text
+        retry_after = parse_retry_after_seconds(response.headers) if response.status_code == 429 else None
         sink.update(status=response.status_code, method=response.request.method,
                     url=_shown_url(str(response.request.url)),
-                    body=redact_sensitive_text(body[:_HTTP_REJECTION_BODY_CHARS], redact_url_credentials=True))
+                    body=redact_sensitive_text(body[:_HTTP_REJECTION_BODY_CHARS], redact_url_credentials=True),
+                    retry_at=None if retry_after is None else time.monotonic() + retry_after)
 
     return _record
 
@@ -270,6 +286,14 @@ def _credentials_rejected_error(server_name: str, rejection: dict) -> Optional[M
         f"MCP server '{server_name}': credentials rejected (HTTP {status} from {method} {url}"
         f"{': ' + body if body else ''}); update the Authorization header or token for this server in "
         "config.yaml or .env, then run /reload mcp", status=status)
+
+
+def _rate_limited_error(server_name: str, rejection: dict, wait: Optional[float]) -> McpRateLimitedError:
+    """The error for a 429 the recorder saw on a connect; ``wait`` is what is left of its ``Retry-After``."""
+    method, url, body = rejection["method"], rejection["url"], rejection["body"]
+    return McpRateLimitedError(
+        f"MCP server '{server_name}': rate limited (HTTP 429 from {method} {url}{': ' + body if body else ''})"
+        + (f"; the server asks to retry after {wait:.0f}s" if wait is not None else ""), retry_after=wait)
 
 
 def _unwrap_exception_group(exc: BaseException) -> BaseException:

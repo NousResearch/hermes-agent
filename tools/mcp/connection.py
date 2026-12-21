@@ -12,7 +12,7 @@ import os
 import threading
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 import psutil
@@ -104,6 +104,7 @@ def _ping_error_rules_out_fallback(exc: BaseException, ping_statuses: dict) -> b
 class _RetryBudget:
     initial_retries: int = 0
     backoff: float = 1.0
+    started: float = field(default_factory=time.monotonic)
 
 
 def _header_auth_park_key(identity: Optional[str], config: dict) -> str:
@@ -582,6 +583,8 @@ class MCPServerTask:
                     self.name,
                 )
                 continue
+            if not await self._wait_out_rate_limit():
+                return True
             self._oauth_suppressed_for_revival = outcome == "self-probe"
             self._parked_probe_failures += 1
             self._park_quiet = False
@@ -786,13 +789,33 @@ class MCPServerTask:
         if await self._park(revival_reason, quiet=quiet):
             return False
         budget.initial_retries, self._reconnect_retries = _models._MAX_INITIAL_CONNECT_RETRIES, 0
-        budget.backoff = 1.0
+        budget.backoff, budget.started = 1.0, time.monotonic()
         self._error = None
         self._ready.clear()
         return True
 
+    async def _wait_out_rate_limit(self) -> bool:
+        """Sleep through what is left of the last 429's ``Retry-After`` (capped at the parked self-probe
+        interval). A reconnect signal (a discovery pass, a first-use connect) does not cut it short: the
+        server asked every client to hold off. False when shutdown interrupts the wait."""
+        wait = min(self._rate_limit_wait() or 0.0, _models._PARKED_RETRY_INTERVAL)
+        if wait <= 0:
+            return True
+        logger.info("MCP server '%s': rate limited (HTTP 429), waiting %.0fs as its Retry-After asks before "
+                    "reconnecting", self.name, wait)
+        deadline = time.monotonic() + wait
+        while (left := deadline - time.monotonic()) > 0:
+            if await self._wait_for_reconnect_or_shutdown(timeout=left) == "shutdown":
+                return False
+        return True
+
     async def _backoff_sleep(self, budget: _RetryBudget) -> None:
-        outcome = await self._wait_for_reconnect_or_shutdown(timeout=_jittered(budget.backoff))
+        delay = _jittered(budget.backoff)
+        if (self._rate_limit_wait() or 0.0) > delay:
+            await self._wait_out_rate_limit()
+            budget.backoff = min(budget.backoff * 2, _models._MAX_BACKOFF_SECONDS)
+            return
+        outcome = await self._wait_for_reconnect_or_shutdown(timeout=delay)
         if outcome == "reconnect":
             budget.backoff = 1.0
         elif outcome == "self-probe":
@@ -865,6 +888,15 @@ class MCPServerTask:
             self._arm_auth_park(root)
             self._arm_header_auth_park(root)
             return await self._park_initial_failure(exc, "after permanent initial failure", budget)
+        wait = self._rate_limit_wait()
+        connect_timeout = float((self._config or {}).get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
+        if wait is not None and wait > connect_timeout - (time.monotonic() - budget.started):
+            self._log_park(
+                "MCP server '%s' is rate limited and asks to wait %.0fs, past its %.0fs connect timeout; parking "
+                "(state: connecting → parked): %s",
+                self.name, wait, connect_timeout, root,
+            )
+            return await self._park_initial_failure(exc, "after a rate-limited initial connection", budget)
         budget.initial_retries += 1
         if budget.initial_retries > _models._MAX_INITIAL_CONNECT_RETRIES:
             if self._single_instance and not self._is_http():
@@ -1049,7 +1081,7 @@ class MCPServerTask:
         try:
             return await call("discover")
         except Exception as exc:
-            if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded():
+            if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded() or self._rate_limited():
                 raise
             logger.info("MCP server '%s': server/discover rejected (%s) under protocol=%s — falling back to legacy initialize", self.name, exc, mode)
             try:
@@ -1205,6 +1237,15 @@ class MCPServerTask:
             and self._http_rejection.get("status") in (401, 403)
         )
 
+    def _rate_limited(self) -> bool:
+        """The last HTTP rejection was a 429: the host is throttling, not refusing the protocol or transport."""
+        return self._http_rejection.get("status") == 429
+
+    def _rate_limit_wait(self) -> Optional[float]:
+        """Seconds left on the last 429's ``Retry-After``; None when no rate limit named a wait."""
+        retry_at = self._http_rejection.get("retry_at") if self._rate_limited() else None
+        return None if retry_at is None else max(0.0, retry_at - time.monotonic())
+
     def _credentials_rejection(self, handshake_before) -> Optional[McpCredentialsRejectedError]:
         if not self._credentials_rejection_recorded() or self.initialize_result is not handshake_before:
             return None
@@ -1312,6 +1353,8 @@ class MCPServerTask:
             if rejected is not None:
                 raise rejected from exc
             http_detail = _describe_http_failure(exc, self._http_rejection)
+            if self._rate_limited() and self.initialize_result is handshake_before:
+                raise _errors._rate_limited_error(self.name, self._http_rejection, self._rate_limit_wait()) from exc
             if self._ever_connected or common[-1] or not _is_streamable_http_rejection(exc):
                 if http_detail != str(_unwrap_exception_group(exc)):
                     raise ConnectionError(f"MCP server '{self.name}': Streamable HTTP connect failed ({http_detail})") from exc

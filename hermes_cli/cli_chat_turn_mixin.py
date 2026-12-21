@@ -308,7 +308,7 @@ class CLIChatTurnMixin:
                     try:
                         self._chat_run_agent(turn, message)
                     finally:  # wake the monitor: the reply's last line prints now, not at its next poll
-                        self._interrupt_queue.put(None)
+                        self._interrupt_queue.put(None)  # ty: ignore[missing-attribute]
 
                 agent_thread = threading.Thread(target=_run_agent, daemon=True)
                 agent_thread.start()

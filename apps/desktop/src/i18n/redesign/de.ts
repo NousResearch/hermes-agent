@@ -945,7 +945,8 @@ export const deRedesign: RedesignOverlay = {
     cwdStagedMessage: 'Starten Sie das Desktop-Backend neu, um cwd-Änderungen auf diesen aktiven Chat anzuwenden.',
     sessionExported: 'Chat exportiert',
     sessionExportFailed: 'Chat konnte nicht exportiert werden',
-    sessionOpenFailed: 'Dieser Chat konnte nicht geöffnet werden'
+    sessionOpenFailed: 'Dieser Chat konnte nicht geöffnet werden',
+    sessionReconnectFailed: 'Dieser Chat konnte nicht neu verbunden werden'
   },
   tips: {
     items: {

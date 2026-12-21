@@ -115,6 +115,22 @@ class ReservationVerbs:
                 status='unverified', check_window_expired=rows.now() >= float(hold['check_deadline_at']),
             )
 
+    def record_hold_stop(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId,
+                         generation: ExecutionGeneration) -> bool:
+        state = authority_state(self._backend, self._backend.scope)
+        with state.transaction() as staged:
+            authority = staged.authority
+            state.require_epoch(authority, epoch)
+            worker = authority['workers'].get(rows._bound_id(execution_id))
+            hold = None if worker is None else worker.get('detached_hold')
+            admission = None if hold is None else authority['admissions'].get(hold['admission_id'])
+            if (admission is None or admission['status'] != 'unknown' or admission['owner_epoch'] != epoch
+                    or type(generation) is not int or hold['generation'] != generation
+                    or admission['generation'] != worker['generation'] or worker['status'] not in ('unknown', 'terminal')):
+                return False
+            hold['stop_generation'] = generation
+            return True
+
     def reserve_for_admission(self, *, epoch: AuthorityEpoch, admission_id: Any, principal_id: str, profile_id: str, pid: int, birth: float, secret: str,
                               owner: OwnerRule | None, worker_subject: str | None = None,
                               detach_socket: str | None = None) -> AdmissionWorkerScope:
@@ -156,7 +172,8 @@ class ReservationVerbs:
             return AdmissionWorkerScope(**scope, epoch=epoch)
 
     def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: Any, execution_id: WorkerExecutionId,
-                         generation: ExecutionGeneration, require_exit: bool = False) -> None:
+                         generation: ExecutionGeneration, require_exit: bool = False,
+                         stop_generation: ExecutionGeneration | None = None) -> None:
         state = authority_state(self._backend, self._backend.scope)
         with state.transaction() as staged:
             authority = staged.authority

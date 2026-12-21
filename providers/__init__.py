@@ -50,6 +50,7 @@ from typing import Any
 
 from hermes_cli.plugins import get_bundled_plugins_dir
 from providers.base import ProviderProfile
+from providers.model import ApiEndpoint, ExternalProcess, ModelProvider
 
 logger = logging.getLogger(__name__)
 

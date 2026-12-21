@@ -203,7 +203,7 @@ class WorkerSessionVerbs(Protocol):
         ...
 
     def append_transcript(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, messages: Sequence[WorkerMessage], **options: Unpack[TranscriptAppendOptions]) -> WorkerAppendResult:
-        """``transcript.append`` with ``{"messages"[, "turn_lease_holder"]}``: at most 1000 dicts within :data:`persistence.workers.vocabulary.WORKER_MESSAGE_FIELDS` with role user, assistant, system or tool (``invalid_params``); a ``_row_id`` outside this transcript is ``permission_denied``; then the transcript append with its write guards (``TurnLeaseLost``, ``CompressionInProgress``, ``CompressionClosed``). Backend lease reclaim: a stale compression lock or turn lease whose holder process is dead is deleted inside the append guard."""
+        """``transcript.append`` with ``{"messages"[, "turn_lease_holder"]}``: dicts within :data:`persistence.workers.vocabulary.WORKER_MESSAGE_FIELDS` with role user, assistant, system or tool (``invalid_params``); a ``_row_id`` outside this transcript is ``permission_denied``; then the transcript append with its write guards (``TurnLeaseLost``, ``CompressionInProgress``, ``CompressionClosed``). Backend lease reclaim: a stale compression lock or turn lease whose holder process is dead is deleted inside the append guard."""
         ...
 
     def record_tool_dispatch(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, tool_call_id: str, tool_name: str) -> WorkerToolDispatch:

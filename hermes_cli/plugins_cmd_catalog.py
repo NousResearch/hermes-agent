@@ -685,10 +685,16 @@ def repin_catalog_plugin(
     the stale directory.
 
     A pin that widens the plugin (new tools, hooks, Python deps, host capabilities or a Desktop half)
-    is a new grant. ``consent_cb(delta) -> bool`` decides before publication; absent or declined raises
-    :class:`RepinConsentRequired` with the installed tree untouched. The gate runs on the update
-    transaction's own staged clone, so the pin is cloned once (sparse for a monorepo subdirectory).
-    A pin that may be older than the install (:func:`stale_catalog_pin`) is refused.
+    is a new grant unless the install is an already-active ``tier: official`` entry (disabled or
+    inactive official installs, like non-official tiers, still require consent).
+    ``consent_cb(delta) -> bool`` decides before publication; absent or declined raises
+    :class:`RepinConsentRequired` with the installed tree untouched. Only active ``tier: official``
+    catalog installs (tier checked against the resolved catalog entry, never a repo file or cached
+    install tier; active state via :func:`pm.workspace.staged_plugin_active`) skip that widening
+    prompt and new Python-dependency consent, while keeping ``dangerous`` scan blocking, the kill
+    list, ``requires_hermes``, :func:`stale_catalog_pin`, inactive-to-``model-provider`` activation
+    checks, and the separate host-capability grant store. The gate runs on the update transaction's
+    own staged clone, so the pin is cloned once (sparse for a monorepo subdirectory).
     """
     from hermes_cli.plugins_cmd import (
         PluginOperationError,
@@ -696,6 +702,7 @@ def repin_catalog_plugin(
         _read_install_metadata,
         _read_manifest,
     )
+    from pm.workspace import staged_plugin_active
 
     catalog_name = str(sidecar["catalog_name"])
     entry = get_live_catalog_entry(catalog_name)
@@ -718,6 +725,16 @@ def repin_catalog_plugin(
             f"{str(sidecar.get('sha') or '')[:8] or 'its installed version'}; the update is available after "
             f"you update Hermes (`{recommended_update_command()}`).", failure_class="incompatible")
 
+    def _is_installed_active() -> bool:
+        try:
+            resolved = target.resolve()
+            return staged_plugin_active(resolved, resolved)
+        except PluginOperationError:
+            raise
+        except Exception as exc:  # health: allow BLE001 -- mirrors update_plugin's boundary before staging
+            raise PluginOperationError(f"Plugin '{target.name}' update was not published: {exc}") from exc
+
+    official_active = entry.tier == "official" and _is_installed_active()
     local, modified = _local_changes(target)
     old_sha8 = str(sidecar.get("sha") or "old")[:8]
     installed_surface = plugin_surface(_read_manifest(target), target)
@@ -728,9 +745,13 @@ def repin_catalog_plugin(
     def _consent_gate(manifest: dict, tree: Path) -> None:
         # Runs on update_plugin's one staged clone, before scan and publication: a declined widening
         # leaves the live tree untouched and writes no backup, without cloning the pin a second time.
-        delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
-        if delta and not (consent_cb is not None and consent_cb(delta)):
-            raise RepinConsentRequired(catalog_name, entry.sha, delta)
+        # Active official catalog pins are Nous-maintained and reviewed in hermes-agent, so widening
+        # skips the prompt while tracked local-file backup still runs; recheck installed activity so
+        # a concurrent disable during clone (like disabled or inactive installs) still requires consent.
+        if not (official_active and _is_installed_active()):
+            delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
+            if delta and not (consent_cb is not None and consent_cb(delta)):
+                raise RepinConsentRequired(catalog_name, entry.sha, delta)
         _stash_local_files(target, modified, backup)
 
     from hermes_cli.plugins_transaction import update_plugin
@@ -743,6 +764,7 @@ def repin_catalog_plugin(
         carry_user_files=lambda staged: _carry_user_files(target, staged, local),
         surface_gate=_consent_gate,
         scan_notes=scan_notes,
+        assume_deps_consent=official_active,
     )
     matches = []
     for installed_name, row in _read_install_metadata().items():
@@ -1056,16 +1078,17 @@ def catalog_versions() -> dict[str, str]:
         return {}
 
 
-def catalog_rows_maps() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
-    """The pins/versions/titles maps from ONE live-catalog resolution. Listing callers (``_plugin_rows``)
-    need all three; taking them via :func:`catalog_pins`/:func:`catalog_versions`/:func:`catalog_titles`
-    would pay the whole ``load_catalog_live()`` pass — git probe, ~300 catalog YAMLs, prefer-in-tree
-    merges — three times per inventory request (#125683). Best effort like the per-map helpers: an
-    empty triple on failure."""
+def catalog_rows_maps() -> tuple[dict[str, str], dict[str, str], dict[str, str], set[str]]:
+    """Resolve pins, versions, titles and this runtime's defaults in one catalog pass.
+
+    Defaults are already tier- and version-checked by the catalog loader. On a lookup
+    failure leave discovery unfiltered, just as we omit update badges.
+    """
     try:
         entries = load_catalog_live()
     except Exception:
-        return {}, {}, {}
+        return {}, {}, {}, set()
     return ({e.name: e.sha for e in entries},
             {e.name: e.version for e in entries if e.version},
-            {e.name: e.title for e in entries if e.title})
+            {e.name: e.title for e in entries if e.title},
+            {e.name for e in entries if e.default})

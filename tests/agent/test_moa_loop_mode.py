@@ -1229,22 +1229,20 @@ def test_reference_trim_weighs_each_message_once(monkeypatch):
     """Heavy trims stay O(n): no full re-estimate per dropped frame."""
     from agent import model_metadata
 
-    weighed = {"n": 0}
-    real = model_metadata.estimate_messages_tokens_rough
+    weighed = 0
+    real = model_metadata._estimate_message_tokens_cached
 
-    def counting(msgs):
-        weighed["n"] += len(msgs)
-        return real(msgs)
+    def counting(*args, **kwargs):
+        nonlocal weighed
+        weighed += 1
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(
-        model_metadata, "estimate_messages_tokens_rough", counting
-    )
+    monkeypatch.setattr(model_metadata, "_estimate_message_tokens_cached", counting)
     msgs = _advisory_view(100)
     out = _trim(list(msgs), window=3000, reserve=50, monkeypatch=monkeypatch)
     assert len(out) < len(msgs)
-    # One full-list estimate plus one single-message weigh per frame: 2n.
-    # The naive loop would weigh ~n^2/2 for a trim this deep.
-    assert weighed["n"] <= 2 * len(msgs)
+    # Count actual row visits so moving the caller cannot make this pass with zero work.
+    assert weighed == len(msgs)
 
 
 

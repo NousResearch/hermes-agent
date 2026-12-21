@@ -1,3 +1,4 @@
+from argparse import Namespace
 from io import StringIO
 from unittest.mock import patch
 
@@ -1241,3 +1242,131 @@ def test_inspect_styles_label_and_trust(monkeypatch, width):
     assert "SKILL.md (first 50 lines)" in plain and "Hello world" in plain
     assert "\x1b[1mTrust:\x1b[0m" in styled
     assert "\x1b[32mofficial\x1b[0m" in styled
+
+
+def test_install_keeps_a_skill_the_hub_does_not_own(hub_env, monkeypatch, tmp_path):
+    """The lock-file check sees only hub installs; an edited copy of a formerly bundled skill
+    (now an official optional one) sits at the install path with no lock entry. Installing
+    over it without --force must leave it intact; --force still replaces it."""
+    import hermes_cli.skills_hub as cli_hub
+    from tools.skills_hub import HubLockFile
+    from tools.skills_hub_official import OptionalSkillSource
+
+    official = tmp_path / "optional-skills" / "notes" / "note-taker"
+    official.mkdir(parents=True)
+    (official / "SKILL.md").write_text(
+        "---\nname: note-taker\ndescription: Take notes.\n---\n# upstream\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_OPTIONAL_SKILLS", str(tmp_path / "optional-skills"))
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [OptionalSkillSource()])
+    mine = tmp_path / "skills" / "notes" / "note-taker"
+    (mine / "references").mkdir(parents=True)
+    edited = "---\nname: note-taker\ndescription: My notes.\n---\n# weeks of edits\n"
+    (mine / "SKILL.md").write_text(edited, encoding="utf-8")
+    (mine / "references" / "deck.md").write_text("mine\n", encoding="utf-8")
+
+    sink = StringIO()
+    monkeypatch.setattr(cli_hub, "_console", Console(file=sink, width=300, color_system=None))
+    args = Namespace(skills_action="install", identifier="official/notes/note-taker",
+                     category="", force=False, yes=True)
+    assert cli_hub.skills_command(args) == 1
+    assert (mine / "SKILL.md").read_text(encoding="utf-8") == edited
+    assert (mine / "references" / "deck.md").read_text(encoding="utf-8") == "mine\n"
+    assert HubLockFile().get_installed("note-taker") is None
+    assert "notes/note-taker" in sink.getvalue() and "--force" in sink.getvalue()
+
+    args.force = True
+    assert cli_hub.skills_command(args) is None
+    assert "# upstream" in (mine / "SKILL.md").read_text(encoding="utf-8")
+    assert HubLockFile().get_installed("note-taker")["install_path"] == "notes/note-taker"
+
+    # Update permission follows the recorded destination, not just the name.
+    other = tmp_path / "skills" / "personal" / "note-taker"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_text(edited, encoding="utf-8")
+    assert do_install(args.identifier, category="notes", reinstall_existing=True, skip_confirm=True) is True
+    assert do_install(args.identifier, category="personal", reinstall_existing=True, skip_confirm=True) is False
+    assert (other / "SKILL.md").read_text(encoding="utf-8") == edited
+
+
+def _browse_notes(monkeypatch, name):
+    from hermes_cli import skills_hub as hub
+    from tools import skills_hub_search, skills_hub_sources
+
+    source = skills_hub_sources.BrowseShSource()
+    monkeypatch.setattr(hub, "_sources", lambda: [source])
+    monkeypatch.setattr(skills_hub_search, "create_source_router", lambda auth: [source])
+    monkeypatch.setattr(source, "_fetch_catalog", lambda: [{"slug": "notes", "name": name}])
+    monkeypatch.setattr(source, "_resolve_skill_md_url", lambda *_: "https://example.org/notes")
+    monkeypatch.setattr(skills_hub_sources, "_get_text", lambda _: "# Notes version one")
+    return Namespace(skills_action="install", identifier="browse-sh/notes", category="notes", force=False, yes=True)
+
+
+def _unmanaged_notes(hub_env, monkeypatch, name):
+    args = _browse_notes(monkeypatch, name)
+    mine = hub_env.parent / name
+    mine.mkdir(parents=True)
+    (mine / "SKILL.md").write_text("My notes")
+    return args.identifier
+
+
+def _install_error(query, surface):
+    if surface == "connector":
+        from tools.connectors.catalog import HostInstaller
+
+        with pytest.raises(RuntimeError) as exc:
+            HostInstaller().install_skill(query, force=False)
+        return str(exc.value)
+
+    from tui_gateway import server
+
+    reply = server._methods["skills.manage"](1, {"action": "install", "query": query})
+    return reply["error"]["message"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("surface", ["connector", "tui"])
+def test_install_refusal_quotes_control_characters(hub_env, monkeypatch, surface):
+    query = _unmanaged_notes(hub_env, monkeypatch, "[draft]daily\nnotes\there")
+    message = _install_error(query, surface)
+    assert "Hub does not manage" in message
+    assert r"[draft]daily\nnotes\there" in message
+    assert "--force" in message
+
+
+@pytest.mark.parametrize("surface", ["connector", "tui"])
+def test_install_refusal_keeps_long_path(hub_env, monkeypatch, surface):
+    name = "some" + "-more" * 22 + "-notes"
+    query = _unmanaged_notes(hub_env, monkeypatch, name)
+    message = _install_error(query, surface)
+    assert "Hub does not manage" in message
+    assert repr(name) in message
+    assert "--force" in message
+
+
+def test_install_resolves_catalog_name_once(hub_env, monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub import HubLockFile
+
+    args = _browse_notes(monkeypatch, "./ note-taker")
+    mine = hub_env.parent / "notes" / "note-taker"
+    (mine / "references").mkdir(parents=True)
+    (mine / "SKILL.md").write_text("My notes")
+    (mine / "references" / "mine.md").write_text("Keep me")
+    assert hub.skills_command(args) == 1
+    assert (mine / "SKILL.md").read_text() == "My notes"
+    assert (mine / "references" / "mine.md").read_text() == "Keep me"
+    assert HubLockFile().get_installed("note-taker") is None
+
+
+def test_update_uses_recorded_directory_name(hub_env, monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools import skills_hub_sources
+    from tools.skills_hub import HubLockFile
+
+    args = _browse_notes(monkeypatch, "note-taker ")
+    assert hub.skills_command(args) is None
+    entry = HubLockFile().get_installed("note-taker")
+    assert entry and entry["install_path"] == "notes/note-taker"
+    monkeypatch.setattr(skills_hub_sources, "_get_text", lambda _: "# Notes version two")
+    assert hub.skills_command(Namespace(skills_action="update", name="note-taker", force=False)) is None
+    assert (hub_env.parent / "notes/note-taker/SKILL.md").read_text() == "# Notes version two"

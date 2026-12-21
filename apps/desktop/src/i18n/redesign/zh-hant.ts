@@ -909,7 +909,8 @@ export const zhHantRedesign: RedesignOverlay = {
     cwdStagedMessage: '重新啟動桌面後端後，工作目錄變更才會套用至此作用中對話。',
     sessionExported: '對話已匯出',
     sessionExportFailed: '無法匯出對話',
-    sessionOpenFailed: '無法開啟此對話'
+    sessionOpenFailed: '無法開啟此對話',
+    sessionReconnectFailed: '無法重新連線至此對話'
   },
   tips: {
     items: {

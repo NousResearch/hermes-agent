@@ -8,12 +8,11 @@
   result file, marker hygiene all live in the orchestrator, which runs
   identically with no UI at all).
 
-  The visual is PR #75895's update hand-off screen, ported verbatim:
-  - Loader: the desktop's "Fourier Flow" curve. Math + tuning lifted from
-    apps/bootstrap-installer/src/components/loader.tsx (itself lifted from
-    apps/desktop/src/components/ui/loader.tsx 'fourier-flow'). Keep the
-    constants in sync if the desktop's curve is retuned.
-  - Layout: loader (size-20) + one title + one muted stage/elapsed line. No
+  Wing: a dithered, flapping copy of apps/desktop/src/assets/wing-engraved.png,
+  inlined so the standalone updater needs no asset server. It converges from
+  particles across the window, keeps the Loading Hermes flap, and dissolves
+  with the copy on success.
+  - Layout: wing + one title + one muted stage/elapsed line. No
     progress bar, stage list, log pane, or cancel (see #75895 for the
     arguments). Elapsed comes from the orchestrator or is omitted -- a clock
     started here would measure when this window painted, not the update.
@@ -51,6 +50,7 @@
   /* UpdateScreen: flex h-full flex-col items-center justify-center gap-4
      px-6 text-center (routes/progress.tsx) */
   .wrap {
+    position: relative;
     height: 100%;
     display: flex;
     flex-direction: column;
@@ -66,9 +66,8 @@
     to { opacity: 1; transform: translateY(0); }
   }
   .wrap { animation: hermes-fade-in 0.45s ease-out both; }
-  /* Loader size-20 (5rem); svg overflow-visible; curve path opacity .1 */
-  #loader { width: 80px; height: 80px; color: var(--foreground); }
-  #loader svg { width: 100%; height: 100%; overflow: visible; }
+  #loader { position: relative; width: 160px; height: 80px; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   #glyph {
     width: 80px;
     height: 80px;
@@ -78,6 +77,11 @@
     font-size: 44px;
     line-height: 1;
   }
+  @keyframes leave { to { opacity: 0; } }
+  @media (prefers-reduced-motion: no-preference) {
+    body[data-relaunch] { animation: leave 900ms ease-out forwards; }
+  }
+  #line { min-height: 3em; }
   /* text-lg font-semibold tracking-tight */
   h2 {
     margin: 0;
@@ -99,105 +103,179 @@
     font-size: 11px;
     color: var(--foreground);
   }
-  body.done #loader, body.error #loader, body.disconnected #loader { display: none; }
-  body.done #glyph, body.error #glyph, body.disconnected #glyph { display: flex; }
+  body.error #loader, body.disconnected #loader { display: none; }
+  body.error canvas { display: none; }
+  body.error #glyph, body.disconnected #glyph { display: flex; }
 </style>
 </head>
 <body>
-  <div class="wrap">
+  <canvas aria-hidden="true"></canvas><div class="wrap">
     <div id="loader" role="status" aria-label="Updating"></div>
-    <div id="glyph"></div>
+    <div id="glyph" aria-hidden="true"></div>
     <h2 id="title">Updating Hermes</h2>
     <p id="line">Hermes will open once done.</p>
   </div>
 <script>
-  /* ── Fourier Flow loader, ported verbatim from loader.tsx ─────────────── */
-  const TWO_PI = Math.PI * 2
+  const canvas = document.querySelector('canvas')
+  const ctx = window.CanvasRenderingContext2D && canvas.getContext('2d')
+  const image = new Image()
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+  let exitStart = 0
+  // Standalone projection of WingBreeze's rigAt/deform (downstroke-bursts.json).
+  // Both joints rotate about the same tilted axis, so their angles add.
+  const deg = Math.PI / 180
+  const ay = Math.sin(-62 * deg), az = Math.cos(-62 * deg)
+  function rotation(angle) {
+    const c = Math.cos(angle), s = Math.sin(angle), k = 1 - c
+    return [c, -s * az, s * ay, s * az, c + k * ay * ay, k * ay * az,
+            -s * ay, k * ay * az, c + k * az * az]
+  }
+  function flap(seconds) {
+    const phase = Math.PI * seconds
+    const beat = phase + 0.11 * Math.sin(phase)
+    const shoulder = -(3 + Math.sin(beat)) * deg
+    const bend = -7 * deg * Math.sin(beat - 51 * deg)
+    return { inner: rotation(shoulder), outer: rotation(shoulder + bend), twist: 3.5 * deg * Math.cos(beat) }
+  }
+  const columns = 168, rows = 72
+  const cell = 2 // One CSS pixel on the 2x canvas.
+  const wingWidth = columns * cell
+  const camera = wingWidth * 4
+  const root = wingWidth * (0.02 - 0.5)
+  const wrist = (wingWidth / 2 - root) * 0.22
+  function project(dot, rig) {
+    const dx = dot.x - root, span = clamp(dx / (wingWidth / 2 - root))
+    const angle = rig.twist * span
+    const y = dot.y * Math.cos(angle), z = dot.y * Math.sin(angle)
+    const blend = clamp((span - 0.10) / 0.24)
+    const weight = blend * blend * (3 - 2 * blend)
+    for (let i = 0; i < 9; i += 3) {
+      const a = rig.inner, b = rig.outer
+      const inner = a[i] * dx + a[i+1] * y + a[i+2] * z
+      const outer = a[i] * wrist + b[i] * (dx - wrist) + b[i+1] * y + b[i+2] * z
+      point[i / 3] = inner + (outer - inner) * weight
+    }
+    const scale = camera / (camera + point[2])
+    point[0] = (point[0] + root) * scale
+    point[1] *= scale
+  }
+  const point = [0, 0, 0]
 
-  const CURVE = {
-    durationMs: 2200,
-    particleCount: 92,
-    pulseDurationMs: 2000,
-    strokeWidth: 4.2,
-    trailSpan: 0.31,
-    point(progress, detailScale) {
-      const t = progress * TWO_PI
-      const mix = 1 + detailScale * 0.16
-      const x = 17 * Math.cos(t) + 7.5 * Math.cos(3 * t + 0.6 * mix) + 3.2 * Math.sin(5 * t - 0.4)
-      const y = 15 * Math.sin(t) + 8.2 * Math.sin(2 * t + 0.25) - 4.2 * Math.cos(4 * t - 0.5 * mix)
-
-      return { x: 50 + x, y: 50 + y }
+  // WingBreeze downstroke-bursts: release at the feather's earlier pose,
+  // then carry its velocity into the breeze with 0.3s drag.
+  function plume(x, y) {
+    const span = x / columns
+    const edge = 0.8 * span + 0.2 * (1 - y / rows)
+    if (Math.random() > 0.012 + 0.30 * edge ** 2) return null
+    const trickle = Math.random() < 0.30
+    const phase = Math.PI * (0.62 + (Math.random() - 0.5) * 0.35)
+    return {
+      release: trickle ? Math.random() * 2 : (phase - 0.11 * Math.sin(phase)) / Math.PI,
+      life: (trickle ? 1.7 : 3.5) * (0.64 + Math.random() * 0.72),
+      wind: 0.023 * (0.55 + 0.9 * Math.random()),
+      gust: 0.01 * (0.4 + 1.2 * Math.random()),
+      rise: -0.019 + 0.029 * (2 * Math.random() - 1),
+      threshold: 0.04 + 0.92 * Math.random()
     }
   }
-
-  const PATH_STEPS = 240
-  const norm = progress => ((progress % 1) + 1) % 1
-
-  function detailScaleFor(time, phaseOffset) {
-    const p = ((time + phaseOffset * CURVE.pulseDurationMs) % CURVE.pulseDurationMs) / CURVE.pulseDurationMs
-
-    return 0.52 + ((Math.sin(p * TWO_PI + 0.55) + 1) / 2) * 0.48
+  function shed(dot, time) {
+    const p = dot.plume
+    const age = (time - p.release + 2) % 2
+    const width = wingWidth / 0.42, height = width * 9 / 16
+    project(dot, flap(time - age))
+    const x = point[0], y = point[1]
+    project(dot, flap(time - age + 0.02))
+    const fling = 1.35 * 0.3 * (1 - Math.exp(-age / 0.3)) / 0.02
+    const dx = width * age * (p.wind + p.gust * age) + Math.max(0, (point[0] - x) * fling)
+    const wave = Math.sin(2 * Math.PI * ((x + dx) / (width * 0.25) - time / 2))
+    const dy = height * p.rise * age + (point[1] - y) * fling +
+      Math.min(1, age * 2.5) * (height * 0.016 * wave + cell * 0.6 * Math.sin(15 * age + dot.angle))
+    const f = clamp(Math.max(age / p.life, dx / ((width / 2 - x) * 0.4)))
+    if ((1 - f * f * (3 - 2 * f)) * clamp(age / p.life / 0.12) < p.threshold) return false
+    point[0] = x + dx
+    point[1] = y + dy
+    return true
   }
-
-  function buildPath(detailScale, steps) {
-    return Array.from({ length: steps + 1 }, (_, i) => {
-      const { x, y } = CURVE.point(i / steps, detailScale)
-
-      return `${i === 0 ? 'M' : 'L'} ${x.toFixed(2)} ${y.toFixed(2)}`
-    }).join(' ')
+  let lastPaint = -Infinity
+  let frame
+  const dots = []
+  const clamp = x => Math.max(0, Math.min(1, x))
+  function bayer(x, y) {
+    let n = 0
+    for (let bit = 0; bit < 3; bit++) {
+      n = 4 * n + 2 * (((x ^ y) >> bit) & 1) + ((y >> bit) & 1)
+    }
+    return (n + 0.5) / 64
   }
-
-  function particleFor(index, progress, detailScale) {
-    const tail = index / (CURVE.particleCount - 1)
-    const { x, y } = CURVE.point(norm(progress - tail * CURVE.trailSpan), detailScale)
-    const fade = (1 - tail) ** 0.56
-
-    return { x, y, opacity: 0.04 + fade * 0.96, radius: 0.9 + fade * 2.7 }
+  const start = performance.now()
+  function draw(now) {
+    if (!ctx || !dots.length) return
+    const still = reduced?.matches || (settled && !exitStart)
+    if (!still && !exitStart && now - lastPaint < 32) {
+      frame = requestAnimationFrame(draw)
+      return
+    }
+    lastPaint = now
+    const finish = exitStart ? clamp((now - exitStart) / 160) : 0
+    const t = (now - start) / 1000 + finish * 7.2
+    const out = exitStart ? clamp((now - exitStart) / 900) : 0
+    const w = innerWidth * 2, h = innerHeight * 2
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
+    ctx.clearRect(0, 0, w, h)
+    const box = document.getElementById('loader').getBoundingClientRect()
+    const cy = box.top + box.bottom
+    ctx.fillStyle = getComputedStyle(canvas).color
+    const time = ((exitStart || now) - start) / 1000
+    const radius = Math.hypot(w, h) * 0.49
+    const rig = still ? null : flap(time)
+    for (const dot of dots) {
+      const f = still ? 1 : clamp((t - dot.delay) / 4.8)
+      const spread = 1 - f * f * (3 - 2 * f)
+      if (rig && dot.plume && f === 1 && time > 5.4 + dot.v * 1.8) {
+        if (!shed(dot, time)) continue
+      } else if (rig) project(dot, rig)
+      const x = w / 2 + (rig ? point[0] : dot.x)
+      const y = cy + (rig ? point[1] : dot.y)
+      // Project a uniformly sampled ball, then draw it into the feathers.
+      const arc = Math.sin(f * Math.PI) * 42
+      const sx = w / 2 + dot.sx * radius
+      const sy = h / 2 + dot.sy * radius
+      // Release the tips first. Fade the copy with the last grains.
+      const age = clamp((out - dot.release) / 0.52)
+      const fade = age * age * (3 - 2 * age)
+      ctx.globalAlpha = (0.24 + 0.76 * f) * (1 - fade)
+      const px = x + (sx - x) * spread + Math.cos(dot.angle) * arc + age * (36 + 84 * dot.v)
+      const py = y + (sy - y) * spread + Math.sin(dot.angle) * arc - age * (46 + 32 * Math.sin(dot.angle))
+      ctx.fillRect(Math.round(px), Math.round(py), cell, cell)
+    }
+    if (!still && out < 1) frame = requestAnimationFrame(draw)
   }
-
-  const SVG_NS = 'http://www.w3.org/2000/svg'
-  const svg = document.createElementNS(SVG_NS, 'svg')
-  svg.setAttribute('viewBox', '0 0 100 100')
-  svg.setAttribute('fill', 'none')
-  svg.setAttribute('aria-hidden', 'true')
-  const curvePath = document.createElementNS(SVG_NS, 'path')
-  curvePath.setAttribute('opacity', '0.1')
-  curvePath.setAttribute('stroke', 'currentColor')
-  curvePath.setAttribute('stroke-linecap', 'round')
-  curvePath.setAttribute('stroke-linejoin', 'round')
-  curvePath.setAttribute('stroke-width', String(CURVE.strokeWidth))
-  svg.appendChild(curvePath)
-  const particles = Array.from({ length: CURVE.particleCount }, () => {
-    const c = document.createElementNS(SVG_NS, 'circle')
-    c.setAttribute('fill', 'currentColor')
-    svg.appendChild(c)
-
-    return c
-  })
-  document.getElementById('loader').appendChild(svg)
-
-  let frame = 0
-  const startedAt = performance.now()
-  const phaseOffset = Math.random()
-
-  function render(now) {
-    const time = now - startedAt
-    const progress = ((time + phaseOffset * CURVE.durationMs) % CURVE.durationMs) / CURVE.durationMs
-    const detailScale = detailScaleFor(time, phaseOffset)
-
-    curvePath.setAttribute('d', buildPath(detailScale, PATH_STEPS))
-    particles.forEach((node, index) => {
-      const p = particleFor(index, progress, detailScale)
-      node.setAttribute('cx', p.x.toFixed(2))
-      node.setAttribute('cy', p.y.toFixed(2))
-      node.setAttribute('r', p.radius.toFixed(2))
-      node.setAttribute('opacity', p.opacity.toFixed(3))
-    })
-
-    frame = window.requestAnimationFrame(render)
+  addEventListener('resize', () => { if (!settled) { cancelAnimationFrame(frame); draw(performance.now()) } })
+  reduced?.addEventListener('change', () => { if (!settled) { cancelAnimationFrame(frame); draw(performance.now()) } })
+  image.onload = () => {
+    if (!ctx || (settled && !document.body.classList.contains('error'))) return
+    canvas.width = columns
+    canvas.height = rows
+    ctx.drawImage(image, 0, 0, columns, rows)
+    const pixels = ctx.getImageData(0, 0, columns, rows).data
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < columns; x++) {
+        if (pixels[(y * columns + x) * 4 + 3] / 255 > bayer(x, y)) {
+          const angle = Math.random() * Math.PI * 2
+          const z = Math.random() * 2 - 1
+          const radial = Math.cbrt(Math.random()) * Math.sqrt(1 - z * z)
+          dots.push({
+            plume: plume(x, y), x: (x - columns / 2) * cell, y: (y - rows / 2) * cell,
+            sx: radial * Math.cos(angle), sy: radial * Math.sin(angle),
+            release: 0.20 * (1 - x / columns) + Math.random() * 0.28,
+            v: Math.random(), angle: Math.random() * 2 * Math.PI, delay: Math.random() * 2.4
+          })
+        }
+      }
+    }
+    draw(performance.now())
   }
-
-  render(performance.now())
+  image.src = 'data:image/png;base64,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'
 
   /* ── Event listener: running stage or terminal outcome ───────────────── */
   const titleEl = document.getElementById('title')
@@ -212,8 +290,14 @@
 
   function settle(state) {
     settled = true
-    window.cancelAnimationFrame(frame)
     document.body.className = state
+    document.getElementById('loader').setAttribute('aria-hidden', 'true')
+    cancelAnimationFrame(frame)
+    if (document.body.hasAttribute('data-relaunch') && dots.length && !reduced?.matches) {
+      exitStart = performance.now()
+      draw(exitStart)
+    } else if (state !== 'disconnected') draw(performance.now())
+    else if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height)
   }
 
   function apply(state) {
@@ -225,16 +309,34 @@
         ? `${stage}\n${elapsedText(Math.floor(elapsed))}`
         : stage
     } else if (state.status === 'done') {
+      document.body.setAttribute('data-relaunch', '')
       settle('done')
-      glyphEl.textContent = '\u2713'
+      const previous = [titleEl, lineEl].map(el => el.textContent)
       titleEl.textContent = 'Update complete'
-      lineEl.textContent = 'Opening Hermes\u2026\nYou can close this window.'
+      lineEl.textContent = 'Opening Hermes…'
+      // A browser page may outlive the close request. Bring the result back
+      // once the exit animation has had its window; the file panel exits.
+      if (location.protocol !== 'file:') setTimeout(() => {
+        document.body.removeAttribute('data-relaunch')
+        lineEl.textContent = 'Opening Hermes…\nYou can close this window.'
+      }, 2000)
+      if (!reduced?.matches && titleEl.animate) {
+        for (const [i, el] of [titleEl, lineEl].entries()) {
+          const old = el.cloneNode(false)
+          old.removeAttribute('id')
+          old.setAttribute('aria-hidden', 'true')
+          old.textContent = previous[i]
+          Object.assign(old.style, { position: 'absolute', top: `${el.offsetTop}px`, whiteSpace: 'pre-line' })
+          el.after(old)
+          old.animate({ opacity: [1, 0] }, 340).onfinish = () => old.remove()
+          el.animate({ opacity: [0, 1] }, 340)
+        }
+      }
     } else if (state.status === 'manual') {
       // Update landed but Hermes will NOT reopen itself (package skew,
       // sandbox helper, launch rejected). The orchestrator leaves this
       // window up; the message says what to do.
       settle('done')
-      glyphEl.textContent = '\u2713'
       titleEl.textContent = 'Update complete'
       lineEl.textContent = state.message || 'Reopen Hermes to finish.'
     } else if (state.status === 'error') {
@@ -271,6 +373,13 @@
       // that one polling interval was enough. Older/POSIX servers omit this
       // receipt. Apply first so a failed acknowledgement cannot hide a result.
       if (settled && typeof state.receipt === 'string' && state.receipt) {
+        if (state.status === 'done') {
+          const leave = document.body.getAnimations?.().find(a => a.animationName === 'leave')
+          if (leave) await Promise.race([
+            leave.finished.catch(() => {}),
+            new Promise(resolve => setTimeout(resolve, 1000))
+          ])
+        }
         await request(`/ack/${encodeURIComponent(state.receipt)}`, { method: 'POST' })
       }
     } catch {
@@ -285,7 +394,7 @@
     }
     if (!settled) setTimeout(poll, 400)
   }
-  poll()
+  if (location.protocol !== 'file:') poll()
 </script>
 </body>
 </html>

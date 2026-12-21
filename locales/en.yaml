@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Choice [o/D]: "
   smart_deny_once_inputs: "o,once"
   smart_deny_deny_inputs: "d,deny"
+  why:
+    manual: "Asked because approvals are set to Manual and no saved approval for this chat or profile covers this. A session approval covers only the chat it was given in."
+    smart_escalated: "Asked because smart review could not clear this on its own and no saved approval for this chat or profile covers it. A session approval covers only the chat it was given in."
+    smart_denied: "Asked because smart review judged this risky, so only a one-time answer is offered."
+    one_run: "Asked because this kind of command is approved one run at a time, so saved approvals never cover it."
+    partial: "A saved approval already covers {covered}, but not {pending}."
+    near_rule: "This profile's saved rule `{rule}` does not match this exact command."
+    chained: "This profile's saved rule `{rule}` cannot match it: saved command rules never apply to commands joined with shell operators."
+    scope_session: "session approval, this chat only"
+    scope_permanent: "Always approval, this profile"
   timeout: "      ⏱ No answer in {waited} — the command was not run. Ask again to retry, or raise the limit: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Allowed once"
   allowed_session: "      ✓ Allowed for this session"
@@ -30,6 +40,7 @@ approval:
     notify_failed: "The approval request could not be delivered — the {noun} did not run."
     cancelled: "The approval prompt was withdrawn or never reached you — the {noun} did not run."
     blocked: "This {noun} is not allowed in an unattended session — it did not run."
+    preapproved: "This chat runs only preapproved actions — the {noun} was skipped."
     default: "This {noun} did not run."
   noun:
     command: "command"
@@ -483,6 +494,8 @@ gateway:
     state_yes: "Yes ⚡"
     state_no: "No"
     queued: "**Queued follow-ups:** {count}"
+    network_wait: "**Network wait recorded:** {since}; original limit {deadline}."
+    network_wait_interrupted: "**Unresolved turn:** network wait recorded at {since}."
     platforms: "**Connected Platforms:** {platforms}"
   discard:
     nothing: "Nothing to discard: this chat has no turn lost in a restart."
@@ -593,6 +606,8 @@ gateway:
     no_data: "No usage data available for this session."
     unknown_subcommand: "Unknown /usage subcommand: `{args}`. Try `/usage` or `/usage reset [--force]`."
     reset_wrong_provider: "Banked usage resets are only available on the openai-codex provider. Switch with `/model` first."
+    private_only: "🔒 Account usage (plan, spend and resets) is shown only to the owner in a private chat. Send {command} to me in a direct message to see it."
+    account_unknown: "📈 Account usage: unknown ({provider} did not report plan, spend or reset times)."
   credits:
     not_logged_in: "Not logged into Nous Portal. Log in to see your credit balance and top up."
   verbose:
@@ -668,6 +683,9 @@ gateway:
     deadline: "If you don't answer within {window} it will NOT run."
     not_requester: "Only {requester} can answer this approval."
     not_requester_admins_only: "Only an admin or a listed approver can answer this approval."
+    audience_requester: "Who can answer: {requester}, a listed approver or an admin."
+    audience_listed: "Who can answer: a listed approver or an admin."
+    audience_reviewer: "Who can approve: a listed approver or an admin. Anyone here can deny."
     text_choice_once: "Reply `{prefix}approve` to run it once"
     text_choice_session: "`{prefix}approve session` to allow this pattern for the rest of this session"
     text_choice_always: "`{prefix}approve always` to allow it permanently"
@@ -2582,6 +2600,7 @@ cli:
     failed: "Steer failed: {error}"
     queued: "⏩ Steer queued — arrives after the next tool call: {preview}"
     rejected_empty: "Steer rejected (empty payload)."
+    unconfirmed: "Correction delivery could not be confirmed; not resent to avoid duplicates. Press Up to recall your text if needed."
     no_agent_queued: "No agent running; queued as next turn: {preview}"
   title:
     session_id: "Session ID: {session_id}"

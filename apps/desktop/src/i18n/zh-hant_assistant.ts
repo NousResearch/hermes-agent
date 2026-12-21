@@ -72,6 +72,11 @@ export const zhHantAssistant = {
       moreActions: '更多動作',
       branchNewChat: '在新聊天中分支',
       react: '回應',
+      reply: '回覆',
+      replyingTo: author => `正在回覆 ${author}`,
+      replyTargetUser: '你',
+      replyTargetAgent: 'Hermes',
+      cancelReply: '取消回覆',
       dismissError: '關閉錯誤',
       errorGenericProvider: 'AI 服務',
       errorAuthKinds: {
@@ -268,7 +273,7 @@ export const zhHantAssistant = {
           title: '無法連線到本機模型伺服器',
           body: '本機模型伺服器尚未執行：它可能仍在啟動中。請稍後重試，或切換到其他模型。',
           bodyNoRetry:
-            '本機模型伺服器已關閉。請在 Hermes 桌面應用程式或終端機中的 `hermes model` 啟動它，或切換到其他模型。'
+            '在 Hermes 桌面應用程式中選擇「安裝執行環境」，若已安裝，請選擇「開啟」。也可以在終端機中執行 `hermes model` 或切換模型。'
         }
       },
       errorLayers: {
@@ -379,6 +384,31 @@ export const zhHantAssistant = {
         allow: '允許',
         deny: '不允許',
         askFailed: '無法儲存你的選擇'
+      },
+      runsOn: {
+        device: '在你的電腦上執行',
+        deviceHint: '透過此應用程式執行，在代理自己的機器或沙盒之外。只核准你希望在這台電腦上執行的操作。',
+        ssh: '在代理的 SSH 主機上執行',
+        docker: '在代理的 Docker 容器中執行',
+        sandbox: '在代理的雲端沙盒中執行',
+        other: name => `在代理的 ${name} 環境中執行`,
+        agentHint: '可能影響掛載的檔案。'
+      },
+      boundary: {
+        hostLabel: '位置',
+        toolHost: '代理的工具主機',
+        device: '你的電腦',
+        availabilityLabel: '可用性',
+        availability: { verified: '剛剛已驗證', configured: '已設定，尚未檢查', unavailable: '無法使用', unknown: '未知' },
+        unavailableNotice: '目前無法使用。此命令不會執行，Hermes 也不會改在其他地方執行它。',
+        filesLabel: '檔案',
+        files: { host: '那台機器的全部', device: '你的整台電腦', unknown: '未回報' },
+        filesNone: '未掛載資料夾',
+        filesMore: count => `另有 ${count} 個`,
+        hostAccess: '已啟用主機存取',
+        networkLabel: '網路',
+        network: { unrestricted: '無沙盒限制', on: '開啟', off: '關閉', unknown: '未回報' },
+        source: { verified: '已驗證', configured: '已設定', unknown: '未知' }
       }
     },
     clarify: {

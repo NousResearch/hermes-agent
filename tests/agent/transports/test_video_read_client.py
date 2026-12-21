@@ -81,3 +81,19 @@ def test_a_served_video_read_replays_as_its_original_call_and_output(tmp_path):
     # Any other route: a plain function_call pair, never a video item.
     other = _chat_messages_to_responses_input(history)
     assert [i["type"] for i in other[-2:]] == ["function_call", "function_call_output"]
+
+
+def test_short_video_labels_resolve_against_unmodified_history(tmp_path):
+    from agent.image_replay import shorten_attachment_notes
+    from agent.transports.video_read import conversation_videos, replace_video_groups
+    from gateway.session_ingress_media import capture_native_media
+
+    import os
+    source = tmp_path / ("recording.mp4" if os.name == "nt" else "mix | 3.1s] | 2 frames in order, edit.mp4")
+    source.write_bytes(b"clip")
+    retained = capture_native_media([source])[0]["path"]
+    canonical, outgoing = _turn(retained), _turn(retained)
+    shorten_attachment_notes(outgoing)
+    assert retained not in str(outgoing)
+    parts, count = replace_video_groups(outgoing[0]["content"])
+    assert count == 1 and conversation_videos(canonical)[parts[-1]["video_id"]] == retained

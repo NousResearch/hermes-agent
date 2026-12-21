@@ -15,6 +15,10 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional, Sequence
 
+from gateway.platform_adapter import (
+    AdapterFactory, ApprovalCard, Attachment, ChatInfo, ClarifyCard, Dispatch, Inbound, Media, Outbound,
+    PlatformAdapter, Receipt, ReportFailure,
+)
 from hermes_constants import hermes_home_key
 
 logger = logging.getLogger(__name__)
@@ -206,6 +210,10 @@ class PlatformEntry:
     thread_reply_anchor: bool = False
     # Native voice bubbles need Ogg/Opus: auto-TTS writes ``.ogg`` and send_voice gets Opus.
     opus_voice: bool = False
+
+    def __post_init__(self) -> None:
+        if isinstance(self.adapter_factory, AdapterFactory) and self.adapter_factory.name != self.name:
+            raise ValueError("The adapter factory and registered platform must have the same name")
 
 
 def registered_trait(platform, field_name: str, default: Any = None) -> Any:

@@ -299,6 +299,7 @@ class CommandDispatchResult(Result):
     target: str | None = None
     message: str | None = None
     notice: str | None = None
+    goal_resume: str | None = None
     display: str | None = None
     name: str | None = None
     status: str | None = None
@@ -331,6 +332,7 @@ class SlashExecResult(Result):
     target: str | None = None
     message: str | None = None
     notice: str | None = None
+    goal_resume: str | None = None
     display: str | None = None
     name: str | None = None
     status: str | None = None

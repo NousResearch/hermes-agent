@@ -224,8 +224,8 @@ export function CanonicalGroupHeader({
     {renaming !== null && <form className="flex items-center gap-2 px-3 py-2" onSubmit={event => { event.preventDefault(); rename(renaming.trim()) }}>
       <div className="mx-auto flex w-full max-w-[var(--portal-conversation-column,48rem)] items-center gap-2 px-1">
       <Input aria-label={labels.renameLabel} autoFocus className="min-w-0 flex-1" onChange={event => setRenaming(event.target.value)} value={renaming} />
-      <Button disabled={busy || !renaming.trim()} size="sm" type="submit">{labels.save}</Button>
       <Button onClick={() => setRenaming(null)} size="sm" type="button" variant="text">{labels.cancel}</Button>
+      <Button disabled={busy || !renaming.trim()} size="sm" type="submit">{labels.save}</Button>
       </div>
     </form>}
     {ending && <ConfirmDialog busyLabel={labels.disbanding} confirmLabel={labels.disband}

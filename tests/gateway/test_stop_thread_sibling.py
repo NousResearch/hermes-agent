@@ -104,6 +104,9 @@ class _FakeStore:
     def get_or_create_session(self, source):
         return _StoreEntry(self._key)
 
+    def snapshot_stop_targets(self, *args, **kwargs):
+        return []
+
 
 @pytest.mark.asyncio
 async def test_stop_does_not_interrupt_sibling_when_unauthorized(monkeypatch):

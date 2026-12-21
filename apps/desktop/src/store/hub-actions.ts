@@ -141,10 +141,10 @@ async function runHubAction(
       const blocked = parseInstallBlocked(lines)
 
       if (blocked) {
-        throw new HubInstallBlockedError(key, blocked.findings, blocked.unverified, lines.slice(-3).join('\n').trim())
+        throw new HubInstallBlockedError(key, blocked.findings, blocked.unverified, hubActionFailureDetail(lines))
       }
 
-      const detail = lines.slice(-3).join('\n').trim()
+      const detail = hubActionFailureDetail(lines)
 
       throw new Error(detail || `Action exited with code ${exitCode}`)
     }
@@ -206,8 +206,44 @@ const INSTALL_BLOCKED_UNVERIFIED_RE = /never\s+installs\s+unverified/i
 const INSTALL_BLOCKED_LEGACY_RE =
   /Installation blocked:.*?\((?<source>[a-z_-]+) source \+ (?<verdict>[a-z_]+) verdict, (?<findings>\d+) findings?\)/i
 
+const ACTION_RUN_STARTED_RE = /^===\s+\S+\s+started\b/
+
+/** Action logs keep earlier runs under the same name; slice to the lines after
+ *  the last `=== <name> started` marker so a prior refusal never leaks into the
+ *  current run's toast. */
+function latestActionRunLines(lines: readonly string[]): readonly string[] {
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (ACTION_RUN_STARTED_RE.test(lines[i])) {
+      return lines.slice(i + 1)
+    }
+  }
+
+  return lines
+}
+
+/** The CLI prints scan provenance (`rules: unpinned_pip_install`) on the line
+ *  before a path refusal. Toasts must use the block line from the current run,
+ *  not an older run or the provenance tail. */
+export function hubActionFailureDetail(lines: readonly string[]): string {
+  const recent = latestActionRunLines(lines)
+  const text = recent.join('\n')
+  const blocked = text.match(/Installation blocked:\s*([^\n]+)/i)
+
+  if (blocked?.[1]?.trim()) {
+    return blocked[1].trim()
+  }
+
+  const notInstalled = text.match(/Not installed:\s*([\s\S]+)/i)
+
+  if (notInstalled?.[1]) {
+    return notInstalled[1].replace(/\s+/g, ' ').trim()
+  }
+
+  return recent.slice(-3).join('\n').trim()
+}
+
 export function parseInstallBlocked(lines: readonly string[]): { findings: number; unverified: boolean } | null {
-  const text = lines.join('\n')
+  const text = latestActionRunLines(lines).join('\n')
   const current = text.match(INSTALL_BLOCKED_CURRENT_RE)
 
   if (current?.groups) {

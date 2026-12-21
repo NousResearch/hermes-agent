@@ -571,9 +571,10 @@ def inspect_skill(identifier: str) -> Optional[dict]:
 # --- install ---
 
 def _install_blocked(c: Console, bundle, message: str, verdict: str, detail: str,
-                     q_path: Optional[Path] = None, lead: str = "", label: str = "Installation blocked:") -> None:
+                     q_path: Optional[Path] = None, lead: str = "", label: str = "Installation blocked:",
+                     soft_wrap: bool = False) -> None:
     """Print the blocked-install line, drop the quarantine copy, append the audit row."""
-    c.print(f"{lead}[bold red]{label}[/] {message}")
+    c.print(f"{lead}[bold red]{label}[/] {message}", emoji=False, soft_wrap=soft_wrap)
     if q_path is not None:
         from tools.skills_hub_install import discard_quarantine
         discard_quarantine(q_path)
@@ -598,7 +599,10 @@ def _scan_block_message(result, identifier: str) -> str:
 
 
 def _invalid_path(c: Console, bundle, exc: ValueError, q_path: Optional[Path] = None) -> None:
-    _install_blocked(c, bundle, f"{exc}\n", "invalid_path", str(exc), q_path=q_path)
+    # Escape Rich markup (paths may contain "[/red]") and keep the line unwrapped so
+    # Desktop action logs do not lose the symlink target at the 80-column margin.
+    _install_blocked(c, bundle, f"{_display_value(str(exc))}\n", "invalid_path", str(exc),
+                     q_path=q_path, soft_wrap=True)
 
 
 def _resolve_url_bundle_name(c: Console, bundle, meta, identifier: str,
@@ -933,13 +937,13 @@ def do_install(identifier: str, category: str = "", force: bool = False,
 
 
 def _install_target_refusal(c: Console, bundle, category: str, force: bool, reinstall_existing: bool,
-                            attempt: dict) -> tuple:
+                            attempt: dict, *, explicit_category: bool = False) -> tuple:
     """Return the lock entry and any early result for this destination."""
     from tools.skills_hub import HubLockFile, _skills_dir
     from tools.skills_hub_install import resolve_install_dir
 
     try:
-        install_dir = resolve_install_dir(bundle.name, category)
+        install_dir = resolve_install_dir(bundle.name, category, explicit_category=explicit_category)
     except ValueError as exc:
         _invalid_path(c, bundle, exc)
         attempt["failure_class"] = "invalid_bundle"
@@ -969,8 +973,10 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     ``failure_class``."""
     attempt = attempt if attempt is not None else {}
     attempt["registry"] = "none"
-    from tools.skills_hub import ensure_hub_dirs, skills_hub_http_session
-    from tools.skills_hub_install import discard_quarantine, install_from_quarantine, quarantine_bundle
+    from tools.skills_hub import _skills_dir, ensure_hub_dirs, skills_hub_http_session
+    from tools.skills_hub_install import (
+        avoid_symlinked_category, discard_quarantine, install_from_quarantine, quarantine_bundle,
+    )
     from tools.skills_guard import should_allow_install
     ensure_hub_dirs()
     from tools.skills_sync_bundled_ops import bundled_skill_for_install
@@ -1009,15 +1015,34 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
 
     # URL-sourced skills: pick a category interactively when none was given (TTY only;
     # non-interactive installs fall through to flat install like every other source).
+    explicit_category = bool(category)
     if bundle.source == "url" and not category and not skip_confirm:
         category = _prompt_for_category(c, _existing_categories())
+        explicit_category = bool(category)
     # Official skills can be nested ("official/mlops/training/trl-fine-tuning"): keep every
     # identifier segment between "official" and the final slug as the category path.
+    # Reinstalls/updates keep the skill's recorded install path instead of re-deriving one.
     official = _is_official_adapter(_matched_source)
-    if official and not category:
+    if official and not category and not reinstall_existing:
         category = "/".join(bundle.identifier.split("/")[1:-1])
+    # Desktop Install cannot pass --category, so an auto-derived category that is a
+    # symlink would otherwise fail every official skill in that folder. Install flat
+    # instead (unless the skill already lives behind that symlink). An explicit
+    # --category still hits the named path refusal below.
+    dropped_category = category
+    category, redirect_reason = avoid_symlinked_category(
+        category, explicit=explicit_category, skills_dir=_skills_dir(), skill_name=bundle.name,
+    )
+    if redirect_reason:
+        c.print(
+            f"[yellow]Warning:[/] not installing into '{_display_value(dropped_category)}' because "
+            f"{_display_value(redirect_reason)}. Installing at '{_display_value(bundle.name)}' instead.\n",
+            emoji=False,
+        )
 
-    existing, refusal = _install_target_refusal(c, bundle, category, force, reinstall_existing, attempt)
+    existing, refusal = _install_target_refusal(
+        c, bundle, category, force, reinstall_existing, attempt, explicit_category=explicit_category,
+    )
     if refusal is not None:
         return refusal
     failed = None if existing else "failed"

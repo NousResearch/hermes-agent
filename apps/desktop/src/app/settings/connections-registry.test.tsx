@@ -384,6 +384,16 @@ describe('ConnectionsRegistrySection', () => {
     expect(localKind.disabled).toBe(true)
   })
 
+  it('does not offer to create a local machine in a remote-only registry', async () => {
+    list.mockResolvedValueOnce({ ...registry, primary: 'homelab', connections: registry.connections.slice(1) })
+    render(<ConnectionsRegistrySection />)
+    await screen.findByText('Homelab')
+    fireEvent.click(screen.getByText('Add connection'))
+
+    expect(screen.getByRole('button', { name: 'SSH' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Local' })).toBeNull()
+  })
+
   it('rejects a duplicate gateway URL in the save path with an inline error', async () => {
     render(<ConnectionsRegistrySection />)
 

@@ -233,18 +233,95 @@ def test_at_most_the_kept_number_of_upcoming_events_and_a_forgotten_one_is_never
 
 def test_the_real_cap_holds_two_thousand_upcoming_events(cal):
     assert EVENT_STARTS_KEEP == 2000
-    starts = {f"e{i}": (cal.at(i / 100), "u") for i in range(EVENT_STARTS_KEEP + 1)}
-    queue.commit_tick(KEY, [], None, event_starts=starts)
+    revisions = [queue.EventRevision(f"e{i}", cal.at(i / 100), "u") for i in range(EVENT_STARTS_KEEP + 1)]
+    queue.commit_tick(KEY, [], None, event_revisions=revisions)
     stored = _stored()
     assert len(stored) == EVENT_STARTS_KEEP and f"e{EVENT_STARTS_KEEP}" not in stored
 
 
 def test_past_events_are_dropped_and_unwatching_forgets_them(cal):
-    queue.commit_tick(KEY, [], None, event_starts={"past": ((hermes_now() - timedelta(days=3)).isoformat(), "u"),
-                                                   "e1": (cal.at(0), "u")})
+    queue.commit_tick(KEY, [], None, event_revisions=[
+        queue.EventRevision("past", (hermes_now() - timedelta(days=3)).isoformat(), "u"),
+        queue.EventRevision("e1", cal.at(0), "u")])
     assert list(_stored()) == ["e1"]
     account = WatchAccount.parse("googlecalendar/cal@conn_2")
     stop_watching(account)
     assert read_state(event_starts_key(KEY)) is None
     start_watching(account)
     assert _stored() == {}
+
+
+def test_the_same_revision_twice_in_one_push_batch_keeps_where_it_was(cal, portal):
+    """A delivery repeated in one batch (a created and an updated trigger for one edit) is one row,
+    and the copy after the first never takes back the move the first found."""
+    cal.set("e1", 0)
+    _tick()
+    moved = cal.set("e1", 1)
+    assert _push(portal, moved, dict(moved)) == 1
+    assert _moved()[f"e1:{moved['updated']}"] == cal.at(0)
+    cal.set("e1", 2)
+    again = cal.events["e1"]
+    assert _push(portal, {"event_id": "e1"}, {"event_id": "e1", "updated_at": again["updated"]}) == 1  # both read
+    assert _moved()[f"e1:{again['updated']}"] == cal.at(1)
+
+
+def test_a_push_judged_before_a_pull_commits_a_newer_revision_is_not_queued(cal, portal, monkeypatch):
+    """A→B→C: the push read B while the pull, meanwhile, committed C (moved from A). Whether B is stale
+    is decided where it commits, against C, never against the A both runs read: B is not queued, C keeps
+    its move, and the last seen start stays C's."""
+    cal.set("e1", 0)
+    _tick()
+    b = cal.set("e1", 1)
+    c = cal.set("e1", 2)
+    real = push.commit_tick
+
+    def pull_first(*args, **kwargs):
+        _tick()  # the pull lists C and commits it while the push holds B
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(push, "commit_tick", pull_first)
+    assert _push(portal, b) == 0
+    assert f"e1:{b['updated']}" not in _rows("e1")
+    assert _moved()[f"e1:{c['updated']}"] == cal.at(0)
+    assert _stored()["e1"][:2] == [cal.at(2), c["updated"]]
+
+
+def test_a_pull_committing_after_a_push_of_a_newer_revision_queues_no_stale_row(cal, portal, monkeypatch):
+    """The other order: the pull listed B, then a push committed C before the pull did. B is not queued,
+    and its baseline note (filtered or not) never replaces C as last seen."""
+    cal.set("e1", 0)
+    _tick()
+    b = cal.set("e1", 1)
+    c = dict(cal.events["e1"], updated="2026-12-21T13:00:00.000Z", start={"dateTime": cal.at(2)})
+    real = pull.commit_tick
+
+    def push_first(*args, **kwargs):
+        assert _push(portal, c) == 1  # C moved from A
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pull, "commit_tick", push_first)
+    _tick()
+    assert f"e1:{b['updated']}" not in _rows("e1")
+    assert _moved()[f"e1:{c['updated']}"] == cal.at(0)
+    assert _stored()["e1"][:2] == [cal.at(2), c["updated"]]
+
+
+def test_a_filtered_baseline_note_is_judged_in_the_same_transaction(cal, portal, monkeypatch):
+    """An event the first pull only notes (outside the window) and a push committing its newer revision
+    meanwhile: the late baseline note neither replaces the newer start nor makes the push's move vanish."""
+    far = cal.set("far", 20 * 24)
+    near = dict(far, updated="2026-12-21T13:00:00.000Z", start={"dateTime": cal.at(1)}, end={"dateTime": cal.at(2)})
+    real = pull.commit_tick
+
+    def push_first(*args, **kwargs):
+        _push(portal, near)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pull, "commit_tick", push_first)
+    _tick()  # the first baseline lists "far" (filtered) and commits after the push
+    assert _stored()["far"][:2] == [cal.at(1), near["updated"]]
+    monkeypatch.setattr(pull, "commit_tick", real)
+    later = cal.events["far"] = dict(near, updated="2026-12-21T14:00:00.000Z", start={"dateTime": cal.at(3)},
+                                     end={"dateTime": cal.at(4)})
+    _tick()
+    assert _moved()[f"far:{later['updated']}"] == cal.at(1)

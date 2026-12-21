@@ -15,14 +15,15 @@ cursor is per profile (``awareness_cursors``), saved only after the events' rows
 from __future__ import annotations
 
 import logging
+import time
 from datetime import timedelta
 from typing import Any, Callable, Mapping, Optional
 
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.filters import FILTERS, TickContext
-from awareness.pull import WatcherBroken, account_reader, event_moves_in, item_key, summarize, with_move
-from awareness.queue import (Change, ChangeSource, EventStart, advance_cursor, claim_interval, commit_tick, delete_state, read_cursor,
-                             read_state, write_state)
+from awareness.pull import WatcherBroken, account_reader, detail_arguments, event_revision, item_key, settled, summarize
+from awareness.queue import (Change, ChangeSource, EventRevision, advance_cursor, claim_interval, commit_tick, delete_state,
+                             known_item_ids, read_cursor, read_state, write_state)
 from awareness.watchers import DEFINITIONS, path_get
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
@@ -55,61 +56,105 @@ _WAIT_SECONDS = 25
 _MAX_PAGES = 5
 
 
-def _gmail(data: Mapping[str, Any]) -> Optional[dict]:
-    """``GMAIL_NEW_GMAIL_MESSAGE``: ``id`` is the Gmail message id the pull keys rows by
-    (``message_id`` names the message too, but only as a fallback); its snake_case fields become the
-    names the pull's summary and filter read (``label_ids`` -> ``labelIds``, so a SPAM or promotions
-    push is filtered exactly like the pulled copy)."""
+def _gmail_id(data: Mapping[str, Any]) -> Optional[str]:
+    """``GMAIL_NEW_GMAIL_MESSAGE``: ``id`` is the Gmail message id the pull keys rows by (``messageId`` /
+    ``message_id`` name it too, but only as a fallback)."""
     item_id = data.get("id") or data.get("messageId") or data.get("message_id")
-    if not item_id:
-        return None
-    renamed = {"labelIds": data.get("label_ids"), "threadId": data.get("thread_id"),
-               "messageTimestamp": data.get("message_timestamp")}
-    return {**data, **{k: v for k, v in renamed.items() if v is not None and k not in data}, "id": str(item_id)}
+    return str(item_id) if item_id else None
 
 
-# One event read per Calendar delivery, at most this many per events page: the rest wait for the pull.
-_MAX_REVISION_READS = 20
+def _listed_gmail(data: Mapping[str, Any], item_id: str) -> dict:
+    """What the pull's history listing would carry for the message (id, labels, thread), from the push:
+    its labels may settle that the filter drops it (spam, trash, a draft) without a detail read."""
+    labels, thread = data.get("labelIds", data.get("label_ids")), data.get("threadId", data.get("thread_id"))
+    return {"id": item_id, **({"labelIds": labels} if isinstance(labels, list) else {}),
+            **({"threadId": str(thread)} if thread else {})}
+
+
+# One read per pushed Gmail message or Calendar delivery, at most this many (and for at most this
+# long) per events read, shared by every account: the rest wait for the pull, whose own tick (right
+# after, in the same watcher run) is never starved of its time or its own detail budget.
+_MAX_PUSH_READS = 20
+_PUSH_READS_SECONDS = 60.0
 _REVISION_READ = ("GOOGLECALENDAR_EVENTS_GET", "calendar_id", "event_id")
 
 
 def _calendar(data: Mapping[str, Any]) -> Optional[dict]:
     """A delivery already carrying the full event resource (``id`` + ``updated``), else None: the
     Calendar triggers send only part of it (created: ``start_time``; updated: ``updated_at`` and the
-    changed fields; cancelled: ``cancelled_at``), so :func:`_calendar_revision` reads the event."""
+    changed fields; cancelled: ``cancelled_at``), so :class:`_Reads` reads the event."""
     nested = data.get("event")
     event: Mapping[str, Any] = nested if isinstance(nested, Mapping) else data
     return dict(event) if event.get("id") and event.get("updated") else None
 
 
-class _Revisions:
-    """Reads the event a Calendar delivery is about, through the watcher's own read-only path, so its
-    row is the pulled revision exactly (``<id>:<updated>``, real start/end and status for the filter's
-    window and cancellation). A failed or skipped read queues nothing: the pull's next tick reads it."""
+class _Reads:
+    """The items pushed deliveries are about, read through the watcher's own read-only path for the
+    consented account (``pull.account_reader``: its connection resolved and pinned, every read confirmed
+    to address it), so a pushed row is the pulled one exactly. A failed or skipped read queues nothing:
+    the pull's next tick reads it. One budget (``_MAX_PUSH_READS`` reads, ``_PUSH_READS_SECONDS``) per
+    events read, across its pages and accounts.
+
+    Gmail: the push names a message; its detail (headers for the sender check, text, labels) is read by
+    that id, never taken from the delivery, exactly as the pull reads it. Calendar: a partial delivery's
+    event is read (``<id>:<updated>``, real start/end and status for the filter's window and cancellation)."""
 
     def __init__(self) -> None:
-        self.left = _MAX_REVISION_READS
-        self._readers: dict[str, Callable[[str, Mapping[str, Any]], Any]] = {}
+        self.left = _MAX_PUSH_READS
+        self.deadline = time.monotonic() + _PUSH_READS_SECONDS
+        self._readers: dict[str, Optional[Callable[[str, Mapping[str, Any]], Any]]] = {}
 
-    def item(self, account: WatchAccount, data: Mapping[str, Any]) -> Optional[dict]:
+    def _read(self, account: WatchAccount, tool: str, arguments: Mapping[str, Any]) -> Any:
+        """One read, or None: the budget is spent, or the account or the read failed (logged)."""
+        if self.left <= 0 or time.monotonic() > self.deadline:
+            return None
+        if account.key in self._readers and self._readers[account.key] is None:
+            return None  # the account could not be resolved this run: no read spent on it again
+        self.left -= 1
+        check_run()
+        try:
+            if account.key not in self._readers:
+                self._readers[account.key] = None
+                self._readers[account.key] = account_reader(account)[1]
+            return self._readers[account.key](tool, arguments)
+        except WatcherBroken as exc:
+            logger.info("awareness: pushed %s change left to the pull: %s", account.key, exc)
+            return None
+
+    def calendar(self, account: WatchAccount, data: Mapping[str, Any]) -> Optional[dict]:
         if (full := _calendar(data)) is not None:
             return full
         event_id = data.get("event_id") or data.get("id")
-        if not event_id or self.left <= 0:
+        if not event_id:
             return None
-        self.left -= 1
-        check_run()
         tool, calendar_arg, event_arg = _REVISION_READ
-        try:
-            if account.key not in self._readers:
-                self._readers[account.key] = account_reader(account)[1]
-            response = self._readers[account.key](tool, {calendar_arg: str(data.get("calendar_id") or "primary"),
-                                                         event_arg: str(event_id)})
-        except WatcherBroken as exc:
-            logger.info("awareness: pushed calendar change %s left to the pull: %s", event_id, exc)
-            return None
-        event = path_get(response, ())
+        response = self._read(account, tool, {calendar_arg: str(data.get("calendar_id") or "primary"),
+                                              event_arg: str(event_id)})
+        event = path_get(response, ()) if response is not None else None
         return dict(event) if isinstance(event, Mapping) and event.get("id") and event.get("updated") else None
+
+    def gmail(self, account: WatchAccount, data: Mapping[str, Any]) -> Optional[dict]:
+        """The pushed message as the pull would hold it after its detail read, or None (left to the pull).
+        One already queued costs no read; one whose pushed labels settle that the filter drops it is
+        returned unread (dropped exactly as after the read)."""
+        definition = DEFINITIONS["gmail"]
+        item_id = _gmail_id(data)
+        if item_id is None or definition.detail is None:
+            return None
+        listed = _listed_gmail(data, item_id)
+        if settled(definition, listed):
+            return listed
+        if known_item_ids(account.key, [item_id]):
+            return None  # already queued (pushed or pulled): the row exists
+        response = self._read(account, definition.detail.tool, detail_arguments(definition, item_id))
+        body = path_get(response, ()) if response is not None else None
+        if not isinstance(body, Mapping):
+            return None
+        read_id = item_key(definition, body)
+        if read_id is not None and read_id != item_id:
+            logger.info("awareness: pushed Gmail message %s read back as %s; left to the pull", item_id, read_id)
+            return None
+        return {**listed, **body, "id": item_id}
 
 
 def _slack(data: Mapping[str, Any]) -> Optional[dict]:
@@ -125,9 +170,8 @@ def _slack(data: Mapping[str, Any]) -> Optional[dict]:
             "text": data.get("text")}
 
 
-_SHAPES: Mapping[str, Callable[[Mapping[str, Any]], Optional[dict]]] = {
-    "gmail": _gmail, "googlecalendar": _calendar, "slack": _slack,
-}
+# The apps the Portal pushes: a Gmail or Calendar item is read (``_Reads``); a Slack DM is the delivery.
+_PUSHED = frozenset({"gmail", "googlecalendar", "slack"})
 
 
 def _client() -> Any:
@@ -179,7 +223,7 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
     if not on:
         withdraw_watch(account)
         return None
-    if account.app not in _SHAPES or not account.connection_id:
+    if account.app not in _PUSHED or not account.connection_id:
         return None  # the Portal pushes only these apps' changes; any other is pulled or checked in on
     with watch_change_lock():
         if not _consented(account):
@@ -270,7 +314,7 @@ def owe_withdrawal(account: WatchAccount) -> bool:
     """Record that the Portal must stop watching the account (call under ``watch_change_lock``, after
     the user's "no" is saved). False when there is nothing to ask: not a pushed app, no connection id,
     or the Portal never took (nor could have taken) this watch."""
-    if account.app not in _SHAPES or not account.connection_id:
+    if account.app not in _PUSHED or not account.connection_id:
         return False
     if read_state(_mirrored_key(account.key)) is None:
         return False
@@ -357,7 +401,7 @@ def ensure_mirrored(account: WatchAccount) -> Optional[str]:
     from datetime import datetime
 
     held = read_state(_mirrored_key(account.key))
-    if account.app not in _SHAPES or not account.connection_id or (held is not None and held[0] != _MAYBE):
+    if account.app not in _PUSHED or not account.connection_id or (held is not None and held[0] != _MAYBE):
         return None
     tried = read_state(_tried_key(account.key))
     if tried is not None and (tried[0] == _NEVER or _hermes_now() < datetime.fromisoformat(tried[0])):
@@ -384,45 +428,48 @@ def _committable(running: frozenset[str]) -> dict[str, WatchAccount]:
             and a.app is not None and gateway_config.connector_allowed(a.app)}
 
 
-def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
+def _commit(events: list[dict[str, Any]], running: frozenset[str], reads: Optional[_Reads] = None) -> int:
     """Queue the events' items under their watched accounts whose watcher is running (a paused or
-    removed watcher's account takes nothing, as its own pull would not); returns how many rows were new."""
+    removed watcher's account takes nothing, as its own pull would not); returns how many rows were new.
+    ``reads``: the events read's read budget (a fresh one when None)."""
     watched = _committable(running)
     now = _hermes_now()
-    revisions = _Revisions()
+    reads = reads if reads is not None else _Reads()
     by_account: dict[str, dict[str, Change]] = {}
-    seen: dict[str, dict[str, EventStart]] = {}
+    revisions: dict[str, list[tuple[dict, str]]] = {}
     for event in events:
         app, data = str(event["connector"]), event.get("data")
         key = f"{app}@{event['connectionId']}"
-        shape = _SHAPES.get(app)
-        if key not in watched or shape is None or not isinstance(data, Mapping):
+        if key not in watched or app not in _PUSHED or not isinstance(data, Mapping):
             continue  # not (or no longer) watched, or nothing to shape: the pull reads it
-        item = revisions.item(watched[key], data) if app == "googlecalendar" else shape(data)
+        if app == "gmail":
+            item = reads.gmail(watched[key], data)
+        elif app == "googlecalendar":
+            item = reads.calendar(watched[key], data)
+        else:
+            item = _slack(data)
         definition = DEFINITIONS[app]
         item_id = item_key(definition, item) if item else None
         if item is None or item_id is None:
             continue
         summary = summarize(definition, item)
-        if app == "googlecalendar":
-            # The pushed revision is the full event: where it was when last seen, as the pull says;
-            # what it saw is saved with the rows, so a failed commit leaves the move for the pull.
-            moves, _, stale = event_moves_in(key, [item], seen.setdefault(key, {}))
-            if stale:
-                continue  # older than a revision already seen: the calendar has moved past it
-            summary = with_move(summary, item, moves)
-        if "dmarc_pass" in definition.summary and not summary.get("dmarc_pass"):
-            # No DMARC pass in the pushed shape (Gmail's push carries no Authentication-Results):
-            # queued now, the item would be triaged without the verdict an important sender needs,
-            # and the pull, which reads it, would skip the id as already queued. The pull queues it.
-            continue
         ctx = TickContext(now=now, window_days=definition.window_days, cursor=read_cursor(key))
         kind = FILTERS[app](item, ctx)
+        if app == "googlecalendar":
+            # Noted even when filtered; stale revisions and moves are judged where the rows commit.
+            revisions.setdefault(key, []).append((item, item_id if kind else ""))
+        if "dmarc_pass" in definition.summary and "dmarc_pass" not in summary:
+            # The sender check was not made (no headers read): never queued unchecked; the pull reads it.
+            continue
         if kind:
             by_account.setdefault(key, {})[item_id] = Change(app=app, item_id=item_id, kind=kind, summary=summary)
     return sum(commit_tick(key, list(by_account.get(key, {}).values()), None, source=ChangeSource.push,
-                           event_starts=seen.get(key))
-               for key in {**by_account, **seen})
+                           event_revisions=_event_revisions(revisions.get(key, [])))
+               for key in {**by_account, **revisions})
+
+
+def _event_revisions(seen: list[tuple[dict, str]]) -> list[EventRevision]:
+    return [r for r in (event_revision(item, item_id or None) for item, item_id in seen) if r is not None]
 
 
 def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
@@ -441,6 +488,7 @@ def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
     cursor = stored or "0"
     queued = 0
     client = _client()
+    reads = _Reads()
     for page in range(_MAX_PAGES):
         check_run()
         try:
@@ -453,7 +501,7 @@ def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
             logger.info("awareness: Portal events read failed: %s", exc)
             return queued
         check_run()
-        queued += _commit(list(response["events"]), running)
+        queued += _commit(list(response["events"]), running, reads)
         if response["cursor"] == cursor:
             break
         # After the rows (a crash re-reads, never skips), and only from where this read started: a

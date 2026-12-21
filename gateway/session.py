@@ -2,7 +2,9 @@
 explicit resets and the dynamic "Current Session Context" system prompt section."""
 
 import asyncio
+import functools
 import hashlib
+import inspect
 import logging
 import os
 import json
@@ -904,14 +906,33 @@ class _RouteDecision:
         self.prev_session_id = ended.session_id
 
 
-@dataclass(frozen=True)
-class SessionStoreCall:
-    """One bound store operation. Background callers always use the default executor."""
+# Marker naming the synchronous store method behind an AsyncSessionStore call. Trusted only on
+# functions running _offload_store_call's own code (see session_store_sync_target), never because a
+# decorator copied the attribute via functools.wraps.
+SESSION_STORE_SYNC_ATTR = "__session_store_sync__"
 
-    sync: Any
 
-    async def __call__(self, *args, **kwargs):
-        return await asyncio.to_thread(self.sync, *args, **kwargs)
+def _offload_store_call(sync):
+    @functools.wraps(sync, updated=())  # no __dict__ copy: a Mock's internals must not leak in
+    async def offloaded(*args, **kwargs):
+        return await asyncio.to_thread(sync, *args, **kwargs)
+
+    setattr(offloaded, SESSION_STORE_SYNC_ATTR, sync)
+    return offloaded
+
+
+_OFFLOADED_STORE_CALL_CODE = _offload_store_call(lambda: None).__code__
+
+
+def session_store_sync_target(operation):
+    """The sync store method behind an unmodified AsyncSessionStore call, else None.
+
+    Setup callers run the target on their own pool; anything else (a monkeypatched async override,
+    or a decorator around the call) must be awaited as-is.
+    """
+    if getattr(operation, "__code__", None) is not _OFFLOADED_STORE_CALL_CODE:
+        return None
+    return getattr(operation, SESSION_STORE_SYNC_ATTR, None)
 
 
 class AsyncSessionStore:
@@ -922,7 +943,10 @@ class AsyncSessionStore:
 
     def __getattr__(self, name: str):
         attr = getattr(self._store, name)
-        return SessionStoreCall(attr) if callable(attr) else attr
+        if not callable(attr) or inspect.iscoroutinefunction(attr):
+            # An async override patched onto the sync store is already non-blocking: await it as-is.
+            return attr
+        return _offload_store_call(attr)
 
 
 class SessionStore(

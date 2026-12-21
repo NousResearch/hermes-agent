@@ -25,7 +25,7 @@ import time
 import pytest
 
 from gateway.run import GatewayRunner
-from gateway.turn_setup_io import run_setup_io
+from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io, run_setup_io
 
 
 def _runner(cleanup=None, *, cleanup_timeout=0.5):
@@ -34,6 +34,7 @@ def _runner(cleanup=None, *, cleanup_timeout=0.5):
     runner._executor = None
     runner._housekeeping_executor = None
     runner._turn_setup_executor = None
+    runner._compression_probe_executor = None
     runner._executor_closing = False
     runner._CLEANUP_TIMEOUT_S = cleanup_timeout
     if cleanup is not None:
@@ -200,3 +201,85 @@ def test_shutdown_drains_and_fences_the_setup_pool():
         runner._get_turn_setup_executor()
     with pytest.raises(RuntimeError):
         asyncio.run(run_setup_io(runner, lambda: None))
+
+
+def test_wedged_compression_probe_pool_does_not_block_setup_turn_or_housekeeping():
+    wedge = threading.Event()
+    runner = _runner()
+    probes = runner._get_compression_probe_executor()
+    try:
+        assert probes._max_workers == 4
+        for _ in range(probes._max_workers):
+            probes.submit(wedge.wait, 60)
+
+        async def main():
+            setup = await asyncio.wait_for(run_setup_io(runner, lambda: "setup"), 5)
+            turn = await asyncio.wait_for(runner._run_in_executor_with_context(lambda: "turn"), 5)
+            hk = await asyncio.wait_for(runner._run_housekeeping_in_executor(lambda: "hk"), 5)
+            return setup, turn, hk
+
+        assert asyncio.run(main()) == ("setup", "turn", "hk")
+        assert probes not in (runner._get_turn_setup_executor(), runner._get_executor())
+    finally:
+        wedge.set()
+        runner._shutdown_executor()
+
+
+def test_compression_probe_io_preserves_context_on_its_own_pool():
+    runner = _runner()
+
+    def probe(*, b):
+        return b, _CV.get(), threading.current_thread().name
+
+    async def main():
+        _CV.set("session-2")
+        return await run_compression_probe_io(runner, probe, b=3)
+
+    try:
+        b, cv, name = asyncio.run(main())
+        assert (b, cv) == (3, "session-2")
+        assert name.startswith("hermes-gateway-compress"), name
+        assert runner._turn_setup_executor is None
+    finally:
+        runner._shutdown_executor()
+
+
+def test_shutdown_drains_and_fences_the_compression_probe_pool():
+    wedge = threading.Event()
+    entered = threading.Event()
+
+    def wedged():
+        entered.set()
+        assert wedge.wait(60)
+
+    runner = _runner()
+    probes = runner._get_compression_probe_executor()
+    probes.submit(wedged)
+    assert entered.wait(5)
+    try:
+        started = time.monotonic()
+        live = runner._shutdown_executor(drain_timeout=0.2)
+        elapsed = time.monotonic() - started
+    finally:
+        wedge.set()
+    assert live == 1 and elapsed < 5
+    assert probes._shutdown and runner._compression_probe_executor is None
+    with pytest.raises(ExecutorShutdownError):
+        runner._get_compression_probe_executor()
+    with pytest.raises(ExecutorShutdownError):
+        asyncio.run(run_compression_probe_io(runner, lambda: None))
+
+
+def test_submit_to_a_pool_shut_down_under_the_caller_is_a_shutdown_error():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gateway.turn_setup_io import run_pool_io
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    pool.shutdown()
+
+    async def main():
+        await run_pool_io(pool, lambda: None)
+
+    with pytest.raises(ExecutorShutdownError):
+        asyncio.run(main())

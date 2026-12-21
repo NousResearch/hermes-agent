@@ -25,7 +25,7 @@ from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
-from gateway.turn_setup_io import run_setup_io
+from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
@@ -681,7 +681,9 @@ class GatewayBusySessionMixin:
     async def _session_has_compression_in_flight(self, session_key: str) -> bool:
         """True when a compression lock is held for this session's id (callers demote interrupt →
         queue, else a follow-up against the pre-rotation parent orphans compression siblings).
-        Both blocking reads run in a worker thread so a large state.db never freezes the loop.
+        Both blocking reads run on the bounded compression-probe pool so a large state.db never
+        freezes the loop, and a read abandoned by a decision timeout never holds a turn-setup worker.
+        Shutdown fencing propagates; only a failed read is treated as an active lock.
 
         Context compression is interrupt-protected (#23975) but gateway ``interrupt`` busy-input mode can
         still start a follow-up turn against the pre-rotation parent while compression is mid-flight,
@@ -698,9 +700,11 @@ class GatewayBusySessionMixin:
             return True
 
         try:
-            session_id = await run_setup_io(
+            session_id = await run_compression_probe_io(
                 self, self._lookup_session_id_under_store_lock, session_store, session_key
             )
+        except ExecutorShutdownError:
+            raise
         except (AttributeError, TypeError):
             return False
         except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
@@ -709,13 +713,15 @@ class GatewayBusySessionMixin:
         if not session_id or store is None:
             return False
         try:
-            holder = await run_setup_io(
+            holder = await run_compression_probe_io(
                 self, store.coordination.get_compression_lock_holder, session_id=str(session_id)
             )
             # Production returns Optional[str]. Reject non-strings so a MagicMock auto-attr (or any
             # unexpected truthy) cannot look like a held lock and skip hygiene.
             # See #96953.
             return isinstance(holder, str) and bool(holder)
+        except ExecutorShutdownError:
+            raise
         except (AttributeError, TypeError):
             return False
         except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback

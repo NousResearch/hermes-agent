@@ -799,15 +799,18 @@ def _observation_target(backend, windows, target, prior):
     return target, None
 
 
-def _observe(backend, args, target, fence, session_id, report, verify_pattern=None, *, bind_state=None, prior_dialog=None):
-    """Take one fresh frame, preserving the input receipt if the window has closed."""
+def _observe(backend, args, target, fence, session_id, report, verify_pattern=None, *, bind_state=None, prior_dialog=None,
+             windows=None):
+    """Take one fresh frame, preserving the input receipt if the window has closed. ``windows`` is an inventory the
+    caller read after its last approval and input; any other observation reads its own."""
     book = backend.notebook
     if target and args.get("capture_after") is False and not verify_pattern:
         return json.dumps(report)
     fence()
     try:
-        windows = observation.inventory(backend)
-        fence()
+        if windows is None:
+            windows = observation.inventory(backend)
+            fence()
         # Only a fresh observation can switch windows. Explicit bind always stays exact.
         original, dialog = target, None
         prior = prior_dialog or book.dialog
@@ -864,7 +867,8 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
     if refusal := _preflight("focus_app", focus):
         return refusal
     fence()
-    fresh = lookup(observation.inventory(backend), target)
+    windows = observation.inventory(backend)
+    fresh = lookup(windows, target)
     fence()
     if not _still_bound(backend, old) or fresh != window:
         return json.dumps({"error": "Window changed during bind. Use shot() first.", "completed": 0})
@@ -874,8 +878,9 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
         if not res.ok:
             return _text_response(res)
     report = {"action": "program", "completed": 0, "output": output, "raised": raise_window}
-
-    return _observe(backend, {**args, "capture_after": True}, target, fence, session_id, report, bind_state=state)
+    # Nothing ran since the check above unless the window was raised, so reuse that inventory.
+    return _observe(backend, {**args, "capture_after": True}, target, fence, session_id, report, bind_state=state,
+                    windows=None if raise_window else windows)
 
 
 _WINDOW_IDENTITY = ("pid", "window_id", "app")

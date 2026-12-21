@@ -121,13 +121,14 @@ _DUMMY_HASH = hash_password("dummy-password-for-constant-time-verify")
 
 # ---- Token signing (stateless HMAC-signed blobs) ----
 #
-# The exact signer now lives in _shared (one canonical seam every credential
-# provider rides): sign_session_token / unsign_session_token produce identical
-# tokens; these aliases keep the historical names import-stable for operators
-# and tests.
+# The signer lives in _shared (one seam every credential provider rides). Expiry
+# is judged on this module's clock, the one that minted the token.
 
 _sign = sign_session_token
-_unsign = unsign_session_token
+
+
+def _unsign(token: str, secret: bytes, kind: str) -> Optional[dict]:
+    return unsign_session_token(token, secret, kind, now=int(time.time()))
 
 
 # ---- Provider ----

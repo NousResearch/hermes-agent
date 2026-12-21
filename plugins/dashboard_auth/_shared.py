@@ -45,9 +45,11 @@ def sign_session_token(payload: dict, secret: bytes) -> str:
     return base64.urlsafe_b64encode(raw + sig).decode()
 
 
-def unsign_session_token(token: str, secret: bytes, kind: str) -> Optional[dict]:
+def unsign_session_token(
+        token: str, secret: bytes, kind: str, *, now: Optional[int] = None) -> Optional[dict]:
     """Return the payload if the signature is valid, ``kind`` matches and it is
-    unexpired; ``None`` otherwise (including on any decode error)."""
+    unexpired at *now* (the caller's clock; default the wall clock); ``None``
+    otherwise (including on any decode error)."""
     try:
         blob = base64.urlsafe_b64decode(token.encode())
         if len(blob) <= _TOKEN_SIG_LEN:
@@ -59,7 +61,7 @@ def unsign_session_token(token: str, secret: bytes, kind: str) -> Optional[dict]
         payload = json.loads(raw)
     except Exception:  # health: allow BLE001 -- tampered/foreign blob is just "no session"
         return None
-    if payload.get("kind") != kind or payload.get("exp", 0) <= int(time.time()):
+    if payload.get("kind") != kind or payload.get("exp", 0) <= (int(time.time()) if now is None else now):
         return None
     return payload
 

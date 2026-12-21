@@ -1,4 +1,4 @@
-import { setTtsLease } from '@/hermes'
+import { type ResolvedOwner, setTtsLease } from '@/hermes'
 
 // The desktop's speech-output toggles — "Read replies aloud" and voice
 // conversation mode — are the user telling us TTS is about to be needed (or no
@@ -22,6 +22,8 @@ export const READ_ALOUD_LEASE = 'desktop:read-aloud'
 export const CONVERSATION_LEASE = `desktop:conversation:${RENDERER_ID}`
 
 const sent = new Map<string, boolean>()
+// The agent each held lease was acquired on: its release goes there, wherever the window is now.
+const holders = new Map<string, ResolvedOwner | undefined>()
 const inFlight = new Map<string, Promise<void>>()
 
 /** True while any speech-output lease is held (read-aloud or a conversation). */
@@ -39,9 +41,10 @@ export function anyTtsLeaseActive(): boolean {
  * Bring the backend's view of `lease` in line with `active`. Idempotent: a
  * repeat of the last sent state is a no-op. The initial `false` (nothing was
  * ever acquired) is also skipped — releasing a lease we never held would only
- * churn the backend on app start.
+ * churn the backend on app start. `owner` is the agent an acquire warms (omitted: the active
+ * route); a release always goes to the agent its acquire went to.
  */
-export function syncTtsLease(lease: string, active: boolean): Promise<void> {
+export function syncTtsLease(lease: string, active: boolean, owner?: ResolvedOwner): Promise<void> {
   const last = sent.get(lease)
 
   if (last === active || (last === undefined && !active)) {
@@ -49,6 +52,11 @@ export function syncTtsLease(lease: string, active: boolean): Promise<void> {
   }
 
   sent.set(lease, active)
+  const target = active ? owner : holders.get(lease)
+
+  if (active) {
+    holders.set(lease, owner)
+  }
 
   const previous = inFlight.get(lease) ?? Promise.resolve()
 
@@ -60,7 +68,7 @@ export function syncTtsLease(lease: string, active: boolean): Promise<void> {
         return
       }
 
-      await setTtsLease(lease, active)
+      await setTtsLease(lease, active, target)
     })
     .catch(() => {
       // Backend not up yet / older backend without the endpoint / warm-up
@@ -83,5 +91,6 @@ export function syncTtsLease(lease: string, active: boolean): Promise<void> {
 /** Test seam — forget every sent state. */
 export function resetTtsLeasesForTests() {
   sent.clear()
+  holders.clear()
   inFlight.clear()
 }

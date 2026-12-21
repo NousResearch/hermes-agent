@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { VoiceLiveHandlers } from '@/lib/voice-live'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import type { VoicePrompt, VoicePrompts } from '@/store/voice-prompts'
 
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 
@@ -40,15 +41,16 @@ vi.mock('@/lib/voice-live', async importOriginal => {
   }
 })
 
-function mountLive() {
+function mountLive(onSubmit = vi.fn(), voicePrompts?: VoicePrompts) {
   return renderHook(() =>
     useVoiceLiveConversation({
       busy: false,
       consumePendingResponse: vi.fn(),
       enabled: true,
-      onSubmit: vi.fn(),
+      onSubmit,
       pendingResponse: () => null,
-      seedHistory: () => []
+      seedHistory: () => [],
+      voicePrompts
     })
   )
 }
@@ -126,5 +128,49 @@ describe('Callbacks from a call that is no longer current', () => {
 
     expect(vi.getTimerCount()).toBeGreaterThan(timers)
     expect($notifications.get().map(n => n.message)).toEqual(['fresh vendor error'])
+  })
+
+  it("never submits a spoken card answer that failed after its call ended into the next call", async () => {
+    vi.useFakeTimers()
+    const card: VoicePrompt = {
+      choices: [],
+      key: 'approval:req',
+      kind: 'approval',
+      question: 'Check the calendar?',
+      sessionId: 'session'
+    }
+    const answering = Promise.withResolvers<boolean>()
+    const onSubmit = vi.fn()
+    const hook = mountLive(onSubmit, { answer: () => answering.promise, pending: () => card, speech: p => p.question })
+    const ask = (handlers: VoiceLiveHandlers, utterance: number, text: string) =>
+      handlers.onDelegation(`d${utterance}`, [{ endMs: 900, speaker: 'user', startMs: 100, text }], {
+        action: 'ask',
+        request: text,
+        utterance
+      })
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    const callA = transport.handlers.at(-1) as VoiceLiveHandlers
+    await act(async () => ask(callA, 1, 'Please check the calendar'))
+    // The running turn blocks on the card: call A reads it aloud, and the user's "Yes" answers it.
+    await act(async () => vi.advanceTimersByTimeAsync(3500))
+    let pending: unknown
+    act(() => {
+      pending = ask(callA, 2, 'Yes')
+    })
+
+    await act(async () => {
+      await hook.result.current.end()
+      await hook.result.current.start()
+    })
+    await act(async () => {
+      answering.resolve(false)
+      await pending
+    })
+
+    expect(onSubmit.mock.calls.map(([prompt]) => prompt)).toEqual(['Please check the calendar'])
   })
 })

@@ -40,6 +40,7 @@ import { openSessionInNewWindow } from '@/store/windows'
 import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
 import { buildVisibleGroups, useDurableStatusItems, useStatusBinding } from './durable-status'
+import { GoalDialogsHost, useGoalDialogOwner } from './goal-dialogs'
 import { PreviewStatusRow } from './preview-row'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
@@ -142,6 +143,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, displaySessionId)
+  const goalOwnerKey = useGoalDialogOwner(storedSessionId, actionSessionId).ownerKey
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -260,9 +262,9 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       node: (
         <SessionControlSections
           displaySessionId={displaySessionId}
-          draftKey={storedSessionId}
           entry={controlEntry}
           onSubmit={onSubmit}
+          ownerKey={goalOwnerKey}
           sessionBusy={busy}
           sessionId={actionSessionId}
         />
@@ -373,12 +375,16 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // so the dock's own measurement (--composer-measured-height) already covers
   // it and the thread clears both with one number.
   return (
-    <StatusTray
-      outputs={previewRows.length > 0}
-      scrolledUp={scrolledUp}
-      sections={sections}
-      sessionId={displaySessionId}
-    />
+    <>
+      {/* Above the transient goal card: its dialogs stay open while the runtime is unbound. */}
+      <GoalDialogsHost runtimeId={actionSessionId} storedSessionId={storedSessionId} />
+      <StatusTray
+        outputs={previewRows.length > 0}
+        scrolledUp={scrolledUp}
+        sections={sections}
+        sessionId={displaySessionId}
+      />
+    </>
   )
 }
 

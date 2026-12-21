@@ -386,6 +386,22 @@ class TestManagerOnlyMutations:
         assert "error" not in cleared
         assert load_goal(key).subgoals == []
 
+    def test_subgoal_add_refuses_a_goal_replaced_since_the_dialog_opened(self, server, session, monkeypatch):
+        """A card's Add criterion names the goal it was opened against; a replaced goal gets nothing."""
+        from hermes_cli.goals import load_goal
+
+        sid, key, _ = session
+        _save_goal(key, goal="Replacement goal", subgoals=["Kept"])
+        _forbid_dispatch(server, monkeypatch)
+
+        stale = {"text": "For the old goal", "expected_title": "Finish the desktop control card"}
+        assert "error" in _call(server, "session.control", session_id=sid, action="subgoal.add", args=stale)
+        assert load_goal(key).subgoals == ["Kept"]
+
+        current = {"text": "For this goal", "expected_title": "Replacement goal"}
+        assert "error" not in _call(server, "session.control", session_id=sid, action="subgoal.add", args=current)
+        assert load_goal(key).subgoals == ["Kept", "For this goal"]
+
     def test_subgoal_requires_a_goal_and_valid_arguments_without_dispatch(self, server, session, monkeypatch):
         sid, key, _ = session
         _forbid_dispatch(server, monkeypatch)

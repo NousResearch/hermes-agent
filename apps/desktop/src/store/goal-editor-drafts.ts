@@ -2,17 +2,21 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 
 /**
- * Open goal-card dialogs (Edit goal, Add criterion) with their unsaved text, kept outside the card.
+ * Open goal-card dialogs (Edit goal, Add criterion) with their unsaved text, owned by the chat and
+ * not by the goal card.
  *
- * A dropped or recovering connection can unmount the goal card: the chat's runtime is unbound while
- * the session re-resumes, so the status stack has no control entry for a moment and comes back
- * keyed by a fresh runtime id. Component state dies with that unmount, which closed the editor and
- * threw the user's text away. Entries here are keyed by the chat's stored session id, so the card
- * that mounts again for the same chat reopens the same dialog with the same text and caret.
- * Nothing here is ever sent on its own: saving stays an explicit click.
+ * A dropped connection or a cold resume unbinds the chat's runtime for a while: the status stack has
+ * no session-control entry, the goal card unmounts, and it comes back under a new runtime id. The
+ * dialogs render from this store in a host that stays mounted while the chat is selected, so they
+ * stay open and editable through that gap. Entries are keyed by the chat's OWNER key
+ * (`sessionOwnerKey`: machine, profile, stored id), so two machines or profiles holding chats with
+ * the same stored id and the same goal title never share a dialog.
+ *
+ * Nothing here is ever sent on its own: saving stays an explicit click, and each dialog carries the
+ * goal title it was opened against so a replaced goal is refused instead of edited.
  */
 export interface GoalEditDraft {
-  /** The goal title this edit started from; sent as `expected_title` so a changed goal is refused. */
+  /** The goal title this edit started from; sent as `expected_title`. */
   originalTitle: string
   text: string
   selectionStart: number
@@ -20,6 +24,8 @@ export interface GoalEditDraft {
 }
 
 export interface GoalCriterionDraft {
+  /** The goal title the criterion was written for; sent as `expected_title`. */
+  goalTitle: string
   text: string
 }
 
@@ -30,45 +36,32 @@ export interface GoalDialogDrafts {
 
 export const $goalDialogDrafts = atom<Readonly<Record<string, GoalDialogDrafts>>>({})
 
-export function goalDialogDrafts(key: string | null | undefined): GoalDialogDrafts | undefined {
-  return key ? $goalDialogDrafts.get()[key] : undefined
-}
+const NO_DRAFTS: GoalDialogDrafts = Object.freeze({})
 
-function update(key: string, next: GoalDialogDrafts): void {
-  const { [key]: _previous, ...rest } = $goalDialogDrafts.get()
+function update(key: null | string | undefined, slot: keyof GoalDialogDrafts, value: GoalDialogDrafts[typeof slot]) {
+  if (!key) {
+    return
+  }
+
+  const { [key]: current = NO_DRAFTS, ...rest } = $goalDialogDrafts.get()
+  const next: GoalDialogDrafts = { ...current, [slot]: value }
+
+  if (!value) {
+    delete next[slot]
+  }
 
   $goalDialogDrafts.set(next.edit || next.criterion ? { ...rest, [key]: next } : rest)
 }
 
-export function setGoalEditDraft(key: string | null | undefined, draft: GoalEditDraft | null): void {
-  if (!key) {
-    return
-  }
-
-  const { edit: _edit, ...current } = goalDialogDrafts(key) ?? {}
-  update(key, draft ? { ...current, edit: draft } : current)
+export function setGoalEditDraft(key: null | string | undefined, draft: GoalEditDraft | null): void {
+  update(key, 'edit', draft ?? undefined)
 }
 
-export function setGoalCriterionDraft(key: string | null | undefined, draft: GoalCriterionDraft | null): void {
-  if (!key) {
-    return
-  }
-
-  const { criterion: _criterion, ...current } = goalDialogDrafts(key) ?? {}
-  update(key, draft ? { ...current, criterion: draft } : current)
+export function setGoalCriterionDraft(key: null | string | undefined, draft: GoalCriterionDraft | null): void {
+  update(key, 'criterion', draft ?? undefined)
 }
 
-/** One chat's open goal dialogs, with setters bound to it (the goal card's view of this store). */
-export function useGoalDialogDrafts(key: string) {
-  const drafts = useStore($goalDialogDrafts)[key]
-  const criterion = drafts?.criterion
-
-  return {
-    editDraft: drafts?.edit,
-    criterionOpen: Boolean(criterion),
-    criterionText: criterion?.text ?? '',
-    setCriterionText: (text: string) => setGoalCriterionDraft(key, { text }),
-    setCriterionOpen: (open: boolean) => setGoalCriterionDraft(key, open ? (criterion ?? { text: '' }) : null),
-    setEditDraft: (draft: GoalEditDraft | null) => setGoalEditDraft(key, draft)
-  }
+/** One chat's open goal dialogs. */
+export function useGoalDialogDrafts(key: null | string): GoalDialogDrafts {
+  return useStore($goalDialogDrafts)[key ?? ''] ?? NO_DRAFTS
 }

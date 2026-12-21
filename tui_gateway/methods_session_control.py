@@ -337,10 +337,12 @@ def _validate_action_args(rid, action: str, args: dict):
             return None, _err(rid, 4004, "goal text and original title are required")  # ty: ignore[unresolved-reference]  # bound by method_ctx
         return {"text": text.strip(), "expected_title": expected}, None
     if action == "subgoal.add":
-        text = args.get("text")
+        text, expected = args.get("text"), args.get("expected_title")
         if not isinstance(text, str) or not (text := text.strip()):
             return None, _err(rid, 4004, "subgoal text is required")
-        return {"text": text}, None
+        if expected is not None and not isinstance(expected, str):
+            return None, _err(rid, 4004, "subgoal goal title must be a string")  # ty: ignore[unresolved-reference]  # bound by method_ctx
+        return {"text": text, "expected_title": expected}, None
     if action == "subgoal.remove":
         index = args.get("index")
         if type(index) is not int:
@@ -380,7 +382,8 @@ def _execute_subgoal_action(session_key: str, action: str, args: dict) -> dict:
 
     manager = GoalManager(session_id=session_key)
     if action == "subgoal.add":
-        text = manager.add_subgoal(args["text"])
+        expected = args.get("expected_title")
+        text = manager.add_subgoal(args["text"], **({"expected_title": expected} if expected is not None else {}))
         return {"result": {"type": "exec", "output": f"✓ Added subgoal {len(manager.state.subgoals)}: {text}"}}
     if action == "subgoal.remove":
         index = args["index"]

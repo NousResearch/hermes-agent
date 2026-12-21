@@ -3394,6 +3394,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noCriteria: string
       goalDetailsTitle: string
       objectiveLabel: string
+      goalChangedReopen: string
       contractOutcome: string
       contractVerification: string
       contractConstraints: string

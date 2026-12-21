@@ -1,7 +1,7 @@
 """Run a callback on a module now if it is imported, else as soon as it is.
 
 Root-conftest autouse fixtures used to ``import`` every product module they patch, so each
-per-file pytest process paid for ``hermes_cli.plugins``, ``hermes_cli.voice`` and friends even
+per-file pytest process paid for ``agent.moa_loop``, ``hermes_cli.plugins`` and friends even
 when the test file never touched them. ``when_imported`` keeps each fixture's reach without that
 cost: a module already in ``sys.modules`` is handed to the callback at once (as the eager import
 did), and a module created later in the test, by the test or the code it drives, is handed over
@@ -94,11 +94,23 @@ sys.meta_path.insert(0, _FINDER)
 
 
 def when_imported(monkeypatch: pytest.MonkeyPatch, name: str, callback: Callback) -> None:
-    """Per test: patch module *name* now if imported, else each module created under that name until
+    """Per test: patch module *name* now if imported, and each module created under that name until
     *monkeypatch* undoes (a ``patch.dict(sys.modules)`` exit drops a module first imported inside it,
     and the next import must be patched again). *callback* should patch through *monkeypatch*."""
-    module = sys.modules.get(name)
+    module = _imported(name)
     if module is not None:
         callback(module)
-        return
+        if name in sys.modules:
+            return
     monkeypatch.setitem(_FINDER.pending, (name, object()), callback)
+
+
+def _imported(name: str) -> ModuleType | None:
+    """The module object for *name*: in ``sys.modules``, or still bound on its parent package after a
+    ``patch.dict(sys.modules)`` exit dropped it (``from pkg import name`` keeps returning that one)."""
+    module = sys.modules.get(name)
+    if module is not None:
+        return module
+    parent, _, child = name.rpartition(".")
+    bound = getattr(sys.modules.get(parent), child, None) if parent else None
+    return bound if isinstance(bound, ModuleType) and bound.__name__ == name else None

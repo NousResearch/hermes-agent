@@ -1606,28 +1606,24 @@ def _audio_playback_guard(request, monkeypatch):
         yield
         return
 
+    try:
+        import hermes_cli.voice as _voice
+    except Exception:
+        # Optional audio deps missing — nothing importable to speak with.
+        yield
+        return
+
     def _blocked_speak_text(text, *args, **kwargs):
         return None
 
     def _blocked_play_audio_file(path, *args, **kwargs):
         return False
 
-    if _product_layer_loaded():
-        try:
-            import hermes_cli.voice
-        except Exception:
-            # Optional audio deps missing — nothing importable to speak with.
-            yield
-            return
+    if hasattr(_voice, "speak_text"):
+        monkeypatch.setattr(_voice, "speak_text", _blocked_speak_text)
+    if hasattr(_voice, "play_audio_file"):
+        monkeypatch.setattr(_voice, "play_audio_file", _blocked_play_audio_file)
 
-    # An import that fails (optional audio deps missing) never reaches this: nothing to speak with.
-    def _silence(_voice):
-        if hasattr(_voice, "speak_text"):
-            monkeypatch.setattr(_voice, "speak_text", _blocked_speak_text)
-        if hasattr(_voice, "play_audio_file"):
-            monkeypatch.setattr(_voice, "play_audio_file", _blocked_play_audio_file)
-
-    when_imported(monkeypatch, "hermes_cli.voice", _silence)
     yield
 
 

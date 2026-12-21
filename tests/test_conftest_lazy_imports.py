@@ -15,7 +15,6 @@ _PROBE_ENV = "HERMES_TEST_LAZY_CONFTEST_PROBE"
 _FIXTURE_TARGETS = (
     "agent.moa_loop",
     "hermes_cli.plugins",
-    "hermes_cli.voice",
     "hermes_cli.kanban_db_dispatch",
     "tools.computer_use.tool",
 )

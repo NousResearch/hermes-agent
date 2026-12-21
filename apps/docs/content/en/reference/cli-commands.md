@@ -1843,7 +1843,7 @@ Anything else is refused. The exit status is the contract a script relies on:
 |------|---------|
 | `0` | Success; the JSON is `{"response": ..., "account": ...}`. |
 | `3` | Not signed in to Nous Portal, the account is not connected, its sign-in expired, or the MCP server needs `hermes mcp login`. The user has to fix it. |
-| `2` | Refused: not a read-only tool, an unknown app or tool, or bad arguments. No retry fixes it. |
+| `2` | Refused: not a read-only tool, an unknown app or tool, bad arguments, or an app turned off for this agent (`hermes connectors disable`). No retry fixes it. |
 | `1` | Any other failure (network, the app's own error). A later run may work. |
 
 The message for a non-zero exit goes to stderr. The call reads as the profile it runs under: a cron

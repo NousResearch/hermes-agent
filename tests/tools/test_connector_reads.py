@@ -81,6 +81,21 @@ def test_hosted_tool_off_the_allowlist_is_refused_even_when_portal_says_read(hos
     assert hosted.dispatched == []
 
 
+def test_app_turned_off_for_this_agent_is_refused_without_a_portal_call(hosted, tmp_path, monkeypatch, capsys):
+    home = tmp_path / "work"
+    home.mkdir()
+    (home / "config.yaml").write_text(json.dumps({"tools": {"connectors": {"disabled_connectors": ["gmail"]}}}))
+    listed: list[str] = []
+    monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client: listed.append(slug))
+    token = set_hermes_home_override(str(home))
+    try:
+        assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == 2
+    finally:
+        reset_hermes_home_override(token)
+    assert "turned off for this agent" in capsys.readouterr().err
+    assert hosted.dispatched == [] and listed == []
+
+
 def test_script_reads_only_what_its_session_may_call():
     allowed = _sandbox_tools_for(["terminal", "mcp__inbox__list_messages"])
     dispatched: list[str] = []

@@ -51,7 +51,8 @@ def connector_read(request: ReadRequest, *, connect_mcp: bool = False, **identit
 _SIGN_IN_CODES = frozenset({"CONNECTION_REQUIRED", "CONNECTION_EXPIRED", "ALIAS_UNKNOWN",
                             "SIGN_IN_EXPIRED", "NOT_SET_UP"})
 # Codes no retry fixes: the call itself is wrong.
-_REFUSED_CODES = frozenset({"TOOL_NOT_FOUND", "ALIAS_REQUIRED", "INVALID_ARGUMENTS", "TOOL_NOT_ALLOWED"})
+_REFUSED_CODES = frozenset({"TOOL_NOT_FOUND", "ALIAS_REQUIRED", "INVALID_ARGUMENTS", "TOOL_NOT_ALLOWED",
+                            "CONNECTOR_OFF_FOR_AGENT"})
 
 
 def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[str, Any]:
@@ -59,9 +60,12 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
     if not gateway_config.load_config().enabled:
         raise_failure(Failure.refused, "Hosted connectors are turned off (tools.connectors.enabled is false).")
     # A read never creates the identity a first connect would: no identity means not signed in.
+    app = request.app.lower()
+    # The per-agent switch (hermes connectors disable APP) refuses here too, before any Portal I/O.
+    if not gateway_config.connector_allowed(app):
+        raise_failure(Failure.refused, f"The {app} app is turned off for this agent.")
     if gateway_config.guest_identity_pending() or not gateway_config.connectors_available():
         raise_failure(Failure.not_signed_in, f"Hosted connectors are not set up for this profile. {_SIGN_IN}")
-    app = request.app.lower()
     slug = _hosted_read_slug(app, request.tool)
     arguments = dict(request.arguments)
     if request.account:

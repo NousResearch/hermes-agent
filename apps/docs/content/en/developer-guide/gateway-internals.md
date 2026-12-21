@@ -1107,7 +1107,7 @@ never passed through with its `#intake=` token. `surface_subject` is always the 
 
 | Surface | Link `surface` | How the author enters the value |
 |---|---|---|
-| Desktop / TUI | `browser` | the masked `secret` server request with `delivery: "portal_intake"`; Hermes posts the answer to Portal, never to `.env` |
+| Desktop / TUI / classic CLI | `browser` | the masked `secret` server request with `delivery: "portal_intake"`; Hermes posts the answer to Portal, never to `.env` |
 | Slack | `slack` | author-locked button (opaque correlation id) -> native `views.open` modal; the adapter posts the value to Portal |
 | Telegram | `telegram` | `web_app` button opening Portal's Mini App in the private chat; group turns DM the author, or hand off through an author-only `/start si_<id>` |
 | Microsoft Teams | `teams` | author-locked card -> `task/fetch` URL dialog on Portal's page; `task/submit` carries only `status`, `intentId`, `storedVersion` |
@@ -1121,7 +1121,8 @@ handoff; Slack retires its card so a late submit cannot store a value nobody is 
 dialog so `task/fetch` cannot serve the link again. A Teams `task/submit` claiming `stored` is reported only
 once Portal's status read confirms it. Teams needs Portal's origin in the app manifest's `validDomains`;
 `platforms.teams.extra.secret_intake_open_url_fallback: true` adds an `Action.OpenUrl` button in personal
-chats only. Surfaces without the method (and the classic CLI) leave the tool result unchanged.
+chats only. Messaging adapters without a private intake method do not receive a link.
+The classic CLI names the Portal destination before entry; only the Portal receipt confirms storage.
 
 ## Related Docs
 

@@ -2,7 +2,14 @@ import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-k
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
-import { conflictingPromptIdentity, optimisticUserMatchesSubmission } from './optimistic-user-dedup'
+import {
+  conflictingPromptIdentity,
+  conflictingTurnRow,
+  hasPriorPrompt,
+  isLiveTailRow,
+  optimisticUserMatchesSubmission
+} from './optimistic-user-dedup'
+import { transcriptRowIds } from './pending-turn-identity'
 
 /**
  * True when `next` is a pure forward extension of the previous *answer* text.
@@ -303,18 +310,11 @@ function alignToolCalls(target: ToolCallPart[], source: ToolCallPart[], preferSu
     : [sameIdentifiedToolWithArgs, sameIdentifiedTool]
 
   for (const matches of matchers) {
-    const slice = findToolSlice(target, source, preferSuffix, matches)
+    const aligned =
+      findToolSlice(target, source, preferSuffix, matches) ?? findToolSubsequence(target, source, preferSuffix, matches)
 
-    if (slice) {
-      return slice
-    }
-  }
-
-  for (const matches of matchers) {
-    const subsequence = findToolSubsequence(target, source, preferSuffix, matches)
-
-    if (subsequence) {
-      return subsequence
+    if (aligned) {
+      return aligned
     }
   }
 
@@ -353,7 +353,12 @@ function withCompletedToolResults(target: ChatMessage, source: ChatMessage, pref
     const entry = targetEntries[targetIndex]
 
     if (entry.part.result === undefined) {
-      replacements.set(entry.partIndex, sourcePart)
+      replacements.set(
+        entry.partIndex,
+        entry.part.sourceRowId !== undefined && sourcePart.sourceRowId === undefined
+          ? { ...sourcePart, sourceRowId: entry.part.sourceRowId }
+          : sourcePart
+      )
     }
   })
 
@@ -397,15 +402,36 @@ export const mergeExistingToolOnlyRow = (
   options?: MergeToolOnlyOptions
 ): ChatMessage => mergeToolOnlyTurn(current, existing, options) ?? current
 
+const sameDurableFold = (local: ChatMessage, authoritative: ChatMessage): boolean => {
+  if (isLiveTailRow(authoritative)) {
+    return false
+  }
+
+  const localIds = transcriptRowIds(local)
+  const authoritativeIds = transcriptRowIds(authoritative)
+
+  if (localIds.length || authoritativeIds.length) {
+    return (
+      localIds.length > 0 &&
+      ((local.rowId !== undefined && authoritative.rowId !== undefined && local.rowId === authoritative.rowId) ||
+        localIds.every(id => authoritativeIds.includes(id)))
+    )
+  }
+
+  return !isLiveTailRow(local) && Boolean(local.id) && local.id === authoritative.id
+}
+
 /** Backfill completed tool results between matching prose-less tool-only rows
  *  during durable reconciliation while preserving `authoritative`'s id, row
- *  identity, and liveness. Returns null when unmatched or unchanged. */
+ *  identity, and liveness. Non-pending rows match only on proven durable
+ *  identity so repeat refreshes of the same fold keep backfilled results
+ *  without bleeding across distinct turns. Returns null when unmatched or unchanged. */
 export function mergeAuthoritativeToolOnlyRow(
   local: ChatMessage,
   authoritative: ChatMessage,
   options: MergeToolOnlyOptions = {}
 ): ChatMessage | null {
-  if (local.pending !== true || !canMergeToolOnly(local, authoritative)) {
+  if ((local.pending !== true && !sameDurableFold(local, authoritative)) || !canMergeToolOnly(local, authoritative)) {
     return null
   }
 
@@ -418,6 +444,74 @@ export function mergeAuthoritativeToolOnlyRow(
       )
 
   return merged.parts === authoritative.parts ? null : merged
+}
+
+const indexDurableAssistants = (previousMessages: ChatMessage[]) => {
+  const byRowId = new Map<number, number[]>()
+  const byId = new Map<string, number>()
+
+  previousMessages.forEach((message, index) => {
+    if (message.role !== 'assistant' || message.error) {
+      return
+    }
+
+    const rowIds = transcriptRowIds(message)
+
+    if (rowIds.length) {
+      for (const rowId of new Set(rowIds)) {
+        const indices = byRowId.get(rowId) ?? []
+        indices.push(index)
+        byRowId.set(rowId, indices)
+      }
+    } else if (!isLiveTailRow(message) && message.id) {
+      byId.set(message.id, index)
+    }
+  })
+
+  return { byId, byRowId }
+}
+
+/** Build a durable-identity lookup over `previousMessages` so `reconcileResumeMessages`
+ *  retains backfilled tool results across repeat refreshes when global role ordinals shift. */
+export function createDurableToolOnlyRetainer(
+  previousMessages: ChatMessage[],
+  nextMessages: ChatMessage[]
+): <T extends ChatMessage | null>(authoritative: ChatMessage, nextIndex: number, fallback: T) => ChatMessage | T {
+  const { byId, byRowId } = indexDurableAssistants(previousMessages)
+
+  return (authoritative, nextIndex, fallback) => {
+    if (
+      (!byRowId.size && !byId.size) ||
+      isLiveTailRow(authoritative) ||
+      authoritative.role !== 'assistant' ||
+      authoritative.error
+    ) {
+      return fallback
+    }
+
+    const rowIds = transcriptRowIds(authoritative)
+    const matchIndex = rowIds.length
+      ? [...new Set(rowIds)]
+          .flatMap(rowId => byRowId.get(rowId) ?? [])
+          .find(
+            index =>
+              sameDurableFold(previousMessages[index], authoritative) &&
+              !conflictingTurnRow(previousMessages, index, nextMessages, nextIndex)
+          )
+      : authoritative.id
+        ? byId.get(authoritative.id)
+        : undefined
+
+    if (matchIndex === undefined || conflictingTurnRow(previousMessages, matchIndex, nextMessages, nextIndex)) {
+      return fallback
+    }
+
+    return (
+      mergeAuthoritativeToolOnlyRow(previousMessages[matchIndex], authoritative, {
+        storedTruncated: !hasPriorPrompt(nextMessages, nextIndex)
+      }) ?? fallback
+    )
+  }
 }
 
 export function conflictingToolOnlyTurn(a: ChatMessage, b: ChatMessage): boolean {

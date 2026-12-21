@@ -327,6 +327,20 @@ describe('prose-less tool-only live turn reconciliation', () => {
       ['c2', 'stored-done']
     ])
 
+    // Refreshing the same lagging page again with the non-pending fold as previous keeps c1 completed.
+    const repeatReconciled = reconcileDurableHistory([prevReply, storedUser, fold], reconciled)
+    expect(repeatReconciled.map(message => message.id)).toEqual([prevReply.id, storedUser.id, fold.id])
+    expect(repeatReconciled[2].rowId).toBe(102)
+    expect(repeatReconciled[2].pending).not.toBe(true)
+    expect(
+      repeatReconciled[2].parts.map(part =>
+        part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type
+      )
+    ).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
     // Symmetric partial completions merge while keeping authoritative identity and liveness.
     const partialLive = msg(
       'assistant-stream-sid',
@@ -364,6 +378,137 @@ describe('prose-less tool-only live turn reconciliation', () => {
     const waitingLive = msg('assistant-stream-sid', 'assistant', [pendingTool('c1')], { pending: true })
     const kept = reconcileDurableHistory([prevReply, storedUser, doneFold], [prevReply, optUser, waitingLive])
     expect(kept[2]).toBe(doneFold)
+
+    // Repeat refresh keeps completed results when ordinals shift, on equal-size/superset/synthetic/sourceRowId folds,
+    // and never leaks across distinct durable identities or unbound settled streams.
+    const shiftedRepeat = reconcileDurableHistory([earlierReply, prevReply, storedUser, fold], reconciled)
+    expect(
+      shiftedRepeat[3].parts.map(part =>
+        part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type
+      )
+    ).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const trimmedRepeat = reconcileDurableHistory([prevReply, storedUser, fold], [earlierReply, ...reconciled])
+    expect(
+      trimmedRepeat[2].parts.map(part =>
+        part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type
+      )
+    ).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const singleFold = msg('history-row-104', 'assistant', [pendingTool('c1')], { rowId: 104 })
+    const singleOnce = reconcileDurableHistory([prevReply, storedUser, singleFold], [prevReply, optUser, live])
+    const singleTwice = reconcileDurableHistory([prevReply, storedUser, singleFold], singleOnce)
+    expect(
+      singleTwice[2].parts.map(part => (part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type))
+    ).toEqual([['c1', 'live-done']])
+
+    const supersetLive = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [tool('c1', 'terminal', 'live-done'), pendingTool('c2'), tool('c3', 'terminal', 'live-third')],
+      { pending: true }
+    )
+    const supersetOnce = reconcileDurableHistory([prevReply, storedUser, fold], [prevReply, optUser, supersetLive])
+    const supersetTwice = reconcileDurableHistory([prevReply, storedUser, fold], supersetOnce)
+    expect(
+      supersetTwice[2].parts.map(part =>
+        part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type
+      )
+    ).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done'],
+      ['c3', 'live-third']
+    ])
+
+    const syntheticFold = msg('history-synthetic-assistant-row-12', 'assistant', [
+      pendingTool('c1'),
+      tool('c2', 'terminal', 'stored-done')
+    ])
+    const syntheticOnce = reconcileDurableHistory([syntheticFold], [optUser, live])
+    const syntheticTwice = reconcileDurableHistory([syntheticFold], syntheticOnce)
+    expect(
+      syntheticTwice[0].parts.map(part =>
+        part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type
+      )
+    ).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const sourceRowOnlyFold = msg('history-row-src-105', 'assistant', [
+      { ...pendingTool('c1'), sourceRowId: 105 } as ChatMessagePart,
+      tool('c2', 'terminal', 'stored-done')
+    ])
+    const sourceRowOnce = reconcileDurableHistory(
+      [prevReply, storedUser, sourceRowOnlyFold],
+      [prevReply, optUser, live]
+    )
+    const sourceRowTwice = reconcileDurableHistory(
+      [prevReply, storedUser, { ...sourceRowOnlyFold, id: 'history-row-src-105-renamed' }],
+      sourceRowOnce
+    )
+    expect(
+      sourceRowTwice[2].parts.map(part =>
+        part.type === 'tool-call' ? [part.toolCallId, part.result ?? null] : part.type
+      )
+    ).toEqual([
+      ['c1', 'live-done'],
+      ['c2', 'stored-done']
+    ])
+
+    const freshFold = msg(
+      'history-row-102',
+      'assistant',
+      [tool('c1', 'terminal', 'server-done'), tool('c2', 'terminal', 'stored-done')],
+      { rowId: 102 }
+    )
+    expect(reconcileDurableHistory([prevReply, storedUser, freshFold], reconciled)[2]).toBe(freshFold)
+
+    const otherRowFold = { ...fold, rowId: 105 }
+    expect(reconcileDurableHistory([prevReply, storedUser, otherRowFold], reconciled)[2]).toBe(otherRowFold)
+
+    const otherSubUser = { ...storedUser, submissionId: REPEAT_SUB }
+    expect(reconcileDurableHistory([prevReply, otherSubUser, fold], reconciled)[2]).toBe(fold)
+
+    const rowIdLessSameId = msg(fold.id, 'assistant', fold.parts)
+    expect(reconcileDurableHistory([prevReply, storedUser, rowIdLessSameId], reconciled)[2]).toBe(rowIdLessSameId)
+
+    const otherSynthetic = msg('history-synthetic-assistant-row-99', 'assistant', syntheticFold.parts)
+    expect(reconcileDurableHistory([otherSynthetic], syntheticOnce)[0]).toBe(otherSynthetic)
+
+    const unboundSettled = msg('assistant-stream-old', 'assistant', [tool('c1', 'terminal', 'stale-done')], {
+      pending: false
+    })
+    expect(reconcileDurableHistory([prevReply, storedUser, fold], [prevReply, storedUser, unboundSettled])[2]).toBe(
+      fold
+    )
+    expect(
+      reconcileDurableHistory([prevReply, storedUser, syntheticFold], [prevReply, storedUser, unboundSettled])[2]
+    ).toBe(syntheticFold)
+
+    // A partial tail fold with a different root rowId (103) must not inherit an earlier folded row (102).
+    const multiRowFold = msg(
+      'history-row-102',
+      'assistant',
+      [
+        { ...tool('c1', 'terminal', 'one'), sourceRowId: 102 } as ChatMessagePart,
+        { ...tool('c2', 'terminal', 'two'), sourceRowId: 103 } as ChatMessagePart
+      ],
+      { rowId: 102 }
+    )
+    const tailOnlyFold = msg(
+      'history-row-103',
+      'assistant',
+      [{ ...pendingTool('c2'), sourceRowId: 103 } as ChatMessagePart],
+      { rowId: 103 }
+    )
+    expect(reconcileDurableHistory([tailOnlyFold], [multiRowFold])[0]).toBe(tailOnlyFold)
   })
 
   it('aligns repeated toolCallIds to the suffix on truncated pages and to the prefix when anchored', () => {
@@ -475,6 +620,61 @@ describe('prose-less tool-only live turn reconciliation', () => {
       'one',
       'two',
       null
+    ])
+
+    // Missing middle occurrence with distinct args uses argument-compatible subsequence before ID-only slice.
+    const storedThreeArgs = msg(
+      'history-row-204',
+      'assistant',
+      [callWithArgs('ls'), callWithArgs('pwd'), callWithArgs('date', 'date-done')],
+      { rowId: 204 }
+    )
+    const liveOuterTwo = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [callWithArgs('ls', 'ls-done'), callWithArgs('date', 'date-done')],
+      { pending: true }
+    )
+    const reconciledGap = reconcileDurableHistory(
+      [prevReply, storedUser, storedThreeArgs],
+      [prevReply, optUser, liveOuterTwo]
+    )
+    expect(
+      reconciledGap[2].parts.map(part =>
+        part.type === 'tool-call'
+          ? [(part.args as { cmd?: string }).cmd, part.toolCallId, part.result ?? null]
+          : part.type
+      )
+    ).toEqual([
+      ['ls', 'call_0', 'ls-done'],
+      ['pwd', 'call_0', null],
+      ['date', 'call_0', 'date-done']
+    ])
+
+    // Same ordering applies when storedTruncated is true and the result-aware matcher misses.
+    const liveThreeGap = msg(
+      'assistant-stream-sid',
+      'assistant',
+      [callWithArgs('ls'), callWithArgs('pwd'), callWithArgs('date', 'live-date')],
+      { pending: true }
+    )
+    const storedOuterTwo = msg(
+      'history-row-205',
+      'assistant',
+      [callWithArgs('ls', 'ls-done'), callWithArgs('date', 'stored-date')],
+      { rowId: 205 }
+    )
+    const mergedGapTruncated = mergeToolOnlyTurn(liveThreeGap, storedOuterTwo, { storedTruncated: true })
+    expect(
+      mergedGapTruncated?.parts.map(part =>
+        part.type === 'tool-call'
+          ? [(part.args as { cmd?: string }).cmd, part.toolCallId, part.result ?? null]
+          : part.type
+      )
+    ).toEqual([
+      ['ls', 'call_0', 'ls-done'],
+      ['pwd', 'call_0', null],
+      ['date', 'call_0', 'live-date']
     ])
   })
 

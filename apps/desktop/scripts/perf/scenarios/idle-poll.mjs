@@ -17,6 +17,26 @@
 
 import { sleep } from '../lib/cdp.mjs'
 
+const QUIESCE = (quietMs, timeoutMs) => `
+  (async () => {
+    const rc = window.__RENDER_COUNTS__
+    if (!rc) return 'no-rc'
+    rc.clear()
+    rc.start()
+    const deadline = Date.now() + ${timeoutMs}
+    let last = -1
+    let stableSince = Date.now()
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 100))
+      const n = rc.commits()
+      if (n !== last) { last = n; stableSince = Date.now(); continue }
+      if (Date.now() - stableSince >= ${quietMs}) { rc.stop(); return 'quiet:' + n }
+    }
+    rc.stop()
+    return 'timeout:' + last
+  })()
+`
+
 const MEASURE = (quietSeconds, focusSettleMs) => `
   (async () => {
     const rc = window.__RENDER_COUNTS__
@@ -82,9 +102,9 @@ export default {
     const focusSettleMs = Number(opts.focusSettleMs ?? 1500)
 
     await cdp.send('Runtime.enable')
-    // Let initial boot/hydration commits finish so we measure steady-state idle.
+    // Let initial boot/hydration commits go completely quiet so we measure steady-state idle.
     await sleep(settleMs)
-
+    await cdp.eval(QUIESCE(1000, 6000))
     const raw = await cdp.eval(MEASURE(seconds, focusSettleMs))
     const data = JSON.parse(raw)
 

@@ -13,28 +13,59 @@
 import { SELECTORS, sleep } from '../lib/cdp.mjs'
 import { percentile } from '../lib/stats.mjs'
 
-const COMPOSER_COMPONENTS = ['ChatBar', 'PortalComposer', 'ComposerStatusStack', 'ClassicComposer']
+const COMPOSER_COMPONENTS = ['ChatBar', 'PortalComposer', 'ComposerStatusStack', 'ClassicComposerBody']
+
+const QUIESCE = (quietMs, timeoutMs) => `
+  (async () => {
+    const rc = window.__RENDER_COUNTS__
+    if (!rc) return 'no-rc'
+    rc.clear()
+    rc.start()
+    const deadline = Date.now() + ${timeoutMs}
+    let last = -1
+    let stableSince = Date.now()
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 100))
+      const n = rc.commits()
+      if (n !== last) { last = n; stableSince = Date.now(); continue }
+      if (Date.now() - stableSince >= ${quietMs}) { rc.stop(); return 'quiet:' + n }
+    }
+    rc.stop()
+    return 'timeout:' + last
+  })()
+`
 
 const SWEEP = (steps, record) => `
   (async () => {
     const findScroller = () => {
-      const candidates = [
-        document.querySelector(${JSON.stringify(SELECTORS.threadViewport)}),
-        document.querySelector(${JSON.stringify(SELECTORS.threadContent)})
-      ].filter(Boolean)
-
-      for (const el of candidates) {
-        if (el.scrollHeight > el.clientHeight + 40) return el
+      const seen = new Set()
+      const candidates = []
+      const add = el => {
+        if (el && !seen.has(el)) {
+          seen.add(el)
+          candidates.push(el)
+        }
       }
 
+      add(document.querySelector(${JSON.stringify(SELECTORS.threadViewport)}))
       const content = document.querySelector(${JSON.stringify(SELECTORS.threadContent)})
+      add(content)
       let cur = content ? content.parentElement : null
       while (cur) {
-        if (cur.scrollHeight > cur.clientHeight + 40) return cur
+        add(cur)
         cur = cur.parentElement
       }
 
-      return null
+      let best = null
+      let bestOverflow = 40
+      for (const el of candidates) {
+        const overflow = el.scrollHeight - el.clientHeight
+        if (overflow > bestOverflow) {
+          best = el
+          bestOverflow = overflow
+        }
+      }
+      return best
     }
 
     const scroller = findScroller()
@@ -87,6 +118,9 @@ const SWEEP = (steps, record) => `
     }
 
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    // Reset the frame timer across the pause so the first downward frame does not
+    // measure three frames at once and corrupt frame_p99_ms / slow_frames_33.
+    last = performance.now()
 
     // Sweep BACK DOWN to bottom (flips $threadScrolledUpBySession -> false).
     for (let i = 1; i <= steps; i++) {
@@ -137,8 +171,10 @@ export default {
     await cdp.eval(`window.__PERF_DRIVE__.loadTranscript(${turns})`)
 
     try {
-      await sleep(600)
-
+      // Wait for progressive transcript reveal and content-visibility hydration
+      // to go quiet before timing so Pass 1 and Pass 2 measure steady-state scroll.
+      await sleep(1000)
+      await cdp.eval(QUIESCE(1000, 8000))
       // Pass 1: pure timing (render counter OFF).
       const timing = JSON.parse(await cdp.eval(SWEEP(steps, false)))
 

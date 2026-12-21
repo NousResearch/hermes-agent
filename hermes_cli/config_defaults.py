@@ -439,6 +439,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Windows browser holding its cookies) gives a fresh, signed-out browser plus a note saying why.
         # Also gates the browser_exec `local` arg (real-profile session under a cloud backend). Desktop Settings -> Browser.
         "use_real_profile": False,
+        # Optional explicit browser for real-profile browsing ("" = OS default). Supported keys:
+        # chrome, chromium, brave, brave-origin, edge, ego-lite. Lets users pick a supported
+        # Chromium browser when their OS default is another browser (e.g. Vivaldi/Firefox).
+        "real_profile_browser": "",
         # Windows only: a running Chrome/Edge/Brave locks its cookie DB (the last snapshot is reused;
         # with none yet, a fresh browser runs). When on, the agent ASKS first; on approval it runs
         # `hermes browser close-profile` (kills that profile's browser tree, unsaved tabs lost) so a

@@ -268,6 +268,7 @@ const GEMINI_VOICES = [
 export const ENUM_OPTIONS: Record<string, string[]> = {
   'agent.image_input_mode': ['auto', 'native', 'text'],
   'approvals.mode': ['manual', 'smart', 'off'],
+  'browser.real_profile_browser': ['', 'chrome', 'chromium', 'brave', 'brave-origin', 'edge', 'ego-lite'],
   'code_execution.mode': ['project', 'strict'],
   // '' = inherit the agent's own effort; the rest is the shared scale. No model is known here, so
   // GPT-6.3 Astra's `persistent` mode is not offered (a saved one is kept by `enumOptionsFor`).
@@ -492,7 +493,8 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
   browser: {
     allowPrivateUrls: 'Browser Private URLs',
     autoLocalForPrivateUrls: 'Local Browser For Private URLs',
-    useRealProfile: 'Use My Real Browser Profile'
+    useRealProfile: 'Use My Real Browser Profile',
+    realProfileBrowser: 'Real-Profile Browser'
   },
   checkpoints: {
     enabled: 'File Checkpoints',
@@ -667,7 +669,9 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   timezone: 'IANA timezone identifier. Blank uses the system timezone.',
   browser: {
     useRealProfile:
-      "Local browsing uses your real logins. Hermes copies your default browser's profile (cookies, logins, preferences) into a managed snapshot and drives it with its packaged Chromium — your live profile is never opened directly, and the copy is refreshed from it on each run. Also lets the agent open a local real-profile session on request even when a cloud browser backend is configured. Only Chromium browsers (Chrome, Edge, Brave, Brave Origin, Chromium) are supported; a non-Chromium default fails with a clear message. Off by default."
+      "Local browsing uses your real logins. Hermes copies your selected (or OS default) browser's profile (cookies, logins, preferences) into a managed snapshot and drives it with its real binary — your live profile is never opened directly, and the copy is refreshed from it on each run. Also lets the agent open a local real-profile session on request even when a cloud browser backend is configured. Supported Chromium browsers: Chrome, Edge, Brave, Brave Origin, Chromium, ego lite. Off by default.",
+    realProfileBrowser:
+      'Chromium browser used for real-profile browsing. Leave empty to follow the OS default browser.'
   },
   agent: {
     imageInputMode: 'Controls how image attachments are sent to the model.',
@@ -842,7 +846,12 @@ export const SECTIONS: DesktopConfigSection[] = [
     id: 'browser',
     label: 'Browser',
     icon: Globe,
-    keys: ['browser.use_real_profile', 'browser.allow_private_urls', 'browser.auto_local_for_private_urls']
+    keys: [
+      'browser.use_real_profile',
+      'browser.real_profile_browser',
+      'browser.allow_private_urls',
+      'browser.auto_local_for_private_urls'
+    ]
   },
   {
     id: 'memory',

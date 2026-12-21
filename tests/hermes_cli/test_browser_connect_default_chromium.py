@@ -104,6 +104,7 @@ class TestDetectDefaultWindows:
         ({"UserChoiceLatest\\ProgId": "MSEdgeHTM", "UserChoice": None}, "edge"),
         ({"UserChoiceLatest\\ProgId": "ChromeHTML", "UserChoice": "MSEdgeHTM"}, "chrome"),
         ({"UserChoice": "BraveHTML"}, "brave"),  # pre-25H2
+        ({"UserChoice": "egoliteHTM"}, "ego-lite"),
         ({"UserChoice": "FirefoxURL-308046B0AF4A39CB"}, None),
     ])
     def test_registry_fallback_prefers_userchoicelatest(self, values, expected):
@@ -279,3 +280,24 @@ class TestRealProfileBlocker:
             assert bc.real_profile_blocker() == "no_profile"
             profile.mkdir()
             assert bc.real_profile_blocker() is None
+
+
+class TestEgoLiteAndExplicitBrowser:
+    def test_ego_lite_windows_profile_dir_and_unverified_os_return_none(self, monkeypatch):
+        monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\example\AppData\Local")
+        assert bc.real_profile_data_dir("ego-lite", "Windows") == r"C:\Users\example\AppData\Local\Citro Labs\ego lite\User Data"
+        assert bc.real_profile_data_dir("ego-lite", "Darwin") is None
+        assert bc.real_profile_data_dir("ego-lite", "Linux") is None
+        assert bc.chromium_executable("ego-lite", "Darwin") is None
+        assert bc.chromium_executable("ego-lite", "Linux") is None
+
+    def test_resolve_real_profile_browser_override_and_fail_closed(self):
+        with patch.object(bc, "_configured_real_profile_browser", return_value="ego-lite"), \
+                patch.object(bc, "detect_default_chromium", return_value=None):
+            assert bc.resolve_real_profile_browser() == "ego-lite"
+        with patch.object(bc, "_configured_real_profile_browser", return_value="unknown-browser"), \
+                patch.object(bc, "detect_default_chromium", return_value="chrome"):
+            assert bc.resolve_real_profile_browser() is None
+        with patch.object(bc, "_configured_real_profile_browser", return_value=""), \
+                patch.object(bc, "detect_default_chromium", return_value="chrome"):
+            assert bc.resolve_real_profile_browser() == "chrome"

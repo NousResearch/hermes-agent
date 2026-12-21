@@ -64,6 +64,11 @@ _DOWNLOAD_PHASES = frozenset({"starting", "installing-runtime", "downloading-run
 _RATE_WINDOW = 8.0
 _RATE_MIN_ELAPSED = 0.5  # below this a two-sample slope is noise, not a rate
 _SERVER_START_FAILED = "The local server could not start — check the local runtime logs"
+_RESCAN_ENGINE_MISSING = (
+    "The running local server does not list this model yet, and the selected llama.cpp runtime is missing. "
+    "Choose Install runtime in the Hermes desktop app under Local models, or run "
+    "`hermes model` → Local models in a terminal."
+)
 
 
 class RuntimeInstallBody(BaseModel):
@@ -229,7 +234,7 @@ def _finish(job: dict[str, Any], detail: str) -> None:
 
 def _spawn_job(job: dict[str, Any], name: str, body: Callable[[], None], *, fail_msg: str | None = None,
                on_exit: Callable[[], None] | None = None, download_label: str | None = None,
-               resumable: bool = False) -> None:
+               resumable: bool = False, profile: Optional[str] = None) -> None:
     """One worker per job. Pauses retain ownership; terminal outcomes release it."""
     guard = threading.Lock()
     pause = threading.Event()
@@ -240,7 +245,7 @@ def _spawn_job(job: dict[str, Any], name: str, body: Callable[[], None], *, fail
             body()
             if download_label is not None:
                 _finish(job, f"{download_label} ready")
-                _refresh_runtime("post-download runtime refresh skipped")
+                _refresh_runtime("post-download runtime refresh skipped", profile)
         except DownloadPaused:
             status = "paused"
         except Exception as exc:
@@ -291,13 +296,22 @@ def _spawn_job(job: dict[str, Any], name: str, body: Callable[[], None], *, fail
 
 
 # ── runtime / router plumbing ────────────────────────────────
-def _refresh_runtime(skip_msg: str, profile: Optional[str] = None) -> None:
+def _has_installed_engine(config: dict | None) -> bool:
+    section = (config or {}).get("local_runtime") or {}
+    return binaries.installed_engine(section.get("backend", "auto")) is not None
+
+
+def _refresh_runtime(skip_msg: str, profile: Optional[str] = None, *, require_engine: bool = True) -> None:
     """Bounce a running router so it rescans the models dir (it only scans at spawn).
     Never raises — the file operation already succeeded."""
     def refresh() -> None:
         # A resumed download may finish on a different request's worker.
         # Stop must not land between the refresh's shutdown and forced restart.
+        # Preserve an incumbent server when adding a model without an installed engine;
+        # delete still stops a server that may still hold the unlinked file.
         with _config_profile_scope(profile), _server_control():
+            if require_engine and not _has_installed_engine(config_mod.load_config_readonly()):
+                return
             bootstrap.refresh_local_runtime()
 
     _quiet(refresh, None, debug=skip_msg)
@@ -383,13 +397,17 @@ def _ensure_server(job: dict[str, Any], config: dict, model_id: str, *, fail_det
     _step(job, "starting-server", "Starting the local server")
     sup = _start_local_server(config, fail_detail)
 
-    def rescan_if_unknown(known: dict[str, Any]) -> None:
-        if model_id not in known:
-            job["detail"] = "Refreshing the local server"
-            bootstrap.refresh_local_runtime()
+    def rescan_if_unknown(read_known: Callable[[], dict[str, Any]]) -> None:
+        known = _quiet(read_known, None, debug=skip_msg)
+        if known is None or model_id in known:
+            return
+        if not _has_installed_engine(config):
+            raise binaries.BinaryResolutionError(_RESCAN_ENGINE_MISSING)
+        job["detail"] = "Refreshing the local server"
+        _quiet(bootstrap.refresh_local_runtime, None, debug=skip_msg)
 
     if sup is not None:
-        _quiet(lambda: rescan_if_unknown(sup.models()), None, debug=skip_msg)
+        rescan_if_unknown(sup.models)
         return
     # A server owned by another process: ensure_local_runtime returned None, so the supervisor
     # path above never ran — but the same spawn-only listing gap applies. Probe the live
@@ -401,7 +419,7 @@ def _ensure_server(job: dict[str, Any], config: dict, model_id: str, *, fail_det
             data = (_router_request(endpoint, "/models", timeout=10) or {}).get("data", [])
             return {m.get("id"): m for m in data}
 
-        _quiet(lambda: rescan_if_unknown(_known_models()), None, debug=skip_msg)
+        rescan_if_unknown(_known_models)
 
 
 def _assign_default(job: dict[str, Any], model_id: str) -> None:
@@ -905,7 +923,7 @@ async def local_models_delete(model_id: str):
     # Growth state dies with the model: a re-download starts back at its zero-spill window, not a stale grown one.
     _quiet(lambda: growth.clear_window_override(model_id), None, debug="window-override clear skipped")
     spawn_context_thread(_refresh_runtime, args=("post-delete runtime refresh skipped",),
-                         name="lr-post-delete").start()
+                         kwargs={"require_engine": False}, name="lr-post-delete").start()
     return {"ok": True}
 
 
@@ -1145,7 +1163,7 @@ async def local_models_search_files(repo: str):
 
 
 @router.post("/api/local-models/download-browsed")
-async def local_models_download_browsed(body: BrowsedDownloadBody):
+async def local_models_download_browsed(body: BrowsedDownloadBody, profile: Optional[str] = None):
     """Download an arbitrary HF GGUF into the managed models dir. Once landed it is a normal staged model (the
     post-download bounce regenerates presets from its real header); with no catalog entry it serves
     'unverified', capabilities answered from the live server only."""
@@ -1164,7 +1182,7 @@ async def local_models_download_browsed(body: BrowsedDownloadBody):
         _run_download_plan(job, plan, model_id)
         _fetch_browsed_companions(job, body.repo, paths[0], model_id)
 
-    _spawn_job(job, "lm-download-browsed", _fetch, download_label=model_id, resumable=True)
+    _spawn_job(job, "lm-download-browsed", _fetch, download_label=model_id, resumable=True, profile=profile)
     return {"job_id": job["job_id"], "model_id": model_id}
 
 
@@ -1195,7 +1213,7 @@ def _fetch_browsed_companions(job: dict[str, Any], repo: str, model_path: str, m
 
 
 @router.post("/api/local-models/sideload")
-async def local_models_sideload(body: SideloadBody):
+async def local_models_sideload(body: SideloadBody, profile: Optional[str] = None):
     """Register a GGUF already on this machine: link it into the managed models dir (copy only when linking is
     impossible) and bounce the router. The original stays put; delete-from-Hermes removes only our link."""
     src = Path(body.path)
@@ -1215,5 +1233,5 @@ async def local_models_sideload(body: SideloadBody):
     # A projector or MTP head beside the original is declared by absolute path, so it stays
     # attached however the model was linked in.
     companions = sideload.adopt_beside(src, model_id_from_stem(dest.stem))
-    await run_in_threadpool(_refresh_runtime, "post-sideload runtime refresh skipped")
+    await run_in_threadpool(_refresh_runtime, "post-sideload runtime refresh skipped", profile)
     return {"ok": True, "model_id": dest.stem, "companions": sorted(companions)}

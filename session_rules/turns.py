@@ -814,62 +814,23 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
     return handoff, candidate
 
 
-# A live-voice delegation's note (speech/voice/live_policy.py): it starts with VOICE_NOTE_OPEN, and
-# its spoken exchange sits between SPOKEN_CONVERSATION_OPEN and SPOKEN_CONVERSATION_CLOSE.
-VOICE_NOTE_OPEN = "[Note: this message is a delegation from a live spoken conversation."
-SPOKEN_CONVERSATION_OPEN = "\n[Recent spoken conversation, newest last:\n"
-SPOKEN_CONVERSATION_CLOSE = "\n(end of spoken conversation)]"
-
-
-def _delimited_spans(text: str, part: str) -> list[tuple[int, int]]:
-    """Every ``(start, end)`` where ``part`` sits in ``text`` as a whole paragraph: bounded on each
-    side by the text's edge or a blank line, the way composers join a prompt and its notes."""
-    spans, start = [], text.find(part)
-    while start >= 0:
-        end = start + len(part)
-        if (start == 0 or text.startswith("\n\n", start - 2)) and (end == len(text) or text.startswith("\n\n", end)):
-            spans.append((start, end))
-        start = text.find(part, start + 1)
-    return spans
-
-
-def voice_live_transcript(content: Any, api_content: Any) -> str:
-    """The spoken exchange a user row's voice note carries, else ``""``.
-
-    Only a complete block counts: a paragraph that opens with VOICE_NOTE_OPEN, reaches
-    SPOKEN_CONVERSATION_OPEN within the note's own paragraph and ends with SPOKEN_CONVERSATION_CLOSE
-    (written by ``voice_live_turn_note``). Notes may sit on both sides of the prompt (a quote or
-    model-switch note before it, memory and per-turn notes after; the TUI puts the voice note first),
-    so the row's own ``content`` is located as a paragraph and a block may not overlap ANY such
-    occurrence: typed words can never pose as speech. Rows written before the close marker existed
-    stay content-only."""
-    if not isinstance(content, str) or not isinstance(api_content, str):
-        return ""
-    own = _delimited_spans(api_content, content) if content else [(0, 0)]
-    found = ""
-    start = api_content.find(VOICE_NOTE_OPEN)
-    while own and start >= 0:
-        opened = api_content.find("]" + SPOKEN_CONVERSATION_OPEN, start)
-        closed = api_content.find(SPOKEN_CONVERSATION_CLOSE, opened) if opened >= 0 else -1
-        end = closed + len(SPOKEN_CONVERSATION_CLOSE)
-        if (closed >= 0 and (start == 0 or api_content.startswith("\n\n", start - 2))
-                and "\n\n" not in api_content[start:opened]
-                and (end == len(api_content) or api_content.startswith("\n\n", end))
-                and not any(a < end and start < b for a, b in own)):
-            found = api_content[opened + 1 + len(SPOKEN_CONVERSATION_OPEN):closed].strip()
-        start = api_content.find(VOICE_NOTE_OPEN, start + 1)
-    return found
+#: ``display_metadata`` key of a GPT-Live delegation's user row: the spoken exchange its voice note carried,
+#: recorded when the note is composed (agent/turn_context.py) so compaction never parses ``api_content``.
+VOICE_TRANSCRIPT_METADATA_KEY = "voice_live_transcript"
 
 
 def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: Optional[set[str]] = None) -> Any:
-    """A row's ``content`` (or ``text``) plus what a GPT-Live delegation said aloud before it, which
-    lives only in the user row's ``api_content`` note (#160155). With ``quoted_lines`` (the verbatim
-    block): only the user's own spoken lines not already quoted, since delegation windows overlap.
-    The block's closing ``]`` sits on its own line, so each transcript line stays exact."""
+    """A row's ``content`` (or ``text``) plus what a GPT-Live delegation said aloud before it: the model
+    saw that only in the row's voice note (#160155), and the row records it under
+    VOICE_TRANSCRIPT_METADATA_KEY; a row without it stays content-only. With ``quoted_lines`` (the
+    verbatim block): only the user's own spoken lines not already quoted, since delegation windows
+    overlap. The block's closing ``]`` sits on its own line, so each transcript line stays exact."""
     text = msg.get("content") if text is None else text
     if msg.get("role") != "user" or not isinstance(text, str):
         return text
-    spoken = voice_live_transcript(msg.get("content"), msg.get("api_content")).splitlines()
+    metadata = msg.get("display_metadata")
+    spoken = metadata.get(VOICE_TRANSCRIPT_METADATA_KEY) if isinstance(metadata, dict) else None
+    spoken = spoken.splitlines() if isinstance(spoken, str) else []
     if quoted_lines is not None:
         spoken = [line for line in spoken if line.startswith("User:") and line not in quoted_lines]
     head = "[Spoken in the live voice call before this message (transcript, newest last):\n"

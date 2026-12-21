@@ -199,8 +199,17 @@ def diff_profile_sessions(
     """
     before_fps = before.fingerprints if before is not None else None
     # Only a baseline that covers the whole store (not the recent slice of an over-window store) lets the
-    # store answer with the journal's rows alone.
-    baseline_complete = before_fps is not None and before is not None and not before.truncated
+    # store answer with the journal's rows alone, and only while both sides carry a trigger-kept revision:
+    # a trigger replaced between its DROP and its CREATE lets a write commit unjournaled, and a window read
+    # that sees the trigger back would then answer with no journal rows at all.
+    baseline_complete = (
+        before_fps is not None
+        and before is not None
+        and not before.truncated
+        and after is not None
+        and _revision_cookie(before.sig) is not None
+        and _revision_cookie(after.sig) is not None
+    )
     window = (
         _read_session_window(
             after.db_path, before_fps or (), before.revision if before is not None else None,

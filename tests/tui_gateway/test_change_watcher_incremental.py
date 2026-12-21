@@ -13,7 +13,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from persistence_assembly import open_persistence, profile_scope
+from persistence.housekeeping.maintenance import SESSIONS_LIST_REVISION_TRIGGERS
+from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tui_gateway import server
 from tui_gateway.change_notice_log import ChangeNoticeLog, ProfileSessionSig, diff_profile_sessions
 
@@ -98,3 +99,34 @@ def test_a_heartbeat_only_write_produces_no_notice(tmp_path):
     profile.write("UPDATE sessions SET last_activity_at = 1e9, last_activity_description = 'busy' WHERE id = 's3'")
 
     assert profile.notice() is None
+
+
+def test_a_rename_the_journal_missed_is_not_hidden_by_a_journal_only_read(tmp_path):
+    """A trigger replaced between its DROP and its CREATE leaves the revision unbumped and unjournaled.
+
+    A signature probe landing in that gap answers with the projection digest, so the new side has no
+    revision cookie while the window read sees the triggers back and the revision still ties the
+    baseline's: the journal names no rows for that span, and a journal-only answer would report nothing.
+    """
+    profile = _Profile(tmp_path)
+    with closing(sqlite3.connect(profile.db)) as conn:
+        ddl = [
+            sql for (sql,) in conn.execute(
+                f"SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name IN "
+                f"({', '.join('?' * len(SESSIONS_LIST_REVISION_TRIGGERS))})", SESSIONS_LIST_REVISION_TRIGGERS,
+            )
+        ]
+        for trigger in SESSIONS_LIST_REVISION_TRIGGERS:
+            conn.execute(f"DROP TRIGGER {trigger}")
+        conn.execute("UPDATE sessions SET title = 'Renamed' WHERE id = 's3'")
+        conn.commit()
+        for statement in ddl:
+            conn.execute(statement)
+        conn.commit()
+    after = profile._sig()
+    with open_persistence_reader(profile.db) as store:
+        after.sig = store.maintenance.session_projection_digest(busy_timeout_s=0.05)
+
+    assert diff_profile_sessions("default", profile.state, after, profile.log) == {
+        "profile": "default", "seq": 1, "full_refresh": False, "tree_changed": False, "session_ids": ["s3"],
+    }

@@ -168,6 +168,8 @@ class HttpFaultConfig:
     # JSON-RPC methods the throttle answers with 429; "GET" throttles the SSE stream GET of a legacy server.
     rate_limit_methods: tuple[str, ...] = ("initialize", "server/discover")
     rate_limit_retry_after: str | None = None
+    # Seconds the first throttled-method request after the throttle runs out is held (a slow retry).
+    rate_limit_then_delay: float = 0.0
     redirect_to_url: str | None = None
     serve_html_landing: bool = False
     handle_events_rpc: bool = False
@@ -267,6 +269,9 @@ class _FaultASGIWrapper:
         if rpc_method in self._state.rate_limit_methods and self._state.rate_limit_connects > 0:
             await self._send_rate_limited(send)
             return True
+        if rpc_method in self._state.rate_limit_methods and self._state.rate_limit_then_delay:
+            delay, self._state.rate_limit_then_delay = self._state.rate_limit_then_delay, 0.0
+            await asyncio.sleep(delay)  # health: allow HX013 -- a slow server reply is the behaviour under test
         if rpc_method == "initialize" and self._state.reject_modern_protocol:
             try:
                 payload = json.loads(raw_body.decode("utf-8"))

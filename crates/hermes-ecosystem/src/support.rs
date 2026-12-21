@@ -77,67 +77,89 @@ pub(crate) fn reject_symlink(path: &Path) -> HermesResult<()> {
     Ok(())
 }
 
-/// Read a regular file on disk while enforcing a strict upper byte limit (`max_bytes`).
-///
-/// Refuses symlinks and non-regular files, opens with `O_NOFOLLOW | O_NONBLOCK` on Unix,
-/// verifies `dev`/`ino` continuity between `lstat` and `fstat` to defeat TOCTOU swaps,
-/// checks metadata size prior to reading, and enforces the limit again with
-/// [`std::io::Read::take`] to defeat concurrent file growth.
-pub(crate) fn read_file_bounded(
-    path: &Path,
-    max_bytes: usize,
-    kind: &str,
-) -> HermesResult<Vec<u8>> {
-    use std::io::Read;
+enum RegularFileOpen {
+    Missing,
+    Opened(File, std::fs::Metadata),
+}
 
-    let lmeta = std::fs::symlink_metadata(path)?;
-    if lmeta.file_type().is_symlink() {
+/// Open `path` read-only with `O_NOFOLLOW | O_NONBLOCK` (on Unix) and verify the
+/// opened descriptor itself is a regular file via `File::metadata()`.
+///
+/// No pre-open `exists()` or `symlink_metadata()` check is performed: a symlink
+/// fails atomically at open (`ELOOP` -> [`HermesError::Security`]), a FIFO opens
+/// without blocking and fails the descriptor `is_file()` check, and a missing
+/// path is reported as [`RegularFileOpen::Missing`].
+fn open_regular_file_checked(path: &Path, kind: &str) -> HermesResult<RegularFileOpen> {
+    #[cfg(unix)]
+    let file = match open_regular_file_readonly(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RegularFileOpen::Missing);
+        }
+        Err(err) if is_nofollow_errno(err.raw_os_error()) => {
+            return Err(HermesError::Security(format!(
+                "refusing symlink {kind} '{}'",
+                path.display()
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    #[cfg(not(unix))]
+    let file = {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(HermesError::Security(format!(
+                    "refusing symlink {kind} '{}'",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(RegularFileOpen::Missing);
+            }
+            Err(err) => return Err(err.into()),
+        }
+        match open_regular_file_readonly(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(RegularFileOpen::Missing);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    };
+    let metadata = file.metadata()?;
+    if metadata.file_type().is_symlink() {
         return Err(HermesError::Security(format!(
             "refusing symlink {kind} '{}'",
             path.display()
         )));
     }
-    if !lmeta.is_file() {
+    if !metadata.file_type().is_file() {
         return Err(HermesError::Validation(format!(
             "{kind} '{}' is not a regular file",
             path.display()
         )));
     }
+    Ok(RegularFileOpen::Opened(file, metadata))
+}
+
+fn read_opened_file_bounded(
+    file: File,
+    metadata: &std::fs::Metadata,
+    max_bytes: usize,
+    kind: &str,
+    path: &Path,
+) -> HermesResult<Vec<u8>> {
+    use std::io::Read;
+
     let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
-    if lmeta.len() > max_u64 {
+    if metadata.len() > max_u64 {
         return Err(HermesError::Security(format!(
             "{kind} '{}' size ({} bytes) exceeds limit ({max_bytes} bytes)",
             path.display(),
-            lmeta.len()
+            metadata.len()
         )));
     }
-
-    let file = open_regular_file_readonly(path)?;
-    let fmeta = file.metadata()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if lmeta.dev() != fmeta.dev() || lmeta.ino() != fmeta.ino() {
-            return Err(HermesError::Security(format!(
-                "{kind} '{}' changed between stat and open",
-                path.display()
-            )));
-        }
-    }
-    if !fmeta.is_file() {
-        return Err(HermesError::Validation(format!(
-            "{kind} '{}' is not a regular file",
-            path.display()
-        )));
-    }
-    if fmeta.len() > max_u64 {
-        return Err(HermesError::Security(format!(
-            "{kind} '{}' size ({} bytes) exceeds limit ({max_bytes} bytes)",
-            path.display(),
-            fmeta.len()
-        )));
-    }
-
     let mut bytes = Vec::new();
     let mut reader = file.take(max_u64.saturating_add(1));
     reader.read_to_end(&mut bytes)?;
@@ -148,6 +170,138 @@ pub(crate) fn read_file_bounded(
         )));
     }
     Ok(bytes)
+}
+
+/// Read a regular file on disk while enforcing a strict upper byte limit (`max_bytes`).
+///
+/// Opens directly with `O_NOFOLLOW | O_NONBLOCK` on Unix, verifies the opened descriptor
+/// is a regular file via `File::metadata()`, checks metadata size prior to reading, and
+/// enforces the limit again with [`std::io::Read::take`] to defeat concurrent file growth.
+pub(crate) fn read_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+    kind: &str,
+) -> HermesResult<Vec<u8>> {
+    match open_regular_file_checked(path, kind)? {
+        RegularFileOpen::Opened(file, metadata) => {
+            read_opened_file_bounded(file, &metadata, max_bytes, kind, path)
+        }
+        RegularFileOpen::Missing => Err(HermesError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{kind} '{}' does not exist", path.display()),
+        ))),
+    }
+}
+
+/// Read an optional regular file on disk while enforcing a strict upper byte limit.
+///
+/// Returns `Ok(None)` only when the direct `O_NOFOLLOW | O_NONBLOCK` open reports
+/// `NotFound`; symlinks and non-regular files fail closed.
+pub(crate) fn read_optional_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+    kind: &str,
+) -> HermesResult<Option<Vec<u8>>> {
+    match open_regular_file_checked(path, kind)? {
+        RegularFileOpen::Opened(file, metadata) => {
+            read_opened_file_bounded(file, &metadata, max_bytes, kind, path).map(Some)
+        }
+        RegularFileOpen::Missing => Ok(None),
+    }
+}
+
+/// Read an already-opened descriptor while verifying on the open descriptor itself that
+/// it is a regular file and enforcing a strict upper byte limit (`max_bytes`).
+pub(crate) fn read_opened_regular_file_bounded(
+    file: File,
+    max_bytes: usize,
+    kind: &str,
+    path: &Path,
+) -> HermesResult<Vec<u8>> {
+    let metadata = file.metadata()?;
+    if metadata.file_type().is_symlink() {
+        return Err(HermesError::Security(format!(
+            "refusing symlink {kind} '{}'",
+            path.display()
+        )));
+    }
+    if !metadata.file_type().is_file() {
+        return Err(HermesError::Validation(format!(
+            "{kind} '{}' is not a regular file",
+            path.display()
+        )));
+    }
+    read_opened_file_bounded(file, &metadata, max_bytes, kind, path)
+}
+
+/// Open `path` as a directory without following a final-component symlink.
+///
+/// On Unix the directory is opened directly with `O_NOFOLLOW | O_NONBLOCK` and
+/// `File::metadata()?.is_dir()` is verified on the opened descriptor.
+pub(crate) fn open_directory_nofollow(path: &Path, kind: &str) -> HermesResult<File> {
+    #[cfg(unix)]
+    let file = match open_directory_readonly(path) {
+        Ok(file) => file,
+        Err(err) if is_nofollow_errno(err.raw_os_error()) => {
+            return Err(HermesError::Security(format!(
+                "refusing symlink {kind} '{}'",
+                path.display()
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    #[cfg(not(unix))]
+    let file = {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(HermesError::Security(format!(
+                    "refusing symlink {kind} '{}'",
+                    path.display()
+                )));
+            }
+            Ok(meta) if !meta.is_dir() => {
+                return Err(HermesError::Security(format!(
+                    "{kind} '{}' is not a directory",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(err) => return Err(err.into()),
+        }
+        match open_directory_readonly(path) {
+            Ok(file) => file,
+            Err(err) => return Err(err.into()),
+        }
+    };
+    let metadata = file.metadata()?;
+    if metadata.file_type().is_symlink() {
+        return Err(HermesError::Security(format!(
+            "refusing symlink {kind} '{}'",
+            path.display()
+        )));
+    }
+    if !metadata.is_dir() {
+        return Err(HermesError::Security(format!(
+            "{kind} '{}' is not a directory",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn open_directory_readonly(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(unix_nofollow_nonblock_flags())
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_directory_readonly(path: &Path) -> std::io::Result<File> {
+    std::fs::File::open(path)
 }
 
 #[cfg(unix)]

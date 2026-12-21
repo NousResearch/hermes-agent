@@ -1092,3 +1092,157 @@ async def test_mixed_animation_anchor_drop_strips_anchor_for_following_photo(
         thread_fallback=tracker)
     assert tracker == {"anchor_dropped": True}
     assert "thread_fallback" not in tracker
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("success,raw", [
+    (False, {"thread_fallback": True, "requested_thread_id": 631677}),
+    (True, {"ambiguous": True, "thread_fallback": True, "requested_thread_id": 631677}),
+    (False, {"anchor_dropped": True}),
+], ids=["failed-thread-fallback", "ambiguous-thread-fallback", "failed-anchor-dropped"])
+async def test_failed_reply_file_reports_route_markers(success, raw):
+    """Finding 3: a failed/ambiguous reply-file upload still reports the route it fell back from."""
+    from gateway.platforms.helpers import send_reply_as_file
+
+    class _Adapter:
+        REPLY_FILE_MAX_BYTES = 8 * 1024 * 1024
+
+        async def send_reply_document(self, chat_id, path, caption=None, file_name=None,
+                                      reply_to=None, metadata=None):
+            return SendResult(success=success, error=None if success else "flood control",
+                              raw_response=dict(raw))
+
+    markers = {}
+    ids = await send_reply_as_file(_Adapter(), "167384518", "hello", route_markers=markers)
+
+    assert ids is None
+    assert markers == {key: raw[key] for key in ("thread_fallback", "requested_thread_id", "anchor_dropped")
+                       if key in raw}
+
+
+@pytest.mark.asyncio
+async def test_failed_long_reply_file_logs_route_markers(caplog):
+    """Finding 3: _file_result logs the route changes of an upload that failed instead of dropping them."""
+    import logging
+
+    from gateway.platforms.helpers import _file_result
+
+    class _Adapter:
+        REPLY_FILE_MAX_BYTES = 8 * 1024 * 1024
+
+        async def send_reply_document(self, chat_id, path, caption=None, file_name=None,
+                                      reply_to=None, metadata=None):
+            return SendResult(success=False, error="flood control", raw_response={
+                "thread_fallback": True, "requested_thread_id": 631677})
+
+    with caplog.at_level(logging.WARNING, logger="gateway.platforms.helpers"):
+        result = await _file_result(_Adapter(), "167384518", "hello", None, {"thread_id": "631677"})
+
+    assert result is None
+    assert "thread_fallback" in caplog.text
+    assert "631677" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_multipart_reply_file_keeps_early_marker_when_a_later_part_fails(caplog):
+    """Finding 3: a marker from a successful earlier part survives a later part's failure."""
+    import logging
+
+    from gateway.platforms.helpers import _file_result
+
+    class _Adapter:
+        REPLY_FILE_MAX_BYTES = 10
+
+        def __init__(self):
+            self.calls = 0
+
+        async def send_reply_document(self, chat_id, path, caption=None, file_name=None,
+                                      reply_to=None, metadata=None):
+            self.calls += 1
+            if self.calls == 1:
+                return SendResult(success=True, message_id="1", raw_response={
+                    "thread_fallback": True, "requested_thread_id": 631677})
+            return SendResult(success=False, error="flood control")
+
+    with caplog.at_level(logging.WARNING, logger="gateway.platforms.helpers"):
+        result = await _file_result(_Adapter(), "167384518", "line\n" * 10, None, {"thread_id": "631677"})
+
+    assert result is None
+    assert "thread_fallback" in caplog.text
+    assert "631677" in caplog.text
+
+
+def test_send_media_via_adapter_ambiguous_fallback_is_not_delivered(tmp_path, monkeypatch):
+    """Finding 4: an ambiguous chat-root upload after a dead-topic fallback is not a delivery."""
+    from concurrent.futures import Future
+
+    from cron.scheduler_delivery_media import _send_media_via_adapter
+    from gateway.platforms.base import BasePlatformAdapter
+
+    media = tmp_path / "report.pdf"
+    media.write_bytes(b"%PDF-1.4")
+    adapter = MagicMock()
+    adapter.platform = None
+    adapter.send_document = AsyncMock()
+
+    def fake_run_coro(coro, _loop):
+        coro.close()
+        completed = Future()
+        completed.set_result(SendResult(
+            success=True,
+            raw_response={"ambiguous": True, "thread_fallback": True, "requested_thread_id": 631677}))
+        return completed
+
+    monkeypatch.setattr("asyncio.run_coroutine_threadsafe", fake_run_coro)
+    monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths",
+                        staticmethod(lambda files, **_kw: files))
+    monkeypatch.setattr("gateway.platforms.base.validate_media_delivery_path", lambda path: path)
+    job = {"id": "j1"}
+
+    errors = _send_media_via_adapter(
+        adapter, "167384518", [(str(media), False)], {"thread_id": "631677"}, MagicMock(), job)
+
+    assert errors == []
+    assert job["_media_thread_fallback"] == 631677
+    assert job["_media_ack_lost"] is True
+    assert job["_media_thread_fallback_delivered"] is False
+
+
+def test_send_media_via_adapter_partial_batch_keeps_confirmed_fallback(tmp_path, monkeypatch):
+    """Finding 4: a confirmed root fallback on one file survives a later file's failure."""
+    from concurrent.futures import Future
+
+    from cron.scheduler_delivery_media import _send_media_via_adapter
+    from gateway.platforms.base import BasePlatformAdapter
+
+    first, second = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    for path in (first, second):
+        path.write_bytes(b"%PDF-1.4")
+    adapter = MagicMock()
+    adapter.platform = None
+    adapter.send_document = AsyncMock()
+    results = iter([
+        SendResult(success=True, message_id="1", raw_response={
+            "thread_fallback": True, "requested_thread_id": 631677}),
+        SendResult(success=False, error="flood control"),
+    ])
+
+    def fake_run_coro(coro, _loop):
+        coro.close()
+        completed = Future()
+        completed.set_result(next(results))
+        return completed
+
+    monkeypatch.setattr("asyncio.run_coroutine_threadsafe", fake_run_coro)
+    monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths",
+                        staticmethod(lambda files, **_kw: files))
+    monkeypatch.setattr("gateway.platforms.base.validate_media_delivery_path", lambda path: path)
+    job = {"id": "j1"}
+
+    errors = _send_media_via_adapter(
+        adapter, "167384518", [(str(first), False), (str(second), False)],
+        {"thread_id": "631677"}, MagicMock(), job)
+
+    assert any("media send failed" in error and "flood control" in error for error in errors)
+    assert job["_media_thread_fallback"] == 631677
+    assert job["_media_thread_fallback_delivered"] is True

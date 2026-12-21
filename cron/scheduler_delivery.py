@@ -1420,7 +1420,7 @@ def _live_send_text(
         target_errors.append(msg)
         return False, False, None
     if send_raw_response and t.thread_id and send_raw_response.get("thread_fallback"):
-        _origin._note_thread_fallback(t, send_raw_response, delivery_errors)
+        _origin._note_thread_fallback(t, send_raw_response, delivery_errors, delivered=not _evidence_gap)
     return True, False, delivered_message_id
 
 
@@ -1473,11 +1473,13 @@ def _live_send_media(
             _media_errors = _send_media_via_adapter(
                 t.runtime_adapter, t.chat_id, media_files, routed_media_metadata, t.loop, t.job,
                 platform=t.platform, force_document=t.force_document)
-        media_delivered = not _media_errors
+        media_delivered = (t.job.get("_media_thread_fallback_delivered", not _media_errors)
+                           and not t.job.get("_media_ack_lost"))
     finally:
         # The marker keys live on the job dict shared by every target in this fire: consume them
         # on every exit path so a raising media send cannot attribute the dead topic to the next
         # target (or leak a stale marker into its send).
+        t.job.pop("_media_thread_fallback_delivered", None)
         if "_media_thread_fallback" in t.job:
             requested = t.job.pop("_media_thread_fallback")
             _origin._note_thread_fallback(
@@ -1610,7 +1612,9 @@ def _deliver_standalone(
         return
     result, err = _standalone_send(t, content, media_files)
     if isinstance(result, dict):
-        _origin._note_thread_fallback(t, result, delivery_errors, delivered=not result.get("error"))
+        _origin._note_thread_fallback(
+            t, result, delivery_errors,
+            delivered=not result.get("error") and result.get("delivery") != "uncertain")
     partial = False
     if err is None and result and result.get("error"):
         # Not inside an except block — the error comes from the result dict, no traceback.

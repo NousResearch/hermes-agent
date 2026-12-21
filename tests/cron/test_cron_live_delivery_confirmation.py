@@ -601,3 +601,93 @@ class TestDeadOriginThreadForgotten:
         assert "_media_ack_lost" not in job
         assert unverified == [first.where]
         assert first_errors == [] and second_errors == []
+
+    def test_ambiguous_media_chat_root_fallback_reports_unconfirmed(self, tmp_path):
+        """Finding 4: a lost chat-root ack after a dead-topic fallback is not a delivery."""
+        from cron.scheduler_delivery import _live_send_media
+
+        media = tmp_path / "report.png"
+        media.write_bytes(b"\x89PNG\r\n\x1a\n")
+        job = _job("631677")
+        target = self._target(job, CHAT_ID, "631677", origin_target=True)
+        errors, unverified = [], []
+
+        def fake_send_media(adapter, chat_id, media_files, metadata, loop, job_arg, platform=None,
+                            force_document=False):
+            job_arg["_media_thread_fallback"] = "631677"
+            job_arg["_media_thread_fallback_delivered"] = False
+            job_arg["_media_ack_lost"] = True
+            return []
+
+        with patch("cron.scheduler_delivery._send_media_via_adapter", side_effect=fake_send_media), \
+                patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job"):
+            _live_send_media(target, {}, [(str(media), False)], errors, unverified)
+
+        assert any("delivery via chat root unconfirmed" in e for e in errors)
+        assert not any("fell back to the chat root" in e for e in errors)
+        assert unverified == [target.where]
+        assert "_media_thread_fallback_delivered" not in job
+        assert "_media_thread_fallback" not in job and "_media_ack_lost" not in job
+
+    def test_partial_media_batch_keeps_confirmed_chat_root_fallback(self, tmp_path):
+        """Finding 4: a confirmed root fallback on one file is not erased by another file's failure."""
+        from cron.scheduler_delivery import _live_send_media
+
+        media = tmp_path / "report.png"
+        media.write_bytes(b"\x89PNG\r\n\x1a\n")
+        job = _job("631677")
+        target = self._target(job, CHAT_ID, "631677", origin_target=True)
+        errors, unverified = [], []
+
+        def fake_send_media(adapter, chat_id, media_files, metadata, loop, job_arg, platform=None,
+                            force_document=False):
+            job_arg["_media_thread_fallback"] = "631677"
+            job_arg["_media_thread_fallback_delivered"] = True
+            return ["media send failed for b.png: flood control"]
+
+        with patch("cron.scheduler_delivery._send_media_via_adapter", side_effect=fake_send_media), \
+                patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job"):
+            _live_send_media(target, {}, [(str(media), False)], errors, unverified)
+
+        assert any("fell back to the chat root" in e for e in errors)
+        assert not any("delivery via chat root unconfirmed" in e for e in errors)
+        assert any("media send failed for b.png" in e for e in errors)
+
+    def test_standalone_uncertain_thread_fallback_reports_unconfirmed(self):
+        """Finding 4: a standalone send whose delivery is uncertain does not claim the chat root."""
+        job = _job("631677")
+        live_result = _SendResult(success=False, error="live adapter unavailable")
+        standalone = {"success": True, "thread_fallback": True, "requested_thread_id": 631677,
+                      "delivery": "uncertain"}
+        with patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job"):
+            error, router_calls, standalone_calls = _run(
+                job, "Nightly report.", live_result, standalone_result=standalone)
+        assert len(router_calls) == 1 and len(standalone_calls) == 1
+        assert error is not None and "was not found" in error
+        assert "delivery via chat root unconfirmed" in error
+        assert "fell back to the chat root" not in error
+
+    def test_unverified_text_fallback_reports_unconfirmed(self):
+        """Finding 4: a text fallback acked without delivery evidence is not claimed delivered."""
+        job = _job("631677")
+        result = _SendResult(message_id=1234, raw_response={
+            "thread_fallback": True, "requested_thread_id": "631677"})
+
+        def confirm_with_gap(send_result, job_id="?", unverified=None):
+            if unverified is not None:
+                unverified.append(True)
+            return True
+
+        with patch("cron.scheduler_delivery._confirm_adapter_delivery", side_effect=confirm_with_gap), \
+                patch("cron.jobs.get_job", return_value={"id": job["id"], "origin": dict(job["origin"])}), \
+                patch("cron.jobs.update_job"):
+            error, router_calls, _ = _run(job, "Nightly report.", result)
+
+        assert len(router_calls) == 1
+        assert error is not None and "was not found" in error
+        assert "delivery via chat root unconfirmed" in error
+        assert "fell back to the chat root" not in error
+        assert RECORDED_VERIFICATION == [(job["id"], [f"telegram:{CHAT_ID}:631677"])]

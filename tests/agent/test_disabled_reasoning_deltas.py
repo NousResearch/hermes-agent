@@ -12,8 +12,8 @@ from openai.types.chat import ChatCompletion
 from agent.chat_completion_helpers import (
     build_assistant_message,
     interruptible_streaming_api_call,
-    is_reasoning_disabled,
 )
+from agent.reasoning_params import is_reasoning_disabled
 from agent.chat_completion_helpers_relay import RelayChatAccumulator
 from agent.transports.chat_completions import ChatCompletionsTransport
 from persistence.conversation.messages import NewMessage
@@ -56,12 +56,22 @@ def test_is_reasoning_disabled_cases(api_kwargs, agent_attrs, expected):
 
 @pytest.mark.parametrize("collector", ["main", "relay"])
 @pytest.mark.parametrize("reasoning_effort", ["none", "medium"])
-def test_disabled_reasoning_drops_streamed_deltas_and_persistence(tmp_path, collector, reasoning_effort):
+@pytest.mark.parametrize("carrier", ["reasoning_fields", "google_thought"])
+def test_disabled_reasoning_drops_streamed_deltas_and_persistence(tmp_path, collector, reasoning_effort, carrier):
     deltas = [
         {"role": "assistant", "reasoning_content": "Internal hidden thought"},
         {"reasoning": "More hidden reasoning", "reasoning_details": [{"type": "reasoning.text", "text": "Detail thought"}]},
         {"content": "Visible final answer"},
     ]
+    if carrier == "google_thought":
+        deltas = [
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Internal hidden thought"}],
+                "extra_content": {"google": {"thought": True}},
+            },
+            {"content": [{"type": "text", "text": "Visible final answer"}]},
+        ]
     seen_reasoning_callbacks = []
 
     class Handler(BaseHTTPRequestHandler):

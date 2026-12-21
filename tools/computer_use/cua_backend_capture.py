@@ -370,6 +370,8 @@ class _CaptureMixin:
             self._set_active_target(target)
             self._last_app = result.capture.app
             self._snapshot_tokens = {e.index: e.element_token for e in result.capture.elements if e.element_token}
+            self._snapshot_elements = {e.index: e for e in result.capture.elements}
+            self._snapshot_query = query
         return result
 
     def _capture_vision(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
@@ -420,6 +422,7 @@ class _CaptureMixin:
         window_title = window_title or next((e.label for e in elements if e.role == "AXWindow"), "")
         # Tokens are tied to this snapshot: overwrite the whole map (and clear it when the new capture carries none).
         self._snapshot_tokens = {e.index: e.element_token for e in elements if e.element_token}
+        self._snapshot_elements = {e.index: e for e in elements}
         return *_image_from_tool_result(gws_out), elements, window_title
 
     def capture(self, mode: str = "som", app: Optional[str] = None, pid: Optional[int] = None,

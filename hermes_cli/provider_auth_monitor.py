@@ -1,4 +1,4 @@
-"""Live OAuth provider auth-health monitor: proactive keepalive, file-mtime watch, and 401 hooks.
+"""Live OAuth provider auth-health monitor: proactive keepalive, file-signature watch, and 401 hooks.
 
 Single owner of per-(home, provider) ``ProviderAuthHealth`` transitions. Surfaces subscribe via
 ``register_health_listener`` so the gateway broadcasts ``provider.auth.changed`` once per actual
@@ -7,11 +7,13 @@ state transition without Layer 2 importing Layer 4.
 
 from __future__ import annotations
 
-from collections import deque
+import hashlib
+import json
 import logging
 import os
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -32,12 +34,23 @@ HealthListener = Callable[[ProviderAuthHealth], None]
 
 _POLL_INTERVAL_SECONDS = 2.0
 _PROACTIVE_CHECK_INTERVAL_SECONDS = 120.0
+_CREDENTIAL_MATERIAL_KEYS = (
+    "id",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "expires_at",
+    "expires_at_ms",
+    "auth_type",
+    "source",
+)
 
 _state_lock = threading.Lock()
 _notify_lock = threading.Lock()
 _notify_queue: deque[tuple[Path, ProviderAuthHealth, list[HealthListener]]] = deque()
 _health_by_key: dict[tuple[str, str], ProviderAuthHealth] = {}
 _rejected_fp_by_key: dict[tuple[str, str], str] = {}
+_state_rev_by_key: dict[tuple[str, str], int] = {}
 _watched_homes: dict[str, Path] = {}
 _listeners: list[HealthListener] = []
 _monitor_stop: Optional[threading.Event] = None
@@ -54,9 +67,8 @@ def _home_key_and_profile(home: Optional[Path] = None) -> tuple[str, Optional[st
     from hermes_constants import hermes_home_key, profile_name_for_home
 
     target = home.resolve() if home is not None else _current_home_path()
-    key = hermes_home_key(target)
     prof = profile_name_for_home(target)
-    return key, (prof if prof and prof != "default" else None)
+    return hermes_home_key(target), (prof if prof and prof != "default" else None)
 
 
 def _register_watched_home(home: Optional[Path] = None) -> tuple[str, Optional[str]]:
@@ -67,17 +79,16 @@ def _register_watched_home(home: Optional[Path] = None) -> tuple[str, Optional[s
     return key, prof
 
 
-def _store_files_mtime(home: Path) -> tuple[float, float]:
-    def _mtime(path: Path) -> float:
-        try:
-            return os.stat(path).st_mtime
-        except OSError:
-            return 0.0
+def _store_files_signature(home: Path) -> tuple[object, object]:
+    from utils.files import file_signature
 
-    return (
-        _mtime(home / "auth.json"),
-        _mtime(home / ".anthropic_oauth.json"),
-    )
+    def _sig(path: Path) -> object:
+        try:
+            return file_signature(os.stat(path))
+        except OSError:
+            return None
+
+    return _sig(home / "auth.json"), _sig(home / ".anthropic_oauth.json")
 
 
 def register_health_listener(listener: HealthListener) -> Callable[[], None]:
@@ -128,19 +139,27 @@ def _publish_if_changed(
     *,
     force: bool = False,
     preserve_stale: bool = False,
+    expected_rev: Optional[int] = None,
     owner_home: Optional[Path] = None,
 ) -> bool:
     key = (home_key, health.provider)
     resolved_home = owner_home.resolve() if owner_home is not None else _current_home_path()
-    rejected_fp = (
-        _provider_cred_fingerprint(resolved_home, health.provider)
-        if health.status == AuthHealthStatus.STALE and health.reason == StaleReason.API_REJECTED_401
-        else None
-    )
+    is_401 = health.status == AuthHealthStatus.STALE and health.reason == StaleReason.API_REJECTED_401
+    rejected_fp = _provider_cred_fingerprint(resolved_home, health.provider) if is_401 else None
+
     with _state_lock:
         prev = _health_by_key.get(key)
-        # On periodic timer ticks, never overwrite an unresolved live 401 with HEALTHY or ABSENT;
-        # PROBE_UNREACHABLE is allowed to self-clear when the provider evaluates healthy.
+        cur_rev = _state_rev_by_key.get(key, 0)
+        # If a newer rejection landed while this evaluation/verify was in flight, never overwrite it.
+        if (
+            expected_rev is not None
+            and cur_rev != expected_rev
+            and prev is not None
+            and prev.status == AuthHealthStatus.STALE
+            and prev.reason == StaleReason.API_REJECTED_401
+            and not is_401
+        ):
+            return False
         if (
             preserve_stale
             and prev is not None
@@ -155,15 +174,17 @@ def _publish_if_changed(
             and prev.reason == health.reason
             and prev.detail == health.detail
         )
-        if same and not force:
+        if is_401:
+            _state_rev_by_key[key] = cur_rev + 1
             if rejected_fp is not None:
                 _rejected_fp_by_key[key] = rejected_fp
+        if same and not force:
             return False
         _health_by_key[key] = health
-        if rejected_fp is not None:
-            _rejected_fp_by_key[key] = rejected_fp
-        elif health.status == AuthHealthStatus.HEALTHY:
-            _rejected_fp_by_key.pop(key, None)
+        if not is_401:
+            _state_rev_by_key[key] = cur_rev + 1
+            if health.status == AuthHealthStatus.HEALTHY:
+                _rejected_fp_by_key.pop(key, None)
         listeners = list(_listeners)
         if listeners:
             _notify_queue.append((resolved_home, health, listeners))
@@ -177,9 +198,8 @@ def _publish_if_changed(
     return True
 
 
-def snapshot_provider_auth_health(*, profile: Optional[str] = None) -> list[ProviderAuthHealth]:
+def snapshot_provider_auth_health() -> list[ProviderAuthHealth]:
     """Return current health for all watched OAuth providers (evaluating lazily if unseen)."""
-    del profile  # Always derive canonical profile from the bound hermes home.
     home_key, derived_prof = _register_watched_home()
     results: list[ProviderAuthHealth] = []
     for provider in WATCHED_OAUTH_PROVIDERS:
@@ -189,13 +209,7 @@ def snapshot_provider_auth_health(*, profile: Optional[str] = None) -> list[Prov
         if cached is None:
             evaluated = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=derived_prof)
             with _state_lock:
-                # Atomic insert-if-absent so a concurrent live 401/restore is never overwritten.
-                existing = _health_by_key.get(key)
-                if existing is not None:
-                    cached = existing
-                else:
-                    _health_by_key[key] = evaluated
-                    cached = evaluated
+                cached = _health_by_key.setdefault(key, evaluated)
         if cached.status != AuthHealthStatus.ABSENT:
             results.append(cached)
     return results
@@ -206,10 +220,8 @@ def report_provider_auth_failure(
     detail: str = "",
     *,
     reason: StaleReason = StaleReason.API_REJECTED_401,
-    profile: Optional[str] = None,
 ) -> ProviderAuthHealth:
     """Immediately flip *provider* to STALE (called on live 401 / terminal auth failure)."""
-    del profile  # Always derive canonical profile from the bound hermes home.
     slug = (provider or "").strip().lower()
     home_key, derived_prof = _register_watched_home()
     health = make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=detail, profile=derived_prof)
@@ -217,9 +229,8 @@ def report_provider_auth_failure(
     return health
 
 
-def notify_auth_surface_failure(error_surface: Optional[dict], error_detail: object = "") -> None:
+def notify_auth_surface_failure(error_surface: Optional[dict]) -> None:
     """Flag OAuth staleness immediately when a turn fails with an OAuth auth descriptor."""
-    del error_detail  # Never leak raw turn error text across clients; use bounded public copy.
     if not isinstance(error_surface, dict):
         return
     if error_surface.get("layer") != "auth" or error_surface.get("auth_kind") != "oauth":
@@ -257,36 +268,20 @@ def notify_failed_turn_result(result: object) -> None:
         notify_auth_surface_failure(surface)
 
 
-def report_provider_auth_restored(
-    provider: str,
-    *,
-    newly_minted: bool = True,
-    profile: Optional[str] = None,
-) -> ProviderAuthHealth:
+def report_provider_auth_restored(provider: str, *, newly_minted: bool = True) -> ProviderAuthHealth:
     """Verify/restore *provider* and broadcast its new health across all listeners."""
-    del profile  # Always derive canonical profile from the bound hermes home.
     slug = (provider or "").strip().lower()
     home_key, derived_prof = _register_watched_home()
-    health = verify_and_restore_provider_auth(slug, newly_minted=newly_minted, profile=derived_prof)
-    _publish_if_changed(home_key, health, force=(not newly_minted and health.status == AuthHealthStatus.HEALTHY))
-    return health
-
-
-def schedule_provider_auth_restored_async(provider: str, *, newly_minted: bool = True) -> None:
-    """Notify health restoration off-thread so callers holding store locks never block on I/O."""
-    from agent.memory_provider import spawn_context_thread
-
     with _state_lock:
-        if not _listeners and not _health_by_key:
-            return
-
-    def _run() -> None:
-        try:
-            report_provider_auth_restored(provider, newly_minted=newly_minted)
-        except Exception:
-            logger.warning("Async provider auth restore notification failed for %s", provider, exc_info=True)
-
-    spawn_context_thread(_run, name=f"hermes-auth-restored-{provider}").start()
+        rev_before = _state_rev_by_key.get((home_key, slug), 0)
+    health = verify_and_restore_provider_auth(slug, newly_minted=newly_minted, profile=derived_prof)
+    _publish_if_changed(
+        home_key,
+        health,
+        force=(not newly_minted and health.status == AuthHealthStatus.HEALTHY),
+        expected_rev=rev_before,
+    )
+    return health
 
 
 def _evaluate_home_once(
@@ -302,6 +297,8 @@ def _evaluate_home_once(
         targets = tuple(p for p in WATCHED_OAUTH_PROVIDERS if changed_providers is None or p in changed_providers)
         with bind_profile_scope(home):
             for provider in targets:
+                with _state_lock:
+                    rev_before = _state_rev_by_key.get((home_key, provider), 0)
                 try:
                     health = evaluate_provider_auth_health(
                         provider,
@@ -313,10 +310,10 @@ def _evaluate_home_once(
                         home_key,
                         health,
                         preserve_stale=(changed_providers is None),
+                        expected_rev=rev_before,
                         owner_home=home,
                     )
                 except TransientAuthEvalError:
-                    # Keep prior state (including PROBE_UNREACHABLE or API_REJECTED_401) on transient errors.
                     continue
                 except Exception:
                     logger.warning("Provider auth monitor check failed for %s", provider, exc_info=True)
@@ -324,96 +321,64 @@ def _evaluate_home_once(
         logger.warning("Provider auth monitor home scope failed for %s", home, exc_info=True)
 
 
-def _evaluate_all_once(*, attempt_refresh: bool) -> None:
-    with _state_lock:
-        homes = list(_watched_homes.values())
-    if not homes:
-        homes = [_current_home_path()]
-    for home in homes:
-        _evaluate_home_once(home, attempt_refresh=attempt_refresh)
-
-
-_CREDENTIAL_MATERIAL_KEYS = (
-    "id",
-    "access_token",
-    "refresh_token",
-    "id_token",
-    "expires_at",
-    "expires_at_ms",
-    "auth_type",
-    "source",
-)
-
-
-def _credential_material_from_provider(provider_state: object) -> Optional[dict[str, object]]:
-    if not isinstance(provider_state, dict):
+def _extract_material(obj: object) -> Optional[dict[str, object]]:
+    if not isinstance(obj, dict):
         return None
-    out: dict[str, object] = {}
-    tokens = provider_state.get("tokens")
+    out: dict[str, object] = {k: obj.get(k) for k in _CREDENTIAL_MATERIAL_KEYS if k in obj}
+    tokens = obj.get("tokens")
     if isinstance(tokens, dict):
         out["tokens"] = {k: tokens.get(k) for k in _CREDENTIAL_MATERIAL_KEYS if k in tokens}
-    for k in _CREDENTIAL_MATERIAL_KEYS:
-        if k in provider_state:
-            out[k] = provider_state.get(k)
     return out
 
 
-def _credential_material_from_pool(pool_rows: object) -> list[dict[str, object]]:
-    if not isinstance(pool_rows, list):
-        return []
-    out: list[dict[str, object]] = []
-    for row in pool_rows:
-        if isinstance(row, dict):
-            out.append({k: row.get(k) for k in _CREDENTIAL_MATERIAL_KEYS if k in row})
+def _sha256_json(data: object) -> str:
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _all_provider_fingerprints(home: Path) -> dict[str, str]:
+    """Parse ``auth.json`` and ``.anthropic_oauth.json`` once and fingerprint each watched provider."""
+    auth_raw: dict[str, object] = {}
+    try:
+        parsed = json.loads((home / "auth.json").read_text(encoding="utf-8-sig"))
+        if isinstance(parsed, dict):
+            auth_raw = parsed
+    except (OSError, ValueError, TypeError):
+        pass
+
+    raw_providers = auth_raw.get("providers")
+    providers_map: dict[str, object] = raw_providers if isinstance(raw_providers, dict) else {}
+    raw_pools = auth_raw.get("credential_pool")
+    pools_map: dict[str, object] = raw_pools if isinstance(raw_pools, dict) else {}
+
+    ant_fp = ""
+    try:
+        raw_ant = json.loads((home / ".anthropic_oauth.json").read_text(encoding="utf-8-sig"))
+        if isinstance(raw_ant, dict):
+            ant_fp = _sha256_json({k: raw_ant.get(k) for k in ("accessToken", "refreshToken", "expiresAt") if k in raw_ant})
+    except (OSError, ValueError, TypeError):
+        pass
+
+    out: dict[str, str] = {}
+    for provider in WATCHED_OAUTH_PROVIDERS:
+        pool_rows = pools_map.get(provider)
+        base = _sha256_json({
+            "provider": _extract_material(providers_map.get(provider)),
+            "pool": [
+                {k: row.get(k) for k in _CREDENTIAL_MATERIAL_KEYS if k in row}
+                for row in (pool_rows if isinstance(pool_rows, list) else [])
+                if isinstance(row, dict)
+            ],
+        }) if auth_raw else ""
+        out[provider] = f"{base}|{ant_fp}" if provider == "anthropic" else base
     return out
-
-
-def _provider_auth_json_fingerprint(home: Path, provider: str) -> str:
-    """Fingerprint only credential material for *provider* (excluding bookkeeping like ``last_status``)."""
-    import hashlib
-    import json
-
-    try:
-        raw = json.loads((home / "auth.json").read_text(encoding="utf-8-sig"))
-        if not isinstance(raw, dict):
-            return ""
-        providers = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
-        pools = raw.get("credential_pool") if isinstance(raw.get("credential_pool"), dict) else {}
-        slice_obj = {
-            "provider": _credential_material_from_provider(providers.get(provider)),
-            "pool": _credential_material_from_pool(pools.get(provider)),
-        }
-        encoded = json.dumps(slice_obj, sort_keys=True, default=str).encode("utf-8")
-        return hashlib.sha256(encoded).hexdigest()
-    except (OSError, ValueError, TypeError):
-        return ""
-
-
-def _provider_anthropic_oauth_fingerprint(home: Path) -> str:
-    """Fingerprint credential material in ``.anthropic_oauth.json``."""
-    import hashlib
-    import json
-
-    try:
-        raw = json.loads((home / ".anthropic_oauth.json").read_text(encoding="utf-8-sig"))
-        if not isinstance(raw, dict):
-            return ""
-        material = {k: raw.get(k) for k in ("accessToken", "refreshToken", "expiresAt") if k in raw}
-        return hashlib.sha256(json.dumps(material, sort_keys=True, default=str).encode("utf-8")).hexdigest()
-    except (OSError, ValueError, TypeError):
-        return ""
 
 
 def _provider_cred_fingerprint(home: Path, provider: str) -> str:
-    """Combined credential-material fingerprint for *provider* under *home*."""
-    base = _provider_auth_json_fingerprint(home, provider)
-    if provider == "anthropic":
-        return f"{base}|{_provider_anthropic_oauth_fingerprint(home)}"
-    return base
+    return _all_provider_fingerprints(home).get(provider, "")
 
 
 def _monitor_loop(stop_event: threading.Event) -> None:
-    last_mtimes_by_home: dict[str, tuple[float, float]] = {}
+    last_sigs_by_home: dict[str, tuple[object, object]] = {}
     last_fp_by_home_provider: dict[tuple[str, str], str] = {}
     last_proactive_by_home: dict[str, float] = {}
     while not stop_event.is_set():
@@ -429,26 +394,26 @@ def _monitor_loop(stop_event: threading.Event) -> None:
             if stop_event.is_set():
                 return
             try:
-                current_mtimes = _store_files_mtime(home)
+                current_sig = _store_files_signature(home)
             except Exception:
                 logger.debug("Could not stat credential files for %s", home_key, exc_info=True)
                 continue
-            prev_mtimes = last_mtimes_by_home.get(home_key)
-            last_mtimes_by_home[home_key] = current_mtimes
-            if prev_mtimes is None:
-                for p in WATCHED_OAUTH_PROVIDERS:
-                    last_fp_by_home_provider[(home_key, p)] = _provider_cred_fingerprint(home, p)
-            elif current_mtimes != prev_mtimes:
+            prev_sig = last_sigs_by_home.get(home_key)
+            last_sigs_by_home[home_key] = current_sig
+            if prev_sig is None or current_sig != prev_sig:
+                fps = _all_provider_fingerprints(home)
                 changed: set[str] = set()
-                for p in WATCHED_OAUTH_PROVIDERS:
-                    fp = _provider_cred_fingerprint(home, p)
-                    if fp != last_fp_by_home_provider.get((home_key, p), ""):
-                        last_fp_by_home_provider[(home_key, p)] = fp
-                        with _state_lock:
-                            rejected_fp = _rejected_fp_by_key.get((home_key, p))
-                        # Only clear an active 401 when credentials actually moved past the rejected version.
-                        if rejected_fp is None or fp != rejected_fp:
+                for p, fp in fps.items():
+                    prev_fp = last_fp_by_home_provider.get((home_key, p))
+                    last_fp_by_home_provider[(home_key, p)] = fp
+                    with _state_lock:
+                        rejected_fp = _rejected_fp_by_key.get((home_key, p))
+                    if prev_sig is None:
+                        # Re-login before the first poll: clear active 401 if credentials already moved past rejected_fp.
+                        if rejected_fp is not None and fp != rejected_fp:
                             changed.add(p)
+                    elif fp != (prev_fp or "") and (rejected_fp is None or fp != rejected_fp):
+                        changed.add(p)
                 if changed:
                     _evaluate_home_once(home, attempt_refresh=False, changed_providers=changed)
             if now - last_proactive_by_home.get(home_key, 0.0) >= _PROACTIVE_CHECK_INTERVAL_SECONDS:
@@ -497,6 +462,7 @@ def reset_monitor_state_for_tests() -> None:
     with _state_lock:
         _health_by_key.clear()
         _rejected_fp_by_key.clear()
+        _state_rev_by_key.clear()
         _notify_queue.clear()
         _watched_homes.clear()
         _listeners.clear()

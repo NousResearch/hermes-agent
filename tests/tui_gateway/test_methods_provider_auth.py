@@ -166,7 +166,7 @@ def _make_fake_jwt(sub: str, exp: int, *, chatgpt_account_id: str | None = None)
     return f"{_b64({'alg': 'none'})}.{_b64(claims)}.sig"
 
 
-def test_real_codex_and_nous_refreshers_adopt_same_account_and_refuse_cross_account():
+def test_real_codex_and_nous_refreshers_adopt_same_account_and_refuse_cross_account(tmp_path: Path):
     """Greptile R5/R6: real Codex & Nous refreshers adopt same workspace/account and refuse swaps."""
     import threading
     import time
@@ -194,8 +194,21 @@ def test_real_codex_and_nous_refreshers_adopt_same_account_and_refuse_cross_acco
             self.adopted.append((api_key, reason))
             return True
 
-    # Codex: same user but DIFFERENT workspace (chatgpt_account_id) refuses swap; same workspace adopts.
+    # Codex: same user but DIFFERENT workspace (chatgpt_account_id) refuses swap;
+    # Astra #3: two-read sequence (A then B) with force=False also refuses B; same workspace adopts.
     codex_agent = _FakeAgent("openai-codex", "codex_responses", codex_old)
+    with patch(
+        "hermes_cli.auth.resolve_codex_runtime_credentials",
+        side_effect=[
+            {"api_key": codex_old, "base_url": "https://example.test/v1"},
+            {"api_key": codex_other_ws, "base_url": "https://example.test/v1"},
+        ],
+    ):
+        assert refresh_single_agent_credentials(
+            codex_agent, "openai-codex", "_try_refresh_codex_client_credentials", {"force": False}
+        ) is False
+    assert codex_agent.api_key == codex_old
+
     with patch(
         "hermes_cli.auth.resolve_codex_runtime_credentials",
         return_value={"api_key": codex_other_ws, "base_url": "https://example.test/v1"},
@@ -237,3 +250,19 @@ def test_real_codex_and_nous_refreshers_adopt_same_account_and_refuse_cross_acco
             nous_agent, "nous", "_try_refresh_nous_client_credentials", {"force": False}
         ) is True
     assert nous_agent.api_key == nous_same_new
+
+    # Launch-profile session (profile_home=None) must NOT be refreshed by a secondary profile's recovery.
+    launch_home = tmp_path / "launch"
+    secondary_home = tmp_path / "secondary"
+    launch_home.mkdir()
+    secondary_home.mkdir()
+    launch_agent = SimpleNamespace(
+        provider="anthropic",
+        _try_refresh_anthropic_client_credentials=MagicMock(return_value=True),
+    )
+    hot_swap = gw_server.__dict__["_hot_swap_live_sessions"]
+    with patch("hermes_constants.get_process_hermes_home", return_value=launch_home), \
+         patch.dict(gw_server.__dict__, {"_sessions": {"s1": {"profile_home": None, "agent": launch_agent}}}):
+        assert hot_swap("anthropic", owner_home=secondary_home) == 0
+        assert hot_swap("anthropic", owner_home=launch_home) == 1
+    launch_agent._try_refresh_anthropic_client_credentials.assert_called_once_with()

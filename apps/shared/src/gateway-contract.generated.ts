@@ -1649,8 +1649,7 @@ export interface ProviderAuthStatusResult {
 export interface ProviderAuthChangedPayload {
   provider: string
   provider_label: string
-  status: 'healthy' | 'refreshing' | 'stale' | 'absent'
-  flow: string
+  status: 'healthy' | 'stale' | 'absent'
   cli_command: string
   checked_at: number
   reason?: string | null

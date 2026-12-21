@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import threading
 import weakref
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -19,7 +20,6 @@ from .method_ctx import HandlerRegistry, bind_module
 if TYPE_CHECKING:
     def _ok(rid: Any, result: dict) -> dict: ...
     def _err(rid: Any, code: int, message: str, data: Any = None) -> dict: ...
-    def _broadcast_global_event(event: str, payload: dict | None = None, *, skip: Any = frozenset()) -> None: ...
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -43,6 +43,7 @@ def register_session_authority(authority: Any) -> None:
         except TypeError:
             return
 
+
 _PROVIDER_REFRESHER_SPEC: dict[str, tuple[str, dict[str, Any]]] = {
     "openai-codex": ("_try_refresh_codex_client_credentials", {"force": False}),
     "nous": ("_try_refresh_nous_client_credentials", {"force": False}),
@@ -51,15 +52,15 @@ _PROVIDER_REFRESHER_SPEC: dict[str, tuple[str, dict[str, Any]]] = {
 
 
 def _session_matches_home(rec: Any, owner_home_key: Optional[str]) -> bool:
+    """True when *rec* belongs to *owner_home_key* (missing ``profile_home`` = launch home, never wildcard)."""
     if not owner_home_key:
         return True
     rec_home = rec.get("profile_home") if isinstance(rec, dict) else getattr(rec, "profile_home", None)
-    if not rec_home:
-        return True
     try:
-        from hermes_constants import hermes_home_key
+        from hermes_constants import get_process_hermes_home, hermes_home_key
 
-        return hermes_home_key(Path(rec_home)) == owner_home_key
+        effective = Path(rec_home) if rec_home else get_process_hermes_home()
+        return hermes_home_key(effective) == owner_home_key
     except (OSError, TypeError, ValueError):
         return False
 
@@ -95,11 +96,7 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
                 logger.warning("SessionAuthority credential refresh failed for %s", slug, exc_info=True)
 
     seen_ids: set[int] = set()
-    sessions_lock = globals().get("_sessions_lock")
-    if sessions_lock is not None:
-        with sessions_lock:
-            sessions = list(globals().get("_sessions", {}).values())
-    else:
+    with (globals().get("_sessions_lock") or nullcontext()):
         sessions = list(globals().get("_sessions", {}).values())
 
     from gateway.session_provider_auth import refresh_single_agent_credentials
@@ -131,19 +128,21 @@ def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
             with transports_lock:
                 peers = list(live_transports)
             if not peers:
-                # Stdio-only gateway (no live websocket transports): only launch home uses global stdout.
-                if owner_key == launch_key:
-                    _broadcast_global_event("provider.auth.changed", payload)
+                # Stdio-only gateway (no live websocket transports): emit on stdout ONLY if stdio is RPC.
+                emit = globals().get("_emit")
+                if owner_key == launch_key and globals().get("_stdio_is_rpc_channel") and callable(emit):
+                    emit(event_frame("provider.auth.changed", "", payload))
                 return
-            recipients: list[Any] = []
-            for peer in peers:
-                if getattr(peer, "host_scoped", False):
-                    recipients.append(peer)
-                elif bound := getattr(peer, "skin_home", None):
-                    if hermes_home_key(Path(bound)) == owner_key:
-                        recipients.append(peer)
-                elif owner_key == launch_key:
-                    recipients.append(peer)
+            recipients = [
+                peer
+                for peer in peers
+                if getattr(peer, "host_scoped", False)
+                or (
+                    (bound := getattr(peer, "skin_home", None))
+                    and hermes_home_key(Path(bound)) == owner_key
+                )
+                or (not getattr(peer, "skin_home", None) and owner_key == launch_key)
+            ]
             if not recipients:
                 return
             frame = event_frame("provider.auth.changed", "", payload)
@@ -153,8 +152,9 @@ def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
                 except Exception:
                     logger.debug("Peer write failed for provider.auth.changed", exc_info=True)
             return
-        if owner_key == launch_key:
-            _broadcast_global_event("provider.auth.changed", payload)
+        emit = globals().get("_emit")
+        if owner_key == launch_key and globals().get("_stdio_is_rpc_channel") and callable(emit) and callable(event_frame):
+            emit(event_frame("provider.auth.changed", "", payload))
     except Exception:
         logger.warning("Scoped provider.auth.changed routing failed; failing closed", exc_info=True)
 
@@ -193,9 +193,9 @@ def _ensure_monitor_started() -> None:
 def _(rid, params: dict) -> dict:
     from hermes_cli.provider_auth_monitor import snapshot_provider_auth_health
 
-    _ensure_monitor_started()
     try:
         items = snapshot_provider_auth_health()
+        _ensure_monitor_started()
         return _ok(rid, {"providers": [item.to_payload() for item in items]})
     except Exception as exc:
         logger.warning("provider.auth.status failed", exc_info=True)

@@ -41,6 +41,7 @@ def _authority_owned_cache_keys(authority: Any, runner: Any) -> set[str]:
         keys.add(str(sid))
         route = getattr(live, "route", None)
         if route is not None:
+            keys.add(str(route))
             try:
                 keys.add(running_key(runner, route, sid))
             except Exception:
@@ -101,24 +102,20 @@ def refresh_authority_provider_credentials(
         return 0
 
     cache_lock = getattr(runner, "_agent_cache_lock", None)
-    if cache_lock is not None:
-        with cache_lock:
-            entries = [cache[k] for k in owned_keys if k in cache]
-    else:
+    with (cache_lock or nullcontext()):
         entries = [cache[k] for k in owned_keys if k in cache]
 
     if not entries:
         return 0
 
     from agent.runtime_scope import bind_profile_scope
+    from gateway.run_agent_cache import _first_agent
 
     scope_ctx = bind_profile_scope(owner_home) if owner_home is not None else nullcontext()
     swapped, seen = 0, set()
     with scope_ctx:
         for entry in entries:
-            agent = entry[0] if isinstance(entry, tuple) and entry else (
-                entry.get("agent") if isinstance(entry, dict) else getattr(entry, "agent", None)
-            )
+            agent = _first_agent(entry)
             if agent is None or id(agent) in seen:
                 continue
             seen.add(id(agent))

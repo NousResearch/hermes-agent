@@ -1,55 +1,39 @@
 /**
- * Shared client rule for live OAuth provider auth-health notifications across
- * Desktop, Ink TUI, and the classic CLI Python twin (`hermes_cli/provider_auth_notice.py`).
- * Keep the two in step.
+ * Shared client reducer for `provider.auth.changed` gateway events.
+ *
+ * Keeps Desktop, Ink TUI, and any future JS surface in lock-step on:
+ * - connection- and profile-scoped entry & dismissal keys,
+ * - per-entry `checked_at` freshness guards (including `absent` tombstones),
+ * - stale -> healthy restoration detection.
  */
 
-export type ProviderAuthStatus = 'absent' | 'healthy' | 'refreshing' | 'stale'
+import type { ProviderAuthChangedPayload } from './gateway-contract.generated.js'
 
-export interface ProviderAuthHealthEntry {
-  checked_at: number
-  cli_command: string
+export type ProviderAuthStatus = ProviderAuthChangedPayload['status']
+
+export interface ProviderAuthHealthEntry extends ProviderAuthChangedPayload {
+  /** Local transport-derived connection identifier (never read from the wire). */
   connectionId?: null | string
-  detail?: null | string
-  flow: string
-  profile?: null | string
-  provider: string
-  provider_label: string
-  reason?: null | string
-  status: ProviderAuthStatus
 }
 
 export interface ProviderAuthHealthState {
   readonly dismissedKeys: ReadonlySet<string>
   readonly entries: Readonly<Record<string, ProviderAuthHealthEntry>>
+  readonly lastCheckedAt: Readonly<Record<string, number>>
 }
 
 export const EMPTY_PROVIDER_AUTH_HEALTH_STATE: ProviderAuthHealthState = {
   dismissedKeys: new Set<string>(),
-  entries: {}
+  entries: {},
+  lastCheckedAt: {}
 }
 
-/** Stable map key scoped by `(connectionId, profile, provider)` so backends/profiles never clobber each other. */
-export function providerAuthEntryKey(
-  provider: string,
-  profile?: null | string,
-  connectionId?: null | string
-): string {
-  const conn = connectionId?.trim() ?? ''
-  const scope = profile?.trim() ?? ''
-
-  if (conn) {
-    return `${conn}\u0000${scope}\u0000${provider}`
-  }
-
-  return scope ? `${scope}\u0000${provider}` : provider
+/** Composite map key for `(connectionId, profile, provider)`. */
+export function providerAuthEntryKey(provider: string, profile?: null | string, connectionId?: null | string): string {
+  return `${connectionId?.trim() ?? ''}\u0000${profile?.trim() ?? ''}\u0000${provider}`
 }
 
-/**
- * Stable dismissal key for a stale provider banner: scoped to
- * `(connectionId, profile, provider, status, reason, detail)` so dismissing hides this exact
- * failure for the session while a new failure or state change surfaces again.
- */
+/** Stable session-scoped dismissal key for a stale warning banner. */
 export function providerAuthBannerKey(entry: null | ProviderAuthHealthEntry | undefined): null | string {
   if (!entry || entry.status !== 'stale') {
     return null
@@ -57,7 +41,7 @@ export function providerAuthBannerKey(entry: null | ProviderAuthHealthEntry | un
 
   return [
     entry.connectionId?.trim() ?? '',
-    entry.profile ?? '',
+    entry.profile?.trim() ?? '',
     entry.provider,
     entry.status,
     entry.reason ?? '',
@@ -69,7 +53,7 @@ function isOptionalNullableString(value: unknown): boolean {
   return value === undefined || value === null || typeof value === 'string'
 }
 
-export function isProviderAuthPayload(value: unknown): value is ProviderAuthHealthEntry {
+export function isProviderAuthPayload(value: unknown): value is ProviderAuthChangedPayload {
   if (!value || typeof value !== 'object') {
     return false
   }
@@ -80,11 +64,7 @@ export function isProviderAuthPayload(value: unknown): value is ProviderAuthHeal
     typeof record.provider === 'string' &&
     record.provider.length > 0 &&
     typeof record.provider_label === 'string' &&
-    (record.status === 'healthy' ||
-      record.status === 'refreshing' ||
-      record.status === 'stale' ||
-      record.status === 'absent') &&
-    typeof record.flow === 'string' &&
+    (record.status === 'healthy' || record.status === 'stale' || record.status === 'absent') &&
     typeof record.cli_command === 'string' &&
     typeof record.checked_at === 'number' &&
     isOptionalNullableString(record.detail) &&
@@ -93,17 +73,11 @@ export function isProviderAuthPayload(value: unknown): value is ProviderAuthHeal
   )
 }
 
-function clearDismissalsForEntry(
-  dismissedKeys: ReadonlySet<string>,
-  provider: string,
-  profile?: null | string,
-  connectionId?: null | string
-): Set<string> {
+function filterDismissals(dismissedKeys: ReadonlySet<string>, excludePrefix: string): Set<string> {
   const next = new Set<string>()
-  const prefix = `${connectionId?.trim() ?? ''}\u0000${profile?.trim() ?? ''}\u0000${provider}\u0000`
 
   for (const key of dismissedKeys) {
-    if (!key.startsWith(prefix)) {
+    if (!key.startsWith(excludePrefix)) {
       next.add(key)
     }
   }
@@ -118,63 +92,71 @@ export function applyProviderAuthEvent(
   connectionId?: null | string
 ): {
   changed: boolean
+  entry: null | ProviderAuthHealthEntry
   restored: null | ProviderAuthHealthEntry
   state: ProviderAuthHealthState
 } {
   if (!isProviderAuthPayload(payload)) {
-    return { changed: false, restored: null, state }
+    return { changed: false, entry: null, restored: null, state }
   }
 
-  const conn = connectionId?.trim() || payload.connectionId?.trim() || null
-  const scopedPayload: ProviderAuthHealthEntry = conn ? { ...payload, connectionId: conn } : payload
-  const entryKey = providerAuthEntryKey(scopedPayload.provider, scopedPayload.profile, conn)
+  const resolvedConn = connectionId?.trim() || null
+  const entry: ProviderAuthHealthEntry = {
+    checked_at: payload.checked_at,
+    cli_command: payload.cli_command,
+    connectionId: resolvedConn,
+    detail: payload.detail ?? null,
+    profile: payload.profile ?? null,
+    provider: payload.provider,
+    provider_label: payload.provider_label,
+    reason: payload.reason ?? null,
+    status: payload.status
+  }
+
+  const entryKey = providerAuthEntryKey(entry.provider, entry.profile, resolvedConn)
   const prev = state.entries[entryKey]
+  const prevCheckedAt = state.lastCheckedAt[entryKey] ?? prev?.checked_at ?? 0
 
-  // Freshness guard: never let an older delayed snapshot overwrite a newer live transition.
-  if (prev && scopedPayload.checked_at > 0 && prev.checked_at > 0 && scopedPayload.checked_at < prev.checked_at) {
-    return { changed: false, restored: null, state }
+  if (entry.checked_at < prevCheckedAt) {
+    return { changed: false, entry: null, restored: null, state }
   }
 
-  const restored = prev?.status === 'stale' && scopedPayload.status === 'healthy' ? scopedPayload : null
+  const lastCheckedAt = { ...state.lastCheckedAt, [entryKey]: entry.checked_at }
+  const entryPrefix = `${resolvedConn ?? ''}\u0000${entry.profile?.trim() ?? ''}\u0000${entry.provider}\u0000`
 
-  if (scopedPayload.status === 'absent') {
+  if (entry.status === 'absent') {
     if (!prev) {
-      return { changed: false, restored: null, state }
+      return { changed: false, entry, restored: null, state: { ...state, lastCheckedAt } }
     }
 
-    const { [entryKey]: _removed, ...rest } = state.entries
+    const entries = { ...state.entries }
+    delete entries[entryKey]
 
     return {
       changed: true,
+      entry,
       restored: null,
-      state: {
-        dismissedKeys: clearDismissalsForEntry(
-          state.dismissedKeys,
-          scopedPayload.provider,
-          scopedPayload.profile,
-          conn
-        ),
-        entries: rest
-      }
+      state: { dismissedKeys: filterDismissals(state.dismissedKeys, entryPrefix), entries, lastCheckedAt }
     }
   }
 
-  const nextDismissed =
-    scopedPayload.status === 'healthy'
-      ? clearDismissalsForEntry(state.dismissedKeys, scopedPayload.provider, scopedPayload.profile, conn)
-      : state.dismissedKeys
+  const restored = prev?.status === 'stale' && entry.status === 'healthy' ? entry : null
+  const dismissedKeys =
+    entry.status === 'healthy' ? filterDismissals(state.dismissedKeys, entryPrefix) : state.dismissedKeys
 
   return {
     changed: true,
+    entry,
     restored,
     state: {
-      dismissedKeys: nextDismissed,
-      entries: { ...state.entries, [entryKey]: scopedPayload }
+      dismissedKeys,
+      entries: { ...state.entries, [entryKey]: entry },
+      lastCheckedAt
     }
   }
 }
 
-/** Hydrate state from a `provider.auth.status` snapshot list (reconciling removals for *(connectionId, profile)*). */
+/** Merge a full `provider.auth.status` snapshot for *(connectionId, profile)*, removing omitted entries. */
 export function hydrateProviderAuthState(
   state: ProviderAuthHealthState,
   providers: readonly unknown[],
@@ -197,42 +179,31 @@ export function hydrateProviderAuthState(
   let dismissedKeys = next.dismissedKeys
 
   for (const [key, entry] of Object.entries(entries)) {
-    const entryScope = entry.profile?.trim() ?? ''
-    const entryConn = entry.connectionId?.trim() ?? ''
-
-    if (entryConn === conn && entryScope === scope && !seenKeys.has(key)) {
+    if ((entry.connectionId?.trim() ?? '') === conn && (entry.profile?.trim() ?? '') === scope && !seenKeys.has(key)) {
       delete entries[key]
-      dismissedKeys = clearDismissalsForEntry(dismissedKeys, entry.provider, entry.profile, conn || null)
+      const entryPrefix = `${conn}\u0000${entry.profile?.trim() ?? ''}\u0000${entry.provider}\u0000`
+      dismissedKeys = filterDismissals(dismissedKeys, entryPrefix)
     }
   }
 
-  return { dismissedKeys, entries }
+  return { dismissedKeys, entries, lastCheckedAt: next.lastCheckedAt }
 }
 
-/** Remove all entries and dismissal keys belonging to *connectionId* (empty/null = primary). */
+/** Remove all entries, timestamps, and dismissal keys belonging to *connectionId* (empty/null = primary). */
 export function clearProviderAuthConnection(
   state: ProviderAuthHealthState,
   connectionId?: null | string
 ): ProviderAuthHealthState {
   const targetConn = connectionId?.trim() ?? ''
-  const entries: Record<string, ProviderAuthHealthEntry> = {}
-
-  for (const [key, entry] of Object.entries(state.entries)) {
-    if ((entry.connectionId?.trim() ?? '') !== targetConn) {
-      entries[key] = entry
-    }
-  }
-
-  const dismissedKeys = new Set<string>()
   const connPrefix = `${targetConn}\u0000`
+  const entries = Object.fromEntries(
+    Object.entries(state.entries).filter(([, entry]) => (entry.connectionId?.trim() ?? '') !== targetConn)
+  )
+  const lastCheckedAt = Object.fromEntries(
+    Object.entries(state.lastCheckedAt).filter(([key]) => !key.startsWith(connPrefix))
+  )
 
-  for (const key of state.dismissedKeys) {
-    if (!key.startsWith(connPrefix)) {
-      dismissedKeys.add(key)
-    }
-  }
-
-  return { dismissedKeys, entries }
+  return { dismissedKeys: filterDismissals(state.dismissedKeys, connPrefix), entries, lastCheckedAt }
 }
 
 /** Dismiss the current stale banner for *entry* until its failure key changes or it recovers. */
@@ -246,14 +217,13 @@ export function dismissProviderAuthBanner(
     return state
   }
 
-  const next = new Set(state.dismissedKeys)
+  const dismissedKeys = new Set(state.dismissedKeys)
+  dismissedKeys.add(key)
 
-  next.add(key)
-
-  return { ...state, dismissedKeys: next }
+  return { ...state, dismissedKeys }
 }
 
-/** Active stale providers whose banner has not been dismissed for the current session. */
+/** Visible (non-dismissed) stale providers sorted deterministically by `(connectionId, profile, provider)`. */
 export function visibleStaleProviders(state: ProviderAuthHealthState): ProviderAuthHealthEntry[] {
   return Object.values(state.entries)
     .filter(entry => {
@@ -261,5 +231,9 @@ export function visibleStaleProviders(state: ProviderAuthHealthState): ProviderA
 
       return key !== null && !state.dismissedKeys.has(key)
     })
-    .toSorted((a, b) => a.provider.localeCompare(b.provider))
+    .toSorted((a, b) =>
+      `${a.connectionId ?? ''}\u0000${a.profile ?? ''}\u0000${a.provider}`.localeCompare(
+        `${b.connectionId ?? ''}\u0000${b.profile ?? ''}\u0000${b.provider}`
+      )
+    )
 }

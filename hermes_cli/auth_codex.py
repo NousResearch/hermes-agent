@@ -1346,9 +1346,6 @@ def _login_openai_codex(args, pconfig: ProviderConfig, *, force_new_login: bool 
             if _prompt_yes_no(
                 "Import these credentials? (a separate login is recommended) [y/N]: ", default="n"):
                 _save_codex_tokens(cli_tokens)
-                with suppress(Exception):
-                    from hermes_cli.provider_auth_monitor import schedule_provider_auth_restored_async
-                    schedule_provider_auth_restored_async("openai-codex", newly_minted=True)
                 config_path = _update_config_for_provider("openai-codex", _codex_base_url())
                 print()
                 print("Credentials imported. Note: if Codex CLI refreshes its token,")
@@ -1361,9 +1358,6 @@ def _login_openai_codex(args, pconfig: ProviderConfig, *, force_new_login: bool 
     print()
     creds = codex_oauth_login(args)
     _save_codex_tokens(creds["tokens"], creds.get("last_refresh"))
-    with suppress(Exception):
-        from hermes_cli.provider_auth_monitor import schedule_provider_auth_restored_async
-        schedule_provider_auth_restored_async("openai-codex", newly_minted=True)
     config_path = _update_config_for_provider(
         "openai-codex", creds.get("base_url", DEFAULT_CODEX_BASE_URL))
     _print_login_success("openai-codex", config_path, show_auth_state=True)

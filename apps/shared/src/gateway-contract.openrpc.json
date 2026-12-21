@@ -38252,15 +38252,10 @@
           "status": {
             "enum": [
               "healthy",
-              "refreshing",
               "stale",
               "absent"
             ],
             "title": "Status",
-            "type": "string"
-          },
-          "flow": {
-            "title": "Flow",
             "type": "string"
           },
           "cli_command": {
@@ -38312,7 +38307,6 @@
           "provider",
           "provider_label",
           "status",
-          "flow",
           "cli_command",
           "checked_at"
         ],

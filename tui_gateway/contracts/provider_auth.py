@@ -13,8 +13,7 @@ class ProviderAuthChangedPayload(Payload):
 
     provider: str
     provider_label: str
-    status: Literal["healthy", "refreshing", "stale", "absent"]
-    flow: str
+    status: Literal["healthy", "stale", "absent"]
     cli_command: str
     checked_at: float
     reason: str | None = None

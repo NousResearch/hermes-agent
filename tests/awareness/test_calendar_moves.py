@@ -815,36 +815,56 @@ def test_an_occurrence_read_before_its_series_moved_but_committed_after_never_re
     assert list(_moved().values()) == [cal.at(1)]  # the series' one move
 
 
-def test_a_moved_series_supersedes_only_its_older_regular_occurrences(cal):
-    """After a series moved past the window (committed on its own), a later commit judges each of its old
-    occurrences by the saved series: an older regular one (listed, or only seeded by the rolling slice)
-    and the move's own cancellation are the move, never queued nor saved; a genuine exception (off its
-    slot) and a real edit made after the move are still queued and kept."""
+@pytest.mark.parametrize("mode", ["separate commits", "master first", "master last"])
+def test_a_moved_series_supersedes_only_its_older_regular_occurrences(cal, mode):
+    """A series moved past the window supersedes its old regular occurrences no newer than it, judged
+    against its newest master whether the move was committed before (separate commits) or arrives in the
+    same batch, before or after them: an older regular one (saved, never seen, or with no revision at
+    all, older than any), one only seeded by the rolling slice and the move's own cancellation are the
+    move, never queued nor saved. A stale master is never the one judged against. A genuine exception
+    (off its slot), a real later cancellation and a regular edit newer than the move are still queued
+    and kept in the saved state."""
     from awareness.queue import Change, EventRevision, commit_tick
 
-    cal.set_series("weekly", 1)
+    original = cal.set_series("weekly", 1)
     _tick()
+    # the series' original master as saved (by a push of it): older than the move, newer than the stale one
+    commit_tick(KEY, [], None, event_revisions=[EventRevision("weekly", cal.at(1), original["updated"], recurring=True)])
+    assert {"weekly", "weekly_1", "weekly_169"} <= set(_stored())
     before, horizon = cal.stamp(), (hermes_now() + timedelta(days=14)).isoformat()
     series_updated = cal.stamp()
     series = EventRevision("weekly", cal.at(FAR), series_updated, item_id=f"weekly:{series_updated}",
                            moved_out_of=horizon, recurring=True)
-    assert commit_tick(KEY, [Change(app="googlecalendar", item_id=series.item_id, kind="event", summary={})],
-                       None, event_revisions=[series]) == 1
+    stale_master = EventRevision("weekly", cal.at(1), "2000-01-01T00:00:00.000Z", item_id="weekly:2000")
     after = cal.stamp()
 
     def occurrence(slot: float, start: float, updated: str, **extra) -> EventRevision:
         return EventRevision(f"weekly_{int(slot)}", cal.at(start), updated, item_id=f"weekly_{int(slot)}:{updated}",
                              series="weekly", original_start=cal.at(slot), **extra)
 
-    stale = occurrence(1, 1, before)
-    tombstone = occurrence(169, 169, series_updated, cancelled=True)
+    stale = occurrence(1, 1, before)  # saved, regular, older than the move
+    unseen = occurrence(50, 50, before)  # a slot never seen
+    unknown = occurrence(60, 60, "")  # no revision: older than any
+    assert not queue.revision_newer(unknown.updated, series_updated)
+    tombstone = occurrence(120, 120, series_updated, cancelled=True)
     seeded = dataclasses.replace(occurrence(337, 337, before), item_id=None, seed_only=True)
     exception = occurrence(85, 30, before)
     later = occurrence(253, 253, after, cancelled=True)
-    revisions = [stale, tombstone, seeded, exception, later]
+    newer = occurrence(169, 169, after)  # saved, regular, edited after the move
+    revisions = [stale, unseen, unknown, tombstone, seeded, exception, later, newer, stale_master]
+    if mode == "separate commits":
+        assert commit_tick(KEY, [Change(app="googlecalendar", item_id=series.item_id, kind="event", summary={})],
+                           None, event_revisions=[series]) == 1
+    else:
+        revisions = [series, *revisions] if mode == "master first" else [*revisions, series]
     changes = [Change(app="googlecalendar", item_id=r.item_id, kind="event", summary={}) for r in revisions if r.item_id]
     dropped: set[str] = set()
-    assert commit_tick(KEY, changes, None, event_revisions=revisions, dropped=dropped) == 2
-    assert dropped == {stale.item_id, tombstone.item_id}
-    assert {"weekly_1", "weekly_169", "weekly_337"}.isdisjoint(_stored())
-    assert _stored()["weekly_85"][0] == cal.at(30) and _stored()["weekly_253"][2] is True
+    queued = commit_tick(KEY, changes, None, event_revisions=revisions, dropped=dropped)
+    assert queued == (3 if mode == "separate commits" else 4)
+    assert dropped == {stale.item_id, unseen.item_id, unknown.item_id, tombstone.item_id, stale_master.item_id}
+    assert _moved()[series.item_id] == cal.at(1)
+    stored = _stored()
+    assert {"weekly_1", "weekly_50", "weekly_60", "weekly_120", "weekly_337"}.isdisjoint(stored)
+    assert stored["weekly"][:2] == [cal.at(FAR), series_updated]
+    assert stored["weekly_85"][0] == cal.at(30) and stored["weekly_253"][2] is True
+    assert stored["weekly_169"][:2] == [cal.at(169), after]

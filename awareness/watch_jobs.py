@@ -224,7 +224,8 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
         elif stored is not None:
             account = stored
     for replaced in _replaced_by(account):
-        stop_watching(replaced)  # the user chose the new connection under this name; the gone one stops
+        # Exactly that entry: by label it would also match the account being watched (same name).
+        stop_watching(replaced, exact=True)  # the user chose the new connection under this name; the gone one stops
     with watch_change_lock():
         set_watching(account, True)
         cancel_withdrawal(account)  # watched again before the Portal confirmed the stop: the new choice wins
@@ -258,14 +259,15 @@ def _replaced_by(account: WatchAccount) -> list[WatchAccount]:
 def stop_watching(account: WatchAccount, *, report: bool = False, exact: bool = False) -> Any:
     """Withdraw consent, drop the account's pending work and its job, and the shared awareness jobs
     when it was the last watched account; True when anything changed. ``exact`` removes only the
-    stored grant whose key is ``account.key`` (never one it would merely name). With ``report``:
-    ``(changed, what the Portal answered)`` (``awareness.push.withdraw_owed``; with several entries
-    withdrawn, the least settled answer).
+    stored grant whose key is ``account.key`` (never one it would merely name): every internal stop
+    uses it; only the user's own word is expanded by label. With ``report``: ``(changed, what the
+    Portal answered)`` (``awareness.push.withdraw_owed``; with several entries withdrawn, the least
+    settled answer).
 
     A plain "no" can withdraw several entries (``set_watching`` also matches by label: a legacy
     ``gmail`` beside ``gmail@conn_1``, two connections sharing a name); each one it actually removed,
     read from the watch list before and after under the lock, ends its watch, owes its unwatch, and has
-    its state and job cleaned up, unless the user watched it again meanwhile."""
+    its state and job cleaned up, unless that exact key was watched again meanwhile."""
     from cron.jobs import remove_job
 
     from awareness.consent import set_watching
@@ -297,12 +299,14 @@ def stop_watching(account: WatchAccount, *, report: bool = False, exact: bool = 
     removed = cleaned = False
     # The local cleanup under the same owner as the choice, rechecked after the Portal answered: a watch
     # turned back on meanwhile owns its mirror state, cursor and job, and this stop removes none of them.
-    # An exact stop rechecks that exact key: by label, the grant that survives it (``gmail@conn_1`` for a
-    # stopped bare ``gmail``, or the reverse) would keep this key's job, and that orphan's next run would
-    # move this key's cursor and rows onto the surviving grant (``run_watch_job`` → ``_move``).
+    # Checked by exact key (plain and exact stops alike): a grant that merely names a removed entry (a
+    # new ``gmail@conn_4`` for a stopped bare ``gmail``, or the grant surviving an exact stop) is another
+    # watch; sparing the removed key's job for it would leave an orphan whose next run moves this key's
+    # cursor and rows onto that grant (``run_watch_job`` → ``_move``).
     with watch_change_lock():
+        held = {a.key for a in watched_accounts()}
         for gone in stopped:
-            if any(a.key == gone.key for a in watched_accounts()) if exact else _stored(gone):
+            if gone.key in held:
                 continue
             cleaned = True
             forget_mirror(gone.key)

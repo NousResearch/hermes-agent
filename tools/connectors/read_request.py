@@ -91,7 +91,8 @@ class ReadRequest:
                       account=account.strip() if account else None, mcp=mcp)
         if request.mcp and request.account:
             raise_failure(Failure.refused, "account names a hosted connector account; an MCP server has none.")
-        if ACCOUNT_ARGUMENT in request.arguments:
+        # Reserved for picking a hosted account only; an MCP tool keeps every input name its schema has.
+        if not request.mcp and ACCOUNT_ARGUMENT in request.arguments:
             raise_failure(Failure.refused, f"Pick the account with account, not the {ACCOUNT_ARGUMENT} argument.")
         return request
 

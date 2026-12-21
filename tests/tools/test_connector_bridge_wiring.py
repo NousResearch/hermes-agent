@@ -822,3 +822,14 @@ def test_connector_describe_reuses_cached_native_schema_from_search_and_scopes_b
     revoked = gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True)
     assert revoked.payload["tools"] == {}
     assert calls == ["search", "schemas:ARTIFACTS_PUBLISH,PUBLISH"]
+
+    # An expired token bypasses the native schema cache so client.schemas() runs.
+    write_token(["hosted-artifacts"])
+    assert gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True).payload["tools"]
+    expired_payload = {"sub": "u1", "org_id": "o1", "managed_tools": True, "flags": ["hosted-artifacts"], "exp": 1}
+    b64 = lambda data: base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+    (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": {
+        "access_token": f"{b64({'alg': 'none'})}.{b64(expired_payload)}.s"
+    }}}))
+    assert gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True).payload["tools"] == {}
+    assert calls == ["search", "schemas:ARTIFACTS_PUBLISH,PUBLISH", "schemas:ARTIFACTS_PUBLISH,PUBLISH"]

@@ -17,7 +17,7 @@ from tools.connectors.gateway.merge import fill_remote_failure, splice_remote_re
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.managed_gateway_auth import connector_gateway_origin
 from tools.managed_gateway_identity import CallRef
-from tools.managed_tool_gateway import peek_nous_access_token
+from tools.managed_tool_gateway import _live, peek_nous_access_token
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ def _native_cache_scope() -> Optional[tuple[str, str, str]]:
         origin = connector_gateway_origin().strip().rstrip("/")
     except ValueError:
         return None
-    token = peek_nous_access_token()
+    token = _live(peek_nous_access_token())
     if not origin or not token:
         return None
     claims = _decode_jwt_claims(token) or {}

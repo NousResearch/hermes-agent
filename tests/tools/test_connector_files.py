@@ -572,3 +572,15 @@ def test_multi_file_upload_and_pull_reuse_one_storage_session(tmp_path):
     pull(client, delivered, Destination(Location(str(dest), dest), "directory"))
     assert created == 2
     assert {p.name: p.read_bytes() for p in dest.iterdir()} == blobs
+
+    # Aggregate budget overflow during parallel pull raises TOO_LARGE with HTTP status preserved.
+    from tools.connectors.gateway import downloads as gw_downloads
+    from tools.connectors.gateway.errors import ToolGatewayError
+    orig_limit = wire.TREE_MAX_BYTES
+    wire.TREE_MAX_BYTES = 12
+    try:
+        with pytest.raises(ToolGatewayError) as exc_info:
+            gw_downloads.pull(client, delivered[:2], Destination(Location(str(tmp_path / "over"), tmp_path / "over"), "directory"))
+        assert exc_info.value.code == "TOO_LARGE" and exc_info.value.status == 200
+    finally:
+        wire.TREE_MAX_BYTES = orig_limit

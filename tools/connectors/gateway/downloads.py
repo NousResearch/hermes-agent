@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
 import hashlib
 import os
@@ -70,7 +70,7 @@ class _DownloadBudget:
 
 def _fetch(
     client: ConnectorClient, item: wire.DeliveredFile, path: Path, max_bytes: int, deadline: float, *,
-    storage_client=None, budget: _DownloadBudget | None = None,
+    storage_client=None, budget: _DownloadBudget | None = None, cancel: threading.Event | None = None,
 ) -> int:
     digest = hashlib.sha256()
     with open(path, 'xb', opener=_private_open) as output:
@@ -79,7 +79,8 @@ def _fetch(
                 budget.consume(len(chunk))
             digest.update(chunk)
             output.write(chunk)
-        client.get_file(item.url, write, max_bytes=max_bytes, deadline=deadline, storage_client=storage_client)
+        client.get_file(item.url, write, max_bytes=max_bytes, deadline=deadline,
+                        storage_client=storage_client, cancel=cancel)
         size = output.tell()
     if (item.size is not None and item.size != size) or (item.sha256 and digest.hexdigest() != item.sha256):
         raise ToolGatewayError("Downloaded file did not match its manifest.", code="FILE_CHECKSUM_MISMATCH")
@@ -202,18 +203,21 @@ def pull(client: ConnectorClient, items: list[wire.DeliveredFile], dest: Destina
                 total += _fetch(client, item, path, min(single, limit), deadline,
                                 storage_client=storage_client, budget=budget)
             else:
+                cancel = threading.Event()
                 with ThreadPoolExecutor(max_workers=min(8, len(targets)), thread_name_prefix="connector-download") as pool:
                     pending = [
                         pool.submit(ctx_bound(_fetch), client, item, path, min(single, limit), deadline,
-                                    storage_client=storage_client, budget=budget)
+                                    storage_client=storage_client, budget=budget, cancel=cancel)
                         for item, path in targets
                     ]
                     try:
-                        for future in pending:
+                        for future in as_completed(pending):
                             total += future.result()
-                    finally:
+                    except BaseException:
+                        cancel.set()
                         for future in pending:
                             future.cancel()
+                        raise
         if dest:
             require_target(dest.folder, directory=directory)
         if directory:

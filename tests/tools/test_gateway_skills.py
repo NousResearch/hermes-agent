@@ -227,3 +227,10 @@ def test_skill_view_caches_with_etag_revalidation_stale_fallback_and_eviction(ga
     legacy = json.loads(resolve_gateway_skill_view("gateway:hosted-artifacts", now=lambda: t[0]) or "{}")
     assert legacy["content"] == "# Legacy Auth Guide"
     assert server.seen_headers[-1].get("authorization", "").startswith("Bearer ")
+
+    # Past TTL on 403 refusal: evicts disk cache so a later outage cannot serve stale.
+    t[0] += CACHE_TTL_SECONDS + 1
+    server.guides[key] = 403
+    refused = json.loads(resolve_gateway_skill_view("gateway:hosted-artifacts", now=lambda: t[0]) or "{}")
+    assert refused["success"] is False and "refused" in refused["error"]
+    assert list((gateway.home / "cache" / "gateway-skills").rglob("*.json")) == []

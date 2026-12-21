@@ -251,6 +251,15 @@ def _send_get(url: str, headers: dict[str, str]) -> tuple[int, dict[str, Any], O
     with response:
         etag = response.headers.get("ETag")
         if response.status_code != 200:
+            # Drain small non-200 bodies so urllib3 returns the HTTP/1.1 socket to the keep-alive pool.
+            try:
+                drained = 0
+                for chunk in response.iter_content(chunk_size=4096):
+                    drained += len(chunk)
+                    if drained >= 16384:
+                        break
+            except (requests.RequestException, OSError):
+                pass
             return response.status_code, {}, etag
         body = bytearray()
         try:
@@ -277,8 +286,9 @@ def _http_get(url: str, *, if_none_match: Optional[str] = None) -> tuple[int, di
     status, payload, etag = _send_get(url, headers)
     if status == 401:
         auth_headers = managed_gateway_auth_headers(url)
-        if str(auth_headers.get("Authorization", "")).startswith("Bearer "):
-            return _send_get(url, {**headers, **auth_headers})
+        if not str(auth_headers.get("Authorization", "")).startswith("Bearer "):
+            raise _Unavailable("no managed gateway bearer available")
+        return _send_get(url, {**headers, **auth_headers})
     return status, payload, etag
 
 
@@ -347,6 +357,7 @@ def resolve_gateway_skill_view(
                          _CachedGuide(etag=etag or cached.etag, fetched_at=checked_at, payload=cached.payload))
             return cached_reply
         if status in (401, 403):
+            _evict_cache(home, origin, guide.slug, file_key)
             return _fail(f"Access to gateway skill '{guide.name}' was refused.")
         if status in (404, 410):
             _evict_cache(home, origin, guide.slug, file_key)

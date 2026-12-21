@@ -277,7 +277,7 @@ class ConnectorClient:
 
     def get_file(
         self, url: str, sink: Callable[[bytes], None], *, max_bytes: int, deadline: float,
-        storage_client: Optional[httpx.Client] = None,
+        storage_client: Optional[httpx.Client] = None, cancel: Optional[threading.Event] = None,
     ) -> None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -294,6 +294,8 @@ class ConnectorClient:
                     raise ToolGatewayError(f"download answered {status}", code=f"HTTP_{status}", status=status)
                 received = 0
                 for chunk in response.iter_bytes(chunk_size=_STORAGE_CHUNK_BYTES):
+                    if cancel is not None and cancel.is_set():
+                        raise ToolGatewayError("download cancelled", code="DOWNLOAD_FAILED", status=status)
                     if time.monotonic() > deadline:
                         raise ToolGatewayError("download deadline exceeded", code="DOWNLOAD_FAILED")
                     received += len(chunk)
@@ -301,7 +303,13 @@ class ConnectorClient:
                         log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TOO_LARGE", call=self._call)
                         raise ToolGatewayError(f"file is larger than {max_bytes // (1024 * 1024)} MiB",
                                                code="TOO_LARGE", status=status)
-                    sink(chunk)
+                    try:
+                        sink(chunk)
+                    except ToolGatewayError as exc:
+                        if exc.code == "TOO_LARGE":
+                            exc.status = status
+                            log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TOO_LARGE", call=self._call)
+                        raise
         except (SSRFConnectionBlocked, httpx.InvalidURL) as exc:
             log_connector_outcome(_STORAGE_GET_ROUTE, None, code="FILE_NOT_ALLOWED", call=self._call)
             raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED") from exc

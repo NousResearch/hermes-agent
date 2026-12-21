@@ -410,10 +410,6 @@ class SessionAuthority:
         lookup = getattr(self.runner, '_resident_agent_for', None) or self.runner._cached_agent_for
         return lookup(running_key(self.runner, live.route, ref.session_id))
 
-    def refresh_provider_credentials(self, provider: str, method_name: str, kwargs: dict, *, owner_home=None) -> int:
-        from gateway.session_provider_auth import refresh_authority_provider_credentials
-        return refresh_authority_provider_credentials(self, provider, method_name, kwargs, owner_home=owner_home)
-
     def _pending_rows(self, ref):
         """Pending admissions as the event stream presents them: a settlement committed but not yet
         published (``LiveSession.settling``) still reads as its started claim, and a shown one is gone.

@@ -77,11 +77,17 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
     swapped = 0
     with _authorities_lock:
         authorities = list(_registered_authorities)
-    for authority in authorities:
-        refresh_fn = getattr(authority, "refresh_provider_credentials", None)
-        if callable(refresh_fn):
+    if authorities:
+        from gateway.session_provider_auth import refresh_authority_provider_credentials
+
+        for authority in authorities:
             try:
-                swapped += int(refresh_fn(slug, method_name, kwargs, owner_home=owner_home) or 0)
+                swapped += int(
+                    refresh_authority_provider_credentials(
+                        authority, slug, method_name, kwargs, owner_home=owner_home
+                    )
+                    or 0
+                )
             except Exception:
                 logger.warning("SessionAuthority credential refresh failed for %s", slug, exc_info=True)
 

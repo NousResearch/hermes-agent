@@ -196,10 +196,16 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
         # The dir predates the batch (adopted empty leftover): unlink exactly the files the
         # batch wrote there, then rmdir() the now-empty dirs up to and including the skill dir.
         # rmdir() fails on anything left, so a file that landed out-of-band survives.
+        unlink_err: OSError | None = None
         for rel in ("SKILL.md", *written):
             target = post_dir / rel
-            with suppress(OSError):
+            try:
                 target.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                if unlink_err is None:
+                    unlink_err = exc
             for parent in target.parents:
                 if parent == post_dir or not parent.is_relative_to(post_dir):
                     break
@@ -207,6 +213,8 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
                     parent.rmdir()
         with suppress(OSError):
             post_dir.rmdir()
+        if unlink_err is not None:
+            raise unlink_err
         return
     if not post_exists:
         shutil.copytree(snap, pre_dir, symlinks=True)
@@ -239,8 +247,9 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
 
 def _rollback(snapshots, find_skill, results):
     """Restore every snapshot. ``results`` are the ops applied so far (their name/file_path
-    tell an adopted dir's rollback which files were the batch's). Returns (note, failed)."""
-    notes = []
+    tell an adopted dir's rollback which files were the batch's). Returns (note, names whose
+    restore failed)."""
+    notes, failed = [], set()
     for nm, (pre_dir, snap, dir_pre_existed, external) in snapshots.items():
         written = [posixpath.normpath(r["file_path"].lstrip("/")) for r in results
                    if r["name"] == nm and r["action"] == "write_file" and r["file_path"]]
@@ -251,12 +260,64 @@ def _rollback(snapshots, find_skill, results):
             if external is not None and _wrote_skill_md(nm, results):
                 _restore_external_bytes(external)
         except Exception as exc:
+            failed.add(nm)
             notes.append(f"ROLLBACK FAILED for '{nm}' ({exc})"
                          + (f"; snapshot preserved at '{snap}'" if snap is not None else ""))
-    return ("; ".join(notes) if notes else "all touched skills rolled back"), bool(notes)
+    return ("; ".join(notes) if notes else "all touched skills rolled back"), failed
 
 
 _ADVISORY_KEYS = ("lint_warnings", "lint_hint")
+
+
+def _failure_payload(i, op, names, parsed, note, results, failed_restores) -> dict:
+    """Result of a batch aborted at ``operations[i]``. Besides the failing op it names every
+    earlier op that was applied and then undone, any applied op whose skill failed to restore,
+    and every later op that never ran: in a batch spanning several skills those siblings did not
+    fail on their own, and without the list a caller reads one poisoned op as random write
+    flakiness and cannot safely resubmit them."""
+    rolled_back = [{"index": j, "name": r["name"], "action": r["action"],
+                    **({"file_path": r["file_path"]} if r["file_path"] else {})}
+                   for j, r in enumerate(results) if r["name"] not in failed_restores]
+    not_restored = [{"index": j, "name": r["name"], "action": r["action"],
+                     **({"file_path": r["file_path"]} if r["file_path"] else {})}
+                    for j, r in enumerate(results) if r["name"] in failed_restores]
+    not_attempted = list(range(i + 1, len(names)))
+    detail = ""
+    if rolled_back:
+        detail += " Rolled back after applying: " + ", ".join(
+            f"operations[{r['index']}] ({r['action']} on '{r['name']}')" for r in rolled_back) + "."
+    if not_restored:
+        detail += " Not restored (rollback failed): " + ", ".join(
+            f"operations[{r['index']}] ({r['action']} on '{r['name']}')" for r in not_restored
+        ) + "; inspect or restore before editing those skills again."
+    if not_attempted:
+        detail += " Not attempted: " + ", ".join(f"operations[{j}]" for j in not_attempted) + "."
+    if failed_restores and detail:
+        safe_resubmit = [r["index"] for r in rolled_back] + [
+            j for j in not_attempted if names[j] not in failed_restores
+        ]
+        if safe_resubmit:
+            safe_list = ", ".join(f"operations[{j}]" for j in safe_resubmit)
+            detail += (f" Only operations[{i}] failed; fix or drop it, do not resubmit ops on "
+                       f"unrestored skills until repaired, and resubmit only: {safe_list}.")
+        else:
+            detail += (f" Only operations[{i}] failed; inspect or restore the unrestored skills "
+                       f"before resubmitting.")
+    elif detail:
+        detail += (f" Only operations[{i}] failed; fix or drop it, then resubmit the others "
+                   f"(ops on different skills can go in separate calls).")
+    fail = {  # key order is wire-visible
+        "success": False,
+        "error": (f"operations[{i}] ({op['action']} on '{names[i]}') failed: "
+                  f"{parsed.get('error', 'unknown error')} — batch aborted, {note}.{detail}"),
+        "failed_index": i, "completed_before_failure": i,
+        "rolled_back": rolled_back, "not_restored": not_restored, "not_attempted": not_attempted}
+    # Carry the failing op's teaching payload (patch's file_preview /
+    # fuzzy-match hints) through — without it the model recovers blind.
+    for k, v in parsed.items():
+        if k not in ("success", "error") and v is not None:
+            fail.setdefault(k, v)
+    return fail
 
 
 def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
@@ -317,17 +378,9 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 except Exception:
                     parsed = {"success": False, "error": "unparseable op result"}
                 if not parsed.get("success"):
-                    note, rollback_failed = _rollback(snapshots, _smt._find_skill, results)
-                    fail = {  # key order is wire-visible
-                        "success": False,
-                        "error": (f"operations[{i}] ({op['action']} on '{names[i]}') failed: "
-                                  f"{parsed.get('error', 'unknown error')} — batch aborted, {note}."),
-                        "failed_index": i, "completed_before_failure": i}
-                    # Carry the failing op's teaching payload (patch's file_preview /
-                    # fuzzy-match hints) through — without it the model recovers blind.
-                    for k, v in parsed.items():
-                        if k not in ("success", "error") and v is not None:
-                            fail.setdefault(k, v)
+                    note, failed_restores = _rollback(snapshots, _smt._find_skill, results)
+                    rollback_failed = bool(failed_restores)
+                    fail = _failure_payload(i, op, names, parsed, note, results, failed_restores)
                     return json.dumps(fail, ensure_ascii=False)
                 entry = {"name": names[i], "action": op["action"],
                          "file_path": op.get("file_path"), "success": True}

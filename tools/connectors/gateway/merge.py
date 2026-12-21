@@ -60,8 +60,19 @@ class CallTrace:
     # then failed (returned, raised, or a result slot left empty). That failure licenses no fresh-key
     # fallback (``refuse_fresh_request``) and renders as an unknown outcome (:func:`settle`).
     earlier_may_have_run: bool = False
+    # The request's final transmission may have run the call and no answer to it could be read: its
+    # status (anything but 4xx) arrived and the rest was lost, it failed in transport after it may have
+    # connected, its 2xx body did not parse, or the parsed answer held no result for the call. A
+    # failure read whole (a returned error, a refused sign-in, a 4xx or 5xx) leaves it clear.
+    final_unresolved: bool = False
     # REFUSED_SEND or UNANSWERED_SEND when the result says nothing about the account; None otherwise.
     account_unreported: Optional[str] = None
+
+    @property
+    def may_have_run(self) -> bool:
+        """Whether any transmission of the call's request may have run it without an answer saying how
+        it ended: its failure licenses no fresh-key fallback and renders as an unknown outcome."""
+        return self.earlier_may_have_run or self.final_unresolved
 
 
 @dataclass(frozen=True)
@@ -161,15 +172,15 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
 
 def settle(entry: dict[str, Any], trace: CallTrace) -> dict[str, Any]:
     """The terminal-result policy every remote entry passes before it leaves the bridge. A failure
-    whose *trace* says an earlier transmission may have run the call renders as
-    :func:`~tools.connectors.gateway.errors.uncertain_outcome` for this turn's connection surface,
-    whatever its code: a gateway may spell any code, ``OUTCOME_UNKNOWN`` included, so only the trace
-    (provenance the wire cannot carry) decides. Hermes's own stopped-replay entries get a fresh trace,
+    whose *trace* says a transmission may have run the call (an earlier one, or the final one whose
+    answer could not be read) renders as :func:`~tools.connectors.gateway.errors.uncertain_outcome`
+    for this turn's connection surface, whatever its code: a gateway may spell any code,
+    ``OUTCOME_UNKNOWN`` included, so only the trace (provenance the wire cannot carry) decides. Hermes's own stopped-replay entries get a fresh trace,
     so their wording is kept. A success is authoritative and kept, as is the account the call
     reported; the trace's account axis goes to dispatch as :data:`ACCOUNT_UNREPORTED`."""
     error = entry.get("error")
-    if trace.earlier_may_have_run and isinstance(error, Mapping):
-        entry["error"] = uncertain_outcome(error, surface=connection_surface())
+    if trace.may_have_run and isinstance(error, Mapping):
+        entry["error"] = uncertain_outcome(error, surface=connection_surface(), final=trace.final_unresolved)
     if trace.account_unreported:
         entry[ACCOUNT_UNREPORTED] = trace.account_unreported
     return entry

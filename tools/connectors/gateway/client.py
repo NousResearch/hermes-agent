@@ -83,13 +83,16 @@ class _Attempts:
     legacy fallback), and the execute *guard* run before each of them. Only a request with no status
     and nothing ambiguous is proven unanswered.
 
-    Lifecycle of the two uncertainty flags. Every transmission starts with :meth:`preparing` (before
-    its headers, bearer and guard), which sets ``uncertain_before_last`` from ``maybe_ran``: each
-    transmission so far is now earlier than the one being prepared. The transmission's outcome then
-    updates only ``maybe_ran`` (:meth:`answered`, :meth:`failed`). So when the request ends:
+    Lifecycle of the uncertainty flags. Every transmission starts with :meth:`preparing` (before its
+    headers, bearer and guard), which sets ``uncertain_before_last`` from ``maybe_ran`` (each
+    transmission so far is now earlier than the one being prepared) and clears ``last_unresolved``.
+    The transmission's outcome then updates only ``maybe_ran`` and ``last_unresolved``
+    (:meth:`answered`, :meth:`failed`, :meth:`unreadable`). So when the request ends:
 
-    - after a transmission (its answer refused or failed it, or its body did not parse),
-      ``uncertain_before_last`` covers only the transmissions before it;
+    - after a transmission, ``uncertain_before_last`` covers the transmissions before it, and
+      ``last_unresolved`` says whether that one may have run with no answer Hermes could read (its
+      answer cut off, its 2xx body unreadable): an answer read whole (a returned failure, a miss, a
+      rejected form, a 4xx or 5xx) is authoritative for it and leaves the flag clear;
     - while preparing the next one (no bearer, a header provider that raised, a refused guard),
       nothing more left, and ``uncertain_before_last`` covers every transmission sent.
 
@@ -109,10 +112,15 @@ class _Attempts:
     # refused or failed only its own transmission: it licenses no fresh-key fallback
     # (:func:`refuse_fresh_request`), and the request's failure renders as an unknown outcome.
     uncertain_before_last: bool = False
+    # Whether the latest transmission may have run the call and no answer to it could be read: it
+    # failed in transport after it may have connected, its status (anything but 4xx) arrived and the
+    # rest was lost, or its 2xx body did not parse. Its failure then renders as an unknown outcome too.
+    last_unresolved: bool = False
 
     def preparing(self) -> None:
         """The next transmission is being prepared: every one so far is earlier than it."""
         self.uncertain_before_last = self.maybe_ran
+        self.last_unresolved = False
 
     def check_guard(self) -> None:
         """Raise :class:`SendRefused` when the guard refuses the next transmission; the refusal says
@@ -135,29 +143,42 @@ class _Attempts:
         status = getattr(evidence, "status_code", None)
         if isinstance(status, int):
             self.answered(status)
+            self.last_unresolved = not 400 <= status < 500
             return 200 <= status < 300 or status in _RETRY_ONCE_STATUSES
         silent = evidence is None and _never_connected(exc)
         self.ambiguous = self.ambiguous or not silent
         self.maybe_ran = self.maybe_ran or not silent
+        self.last_unresolved = not silent
         return evidence is None and isinstance(exc, OSError) and not isinstance(exc, ValueError)
 
+    def unreadable(self) -> None:
+        """The latest transmission's 2xx answer arrived but its body did not parse: it may have run
+        the call, and nothing says how it ended."""
+        self.last_unresolved = True
+
     def settle(self, results: list[dict[str, Any]], traces: Sequence[CallTrace]) -> list[dict[str, Any]]:
-        """*results* unchanged; the trace of each call whose result failed, or that the answer left
-        without a result (a short legacy array), records whether an earlier transmission may have run it."""
+        """*results* unchanged; the trace of each call whose result failed records whether an earlier
+        transmission may have run it. A call the answer left without a result (a short legacy array)
+        also records that the final transmission, a parsed 2xx, may have run it unreported."""
         for slot, trace in enumerate(traces):
             result = results[slot] if slot < len(results) else None
-            if not isinstance(result, Mapping) or result.get("error") is not None:
+            if not isinstance(result, Mapping):
+                trace.earlier_may_have_run = self.uncertain_before_last
+                trace.final_unresolved = True
+            elif result.get("error") is not None:
                 trace.earlier_may_have_run = self.uncertain_before_last
         return results
 
     def settle_raise(self, exc: Exception, traces: Sequence[CallTrace]) -> None:
         """The evidence of a request that ends raising *exc*, written into every trace the bridge will
         fill with that one failure. A :class:`ToolGatewayError` happens at a known point of the
-        lifecycle; any other exception (a guard or header provider that broke) may come from any
-        point, so every transmission sent counts."""
-        flag = self.uncertain_before_last if isinstance(exc, ToolGatewayError) else self.maybe_ran
+        lifecycle: the transmissions before it, plus the last one when no answer to it could be read.
+        Any other exception (a guard or header provider that broke) may come from any point, so every
+        transmission sent counts."""
+        typed = isinstance(exc, ToolGatewayError)
         for trace in traces:
-            trace.earlier_may_have_run = flag
+            trace.earlier_may_have_run = self.uncertain_before_last if typed else self.maybe_ran
+            trace.final_unresolved = typed and self.last_unresolved
 
     def failure(self, message: str, *, retryable: bool = True) -> ToolGatewayError:
         """The error for a request whose last attempt got no usable response."""
@@ -408,14 +429,17 @@ class ConnectorClient:
             raise ToolGatewayError(f"download failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
         log_connector_outcome(_STORAGE_GET_ROUTE, status, call=self._call)
 
-    def _checked(self, model: Any, reply: _Reply, what: str) -> Any:
+    def _checked(self, model: Any, reply: _Reply, what: str, attempts: Optional[_Attempts] = None) -> Any:
         """Parse a 2xx body and write its outcome line: a body that does not parse is a failure,
-        logged with the gateway's request id like any failed status."""
+        logged with the gateway's request id like any failed status, and leaves the transmission that
+        got it unresolved in *attempts* (:meth:`_Attempts.unreadable`)."""
         try:
             parsed = self._parse(model, reply.payload, what)
         except ToolGatewayError as exc:
             exc.status, exc.request_id = reply.status, reply.request_id
             self._log(reply, exc.code)
+            if attempts is not None:
+                attempts.unreadable()
             raise
         if isinstance(parsed, wire.ConnectorConnectionsResponse):
             # A connect answers 200 even when an app's sign-in could not start; each such app is a failure line.
@@ -527,7 +551,7 @@ class ConnectorClient:
             request_id = response_request_id(response)
             if 200 <= status < 300:
                 reply = _Reply(payload, status, request_id, _EXECUTE_ROUTE)
-                parsed = self._checked(wire.ConnectorExecuteSingleResponse, reply, "connector execute result")
+                parsed = self._checked(wire.ConnectorExecuteSingleResponse, reply, "connector execute result", attempts)
                 return _result_dict(parsed.result)
             headers = getattr(response, "headers", None)
             failure = _call_failure(payload)
@@ -565,7 +589,7 @@ class ConnectorClient:
         idempotency_key = str(uuid.uuid4())
         reply = self._request("POST", wire.CONNECTOR_EXECUTE_PATH, body, timeout=EXECUTE_TIMEOUT_SECONDS,
                               idempotency_key=idempotency_key, attempts=attempts)
-        parsed = self._checked(wire.ConnectorExecuteResponse, reply, "connector execute response")
+        parsed = self._checked(wire.ConnectorExecuteResponse, reply, "connector execute response", attempts)
         return [_result_dict(result) for result in parsed.results]
 
     def _post(

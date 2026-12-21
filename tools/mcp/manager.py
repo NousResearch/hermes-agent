@@ -71,7 +71,7 @@ def _record_connect_failure(server_name: str, retry_after: Optional[float] = Non
     n = _store.connect_failures.get(key, 0) + 1
     _store.connect_failures[key] = n
     backoff = min(_models._CONNECT_RETRY_BASE_BACKOFF_SEC * (2 ** (n - 1)), _models._CONNECT_RETRY_MAX_BACKOFF_SEC)
-    retry_after = min(retry_after or 0.0, _models._CONNECT_RETRY_MAX_BACKOFF_SEC)
+    retry_after = min(retry_after or 0.0, _models._PARKED_RETRY_INTERVAL)  # the recorder's one Retry-After cap
     _store.connect_retry_after[key] = time.monotonic() + max(backoff, retry_after)
 
 

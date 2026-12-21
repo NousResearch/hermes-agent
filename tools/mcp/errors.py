@@ -241,7 +241,9 @@ def _make_http_rejection_recorder(sink: dict):
         statuses = _TOOL_CALL_STATUSES.get()
         if statuses is not None and (rid := _tools_call_id(response.request)) is not None:
             statuses[rid] = response.status_code
-        if response.status_code < 400:
+        # A session-termination DELETE is best effort and runs during teardown, after the request that
+        # failed: its answer (often 405) must not replace that request's rejection.
+        if response.status_code < 400 or response.request.method == "DELETE":
             return
         body = ""
         if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":

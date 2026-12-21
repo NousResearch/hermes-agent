@@ -704,8 +704,12 @@ class ClientLifecycleMixin:
         if not force:
             return False
         try:
-            if provider_name == "xai-oauth" and (singleton_key or old_key):
-                creds = resolve(force_refresh=True, expected_access_token=singleton_key or old_key)
+            expected_tok = singleton_key or old_key
+            if expected_tok:
+                try:
+                    creds = resolve(force_refresh=True, expected_access_token=expected_tok)
+                except TypeError:
+                    creds = resolve(force_refresh=True)
             else:
                 creds = resolve(force_refresh=True)
         except Exception as exc:

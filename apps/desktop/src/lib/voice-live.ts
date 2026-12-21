@@ -8,6 +8,7 @@ import {
   resolveOwnerNow
 } from '@/api/client'
 import { hermesApi } from '@/hermes'
+import { $cameraOffers, reserveCamera } from '@/lib/voice-live-camera'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
 import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
@@ -628,6 +629,32 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     return transcriptWindow(this.transcript)
   }
 
+  private camera: ReturnType<typeof reserveCamera> = null
+
+  private createPeer() {
+    const connection = new RTCPeerConnection()
+    this.peer = connection
+
+    connection.addEventListener('track', event => {
+      if (this.peer !== connection || this.hangingUp || event.track.kind === 'video') {
+        return
+      }
+
+      const stream = new MediaStream([event.track])
+      this.audio.srcObject = stream
+      void this.audio.play().catch(() => undefined)
+      this.armSpeakingProbe(stream)
+    })
+    connection.addEventListener('connectionstatechange', () => {
+      if (this.peer !== connection) return
+      if (connection.connectionState === 'failed' || connection.connectionState === 'disconnected') {
+        this.finish('connection_lost', null)
+      }
+    })
+
+    return connection
+  }
+
   async start(history: LiveHistoryMessage[]): Promise<void> {
     if (this.peer) {
       throw new Error('GPT-Live session already started')
@@ -640,25 +667,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       throw new DOMException('Microphone capture is unavailable here', 'NotSupportedError')
     }
 
-    const connection = new RTCPeerConnection()
-    this.peer = connection
-
-    connection.addEventListener('track', event => {
-      if (this.hangingUp) {
-        return
-      }
-
-      const stream = new MediaStream([event.track])
-      this.audio.srcObject = stream
-      void this.audio.play().catch(() => undefined)
-      this.armSpeakingProbe(stream)
-    })
-    connection.addEventListener('connectionstatechange', () => {
-      if (connection.connectionState === 'failed' || connection.connectionState === 'disconnected') {
-        this.finish('connection_lost', null)
-      }
-    })
-
+    const connection = this.createPeer()
     const microphone = await navigator.mediaDevices.getUserMedia({
       audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
     })
@@ -691,16 +700,42 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       }
     })
 
-    for (const track of this.microphone.getAudioTracks()) {
-      connection.addTrack(track, this.microphone)
+    // Resolved once, ambient connection included: the create and the release must reach the same
+    // backend profile even when the user switches gateways mid-call.
+    const requestOwner = resolveOwnerNow(this.owner ?? undefined)
+
+    if ($cameraOffers.get()) {
+      const status = await hermesApiAs<{ ok: boolean; engines?: VoiceLiveStatus['engines'] }>(requestOwner, {
+        path: '/api/audio/voice-live/status',
+        timeoutMs: 3000
+      }).catch(() => null)
+      if (this.hangingUp) return
+      const model = status?.engines?.['gpt-live']?.model
+      if (status?.ok && (model === 'gpt-live-1.2' || model === 'gpt-live-1.2-codex')) {
+        this.camera = reserveCamera(connection, $cameraOffers.get())
+      }
+    }
+    await this.connectPeer(connection, microphone, history, requestOwner)
+  }
+
+  private async connectPeer(
+    connection: RTCPeerConnection,
+    microphone: MediaStream,
+    history: LiveHistoryMessage[],
+    requestOwner: ResolvedOwner
+  ): Promise<void> {
+    for (const track of microphone.getAudioTracks()) {
+      connection.addTrack(track, microphone)
     }
 
     // Register the data channel before the offer so its m-line is negotiated.
     const events = connection.createDataChannel('oai-events')
     this.events = events
-    events.addEventListener('message', ({ data }) => this.handleEvent(String(data)))
+    events.addEventListener('message', ({ data }) => {
+      if (this.peer === connection) this.handleEvent(String(data))
+    })
     events.addEventListener('close', () => {
-      if (!this.finalized) {
+      if (this.peer === connection && !this.finalized) {
         this.finish('connection_lost', null)
       }
     })
@@ -719,10 +754,6 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       throw new Error('Missing local SDP offer')
     }
 
-    // Resolved once, ambient connection included: the create and the release must reach the same
-    // backend profile even when the user switches gateways mid-call.
-    const requestOwner = resolveOwnerNow(this.owner ?? undefined)
-
     const response = await hermesApiAs<{
       auth_fallback?: unknown
       greeting?: string
@@ -738,10 +769,28 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       // Above the backend's whole-start budget (speech/voice/live_auth.py STARTUP_BUDGET_S, 40 s,
       // fallbacks included), so a session it opens is never answered after this wait gave up.
       timeoutMs: 45_000
+    }).catch((error: unknown) => {
+      // Some subscriptions reject the whole offer rather than declining video.
+      // Never retry a timeout: the backend may already be billing.
+      const message = String(error)
+      const refused = /video not supported|unsupported (video|media)|invalid (sdp|offer)|\((400|415|422):/i.test(message)
+      if (!this.camera || !refused || /timeout|timed out/i.test(message)) {
+        throw error
+      }
+      return 'offer-refused' as const
     })
+    if (response === 'offer-refused' && this.camera && !this.hangingUp) {
+      this.camera.close()
+      this.camera = null
+      const retry = this.createPeer()
+      this.events?.close()
+      connection.close()
+      return this.connectPeer(retry, microphone, history, requestOwner)
+    }
 
     // A session the backend opened on Nous credits is billed until it is released, also when
     // the hangup landed during the request.
+    if (response === 'offer-refused') return
     this.releaseId = typeof response?.release_id === 'string' && response.release_id ? response.release_id : null
     this.releaseOwner = requestOwner
 
@@ -764,6 +813,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       this.handlers.onAuthFallback?.(fallback)
     }
     await connection.setRemoteDescription({ sdp: response.transport.sdp, type: 'answer' })
+    if (!this.hangingUp) this.camera?.publish()
   }
 
   /** The call is connected: say the configured greeting once, then record the session. */
@@ -882,7 +932,6 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
   private delegationOpened(id: string): void {
     this.activeDelegationId = id
-    this.commentary.keepOnly(id)
   }
 
   private handleTranscript(event: LiveServerEvent): void {
@@ -1059,6 +1108,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** Terminal for what the user hears and what the call hears; safe to repeat. */
   private stopMedia(): void {
     this.hangingUp = true
+    this.camera?.close()
+    this.camera = null
     this.microphone?.getTracks().forEach(track => track.stop())
     this.talkOverTap?.close()
     this.talkOverTap = null

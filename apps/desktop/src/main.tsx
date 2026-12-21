@@ -55,6 +55,7 @@ import { installSidebarSnapshotBoot } from './store/sidebar-snapshot'
 import { installVisitorAccess } from './store/visitor-access'
 import { redialAfterNousSignIn } from './store/window-machine-redial'
 import { isAuxiliaryWindow } from './store/windows'
+import { LiveCameraControl } from './app/live-camera-control'
 import { ThemeProvider } from './themes/context'
 
 installClipboardShim()
@@ -159,6 +160,7 @@ if (winParam === 'overlay') {
                     Disabling transitions makes navigate() commit at default priority. */}
                   <HashRouter useTransitions={false}>
                     <App />
+                    <LiveCameraControl />
                   </HashRouter>
                 </RootTooltipProvider>
               </HapticsProvider>

@@ -52,6 +52,7 @@ const PROGRESS_NOTE_HOLD_MS = 2_500
 
 interface VoiceLiveConversationOptions {
   busy: boolean
+  chatId?: null | string
   enabled: boolean
   /** Which live engine to mount (latched at conversation start). */
   mode?: LiveEngineMode
@@ -69,8 +70,7 @@ interface VoiceLiveConversationOptions {
   onAuthFallback?: (fallback: LiveAuthFallback, mode: LiveEngineMode) => void
   /** Start a new call after the service ended this one (the end notice's "Call again"). */
   onReconnect?: () => void
-  /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
-   *  delegation supersedes one still running. */
+  /** Only an explicit cancellation of the call’s active delegation may stop work. */
   onInterrupt?: () => Promise<void> | void
   onStopWord?: () => void
   /** Submit a Hermes turn: `text` is the user's last words (the bubble and the
@@ -134,6 +134,7 @@ export function liveEndedMessage(
  */
 export function useVoiceLiveConversation({
   busy,
+  chatId,
   enabled,
   mode = 'gpt-live',
   onAuthFallback,
@@ -201,6 +202,14 @@ export function useVoiceLiveConversation({
   const utteranceIdRef = useRef(0)
   const stopTimerRef = useRef<null | number>(null)
   const delegationRef = useRef<null | string>(null)
+  const lastAnswer = useRef<null | PendingVoiceResponse>(null)
+  const activeRun = useRef(0)
+  const waiting = useRef<{ id: string; order: number; request: null | string; run: () => void }[]>([])
+  const drain = useCallback(() => {
+    if (sessionRef.current && !busyRef.current && !delegationRef.current) {
+      waiting.current.shift()?.run()
+    }
+  }, [])
   // The engine's request the running delegation was submitted for (`requestKey`).
   const runningRequestRef = useRef<null | string>(null)
   // The sentences of this delegation's reply already handed to the voice (lib/voice-live-reply.ts).
@@ -209,8 +218,6 @@ export function useVoiceLiveConversation({
   const ledger = ledgerRef.current
   // Steer cuts and the asides the voice kept to itself (live-voice-corrections.ts).
   const [corrections] = useState(() => new LiveVoiceCorrections())
-  // Submitted while the superseded turn still ran: its busy is not this request's.
-  const awaitingFreshTurnRef = useRef(false)
   // How long idle must hold before the turn counts as over (longer right after a steer).
   const idleHoldMsRef = useRef(IDLE_SETTLE_MS)
   // The newest status note for this delegation, and the one the voice was last given.
@@ -223,7 +230,7 @@ export function useVoiceLiveConversation({
   // (GPT-Live has no VAD event to clear it), or no result would ever be spoken.
   const [initialFloor] = useState(() => new VoiceFloor())
   const floorRef = useRef(initialFloor)
-  // Bumped by every delegation: a steer refused after a newer request or a cancel must not resubmit.
+  // Arrival order, also used by the aside classifier to detect newer speech.
   const delegationGenRef = useRef(0)
   // This call has handed Hermes a task: a status question is about it.
   const taskInCallRef = useRef(false)
@@ -380,6 +387,7 @@ export function useVoiceLiveConversation({
     finishedNote.cancel()
     const session = sessionRef.current
     sessionRef.current = null
+    waiting.current = []
     setDelegation(null)
     ledger.clear()
     speakingRef.current = false
@@ -389,6 +397,16 @@ export function useVoiceLiveConversation({
     levelStore.set(0)
     setStatus('idle')
   }, [finishedNote, ledger, levelStore, micFeed, setDelegation, spokenLines])
+
+  // A draft may acquire its first real chat id. Never transfer its queue to another chat.
+  const callChat = useRef(chatId)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- call ownership, not an atom mirror
+  useEffect(() => {
+    if (sessionRef.current && callChat.current && callChat.current !== chatId) {
+      void end()
+    }
+    callChat.current = chatId
+  }, [chatId, end])
 
   const start = useCallback(async () => {
     if (sessionRef.current || startingRef.current) {
@@ -412,78 +430,15 @@ export function useVoiceLiveConversation({
 
     const floor = new VoiceFloor()
     floorRef.current = floor
+    waiting.current = []
+    lastAnswer.current = null
+    const received = new Set<string>()
+    delegatedThroughRef.current = null
+    captionTakenFromRef.current = null
+    doneNotedRef.current = null
     taskInCallRef.current = false
 
-    /** Redirect the running turn. The redirect restarts it (a longer quiet spell before it counts as
-     *  over). Its correction row goes into the chat as it is sent (flagged spoken), and only what
-     *  follows that row is spoken (live-voice-corrections.ts::afterLastCorrection). */
-    const redirectRunningTurn = (
-      steer: (text: string) => Promise<boolean> | boolean,
-      prompt: string,
-      generation: number,
-      submit: () => void
-    ) => {
-      idleHoldMsRef.current = STEER_SETTLE_MS
-      forgetUnsaid()
-      void Promise.resolve(steer(prompt))
-        .catch(() => false)
-        .then(accepted => {
-          if (delegationGenRef.current === generation && !accepted && sessionRef.current === session) {
-            submit()
-          }
-        })
-    }
-
-    /** A steer redirects the turn already running (its reply keeps streaming into this call); an
-     *  aside joins it as a note. With nothing running, or when the turn refuses, either is a fresh
-     *  request. */
-    const joinRunningTurn = (
-      action: VoiceLiveDelegationOptions['action'],
-      prompt: string,
-      generation: number,
-      submit: () => void,
-      request: null | string
-    ) => {
-      const steer = latest.current.onSteer
-      const note = latest.current.onAside
-
-      // Gemini can send one hand-off twice, ~1 s apart: the same request again is the turn
-      // already running (its tool call was answered as working), never a newer request that
-      // supersedes and fails it.
-      if (action === 'ask' && request !== null && delegationRef.current && request === runningRequestRef.current) {
-        return
-      }
-
-      if (action === 'steer' && busyRef.current && steer) {
-        redirectRunningTurn(steer, prompt, generation, submit)
-      } else if (action === 'aside' && busyRef.current && delegationRef.current && note) {
-        return noteRunningTurn(note, prompt, generation, submit)
-      } else {
-        submit()
-      }
-    }
-
-    /** Words the voice kept to itself join the running turn as a note; refused, a fresh request. */
-    const noteRunningTurn = (
-      note: (text: string) => Promise<boolean> | boolean,
-      prompt: string,
-      generation: number,
-      submit: () => void
-    ) => {
-      idleHoldMsRef.current = STEER_SETTLE_MS
-      // Keep GPT-Live's queued reading on hold until a refused note has replaced the request.
-      return Promise.resolve(note(prompt))
-        .catch(() => false)
-        .then(accepted => {
-          if (accepted && delegationGenRef.current === generation) {
-            corrections.asideJoined(latest.current.turnProgress?.()?.stepsDone)
-          }
-
-          if (!accepted && sessionRef.current === session && delegationGenRef.current === generation) {
-            submit()
-          }
-        })
-    }
+    const cancelled = new Set<string>()
 
     const asideView = {
       contextWindow: () => session.contextWindow(),
@@ -620,6 +575,7 @@ export function useVoiceLiveConversation({
         }
 
         sessionRef.current = null
+        waiting.current = []
         spokenLines.flush()
         micFeed.reset()
         setDelegation(null)
@@ -644,6 +600,13 @@ export function useVoiceLiveConversation({
           return
         }
 
+        if (!options?.action || options.action === 'ask') {
+          if (received.has(delegationId)) {
+            return
+          }
+          received.add(delegationId)
+        }
+
         const utterance = options?.utterance ?? utteranceIdRef.current
         const { heard, owned } = heardForDelegation(context)
 
@@ -662,6 +625,9 @@ export function useVoiceLiveConversation({
               !(await asideForTask(utterance, options.request ?? ''))
             : notForHermes(heardPrompt, options?.action)
 
+        if (sessionRef.current !== session) {
+          return
+        }
         if (ignored) {
           // The voice answers a status question itself: those words are handled, never the next
           // request's. An aside that is not about the task may be half of a new request, so it stays.
@@ -672,11 +638,17 @@ export function useVoiceLiveConversation({
           return
         }
 
+        if (options?.action === 'cancel') {
+          delegatedThroughRef.current = delegationPrompt(context, delegatedThroughRef.current).through
+          cancelled.add(delegationId)
+          waiting.current = waiting.current.filter(item => item.id !== delegationId)
+          if (delegationRef.current !== delegationId) {
+            return
+          }
+        }
         const generation = ++delegationGenRef.current
 
         if (options?.action === 'cancel') {
-          // "Cancel that" is taken: it never opens the next request.
-          delegatedThroughRef.current = delegationPrompt(context, delegatedThroughRef.current).through
           void latest.current.onInterrupt?.()
           setDelegation(null)
           forgetUnsaid()
@@ -694,7 +666,11 @@ export function useVoiceLiveConversation({
         // "The second one." / "Yes, go ahead." answers the card the turn is blocked on, not a new task.
         const answering = askedCard.claim(utterance, heard.prompt || heardPrompt)
 
-        if (answering && (await answering)) {
+        const answered = answering && (await answering)
+        if (sessionRef.current !== session) {
+          return
+        }
+        if (answered) {
           delegatedThroughRef.current = heard.through
 
           return
@@ -731,26 +707,26 @@ export function useVoiceLiveConversation({
 
         const request = requestKey(options?.request)
 
-        const submit = () => {
-          // A newer request supersedes an in-flight turn: stop it so the answer
-          // the voice speaks is for what the user asked last.
-          if (busyRef.current) {
-            void latest.current.onInterrupt?.()
+        const run = () => {
+          if (sessionRef.current !== session) {
+            return
           }
 
           const unheard = unheardFinishedAnswer()
           const turnContext = unheard.length ? `${voiceContext}\n${unheardAnswerContext(unheard)}` : voiceContext
           const superseded = latest.current.pendingResponse()
 
+          activeRun.current = generation
+          doneNotedRef.current = null
           setDelegation(delegationId)
-          corrections.requestSuperseded(superseded)
+          corrections.requestSuperseded(lastAnswer.current ?? superseded)
+          lastAnswer.current = null
           runningRequestRef.current = request
           taskInCallRef.current = true
-          forgetUnsaid()
+          ledger.clear()
           progressNoteRef.current = null
           sentNoteRef.current = null
           turnObservedRef.current = false
-          awaitingFreshTurnRef.current = busyRef.current
           idleHoldMsRef.current = IDLE_SETTLE_MS
           idleSinceRef.current = null
           submittedAtRef.current = Date.now()
@@ -759,15 +735,61 @@ export function useVoiceLiveConversation({
           resultFlowingRef.current = false
           latest.current.consumePendingResponse()
           refreshStatus()
-          void Promise.resolve(latest.current.onSubmit(prompt, turnContext)).catch(error => {
+          const failed = (error: unknown) => {
+            if (sessionRef.current !== session || delegationRef.current !== delegationId || activeRun.current !== generation) {
+              return
+            }
             notifyError(error, voiceCopy.liveDelegationFailed)
             session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')
             setDelegation(null)
             refreshStatus()
-          })
+            drain()
+          }
+          try {
+            void Promise.resolve(latest.current.onSubmit(prompt, turnContext)).catch(failed)
+          } catch (error) {
+            failed(error)
+          }
         }
 
-        return joinRunningTurn(options?.action, prompt, generation, submit, request)
+        // A native delegation id identifies a request, not a parent turn. Only an
+        // explicit control for the running id may join it. Never infer from busy.
+        const action = options?.action
+        if (action === 'ask' && request !== null) {
+          const duplicate = delegationRef.current && request === runningRequestRef.current
+          if (duplicate || waiting.current.some(item => item.request === request)) {
+            return
+          }
+        }
+
+        const join = action === 'steer' ? latest.current.onSteer : action === 'aside' ? latest.current.onAside : undefined
+        if (join && busyRef.current && delegationRef.current === delegationId) {
+          idleHoldMsRef.current = STEER_SETTLE_MS
+          const target = activeRun.current
+          if (action === 'steer') {
+            forgetUnsaid()
+          }
+          let accepted = false
+          try {
+            accepted = await join(prompt)
+          } catch {
+            // A refused redirect becomes a follow-up, never a Stop + resubmit.
+          }
+          if (accepted) {
+            if (action === 'aside' && sessionRef.current === session && activeRun.current === target && delegationRef.current === delegationId) {
+              corrections.asideJoined(latest.current.turnProgress?.()?.stepsDone)
+            }
+            return
+          }
+        }
+
+        if (sessionRef.current !== session || cancelled.has(delegationId)) {
+          return
+        }
+        // An async refusal can arrive behind a newer request. Keep arrival order.
+        waiting.current.push({ id: delegationId, order: generation, request, run })
+        waiting.current.sort((left, right) => left.order - right.order)
+        drain()
       },
       onError: whileCurrent((message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
@@ -836,9 +858,11 @@ export function useVoiceLiveConversation({
   }, [
     askedCard,
     corrections,
+    drain,
     end,
     finishedNote,
     forgetUnsaid,
+    ledger,
     levelStore,
     micFeed,
     refreshStatus,
@@ -862,14 +886,10 @@ export function useVoiceLiveConversation({
 
     const trackBusy = () => {
       if (busyRef.current) {
-        // Still the superseded turn: the new request has not started running yet.
-        if (!awaitingFreshTurnRef.current) {
-          turnObservedRef.current = true
-        }
+        turnObservedRef.current = true
 
         idleSinceRef.current = null
       } else {
-        awaitingFreshTurnRef.current = false
         idleSinceRef.current ??= Date.now()
       }
     }
@@ -926,8 +946,7 @@ export function useVoiceLiveConversation({
       const unsaid = ledger.unsaid(
         replySentences(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut })
       )
-      // Never over the user or the voice's own answer: unsaid sentences wait here for quiet, and a
-      // newer delegation (submit clears the ledger and consumes this reply) drops them.
+      // A queued request waits until the previous reply has been handed off.
       const mayRelease = resultFlowingRef.current ? !floorRef.current.userTalking(now) : floorRef.current.free(now)
 
       if (unsaid.length > 0 && mayRelease) {
@@ -950,6 +969,7 @@ export function useVoiceLiveConversation({
         session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
       }
 
+      lastAnswer.current = response
       latest.current.consumePendingResponse()
 
       return true
@@ -1034,6 +1054,8 @@ export function useVoiceLiveConversation({
   const stopTurn = useCallback(() => {
     sessionRef.current?.instruct('The user has finished speaking. Respond now to what they said.')
   }, [])
+
+  useEffect(drain, [activeDelegation, busy, drain])
 
   // Auto's fallback swaps the engine while the conversation stays on: a new mode with no session
   // up starts that engine. Declared before the enable effect, so the first start is that effect's.

@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 
 import { useI18n } from '@/i18n'
+import { $cameraOffers } from '@/lib/voice-live-camera'
 import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
 
 import { ListRow, ToggleRow } from './primitives'
@@ -23,6 +24,7 @@ const ALL_ROWS: readonly VoiceDesktopRow[] = ['readAloud', 'recordingShortcut']
 export function VoiceDesktopRows({ subpage }: { subpage?: string }) {
   const { t } = useI18n()
   const c = t.settings.config
+  const cameraOffers = useStore($cameraOffers)
   const readAloud = useStore($autoSpeakReplies)
   const rows = subpage === undefined ? ALL_ROWS : (ROWS_BY_SUBPAGE[subpage] ?? [])
 
@@ -41,6 +43,14 @@ export function VoiceDesktopRows({ subpage }: { subpage?: string }) {
           description={c.desktopReadAloudDesc}
           label={c.desktopReadAloudTitle}
           onChange={on => void setAutoSpeakReplies(on)}
+        />
+      )}
+      {rows.includes('recordingShortcut') && (
+        <ToggleRow
+          checked={cameraOffers}
+          description="Offer video on new GPT-Live 1.2 calls in this window. Your camera stays off until you click Share camera during a call. Resets on reload."
+          label="Allow GPT-Live camera sharing"
+          onChange={enabled => $cameraOffers.set(enabled)}
         />
       )}
       {rows.includes('recordingShortcut') && (

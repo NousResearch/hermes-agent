@@ -81,11 +81,17 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     return section if isinstance(section, dict) else {}
 
 
-# The ChatGPT sign-in's live model and voices (Codex's voice catalog; the API voices above are refused).
+# ChatGPT sign-in uses a separate voice allowlist from the API path.
 # The model is the one openai/codex sends (codex-rs/core/src/realtime_conversation.rs
 # DEFAULT_FRAMELESS_REALTIME_MODEL); Codex sends the same id on every plan.
 CHATGPT_LIVE_MODEL = "gpt-live-1.1-codex"
-CHATGPT_LIVE_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")
+CHATGPT_LIVE_VOICES = (
+    "sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale",
+    # OpenAI ChatGPT Voice help: “Additional voices for Live”. Availability
+    # varies by account and region; this is not the Codex built-in catalog.
+    "bubbie", "viola", "rio", "aube", "rivage", "sonna", "miko", "leher", "neer",
+    "himari", "rindo", "haetsal", "hanul", "tinta", "arrullo",
+)
 _CHATGPT_CALL_QUERY = "intent=quicksilver&architecture=avas"
 # The data-channel dialect this call speaks: openai/codex's frameless bidi protocol
 # (``input_transcript.added``, ``delegation.created``, ``session.context.append``…), not the Live
@@ -264,13 +270,22 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list],
     ``Location`` (``/v1/live/rtc_…``). Returned in the API's ``/live/sessions`` shape."""
     session = build_session_config(history)
     session["model"] = CHATGPT_LIVE_MODEL
-    voice = _chatgpt_voice(_live_section())
+    section = _live_section()
+    voice = _chatgpt_voice(section)
     if voice:
         session["audio"]["output"]["voice"] = voice
     else:
         session.pop("audio")
     if "input" in session:
         session["initial_items"] = session.pop("input")
+    # Repeating the full persona in history can suppress native delegation.
+    # Seed only an explicit GPT-Live card; keep the default history untouched.
+    persona = str(section.get("instructions") or "").strip()
+    if persona:
+        session["initial_items"] = [
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": persona}]},
+            *(session.get("initial_items") or []),
+        ]
     call_id = str(uuid.uuid4())
     req = urllib.request.Request(
         f"{cred.base_url}/realtime/calls?{_CHATGPT_CALL_QUERY}", method="POST",

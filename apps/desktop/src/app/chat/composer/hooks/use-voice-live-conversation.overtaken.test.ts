@@ -152,9 +152,9 @@ describe('Live voice: an answer the user changed is never read out', () => {
 
   // glr-fix-02: GPT-Live delegated the steer itself just as the Paris answer finished; the new
   // request's turn ran, and the Paris answer, delivered again below its prompt row, was read first.
-  it('a request that supersedes a finished, unheard answer never has that answer voiced for it', async () => {
+  it('a replayed answer is spoken only for its original delegation', async () => {
     const turn: Turn = { reply: null, steps: 2, tool: null }
-    const { handlers, hook, now, said, wait } = await delegatingWithAside(turn)
+    const { handlers, hook, now, session, wait } = await delegatingWithAside(turn)
 
     await wait(4_000)
     act(() => handlers.onSpeakingChange?.(true))
@@ -166,6 +166,7 @@ describe('Live voice: an answer the user changed is never read out', () => {
       handlers.onDelegation('d2', [{ endMs: 3, speaker: 'user', startMs: 2, text: 'Actually, swap Paris for Rome.' }])
     })
     act(() => handlers.onSpeakingChange?.(false))
+    await wait(3_000)
     hook.rerender({ busy: true })
     await wait(2_000)
     // The earlier turn's answer, delivered again as a new message below the new request's row.
@@ -173,8 +174,7 @@ describe('Live voice: an answer the user changed is never read out', () => {
     hook.rerender({ busy: false })
     await wait(6_000)
 
-    expect(said()).not.toContain('Paris')
-    expect(said()).toContain('Rome reaches 14.')
+    expect(session.speak.mock.calls).toEqual([['d1', PARIS.text], ['d2', ROME[1]]])
   })
 
   // Greptile on #168915: matching the abandoned answer by its words also dropped the new turn's
@@ -192,6 +192,7 @@ describe('Live voice: an answer the user changed is never read out', () => {
       handlers.onDelegation('d2', [{ endMs: 3, speaker: 'user', startMs: 2, text: 'Rerun it and deploy.' }])
     })
     act(() => handlers.onSpeakingChange?.(false))
+    await wait(3_000)
     hook.rerender({ busy: true })
     await wait(2_000)
     turn.reply = voiceReply(false, ['b2', 'The build passed.', now()], ['b3', 'Deployment finished.', now()])

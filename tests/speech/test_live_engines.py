@@ -479,11 +479,17 @@ def test_gpt_live_auth_preference_orders_the_credentials(openai_creds, auth, inl
         assert status["reason"]
 
 
-def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypatch):
+@pytest.mark.parametrize("voice, with_history", [("cedar", True), ("viola", False)])
+@pytest.mark.parametrize("card", [None, "  ", " Speak slowly. "])
+def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypatch, voice, with_history, card):
     """With only the ChatGPT sign-in, the renderer's offer goes to the subscription call endpoint
     on the sign-in (never the metered API) and its SDP answer comes back in the API's shape."""
     openai_creds.signed_in = True
-    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"voice": "cedar"}})
+    config = {"voice_chat_mode": "gpt-live", "gpt_live": {"voice": voice}}
+    if card is not None:
+        config["instructions"] = "Shared style."
+        config["gpt_live"]["instructions"] = card
+    _use_config(monkeypatch, config)
     seen = {}
 
     class _Answer(_Resp):
@@ -499,6 +505,8 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
 
     monkeypatch.setattr(live, "open_credentialed_url", chatgpt)
     history = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]
+    if not with_history:
+        history = []
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer", history=history))
 
     assert result["transport"] == {"type": "webrtc", "sdp": "v=0\r\nanswer"}
@@ -513,9 +521,23 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
     assert body["sdp"] == "v=0 offer"
     assert body["session"]["model"] == live.CHATGPT_LIVE_MODEL
     assert body["session"]["delegation"] == {"type": "client"}
-    assert body["session"]["initial_items"] == history
-    # An API-only voice is not sent to the subscription endpoint; its own default speaks.
-    assert "audio" not in body["session"]
+    session = body["session"]
+    assert session["instructions"] == live.live_instructions()
+    if card and card.strip():
+        assert "Speak slowly." in session["instructions"]
+        assert session["initial_items"] == [
+            {"type": "message", "role": "developer",
+             "content": [{"type": "input_text", "text": "Speak slowly."}]},
+            *history,
+        ]
+    elif history:
+        assert session["initial_items"] == history
+    else:
+        assert "initial_items" not in session
+    if voice == "viola":
+        assert session["audio"]["output"]["voice"] == "viola"
+    else:
+        assert "audio" not in session  # API-only voice
 
 
 def _gpt_live_vendor(monkeypatch, chatgpt_status):

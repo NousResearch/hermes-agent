@@ -56,11 +56,6 @@ export class LiveCommentaryQueue {
     }
   }
 
-  /** A newer delegation took over: what is queued for any other one is never said. */
-  keepOnly(delegationId: string): void {
-    this.queue.splice(0, this.queue.length, ...this.queue.filter(item => item.delegationId === delegationId))
-  }
-
   /** The request changed: discard the rest of the old reading. */
   clear(): void {
     this.queue.length = 0

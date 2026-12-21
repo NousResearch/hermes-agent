@@ -14,8 +14,8 @@ from providers.base import ProviderProfile
 
 # Deny-list on purpose: new Solar models are assumed reasoning-capable; only these known
 # non-reasoning families ignore reasoning_effort. ``solar-mini`` covers its dated ids
-# (solar-mini-250422) but not later mini generations (solar-mini4), which do reason.
-_NON_REASONING_MODEL_RE = re.compile(r"solar-mini(?:[-:.@]|$)|syn-pro")
+# (solar-mini-250422) but not later mini generations (solar-mini4, solar-mini-4-5), which do reason.
+_NON_REASONING_MODEL_RE = re.compile(r"solar-mini(?!-\d{1,2}(?:[-:.@]|$))(?:[-:.@]|$)|syn-pro")
 
 
 class UpstageProfile(ProviderProfile):

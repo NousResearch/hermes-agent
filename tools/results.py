@@ -323,6 +323,29 @@ def _spillover_retention_hours() -> int:
 _ARCHIVE_PATH_RE = re.compile(r"(?:^|[/\\])(?:spillover|hermes-results|pruned)[/\\][^/\\]+$")
 
 
+_ARCHIVE_MANIFEST_RE = re.compile(r"^cache/pruned/manifest-[0-9a-f]{16}\.txt$")
+
+
+def _expand_archive_manifests(home, refs: set) -> set:
+    """Include every archive named by a referenced compaction manifest, so a capped list still
+    keeps its older files alive through the retention sweep."""
+    from pathlib import Path
+
+    expanded = set(refs)
+    for ref in list(refs):
+        if not isinstance(ref, str) or not _ARCHIVE_MANIFEST_RE.match(ref):
+            continue
+        try:
+            path = Path(home) / ref
+            if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+                continue
+            for line in path.read_text(encoding="utf-8").splitlines():
+                expanded.update(archive_refs_in_text(line))
+        except OSError:
+            continue
+    return expanded
+
+
 def expired_archive_fields(path: str) -> dict:
     """Extra read_file not-found fields for a persisted-tool-result path: the archive was pruned,
     so the model gets "expired" instead of a generic miss it might take for a typo (#126351)."""
@@ -381,7 +404,7 @@ def referenced_archive_refs(home) -> set | None:
                 refs.update(archive_refs_in_text(content, api_content))
     except (OSError, *STORE_FAILURES):
         return None
-    return refs
+    return _expand_archive_manifests(home, refs)
 
 
 def cleanup_spillover_cache(max_age_hours: int | None = None) -> int:
@@ -832,12 +855,8 @@ def archive_compaction_drops(
 
 
 ARCHIVE_LIST_HEADING = "Archived tool output (exact originals; read_file a path to recover one):"
-# Hard cap on one appended list (heading and overflow line included). A tool-heavy window can replace
-# hundreds of results; listing every path grew committed summaries to 40-75KB of file names.
-ARCHIVE_LIST_MAX_CHARS = 4_000
-_ARCHIVE_LIST_OVERFLOW = "- ... {count:,} older archived output(s) not listed; their originals stay in session history"
-# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines,
-# then at most one overflow line.
+ARCHIVE_LIST_MAX_ENTRIES = 40
+# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines.
 _ARCHIVE_LIST_BLOCK_RE = re.compile(
     r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+"
     + r"(?:\n" + re.escape(_ARCHIVE_LIST_OVERFLOW.split("{", 1)[0]) + r"\d[\d,]* older archived output\(s\) not listed"
@@ -892,37 +911,26 @@ def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
     return paths
 
 
-def bounded_archive_list(paths: list[str], max_chars: int | None = None) -> str:
-    """The appended list block for *paths* (oldest first), never longer than *max_chars* (default
-    ``ARCHIVE_LIST_MAX_CHARS``): the newest paths that fit, then one line counting the older ones left out.
-    An unlisted archive loses only its file pointer (the retention sweep may reclaim it); the row it came
-    from stays in session history."""
-    if not paths:
-        return ""
-    max_chars = ARCHIVE_LIST_MAX_CHARS if max_chars is None else max_chars
-    lead = "\n\n" + ARCHIVE_LIST_HEADING
-    lines = [f"\n- {path}" for path in paths]
-    if len(lead) + sum(map(len, lines)) <= max_chars:
-        return lead + "".join(lines)
-    kept: list[str] = []
-    size = len(lead)
-    for line in reversed(lines):
-        overflow = "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept) - 1)
-        if size + len(line) + len(overflow) > max_chars:
-            break
-        kept.append(line)
-        size += len(line)
-    if not kept:  # not even one path fits beside the count: say nothing rather than overrun the cap
-        return ""
-    return lead + "".join(reversed(kept)) + "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept))
+def _write_archive_manifest(refs: list[str]) -> str | None:
+    """Write the archive refs behind a capped list and return their ``cache/pruned`` manifest ref."""
+    import hashlib
+
+    payload = "\n".join(refs) + "\n"
+    name = f"manifest-{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:16]}.txt"
+    if _write_to_spillover(payload, name, PRUNED_SUBDIR) is None:
+        return None
+    return f"{PRUNED_SUBDIR}/{name}"
 
 
-def archive_list_for_summary(named: Iterable[str], kept: list[dict[str, Any]]) -> str:
+def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]], *, cap: bool = True) -> str:
     """The *named* archives no row of *kept* (the committed transcript, summary included) points at, as a
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
-    whatever the summarizer wrote. Bounded by ``bounded_archive_list``, which keeps the newest: pass *named*
-    oldest first (``ordered_pruned_archive_refs``); an unordered set is listed sorted."""
+    whatever the summarizer wrote. A single compaction with more than ``ARCHIVE_LIST_MAX_ENTRIES`` archives
+    lists the newest entries and points at a manifest holding every reference, so the summary stays bounded
+    without letting the retention sweep delete the older files. ``cap=False`` preserves a list carried
+    forward from an unstored handoff, which has no state.db row to retain the manifest reference."""
+    from hermes_constants import get_hermes_home
 
     ordered = sorted(named) if isinstance(named, (set, frozenset)) else list(dict.fromkeys(named))
     present = pruned_archive_refs(kept)
@@ -930,12 +938,22 @@ def archive_list_for_summary(named: Iterable[str], kept: list[dict[str, Any]]) -
     if not missing:
         return ""
     home = hermes_constants.get_hermes_home()
-    if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
+    refs = sorted(missing)
+    if _backend_reads_host_files():
         prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
-        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in missing]
+        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in refs]
     else:
-        paths = _sandbox_archive_paths(home, missing)
-    return bounded_archive_list(paths)
+        paths = _sandbox_archive_paths(home, refs)
+    index_line = ""
+    if cap and len(paths) > ARCHIVE_LIST_MAX_ENTRIES:
+        manifest_ref = _write_archive_manifest(refs)
+        index_path = _archive_stub_path(str(home / manifest_ref)) if manifest_ref else None
+        if index_path:
+            overflow = len(paths) - ARCHIVE_LIST_MAX_ENTRIES
+            paths = paths[-ARCHIVE_LIST_MAX_ENTRIES:]
+            index_line = f"\n- … and {overflow} earlier archive(s) — full index: {index_path}"
+    body = "".join(f"\n- {path}" for path in paths) + index_line
+    return "\n\n" + ARCHIVE_LIST_HEADING + body if paths else ""
 
 
 def discard_archives(paths: list[str]) -> None:

@@ -159,24 +159,21 @@ describe('where a mark is read from', () => {
   })
 })
 
-
 describe('a settled connector row', () => {
-  it('puts the confirmed check before the connected verdict', () => {
-    const { container } = render(
-      <ConnectorSummary connector={LINEAR} meta="Connected" tone="ok" />
+  it('tints only the connected status word and keeps detail neutral with no badge icon', () => {
+    const { container, getByText } = render(
+      <ConnectorSummary connector={LINEAR} detail="3 tools" status="Connected" tone="ok" />
     )
 
-    const row = container.querySelector('[data-slot="connector-card"]')
-    const check = row?.querySelector('[data-pixel-icon="check"]')
-
-    expect(check).toBeTruthy()
-    expect(check?.getAttribute('class')).toContain('text-ds-success')
-    expect(check?.nextElementSibling?.textContent).toBe('Connected')
+    expect(container.querySelector('[data-pixel-icon="check"]')).toBeNull()
+    expect(getByText('Connected').getAttribute('class')).toContain('text-ds-success')
+    expect(getByText('3 tools').getAttribute('class')).not.toContain('text-ds-success')
   })
 
-  it('never draws a check on a row that is not ok', () => {
-    const { container } = render(<ConnectorSummary connector={LINEAR} meta="Not connected" />)
+  it('keeps non-ok statuses neutral without success tint or badge icon', () => {
+    const { container, getByText } = render(<ConnectorSummary connector={LINEAR} status="Not connected" />)
 
     expect(container.querySelector('[data-pixel-icon="check"]')).toBeNull()
+    expect(getByText('Not connected').getAttribute('class')).not.toContain('text-ds-success')
   })
 })

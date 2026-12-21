@@ -1178,6 +1178,7 @@ web.search_backend
 webapp
 webapp.enabled
 webapp.host
+webapp.isolate_listener
 webapp.port
 webapp.public_url
 whatsapp

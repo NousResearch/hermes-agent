@@ -14,7 +14,7 @@ use hermes_core::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-const UPSTREAM_SHA: &str = "5ed9f859d02d6cf711a23576700905dc7d913ae4";
+const UPSTREAM_SHA: &str = "d1cde52d3c10b38d0adb2d58ac1810fb9435ee42";
 const FIXTURE_FAMILY: &str = "config_keys_contract";
 const FIXTURE_DERIVATION: &str =
     "Derived from upstream default configuration schema keys and nested dotted paths.";

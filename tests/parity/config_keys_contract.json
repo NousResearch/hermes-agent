@@ -1,5 +1,5 @@
 {
-  "upstream_sha": "5ed9f859d02d6cf711a23576700905dc7d913ae4",
+  "upstream_sha": "d1cde52d3c10b38d0adb2d58ac1810fb9435ee42",
   "upstream_paths": [
     "hermes_cli/config.py",
     "hermes_cli/config_defaults.py"
@@ -1188,6 +1188,7 @@
     "webapp",
     "webapp.enabled",
     "webapp.host",
+    "webapp.isolate_listener",
     "webapp.port",
     "webapp.public_url",
     "whatsapp",
@@ -2603,6 +2604,7 @@
     "webapp": {
       "enabled": false,
       "host": "127.0.0.1",
+      "isolate_listener": false,
       "port": 9120,
       "public_url": ""
     },

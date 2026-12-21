@@ -771,11 +771,12 @@ def _save_starts(conn: sqlite3.Connection, account: str, known: Mapping[str, Eve
         k in occurrences and _slot_superseded(known.get(occurrences[k][0]), occurrences[k][1], v[0], v[1]))),
                   key=lambda kv: (kv[1][0], kv[0]))[:EVENT_STARTS_KEEP]
     series: dict[str, Any] = {k: list(occurrences[k]) for k, _v in kept if k in occurrences}
-    bound = {k for k, _v in kept} | {v[0] for v in series.values()}
+    kept_ids = {k for k, _v in kept}
+    bound = kept_ids | {v[0] for v in series.values()}
     if mine := sorted(own & bound):
         series[_OWN] = {"ids": mine}
     titles = titles or _Titles()
-    named = {k: v for k, v in titles.events.items() if k in {k for k, _v in kept} and v}
+    named = {k: v for k, v in titles.events.items() if k in kept_ids and v}
     names = {k: list(v) for k, v in titles.series.items() if k in bound}
     if named or names:
         series[_TITLES] = {"by_id": named, "series": names}

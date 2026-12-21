@@ -365,6 +365,18 @@ Provider and model changes remain a local draft until you click **Apply**. **Can
 
 Explore and preview the working directory without leaving the app — useful for following along as the agent reads, writes, and edits files. Set the initial project directory with `hermes desktop --cwd <path>` (or the `HERMES_DESKTOP_CWD` environment variable).
 
+### Open a draft from another tool
+
+An editor task, build script or other local tool can hand Hermes text to look at, such as a compiler error:
+
+```bash
+hermes desktop --draft-file build-error.txt --draft-source "My Editor"
+```
+
+Desktop opens (or comes to the front), starts a new chat and puts the file's text in the composer, unsent, with a notice naming the source (`--draft-source`, or the file name when omitted). Nothing is sent, run or attached until you press **Send**; the text is kept literally, so `@file:` text or a line starting with `/` stays plain text in the composer (a draft that starts with a slash command says so, because sending it runs that command). If the new chat's composer already holds unsent text, that text is kept and the draft is not added. The file must be UTF-8 text of at most 32 KB; a larger or unreadable file is refused with an error rather than cut short.
+
+This is a command-line switch only. There is no `hermes://` link for it, so a web page cannot put text in your composer.
+
 ### Artifacts
 
 Preview links above the composer are session suggestions, not a task-completion checklist. Dismissing one keeps historical tool rows from bringing it back after navigation or reload. A new successful tool completion can offer the file again. Read-only file inspection and failed writes do not create suggestions. Files with the same name show enough directory context to distinguish them; dismissing a suggestion does not delete its file or transcript. Changing a `/goal` does not erase a conversation's artifacts.

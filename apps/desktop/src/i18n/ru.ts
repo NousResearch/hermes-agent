@@ -59,6 +59,16 @@ export const ruOverrides = {
     labels: 'Метки'
   },
   simplifiedAgents: simplifiedAgentsCopy['ru'],
+  launchDraft: {
+    openedTitle: (source: string) => `Черновик из ${source}`,
+    opened: 'Не отправлено. Проверьте текст и нажмите «Отправить».',
+    slash: 'Не отправлено. Текст начинается с команды через косую черту, и при отправке она выполнится.',
+    keptTitle: 'Ваше неотправленное сообщение сохранено',
+    kept: (source: string) => `Черновик из ${source} не добавлен. Отправьте или очистите это сообщение, затем откройте черновик снова.`,
+    refusedTitle: (source: string) => `Черновик из ${source} не открыт`,
+    tooLarge: (limitKb: number) => `Он больше ${limitKb} КБ. Сократите его и повторите попытку.`,
+    unreadable: 'Его не удалось прочитать как текст.'
+  },
   gatewayGroupOpen: {
     opening: 'Открываем групповой чат…',
     lookupFailed: "Не удалось найти эту группу на шлюзе. Попробуйте ещё раз.",

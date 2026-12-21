@@ -13,7 +13,7 @@ import { enCloudSignIn } from './en_cloud_sign_in'
 import { enConnectorAccounts } from './en_connector_accounts'
 import { enConnectorCard } from './en_connector_card'
 import { enCronControl } from './en_cron_control'
-import { enGatewayGroupOpen, enSkillDeepLink } from './en_deep_links'
+import { enGatewayGroupOpen, enLaunchDraft, enSkillDeepLink } from './en_deep_links'
 import { enDesktopHalf } from './en_desktop_half'
 import { enErrorCard } from './en_error_card'
 import { enErrorCodes } from './en_error_codes'
@@ -2445,6 +2445,7 @@ export const en: Translations = {
     resetToMine: 'Back to my map'
   },
   gatewayGroupOpen: enGatewayGroupOpen,
+  launchDraft: enLaunchDraft,
   agents: {
     extendedTranscript: 'Extended transcript',
     transcriptTruncated: 'Showing the latest 16 KiB',

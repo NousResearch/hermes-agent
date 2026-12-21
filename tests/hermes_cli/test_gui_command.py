@@ -16,6 +16,7 @@ import pytest
 from hermes_cli import main as cli_main
 from hermes_cli import main_desktop
 from hermes_cli import main_desktop_tcc
+from hermes_cli.main_desktop_draft import LAUNCH_DRAFT_MAX_BYTES
 from hermes_cli import main_install_repair
 from hermes_cli import main_web_build
 
@@ -337,6 +338,52 @@ def test_gui_close_preview_flag_forwards_to_packaged_exe(tmp_path, monkeypatch):
         assert launched == [[str(packaged_exe), "--disable-setuid-sandbox", "--close-preview"]]
     else:
         assert launched == [[str(packaged_exe), "--close-preview"]]
+
+
+def _parse_desktop_argv(argv: list[str]) -> argparse.Namespace:
+    from hermes_cli.subcommands.gui import build_gui_parser
+
+    parser = argparse.ArgumentParser()
+    build_gui_parser(parser.add_subparsers(), cmd_gui=lambda _a: None)
+    return parser.parse_args(argv)
+
+
+def test_gui_draft_file_reaches_electron_as_absolute_local_flag(tmp_path, monkeypatch):
+    """`hermes desktop --draft-file` hands the running app a draft through argv
+    (never a URL): an absolute path plus the named source, checked before launch."""
+    root = _make_desktop_tree(tmp_path)
+    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
+    monkeypatch.setattr(main_desktop, "_register_linux_desktop_entry", lambda **kw: None)
+    packaged_exe = _make_packaged_executable(root, monkeypatch)
+    draft = tmp_path / "work" / "error.txt"
+    draft.parent.mkdir()
+    draft.write_text("main.c:3: error: expected ';' before '}' token\n", encoding="utf-8")
+    monkeypatch.chdir(draft.parent)
+    args = _parse_desktop_argv(["desktop", "--draft-file", "error.txt", "--draft-source", "My Editor"])
+
+    launched: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        launched.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    with patch("hermes_cli.main_desktop._desktop_build_needed", return_value=False), \
+         patch("hermes_cli.main_desktop._desktop_linux_sandbox_fixup", return_value=True), \
+         patch("hermes_cli.main_desktop.subprocess.run", side_effect=fake_run), \
+         pytest.raises(SystemExit) as exc:
+        cli_main.cmd_gui(_ns(**{k: v for k, v in vars(args).items() if k.startswith("draft_")}))
+
+    assert exc.value.code == 0
+    assert launched[-1][0] == str(packaged_exe)
+    assert launched[-1][-2:] == [f"--draft-file={draft.resolve()}", "--draft-source=My Editor"]
+
+    oversized = tmp_path / "big.txt"
+    oversized.write_bytes(b"x" * (LAUNCH_DRAFT_MAX_BYTES + 1))
+    launched.clear()
+    with patch("hermes_cli.main_desktop.subprocess.run", side_effect=fake_run), pytest.raises(SystemExit) as exc:
+        cli_main.cmd_gui(_ns(draft_file=str(oversized), draft_source=None))
+    assert exc.value.code == 2
+    assert launched == []
 
 
 @pytest.mark.parametrize("exists,platform", [(True, "darwin"), (False, "darwin"), (True, "linux")])

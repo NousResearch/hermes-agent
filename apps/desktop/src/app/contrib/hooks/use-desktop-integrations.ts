@@ -56,6 +56,7 @@ import { requestComposerFocus, requestComposerInsert } from '../../chat/composer
 import { appViewForPath, isOverlayView, routeSessionId, sessionRoute } from '../../routes'
 import { handleSettingsBack } from '../../settings/settings-back'
 
+import { openLaunchDraft } from './launch-draft'
 import { type RememberedSession, useRememberedNavigation } from './use-remembered-navigation'
 
 // Trailing window that folds a burst of kept-route opens into one list refresh.
@@ -568,9 +569,19 @@ export function useDesktopIntegrations({
       }
     })
 
+    // `hermes desktop --draft-file`: a local launch argument, never a URL.
+    const unsubscribeDraft = window.hermesDesktop?.onLaunchDraft?.(payload => {
+      if (!isSecondaryWindow()) {
+        void openLaunchDraft(payload)
+      }
+    })
+
     void window.hermesDesktop?.signalDeepLinkReady?.()
 
-    return () => unsubscribe?.()
+    return () => {
+      unsubscribe?.()
+      unsubscribeDraft?.()
+    }
   }, [navigate, runtimeIdByStoredSessionId])
 
   // ⌘W via the macOS menu accelerator → close the focused tab; if nothing is

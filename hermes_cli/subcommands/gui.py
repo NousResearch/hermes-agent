@@ -64,4 +64,14 @@ def build_gui_parser(subparsers, *, cmd_gui: Callable) -> None:
         action="store_true",
         help="Close the preview pane and exit its fullscreen (out-of-band escape hatch when the pane captured all input)",
     )
+    gui_parser.add_argument(
+        "--draft-file",
+        metavar="PATH",
+        help="Open a new chat with this text file as an unsent draft (UTF-8, up to 32 KB; never sent for you)",
+    )
+    gui_parser.add_argument(
+        "--draft-source",
+        metavar="NAME",
+        help="Name shown as the draft's source (default: the file name)",
+    )
     gui_parser.set_defaults(func=cmd_gui)

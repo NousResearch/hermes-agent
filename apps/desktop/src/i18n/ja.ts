@@ -70,6 +70,16 @@ export const jaOverrides = {
       'composer.dictate': '音声入力を開始 / 停止'
     }
   },
+  launchDraft: {
+    openedTitle: (source: string) => `${source} からの下書き`,
+    opened: '未送信です。内容を確認してから送信してください。',
+    slash: '未送信です。スラッシュコマンドで始まっているため、送信するとそのコマンドが実行されます。',
+    keptTitle: '未送信のメッセージを保持しました',
+    kept: (source: string) => `${source} からの下書きは追加されませんでした。このメッセージを送信またはクリアしてから、もう一度下書きを開いてください。`,
+    refusedTitle: (source: string) => `${source} からの下書きを開けませんでした`,
+    tooLarge: (limitKb: number) => `${limitKb} KB を超えています。短くしてからもう一度お試しください。`,
+    unreadable: 'テキストとして読み取れませんでした。'
+  },
   gatewayGroupOpen: {
     opening: 'グループチャットを開いています…',
     lookupFailed: "ゲートウェイでこのグループを検索できませんでした。もう一度お試しください。",

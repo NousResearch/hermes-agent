@@ -341,3 +341,17 @@ def test_the_wakes_subject_line_is_the_inbox_headline_and_never_shown(monkeypatc
     result = wake.run_wake(store, "awareness", [])
     assert result.reply == "Hey, Dana needs your signature by 5pm. Want me to reply?"
     assert result.headline == "Dana needs your signature by 5pm"
+
+
+def test_the_first_alert_is_admitted_into_a_chat_already_marked(store, main_chat, monkeypatch):
+    """The mark that makes a reply's outward actions ask (``awareness.outward``) is on the chat before
+    the alert becomes visible there, so a producer stopping right after admission leaves no unmarked alert."""
+    from awareness.session import post_to_main_chat
+    from cron import inbox_messages
+
+    def stopped(*_a, **_k):
+        raise RuntimeError("the producer stopped right after admission")
+    monkeypatch.setattr(inbox_messages, "record_message", stopped)
+    with pytest.raises(RuntimeError):
+        post_to_main_chat(store, "Dana needs the contract today", headline="Dana", source="Gmail", post_id="p1")
+    assert main_chat.marked_when_admitted is True

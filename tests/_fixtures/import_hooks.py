@@ -58,8 +58,8 @@ class _PostImportFinder(importlib.abc.MetaPathFinder):
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        #: ``(name, token) -> (callback, once)``; per-test entries are owned by a ``monkeypatch``.
-        self.pending: dict[tuple[str, object], tuple[Callback, bool]] = {}
+        #: ``(name, token) -> callback``; each entry is owned (added and removed) by a test's ``monkeypatch``.
+        self.pending: dict[tuple[str, object], Callback] = {}
 
     def watches(self, name: str) -> bool:
         with self.lock:
@@ -83,27 +83,14 @@ class _PostImportFinder(importlib.abc.MetaPathFinder):
 
     def fire(self, name: str, module: ModuleType) -> None:
         with self.lock:
-            due = [(key, entry) for key, entry in self.pending.items() if key[0] == name]
-            for key, (_callback, once) in due:
-                if once:
-                    del self.pending[key]
+            due = [callback for key, callback in self.pending.items() if key[0] == name]
         module = sys.modules.get(name, module)
-        for _key, (callback, _once) in due:
+        for callback in due:
             callback(module)
 
 
 _FINDER = _PostImportFinder()
 sys.meta_path.insert(0, _FINDER)
-
-
-def on_first_import(name: str, callback: Callback) -> None:
-    """Session-wide, once: call *callback* with module *name* now if imported, else on its first import."""
-    module = sys.modules.get(name)
-    if module is not None:
-        callback(module)
-        return
-    with _FINDER.lock:
-        _FINDER.pending[(name, object())] = (callback, True)
 
 
 def when_imported(monkeypatch: pytest.MonkeyPatch, name: str, callback: Callback) -> None:
@@ -114,4 +101,4 @@ def when_imported(monkeypatch: pytest.MonkeyPatch, name: str, callback: Callback
     if module is not None:
         callback(module)
         return
-    monkeypatch.setitem(_FINDER.pending, (name, object()), (callback, False))
+    monkeypatch.setitem(_FINDER.pending, (name, object()), callback)

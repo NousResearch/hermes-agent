@@ -45,24 +45,20 @@ from hermes_agent.compat.moves import MOVES as _COMPAT_MOVES
 # In-repo code must use current module names; an old name fails here instead of being aliased.
 sys.meta_path.insert(0, _CompatFinder(_COMPAT_MOVES, strict=True))
 
-# Heavy product modules the fixtures below patch are reached through ``when_imported`` /
-# ``on_first_import`` (patched now if imported, else as soon as they are), so a test file that never
-# touches one does not pay for importing it in its own process.
-from tests._fixtures.import_hooks import on_first_import, when_imported
-from tests._fixtures.pooled_state_reset import register_seeded_version_info
-
+# Heavy product modules the fixtures below patch are reached through ``when_imported`` (patched now
+# if imported, else as soon as they are), so a test file that never touches one does not pay for
+# importing it in its own process.
+from tests._fixtures.import_hooks import when_imported
 
 # Every test file runs in its own process, and in a checkout without an install stamp
 # get_version_info() shells out to git 7 times (~0.55 s per process in a large local
 # clone; a whole local suite run spent ~48 CPU-minutes there). Seed the shape a shallow
 # CI checkout resolves to; tests of version resolution call _reset_version_info_cache().
-def _seed_version_info(version_info) -> None:
-    seed = version_info.VersionInfo("unknown", "git.0000000", None, "0" * 40, "main", "git")
-    version_info._cached_version_info = seed
-    register_seeded_version_info(seed)
+from hermes_cli import version_info as _version_info
 
-
-on_first_import("hermes_cli.version_info", _seed_version_info)
+_SEEDED_VERSION_INFO = _version_info.VersionInfo(
+    "unknown", "git.0000000", None, "0" * 40, "main", "git")
+_version_info._cached_version_info = _SEEDED_VERSION_INFO
 
 
 # ── Sandbox HERMES_HOME before ANY test module is imported ──────────────────
@@ -303,9 +299,11 @@ from tests._fixtures.pooled_hooks import (
 from tests._fixtures.pooled_state_reset import (
     capture_initial_singletons_before_test,
     install_importorskip_stub_guard,
+    register_seeded_version_info,
     reset_test_state_after_teardown,
 )
 
+register_seeded_version_info(_SEEDED_VERSION_INFO)
 install_importorskip_stub_guard()
 
 
@@ -1389,8 +1387,7 @@ def pytest_configure(config):
             ),
             stacklevel=1,
         )
-    # Hypothesis is configured when something first imports it (now, if a plugin already did).
-    on_first_import("hypothesis", lambda _hypothesis: _configure_hypothesis(config))
+    _configure_hypothesis(config)
     config.addinivalue_line(
         "markers",
         f"{_LIVE_SYSTEM_GUARD_BYPASS_MARK}: bypass the live-system guard "
@@ -1688,7 +1685,7 @@ def public_dns(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_computer_use_approval_state():
+def _isolate_computer_use_approval_state(monkeypatch):
     """Reset the computer-use explicit approval callback after every test.
 
     ``tools.computer_use.tool._approval_callback`` is a module-global handed to
@@ -1700,15 +1697,16 @@ def _isolate_computer_use_approval_state():
     Both symptoms are order-dependent. Teardown-only, so tests that install
     their own callback keep it for their own duration.
     """
+    # Every real module object the test had, not whatever sys.modules holds at teardown (a stub, maybe).
+    # One never imported still holds its import-time default: no callback.
+    seen: list = []
+    when_imported(monkeypatch, "tools.computer_use.tool", seen.append)
     yield
-    # A module never imported still holds its import-time default (no callback).
-    _cu_tool = sys.modules.get("tools.computer_use.tool")
-    if _cu_tool is None:
-        return
-    try:
-        _cu_tool.set_approval_callback(None)
-    except Exception:
-        pass
+    for _cu_tool in seen:
+        try:
+            _cu_tool.set_approval_callback(None)
+        except Exception:
+            pass
 
 
 @pytest.fixture(autouse=True)
@@ -1741,7 +1739,7 @@ def _restore_aux_runtime_main():
 
 
 @pytest.fixture(autouse=True)
-def _moa_caches_isolated():
+def _moa_caches_isolated(monkeypatch):
     """Clear module-level MoA cold-start caches before each test.
 
     ``agent.moa_loop`` caches the resolved preset and each slot's provider
@@ -1750,17 +1748,19 @@ def _moa_caches_isolated():
     monkeypatch resolvers and config paths, so a cache entry leaked from one
     test would poison the next. Clear both around every test.
     """
-    # A module first imported mid-test starts with empty caches, so only an imported one needs clearing.
-    # The one seen at setup is kept: a test may swap a stub into sys.modules, undone only after this.
-    def _clear(moa):
-        if moa is not None and hasattr(moa, "_preset_cache"):
+    # A module first imported mid-test starts with empty caches; it is cleared after the test like
+    # one imported before it (every real module object the test had, even if a stub replaced it).
+    seen: list = []
+    when_imported(monkeypatch, "agent.moa_loop", seen.append)
+
+    def _clear():
+        for moa in seen:
             moa._preset_cache.clear()
             moa._runtime_cache.clear()
-        return moa
 
-    moa = _clear(sys.modules.get("agent.moa_loop"))
+    _clear()
     yield
-    _clear(moa or sys.modules.get("agent.moa_loop"))
+    _clear()
 
 
 # ── Real-home tripwire (universal read/write guard) ──────────────────────────

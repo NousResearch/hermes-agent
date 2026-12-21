@@ -133,6 +133,30 @@ def test_dispatcher_checks_the_key_first_and_keeps_built_in_routes():
     asyncio.run(exercise())
 
 
+def test_retired_routes_leave_method_negotiation_without_another_mount():
+    api = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": _KEY}))
+    app = web.Application()
+    post, put = _route("POST", "/x", "post"), _route("PUT", "/x", "put")
+
+    async def exercise() -> None:
+        post(app, api)
+        put(app, api)
+        async with TestClient(TestServer(app), headers=_AUTH) as client:
+
+            async def answer(method: str) -> tuple[int, str | None]:
+                async with client.request(method, "/plugins/kit/x") as response:
+                    return response.status, response.headers.get("Allow")
+
+            assert await answer("GET") == (405, "POST,PUT")
+            post.retire()
+            assert await answer("GET") == (405, "PUT")
+            assert await answer("PUT") == (200, None)
+            put.retire()
+            assert await answer("GET") == await answer("PUT") == (404, None)
+
+    asyncio.run(exercise())
+
+
 _PROVIDER = """
 from providers import register_provider
 from providers.base import ProviderProfile

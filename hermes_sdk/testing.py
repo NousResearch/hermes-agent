@@ -750,22 +750,32 @@ class TestHost:
         self._session = self.services.session.to_session_service()
         self._ui = ui
         self._interrupt_after = interrupt_after
+        self._finalizers = ExitStack()
+        self._finalizers.callback(self.services.dispose)
         self._cleanups = ExitStack()
-        self._cleanups.callback(self.services.dispose)
         self._tasks: list[asyncio.Task[object]] = []
         self._started = False
+        self._closing = False
         self._disposed = False
         self.echoed: list[str] = []
 
     def _spawn(self, coro: Coroutine[object, object, object], name: str | None) -> None:
+        if self._closing or self._disposed:
+            coro.close()
+            raise RuntimeError("TestHost is closing")
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             coro.close()
             raise RuntimeError("Use TestHost inside an async test for setup tasks") from None
-        task = loop.create_task(coro, name=name)
-        self._tasks.append(task)
-        self._cleanups.callback(task.cancel)
+        self._tasks.append(loop.create_task(coro, name=name))
+
+    def _cancel_tasks(self) -> list[asyncio.Task[object]]:
+        pending = [task for task in self._tasks if not task.done()]
+        self._tasks.clear()
+        for task in pending:
+            task.cancel()
+        return pending
 
     @property
     def disposed(self) -> bool:
@@ -938,18 +948,26 @@ class TestHost:
 
         Setup tasks are cancelled but not awaited. Use ``aclose()`` when a test spawns them.
         """
+        self._closing = True
         self._disposed = True
-        self._cleanups.close()
+        try:
+            self._cleanups.close()
+        finally:
+            try:
+                self._cancel_tasks()
+            finally:
+                self._finalizers.close()
 
     async def aclose(self) -> None:
-        """Cancel setup tasks and wait for them to finish, then ``dispose()``."""
-        pending = [task for task in self._tasks if not task.done()]
-        self._tasks.clear()
+        """Stop accepting tasks, run cleanup callbacks, wait for pending tasks, then dispose fakes."""
+        self._closing = True
         try:
-            for task in pending:
-                task.cancel()
-            if pending:
-                # Unlike gather(), wait() leaves a failed cleanup for asyncio to report.
-                await asyncio.wait(pending)
+            try:
+                self._cleanups.close()
+            finally:
+                if pending := self._cancel_tasks():
+                    # Unlike gather(), wait() leaves a failed cleanup for asyncio to report.
+                    await asyncio.wait(pending)
         finally:
-            self.dispose()
+            self._disposed = True
+            self._finalizers.close()

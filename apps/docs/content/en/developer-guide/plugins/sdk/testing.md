@@ -465,7 +465,7 @@ TestHost.dispose() -> None
 
 ### TestHost.aclose [#test-host-aclose]
 
-Cancel setup tasks and wait for them to finish, then `dispose()`.
+Stop accepting tasks, run cleanup callbacks, wait for pending tasks, then dispose fakes.
 
 ```python
 TestHost.aclose() -> None

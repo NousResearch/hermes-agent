@@ -287,7 +287,7 @@ def test_no_requirements_alone_remains_unknown(monkeypatch):
 
 
 def test_named_presence_reports_a_plugin_without_app_declaration_as_no_requirements(monkeypatch):
-    """The wire row, not just one server: the Desktop must not doubt an app nobody declared."""
+    """The wire row, not just one server: a client must not doubt an app nobody declared."""
     from hermes_cli import plugin_catalog as catalog
 
     entry = _catalog_entry("plain")
@@ -367,7 +367,7 @@ def test_unsupported_platform_sentence_names_the_os_for_people(monkeypatch):
 
 
 def test_install_refusal_names_the_blocker_the_presence_card_named(monkeypatch, tmp_path):
-    """missing_app outranks version_too_old on both surfaces, so the dialog and refusal agree."""
+    """missing_app outranks version_too_old on both surfaces, so the row and the refusal agree."""
     from hermes_cli import agent_plugins
     from hermes_platform.resolver import availability as availability_mod
 
@@ -395,7 +395,7 @@ def _two_servers(monkeypatch, verdicts):
 
 
 def test_a_server_that_could_not_be_judged_does_not_hide_a_missing_app(monkeypatch):
-    """The installer refuses on the missing app; the dialog must name it, not "could not confirm"."""
+    """The installer refuses on the missing app; the row must name it, not "could not confirm"."""
     _two_servers(monkeypatch, {"probe-failed": presence.UNKNOWN,
                                "paint": presence.Presence("missing_app", "needs paint", "missing_app")})
     assert presence.presence(_entry()).reason == "missing_app"
@@ -574,6 +574,33 @@ def test_retry_from_disabled_installed_tree_rechecks_hard_app_gate(monkeypatch, 
     assert result["ok"] is False
     assert result["app_guidance"]["reason"] == "missing_app"
     assert result["app_guidance"]["download_url"] is None  # fixture has no reviewed pin
+
+
+@pytest.mark.parametrize("reviewed", [True, False])
+def test_retry_from_disabled_tree_checks_the_reviewed_commit_before_the_app(monkeypatch, tmp_path, reviewed):
+    """Same order as a fresh install: a tree the user did not review is refused as moved, whatever
+    its app; at the reviewed commit an approval does not skip the app gate."""
+    from hermes_cli.plugin_capabilities import capability_disclosure
+    from hermes_cli import plugins_cmd_catalog
+
+    (tmp_path / "plugin.json").write_text("{}")
+    manifest = {"name": "nvidia-app"}
+    monkeypatch.setattr(install, "_catalog_install_on_disk", lambda *_: (tmp_path, manifest, "nvidia-app"))
+    monkeypatch.setattr(install, "_installed_revision_for_consent", lambda *_: "0" * 40)
+    monkeypatch.setattr(plugins_cmd_catalog, "catalog_install_record", lambda *_: {"sha": "0" * 40})
+
+    def missing(name, tree, title):
+        error = PluginOperationError("app disappeared", failure_class="incompatible")
+        error.app_guidance = presence.app_guidance(SimpleNamespace(name=name), "missing_app", app_title=title)
+        raise error
+
+    monkeypatch.setattr(install, "_refuse_unavailable_portable_plugin", missing)
+    consent = {"sha": ("0" if reviewed else "b") * 40, "hash": capability_disclosure(manifest)["hash"]}
+    result = install._place_tree(_entry(), "source", force=False, ref=None, assume_deps_consent=True,
+                                 step=lambda *_: None, capability_consent=consent)
+    assert result["ok"] is False
+    assert result.get("source_moved", False) is (not reviewed)
+    assert result.get("app_guidance", {}).get("reason") == ("missing_app" if reviewed else None)
 
 
 def test_off_pin_catalog_clone_does_not_label_a_different_app_with_reviewed_title(monkeypatch):

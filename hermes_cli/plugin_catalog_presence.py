@@ -42,8 +42,8 @@ UNKNOWN = Presence("unknown")
 # Nothing to check: no portable plugin.json at the pin (the installer gate skips those too) or no server
 # that declares an app or GPU. Distinct from UNKNOWN, which means the declaration could not be judged.
 NO_REQUIREMENTS = Presence("unknown", reason="no_requirements")
-# The one blocker an all-of plugin names, shared with the install refusal so the card, the dialog and
-# the refusal agree. Structural blockers first (installing an app cannot repair them), then an app
+# The one blocker an all-of plugin names, shared with the install refusal so the presence row and the
+# refusal agree. Structural blockers first (installing an app cannot repair them), then an app
 # whose installed version cannot be read (both surfaces refuse on it), then the concrete app blockers
 # the installer names. A server that merely could not be judged comes after those: it must not hide
 # an actionable blocker behind "could not confirm" while the install is refused for that blocker.
@@ -55,7 +55,10 @@ def blocker_rank(reason: str, required_version: str | None = None, found_version
     """``uncertain`` with a required but unread version is the refusable unreadable-version case."""
     key = "unreadable_version" if reason == "uncertain" and required_version and not found_version else reason
     return BLOCKER_RANK.get(key, len(BLOCKER_RANK))
+
+
 _OS_LABELS = {"win32": "Windows", "darwin": "macOS", "linux": "Linux"}
+
 
 def _reviewed_app(entry: Any, actual_declaration: Any = None, *, catalog: list | None = None):
     """Only a catalog pin whose plugin.json declares exactly one app may name a vendor for it.

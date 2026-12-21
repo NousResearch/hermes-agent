@@ -403,7 +403,7 @@ def _refuse_unavailable_portable_plugin(plugin_name: str, tree: Path, app_title:
     if blocked:
         # Every declared server must pass. Prefer structural incompatibility over a
         # missing app: installing one app cannot repair an unsupported sibling. Same
-        # order as the presence card, so the refusal names the blocker the dialog showed.
+        # order as the presence row, so the refusal names the blocker that row named.
         from hermes_cli.plugin_catalog_presence import blocker_rank
 
         def rank(row) -> int:

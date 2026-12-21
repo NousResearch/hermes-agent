@@ -205,6 +205,10 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_edit.add_argument("--jitter-seconds", dest="jitter_seconds",
         help="Fixed late start of 0..N seconds (max 3600) for each cron slot. 0 clears.")
 
+    for parser in (cron_create, cron_edit):
+        parser.add_argument("--openai-background", choices=("2h", "8h", "off"),
+            help="Discounted OpenAI Responses window for scheduled runs only. 'off' clears it.")
+
     # lifecycle actions
     cron_pause = cron_subparsers.add_parser("pause", help="Pause a scheduled job")
     cron_pause.add_argument("job_id", help="Job ID to pause")

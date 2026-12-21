@@ -270,6 +270,7 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
         ("Timezone", job.get("timezone")),
         ("Grace", f"{job['grace_minutes']} min" if job.get("grace_minutes") is not None else ""),
         ("Jitter", f"up to {job['jitter_seconds']}s" if job.get("jitter_seconds") else ""),
+        ("Window", f"OpenAI background: {job['openai_background']}" if job.get("openai_background") else ""),
         ("Workdir", job.get("workdir")),
         ("Python", job.get("interpreter")),
         ("Last run", f"{job.get('last_run_at', '?')}  {_last_run_display(job)}"
@@ -832,6 +833,7 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("jitter_seconds", "jitter_seconds"),
+                   ("openai_background", "openai_background"),
                    ("catch_up", "catch_up"), ("wrap_response", "wrap_response"))
 
 

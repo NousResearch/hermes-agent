@@ -52,6 +52,7 @@ from hermes_time import now as _hermes_now, safe_strftime
 from agent.delegation_context import (
     enter_non_dispatcher_owned_context, exit_non_dispatcher_owned_context)
 from agent.memory_provider import ctx_bound
+from agent.openai_background import BackgroundRun
 from agent.session_activity import AwakeIdleMeter
 from agent.turn_failure_copy import is_max_iteration_handoff
 from hermes_cli._startup_fast import project_root_str
@@ -527,7 +528,7 @@ from cron.jobs import (
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
 from cron import job_args as _job_args, store_health
-from cron.execution_identity import enter_cron_execution, exit_cron_execution
+from cron.execution_identity import current_cron_execution, enter_cron_execution, exit_cron_execution
 from cron.executions import (
     FIRER_FINISHED_STATES, _TERMINAL_STATES, HANDOFF_ADOPTION_GRACE_SECONDS, create_execution, finish_execution,
     get_execution, mark_execution_handoff_pending, mark_execution_running,
@@ -1166,18 +1167,16 @@ def _consume_interrupted_flag(job_id: str, token: Optional[object] = None) -> bo
         return hit
 
 
-def _cron_inactivity_seconds() -> float:
-    """Parse HERMES_CRON_TIMEOUT (seconds). 0 = unlimited; bad input = 600. Shared by the
-    inactivity monitor and the cwd-lock bound so they can't drift: the lock bound must stay >= the
-    inactivity limit or waiters fail while a healthy holder runs."""
+def _cron_inactivity_seconds(default: float = 600.0) -> float:
+    """Parse HERMES_CRON_TIMEOUT (seconds). 0 = unlimited, bad input uses the run default."""
     raw = cron_env_setting("HERMES_CRON_TIMEOUT").strip()
     if not raw:
-        return 600.0
+        return default
     try:
         return float(raw)
     except (ValueError, TypeError):
-        logger.warning("Invalid HERMES_CRON_TIMEOUT=%r; using default 600s", raw)
-        return 600.0
+        logger.warning("Invalid HERMES_CRON_TIMEOUT=%r; using default %.0fs", raw, default)
+        return default
 
 
 def _get_parallel_pool(max_workers: Optional[int]) -> concurrent.futures.ThreadPoolExecutor:
@@ -1853,8 +1852,10 @@ def _run_agent_with_watchdog(
     worker_state: Optional[dict] = None,
 ) -> dict:
     """Run ``agent.run_conversation`` on a worker thread under the inactivity (not wall-clock)
-    watchdog: default 600s, override HERMES_CRON_TIMEOUT, 0 = unlimited."""
-    _cron_timeout = _cron_inactivity_seconds()
+    watchdog: default 600s except background windows, override HERMES_CRON_TIMEOUT, 0 = unlimited."""
+    run = getattr(agent, "_cron_background", None)
+    budget = run.idle_default_s if isinstance(run, BackgroundRun) else None
+    _cron_timeout = _cron_inactivity_seconds(budget) if budget is not None else _cron_inactivity_seconds()
     _cron_inactivity_limit = _cron_timeout if _cron_timeout > 0 else None
     _POLL_INTERVAL = 5.0
     # Heartbeat the one-shot run_claim while alive: without it a long run looks like a dead owner
@@ -1951,7 +1952,7 @@ def _run_agent_with_watchdog(
                     break
                 _abort_if_fire_claim_lost()
                 _heartbeat_run_claim_if_due()
-                _progress.tick()
+                _progress.tick(wait_budget_s=budget if isinstance(run, BackgroundRun) and run.waiting else None)
     except Exception:
         _cron_pool.shutdown(wait=False, cancel_futures=True)
         raise
@@ -2308,7 +2309,7 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
 def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup, *, workdir, session_id, session_db, persistence=None):
     runtime = setup.runtime
     pr = _cfg.get("provider_routing") or {}
-    return AIAgent(
+    agent = AIAgent(
         model=setup.model,
         api_key=runtime.get("api_key"),
         base_url=runtime.get("base_url"),
@@ -2340,21 +2341,30 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         session_id=session_id,
         session_db=session_db, persistence=persistence,
     )
+    # The owner reloads the job. The ledger, not next_run_at, identifies scheduled runs.
+    if job.get("openai_background") in ("2h", "8h"):
+        fire = current_cron_execution()
+        if fire and fire.scheduled_instant:
+            BackgroundRun(job["openai_background"], fire.execution_id).bind(agent, _cfg)
+    return agent
 
 
 class _FireAudit:
     """One usage_audit.jsonl line per fire (created once the agent exists; fire id + start clock)."""
 
-    def __init__(self, job: dict, job_id: str, model: str):
+    def __init__(self, job: dict, job_id: str, model: str, background):
         self.job, self.job_id, self.model = job, job_id, model
         self.fire_id = uuid.uuid4().hex
         self.t_start = time.monotonic()
+        self.background = background if isinstance(background, BackgroundRun) else None
 
     def write(self, result: dict, error: Optional[str]) -> None:
         _write_usage_audit({
             "ts": _utcnow_iso_ms(),
             "job_id": self.job_id,
             "fire_id": self.fire_id,
+            **({"openai_background": self.background.window if self.background.applied else "not applied"}
+               if self.background else {}),
             "prompt_tokens": result.get("prompt_tokens"),
             "completion_tokens": result.get("completion_tokens"),
             "total_tokens": result.get("total_tokens"),
@@ -2365,25 +2375,15 @@ class _FireAudit:
             "error": error})
 
 
-
 def run_job(
     job: dict, *, defer_agent_teardown: Optional[list] = None, extra_prompt: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, execution_id: Optional[str] = None,
 ) -> tuple[bool, str, str, Optional[str]]:
     """Execute a single cron job. Returns (success, full_output_doc, final_response, error).
-    ``defer_agent_teardown``: if a list, the live agent is appended instead of torn down; the caller
-    MUST call ``_teardown_cron_agent(agent)`` AFTER delivery (a torn-down async client can't
-    deliver). ``extra_prompt``: per-fire context, never persisted.
 
-    ``defer_agent_teardown``: when a caller passes a list, ``run_job`` skips the agent's async-resource
-    teardown (``agent.close()`` + ``cleanup_stale_async_clients()``) in its ``finally`` block and instead
-    appends the live agent to that list. The caller is then responsible for calling
-    ``_teardown_cron_agent(agent)`` AFTER it has delivered the result. This closes the ordering window in
-    #58720 where delivery ran against a torn-down async client (defense-in-depth alongside the
-    interpreter-shutdown guard). When ``None`` (the default) teardown happens inline as before, so every
-    existing caller is unchanged.
-    ``extra_prompt``: optional per-run context from ``cronjob(action='run', prompt=...)`` (#57331). Appended
-    to the stored prompt for this fire only — never persisted to the job definition.
+    ``defer_agent_teardown``: append the live agent to this list instead of tearing it down
+    inline. The caller must call ``_teardown_cron_agent`` AFTER delivery (#58720).
+    ``extra_prompt``: per-fire context appended to the prompt, never persisted (#57331).
     """
     from gateway.session_cron import current_execution
     owner_execution = current_execution()
@@ -2432,7 +2432,7 @@ def run_job(
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
-        _audit = _FireAudit(job, job_id, model)
+        _audit = _FireAudit(job, job_id, model, getattr(agent, "_cron_background", None))
 
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,

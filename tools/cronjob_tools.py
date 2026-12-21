@@ -783,6 +783,7 @@ def _action_create(a: dict[str, Any]) -> str:
             timezone=_normalize_optional_job_value(a["timezone"]),
             grace_minutes=a["grace_minutes"],
             jitter_seconds=a["jitter_seconds"],
+            openai_background=a["openai_background"],
             pinned=bool(a["pinned"]),
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
@@ -1041,9 +1042,8 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
             kind = (_pick(updates, job, "schedule") or {}).get("kind")
             if kind != "cron":
                 return "grace_minutes only applies to cron schedules."
-    if a["jitter_seconds"] is not None:
-        # 0 / '' clears it; update_job validates the value.
-        updates["jitter_seconds"] = a["jitter_seconds"]
+    # update_job validates and clears these optional overrides.
+    updates.update({key: a[key] for key in ("jitter_seconds", "openai_background") if a[key] is not None})
     if a["schedule"] is not None:
         parsed_schedule = parse_schedule(a["schedule"], timezone=_pick(updates, job, "timezone"))
         updates["schedule"] = parsed_schedule
@@ -1161,7 +1161,8 @@ def cronjob(
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
     grace_minutes: Optional[int | str] = None,
-    jitter_seconds: Optional[int | str] = None) -> str:
+    jitter_seconds: Optional[int | str] = None,
+    openai_background: Optional[str] = None) -> str:
     """Unified cron job management tool."""
     a = dict(locals())
     try:
@@ -1286,6 +1287,10 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
                 "type": "string",
                 "description": "Optional IANA zone (e.g. 'America/New_York') the cron expression is read in, instead of the profile's. On update, '' clears."
             },
+            "openai_background": {
+                "type": "string", "enum": ["2h", "8h", "off"],
+                "description": "Discounted OpenAI Responses window for scheduled runs only. Allows temporary storage and hours of delay. 'off' clears."
+            },
             "jitter_seconds": {
                 "type": "integer",
                 "description": "Optional: each cron slot starts a fixed 0..N seconds late (max 3600), so jobs sharing a schedule don't all fire at once. One-shots and manual runs stay exact. On update, 0 clears."
@@ -1322,7 +1327,7 @@ def check_cronjob_requirements() -> bool:
 _HANDLER_FORWARDED_ARGS = (
     "job_id", "prompt", "schedule", "name", "repeat", "deliver", "failure_deliver", "skill", "skills", "reason",
     "script", "context_from", "continuity", "enabled_toolsets", "workdir", "no_agent", "attach_to_session",
-    "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response")
+    "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "openai_background", "catch_up", "wrap_response")
 
 
 def _cronjob_handler(args, **kw):

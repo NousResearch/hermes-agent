@@ -420,9 +420,9 @@ def interactive_scan_decision(console, verb: str) -> Callable[[Any], bool]:
     """The terminal ``[y/N]`` that accepts a caution verdict, shared by install and update (*verb*)."""
     def decide(scan_result) -> bool:
         from hermes_cli.plugins_install_scan import format_scan_report
-        console.print()
-        console.print("[yellow]⚠ Security scan flagged this plugin:[/yellow]")
-        console.print(format_scan_report(scan_result))
+        console.print(emoji=False)
+        console.print("[yellow]⚠ Security scan flagged this plugin:[/yellow]", emoji=False)
+        console.print(format_scan_report(scan_result), markup=False, emoji=False)  # quotes the scanned tree
         return _pc()._is_tty() and _pc()._ask_yes(f"  {verb} anyway? Only continue if you trust the source. [y/N]: ")
     return decide
 
@@ -753,8 +753,6 @@ def cmd_install(
     setup): the catalog line, questions, warnings, errors and the outcome print, the catalog
     description, clone line and default "Installed" panel do not.
     """
-    from rich.markup import escape
-
     from hermes_cli import plugins_cmd_catalog as catalog
     console = _pc()._console()
     entry, identifier = _announce_source(identifier, console, brief=brief)
@@ -799,7 +797,7 @@ def cmd_install(
     except _pc().PluginOperationError as e:
         # The message quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
         _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] "
-                             f"{escape(str(e))}")
+                             f"{e.as_markup()}", emoji=False)
     if not _pc()._looks_like_plugin_dir(target):
         console.print(
             f"[yellow]Warning:[/yellow] {installed_name} doesn't contain plugin.yaml, "

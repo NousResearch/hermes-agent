@@ -482,6 +482,8 @@ gateway:
     state_yes: "Igen ⚡"
     state_no: "Nem"
     queued: "**Sorban álló folytatások:** {count}"
+    network_wait: "**Hálózati várakozás rögzítve:** {since}; eredeti határidő: {deadline}."
+    network_wait_interrupted: "**Lezáratlan kör:** hálózati várakozás rögzítve ekkor: {since}."
     platforms: "**Csatlakoztatott platformok:** {platforms}"
   discard:
     nothing: "Nincs mit elvetni: ebben a csevegésben nem veszett el kör újraindításkor."
@@ -3604,6 +3606,9 @@ explainer:
     compression_closed: "a kör leállt, mert a kontextustömörítés lecserélte ezt a munkamenetet, és az élő folytatását nem lehetett átvenni. A tároló maga rendben van — frissítsd a klienst (vagy kezdj új kört), hogy felvegye az új munkamenet-azonosítót, majd küldd el újra az üzenetedet."
     turn_lease: "a kör leállt, mert egy másik Hermes-folyamat átvette ezt a munkamenetet. A válaszod nem lett mentve — várd meg, amíg a másik folyamat befejezi, majd küldd el újra az üzenetedet."
     session_row_missing: "ezt a munkamenetet a tárolóból törölték, miközben a csevegés még nyitva volt, és a Hermes nem tudta újra létrehozni, így ez az üzenet nem lett mentve. Küldd el újra az üzenetedet; ha továbbra sem sikerül, futtasd a `hermes {profile_arg}doctor` parancsot."
+    tool_round_busy: "a munkamenet-tároló foglalt volt. Lehet, hogy néhány eszköz már lefutott. Mielőtt bármilyen műveletet megismételnél, ellenőrizd, mi történt."
+    tool_round: "A Hermes nem tudta menteni az ebben a körben indított eszközhívásokat. Lehet, hogy néhány eszköz már lefutott. Mielőtt bármilyen műveletet megismételnél, ellenőrizd, mi történt."
+    tool_round_check: "Lehet, hogy néhány eszköz már lefutott. Mielőtt bármilyen műveletet megismételnél, ellenőrizd, mi történt."
     locked: "a kör leállt, mert a munkamenet-tároló foglalt volt (egy másik Hermes-folyamat írt az állapot-adatbázisba). Az üzeneted valószínűleg már mentve van — kérlek, küldd el újra egy pillanat múlva."
     replaced: "a munkamenet-adatbázis fájlját lecserélték, miközben a Hermes futott, így ez az üzenet nem lett mentve (egy másolat itt található: {home}/sessions/). Állítsd le a Hermest (`hermes {profile_arg}gateway stop`), futtasd a `hermes {profile_arg}doctor` parancsot — de NE a `hermes {profile_arg}doctor --fix` parancsot, mert az a rossz fájlt javítaná helyben —, majd indítsd újra, és küldd el még egyszer az üzenetedet. A haladó helyreállítási lépéseket a napló tartalmazza."
     deleted_wal: "egy másik Hermes-folyamat még a munkamenet-adatbázis írásnaplójának (WAL) egy régi példányát tartja fogva, ezért a Hermes a fájl védelmében leállította az írást, és ez az üzenet nem lett mentve (egy másolat itt található: {home}/sessions/). Semmi nem veszett el. Lépj ki minden Hermes-folyamatból ezen a profilon (Desktop app, `hermes {profile_arg}gateway stop`, dashboard, cron), futtasd a `hermes {profile_arg}doctor` parancsot — ez megnevezi a naplót még fogva tartó folyamatokat —, majd indítsd újra a Hermest, és küldd el még egyszer az üzenetedet. Amíg futnak, ne futtasd a `doctor --fix` parancsot, és ne törölj state.db fájlokat. Útmutató: {recovery_docs}"

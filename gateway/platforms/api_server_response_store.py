@@ -34,6 +34,15 @@ def _locked(method):
     return _call
 
 
+def _without_live_turn_keys(data: dict[str, Any]) -> dict[str, Any]:
+    """``data`` with the agent's in-memory turn bookkeeping (turn token, merge layout) dropped from its rows."""
+    from session_rules.results import without_live_turn_keys
+
+    if not isinstance(data, dict):
+        return data
+    return {k: without_live_turn_keys(v) if isinstance(v, list) else v for k, v in data.items()}
+
+
 class ResponseStore:
     """SQLite-backed LRU store for Responses API state (full conversation history per response
     for ``previous_response_id`` chaining). Persists across restarts; in-memory fallback.
@@ -175,6 +184,7 @@ class ResponseStore:
     @_locked
     def put(self, response_id: str, data: dict[str, Any]) -> None:
         """Store a response, evicting the oldest if at capacity."""
+        data = _without_live_turn_keys(data)
         insert = 'INSERT OR IGNORE' if response_id.startswith('idem:') else 'INSERT OR REPLACE'
         self._conn.execute(
             insert + " INTO responses (response_id, data, accessed_at) VALUES (?, ?, ?)",

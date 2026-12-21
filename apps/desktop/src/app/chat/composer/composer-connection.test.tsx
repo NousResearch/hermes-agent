@@ -1,0 +1,156 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { I18nProvider } from '@/i18n/context'
+import { $backendTransitions } from '@/store/backend-transition'
+import { $resumeExhaustedSessionId, setGatewayState } from '@/store/session'
+
+import { useChatConnectionStatus } from '../connection-status'
+
+import { ComposerConnectionNotice } from './connection-notice'
+import { useComposerConnection } from './hooks/use-composer-connection'
+import { refusesExternalSubmit } from './hooks/use-composer-submit'
+
+beforeEach(() => {
+  setGatewayState('open')
+})
+
+afterEach(() => {
+  cleanup()
+  $backendTransitions.set({})
+  $resumeExhaustedSessionId.set(null)
+  setGatewayState('open')
+})
+
+const statusArgs = {
+  connectionId: null,
+  hasPaintedTranscript: true,
+  isPrimary: true,
+  onRetryResume: () => undefined,
+  ownerConnectionId: null,
+  profile: null,
+  resumeError: undefined,
+  resumeId: 'stored-1'
+}
+
+describe('useComposerConnection with this chat’s own machine down', () => {
+  it('holds Send and its controls but keeps the draft editable', () => {
+    const { result } = renderHook(() => useComposerConnection(false, null, true))
+
+    expect(result.current.disabled).toBe(true)
+    expect(result.current.inputDisabled).toBe(false)
+    expect(result.current.reconnecting).toBe(true)
+  })
+
+  it('leaves an open machine alone', () => {
+    const { result } = renderHook(() => useComposerConnection(false, null, false))
+
+    expect(result.current.disabled).toBe(false)
+    expect(result.current.inputDisabled).toBe(false)
+    expect(result.current.reconnecting).toBe(false)
+  })
+
+  it('still lets a planned backend restart queue the message', () => {
+    $backendTransitions.set({ default: { kind: 'restarting', profile: 'default', since: 0, source: 'launcher' } })
+
+    const { result } = renderHook(() => useComposerConnection(false, null, true))
+
+    expect(result.current.disabled).toBe(false)
+    expect(result.current.inputDisabled).toBe(false)
+  })
+})
+
+describe('ComposerConnectionNotice', () => {
+  it('names the machine and offers a compact Retry', () => {
+    const retry = vi.fn()
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ComposerConnectionNotice machine="Homelab" onRetry={retry} />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('status').textContent).toContain('Homelab is unreachable')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retry).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders the connection’s own copy when the resume failed but the machine answers', () => {
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ComposerConnectionNotice machine="Homelab" message="Couldn't reconnect to this session" />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('status').textContent).toContain("Couldn't reconnect to this session")
+  })
+
+  it('says “Machine unreachable” when the machine has no saved name', () => {
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ComposerConnectionNotice machine={null} />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('status').textContent).toContain('Machine unreachable')
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+})
+
+describe('useChatConnectionStatus', () => {
+  it('keeps a detached transcript readable but refuses sends until its runtime binds', () => {
+    const { result, rerender } = renderHook(
+      (resumePending: boolean) => useChatConnectionStatus({ ...statusArgs, resumePending }),
+      { initialProps: true }
+    )
+
+    expect(result.current.blocksFullPane).toBe(false)
+    expect(result.current.connectionUnusable).toBe(true)
+    expect(result.current.notice).toContain('paused')
+    rerender(false)
+    expect(result.current.connectionUnusable).toBe(false)
+    expect(result.current.notice).toBeNull()
+  })
+
+  it('disables Send while a painted resume failed but the machine answers', () => {
+    $resumeExhaustedSessionId.set('stored-1')
+
+    const { result } = renderHook(() => useChatConnectionStatus(statusArgs))
+
+    expect(result.current.connectionLost).toBe(false)
+    expect(result.current.connectionUnusable).toBe(true)
+    expect(result.current.notice).toBe("Couldn't reconnect to this session")
+  })
+
+  it('stands the unreachable notice down across a planned backend restart', () => {
+    $backendTransitions.set({ default: { kind: 'restarting', profile: 'default', since: 0, source: 'launcher' } })
+    setGatewayState('closed')
+
+    const { result } = renderHook(() => useChatConnectionStatus(statusArgs))
+
+    expect(result.current.connectionLost).toBe(false)
+    expect(result.current.connectionUnusable).toBe(false)
+    expect(result.current.notice).toBeNull()
+  })
+
+  it('reports an unreachable machine and disables Send', () => {
+    setGatewayState('error')
+
+    const { result } = renderHook(() => useChatConnectionStatus(statusArgs))
+
+    expect(result.current.connectionLost).toBe(true)
+    expect(result.current.connectionUnusable).toBe(true)
+    expect(result.current.notice).toBe('Machine unreachable')
+  })
+})
+
+describe('refusesExternalSubmit', () => {
+  it('refuses an external submit while Send is held for an unreachable machine', () => {
+    expect(refusesExternalSubmit(true, false, null)).toBe(true)
+  })
+
+  it('still lets a planned restart queue the external submit', () => {
+    expect(refusesExternalSubmit(true, false, 'restarting')).toBe(false)
+  })
+})

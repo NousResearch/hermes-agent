@@ -74,3 +74,26 @@ it('keeps what was cleared across a reload of the page', async () => {
   const tray = reloaded.createNotificationTray([item('update', { news: '1.2.0' })])
   expect(tray.$listed.get()).toEqual([])
 })
+
+it('keeps what was seen or cleared of a keepWhileAbsent item while it is away; other items forget as before', () => {
+  const mobile = { ...item('mobile-app', { news: 'v1' }), keepWhileAbsent: true }
+  const plain = item('plain', { news: 'v1' })
+  const update = item('update', { news: '1.2.0' })
+  const tray = createNotificationTray([mobile, plain, update])
+
+  tray.markAllSeen()
+  tray.clear('mobile-app')
+  tray.clear('plain')
+
+  // Both go away (a disconnect) while the tray prunes: opened, and another row cleared.
+  mobile.$state.set(null)
+  plain.$state.set(null)
+  update.$state.set({ news: '1.3.0' })
+  tray.markAllSeen()
+  tray.clear('update')
+
+  mobile.$state.set({ news: 'v1' })
+  plain.$state.set({ news: 'v1' })
+  expect(tray.$listed.get().map(entry => entry.id)).toEqual(['plain'])
+  expect([...tray.$unseen.get()]).toEqual(['plain'])
+})

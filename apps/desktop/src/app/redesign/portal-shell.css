@@ -1680,10 +1680,22 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 @supports (bottom: anchor(--a top, 0px)) {
-  :where(:root[data-shell='portal']) .hermes-toast-region {
+  :where(:root[data-shell='portal']:not([data-discovery-splash])) .hermes-toast-region {
     /* The dock's own floor band is stage-coloured padding: rest on the card, not on that band. */
     bottom: calc(anchor(--portal-toast-floor top, var(--portal-workspace-inset-bottom)) + 0.75rem);
   }
+}
+
+/* Reserve the region at the stage floor under a splash and keep long/expanded notices scrollable. */
+:root[data-shell='portal'][data-discovery-splash] .hermes-toast-region {
+  max-height: 50vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* In this reversed column a shrinking deck pushes older cards out of the scroll range. */
+:root[data-shell='portal'][data-discovery-splash] .hermes-toast-region > * {
+  flex-shrink: 0;
 }
 
 /* A sheet's action row sits in that corner, portalled after the toast region, so it cannot be the

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { appendReasoningPart, type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import {
   clearInFlightTurnJournal,
   type JournalableSessionState,
@@ -973,6 +973,21 @@ describe('recoverInFlightTurnJournal', () => {
 })
 
 describe('mergeInFlightMessages', () => {
+  it('does not recover a submitted prompt twice when its ID belongs to the same durable batch', () => {
+    const first = { ...user('first', 'Read this'), submissionId: 'first-send' }
+    const second = { ...user('second', 'Summarize it'), submissionId: 'second-send' }
+    const batch = {
+      ...user('batch', 'Read this\n\nSummarize it'),
+      submissionId: 'first-send',
+      submissionIds: ['first-send', 'second-send']
+    }
+    const partial = assistant('assistant-stream', 'Reading', { pending: true })
+
+    const result = mergeInFlightMessages([batch], [first, second, partial])
+
+    expect(result.messages.map(chatMessageText)).toEqual(['Read this\n\nSummarize it', 'Reading'])
+  })
+
   it('treats an error-bearing assistant row as recoverable content', () => {
     const tail = [user('u1', 'do the thing'), assistant('a-err', '', { error: 'provider exploded' })]
     const result = mergeInFlightMessages([user('db-u1', 'do the thing')], tail)
@@ -997,6 +1012,205 @@ describe('mid-turn redirect corrections', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it.each([
+    { sameActiveTurn: undefined, live: 'New image', expected: 'New image analysis' },
+    { sameActiveTurn: true, live: 'Updated', expected: 'Updated' }
+  ])('keeps corrected reply progress on resume: $live', ({ sameActiveTurn, live, expected }) => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const steer = user('steer', 'hurry up')
+    const saved = assistantWithTool('saved', 'New image analysis')
+    saved.parts.unshift({ type: 'reasoning', text: 'Checking the image' })
+    const result = mergeInFlightMessages(
+      [{ ...prompt, rowId: 1 }, { ...steer, rowId: 2 }, assistant('live', live, { pending: true })],
+      [prompt, steer, saved],
+      { keepPending: true, sameActiveTurn }
+    )
+    expect(result.messages.map(chatMessageText)).toEqual(['Look', 'hurry up', expected])
+    expect(result.streamId).toBe('live')
+    expect(result.messages.at(-1)).toMatchObject({
+      id: 'live', pending: true, parts: [...saved.parts.slice(0, 2), { type: 'text', text: expected }]
+    })
+  })
+
+  it('merges ordered snapshots without losing progress or duplicating stable identities', () => {
+    let seed = 938
+    const choose = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed > 0x7fffffff
+    }
+    for (let n = 0; n < 96; n++) {
+      const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+      const active = choose()
+      const corrected = choose()
+      const rewrite = choose()
+      const sameId = choose()
+      const storedB = { ...user('dbB', 'B'), submissionId: choose() ? 'second' : undefined }
+      const run = corrected ? [user('a', 'A'), { ...storedB, id: 'b' }, user('c', 'C')] : []
+      const stored = corrected ? [storedB, user('dbC', 'C')] : []
+      const live = assistantWithTool('assistant-stream-runtime', rewrite ? 'Updated reply' : 'New image', { pending: true })
+      const saved = assistantWithTool(sameId ? live.id : 'saved', 'New image analysis')
+      const checking = { type: 'reasoning' as const, text: 'Checking' }
+      saved.parts[0] = { type: 'tool-call', toolName: 'terminal', toolCallId: 'tc-1', args: {} }
+      saved.parts.unshift(checking)
+      saved.parts.splice(2, 0, checking)
+      const completed = { ...live.parts[0], result: 'done', completedAt: 100, isError: false }
+      live.parts = [checking, completed, live.parts[1]]
+      const preface = n % 2 ? [{ type: 'text' as const, text: 'preface' }] : []
+      live.parts.unshift(...preface)
+      saved.parts.unshift(...preface)
+      const tail = [prompt, ...run, saved, ...(choose() ? [user('user-queued-runtime', 'Next')] : [])]
+      const options = { sameActiveTurn: active, keepPending: true }
+      const merged = mergeInFlightMessages([prompt, ...stored, live], tail, options)
+      const replies = merged.messages.filter(m => m.role === 'assistant')
+      const ambiguous = corrected && !active && rewrite && sameId
+      if (ambiguous) {
+        expect.soft(replies.map(chatMessageText)).toEqual([saved, live].map(chatMessageText))
+      } else if (!rewrite || active || !corrected) {
+        expect.soft(replies).toHaveLength(1)
+        expect.soft(replies[0].parts.slice(preface.length, preface.length + 3)).toEqual([checking, completed, checking])
+      }
+      if (active && corrected) {
+        expect.soft(merged.messages.slice(0, 4).map(chatMessageText)).toEqual(['Look', 'A', 'B', 'C'])
+      }
+      expect.soft(merged.streamId).toBe(live.id)
+      expect.soft(merged.messages.at(-1)?.parts).toContainEqual(completed)
+      const replay = mergeInFlightMessages(merged.messages, tail, options)
+      expect.soft(replay).toEqual(merged)
+      if (corrected) {
+        const final = assistant('final', 'New image analysis', { rowId: 23, durableComplete: true })
+        const next = { ...user('next', ['B', 'C'][n % 2]), submissionId: n % 3 ? 'later-send' : undefined }
+        const history = [prompt, ...stored, final, next, live]
+        expect.soft(mergeInFlightMessages(history, tail).messages).toEqual(history)
+
+        // A steer can also follow an already streamed segment. Exercise the
+        // write path: the nearest user alone cannot identify this turn.
+        const segment = assistant('inflight-assistant-segment-0-runtime', 'First.', { interim: true })
+        const steer = user('user-inflight-correction-0-runtime', chatMessageText(next))
+        const messages = [prompt, segment, steer, saved]
+        persistInFlightTurnState(journalState({ messages, streamId: saved.id }))
+        vi.advanceTimersByTime(400)
+        expect.soft(readInFlightTurnJournal('stored-1')?.messages[0]).toEqual(prompt)
+        const later = [
+          prompt,
+          assistant('db-start', 'First.', { rowId: 21, durableComplete: [undefined, false][n % 2] }),
+          { ...steer, id: 'db-steer', rowId: 22 },
+          final,
+          next,
+          assistant(live.id, 'New answer', { pending: true })
+        ]
+        expect.soft(recoverInFlightTurnJournal('stored-1', later, { keepPending: true }).messages).toEqual(later)
+      }
+    }
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const progress = assistantWithTool('saved', '')
+    const dump = assistant('live', 'thinking chatter\nRan terminal', { pending: true })
+    const result = mergeInFlightMessages([prompt, dump], [prompt, user('a', 'A'), progress], { sameActiveTurn: true })
+    expect(chatMessageText(result.messages.at(-1)!)).toBe('')
+  })
+
+  it('anchors repeated corrections on the latest stored occurrence on REST fallback', async () => {
+    const { recoverFallbackInFlightTurn } = await import('@/app/session/hooks/use-session-actions/fallback-journal-recovery')
+    const prompt = user('user-00000000-0000-0000-0000-000000000001', 'Look')
+    const messages = [prompt, user('a', 'A'), user('b', 'B'), user('a2', 'A'), assistant('assistant-stream-1', 'reply')]
+    persistInFlightTurnState(journalState({ messages }))
+    vi.advanceTimersByTime(400)
+    const base = [prompt, user('dbA', 'A'), user('dbB', 'B')]
+    const result = await recoverFallbackInFlightTurn('stored-1', null, { messages: [] }, base, () => true, () => base)
+    expect(result.messages.map(chatMessageText)).toEqual(['Look', 'A', 'B', 'A', 'reply'])
+  })
+
+  it('keeps divergent snapshots separate without active confirmation', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const result = mergeInFlightMessages(
+      [{ ...prompt, rowId: 1 }, assistant('live', 'Updated', { pending: true })],
+      [prompt, user('steer', 'hurry up'), assistantWithTool('saved', 'New image analysis')],
+      { keepPending: true }
+    )
+    expect(result.messages.map(chatMessageText)).toEqual(['Look', 'New image analysis', 'Updated'])
+    expect(result.messages[1]).toMatchObject({ pending: false, parts: [{ type: 'tool-call' }, { type: 'text' }] })
+    expect(result.streamId).toBe('live')
+  })
+
+  it.each(['Updated', 'Original continued'])('keeps folded progress once alongside %s', text => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const saved = assistantWithTool('saved', 'Original')
+    const live = assistantWithTool('live', text, { pending: true })
+    saved.parts.unshift({ type: 'reasoning', text: 'Checking' })
+    live.parts.unshift({ type: 'reasoning', text: 'Checking' })
+    live.parts.push({ type: 'tool-call', toolCallId: 'tc-2', toolName: 'search', args: {} })
+    const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
+      sameActiveTurn: true, keepPending: true
+    })
+    expect(result.messages.at(-1)?.parts).toEqual(live.parts)
+  })
+
+  it.each(['first', 'second'])('restores an earlier missing correction (%s) before a stored one', first => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const second = user('stored', 'second')
+    const result = mergeInFlightMessages(
+      [prompt, second, assistant('live', 'reply', { pending: true })],
+      [prompt, user('missing', first), user('local', 'second'), assistant('saved', 'reply')],
+      { sameActiveTurn: true, keepPending: true }
+    )
+    expect(result.messages.map(m => m.id)).toEqual(['prompt', 'missing', 'stored', 'live'])
+  })
+
+  it('matches stored corrections in order when the final correction repeats an earlier one', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const result = mergeInFlightMessages(
+      [prompt, user('dbA', 'A'), user('dbB', 'B'), assistant('live', 'reply', { pending: true })],
+      [prompt, user('a1', 'A'), user('b', 'B'), user('a2', 'A'), assistant('saved', 'reply')],
+      { sameActiveTurn: true, keepPending: true }
+    )
+    expect(result.messages.map(m => m.id)).toEqual(['prompt', 'dbA', 'dbB', 'a2', 'live'])
+    expect(result.streamId).toBe('live')
+  })
+
+  it.each(['Original continued', 'Updated'])('extends reasoning in place on resume: %s', text => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const saved = assistantWithTool('saved', 'Original')
+    const live = assistantWithTool('live', text, { pending: true })
+    const reasoning = appendReasoningPart([], 'Checking')
+    saved.parts.unshift(...reasoning)
+    live.parts.unshift(...appendReasoningPart(reasoning, ' the image'))
+    const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
+      sameActiveTurn: true, keepPending: true
+    })
+    expect(result.messages.at(-1)?.parts).toEqual(live.parts)
+  })
+
+  it('aligns repeated corrections inside a stored run without skipping the middle row', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const result = mergeInFlightMessages(
+      [prompt, user('dbA', 'A'), user('dbB', 'B'), user('dbC', 'C'), assistant('live', 'reply', { pending: true })],
+      [prompt, user('a1', 'A'), user('b', 'B'), user('a2', 'A'), user('c', 'C'), assistant('saved', 'reply')],
+      { sameActiveTurn: true, keepPending: true }
+    )
+    expect(result.messages.map(m => m.id)).toEqual(['prompt', 'dbA', 'dbB', 'a2', 'dbC', 'live'])
+  })
+
+  it('recovers a split batch exactly like its consolidated prompt', () => {
+    const first = { ...user('first', 'A'), submissionId: 'one' }
+    const second = { ...user('second', 'B'), submissionId: 'two' }
+    const batch = { ...user('batch', 'A B'), submissionId: 'one', submissionIds: ['one', 'two'] }
+    const resume = (users: ChatMessage[]) => mergeInFlightMessages(
+      [batch, assistant('live', 'Updated', { pending: true })], [...users, assistant('saved', 'Original analysis')]
+    )
+    expect(resume([first, second])).toEqual(resume([batch]))
+  })
+
+  it('keeps equal reasoning from different parents', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const saved = assistant('saved', 'Original')
+    const live = assistant('live', 'Updated', { pending: true })
+    saved.parts.unshift({ type: 'reasoning', text: 'Checking', parentId: 'A' })
+    live.parts.unshift({ type: 'reasoning', text: 'Checking', parentId: 'B' })
+    const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
+      sameActiveTurn: true, keepPending: true
+    })
+    expect(result.messages.at(-1)?.parts).toEqual([saved.parts[0], ...live.parts])
   })
 
   // A redirect inserts its correction as a second user row directly before the

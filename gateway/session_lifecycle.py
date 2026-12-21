@@ -7,6 +7,7 @@ import os
 import time
 import uuid
 from datetime import datetime, timedelta, timezone, UTC
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional
 
 from gateway.session_persistence import _apply_to_held_row, _held_row_entry
@@ -62,6 +63,25 @@ def is_delegate_child_row(row: dict) -> bool:
     ``_DELEGATE_CHILD_EXCLUSION_SQL`` applies the same rule, except to a ``false`` / ``null`` marker)."""
     config = parse_model_config(row.get("model_config"))
     return (bool(config.get("_delegate_from")) or row.get("created_source") == "subagent") and not chat_owned(config)
+
+
+def crash_turn_max_age() -> int:
+    """Oldest crash-left turn marker recovery still re-arms (older ones are cleared, never
+    resumed); the stuck-loop counter uses the same bound so it counts only turns that replay."""
+    try:
+        timeout = float(os.environ.get("HERMES_AGENT_TIMEOUT") or 1800)
+    except ValueError:
+        timeout = 1800.0
+    return max(60 * 60, int(max(1.0, timeout) * 2))
+
+
+def _is_live_turn_marker(entry: SessionEntry, epoch_now: float, max_age_seconds: int) -> bool:
+    """A turn marker the dead process left on a non-suspended session, recent enough to resume."""
+    started_at = entry.active_turn_started_at
+    if not entry.active_turn_token or started_at is None or entry.suspended:
+        return False
+    # Epoch arithmetic: a pre-upgrade naive marker reads as local time, an aware one exactly.
+    return max_age_seconds <= 0 or epoch_now - started_at.timestamp() <= max_age_seconds
 
 
 def chat_owned(config: dict) -> bool:
@@ -278,6 +298,60 @@ class SessionLifecycleMixin(SessionStoreHost):
         newer turn owns it."""
         return self._persist_turn_marker(session_key, None, None, expected_token=token)
 
+    def turn_strikes(self, max_age_seconds: int, keys: Optional[Iterable[str]] = None) -> dict[str, tuple]:
+        """``{key: (conversation, turn_token)}`` naming one interrupted turn each for the stuck-loop
+        counter: every crash-left marker :meth:`recover_interrupted_turns` would re-arm (including
+        held plugin-platform rows in ``_unparsed_routes``), or the sessions under *keys* (token None
+        when recovery would not re-arm theirs). The conversation is the route entry's creation stamp:
+        compression rotates ``session_id`` on the same entry, while ``/new``, ``/resume`` and resets
+        publish a fresh entry, so only those restart a count."""
+        self._ensure_loaded()
+        epoch_now = time.time()
+
+        def _conversation(entry: SessionEntry) -> str:
+            return entry.created_at.isoformat() if entry.created_at else entry.session_id
+
+        def _entry_for(key: str) -> Optional[SessionEntry]:
+            entry = self._entries.get(key)
+            if entry is not None:
+                return entry
+            held = self._unparsed_routes.get(key)
+            return _held_row_entry(held) if held is not None else None
+
+        with self._lock:
+            if keys is not None:
+                out: dict[str, tuple] = {}
+                for key in keys:
+                    entry = _entry_for(key)
+                    if entry is not None:
+                        tok = entry.active_turn_token if _is_live_turn_marker(entry, epoch_now, max_age_seconds) else None
+                        out[key] = (_conversation(entry), tok)
+                return out
+            live = {key: (_conversation(entry), entry.active_turn_token) for key, entry in self._entries.items()
+                    if _is_live_turn_marker(entry, epoch_now, max_age_seconds)}
+            for key, data in self._unparsed_routes.items():
+                if key not in live and (entry := _held_row_entry(data)) is not None and _is_live_turn_marker(entry, epoch_now, max_age_seconds):
+                    live[key] = (_conversation(entry), entry.active_turn_token)
+            return live
+
+    def suspend_sessions(self, session_keys: Iterable[str]) -> list[str]:
+        """Suspend every matching session (including held plugin-platform rows) in one save.
+        Returns the keys that transitioned from non-suspended to suspended."""
+        targets = set(session_keys)
+        if not targets:
+            return []
+        suspended: list[str] = []
+
+        def _suspend(entry: SessionEntry) -> bool:
+            if entry.session_key not in targets or entry.suspended:
+                return False
+            entry.suspended = True
+            suspended.append(entry.session_key)
+            return True
+
+        self._update_all_entries_locked(_suspend)
+        return suspended
+
     def recover_interrupted_turns(self, max_age_seconds: int = 60 * 60) -> int:
         """Promote crash-left turn markers into ``resume_pending`` (unclean startup only).
         Old/invalid markers are cleared without resuming; suspended sessions are never re-armed.
@@ -289,12 +363,7 @@ class SessionLifecycleMixin(SessionStoreHost):
             nonlocal promoted
             if not entry.active_turn_token:
                 return False
-            started_at = entry.active_turn_started_at
-            # Epoch arithmetic: a pre-upgrade naive marker reads as local time, an aware one exactly.
-            marker_is_stale = started_at is None or (
-                max_age_seconds > 0 and epoch_now - started_at.timestamp() > max_age_seconds
-            )
-            if not marker_is_stale and not entry.suspended:
+            if _is_live_turn_marker(entry, epoch_now, max_age_seconds):
                 if entry.resume_pending:
                     # A drain-timeout marker is more specific; keep it.
                     if entry.last_resume_marked_at is None:

@@ -67,7 +67,7 @@ def _record_spawns(tmp_path, monkeypatch, launcher, roots, *, trusted_workspaces
     """Config → service → spawn for every ``_SERVERS`` file in every root, cwd inside ``tmp/launch``.
     Returns ``{(server_id, root): initialization_options}`` for the servers Hermes would start, and the status."""
     _write(tmp_path / "home" / "config.yaml", json.dumps({"lsp": {
-        "trusted_workspaces": [str(p) for p in trusted_workspaces],
+        "enabled": True, "trusted_workspaces": [str(p) for p in trusted_workspaces],
         "servers": {sid: {"command": [launcher]} for sid in _SERVERS},
     }}))
     (tmp_path / "launch" / "src").mkdir(parents=True, exist_ok=True)

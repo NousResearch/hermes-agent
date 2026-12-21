@@ -154,6 +154,15 @@ function showsSettingsHome(simplified: boolean, requestedTab: string | null): bo
   return simplified && (requestedTab === null || requestedTab === 'home')
 }
 
+/** The redesign's Back arrow on a detail page steps to the Settings home, like its Settings crumb
+ *  (HADESK-998); on the home it is left undefined, so Back leaves Settings as Escape does. */
+function useDetailPageBack(home: boolean): (() => void) | undefined {
+  const navigate = useNavigate()
+
+  // Replace, not push: browser Back must not reopen the detail page the arrow just left.
+  return home ? undefined : () => void navigate(SETTINGS_ROUTE, { replace: true })
+}
+
 /** Home draws no hero band; every detail page keeps the one it had. */
 function settingsSurfaceHero(
   home: boolean,
@@ -367,6 +376,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   // Every `?tab=<section>` URL keeps rendering its detail page untouched.
   const requestedTab = new URLSearchParams(search).get('tab')
   const showsHome = showsSettingsHome(simplified, requestedTab)
+  const detailPageBack = useDetailPageBack(showsHome)
 
   const openAgentSettings = () => {
     const query = new URLSearchParams({ agentProfile: scopeProfile, panel: 'settings' })
@@ -824,12 +834,15 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
 
   return (
     <OverlayView
-      // The redesign trades classic's corner close for a Back arrow at the top-start corner: it
-      // returns to the page Settings was opened from (HADESK-717), as Escape does.
+      // The redesign trades classic's corner close for a Back arrow at the top-start corner: on the
+      // Settings home it returns to the page Settings was opened from (HADESK-717), as Escape does;
+      // on a detail page it steps back to the Settings home, like the page's Settings crumb
+      // (HADESK-998).
       back={simplified}
       closeLabel={t.settings.closeSettings}
       edgeBadge={simplified ? undefined : <SettingsSearchPill />}
       hideClose={simplified}
+      onBack={detailPageBack}
       onClose={onClose}
     >
       <OverlaySplitLayout>

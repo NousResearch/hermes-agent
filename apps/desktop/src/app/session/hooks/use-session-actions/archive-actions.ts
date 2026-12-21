@@ -1,5 +1,6 @@
 import { useCallback } from 'react'
 
+import { getApiRequestProfile } from '@/api/client'
 import type { SessionInfo } from '@/hermes'
 import { setSessionArchived } from '@/hermes'
 import { translateNow, useI18n } from '@/i18n'
@@ -7,8 +8,10 @@ import { forgetArchivedSession, rememberArchivedSession, undoArchiveEntry } from
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { readPinIntents, withoutPinIntent } from '@/store/pinned-sessions'
 import { $profiles } from '@/store/profile'
 import { sessionPinId } from '@/store/session'
+import { capturePinEdits, forgetPinSyncState } from '@/store/session-pin-sync'
 import {
   beginSessionMutation,
   endSessionMutation,
@@ -91,7 +94,7 @@ function rollbackArchivedLocally(
   }
 
   untombstoneSessions(archivedIds)
-  $pinnedSessionIds.set(previousPinned)
+  withoutPinIntent(() => $pinnedSessionIds.set(previousPinned))
 }
 
 // Archive + restore live together because both sides of the undo toast share
@@ -198,18 +201,28 @@ export function useArchiveActions({
       const archivedPinId = archived ? sessionPinId(archived) : storedSessionId
       const archivedIds = [storedSessionId, archived?.id, archived?._lineage_root_id]
 
+      const archiveRoute = sessionOwnerRouteFromRow(archived)
+      const archivePinEdits = capturePinEdits({
+        ...archived,
+        connection_id: archiveRoute?.connectionId ?? archived?.connection_id,
+        id: storedSessionId,
+        profile: archiveRoute?.profile ?? (profile || getApiRequestProfile() || undefined)
+      } as SessionInfo)
+
       // Soft-hide: drop from every sidebar slice immediately, keep the data.
       dropListedSession(storedSessionId)
       tombstoneSessions(archivedIds, archived ?? profile)
       const mutationLease = beginSessionMutation(archivedIds)
-      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
+      withoutPinIntent(() =>
+        $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
+      )
 
       if (wasSelected) {
         startFreshSessionDraft(true)
       }
 
       try {
-        await setSessionArchived(storedSessionId, true, sessionOwnerRouteFromRow(archived) ?? profile)
+        await setSessionArchived(storedSessionId, true, archiveRoute ?? profile)
 
         // A gateway switch during the RPC already wiped every binding to the
         // outgoing backend; this archive's continuation stays silent on the
@@ -219,6 +232,17 @@ export function useArchiveActions({
         }
 
         reloadOpenArchivedView()
+        // The archive carried pinned=false: an older pin still journaled for this chat is settled.
+        // A newer edit or a same-id chat of another profile keeps its own.
+        const journaled = readPinIntents()
+        archivedIds
+          .filter((id): id is string => Boolean(id))
+          .filter(id => {
+            const edit = journaled[id]
+
+            return !edit || (edit.rev === archivePinEdits.intents[id]?.rev && archivePinEdits.matches(edit))
+          })
+          .forEach(forgetPinSyncState)
         // Archived rows never reach the sidebar, so their persisted unread can
         // only rot. Dropped after the RPC so a failed archive keeps it.
         forgetSessionUnread(archivedIds, profile)

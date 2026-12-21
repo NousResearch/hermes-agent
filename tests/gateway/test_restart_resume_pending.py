@@ -25,6 +25,7 @@ PRs #9850, #9934, #7536):
 """
 
 import asyncio
+import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone, UTC
@@ -32,6 +33,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from session_rules.recovery import DANGLING_NOTICES
 from gateway.config import GatewayConfig, HomeChannel, Platform
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
@@ -81,6 +83,18 @@ def _make_source(platform=Platform.TELEGRAM, chat_id="123", user_id="u1"):
 
 def _make_store(tmp_path):
     return SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+
+
+def _call(name, call_id):
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": '{"to": "bob"}'}}
+
+
+def _tool_row(*calls, **fields):
+    return {"role": "assistant", "content": "", "tool_calls": list(calls), **fields}
+
+
+def _result_row(call_id):
+    return {"role": "tool", "tool_call_id": call_id, "content": "done"}
 
 
 def _build_agent_history(history: list) -> list:
@@ -318,6 +332,220 @@ class TestResumePendingSystemNote:
         # ...but the model still sees what may have run.
         assert "submit_order" in seen and '"sku": "SKU-7"' in seen and "call_order_1" in seen
         assert "outcome UNKNOWN" in seen
+
+    def test_id_reused_by_an_unanswered_later_round_is_still_named(self):
+        """A result for an id in round 1 of a turn does not answer a later call that reuses the id (providers
+        with constant ids); host-fed histories reach the note unrepaired and un-uniquified."""
+        def call(name):
+            return {"id": "call_0", "type": "function", "function": {"name": name, "arguments": "{}"}}
+        history = [
+            {"role": "user", "content": "read the file, then tell Bob"},
+            {"role": "assistant", "content": "", "tool_calls": [call("read_file")]},
+            {"role": "tool", "tool_call_id": "call_0", "content": "data"},
+            {"role": "assistant", "content": "", "tool_calls": [call("send_message")]},
+        ]
+        note, _ = _prepare_resume_pending_message("restart_timeout", "", interactive=True, history=history)
+        assert "- send_message {} (call id call_0)" in note
+        assert note.count("(call id ") == 1
+
+    @pytest.mark.parametrize(('turn', 'named'), [
+        pytest.param([_tool_row(_call('send_message', 'call_0'), _call('list_dir', 'call_1')), _result_row('call_1'),
+                      _tool_row(_call('read_file', 'call_0')), _result_row('call_0')],
+                     'send_message', id='earlier-round-unanswered-later-round-answered'),
+        pytest.param([_tool_row(_call('send_message', 'call_0')), _tool_row(_call('read_file', 'call_0')),
+                      _result_row('call_0')],
+                     'send_message', id='consecutive-rows-one-result'),
+        pytest.param([_tool_row(_call('interim_x', 'call_0'), codex_reasoning_items=[
+                          {'id': 'rs_1', 'type': 'reasoning', 'encrypted_content': 'x'}]),
+                      _tool_row(_call('send_message', 'call_0')), _result_row('call_0')],
+                     'interim_x', id='codex-interim-before-answered-call'),
+    ])
+    def test_answer_to_a_reused_id_never_covers_another_rounds_unanswered_call(self, turn, named):
+        """One result answers one call: an answered later call that reuses an earlier unanswered call's id must
+        not hide the earlier call, nor get named in its place."""
+        history = [{"role": "user", "content": "tell Bob, then read the file"}, *turn]
+        note, _ = _prepare_resume_pending_message("restart_timeout", "", interactive=True, history=history)
+        assert f'- {named} {{"to": "bob"}} (call id call_0)' in note
+        assert note.count("(call id ") == 1
+
+    @pytest.mark.parametrize(('search_result', 'named'), [
+        pytest.param('partial\n[Command interrupted]', ['read_file', 'search_files'], id='interrupted-read-only-batch'),
+        pytest.param('hits', [], id='successful-batch'),
+    ])
+    def test_interrupted_read_only_batch_dropped_from_replay_is_named(self, search_result, named):
+        """Sequence repair merges consecutive call rows; the request copy then drops the whole read-only block
+        with an interrupted result, so the model sees neither read answered and the note must name both."""
+        history = [
+            {"role": "user", "content": "look around"},
+            _tool_row(_call('read_file', 'call_read')), _tool_row(_call('search_files', 'call_search')),
+            _result_row('call_read'), {"role": "tool", "tool_call_id": "call_search", "content": search_result},
+        ]
+        note = build_resume_recovery_note("restart_timeout", "", history=history, shown=history)
+        assert [n for n in ('read_file', 'search_files') if f'- {n} ' in note] == named
+        assert note.count("(call id ") == len(named)
+
+    def test_interrupted_side_effecting_block_keeps_its_orphan_notice_unnamed(self):
+        """A side-effecting interrupted block stays in the replay with an UNKNOWN-effect notice of its own."""
+        history = [
+            {"role": "user", "content": "restart it"}, _tool_row(_call('terminal', 'call_term')),
+            {"role": "tool", "tool_call_id": "call_term", "content": "[Command interrupted]"},
+        ]
+        note = build_resume_recovery_note("restart_timeout", "", history=history, shown=history)
+        assert "(call id " not in note
+
+    # answers = stored results (read first, then write); named = calls the note must list;
+    # shown = tool results the model-facing history keeps.
+    @pytest.mark.parametrize(('case', 'answers', 'text', 'named', 'shown'), [
+        pytest.param('plain', 0, '', {'call_read', 'call_write'}, [], id='no-result'),
+        pytest.param('started', 0, '', {'call_read', 'call_write'}, [], id='read-dispatch-recorded'),
+        # The replay's projected warning for the write is not its result, so the recorded dispatch stays named.
+        pytest.param('started_write', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]],
+                     id='write-dispatch-recorded-read-result-only'),
+        pytest.param('started_write', 2, '', set(), ['read data', 'saved'], id='write-dispatch-recorded-both-results'),
+        pytest.param('plain', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='read-result-only'),
+        pytest.param('plain', 1, 'continue', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='read-result-only-user-text'),
+        pytest.param('plain', 2, '', set(), ['read data', 'saved'], id='both-results'),
+        pytest.param('cached', 1, '', set(), ['read data', 'saved'], id='newer-live-history-has-write'),
+        pytest.param('cached_dangling', 0, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]],
+                     id='newer-live-history-ends-in-unanswered-write'),
+        pytest.param('merged', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='merged-request'),
+        pytest.param('observed', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-after-results'),
+        pytest.param('addressed', 1, '', set(), ['read data', DANGLING_NOTICES[0]], id='later-addressed-message'),
+        # A mismatched fresh read falls back to the snapshot, which now retains the unanswered
+        # write. Name that action, never the newer turn's call_late (late_addressed below).
+        pytest.param('mismatched', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='last-user-mismatch'),
+        pytest.param('read_failure', 1, '', set(), ['read data', DANGLING_NOTICES[0]], id='evidence-read-fails'),
+        pytest.param('split_calls', 2, '', set(), ['read data', 'saved'], id='one-call-per-assistant-row'),
+        pytest.param('chatter_between', 2, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-between-results'),
+        pytest.param('reused_id', 0, '', {'call_write'}, ['read data'], id='reused-id-second-round-unanswered'),
+        pytest.param('late_chatter', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-after-initial-load'),
+        pytest.param('late_addressed', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='newer-addressed-call-then-chatter-after-load'),
+    ])
+    def test_reopened_transcript_names_only_missing_results(self, tmp_path, caplog, case, answers, text, named, shown):
+        from gateway.run_turn_runner import TurnRunner
+        from gateway.turn_context import TurnContext
+
+        source = _make_source()
+        store = _make_store(tmp_path)
+        entry = store.get_or_create_session(source)
+        sid = entry.session_id
+        if case == 'merged':
+            store.append_to_transcript(sid, {'role': 'user', 'content': 'first instruction'})
+        store.append_to_transcript(sid, {'role': 'user', 'content': 'read then write'})
+        calls = [
+            {'id': 'call_read', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{}'}},
+            {'id': 'fc_item', 'call_id': 'call_write', 'type': 'function',
+             'function': {'name': 'write_file', 'arguments': '{"path":"target.txt"}'}},
+        ]
+        if case == 'reused_id':
+            # An answered first round reads under the id the unanswered write reuses.
+            store.append_to_transcript(sid, {'role': 'assistant', 'content': '', 'tool_calls': [
+                dict(calls[1], function={'name': 'read_file', 'arguments': '{}'})]})
+            store.append_to_transcript(sid, {'role': 'tool', 'tool_call_id': 'call_write', 'content': 'read data'})
+            calls = calls[1:]
+        for row_calls in {'split_calls': [calls[:1], calls[1:]], 'cached_dangling': []}.get(case, [calls]):
+            store.append_to_transcript(sid, {'role': 'assistant', 'content': '', 'tool_calls': row_calls})
+        started = {'started': 'call_read', 'started_write': 'call_write'}.get(case)
+        if started:
+            owner = store._persistence_for_session_id(sid)
+            request = store.load_transcript(sid, repair_alternation=False)[-1]
+            assert owner.coordination.try_acquire_turn_lease(session_id=sid, holder='turn', ttl_seconds=300.0)
+            assert owner.messages.record_tool_attempt(
+                sid, message_uid=request['message_uid'], call_id=started, call_uid=request['_tool_call_uids'][started],
+                attempt_uid='first', turn_lease_holder='turn',
+            )
+            owner.coordination.release_turn_lease(session_id=sid, holder='turn')
+        results = [('call_read', 'read data'), ('call_write', 'saved')][:answers]
+        for n, (call_id, result) in enumerate(results):
+            if case == 'chatter_between' and n:
+                store.append_to_transcript(sid, {'role': 'user', 'content': 'side chatter', 'observed': True})
+            store.append_to_transcript(sid, {'role': 'tool', 'tool_call_id': call_id, 'content': result})
+        if case in ('observed', 'addressed'):
+            store.append_to_transcript(sid, {'role': 'user', 'content': 'later message', 'observed': case == 'observed'})
+        assert store.mark_resume_pending(entry.session_key)
+        store.close_all_db_handles()
+
+        runner, _ = make_restart_runner()
+        runner.session_store = reopened = _make_store(tmp_path)
+        try:
+            assert reopened.get_or_create_session(source).session_id == sid
+            ctx = TurnContext(source=source, session_id=sid, session_key=entry.session_key, message=text,
+                              history=reopened.load_transcript(sid), user_config={},
+                              channel_prompt='observed Telegram group context' if case in (
+                                  'observed', 'addressed', 'chatter_between', 'late_chatter', 'late_addressed') else None)
+            if case == 'mismatched':
+                ctx.history[0]['message_uid'] = 'different-user'
+            turn = TurnRunner(runner, ctx)
+            cached = case in ('cached', 'cached_dangling')
+            agent = None
+            if cached:
+                live = reopened.load_transcript(sid, repair_alternation=False)
+                if case == 'cached':
+                    live.append({'role': 'tool', 'tool_call_id': 'call_write', 'content': 'saved'})
+                else:
+                    # The store never got this round; the replay pairs the trailing write with an
+                    # orphan-recovery result, which is not a result of its own.
+                    live += [{'role': 'assistant', 'content': '', 'tool_calls': calls[:1]},
+                             {'role': 'tool', 'tool_call_id': 'call_read', 'content': 'read data'},
+                             {'role': 'assistant', 'content': '', 'tool_calls': calls[1:]}]
+                agent = MagicMock(session_id=sid, _session_messages=live)
+            history, _, _ = turn._load_turn_history(agent, cached)
+            # Rows the Telegram observer (or a newer addressed request) appends between the load and the note.
+            if case == 'late_addressed':
+                reopened.append_to_transcript(sid, {'role': 'user', 'content': 'now search'})
+                reopened.append_to_transcript(sid, {'role': 'assistant', 'content': '', 'tool_calls': [
+                    {'id': 'call_late', 'type': 'function', 'function': {'name': 'search_files', 'arguments': '{}'}}]})
+            if case in ('late_chatter', 'late_addressed'):
+                reopened.append_to_transcript(sid, {'role': 'user', 'content': 'side chatter', 'observed': True})
+            if case == 'read_failure':
+                from gateway.session_transcript import TranscriptReadError
+                with caplog.at_level(logging.WARNING, logger='gateway.run_resume_evidence'), \
+                        patch.object(reopened, 'load_transcript', side_effect=TranscriptReadError(sid)) as read:
+                    persist, _ = turn._prepare_turn_message(history)
+                read.assert_called_once_with(sid, repair_alternation=False)
+                assert any(r.levelno == logging.WARNING and sid in r.getMessage() for r in caplog.records)
+            else:
+                persist, _ = turn._prepare_turn_message(history)
+            assert ctx.message is not None and 'UNKNOWN effect' in ctx.message
+            for call_id in ('call_read', 'call_write'):
+                assert (f'call id {call_id})' in ctx.message) == (call_id in named)
+            assert ('write_file' in ctx.message and 'target.txt' in ctx.message) == ('call_write' in named)
+            assert ctx.message.count('(call id ') == len(named)
+            for call_id in ('call_read', 'call_write'):
+                marked = f'call id {call_id}) — dispatch recorded' in ctx.message
+                assert marked == (call_id == started and call_id in named)
+            assert ('outcome UNKNOWN' in ctx.message) == bool(named)
+            assert ('could not be read back' in ctx.message) == (case == 'read_failure')
+            assert [m['content'] for m in history if m['role'] == 'tool'] == shown
+            assert persist == (text or ctx.message)
+        finally:
+            reopened.close_all_db_handles()
+
+    def test_unreadable_dispatch_evidence_still_names_the_call_and_is_logged(self, caplog):
+        """Evidence that could not be read leaves the call named as UNKNOWN, unmarked, and says so in the log."""
+        from types import SimpleNamespace
+        from gateway.run_resume_evidence import resume_evidence_history, unanswered_tool_calls_record
+
+        user = {'role': 'user', 'content': 'read it', 'message_uid': 'u1'}
+        request = {'role': 'assistant', 'content': '', 'message_uid': 'a1', '_tool_call_uids': {'call_read': 'cu1'},
+                   'tool_calls': [{'id': 'call_read', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{}'}}]}
+        store = MagicMock()
+        store.load_transcript.return_value = [user, request]
+        store.tool_attempt_counts.side_effect = OSError('disk I/O error')
+        ctx = SimpleNamespace(history=[user], session_id='s1')
+        with caplog.at_level(logging.WARNING, logger='gateway.run_resume_evidence'):
+            found = resume_evidence_history(store, SimpleNamespace(session_id='s1'), ctx, [user], separate_observed=False)
+        record = unanswered_tool_calls_record(found, [user])
+        assert 'call id call_read)' in record and 'dispatch recorded' not in record
+        assert any('dispatch evidence' in r.getMessage() for r in caplog.records)
+
+    def test_dispatch_evidence_with_no_store_to_read_is_a_read_failure(self, tmp_path):
+        """No persistence behind the session must read as "could not read" (the note's WARNING path), never as
+        "nothing was recorded"."""
+        from gateway.session_transcript import TranscriptReadError
+        store = _make_store(tmp_path)
+        with patch.object(store, '_persistence_for_session_id', return_value=None), pytest.raises(TranscriptReadError):
+            store.tool_attempt_counts('s1', 'a1')
 
     def test_webhook_event_never_selects_ask_the_user(self):
         """A non-interactive adapter's event carries text too; nobody is there to answer."""
@@ -1418,4 +1646,3 @@ async def test_startup_boot_sends_still_run_when_they_finish_quickly(monkeypatch
     runner._send_restart_notification.assert_awaited_once()
     runner._claim_pending_obligations.assert_awaited_once()
     runner._redeliver_claimed_obligations.assert_awaited_once()
-

@@ -39,6 +39,7 @@ import { requestRoute } from '@/store/recovery-requests'
 import { forgetServerRequest } from '@/store/server-requests'
 import { clearSetupBeat } from '@/store/setup-beat'
 import { clearThemePick } from '@/store/theme-pick'
+import { clearDeviceConsent } from '@/store/user-device'
 
 import type { GatewayEventContext } from './types'
 
@@ -288,6 +289,11 @@ function cancelParkedCredentialRequest(ctx: GatewayEventContext, key: string, id
 }
 
 function clearParkedCard({ deps, sessionId }: GatewayEventContext, requestId: string) {
+  // The first-use card clears its chat's needs-input mark itself.
+  if (clearDeviceConsent(requestId)) {
+    return
+  }
+
   if (sessionId && (clearThemePick(requestId, sessionId) || clearSetupBeat(requestId, sessionId))) {
     deps.updateSessionState(sessionId, state => ({ ...state, needsInput: false }))
   }

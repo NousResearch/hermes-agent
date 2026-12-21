@@ -8,6 +8,7 @@ from typing import Optional
 from persistence.core.errors import AuthorityRefusal
 
 from ._runtime import _epoch, _text
+from .state_compat import activate_for_running_build
 
 
 def _profile_home_of(holder) -> Optional[Path]:
@@ -58,10 +59,15 @@ def begin_runtime_epoch(holder, *, instance_id: str) -> int:
     The bump is the takeover of the store, and the owner captures the epoch once at boot:
     a bump from a process that does not own the profile leaves the live owner permanently
     behind the fence, and every write on that store then fails with ``stale_epoch`` until
-    the owner restarts (#142330). The ownership is therefore verified here, not assumed."""
+    the owner restarts (#142330). The ownership is therefore verified here, not assumed.
+
+    The takeover is also the activation of the store's saved state: inside the same write, before the bump, this
+    build must read every saved-state feature the store declares (``state_compat.activate_for_running_build``), else
+    ``IncompatibleSavedState`` rolls the write back with the epoch and the store unchanged."""
     _text(instance_id)
     _assert_profile_unowned(holder)
     def write(conn):
+        activate_for_running_build(conn)
         conn.execute('''INSERT INTO runtime_epoch(singleton,epoch,instance_id) VALUES(1,1,?)
             ON CONFLICT(singleton) DO UPDATE SET epoch=runtime_epoch.epoch+1, instance_id=excluded.instance_id''', (instance_id,))
         return conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()[0]

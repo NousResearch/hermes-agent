@@ -150,13 +150,27 @@ export function usageFromTick<Nested = Usage>(
 /** Merge a usage payload into the stored one: a partial tick keeps the fields it omits, but the plan gauge and the prompt cache's end follow the latest complete payload. Both builders (`gateway/session_usage.py::tui_usage`, `tui_gateway/server.py::_get_usage`) always send `calls` and send `plan_gauge` only on a window plan and `cache_warm_until` only while the cache window is known, so a complete payload without one means it no longer applies and the old value goes. */
 export function mergeUsage<
   P extends object,
-  N extends { cache_warm_until?: unknown; calls?: number; plan_gauge?: unknown }
+  N extends {
+    cache_warm_until?: unknown
+    calls?: number
+    compressions?: unknown
+    context_used?: unknown
+    plan_gauge?: unknown
+  }
 >(previous: P, next: N | null | undefined): P & Partial<N> {
   const merged = { ...previous, ...next }
 
   if (next?.calls !== undefined) {
     for (const key of ['plan_gauge', 'cache_warm_until'] as const) {
       if (next[key] == null) {
+        delete (merged as Record<string, unknown>)[key]
+      }
+    }
+
+    // Only a compressor snapshot carries both calls and compressions. After a checkpoint it
+    // omits occupancy until the next measurement; a counters-only tick says nothing about it.
+    if (next.compressions != null && next.context_used == null) {
+      for (const key of ['context_used', 'context_max', 'context_percent', 'context_source', 'context_estimated']) {
         delete (merged as Record<string, unknown>)[key]
       }
     }

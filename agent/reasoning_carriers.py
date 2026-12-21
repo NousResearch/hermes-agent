@@ -17,6 +17,7 @@ plugin is no longer installed.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, NamedTuple, Optional
 
 CARRIER_TYPE = "hermes.native_assistant"
@@ -56,6 +57,35 @@ def thought_signature(extra: Any) -> Optional[str]:
     google = extra.get("google")
     sig = google.get("thought_signature") if isinstance(google, dict) else extra.get("thought_signature")
     return sig if isinstance(sig, str) and sig.strip() else None
+
+
+def is_google_thought_delta(delta: Any) -> bool:
+    """True when a Google/Vertex OpenAI-compat stream delta marks ``content`` as internal thinking
+    (``delta.extra_content.google.thought is True``, or flat ``extra_content.thought is True``)."""
+    if isinstance(delta, Mapping):
+        extra = delta.get(_GEMINI_KEY)
+        dump = getattr(extra, "model_dump", None)
+        if callable(dump):
+            extra = dump()
+    else:
+        extra = field(delta, _GEMINI_KEY)
+    if not isinstance(extra, Mapping):
+        return False
+    google = extra.get("google")
+    if isinstance(google, Mapping):
+        return google.get("thought") is True
+    return extra.get("thought") is True
+
+
+def route_google_thought(delta: Any, content: Any, reasoning: Any) -> tuple[str, Any]:
+    """``(content, reasoning)`` for one stream delta: thought-flagged content joins (never replaces) the delta's own
+    reasoning and leaves visible content empty; any other content is just flattened."""
+    from session_rules.turns import flatten_message_text
+
+    text = flatten_message_text(content, sep="")
+    if text and is_google_thought_delta(delta):
+        return "", (reasoning or "") + text
+    return text, reasoning
 
 
 def carrier_record(assistant_message: Any) -> Optional[dict]:
@@ -118,7 +148,7 @@ class _WireRoute(NamedTuple):
     scope: Any  # who remembers a failed hook (``provider_route_hooks.ask_profile``): the agent, or None
 
 
-def _wire_route(model: Any, base_url: Any, scope: Any = None) -> _WireRoute:
+def _wire_route(model: Any, base_url: Any, scope: Any = None, *, provider: Any = None) -> _WireRoute:
     from providers import profile_for_host
     from agent.provider_route_hooks import ask_profile
     from agent.transports.chat_completions import _model_consumes_thought_signature
@@ -127,9 +157,8 @@ def _wire_route(model: Any, base_url: Any, scope: Any = None) -> _WireRoute:
     profile = profile_for_host(url)
     keep_fn_sig = profile is not None and bool(ask_profile(
         profile, "replays_function_thought_signature", False, model=model, base_url=url, scope=scope))
-    # Same gate as tool-call extra_content, so the two signature carriers can never disagree.
-    return _WireRoute(model, url, _model_consumes_thought_signature(model), profile, keep_fn_sig, _message_keys(),
-                      scope)
+    gemini = _model_consumes_thought_signature(model, url, provider, tool_call=False)
+    return _WireRoute(model, url, gemini, profile, keep_fn_sig, _message_keys(), scope)
 
 
 # ``replay_message_carriers`` answers by which carrier keys are present (providers/base.py), so its answer
@@ -220,13 +249,13 @@ def _shape(msg: Any, route: _WireRoute) -> Any:
     return out
 
 
-def shape_wire_carriers(messages: list, *, model: Any, base_url: Any, scope: Any = None) -> list:
+def shape_wire_carriers(messages: list, *, model: Any, base_url: Any, provider: Any = None, scope: Any = None) -> list:
     """Wire copy of ``messages`` with each carrier on the route that reads it and nowhere else.
     Never mutates the input; unchanged messages are returned by identity. *scope* is the agent (failed
     profile hooks stay failed for it; see ``provider_route_hooks.ask_profile``)."""
     from agent.provider_route_hooks import hook_failed
 
-    route = _wire_route(model, base_url, scope)
+    route = _wire_route(model, base_url, scope, provider=provider)
     failed_before = route.profile is None or hook_failed(route.profile, "replay_message_carriers", scope)
     shaped = [_shape(m, route) for m in messages]
     if not failed_before and hook_failed(route.profile, "replay_message_carriers", scope):

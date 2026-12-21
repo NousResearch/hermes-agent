@@ -23,11 +23,7 @@ turn's own provider leg (request headers sent -> first output byte), measured on
 | `send_headers`, `resp_headers` | httpcore trace on the provider request (`http11.send_request_headers.started`, `receive_response_headers.complete`) |
 | `first_output` | first response chunk that carries model output (not the role-only opener) |
 | `first_delta` | gateway `Turn timing` first visible output |
-| `client_recv` | first `message. The gateway's `Turn timing` record is joined on the session id the client put in its
-`prompt.submit` (each row says `turn_match: session`), because load sessions share the gateway and
-the witness file. Rows recorded without that id fall back to the turn whose `http_send` matches one
-of the body's own provider attempts within 50 ms, and are otherwise left unmatched. They are never
-matched by time order. `first_output` comes from a buffered SSE decoder, shared by both legs.delta` frame read by the client |
+| `client_recv` | first `message.delta` frame read by the client |
 | `client_cb` | classic only: the delta handed to the CLI's stream callback |
 | `screen` | first frame showing a reply `@` below this turn's prompt (tmux `capture-pane` every ~4 ms; Desktop: rAF sampler on the assistant row) |
 | `screen_body` | tmux only: first frame showing the reply body line itself (the classic CLI previews the first tokens in its spinner row before this) |
@@ -40,7 +36,11 @@ opened a new connection. Rows report `conn: fresh|reused` and `connect_ms`.
 behaviour. The sitecustomize also writes every provider request body to `<run>/bodies/<rid>.body`,
 exactly as httpx sends it, with headers in `<rid>.json` (Authorization redacted). The replayer
 re-adds the key at send time. A body is paired with its turn by a unique tag in the newest user
-message.
+message. The gateway's `Turn timing` record is joined on the session id the client put in its
+`prompt.submit` (each row says `turn_match: session`), because load sessions share the gateway and
+the witness file. Rows recorded without that id fall back to the turn whose `http_send` matches one
+of the body's own provider attempts within 50 ms, and are otherwise left unmatched. They are never
+matched by time order. `first_output` comes from a buffered SSE decoder, shared by both legs.
 
 ## Run
 

@@ -648,7 +648,7 @@ def drive_desktop(a, p):
                                                                          indent=1))
         print(json.dumps({"desktop_backend": {k: proof[k] for k in ("overhead_gateway_pid", "home_gateway_pid_file",
                                                                      "gateway_listen_ports", "electron_conns_to_our_gateway",
-                                                                     "attached_to_ours", "electron_python_descendants")}}),
+                                                                     "attached_to_ours", "electron_hermes_descendants")}}),
               flush=True)
     finally:
         if c is not None:

@@ -534,6 +534,8 @@ class GatewayTurnPrepareMixin:
             # The touch is not saved here: the turn's crash-marker write rewrites this same row a
             # few ms later and carries it; a turn that writes no marker saves it at setup's end.
             touch = not bool(getattr(event, "internal", False))
+            if touch:  # pending before the await: a setup ended mid-resolve still saves it
+                event._unsaved_touch = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             session_entry = await run_store_setup(
                 self, self.async_session_store.get_or_create_session,
                 source, touch_activity=touch, persist_touch=not touch,

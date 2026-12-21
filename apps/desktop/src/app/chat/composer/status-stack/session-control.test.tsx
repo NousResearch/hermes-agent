@@ -36,6 +36,8 @@ vi.mock('@/store/goals', async importOriginal => {
 
 import { JsonRpcGatewayError } from '@hermes/shared'
 
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import { useChatAgentScope } from '@/app/chat/use-chat-agent-scope'
 import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 import { I18nProvider } from '@/i18n'
 import { clearQueuedPrompts, getQueuedPrompts } from '@/store/composer-queue'
@@ -910,6 +912,78 @@ describe('ComposerStatusStack session-control UI', () => {
     mockEntry({ snapshot: sampleSnapshot({ goal: sampleGoal({ created_at: createdAt, title }) }) })
 
   const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+
+  it('keeps a visit draft separate when reconnect binds the pin but composer scope still names the visit', async () => {
+    const previous = window.location.href
+    const owner = { connectionId: 'local', profile: 'research' }
+    const key = JSON.stringify(['local', 'research', 'incoming'])
+    function Chat({ runtime }: { runtime: null | string }) {
+      const scope = useChatAgentScope('incoming', MAIN_COMPOSER_SCOPE, owner)
+
+      return (
+        <MemoryRouter initialEntries={['/incoming?connection=local&profile=research']}>
+          <ComposerScopeProvider value={scope}>
+            <ComposerStatusStack queue={null} sessionId={runtime} />
+          </ComposerScopeProvider>
+        </MemoryRouter>
+      )
+    }
+
+    try {
+      window.history.replaceState(null, '', '/?win=secondary&connectionId=local&profile=dev')
+      setSelectedStoredSessionId('incoming')
+      requestSessionResume('incoming', owner)
+      $sessionStates.set({
+        visit: { storedSessionId: 'incoming', owner } as never,
+        pin: { storedSessionId: 'incoming', owner: { ...owner, profile: 'dev' } } as never
+      })
+      $sessionControlBySession.set({ visit: mockEntry(), pin: mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) })
+      const view = render(<Chat runtime="visit" />)
+      fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Visit only' } })
+      await waitFor(() => expect(saveButton().disabled).toBe(false))
+      act(() => $gatewayState.set('closed'))
+      view.rerender(<Chat runtime={null} />)
+      expect(saveButton().disabled).toBe(true)
+      // The visit ends independently of this dialog. The old hash still feeds ChatRuntimeBoundary.
+      act(() => {
+        $resumeVisit.set({ expiredSequence: $sessionResumeRequest.get()!.sequence })
+        $gatewayState.set('open')
+      })
+      view.rerender(<Chat runtime="pin" />)
+      await waitFor(() => expect(mockRefreshSessionControl).toHaveBeenCalledWith('pin'))
+      expect(mockReadFresh).not.toHaveBeenCalledWith('pin')
+      expect(screen.queryByRole('textbox')).toBeNull()
+      expect($goalDialogDrafts.get()[key]?.edit?.text).toBe('Visit only')
+      act(() => requestSessionResume('incoming', owner))
+      expect(saveButton().disabled).toBe(true)
+      view.rerender(<Chat runtime="visit" />)
+      await waitFor(() => expect(saveButton().disabled).toBe(false))
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Visit only')
+      expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+      $resumeVisit.set({ expiredSequence: 0 })
+      $sessionResumeRequest.set(null)
+      window.history.replaceState(null, '', previous)
+    }
+  })
+
+  it('abandons a pending Save if the owner loses its action runtime during validation', async () => {
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ [SID]: mockEntry() })
+    const view = render(stackAt(SID))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Draft' } })
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    let resolve!: (snapshot: SessionControlSnapshot) => void
+    mockReadFresh.mockReturnValueOnce(new Promise<SessionControlSnapshot>(done => (resolve = done)))
+    fireEvent.click(saveButton())
+    view.rerender(stackAt(null))
+    await act(async () => resolve(sampleSnapshot()))
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Draft')
+  })
 
   it('keeps the same focused goal editor open and editable while the runtime is gone, then saves on demand', async () => {
     const title = 'Ship the release'

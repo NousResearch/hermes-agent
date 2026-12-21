@@ -1,6 +1,6 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type FormEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { sessionOwnerKey, useAmbientOwnerConnectionId } from '@/app/chat/sidebar/simplified-session-identity'
@@ -93,8 +93,8 @@ export function useGoalDialogOwner(
   // The chat's routed owner (a pop-out visit's explicit profile, not the window pin) when the route
   // names one; else the surface's scope, else the window's own machine and profile.
   const [routeConnection, routeProfile] = ownerRouteKey ? (JSON.parse(ownerRouteKey) as [string, string]) : []
-  const connectionId = scope.connectionId ?? routeConnection ?? null
-  const profile = scope.profile ?? routeProfile ?? activeProfile
+  const connectionId = routeConnection ?? scope.connectionId ?? null
+  const profile = routeProfile ?? scope.profile ?? activeProfile
   const ownerScope = sessionOwnerKey({ connection_id: connectionId ?? undefined, id: '', profile }, '')
 
   const resolved = useStoreSelector($sessions, sessions =>
@@ -161,9 +161,15 @@ function useOwnedDrafts(owner: GoalDialogOwner): { drafts?: GoalDialogDrafts; pr
   return { drafts: own ?? carried, presenting: holder === host || (!holder && heldBefore) }
 }
 
+/** A new binding even on a warm reconnect with the same ids. */
+interface GoalBinding {
+  ownerKey: string
+  runtimeId: string
+}
+
 /** What the owner said when this host last read it, fresh, over the live link. */
 interface OwnerRead {
-  runtimeId: string
+  binding: GoalBinding
   goal: null | SessionControlGoal
   failed: boolean
 }
@@ -178,30 +184,27 @@ const OWNER_READ_RETRIES = 3
  * own, whenever the shared entry applies a NEW snapshot (a successful refresh elsewhere: still only
  * a trigger, the answer comes from a fresh read), and on demand.
  */
-function useFreshOwnerRead(linkOpen: boolean, runtimeId: null | string, active: boolean, revision?: string) {
+function useFreshOwnerRead(epoch: GoalBinding | null, revision?: string) {
   const [read, setRead] = useState<null | OwnerRead>(null)
-  const epoch = `${active}|${linkOpen}|${runtimeId ?? ''}`
   const [retry, setRetry] = useState({ epoch, manual: 0, n: 0 })
   const attempt = retry.epoch === epoch ? retry : { epoch, manual: 0, n: 0 }
 
-  useEffect(() => setRead(null), [epoch])
-
   useEffect(() => {
-    if (!linkOpen || !runtimeId || !active) {
+    if (!epoch) {
       return
     }
 
     let live = true
     let timer: ReturnType<typeof setTimeout> | undefined
 
-    readFreshSessionControl(runtimeId).then(
-      snapshot => live && setRead({ failed: false, goal: snapshot.goal ?? null, runtimeId }),
+    readFreshSessionControl(epoch.runtimeId).then(
+      snapshot => live && setRead({ binding: epoch, failed: false, goal: snapshot.goal ?? null }),
       () => {
         if (!live) {
           return
         }
 
-        setRead({ failed: true, goal: null, runtimeId })
+        setRead({ binding: epoch, failed: true, goal: null })
 
         if (attempt.n < OWNER_READ_RETRIES) {
           timer = setTimeout(() => setRetry({ ...attempt, n: attempt.n + 1 }), 1000 * 2 ** attempt.n)
@@ -215,9 +218,12 @@ function useFreshOwnerRead(linkOpen: boolean, runtimeId: null | string, active: 
     }
     // `attempt` is fully named by epoch, n and manual.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, linkOpen, runtimeId, attempt.n, attempt.manual, revision])
+  }, [epoch, attempt.n, attempt.manual, revision])
 
-  return { read, retry: () => setRetry({ epoch, manual: attempt.manual + 1, n: 0 }) }
+  return {
+    read: read?.binding === epoch ? read : null,
+    retry: () => setRetry({ epoch, manual: attempt.manual + 1, n: 0 })
+  }
 }
 
 /** A goal is the round a dialog was opened against: same text AND same creation (a same-text
@@ -248,7 +254,7 @@ function saveBlocker({ linkOpen, live, read, runtimeId }: Readiness, round: Goal
     return ctrl.goalChangedReopen
   }
 
-  if (!read || read.failed || read.runtimeId !== runtimeId) {
+  if (!read || read.failed) {
     return paused
   }
 
@@ -325,25 +331,25 @@ function guardLadder(c: Commit): { args: SessionControlActionArgs; drops?: Guard
  * and the next weaker form sent, once each. Finishing removes exactly this draft, and only while it
  * still holds the submitted text: typing after Save (in another pane, after a handoff) is kept.
  */
-async function commitGoalDialog(runtimeId: string, owner: () => null | string, ownerAtClick: null | string, c: Commit) {
-  const validate = async () => {
+async function commitGoalDialog(runtimeId: string, stillBound: () => boolean, c: Commit) {
+  const [first, ...weaker] = guardLadder(c)
+  let args = first.args
+
+  for (;;) {
+    if (!stillBound()) {
+      throw new Error('This dialog changed while saving. Review it and save again.')
+    }
+
     const snapshot = await readFreshSessionControl(runtimeId)
     const draft = goalDialogDraftById(c.slot, c.draftId)
 
-    if (owner() !== ownerAtClick || draft?.text.trim() !== c.text) {
+    if (!stillBound() || draft?.text.trim() !== c.text) {
       throw new Error('This dialog changed while saving. Review it and save again.')
     }
 
     if (!isSameGoalRound(snapshot.goal, c.round)) {
       throw new Error('Goal changed. Reopen the editor to see the current goal.')
     }
-  }
-
-  const [first, ...weaker] = guardLadder(c)
-  let args = first.args
-
-  for (;;) {
-    await validate()
 
     try {
       await runSessionControlAction(runtimeId, c.action, args)
@@ -373,19 +379,25 @@ async function commitGoalDialog(runtimeId: string, owner: () => null | string, o
 export function GoalDialogsHost({ ownerRouteKey, runtimeId, storedSessionId }: GoalDialogsHostProps) {
   const { t } = useI18n()
   const owner = useGoalDialogOwner(storedSessionId, runtimeId, ownerRouteKey)
-  const ownerRef = useRef(owner.ownerKey)
-  ownerRef.current = owner.ownerKey
   const { ownerKey } = owner
   const ctrl = t.statusStack.control
   const { drafts, presenting } = useOwnedDrafts(owner)
   const entry = useSessionValue($sessionControlBySession, runtimeId)
   const linkOpen = useMachineLinkOpen(owner.connectionId)
-  const { read, retry } = useFreshOwnerRead(
-    linkOpen,
-    runtimeId,
-    presenting && Boolean(drafts),
-    entry?.snapshot?.revision
+  const active = presenting && Boolean(drafts) && linkOpen
+  const binding = useMemo(
+    () => (active && ownerKey && runtimeId ? { ownerKey, runtimeId } : null),
+    [active, ownerKey, runtimeId]
   )
+  const current = useRef(binding)
+  useLayoutEffect(() => {
+    current.current = binding
+
+    return () => {
+      current.current = null
+    }
+  }, [binding])
+  const { read, retry } = useFreshOwnerRead(binding, entry?.snapshot?.revision)
   const pending = Boolean(entry?.pendingAction)
   const edit = drafts?.edit
   const criterion = drafts?.criterion
@@ -409,7 +421,7 @@ export function GoalDialogsHost({ ownerRouteKey, runtimeId, storedSessionId }: G
 
   const save =
     (slot: GoalDialogSlot, action: Commit['action'], draft: { id: string; round: GoalRound }) => (text: string) =>
-      commitGoalDialog(runtimeId ?? '', () => ownerRef.current, ownerKey, {
+      commitGoalDialog(runtimeId ?? '', () => binding !== null && current.current === binding, {
         action,
         draftId: draft.id,
         raw: goalDialogDraftById(slot, draft.id)?.text ?? text,

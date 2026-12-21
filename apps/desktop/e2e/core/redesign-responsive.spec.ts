@@ -211,8 +211,8 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     await expectFaintWing(page, settings.locator('[data-glass-raised]').first(), false)
     await go('/settings?tab=config:appearance')
     await page.getByRole('button', { name: 'Switch language', exact: true }).tap()
-    await page.getByRole('combobox').fill('العربية')
-    await page.getByRole('combobox').press('Enter')
+    await page.locator('[data-slot="command-input"]').fill('العربية')
+    await page.locator('[data-slot="command-input"]').press('Enter')
     await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
     await expect
       .poll(async () => {
@@ -226,8 +226,8 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     await expect(composer(page)).toBeVisible()
     await go('/settings?tab=config:appearance')
     await page.getByRole('button', { name: 'تغيير اللغة', exact: true }).tap()
-    await page.getByRole('combobox').fill('English')
-    await page.getByRole('combobox').press('Enter')
+    await page.locator('[data-slot="command-input"]').fill('English')
+    await page.locator('[data-slot="command-input"]').press('Enter')
     await expect(page.locator('html')).toHaveAttribute('dir', 'ltr')
     await go('/')
 

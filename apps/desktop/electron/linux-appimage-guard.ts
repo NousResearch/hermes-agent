@@ -30,7 +30,7 @@ import {
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 import { compareBundleVersions } from './mac-applications-guard'
-import { ownAppImage } from './relaunch-target'
+import { markPendingAppImageRollbackRequested, ownAppImage } from './relaunch-target'
 import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
 import {
   formatStateCompatBlockDetail,
@@ -631,7 +631,10 @@ async function finalizeLinuxUpgradeAfterSwap(
 }
 
 async function verifyLinuxStateCompat(
-  deps: Pick<LinuxAppImageGuardDeps, 'appName' | 'dialog' | 'checkStateCompat' | 'log'>,
+  deps: Pick<
+    LinuxAppImageGuardDeps,
+    'appName' | 'dialog' | 'checkStateCompat' | 'execPath' | 'env' | 'platform' | 'log'
+  >,
   payloadRoot?: string | null
 ): Promise<LinuxAppImageGuardResult | null> {
   let result: StateCompatCheckResult
@@ -651,6 +654,7 @@ async function verifyLinuxStateCompat(
   }
 
   deps.log(`[install] Linux AppImage activation blocked (${result.stopClass}): ${result.reason}`)
+  markPendingAppImageRollbackRequested(deps.execPath, deps.env ?? process.env, deps.platform ?? process.platform)
 
   try {
     await deps.dialog.showMessageBox({

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import logging
 import re
+import shlex
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 from urllib.parse import urlparse
 
 from hermes_cli.mcp_config import validate_mcp_server_entry
@@ -30,7 +31,7 @@ _ENV_KEY_RE = re.compile(ENV_KEY_PATTERN)
 _MCP_INSTALL_FIELDS = frozenset({"url", "command", "args", "cwd", "headers", "env", "env_keys", "auth"})
 _TARGET_FIELDS = frozenset({"name", "mcp", "alias", "to"}) | _MCP_INSTALL_FIELDS
 
-_VAR_REF_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SECRET_HEADER_RE = re.compile(
     r"^(?:(?:proxy-)?authorization|cookie|x-api-key|api-key|x-auth-token)$|token|secret|key|auth",
     re.IGNORECASE,
@@ -219,16 +220,41 @@ def parse_status_filter(args: Mapping[str, Any]) -> tuple[StatusFilter, Optional
     return StatusFilter(kind=kind, state=state, query=query), None
 
 
+def env_var_refs(values: Iterable[str]) -> list[str]:
+    """The ``${VAR}`` names referenced by *values*, first-seen order, each once."""
+    return list(dict.fromkeys(m.group(1) for v in values for m in _VAR_REF_RE.finditer(v)))
+
+
+def _is_mcp_remote_segment(segment: str) -> bool:
+    return segment.lower().split("@", 1)[0] == "mcp-remote"
+
+
 def _is_mcp_remote_token(token: str) -> bool:
-    base = token.strip().rsplit("/", 1)[-1].lower()
-    pkg = base.split("@", 1)[0] if not base.startswith("@") else base
-    return pkg == "mcp-remote" or pkg.endswith("/mcp-remote") or base.startswith("mcp-remote@")
+    """True when one argv token names mcp-remote: the bare package (``mcp-remote@1``), a bin path, a
+    ``github:owner/mcp-remote`` spec, or a script inside the package (``node_modules/mcp-remote/...``)."""
+    token = token.strip()
+    if token.startswith(("http://", "https://")):
+        return _is_mcp_remote_segment(token.rstrip("/").rsplit("/", 1)[-1])
+    return any(_is_mcp_remote_segment(seg) for seg in re.split(r"[/\\]", token))
+
+
+def _launch_tokens(command: str, args: tuple[str, ...]) -> list[str]:
+    """argv plus the words of any inline shell script (``sh -c 'npx -y mcp-remote URL'``)."""
+    tokens = [command, *args]
+    for arg in args:
+        if any(ch.isspace() for ch in arg):
+            try:
+                tokens.extend(shlex.split(arg))
+            except ValueError:
+                tokens.extend(arg.split())
+    return tokens
 
 
 def _check_mcp_remote(command: str, args: tuple[str, ...]) -> Optional[str]:
-    if not (_is_mcp_remote_token(command) or any(_is_mcp_remote_token(a) for a in args)):
+    tokens = _launch_tokens(command, args)
+    if not any(_is_mcp_remote_token(t) for t in tokens):
         return None
-    url_hint = next((a for a in args if a.startswith(("http://", "https://"))), None)
+    url_hint = next((t for t in tokens if t.startswith(("http://", "https://"))), None)
     direct = f'Pass "url": "{url_hint}" directly instead.' if url_hint else 'Pass "url": "<server-url>" directly instead.'
     return (
         "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over "

@@ -102,7 +102,18 @@ describe('inline preview file source', () => {
       cleanup()
     }
 
-    expect(readFileText.mock.calls.map(([path]) => path)).toEqual(['/work/card.html', '/work/sub/card.html'])
+    expect(readFileText.mock.calls).toEqual([
+      ['/work/card.html', { automatic: true }],
+      ['/work/sub/card.html', { automatic: true }]
+    ])
+  })
+
+  it('leaves a share-backed workspace document for an explicit open', async () => {
+    $currentCwd.set('//nas/share')
+    const container = await settle('card.html')
+
+    expect(readFileText).not.toHaveBeenCalled()
+    expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
   })
 
   it('never reads or frames a file outside the session workspace', async () => {

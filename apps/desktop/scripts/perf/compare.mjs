@@ -58,14 +58,20 @@ const TIMING_FLOORS_MS = {
 // 45 ms from 100 ms up [41.5 reveal_max_ms, 31 transcript_longtask_ms].
 const timingFloorMs = (metric, base) => TIMING_FLOORS_MS[metric] ?? (base >= 100 ? 45 : 12)
 
-// Whether `to` is more than `pct` percent past `from`, in integer-safe form (100 * 1.15 is
-// 114.99999999999999 in floating point, which would make an exact +15% read as over it).
+// Reports round metrics to tenths of a ms; comparing in integer tenths prevents
+// IEEE-754 drift (e.g. 16.1 - 9.1 === 7.000000000000002) from crossing an exact
+// floor or percentage boundary.
+const toTenths = n => Math.round(n * 10)
 const pastPct = (from, to, pct) => Math.abs(to - from) * 100 > Math.abs(from) * pct
 
 // Each class: [relative %, absolute floor] to regress, [relative %] to improve.
 function judge(base, head, regressPct, improvePct, floor) {
-  if (head - base > floor && pastPct(base, head, regressPct)) return 'REGRESSED'
-  if (base - head > floor && pastPct(base, head, improvePct)) return 'improved'
+  const b = toTenths(base)
+  const h = toTenths(head)
+  const f = toTenths(floor)
+
+  if (h - b > f && pastPct(b, h, regressPct)) return 'REGRESSED'
+  if (b - h > f && pastPct(b, h, improvePct)) return 'improved'
 
   return 'ok'
 }

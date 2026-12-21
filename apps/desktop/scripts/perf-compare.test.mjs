@@ -340,4 +340,13 @@ describe('desktop perf same-VM comparator', () => {
       scroll_renders: 'REGRESSED'
     })
   })
+
+  it('keeps an exact floating-point floor boundary ok in both directions (9.1 -> 16.1 vs 16.2)', () => {
+    const run = value => ({ results: [{ metrics: { keystroke_p95_ms: value }, name: 'keystroke' }] })
+
+    expect(compareRuns(run(9.1), run(16.1)).scenarios[0].rows[0].status).toBe('ok')
+    expect(compareRuns(run(9.1), run(16.2)).scenarios[0].rows[0].status).toBe('REGRESSED')
+    expect(compareRuns(run(16.1), run(9.1)).scenarios[0].rows[0].status).toBe('ok')
+    expect(compareRuns(run(16.2), run(9.1)).scenarios[0].rows[0].status).toBe('improved')
+  })
 })

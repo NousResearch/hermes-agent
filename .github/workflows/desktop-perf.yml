@@ -60,8 +60,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-perf-${{ inputs.commit != '' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ inputs.commit == '' }}
+  group: desktop-perf-${{ inputs.commit != '' && github.run_id || inputs.head_ref || github.ref }}
+  cancel-in-progress: ${{ inputs.commit == '' && inputs.head_ref == '' }}
 
 jobs:
   perf:

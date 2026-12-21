@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextvars
 import dataclasses
 import json
+import logging
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
@@ -31,6 +32,8 @@ from tools.connectors.reads import connector_read
 __all__ = ["CONNECTOR_READ_SCHEMA", "TOOLSET", "collecting_reads", "handle_connector_read"]
 
 TOOLSET = "awareness_reads"
+
+logger = logging.getLogger(__name__)
 
 CONNECTOR_READ_SCHEMA = {
     "name": "connector_read",
@@ -119,6 +122,7 @@ def _requested(request: ReadRequest) -> list[WatchAccount]:
     try:
         accounts = watched_accounts()
     except Exception:  # best effort on an error path: the read is already failing
+        logger.warning("connector_read: could not list watched accounts for a failed read", exc_info=True)
         return []
     if request.mcp:
         return [a for a in accounts if a.mcp_server == request.app]

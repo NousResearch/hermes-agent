@@ -25,7 +25,7 @@ export interface TaskkillFailure {
 
 export interface CloseStopKillDeps {
   /** Existing tree-kill (taskkill /PID n /T /F). Must not be widened by this module. */
-  killTree: (pid: number) => void
+  killTree: (pid: number) => void | Promise<void>
   /** True while `pid` is still in the process table. */
   isPidAlive: (pid: number) => boolean
   clearLock: (path: string) => void
@@ -63,22 +63,23 @@ function lockIsHeld(lock: RuntimeLock, alive: (pid: number) => boolean): boolean
  * Tree-kill the owned PIDs, inventory what is still alive, and clear locks
  * that no live holder owns. Does not signal any PID that was not passed in.
  */
-export function finishWindowsCloseStop(
+export async function finishWindowsCloseStop(
   ownedPids: number[],
-  locks: RuntimeLock[],
+  collectLocks: () => Promise<RuntimeLock[]>,
   deps: CloseStopKillDeps
-): CloseStopKillResult {
+): Promise<CloseStopKillResult> {
   const pids = ownedPids.filter(pid => Number.isInteger(pid) && pid > 0)
   const taskkillFailures: TaskkillFailure[] = []
 
   for (const pid of pids) {
     try {
-      deps.killTree(pid)
+      await deps.killTree(pid)
     } catch (error) {
       taskkillFailures.push({ pid, error: errorText(error) })
     }
   }
 
+  const locks = await collectLocks()
   const remainingPids = pids.filter(pid => deps.isPidAlive(pid))
   const alive = new Set(remainingPids)
   const clearedLocks: string[] = []

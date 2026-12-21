@@ -5,12 +5,12 @@ import { test } from 'vitest'
 import { finishWindowsCloseStop, type RuntimeLock } from './close-stop-kill'
 
 function killThatThrows(message: string) {
-  return () => {
+  return async () => {
     throw new Error(message)
   }
 }
 
-test('close/stop surfaces a taskkill failure and does not clear a lock a live holder still owns', () => {
+test('close/stop surfaces a taskkill failure and does not clear a lock a live holder still owns', async () => {
   const killed: number[] = []
   const cleared: string[] = []
 
@@ -19,7 +19,7 @@ test('close/stop surfaces a taskkill failure and does not clear a lock a live ho
     { path: 'C:\\Users\\me\\.hermes\\profiles\\other\\gateway.lock', holderPids: [], held: false }
   ]
 
-  const result = finishWindowsCloseStop([4242], locks, {
+  const result = await finishWindowsCloseStop([4242], async () => locks, {
     killTree: pid => {
       killed.push(pid)
       throw new Error('Access is denied')
@@ -40,14 +40,14 @@ test('close/stop surfaces a taskkill failure and does not clear a lock a live ho
   assert.deepEqual(result.retainedLocks, ['C:\\Users\\me\\.hermes\\gateway.lock'])
 })
 
-test('close/stop inventories owned PIDs after the tree kill and clears only unheld locks', () => {
+test('close/stop inventories owned PIDs after the tree kill and clears only unheld locks', async () => {
   const killed: number[] = []
   const cleared: string[] = []
   const alive = new Set([9001])
 
-  const result = finishWindowsCloseStop(
+  const result = await finishWindowsCloseStop(
     [4242, 9001],
-    [
+    async () => [
       { path: 'gone.lock', holderPids: [4242] },
       { path: 'still-held.lock', holderPids: [9001] },
       { path: 'foreign-held.lock', holderPids: [7777], held: true },
@@ -73,12 +73,12 @@ test('close/stop inventories owned PIDs after the tree kill and clears only unhe
   assert.deepEqual(result.retainedLocks.sort(), ['foreign-held.lock', 'still-held.lock'].sort())
 })
 
-test('a lock whose delete fails is kept and reported, and the remaining locks still clear', () => {
+test('a lock whose delete fails is kept and reported, and the remaining locks still clear', async () => {
   const cleared: string[] = []
 
-  const result = finishWindowsCloseStop(
+  const result = await finishWindowsCloseStop(
     [],
-    [
+    async () => [
       { path: 'open.lock', holderPids: [] },
       { path: 'stale.lock', holderPids: [] }
     ],
@@ -103,8 +103,8 @@ test('a lock whose delete fails is kept and reported, and the remaining locks st
   assert.equal(result.liveFailure, false)
 })
 
-test('a taskkill error is not discarded when the owned PID is already gone', () => {
-  const result = finishWindowsCloseStop([4242], [{ path: 'stale.lock', holderPids: [4242] }], {
+test('a taskkill error is not discarded when the owned PID is already gone', async () => {
+  const result = await finishWindowsCloseStop([4242], async () => [{ path: 'stale.lock', holderPids: [4242] }], {
     killTree: killThatThrows('The process "4242" not found'),
     isPidAlive: () => false,
     clearLock: () => {}

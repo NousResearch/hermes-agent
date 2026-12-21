@@ -1,5 +1,6 @@
-import { execSync } from 'node:child_process'
 import fs from 'node:fs'
+
+import { execText } from './backend-claim'
 
 /**
  * The Hermes runtime executable, matched as a whole argv TOKEN's basename — never an
@@ -15,9 +16,7 @@ const HERMES_RUNTIME_BASENAME = /^hermes(?:-agent|-acp)?(?:\.exe|\.cmd)?$/i
 /** Tokenize a raw command line: `/proc/<pid>/cmdline` is NUL-separated, `ps -o args=`
  *  is whitespace-separated. Either way, split on both so one matcher serves both. */
 function commandLineTokens(raw: string): string[] {
-  return raw
-    .split(/[\0\s]+/)
-    .filter(token => token.length > 0)
+  return raw.split(/[\0\s]+/).filter(token => token.length > 0)
 }
 
 /** The basename of an argv token, `/`- and `\`-separated. */
@@ -75,7 +74,7 @@ export function commandLineIsHermesRuntime(raw: string): boolean {
 // True when the given pid belongs to a running Hermes process, identified by a whole
 // argv token (not a substring), avoiding false positives from stale gateway.pid files
 // whose PID was recycled by the OS to an unrelated process.
-export function isHermesProcess(pid: number): boolean {
+export async function isHermesProcess(pid: number): Promise<boolean> {
   try {
     process.kill(pid, 0) // signal 0 = existence check, no signal sent
   } catch {
@@ -84,7 +83,7 @@ export function isHermesProcess(pid: number): boolean {
 
   // On macOS / Linux, check the command line to avoid PID recycling false positives.
   try {
-    const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8')
+    const cmdline = await fs.promises.readFile(`/proc/${pid}/cmdline`, 'utf8')
 
     return commandLineIsHermesRuntime(cmdline)
   } catch {
@@ -92,7 +91,7 @@ export function isHermesProcess(pid: number): boolean {
     // the full command line, not just the process name.  -o comm= would return
     // "python3" for any Python process, creating false positives.
     try {
-      const out = execSync(`ps -p ${pid} -o args=`, { encoding: 'utf8', timeout: 2000 })
+      const out = await execText('ps', ['-p', String(pid), '-o', 'args='], { timeout: 2000 })
 
       return commandLineIsHermesRuntime(out)
     } catch {

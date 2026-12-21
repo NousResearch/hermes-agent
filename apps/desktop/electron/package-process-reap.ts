@@ -37,7 +37,7 @@ export interface ReapPackageRootedProcessesDeps {
    */
   installRoots: ReadonlyArray<string | null | undefined>
   /** Snapshot of running processes. Real: enumerate with readable image paths. */
-  listProcesses: () => RunningProcess[]
+  listProcesses: () => RunningProcess[] | Promise<RunningProcess[]>
   /** Force-kill one pid. Real: process.kill(pid, 'SIGKILL') / taskkill /F. */
   killProcess: (pid: number) => void
   /** Our own pid, never reaped — we are rooted in the package too. */
@@ -87,15 +87,19 @@ function isSharedRuntime(imagePath: string): boolean {
  * Bounded and best effort: this runs on the quit path, so it takes a hard
  * timeout and returns an empty list rather than delaying shutdown.
  */
-export function listWindowsProcesses(
-  execFile: (file: string, args: string[], options: { timeout: number; windowsHide: boolean }) => string
-): RunningProcess[] {
+export async function listWindowsProcesses(
+  execFile: (
+    file: string,
+    args: string[],
+    options: { timeout: number; windowsHide: boolean }
+  ) => string | Promise<string>
+): Promise<RunningProcess[]> {
   const script =
     '$ErrorActionPreference = "SilentlyContinue"; ' +
     'Get-CimInstance Win32_Process | ForEach-Object { ' +
     '"{0}|{1}|{2}|{3}" -f $_.ProcessId, $_.ParentProcessId, $_.ExecutablePath, $_.CommandLine }'
 
-  const stdout = execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+  const stdout = await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     timeout: 10_000,
     windowsHide: true
   })
@@ -235,7 +239,7 @@ export function protectedRuntimePids(running: RunningProcess[]): Set<number> {
  * left alone — the cost of missing one pinner is the bug we already have,
  * while killing a process we could not identify is unbounded damage.
  */
-export function reapPackageRootedProcesses(deps: ReapPackageRootedProcessesDeps): ReapOutcome {
+export async function reapPackageRootedProcesses(deps: ReapPackageRootedProcessesDeps): Promise<ReapOutcome> {
   const isWindows = deps.isWindows ?? process.platform === 'win32'
   const log = deps.log ?? ((): void => undefined)
   const roots = (deps.installRoots ?? []).filter((root): root is string => Boolean(root))
@@ -248,7 +252,7 @@ export function reapPackageRootedProcesses(deps: ReapPackageRootedProcessesDeps)
   let running: RunningProcess[]
 
   try {
-    running = deps.listProcesses()
+    running = await deps.listProcesses()
   } catch (err) {
     log(`[package-reap] process enumeration failed: ${(err as Error).message}`)
 

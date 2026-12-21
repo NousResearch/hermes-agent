@@ -21,6 +21,8 @@ import path from 'node:path'
 // Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
 import { rebaseWrite } from '../../shared/src/ui-preferences-merge'
 
+import { replaceAtomically } from './settings-io'
+
 export const UI_PREFERENCES_FILE = 'ui-preferences.json'
 const KEY_PREFIXES = ['hermes.desktop.', 'hermes-desktop-', 'hermes-onboarding-']
 const MAX_KEY_CHARS = 256
@@ -73,21 +75,27 @@ interface StoreRead {
   snapshot: UiPreferencesSnapshot
 }
 
-function readStore(file: string): StoreRead {
-  let raw: string
-
-  try {
-    raw = fs.readFileSync(file, 'utf8')
-  } catch (error) {
-    // Only a missing file is no store. EACCES, EBUSY, EMFILE… say nothing about
-    // the content, and a write merging over them would drop every key.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { corrupt: false, snapshot: { exists: false, revision: 0, values: {} } }
-    }
-
-    throw new Error(`preferences store is unreadable: ${(error as Error).message}`)
+function unreadableStore(error: unknown): StoreRead {
+  // Only a missing file is no store. EACCES, EBUSY, EMFILE… say nothing about
+  // the content, and a write merging over them would drop every key.
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+    return { corrupt: false, snapshot: { exists: false, revision: 0, values: {} } }
   }
 
+  throw new Error(`preferences store is unreadable: ${(error as Error).message}`)
+}
+
+async function readStore(file: string): Promise<StoreRead> {
+  let raw: string
+  try {
+    raw = await fs.promises.readFile(file, 'utf8')
+  } catch (error) {
+    return unreadableStore(error)
+  }
+  return parseStore(raw)
+}
+
+function parseStore(raw: string): StoreRead {
   let doc: unknown = null
 
   try {
@@ -116,7 +124,11 @@ function readStore(file: string): StoreRead {
 /** Synchronous so the preload can hand the first paint a hydrated snapshot.
  *  Throws when the file exists but cannot be read. */
 export function readUiPreferences(file: string): UiPreferencesSnapshot {
-  return readStore(file).snapshot
+  try {
+    return parseStore(fs.readFileSync(file, 'utf8')).snapshot
+  } catch (error) {
+    return unreadableStore(error).snapshot
+  }
 }
 
 /** The store, or null when it cannot be read right now. For the paths that must
@@ -270,19 +282,6 @@ async function withStoreLock<T>(file: string, run: (stillOurs: () => Promise<boo
   }
 }
 
-async function replaceAtomically(file: string, body: string): Promise<void> {
-  const temp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
-
-  try {
-    await fs.promises.writeFile(temp, body, { encoding: 'utf8', mode: 0o600 })
-    await fs.promises.rename(temp, file)
-  } catch (error) {
-    await fs.promises.rm(temp, { force: true }).catch(() => undefined)
-
-    throw error
-  }
-}
-
 // In-process writes queue behind each other; the directory lock covers other processes.
 let writeChain: Promise<unknown> = Promise.resolve()
 
@@ -291,7 +290,7 @@ export function writeUiPreferences(file: string, write: UiPreferencesWrite): Pro
     await fs.promises.mkdir(path.dirname(file), { recursive: true })
 
     return withStoreLock(file, async stillOurs => {
-      const { corrupt, snapshot: current } = readStore(file)
+      const { corrupt, snapshot: current } = await readStore(file)
       const values = mergeValues(current.values, write)
 
       const entries = Object.entries(values)
@@ -356,6 +355,7 @@ export function registerUiPreferencesIpc({ ipcMain, hermesHome, broadcast }: UiP
   const stamp = (snapshot: null | UiPreferencesSnapshot) =>
     snapshot ? `${snapshot.generation ?? ''}:${snapshot.revision}:${snapshot.exists}` : null
 
+  let generation = 0
   let last = stamp(tryReadUiPreferences(file))
 
   const publish = (snapshot: null | UiPreferencesSnapshot) => {
@@ -370,18 +370,29 @@ export function registerUiPreferencesIpc({ ipcMain, hermesHome, broadcast }: UiP
   ipcMain.on('hermes:ui-preferences:snapshot', event => {
     event.returnValue = tryReadUiPreferences(file)
   })
-  ipcMain.handle('hermes:ui-preferences:read', () => readUiPreferences(file))
+  ipcMain.handle('hermes:ui-preferences:read', async () => (await readStore(file)).snapshot)
   ipcMain.handle('hermes:ui-preferences:write', async (_event, payload) => {
     const snapshot = await writeUiPreferences(file, parseUiPreferencesWrite(payload))
 
+    generation++
     publish(snapshot)
 
     return snapshot
   })
 
-  const onStat = () => publish(tryReadUiPreferences(file))
+  // Discard a read overtaken by a newer tick, local write or teardown.
+  const onStat = async () => {
+    const tick = ++generation
+    const result = await readStore(file).catch(() => null)
+    if (tick === generation && result) {
+      publish(result.snapshot)
+    }
+  }
 
   fs.watchFile(file, { interval: WATCH_INTERVAL_MS, persistent: false }, onStat)
 
-  return () => fs.unwatchFile(file, onStat)
+  return () => {
+    generation++
+    fs.unwatchFile(file, onStat)
+  }
 }

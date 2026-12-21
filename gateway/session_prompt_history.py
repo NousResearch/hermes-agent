@@ -9,7 +9,9 @@ A prompt with a credential shape is the exception: it is neither served nor adde
 import asyncio
 import os
 import stat
+from collections.abc import Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 from persistence.core.errors import AuthorityRefusal
 
@@ -41,10 +43,51 @@ def _carries_credential(text: str) -> bool:
     return redact_credential_shapes(text, force=True, redact_url_credentials=True, keep_phone_numbers=True) != text
 
 
+def _reverse_lines(stream: BinaryIO) -> Iterator[bytes]:
+    """Read from EOF in blocks. Reassemble a split line before decoding its UTF-8."""
+    end = stream.seek(0, os.SEEK_END)
+    fragments: list[bytes] = []
+    terminator = b''
+    while end:
+        start = max(0, end - 8192)
+        stream.seek(start)
+        lines = stream.read(end - start).split(b'\n')
+        end = start
+        fragments.append(lines.pop())
+        if lines:
+            yield b''.join(reversed(fragments)) + terminator
+            terminator = b'\n'
+            fragments = [lines[0]]
+            for line in reversed(lines[1:]):
+                yield line + terminator
+    if fragments:
+        yield b''.join(reversed(fragments)) + terminator
+
+
+def _newest_first(path: Path) -> Iterator[str]:
+    """FileHistory materializes the entire file even for next(). Its records are
+    runs of '+' lines separated by comments or blanks. Match its final character
+    removal even for an interrupted write without a trailing newline.
+    """
+    try:
+        stream = open(path, 'rb')
+    except FileNotFoundError:
+        return
+    with stream:
+        lines: list[str] = []
+        for line in _reverse_lines(stream):
+            if line.startswith(b'+'):
+                lines.append(line[1:].decode('utf-8', errors='replace'))
+            elif lines:
+                yield ''.join(reversed(lines))[:-1]
+                lines.clear()
+        if lines:
+            yield ''.join(reversed(lines))[:-1]
+
+
 def _read(path: Path) -> list[str]:
-    from prompt_toolkit.history import FileHistory
     seen, entries = set(), []
-    for text in FileHistory(str(path)).load_history_strings():  # newest first
+    for text in _newest_first(path):
         text = text.strip()
         if not text or len(text) > _MAX_ENTRY_CHARS or text in seen or _carries_credential(text):
             continue
@@ -74,7 +117,7 @@ def _append(path: Path, text: str) -> bool:
     _ensure_owner_only(path)  # before the repeat check: a repeated prompt still tightens an older 0644 file
     history = FileHistory(str(path))
     # The CLI never stores the same prompt twice in a row; neither does Desktop.
-    if next(iter(history.load_history_strings()), None) != text:
+    if next(_newest_first(path), None) != text:
         history.store_string(text)
     return True
 

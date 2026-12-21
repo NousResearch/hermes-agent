@@ -69,12 +69,14 @@ function makeChild(overrides: Partial<{ pid: number | null; killed: boolean }> =
   }
 }
 
-test('stopBackendChild tree-kills on Windows when the child has a pid', () => {
+test('stopBackendChild tree-kills on Windows when the child has a pid', async () => {
   const { child, calls } = makeChild({ pid: 4242 })
   const treeKillCalls: number[] = []
 
-  stopBackendChild(child, {
-    forceKillProcessTree: (pid: number) => treeKillCalls.push(pid),
+  await stopBackendChild(child, {
+    forceKillProcessTree: (pid: number) => {
+      treeKillCalls.push(pid)
+    },
     isWindows: true
   })
 
@@ -82,13 +84,15 @@ test('stopBackendChild tree-kills on Windows when the child has a pid', () => {
   assert.deepEqual(calls, [], 'SIGTERM must not be sent when the Windows tree-kill path is taken')
 })
 
-test('stopBackendChild group-SIGTERMs on POSIX (negative pgid) when the child has a pid', () => {
+test('stopBackendChild group-SIGTERMs on POSIX (negative pgid) when the child has a pid', async () => {
   const { child, calls } = makeChild({ pid: 4242 })
   const treeKillCalls: number[] = []
   const groupKills: Array<[number, string]> = []
 
-  stopBackendChild(child, {
-    forceKillProcessTree: (pid: number) => treeKillCalls.push(pid),
+  await stopBackendChild(child, {
+    forceKillProcessTree: (pid: number) => {
+      treeKillCalls.push(pid)
+    },
     isWindows: false,
     killGroup: (pgid, signal) => groupKills.push([pgid, signal])
   })
@@ -98,10 +102,10 @@ test('stopBackendChild group-SIGTERMs on POSIX (negative pgid) when the child ha
   assert.deepEqual(treeKillCalls, [], 'tree-kill must not run off Windows')
 })
 
-test('stopBackendChild falls back to direct SIGTERM on POSIX when the group send throws', () => {
+test('stopBackendChild falls back to direct SIGTERM on POSIX when the group send throws', async () => {
   const { child, calls } = makeChild({ pid: 4242 })
 
-  stopBackendChild(child, {
+  await stopBackendChild(child, {
     forceKillProcessTree: () => {},
     isWindows: false,
     killGroup: () => {
@@ -112,12 +116,14 @@ test('stopBackendChild falls back to direct SIGTERM on POSIX when the group send
   assert.deepEqual(calls, ['SIGTERM'], 'must fall back to signalling the direct child')
 })
 
-test('stopBackendChild falls back to SIGTERM on Windows when the pid is not an integer', () => {
+test('stopBackendChild falls back to SIGTERM on Windows when the pid is not an integer', async () => {
   const { child, calls } = makeChild({ pid: null })
   const treeKillCalls: number[] = []
 
-  stopBackendChild(child, {
-    forceKillProcessTree: (pid: number) => treeKillCalls.push(pid),
+  await stopBackendChild(child, {
+    forceKillProcessTree: (pid: number) => {
+      treeKillCalls.push(pid)
+    },
     isWindows: true
   })
 
@@ -125,12 +131,14 @@ test('stopBackendChild falls back to SIGTERM on Windows when the pid is not an i
   assert.deepEqual(treeKillCalls, [])
 })
 
-test('stopBackendChild is a no-op for an already-killed child', () => {
+test('stopBackendChild is a no-op for an already-killed child', async () => {
   const { child, calls } = makeChild({ killed: true })
   const treeKillCalls: number[] = []
 
-  stopBackendChild(child, {
-    forceKillProcessTree: (pid: number) => treeKillCalls.push(pid),
+  await stopBackendChild(child, {
+    forceKillProcessTree: (pid: number) => {
+      treeKillCalls.push(pid)
+    },
     isWindows: true
   })
 
@@ -138,17 +146,27 @@ test('stopBackendChild is a no-op for an already-killed child', () => {
   assert.deepEqual(treeKillCalls, [])
 })
 
-test('stopBackendChild is a no-op for a null/undefined child', () => {
+test('stopBackendChild is a no-op for a null/undefined child', async () => {
   const treeKillCalls: number[] = []
 
-  assert.doesNotThrow(() => {
-    stopBackendChild(null, { forceKillProcessTree: (pid: number) => treeKillCalls.push(pid), isWindows: true })
-    stopBackendChild(undefined, { forceKillProcessTree: (pid: number) => treeKillCalls.push(pid), isWindows: true })
+  await assert.doesNotReject(async () => {
+    await stopBackendChild(null, {
+      forceKillProcessTree: (pid: number) => {
+        treeKillCalls.push(pid)
+      },
+      isWindows: true
+    })
+    await stopBackendChild(undefined, {
+      forceKillProcessTree: (pid: number) => {
+        treeKillCalls.push(pid)
+      },
+      isWindows: true
+    })
   })
   assert.deepEqual(treeKillCalls, [])
 })
 
-test('stopBackendChild swallows errors thrown by the kill strategy', () => {
+test('stopBackendChild swallows errors thrown by the kill strategy', async () => {
   const child = {
     kill: () => {
       throw new Error('ESRCH: no such process')
@@ -157,8 +175,8 @@ test('stopBackendChild swallows errors thrown by the kill strategy', () => {
     pid: 99
   }
 
-  assert.doesNotThrow(() => {
-    stopBackendChild(child, {
+  await assert.doesNotReject(async () => {
+    await stopBackendChild(child, {
       forceKillProcessTree: () => {},
       isWindows: false
     })
@@ -169,18 +187,28 @@ test('Windows shutdown tree-kills before waiting, and joins an overlapping stop'
   const primary = makeChild({ pid: 101 })
   const events: string[] = []
   let exit!: () => void
+  let release!: () => void
+  const taskkill = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let waiting!: () => void
+  const waitStarted = new Promise<void>(resolve => {
+    waiting = resolve
+  })
 
   const lifecycle = createLocalBackendLifecycle<typeof primary.child>({
-    stopChild: (child: typeof primary.child): void =>
+    stopChild: (child: typeof primary.child): Promise<void> =>
       stopBackendChild(child, {
-        forceKillProcessTree: (pid: number): void => {
+        forceKillProcessTree: (pid: number): Promise<void> => {
           events.push(`tree:${pid}`)
+          return taskkill
         },
         isWindows: true
       }),
     waitForExit: (): Promise<void> =>
       new Promise<void>((resolve: () => void): void => {
         events.push('wait')
+        waiting()
         exit = resolve
       }),
     cancelSetup: (): void => {}
@@ -190,6 +218,9 @@ test('Windows shutdown tree-kills before waiting, and joins an overlapping stop'
   const stopped = lifecycle.stop(child)
   assert.equal(lifecycle.stop(child), stopped)
   const shutdown = lifecycle.shutdown()
+  assert.deepEqual(events, ['tree:101'])
+  release()
+  await waitStarted
   assert.deepEqual(events, ['tree:101', 'wait'])
   assert.deepEqual(primary.calls, [], 'taskkill must enumerate descendants before the root can exit')
   exit()

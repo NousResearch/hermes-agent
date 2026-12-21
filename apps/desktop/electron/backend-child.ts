@@ -24,7 +24,7 @@ export interface StopBackendChildDeps {
   /** Defaults to the real platform check; injectable for tests. */
   isWindows?: boolean
   /** Windows tree-kill implementation (real: taskkill /T /F via execFileSync). */
-  forceKillProcessTree: (pid: number) => void
+  forceKillProcessTree: (pid: number) => void | Promise<void>
   /**
    * POSIX group-signal implementation. Real: process.kill(-pgid, signal).
    * Injectable so the negative-pid group send is asserted in tests without a
@@ -87,7 +87,7 @@ export async function waitForBackendExit(
 
   try {
     if ((deps.isWindows ?? process.platform === 'win32') && Number.isInteger(child.pid)) {
-      deps.forceKillProcessTree(child.pid as number)
+      await deps.forceKillProcessTree(child.pid as number)
     } else if (Number.isInteger(child.pid)) {
       try {
         const killGroup = deps.killGroup ?? ((pid: number, signal: string): boolean => process.kill(pid, signal))
@@ -117,7 +117,10 @@ export async function waitForBackendExit(
  * throws (the process may already be gone) -- mirrors the original inline
  * best-effort semantics in main.ts.
  */
-export function stopBackendChild(child: KillableChild | null | undefined, deps: StopBackendChildDeps): void {
+export async function stopBackendChild(
+  child: KillableChild | null | undefined,
+  deps: StopBackendChildDeps
+): Promise<void> {
   if (!child || child.killed) {
     return
   }
@@ -127,7 +130,7 @@ export function stopBackendChild(child: KillableChild | null | undefined, deps: 
 
   try {
     if (isWindows && Number.isInteger(child.pid)) {
-      deps.forceKillProcessTree(child.pid as number)
+      await deps.forceKillProcessTree(child.pid as number)
     } else if (Number.isInteger(child.pid)) {
       // POSIX: pgid == pid (start_new_session). Signal the whole group so MCP
       // grandchildren die too; fall back to the direct child on failure.

@@ -132,7 +132,6 @@ import { createBundleSkewChecker } from './bundle-skew'
 import {
   BUNDLE_SWAP_RELAUNCH_FAILSAFE_MS,
   detectBundleSwap,
-  readBundleSwapStamp,
   relaunchIntoSwappedBundle
 } from './bundle-swap'
 import { CHALLENGE_PARTITION } from './challenge-window'
@@ -289,7 +288,7 @@ import {
 } from './find-in-page'
 import { createFirstRunSetupGate, type LocalSetupKind } from './first-run-setup-gate'
 import { registerFsIpc } from './fs-ipc'
-import { directoryExists, fileExists, isGitCheckout } from './fs-probes'
+import { directoryExists, fileExists, isGitCheckout, resolveVersionRoot } from './fs-probes'
 import { createDesktopGatewayConnectionsStore } from './gateway-connections-store'
 import { downloadViaTokenToFile as downloadViaNativeGatewayToFile } from './gateway-download-transport'
 import type {
@@ -426,7 +425,7 @@ import {
   tokenNeedsRefresh
 } from './native-oauth'
 import { nativeLoginFailureResult, runNativeLogin } from './native-oauth-login'
-import { isThemeSource, readPersistedThemeSource, writePersistedThemeSource } from './native-theme-source'
+import { isThemeSource, readPersistedThemeSource } from './native-theme-source'
 import { createNativeTokenCoordinatorDeps } from './native-token-coordinator-deps'
 import { createNativeTokenCache, type NativeTokenStoreIo } from './native-token-store'
 import { execGit, killTimedGitChildren, setNoConsoleGitRoots } from './no-console-git'
@@ -613,6 +612,7 @@ import {
   SESSION_WINDOW_MIN_HEIGHT,
   SESSION_WINDOW_MIN_WIDTH
 } from './session-windows'
+import { createSettingsQueue, replaceAtomically } from './settings-io'
 import { ensureLoginShellPath } from './shell-path'
 import { adoptShellPreference, shellMessages } from './shell-wording'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
@@ -628,6 +628,7 @@ import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } f
 import { createSshTeardownTracker } from './ssh-teardown'
 import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
+import { createSyncReceiptReader } from './sync-receipt'
 import { installSystemCaTrust } from './system-ca'
 import { terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
@@ -1493,12 +1494,7 @@ function readPersistedTranslucency() {
 }
 
 function writePersistedTranslucency(state) {
-  try {
-    fs.mkdirSync(path.dirname(TRANSLUCENCY_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(TRANSLUCENCY_CONFIG_PATH, JSON.stringify(state, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[translucency] write failed: ${errorMessage(error)}`)
-  }
+  void settingsQueue.run(TRANSLUCENCY_CONFIG_PATH, () => saveSetting(TRANSLUCENCY_CONFIG_PATH, state, 'translucency'))
 }
 
 let translucencyState = readPersistedTranslucency()
@@ -1834,7 +1830,7 @@ function registerMediaProtocol(): void {
       // as-is; bridge it to a UNC/drive form first, same as directory reads.
       // The protocol handler already percent-decoded the pathname, so this
       // boundary bridges only — re-decoding/stripping would corrupt the path.
-      const { resolvedPath } = await resolveReadableFileForIpc(resolveMediaStreamFile(filePath), {
+      const { resolvedPath } = await resolveReadableFileForIpc(await resolveMediaStreamFile(filePath), {
         purpose: 'Media stream'
       })
 
@@ -1856,9 +1852,9 @@ let mainWindow: BrowserWindow | null = null
 const backendConnectionState = createBackendConnectionState<ReturnType<typeof spawn>, any>()
 
 const localBackendLifecycle = createLocalBackendLifecycle<ChildProcess>({
-  stopChild: (child: ChildProcess): void => {
+  stopChild: async (child: ChildProcess): Promise<void> => {
     if (child.exitCode === null && child.signalCode === null) {
-      stopBackendChildImpl(child, { forceKillProcessTree, isWindows: IS_WINDOWS })
+      await stopBackendChildImpl(child, { forceKillProcessTree, isWindows: IS_WINDOWS })
     }
   },
   waitForExit: (child: ChildProcess): Promise<void> =>
@@ -2013,23 +2009,31 @@ let bootProgressState = {
 // renamed inode. Unref'd so it never holds the process open.
 function startChromiumLogWatcher(file) {
   const io = {
-    size: f => {
+    size: async f => {
       try {
-        return fs.statSync(f).size
+        return (await fs.promises.stat(f)).size
       } catch {
         return null // Not created yet — nothing has been logged.
       }
     },
-    truncate: f => fs.truncateSync(f, 0)
+    truncate: f => fs.promises.truncate(f, 0)
   }
 
-  const timer = setInterval(() => {
+  let checking = false
+  const timer = setInterval(async () => {
+    if (checking) {
+      return
+    }
+
+    checking = true
     try {
-      if (reclaimActiveLogIfOversized(file, io)) {
+      if (await reclaimActiveLogIfOversized(file, io)) {
         rememberLog(`[diagnostics] truncated oversized Chromium log ${file}`)
       }
     } catch {
       // Best-effort — an unbounded log beats a crashed shell.
+    } finally {
+      checking = false
     }
   }, ACTIVE_LOG_POLL_MS)
 
@@ -3591,7 +3595,7 @@ function venvHermesShimPath(updateRoot) {
 // .exe on Windows refuses an O_RDWR open with a sharing violation. On POSIX
 // this practically always succeeds (no mandatory locking), so it returns false
 // — correct, since the shim-contention brick is Windows-only.
-function isShimLocked(shimPath) {
+async function isShimLocked(shimPath) {
   if (!IS_WINDOWS) {
     return false
   }
@@ -3599,7 +3603,7 @@ function isShimLocked(shimPath) {
   let fd
 
   try {
-    fd = fs.openSync(shimPath, 'r+')
+    fd = await fs.promises.open(shimPath, 'r+')
 
     return false
   } catch (err) {
@@ -3609,7 +3613,7 @@ function isShimLocked(shimPath) {
   } finally {
     if (fd !== undefined) {
       try {
-        fs.closeSync(fd)
+        await fd.close()
       } catch {
         void 0
       }
@@ -3625,15 +3629,15 @@ function isShimLocked(shimPath) {
 // held installation. Selection lives in the pure
 // venv-holder-select module (ordinal path-prefix, no PowerShell -like
 // wildcard hazards) so it's testable without Electron.
-function scanWindowsProcesses(): Array<{ ProcessId?: unknown; ExecutablePath?: string; CommandLine?: string }> {
-  const out = execFileSync(
+async function scanWindowsProcesses(): Promise<Array<{ ProcessId?: unknown; ExecutablePath?: string; CommandLine?: string }>> {
+  const out = await execText(
     'powershell',
     [
       '-NoProfile',
       '-Command',
       'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.CommandLine } | Select-Object ProcessId, ExecutablePath, CommandLine | ConvertTo-Json -Compress'
     ],
-    hiddenWindowsChildOptions({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 })
+    { timeout: 15_000 }
   )
 
   const parsed = JSON.parse(String(out || '[]'))
@@ -3641,17 +3645,17 @@ function scanWindowsProcesses(): Array<{ ProcessId?: unknown; ExecutablePath?: s
   return Array.isArray(parsed) ? parsed : [parsed]
 }
 
-function killHermesOwnedVenvDaemons(updateRoot) {
+async function killHermesOwnedVenvDaemons(updateRoot) {
   if (!IS_WINDOWS) {
     return
   }
 
   const scriptsDir = path.join(resolveVenvDir(updateRoot), 'Scripts')
 
-  let holders: ReturnType<typeof scanWindowsProcesses> = []
+  let holders: Awaited<ReturnType<typeof scanWindowsProcesses>> = []
 
   try {
-    holders = scanWindowsProcesses().filter(p => isHermesOwnedVenvDaemon(p?.ExecutablePath, p?.CommandLine, scriptsDir))
+    holders = (await scanWindowsProcesses()).filter(p => isHermesOwnedVenvDaemon(p?.ExecutablePath, p?.CommandLine, scriptsDir))
   } catch {
     // Best-effort: the uninstall lock probe remains the backstop.
     return
@@ -3664,7 +3668,7 @@ function killHermesOwnedVenvDaemons(updateRoot) {
       rememberLog(`[updates] stopping Hermes-owned venv daemon (hindsight) PID ${pid} before hand-off`)
 
       try {
-        forceKillProcessTree(pid)
+        await forceKillProcessTree(pid)
       } catch (error) {
         // Update hand-off only. Close/stop must not swallow this; see
         // windowsCloseStopOwnedBackends.
@@ -3685,17 +3689,17 @@ function killHermesOwnedVenvDaemons(updateRoot) {
 // probe still aborts the hand-off for those. Called before the release gate
 // AND inside each gate pass, so a respawning autostart holder is re-killed
 // instead of winning the 15s race.
-function killExternalVenvHolders(updateRoot) {
+async function killExternalVenvHolders(updateRoot) {
   if (!IS_WINDOWS) {
     return
   }
 
   const scriptsDir = path.join(resolveVenvDir(updateRoot), 'Scripts')
 
-  let holders: ReturnType<typeof scanWindowsProcesses> = []
+  let holders: Awaited<ReturnType<typeof scanWindowsProcesses>> = []
 
   try {
-    holders = scanWindowsProcesses().filter(p => isExternalVenvHolder(p?.ExecutablePath, p?.CommandLine, scriptsDir))
+    holders = (await scanWindowsProcesses()).filter(p => isExternalVenvHolder(p?.ExecutablePath, p?.CommandLine, scriptsDir))
   } catch {
     // Best-effort: the shim-lock probe remains the backstop.
     return
@@ -3710,7 +3714,7 @@ function killExternalVenvHolders(updateRoot) {
       )
 
       try {
-        forceKillProcessTree(pid)
+        await forceKillProcessTree(pid)
       } catch (error) {
         rememberLog(`[updates] taskkill PID ${pid} failed: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -3722,13 +3726,13 @@ function killExternalVenvHolders(updateRoot) {
 // only signals the direct child, so on Windows a backend `hermes.exe` that
 // spawned its own grandchildren (a `hermes` REPL, a pty terminal session, the
 // gateway) would survive and keep the venv shim locked. taskkill /T /F reaps
-// the whole tree synchronously. The command is not widened: one owned PID,
+// the whole tree before verification. The command is not widened: one owned PID,
 // /T /F, nothing else. Failures propagate — close/stop must not discard them.
 // Windows-only: this is called solely from the Windows shim-unlock and
 // close/stop paths, and the backend is NOT spawned detached (so it's not a
 // process-group leader — a POSIX negative-pgid kill would be meaningless
 // here anyway). POSIX teardown stays with the existing before-quit SIGTERM.
-function forceKillProcessTree(pid) {
+async function forceKillProcessTree(pid) {
   if (!IS_WINDOWS) {
     return
   }
@@ -3737,7 +3741,7 @@ function forceKillProcessTree(pid) {
     return
   }
 
-  execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], hiddenWindowsChildOptions({ stdio: 'ignore' }))
+  await execText('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 0 })
 }
 
 function holderPidsFromLockFile(lockPath: string): Pick<RuntimeLock, 'holderPids' | 'held'> {
@@ -3768,35 +3772,37 @@ function holderPidsFromLockFile(lockPath: string): Pick<RuntimeLock, 'holderPids
   }
 }
 
-function collectCloseStopLocks(): RuntimeLock[] {
+async function collectCloseStopLocks(): Promise<RuntimeLock[]> {
   const roots = [HERMES_HOME]
   const profilesRoot = path.join(HERMES_HOME, 'profiles')
 
   try {
-    for (const name of fs.readdirSync(profilesRoot)) {
+    for (const name of await fs.promises.readdir(profilesRoot)) {
       roots.push(path.join(profilesRoot, name))
     }
   } catch {
     // No profiles directory — the default home lock is enough.
   }
 
-  const locks: RuntimeLock[] = []
+  const paths: string[] = []
 
   for (const root of roots) {
     const lockPath = path.join(root, 'gateway.lock')
 
     try {
-      if (!fs.statSync(lockPath).isFile()) {
+      if (!(await fs.promises.stat(lockPath)).isFile()) {
         continue
       }
     } catch {
       continue
     }
 
-    locks.push({ path: lockPath, ...holderPidsFromLockFile(lockPath) })
+    paths.push(lockPath)
   }
 
-  return locks
+  // Finish the directory walk before taking any holder snapshots. Do not
+  // leave a disk wait between inspecting the first lock and clearing it.
+  return paths.map(file => ({ path: file, ...holderPidsFromLockFile(file) }))
 }
 
 // Captured before teardown drops the handles. Node keeps each process handle
@@ -3814,7 +3820,7 @@ function collectOwnedBackendChildren(): ChildProcess[] {
 // same tree-kill for any owned child that is still running, an inventory of
 // those PIDs, and a clear of only the locks no live holder owns. Never throws;
 // returns the failure for the caller to surface once cleanup is done.
-function windowsCloseStopOwnedBackends(children: ChildProcess[]): Error | null {
+async function windowsCloseStopOwnedBackends(children: ChildProcess[]): Promise<Error | null> {
   if (!IS_WINDOWS) {
     return null
   }
@@ -3822,11 +3828,17 @@ function windowsCloseStopOwnedBackends(children: ChildProcess[]): Error | null {
   try {
     const running = children.filter(child => child.exitCode === null && child.signalCode === null)
 
-    const result = finishWindowsCloseStop(
+    const result = await finishWindowsCloseStop(
       running.map(child => child.pid as number),
-      collectCloseStopLocks(),
+      collectCloseStopLocks,
       {
-        killTree: forceKillProcessTree,
+        killTree: pid => {
+          // A previous tree kill may have finished another child while we waited.
+          const child = running.find(candidate => candidate.pid === pid)
+          if (child?.exitCode === null && child.signalCode === null) {
+            return forceKillProcessTree(pid)
+          }
+        },
         isPidAlive: isPidAliveWindows,
         clearLock: lockPath => {
           fs.rmSync(lockPath, { force: true })
@@ -3955,7 +3967,7 @@ async function stopOwnedBackend(identity) {
 
   if (IS_WINDOWS) {
     try {
-      forceKillProcessTree(identity.pid)
+      await forceKillProcessTree(identity.pid)
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       const stillThere = await processIdentityMatches(identity, REAP_PROBE_TIMEOUT_MS)
@@ -4099,25 +4111,25 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
   // backend) yet runs off venv\Scripts\pythonw.exe, keeping venv files
   // mapped past the backend teardown (#75477/#75478). Narrowly scoped
   // (venv-holder-select) — external holders are never killed here.
-  killHermesOwnedVenvDaemons(updateRoot)
+  await killHermesOwnedVenvDaemons(updateRoot)
 
   // External autostart Hermes processes (gateway Startup item, dashboard
   // Scheduled Task) also hold the venv shim and are invisible to the backend
   // teardown (#62311). Kill them before the gate AND re-scan inside each gate
   // pass, so a respawning holder loses the race instead of the update.
-  killExternalVenvHolders(updateRoot)
+  await killExternalVenvHolders(updateRoot)
 
   const shim = venvHermesShimPath(updateRoot)
 
   const gate = await waitForBackendRelease(
     initialPids,
     {
-      isShimLocked: () => Boolean(isShimLocked(shim)),
+      isShimLocked: () => isShimLocked(shim),
       isPidAlive: isPidAliveWindows,
-      collectStragglerPids: () => {
+      collectStragglerPids: async () => {
         // Re-kill resurgent external holders (autostart gateway/dashboard) on
         // every pass — #62311 — before collecting the desktop-owned stragglers.
-        killExternalVenvHolders(updateRoot)
+        await killExternalVenvHolders(updateRoot)
         const stragglers: number[] = []
 
         const currentHermesProcess = backendConnectionState.getProcess()
@@ -4128,9 +4140,9 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 
         return stragglers
       },
-      killProcessTree: pid => {
+      killProcessTree: async pid => {
         try {
-          forceKillProcessTree(pid)
+          await forceKillProcessTree(pid)
         } catch (error) {
           rememberLog(`[${tag}] taskkill PID ${pid} failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -4320,9 +4332,9 @@ async function handOffWindowsBootstrapRecovery(reason) {
 // .hermes-update-result.json for the relaunched Desktop to surface. It shows
 // its own tiny shim window (or nothing, headless) — this process only needs
 // to leave. Checkouts that predate the script get the manual card once.
-function readJson(filePath) {
+async function readJson(filePath) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'))
+    return JSON.parse(await fs.promises.readFile(filePath, 'utf8'))
   } catch {
     return null
   }
@@ -4355,14 +4367,14 @@ async function isSourceRuntimeUsable(root: string): Promise<boolean> {
   return (await resolveSourceInstallationBackend(root, [], { hermesHome: HERMES_HOME })) !== null
 }
 
-function activeRuntimeState(backend: SourceBackend | null): ActiveRuntimeState {
+async function activeRuntimeState(backend: SourceBackend | null): Promise<ActiveRuntimeState> {
   // We DELIBERATELY do NOT verify that the checkout is currently at the
   // pinned commit -- users update via the in-app update path or `hermes
   // update`, which moves HEAD legitimately. The marker only attests "a
   // desktop-managed bootstrap ran here at least once"; runtime usability is
   // what decides whether we can actually launch.
   const state: ActiveRuntimeState = classifyActiveRuntime(
-    readBootstrapMarker(),
+    await readBootstrapMarker(),
     BOOTSTRAP_MARKER_SCHEMA_VERSION,
     backend !== null
   )
@@ -4370,7 +4382,7 @@ function activeRuntimeState(backend: SourceBackend | null): ActiveRuntimeState {
   // The canonical install stamp (written next to the runtime by the bootstrap)
   // tells the UI where this runtime came from. Prefer it over the marker so
   // the Runtime row reflects the actual install provenance.
-  state.canonicalInstallStamp = readCanonicalInstallStamp()
+  state.canonicalInstallStamp = await readCanonicalInstallStamp()
 
   return state
 }
@@ -4378,9 +4390,9 @@ function activeRuntimeState(backend: SourceBackend | null): ActiveRuntimeState {
 /** Read the checkout-owned install stamp in the canonical runtime root
  *  (`ACTIVE_HERMES_ROOT/install-stamp.json`), written by the Python
  *  completion tail. Returns null when absent or unreadable. */
-function readCanonicalInstallStamp() {
+async function readCanonicalInstallStamp() {
   try {
-    const raw = fs.readFileSync(path.join(ACTIVE_HERMES_ROOT, 'install-stamp.json'), 'utf8')
+    const raw = await fs.promises.readFile(path.join(ACTIVE_HERMES_ROOT, 'install-stamp.json'), 'utf8')
     const parsed = JSON.parse(raw)
 
     if (parsed && typeof parsed === 'object' && typeof parsed.source === 'string') {
@@ -4560,7 +4572,15 @@ function isPackagedInstallPath(dir) {
   })
 }
 
-function resolveHermesCwd() {
+async function isDirectory(dir: string): Promise<boolean> {
+  try {
+    return (await fs.promises.stat(dir)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+async function resolveHermesCwd(preferred?: string | null) {
   // In a packaged build, `process.cwd()` resolves to the install root (e.g.
   // `…/win-unpacked` on Windows or `/Applications/Hermes.app/Contents/...`
   // on macOS). Sessions spawned there leave files inside the app bundle
@@ -4569,7 +4589,7 @@ function resolveHermesCwd() {
   // followed by env hints (only honored when packaged if they point at a
   // real directory), then the home dir.
   const candidates = [
-    readDefaultProjectDir(),
+    preferred === undefined ? await readDefaultProjectDir() : preferred,
     process.env.HERMES_DESKTOP_CWD,
     IS_PACKAGED ? null : process.env.INIT_CWD,
     IS_PACKAGED ? null : process.cwd(),
@@ -4588,7 +4608,7 @@ function resolveHermesCwd() {
       continue
     }
 
-    if (directoryExists(resolved)) {
+    if (await isDirectory(resolved)) {
       return resolved
     }
   }
@@ -4596,24 +4616,24 @@ function resolveHermesCwd() {
   return app.getPath('home')
 }
 
-function sanitizeWorkspaceCwd(cwd) {
+async function sanitizeWorkspaceCwd(cwd) {
   const trimmed = typeof cwd === 'string' ? cwd.trim() : ''
 
   if (!trimmed || isPackagedInstallPath(trimmed)) {
-    return { cwd: resolveHermesCwd(), sanitized: Boolean(trimmed) }
+    return { cwd: await resolveHermesCwd(), sanitized: Boolean(trimmed) }
   }
 
   try {
     const resolved = path.resolve(trimmed)
 
-    if (directoryExists(resolved)) {
+    if (await isDirectory(resolved)) {
       return { cwd: resolved, sanitized: false }
     }
   } catch {
     // Fall through to the resolved default.
   }
 
-  return { cwd: resolveHermesCwd(), sanitized: Boolean(trimmed) }
+  return { cwd: await resolveHermesCwd(), sanitized: Boolean(trimmed) }
 }
 
 // Persisted "Default project directory" — surfaced as a setting in the
@@ -4626,15 +4646,30 @@ function defaultProjectDirConfigPath() {
   return path.join(app.getPath('userData'), DEFAULT_PROJECT_DIR_CONFIG_FILENAME)
 }
 
-function readDefaultProjectDir() {
+const settingsQueue = createSettingsQueue()
+
+async function saveSetting(file: string, value: unknown, label: string) {
   try {
-    const raw = fs.readFileSync(defaultProjectDirConfigPath(), 'utf8')
+    await fs.promises.mkdir(path.dirname(file), { recursive: true })
+    await replaceAtomically(file, JSON.stringify(value, null, 2))
+  } catch (error) {
+    rememberLog(`[${label}] write failed: ${errorMessage(error)}`)
+  }
+}
+
+function readDefaultProjectDir() {
+  return settingsQueue.run(defaultProjectDirConfigPath(), loadDefaultProjectDir)
+}
+
+async function loadDefaultProjectDir() {
+  try {
+    const raw = await fs.promises.readFile(defaultProjectDirConfigPath(), 'utf8')
     const parsed = JSON.parse(raw)
 
     if (parsed && typeof parsed.dir === 'string' && parsed.dir.trim()) {
       const resolved = path.resolve(parsed.dir)
 
-      if (directoryExists(resolved)) {
+      if (await isDirectory(resolved)) {
         return resolved
       }
     }
@@ -4644,18 +4679,6 @@ function readDefaultProjectDir() {
   }
 
   return null
-}
-
-function writeDefaultProjectDir(dir) {
-  const target = defaultProjectDirConfigPath()
-  const payload = dir ? JSON.stringify({ dir: path.resolve(dir) }, null, 2) : JSON.stringify({}, null, 2)
-
-  try {
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.writeFileSync(target, payload, 'utf8')
-  } catch (error) {
-    rememberLog(`[settings] write default project dir failed: ${errorMessage(error)}`)
-  }
 }
 
 const installedRuntimeGate = createInstalledRuntimeGate(process.env, rememberLog)
@@ -4783,7 +4806,7 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
     resolveSourceInstallationBackend(ACTIVE_HERMES_ROOT, backendArgs, bootstrapRepairRequested ? { hermesHome: HERMES_HOME } : BOOT_RUNG_PROBE)
   )
 
-  const activeRuntime: ActiveRuntimeState = activeRuntimeState(activeBackend)
+  const activeRuntime: ActiveRuntimeState = await activeRuntimeState(activeBackend)
 
   if (activeBackend && !bootstrapRepairRequested) {
     if (!activeRuntime.hasValidMarker) {
@@ -5436,12 +5459,12 @@ function decodedPathIfMissing(resolvedPath) {
 
 async function previewFileTarget(rawTarget, baseDir) {
   const raw = String(rawTarget || '').trim()
-  const base = baseDir ? path.resolve(expandUserPath(baseDir)) : resolveHermesCwd()
+  const base = baseDir ? path.resolve(expandUserPath(baseDir)) : await resolveHermesCwd()
 
   // A plain backend target is a WSL/POSIX path; bridge it to a Windows-
   // accessible form before resolving so the existence checks below (and the
   // final read) hit the real file rather than a drive-relative C:\home\... miss.
-  let resolved = resolveRequestedPathForIpc(resolvePreviewTargetPath(raw, expandUserPath), {
+  let resolved = resolveRequestedPathForIpc(await resolvePreviewTargetPath(raw, expandUserPath), {
     baseDir: base,
     purpose: 'Preview target'
   })
@@ -5670,7 +5693,7 @@ function requestOptionsWithHeaders(options: any = {}, headers = {}) {
 async function watchDirectory(owner, rawDir) {
   const watchDir = path.resolve(String(rawDir || ''))
 
-  if (!fs.existsSync(watchDir) || !fs.statSync(watchDir).isDirectory()) {
+  if (!(await isDirectory(watchDir))) {
     throw new Error(`Not a directory: ${watchDir}`)
   }
 
@@ -8142,22 +8165,22 @@ function writeActiveDesktopProfile(name: string | null): string | null {
 //
 // Decision logic lives in profile-migration.ts (pure + unit-tested). This wrapper
 // just wires Electron/Node fs into a MigrationDeps bag and delegates.
-let activeProfileMigrationAttempted = false
+let activeProfileMigration: Promise<boolean> | undefined
 
 function migrateActiveProfileIfMissing() {
-  if (activeProfileMigrationAttempted) {
-    return
+  if (activeProfileMigration) {
+    return activeProfileMigration
   }
 
-  activeProfileMigrationAttempted = true
-  migrateActiveProfileIfMissingPure(DESKTOP_PROFILE_CONFIG_PATH, {
+  activeProfileMigration = migrateActiveProfileIfMissingPure(DESKTOP_PROFILE_CONFIG_PATH, {
     legacyActivePath: path.join(HERMES_HOME, 'active_profile'),
     hermesHome: HERMES_HOME,
     profilesRoot: path.join(HERMES_HOME, 'profiles'),
     existsSync: p => fs.existsSync(p),
     readFileSync: (p, enc) => fs.readFileSync(p, enc),
-    statSync: p => fs.statSync(p),
-    readdirSync: (p, opts) => fs.readdirSync(p, opts as { withFileTypes: true }),
+    readFile: (p, enc) => fs.promises.readFile(p, enc),
+    stat: p => fs.promises.stat(p),
+    readdir: p => fs.promises.readdir(p, { withFileTypes: true }),
     isHermesProcess,
     now: () => Date.now(),
     writeJson: (target, decision) => {
@@ -8169,6 +8192,14 @@ function migrateActiveProfileIfMissing() {
     },
     isValidProfileName: p => PROFILE_NAME_RE.test(p)
   })
+  // Preserve the one-attempt policy even if the atomic write fails. A failed
+  // first start must not permanently poison every later connection attempt.
+  const attempt = activeProfileMigration
+  void attempt.catch(() => {
+    activeProfileMigration = Promise.resolve(false)
+  })
+
+  return attempt
 }
 
 // Sanitize a connection config into the renderer-facing shape. With no
@@ -10753,7 +10784,7 @@ async function stopAllPoolBackends() {
  * every live Hermes runtime process, so it is only the net for what
  * detached. Best effort throughout; see package-process-reap.ts.
  */
-function reapInstallRootedStragglers(excludePids: number[]): void {
+async function reapInstallRootedStragglers(excludePids: number[]): Promise<void> {
   if (!IS_WINDOWS) {
     return
   }
@@ -10761,16 +10792,9 @@ function reapInstallRootedStragglers(excludePids: number[]): void {
   const payloadRoot = installShape() === 'bundled' ? process.resourcesPath : null
 
   try {
-    reapPackageRootedProcesses({
+    await reapPackageRootedProcesses({
       installRoots: [payloadRoot],
-      listProcesses: () =>
-        listWindowsProcesses(
-          (file, args, options) =>
-            execFileSync(file, args, {
-              ...hiddenWindowsChildOptions({ encoding: 'utf8', timeout: options.timeout }),
-              windowsHide: options.windowsHide
-            }) as unknown as string
-        ),
+      listProcesses: () => listWindowsProcesses(execText),
       killProcess: pid => process.kill(pid, 'SIGKILL'),
       selfPid: process.pid,
       excludePids,
@@ -10795,10 +10819,10 @@ const backendShutdown = createBackendShutdownCoordinator(async (): Promise<void>
   // Bounded: a backend that ignores SIGTERM must not wedge app quit (main's 7 s teardown budget).
   await waitForTeardown([localShutdown, primaryStop, pooledStops], 7_000)
 
-  reapInstallRootedStragglers(primary?.pid !== undefined && Number.isInteger(primary.pid) ? [primary.pid] : [])
+  await reapInstallRootedStragglers(primary?.pid !== undefined && Number.isInteger(primary.pid) ? [primary.pid] : [])
 
   // Verify last, so a surviving child cannot skip the teardown above.
-  const closeStopFailure = windowsCloseStopOwnedBackends(ownedChildren)
+  const closeStopFailure = await windowsCloseStopOwnedBackends(ownedChildren)
 
   if (closeStopFailure) {
     rememberLog(`[close-stop] ${closeStopFailure.message}`)
@@ -10833,11 +10857,8 @@ async function exitAfterBackendShutdown(code) {
   nvidiaEglRecovery.cleanExit()
   crashRecovery.markCleanExit()
 
-  try {
-    await backendShutdown.run()
-  } catch {
-    // Already logged by backendShutdown; the exit must still happen.
-  }
+  // A failed backend stop must not skip a pending save or prevent exit.
+  await Promise.allSettled([backendShutdown.run(), settingsQueue.drain()])
 
   // app.exit() skips will-quit, and every in-app relaunch lands here.
   killTimedGitChildren()
@@ -10955,20 +10976,16 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
     throw error
   }
 
+  // Seed the launch preference before any profile-dependent routing decision.
+  // Concurrent callers share discovery, then recheck shutdown and the connection
+  // together so only one of them starts a backend.
+  await migrateActiveProfileIfMissing()
+  localBackendLifecycle.assertCanStart()
   const existingConnectionPromise = backendConnectionState.getPromise()
 
   if (existingConnectionPromise) {
     return existingConnectionPromise
   }
-
-  // Seed active-profile.json from legacy signals BEFORE the first
-  // profile-dependent read (`primaryBackendIsRemote()` on the next line, then
-  // `primaryProfileKey()` inside the connection IIFE below). Without this,
-  // remote-mode users whose preference file is missing (first boot after
-  // update) resolve primaryProfileKey() to 'default' inside the IIFE, then
-  // the remote branch returns and never runs the migration. Runs once;
-  // no-op when the preference file already exists.
-  migrateActiveProfileIfMissing()
 
   const connectionAttempt = backendConnectionState.startAttempt()
 
@@ -12500,22 +12517,8 @@ let quickEntryWindow: BrowserWindow | null = null
 // replayed to a quick window that spawns after the push happened.
 let quickEntryLastState: object | null = null
 
-function readQuickEntrySettings() {
-  try {
-    return sanitizeQuickEntrySettings(JSON.parse(fs.readFileSync(QUICK_ENTRY_CONFIG_PATH, 'utf8')))
-  } catch {
-    // Missing / unreadable / malformed → shipped defaults (enabled, default chord).
-    return sanitizeQuickEntrySettings(undefined)
-  }
-}
-
-function writeQuickEntrySettings(settings) {
-  try {
-    fs.mkdirSync(path.dirname(QUICK_ENTRY_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(QUICK_ENTRY_CONFIG_PATH, JSON.stringify(settings, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[quick-entry] write failed: ${errorMessage(error)}`)
-  }
+async function readQuickEntrySettings() {
+  return sanitizeQuickEntrySettings(await readJson(QUICK_ENTRY_CONFIG_PATH) ?? undefined)
 }
 
 function quickEntryUrl() {
@@ -13389,16 +13392,16 @@ ipcMain.handle('hermes:window:openInTerminal', async (_event, sessionId, opts) =
       return { ok: false, error: 'Hermes is not installed yet' }
     }
 
-    const { cwd } = sanitizeWorkspaceCwd(opts?.cwd)
+    const { cwd } = await sanitizeWorkspaceCwd(opts?.cwd)
     const scriptDir = path.join(app.getPath('userData'), 'open-in-terminal')
-    fs.mkdirSync(scriptDir, { recursive: true })
+    await fs.promises.mkdir(scriptDir, { recursive: true })
 
     const scriptPath = path.join(
       scriptDir,
       `hermes-${crypto.randomBytes(6).toString('hex')}${terminalScriptExtension()}`
     )
 
-    fs.writeFileSync(
+    await fs.promises.writeFile(
       scriptPath,
       buildTerminalScript({
         args: backend.args,
@@ -14609,7 +14612,7 @@ registerPreviewSignins({
 
     return { profile: route.profile, local: connection.mode !== 'remote' }
   },
-  exportSignins: async profile => runSigninExport(await ensureRuntime(await resolveHermesBackend(['--profile', profile, 'browser', 'export-signins', '--json']), () => undefined), resolveHermesCwd(), HERMES_HOME, profileBackendParentEnv({ hermesHome: HERMES_HOME, profile }))
+  exportSignins: async profile => runSigninExport(await ensureRuntime(await resolveHermesBackend(['--profile', profile, 'browser', 'export-signins', '--json']), () => undefined), await resolveHermesCwd(), HERMES_HOME, profileBackendParentEnv({ hermesHome: HERMES_HOME, profile }))
 })
 
 // Registered after the single-instance gate above (like the F12 bridge beside
@@ -15295,16 +15298,13 @@ function readPersistedDataUrlReadMaxMb() {
 
 let dataUrlReadMaxMb = readPersistedDataUrlReadMaxMb()
 
-function persistDataUrlReadMaxMb(maxMb) {
+async function persistDataUrlReadMaxMb(maxMb) {
   const next = clampDataUrlReadMaxMb(maxMb)
   dataUrlReadMaxMb = next
 
-  try {
-    fs.mkdirSync(path.dirname(DATA_URL_READ_MAX_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(DATA_URL_READ_MAX_CONFIG_PATH, JSON.stringify({ maxMb: next }, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[data-url-read-max] write failed: ${errorMessage(error)}`)
-  }
+  await settingsQueue.run(DATA_URL_READ_MAX_CONFIG_PATH, () =>
+    saveSetting(DATA_URL_READ_MAX_CONFIG_PATH, { maxMb: next }, 'data-url-read-max')
+  )
 
   return next
 }
@@ -15316,8 +15316,8 @@ ipcMain.handle('hermes:data-url-read-max:get', () => ({
   maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb)
 }))
 
-ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => {
-  const next = persistDataUrlReadMaxMb(maxMb)
+ipcMain.handle('hermes:data-url-read-max:set', async (_event, maxMb) => {
+  const next = await persistDataUrlReadMaxMb(maxMb)
 
   return {
     maxMb: next,
@@ -15329,7 +15329,7 @@ ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => {
 ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath) => {
   // Backend-reported paths are WSL/POSIX (`/home/...`, `/mnt/c/...`); on a
   // Windows host bridge them to a UNC/drive form, same as directory reads.
-  const bridgedPath = resolveIpcFileReadPath(filePath)
+  const bridgedPath = await resolveIpcFileReadPath(filePath)
 
   try {
     return await readFileDataUrlForIpc(bridgedPath, {
@@ -15351,7 +15351,7 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath) => {
 // can exceed the default 16 MiB preview ceiling (and still fit the gateway
 // WebSocket frame limit after base64 expansion).
 ipcMain.handle('hermes:readFileDataUrlForAttach', async (_event, filePath) => {
-  const bridgedPath = resolveIpcFileReadPath(filePath)
+  const bridgedPath = await resolveIpcFileReadPath(filePath)
 
   try {
     return await readFileDataUrlForIpc(bridgedPath, {
@@ -15370,7 +15370,7 @@ ipcMain.handle('hermes:readFileDataUrlForAttach', async (_event, filePath) => {
 
 ipcMain.handle('hermes:readFileText', async (_event, filePath, options) => {
   try {
-    const { resolvedPath, stat } = await resolveReadableFileForIpc(resolveIpcFileReadPath(filePath), {
+    const { resolvedPath, stat } = await resolveReadableFileForIpc(await resolveIpcFileReadPath(filePath), {
       maxBytes: TEXT_PREVIEW_SOURCE_MAX_BYTES,
       purpose: 'Text preview'
     })
@@ -15440,7 +15440,7 @@ ipcMain.handle('hermes:selectPaths', async (_event, options: any = {}) => {
       // On a Windows host with a WSL backend the cwd may be a POSIX/WSL path;
       // bridge it to a UNC/drive form the native dialog can actually open.
       const bridged = IS_WINDOWS
-        ? resolvePickerDefaultPath(String(options.defaultPath), undefined, options?.profile)
+        ? await resolvePickerDefaultPath(String(options.defaultPath), undefined, options?.profile)
         : String(options.defaultPath)
 
       resolvedDefaultPath = bridged ? path.resolve(bridged) : undefined
@@ -15649,7 +15649,9 @@ ipcMain.on('hermes:titlebar-theme', (_event, payload) => {
 ipcMain.on('hermes:native-theme', (_event, mode) => {
   if (isThemeSource(mode) && nativeTheme.themeSource !== mode) {
     nativeTheme.themeSource = mode
-    writePersistedThemeSource(NATIVE_THEME_CONFIG_PATH, mode, e => rememberLog(`[theme] write failed: ${errorMessage(e)}`))
+    void settingsQueue.run(NATIVE_THEME_CONFIG_PATH, () =>
+      saveSetting(NATIVE_THEME_CONFIG_PATH, { themeSource: mode }, 'theme')
+    )
   }
 })
 
@@ -15659,10 +15661,8 @@ ipcMain.on('hermes:native-theme', (_event, mode) => {
 // The intensity slider is a HOT path: ~100 updates per drag. Two things make
 // that cheap. Native work is diffed, so an intensity-only change under glass
 // touches nothing (it's painted by the renderer). And the disk write is
-// coalesced onto a trailing timer, because writePersistedTranslucency is a
-// synchronous writeFileSync and doing one per tick blocks the main process
-// mid-drag. Only a cold launch reads that file, so it just has to be correct
-// once the hand comes off the slider.
+// coalesced onto a trailing timer, then queued so a slow drive cannot
+// interrupt the next drag. Only a cold launch reads this setting.
 let translucencyWriteTimer: ReturnType<typeof setTimeout> | null = null
 
 function scheduleTranslucencyWrite() {
@@ -15800,7 +15800,7 @@ ipcMain.on('hermes:keep-awake', (_event, value) => keepAwake.setMode(value))
 // including `registered: false` + `error: 'taken'` when another app owns the
 // chord. See electron/quick-entry.ts + store/quick-entry.
 ipcMain.handle('hermes:quick-entry:settings:get', async () => {
-  const settings = readQuickEntrySettings()
+  const settings = await settingsQueue.run(QUICK_ENTRY_CONFIG_PATH, readQuickEntrySettings)
   const state = quickEntryShortcut.current()
 
   // Ground truth is what the last apply produced; the shortcut we report is the
@@ -15814,16 +15814,17 @@ ipcMain.handle('hermes:quick-entry:settings:get', async () => {
 })
 
 ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
-  const current = readQuickEntrySettings()
+  return settingsQueue.run(QUICK_ENTRY_CONFIG_PATH, async () => {
+    const current = await readQuickEntrySettings()
 
-  const next = sanitizeQuickEntrySettings({
-    enabled: patch?.enabled === undefined ? current.enabled : patch.enabled === true,
-    shortcut: typeof patch?.shortcut === 'string' && patch.shortcut.trim() ? patch.shortcut : current.shortcut
+    const next = sanitizeQuickEntrySettings({
+      enabled: patch?.enabled === undefined ? current.enabled : patch.enabled === true,
+      shortcut: typeof patch?.shortcut === 'string' && patch.shortcut.trim() ? patch.shortcut : current.shortcut
+    })
+
+    await saveSetting(QUICK_ENTRY_CONFIG_PATH, next, 'quick-entry')
+    return applyQuickEntrySettings(next)
   })
-
-  writeQuickEntrySettings(next)
-
-  return applyQuickEntrySettings(next)
 })
 
 // Quick window → main → PRIMARY renderer, which owns the one prompt-submit path
@@ -15915,12 +15916,8 @@ function readPersistedDisableF12() {
 ipcMain.on('hermes:devtools:disable-f12', (_event, on) => {
   f12Blocked = Boolean(on)
 
-  try {
-    fs.mkdirSync(path.dirname(DISABLE_F12_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(DISABLE_F12_CONFIG_PATH, JSON.stringify({ on: f12Blocked }, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[disable-f12] write failed: ${errorMessage(error)}`)
-  }
+  const value = { on: f12Blocked }
+  void settingsQueue.run(DISABLE_F12_CONFIG_PATH, () => saveSetting(DISABLE_F12_CONFIG_PATH, value, 'disable-f12'))
 })
 
 // Free-tier browser challenge: a hidden portal window (electron/challenge-window.ts).
@@ -16006,37 +16003,37 @@ ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
 
 // User-configurable default project directory. The renderer reads this on
 // settings mount and seeds the value into the picker; writing back persists
-// it via writeDefaultProjectDir so resolveHermesCwd picks it up on the next
-// session spawn (no app restart needed).
-ipcMain.handle('hermes:setting:defaultProjectDir:get', async () => ({
-  dir: readDefaultProjectDir(),
-  defaultLabel: app.getPath('home'),
-  resolvedCwd: resolveHermesCwd()
-}))
+// it so resolveHermesCwd picks it up on the next session spawn.
+ipcMain.handle('hermes:setting:defaultProjectDir:get', async () => {
+  const dir = await readDefaultProjectDir()
+  return { dir, defaultLabel: app.getPath('home'), resolvedCwd: await resolveHermesCwd(dir) }
+})
 
 ipcMain.handle('hermes:workspace:sanitize', async (_event, cwd) => sanitizeWorkspaceCwd(cwd))
 
 ipcMain.handle('hermes:setting:defaultProjectDir:set', async (_event, dir) => {
   const next = typeof dir === 'string' && dir.trim() ? dir.trim() : null
 
-  if (next) {
-    try {
-      fs.mkdirSync(next, { recursive: true })
-    } catch (error) {
-      throw new Error(`Could not create directory: ${errorMessage(error)}`)
+  const file = defaultProjectDirConfigPath()
+  return settingsQueue.run(file, async () => {
+    if (next) {
+      try {
+        await fs.promises.mkdir(next, { recursive: true })
+      } catch (error) {
+        throw new Error(`Could not create directory: ${errorMessage(error)}`)
+      }
     }
-  }
 
-  writeDefaultProjectDir(next)
-
-  return { dir: next }
+    await saveSetting(file, next ? { dir: path.resolve(next) } : {}, 'settings')
+    return { dir: next }
+  })
 })
 
 ipcMain.handle('hermes:setting:defaultProjectDir:pick', async () => {
   const result = await dialog.showOpenDialog({
     title: 'Choose default project directory',
     properties: ['openDirectory', 'createDirectory'],
-    defaultPath: readDefaultProjectDir() || app.getPath('home')
+    defaultPath: (await readDefaultProjectDir()) || app.getPath('home')
   })
 
   if (result.canceled || result.filePaths.length === 0) {
@@ -16227,17 +16224,18 @@ const checkRendererSkew = createBundleSkewChecker(
   { isUpdating: async () => updateInFlight || isQuittingForHandoff || Boolean(await readLiveUpdateMarker(HERMES_HOME)) }
 )
 
-async function detectRendererSkew() {
-  return checkRendererSkew(resolveUpdateRoot())
+function versionRoot() {
+  return resolveVersionRoot(process.env.HERMES_DESKTOP_HERMES_ROOT, IS_PACKAGED ? null : SOURCE_REPO_ROOT, ACTIVE_HERMES_ROOT)
 }
 
 // Re-resolve this install's version (never the connected backend's) just before showing the native
 // About panel, so an in-place `hermes update` shows without a restart. macOS only (no-op elsewhere).
 function showAboutPanelFresh(): void {
-  void Promise.all([
-    detectRendererSkew(),
-    resolveDesktopClientVersion(INSTALL_STAMP, resolveUpdateRoot(), HERMES_HOME, app.getVersion())
-  ]).then(([skew, version]) => {
+  void versionRoot().then(async root => {
+    const [skew, version] = await Promise.all([
+      checkRendererSkew(root),
+      resolveDesktopClientVersion(INSTALL_STAMP, root, HERMES_HOME, app.getVersion())
+    ])
     const info: AppVersionInfo = appVersionInfo(INSTALL_STAMP, version, app.getVersion())
     // The product name already identifies canary and commit builds. Never pass
     // through empty/placeholder: the panel would render the bundle's 0.0.0 (#124581).
@@ -16252,10 +16250,16 @@ function showAboutPanelFresh(): void {
 }
 
 ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string; profile?: string }) => {
-  const [skew, backend, client] = await Promise.all([
-    detectRendererSkew(),
+  // Resolve once per request so the displayed path, install ID and version agree.
+  const root = await versionRoot()
+  const [skew, backend, client, canonical, installedByScript, hermesRuntime, diskStamp] = await Promise.all([
+    checkRendererSkew(root),
     resolveHermesVersion(scope),
-    resolveDesktopClientVersion(INSTALL_STAMP, resolveUpdateRoot(), HERMES_HOME, app.getVersion())
+    resolveDesktopClientVersion(INSTALL_STAMP, root, HERMES_HOME, app.getVersion()),
+    canonicalizeInstallPath(root),
+    isInstallerCreatedCheckout(),
+    resolveHermesRuntime(root),
+    IS_PACKAGED ? readJson(path.join(process.resourcesPath, 'install-stamp.json')) : null
   ])
 
   return {
@@ -16263,7 +16267,7 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
     electronVersion: process.versions.electron,
     nodeVersion: process.versions.node,
     platform: process.platform,
-    hermesRoot: resolveUpdateRoot(),
+    hermesRoot: root,
     hermesHome: HERMES_HOME,
     bundleOutOfSync: skew.outOfSync,
     bundleCommitsBehind: skew.desktopCommitsBehind,
@@ -16271,23 +16275,23 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
     // this install's per-install channel record and its installs/<sha16>/
     // state folder. Same value `hermes update --install-id` prints; About
     // renders it as `sha16 (path)`.
-    installId: installIdForRoot(resolveUpdateRoot(), canonicalizeInstallPath),
+    installId: installIdForRoot(canonical),
     // The artifact kind of THIS app plus whether the runtime checkout came
     // from a bootstrap installer script — About's Distribution row
     // disambiguates installer shells, bundles, and script installs from these.
     payload: INSTALL_STAMP?.payload,
-    installedByScript: isInstallerCreatedCheckout(),
+    installedByScript,
     // What this build carries and where an external backend runs from.
     // Bundled artifacts always run their payload; light artifacts have no
     // runtime and only reach remote backends. External builds classify from
     // the install stamp (git/docker/nix), 'unknown' when it can't be told.
-    hermesRuntime: resolveHermesRuntime(),
+    hermesRuntime,
     // True when the bundle on disk is not the one this process loaded — a
     // plain app restart (no rebuild, no installer) clears the skew above.
     // Packaged only: a dev `--build-only` rewrites build/install-stamp.json
     // under a running `pnpm start`, which is a rebuild the developer asked for,
     // not a torn install to offer a restart for.
-    bundleSwapPending: IS_PACKAGED && detectBundleSwap(INSTALL_STAMP, readBundleSwapStamp(process.resourcesPath))
+    bundleSwapPending: IS_PACKAGED && detectBundleSwap(INSTALL_STAMP, diskStamp)
   }
 })
 
@@ -16300,36 +16304,16 @@ ipcMain.handle('hermes:app:relaunch', async () => {
   void exitAfterBackendShutdown(0)
 })
 
-/** The latest pm/venv/plugin-operation receipt — the machine-readable
- *  surface every medium reads (CLI: `hermes pm status`). Returned as one
- *  parsed JSON object: { kind, outcome, venv_rebuild, plugin_bisect,
- *  plugin_checks, ... } or null when no operation has run yet. The file
- *  lives at <HERMES_HOME>/logs/update_receipts/latest.json — written by
- *  pm syncs (bisect disables, failed rebuilds), plugin update checks,
- *  and (embedded) updates. */
-function readLatestSyncReceipt(): Record<string, unknown> | null {
-  const receiptPath = path.join(HERMES_HOME, 'logs', 'update_receipts', 'latest.json')
-
-  try {
-    const text = fs.readFileSync(receiptPath, 'utf8')
-    // tolerate a BOM (hermes writes plain, but editors touch configs)
-    const stripped = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
-
-    return JSON.parse(stripped)
-  } catch {
-    return null
-  }
-}
-
+const readLatestSyncReceipt = createSyncReceiptReader(HERMES_HOME)
 ipcMain.handle('hermes:sync-status', () => readLatestSyncReceipt())
 
 // Python's Path.resolve() equivalent for install-id derivation: realpath when
 // the path exists, plain resolve otherwise. Must stay byte-compatible with
 // boot_bootstrap._install_key or the CLI and the app would compute two
 // different ids for one install.
-function canonicalizeInstallPath(p: string): string {
+async function canonicalizeInstallPath(p: string): Promise<string> {
   try {
-    return fs.realpathSync(p)
+    return await fs.promises.realpath(p)
   } catch {
     return path.resolve(p)
   }
@@ -16341,13 +16325,14 @@ function canonicalizeInstallPath(p: string): string {
  *  `hermes update` preserves the file, so a manual clone never grows one. A
  *  missing checkout (sealed bundled payloads, remote backends) is not
  *  installer-created. */
-export function isInstallerCreatedCheckout(root: string | null = ACTIVE_HERMES_ROOT): boolean {
+export async function isInstallerCreatedCheckout(root: string | null = ACTIVE_HERMES_ROOT): Promise<boolean> {
   if (!root) {
     return false
   }
 
   try {
-    return fs.existsSync(path.join(root, path.basename(BOOTSTRAP_COMPLETE_MARKER)))
+    await fs.promises.access(path.join(root, path.basename(BOOTSTRAP_COMPLETE_MARKER)))
+    return true
   } catch {
     return false
   }
@@ -16358,7 +16343,7 @@ export function isInstallerCreatedCheckout(root: string | null = ACTIVE_HERMES_R
  *  the canonical-root checkout stamp plus the bootstrap marker, or the app
  *  stamp's `source`, so About's Runtime row names
  *  git/docker/nix/desktop-bootstrap instead of a bare "external". */
-function resolveHermesRuntime() {
+async function resolveHermesRuntime(root: string) {
   const stamp = INSTALL_STAMP as InstallStamp | null
 
   if (stamp?.payload === 'light') {
@@ -16369,13 +16354,12 @@ function resolveHermesRuntime() {
     return { type: 'embedded' }
   }
 
-  const root = resolveUpdateRoot()
-  const canonicalStamp = readCanonicalInstallStamp()
+  const canonicalStamp = await readCanonicalInstallStamp()
 
   // A desktop first-launch bootstrap is attested by the bootstrap-complete
   // marker, not by the stamp: the stamp is the checkout's own identity
   // (source: git, written by the Python completion tail).
-  if (canonicalStamp?.updateMechanism === 'self' && readBootstrapMarker()) {
+  if (canonicalStamp?.updateMechanism === 'self' && (await readBootstrapMarker())) {
     return { type: 'desktop-bootstrap', root }
   }
 
@@ -16564,12 +16548,12 @@ async function runDesktopUninstall(mode: string): Promise<DesktopUninstallResult
   try {
     if (IS_WINDOWS) {
       scriptPath = path.join(app.getPath('temp'), `hermes-uninstall-${Date.now()}.cmd`)
-      fs.writeFileSync(scriptPath, buildWindowsCleanupScript(scriptArgs))
+      await fs.promises.writeFile(scriptPath, buildWindowsCleanupScript(scriptArgs))
       runner = process.env.ComSpec || 'cmd.exe'
       runnerArgs = ['/c', scriptPath]
     } else {
       scriptPath = path.join(app.getPath('temp'), `hermes-uninstall-${Date.now()}.sh`)
-      fs.writeFileSync(scriptPath, buildPosixCleanupScript(scriptArgs), { mode: 0o755 })
+      await fs.promises.writeFile(scriptPath, buildPosixCleanupScript(scriptArgs), { mode: 0o755 })
       runner = '/bin/bash'
       runnerArgs = [scriptPath]
     }
@@ -16954,7 +16938,7 @@ app.whenReady().then(async () => {
   // Quick Entry's global chord — registered on ready so a cold launch restores
   // it without the renderer visiting Settings. A failed registration is logged
   // here and surfaced in Settings via the IPC state (never silent).
-  applyQuickEntrySettings(readQuickEntrySettings())
+  applyQuickEntrySettings(await readQuickEntrySettings())
   const bootRenderer = DEV_SERVER ? null : resolveRendererIndexWithMissing()
   const bootRendererUrl = DEV_SERVER || pathToFileURL(bootRenderer!.index).toString()
   installCommandScreenshot({ rendererUrl: bootRendererUrl })
@@ -17261,7 +17245,8 @@ app.on('before-quit', event => {
     sshConnections.size > 0 || sshBootstrapCoordinator.promises().length > 0 || sshTeardowns.hasPending()
 
   const teardownTasks: QuitTeardownTask[] = [
-    { run: (): Promise<void> => backendShutdown.run(), waitForCompletion: backendNeedsWait }
+    { run: (): Promise<void> => backendShutdown.run(), waitForCompletion: backendNeedsWait },
+    { run: settingsQueue.drain, waitForCompletion: settingsQueue.hasPending() }
   ]
 
   if (sshNeedsWait) {

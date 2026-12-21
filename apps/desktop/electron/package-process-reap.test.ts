@@ -122,10 +122,10 @@ const cases: SelectionCase[] = [
 
 it.each(cases)(
   'safe kill selection: $name',
-  ({ processes, roots = [ROOT], selfPid = 1, excludePids = [], killed }: SelectionCase): void => {
+  async ({ processes, roots = [ROOT], selfPid = 1, excludePids = [], killed }: SelectionCase): Promise<void> => {
     const signalled: number[] = []
 
-    const outcome: ReturnType<typeof reapPackageRootedProcesses> = reapPackageRootedProcesses({
+    const outcome = await reapPackageRootedProcesses({
       installRoots: roots,
       selfPid,
       excludePids,
@@ -142,7 +142,7 @@ it.each(cases)(
   }
 )
 
-it('continues after kill failure and refuses absent roots or failed enumeration', (): void => {
+it('continues after kill failure and refuses absent roots or failed enumeration', async (): Promise<void> => {
   const processes: RunningProcess[] = [proc(50, GPG_AGENT), proc(51, GPG_AGENT)]
 
   const base: Parameters<typeof reapPackageRootedProcesses>[0] = {
@@ -157,7 +157,7 @@ it('continues after kill failure and refuses absent roots or failed enumeration'
     }
   }
 
-  expect(reapPackageRootedProcesses(base)).toMatchObject({ failed: [50], killed: [51] })
+  expect(await reapPackageRootedProcesses(base)).toMatchObject({ failed: [50], killed: [51] })
 
   for (const overrides of [
     { isWindows: false },
@@ -169,7 +169,7 @@ it('continues after kill failure and refuses absent roots or failed enumeration'
     }
   ]) {
     const killProcess = vi.fn<(pid: number) => void>()
-    expect(reapPackageRootedProcesses({ ...base, ...overrides, killProcess })).toMatchObject({
+    expect(await reapPackageRootedProcesses({ ...base, ...overrides, killProcess })).toMatchObject({
       skipped: true,
       killed: []
     })
@@ -178,12 +178,12 @@ it('continues after kill failure and refuses absent roots or failed enumeration'
 })
 
 describe('listWindowsProcesses', () => {
-  it('parses Win32_Process output (pid|parent|path|command line), mapping unreadable fields to null', () => {
+  it('parses Win32_Process output (pid|parent|path|command line), mapping unreadable fields to null', async () => {
     // The real shape: ExecutablePath / CommandLine are null for processes we
     // cannot open, so the script emits empty middle/tail fields.
     const stdout = [`48236|61728|${GPG_AGENT}|gpg-agent --daemon`, `22660|4|${MAIN_EXE}|`, '4|0||', ''].join('\r\n')
 
-    const parsed = listWindowsProcesses(() => stdout)
+    const parsed = await listWindowsProcesses(() => stdout)
 
     expect(parsed).toEqual([
       { pid: 48236, parentPid: 61728, path: GPG_AGENT, commandLine: 'gpg-agent --daemon' },
@@ -192,24 +192,24 @@ describe('listWindowsProcesses', () => {
     ])
   })
 
-  it('keeps paths and command lines that contain pipes and spaces intact', () => {
+  it('keeps paths and command lines that contain pipes and spaces intact', async () => {
     // Splitting on the FIRST three separators is what preserves the rest —
     // a command line may contain "|", a path never does.
     const cmd = 'python -c "x = a | b"'
-    const parsed = listWindowsProcesses(() => `10|99|${MAIN_EXE}|${cmd}`)
+    const parsed = await listWindowsProcesses(() => `10|99|${MAIN_EXE}|${cmd}`)
 
     expect(parsed[0].path).toBe(MAIN_EXE)
     expect(parsed[0].commandLine).toBe(cmd)
     expect(parsed[0].parentPid).toBe(99)
   })
 
-  it('ignores malformed lines instead of inventing pids', () => {
-    const parsed = listWindowsProcesses(() => ['garbage', '|no-pid', 'abc|path', ''].join('\n'))
+  it('ignores malformed lines instead of inventing pids', async () => {
+    const parsed = await listWindowsProcesses(() => ['garbage', '|no-pid', 'abc|path', ''].join('\n'))
 
     expect(parsed).toEqual([])
   })
 
-  it('runs hidden and bounded so it cannot stall or flash a console on quit', () => {
+  it('runs hidden and bounded so it cannot stall or flash a console on quit', async () => {
     const calls: Array<{ file: string; options: { timeout: number; windowsHide: boolean } }> = []
 
     const execFile = (file: string, _args: string[], options: { timeout: number; windowsHide: boolean }): string => {
@@ -218,7 +218,7 @@ describe('listWindowsProcesses', () => {
       return ''
     }
 
-    listWindowsProcesses(execFile)
+    await listWindowsProcesses(execFile)
 
     expect(calls[0].file).toBe('powershell.exe')
     expect(calls[0].options.windowsHide).toBe(true)

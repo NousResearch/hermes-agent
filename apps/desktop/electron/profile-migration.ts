@@ -21,9 +21,10 @@ export interface MigrationDeps {
   profilesRoot: string
   existsSync: (path: string) => boolean
   readFileSync: (path: string, encoding: 'utf8') => string
-  statSync: (path: string) => { size: number; mtimeMs: number }
-  readdirSync: (path: string, options?: { withFileTypes?: boolean }) => Dirent[]
-  isHermesProcess: (pid: number) => boolean
+  readFile: (path: string, encoding: 'utf8') => Promise<string> | string
+  stat: (path: string) => Promise<{ size: number; mtimeMs: number }> | { size: number; mtimeMs: number }
+  readdir: (path: string, options?: { withFileTypes?: boolean }) => Promise<Dirent[]> | Dirent[]
+  isHermesProcess: (pid: number) => boolean | Promise<boolean>
   now: () => number
   writeJson: (path: string, payload: MigrationDecision) => void
   isValidProfileName: (name: string) => boolean
@@ -70,15 +71,15 @@ function resolveHermesHome(profilesRoot: string, hermesHome?: string): string {
  * user-chosen CLI value, and accepting it would suppress the heuristic rung that
  * is the whole point of this migration.
  */
-export function readLegacyActiveProfile(
+export async function readLegacyActiveProfile(
   legacyActivePath: string,
-  readFile: MigrationDeps['readFileSync'],
+  readFile: MigrationDeps['readFile'],
   isValid: MigrationDeps['isValidProfileName']
-): string | null | undefined {
+): Promise<string | null | undefined> {
   let raw: string
 
   try {
-    raw = readFile(legacyActivePath, 'utf8')
+    raw = await readFile(legacyActivePath, 'utf8')
   } catch {
     return null
   }
@@ -104,25 +105,21 @@ export function readLegacyActiveProfile(
  * `hermesHome` is optional so existing call sites that only pass `profilesRoot`
  * still work: it is derived as the parent of `…/profiles`.
  */
-export function findRunningGatewayProfiles(
+export async function findRunningGatewayProfiles(
   profilesRoot: string,
   allProfiles: string[],
-  deps: Pick<MigrationDeps, 'existsSync' | 'readFileSync' | 'isHermesProcess'> & { hermesHome?: string }
-): string[] {
+  deps: Pick<MigrationDeps, 'readFile' | 'isHermesProcess'> & { hermesHome?: string }
+): Promise<string[]> {
   const hermesHome = resolveHermesHome(profilesRoot, deps.hermesHome)
   const running: string[] = []
 
   for (const name of allProfiles) {
     const pidFile = profileGatewayPidPath(name, hermesHome, profilesRoot)
 
-    if (!deps.existsSync(pidFile)) {
-      continue
-    }
-
     let parsed: { pid?: unknown } | null = null
 
     try {
-      parsed = JSON.parse(deps.readFileSync(pidFile, 'utf8'))
+      parsed = JSON.parse(await deps.readFile(pidFile, 'utf8'))
     } catch {
       continue
     }
@@ -133,7 +130,7 @@ export function findRunningGatewayProfiles(
       continue
     }
 
-    if (deps.isHermesProcess(pid)) {
+    if (await deps.isHermesProcess(pid)) {
       running.push(name)
     }
   }
@@ -148,11 +145,11 @@ export function findRunningGatewayProfiles(
  * slightly newer mtime. Floors the recency weight at 0.1 so a profile touched
  * years ago but never deleted still scores > 0 if its DB is large.
  */
-export function scoreStateDb(dbPath: string, now: number, stat: MigrationDeps['statSync']): number | null {
+export async function scoreStateDb(dbPath: string, now: number, stat: MigrationDeps['stat']): Promise<number | null> {
   let s: { size: number; mtimeMs: number }
 
   try {
-    s = stat(dbPath)
+    s = await stat(dbPath)
   } catch {
     return null
   }
@@ -171,13 +168,13 @@ export function scoreStateDb(dbPath: string, now: number, stat: MigrationDeps['s
  * - state.db heuristic → set _migrated=true (auto-detected)
  * - best === 'default' → suppress write (single-profile fallback)
  */
-export function decideMigration(
+export async function decideMigration(
   legacyActive: string | null | undefined,
   running: string[],
   candidates: string[],
   deps: MigrationDeps,
-  score: (dbPath: string) => number | null
-): MigrationDecision | null {
+  score: (dbPath: string) => number | null | Promise<number | null>
+): Promise<MigrationDecision | null> {
   if (legacyActive) {
     return { profile: legacyActive }
   }
@@ -190,7 +187,7 @@ export function decideMigration(
   let maxScore = -Infinity
 
   for (const name of candidates) {
-    const s = score(profileStateDbPath(name, deps.hermesHome, deps.profilesRoot))
+    const s = await score(profileStateDbPath(name, deps.hermesHome, deps.profilesRoot))
 
     if (s == null) {
       continue
@@ -213,11 +210,11 @@ export function decideMigration(
  * List named profile directory names under `profilesRoot`. A directory named `default` is accepted if present
  * (unusual) but production default is not a child of this folder — see `withDefaultCandidate`.
  */
-export function listProfileDirs(deps: MigrationDeps): string[] {
+export async function listProfileDirs(deps: MigrationDeps): Promise<string[]> {
   let entries: Dirent[]
 
   try {
-    entries = deps.readdirSync(deps.profilesRoot, { withFileTypes: true })
+    entries = await deps.readdir(deps.profilesRoot, { withFileTypes: true })
   } catch {
     return []
   }
@@ -268,7 +265,10 @@ export function readExistingPreference(
  * heuristic would now pick default, write `{ profile: null }` so Desktop drops
  * `--profile` instead of pinning `default`.
  */
-export function migrateActiveProfileIfMissing(desktopProfileConfigPath: string, deps: MigrationDeps): boolean {
+export async function migrateActiveProfileIfMissing(
+  desktopProfileConfigPath: string,
+  deps: MigrationDeps
+): Promise<boolean> {
   const exists: boolean = deps.existsSync(desktopProfileConfigPath)
 
   const existing = exists ? readExistingPreference(desktopProfileConfigPath, deps.readFileSync) : null
@@ -277,15 +277,26 @@ export function migrateActiveProfileIfMissing(desktopProfileConfigPath: string, 
     return false
   }
 
-  const legacyActive = readLegacyActiveProfile(deps.legacyActivePath, deps.readFileSync, deps.isValidProfileName)
+  const legacyActive = await readLegacyActiveProfile(deps.legacyActivePath, deps.readFile, deps.isValidProfileName)
 
-  const allProfiles = withDefaultCandidate(listProfileDirs(deps))
-  const running = findRunningGatewayProfiles(deps.profilesRoot, allProfiles, deps)
+  const allProfiles = legacyActive ? [] : withDefaultCandidate(await listProfileDirs(deps))
+  const running = await findRunningGatewayProfiles(deps.profilesRoot, allProfiles, deps)
   const candidates = running.length > 1 ? running : allProfiles
 
-  const decision = decideMigration(legacyActive, running, candidates, deps, dbPath =>
-    scoreStateDb(dbPath, deps.now(), deps.statSync)
+  const decision = await decideMigration(legacyActive, running, candidates, deps, dbPath =>
+    scoreStateDb(dbPath, deps.now(), deps.stat)
   )
+
+  // The user can save an explicit choice while the gateway probes are in flight.
+  // Keep this final check and the atomic commit in the same main-loop turn.
+  if (deps.existsSync(desktopProfileConfigPath)) {
+    const current = readExistingPreference(desktopProfileConfigPath, deps.readFileSync)
+    if (!current?.migrated || current.profile !== existing?.profile) {
+      return false
+    }
+  } else if (exists) {
+    return false
+  }
 
   // Same as the heuristic rung: pinning `default` into active-profile.json
   // launches `hermes --profile default` and is worse than writing nothing

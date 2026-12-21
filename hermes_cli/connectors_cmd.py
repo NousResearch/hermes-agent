@@ -165,15 +165,33 @@ def _with_connection(account, row: dict[str, Any] | None):
     return account.with_connection(str(row["connectionId"]), str(row.get("alias") or "") or None)
 
 
+def _cadence(account, job: dict) -> str:
+    """How often Hermes actually looks at ``account``: its change feed on the watcher's schedule, or,
+    for an account with none (an app without a built-in watcher, an MCP server exposing no feed tool),
+    the check-in's own limits. An MCP server is asked which it is (connecting it, as its watcher would);
+    one that cannot be reached yet is described both ways."""
+    from awareness.checkin import MAX_PER_DAY, SPACING
+    from awareness.pull import NoFeed, WatcherBroken, definition_for
+    from awareness.watch_jobs import WATCH_SCHEDULE
+
+    feed = f"checks it {WATCH_SCHEDULE} (scheduled job {job['id']})"
+    checkin = (f"checks in on it at most {MAX_PER_DAY} times a day, at least {int(SPACING.total_seconds() // 3600)} "
+               f"hours apart, outside your quiet hours")
+    try:
+        definition_for(account)
+    except NoFeed:
+        return checkin
+    except WatcherBroken:
+        return f"{feed} once it can read its change feed; if it has none, Hermes {checkin}"
+    return feed
+
+
 def _set_watch(account, on: bool) -> None:
     from awareness.watch_jobs import WATCH_SCHEDULE, start_watching, stop_watching
 
     if on:
-        from awareness.watchers import DEFINITIONS
-
         job, push = start_watching(account)
-        how = (f"checks it {WATCH_SCHEDULE} (scheduled job {job['id']})" if account.app is None or account.app in DEFINITIONS
-               else "looks at it a few times a day, when you are usually active")
+        how = _cadence(account, job)
         print(f"Watching {account.label}: Hermes {how}, reads only, and "
               f"wakes the agent only for what needs you (hermes awareness status). "
               f"Stop: hermes connectors watch {account.label} off")

@@ -539,3 +539,109 @@ def test_a_provider_timeout_is_asked_again_after_its_retry_after_and_owes_a_stop
     assert run_watch_job(job, account.key) == (True, "") and "GMAIL_LIST_HISTORY" in portal.pulled
     assert next(r for r in status_report().accounts if r.account == account.key).push == ""
     assert push.mirrored_since(account) is None and read_state("portal_watch:gmail@conn_1")[0] == "unconfirmed"
+
+
+def test_a_late_watch_answer_after_the_last_stop_is_retried_by_a_job_until_the_portal_settles(portal):
+    """The stop's DELETE succeeds before the in-flight PUT lands, the late PUT then watches the account,
+    and the unwatch it owes fails: the retry job survives (or is recreated after the stop removed the
+    last watch's jobs) and keeps asking, also from a later process reading the stored state, until the
+    Portal confirms; then it removes itself."""
+    from awareness.pipeline import TICK_RUNNER, _job, run_tick_job
+    from cron.jobs import list_jobs
+
+    real = portal.fake.request
+    state = {"stopped": False, "deletes_fail": False}
+
+    def put_lands_after_the_stop(method, url, **kw):
+        if method == "PUT" and not state["stopped"]:
+            state["stopped"] = True
+            assert stop_watching(WatchAccount.parse("gmail/work")) is True  # its DELETE succeeds first
+            state["deletes_fail"] = True
+        if method == "DELETE" and state["deletes_fail"]:
+            return _Response(503, {"error": "busy"})
+        return real(method, url, **kw)
+
+    portal.fake.request = put_lands_after_the_stop
+    start_watching(WatchAccount.parse("gmail/work@conn_1"))
+    assert watched_accounts() == [] and portal.fake.watched == {"conn_1"} and push.pending_withdrawals() == ["conn_1"]
+    tick = _job(TICK_RUNNER)
+    assert tick is not None  # kept by the unsettled request, or recreated by its failed unwatch
+    assert run_tick_job(tick, "") == (True, "") and _job(TICK_RUNNER) is not None  # still failing: kept
+    state["deletes_fail"] = False
+    assert run_tick_job(_job(TICK_RUNNER), "") == (True, "")
+    assert portal.fake.watched == set() and not push.outstanding() and _job(TICK_RUNNER) is None
+
+
+def test_a_watch_request_whose_process_died_is_withdrawn_by_the_retry_job(portal, monkeypatch):
+    """The process died with its PUT out (it may have reached the Portal) and the user then stopped: the
+    stored in-flight mark keeps the retry job, which owes and sends the unwatch, then removes itself."""
+    from awareness.pipeline import TICK_RUNNER, _job, run_tick_job
+
+    real_put = push._put_watch
+
+    def dies_after_sending(account):
+        portal.fake.watched.add(account.connection_id)
+        raise SystemExit("killed")
+
+    monkeypatch.setattr(push, "_put_watch", dies_after_sending)
+    with pytest.raises(SystemExit):
+        start_watching(WatchAccount.parse("gmail/work@conn_1"))
+    monkeypatch.setattr(push, "_put_watch", real_put)
+    stop_watching(WatchAccount.parse("gmail/work"))  # the user's stop, in a later process
+    assert push.outstanding() and _job(TICK_RUNNER) is not None  # the unreconciled request keeps the job
+    assert run_tick_job(_job(TICK_RUNNER), "") == (True, "")
+    assert portal.fake.watched == set() and not push.outstanding() and _job(TICK_RUNNER) is None
+
+
+def test_an_app_turned_off_while_a_calendar_event_is_read_drops_its_buffered_push_items(portal, monkeypatch):
+    """Shaping the page can take a while (a Calendar delivery reads its event): eligibility is read again
+    at the actual commit, so Slack turned off meanwhile keeps none of its already-shaped items."""
+    from datetime import timedelta
+
+    from tools.connectors.gateway import config as gateway_config
+
+    from awareness.consent import set_watching
+    from awareness.watch_jobs import ensure_watcher_job, running_watches
+    from hermes_time import now as hermes_now
+
+    _watch()
+    for entry in ("googlecalendar/cal@conn_2", "slack/team@conn_3"):
+        set_watching(WatchAccount.parse(entry), True)
+        ensure_watcher_job(WatchAccount.parse(entry))
+    off: set[str] = set()
+    monkeypatch.setattr(gateway_config, "connector_allowed", lambda app: app not in off)
+    soon = (hermes_now() + timedelta(days=1)).isoformat()
+
+    def slow_event_read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        off.add("slack")  # the user turns Slack off while this read is out
+        return {"response": {"data": {"id": "e1", "updated": "2026-12-07T10:00:01.000Z", "status": "confirmed",
+                                      "start": {"dateTime": soon}}}}
+
+    monkeypatch.setattr(pull, "connector_read", slow_event_read)
+    portal.fake.add("slack", "conn_3", {"channel": "D1", "channel_type": "im", "ts": "1765101600.000100",
+                                        "user": "U1", "text": "can you look?"})
+    portal.fake.add("googlecalendar", "conn_2", {"calendar_id": "primary", "event_id": "e1", "start_time": soon})
+    assert push._commit([dict(e) for e in portal.fake.events], running_watches()) == 1
+    assert [c.account for c in list_changes(None, limit=100)] == ["googlecalendar@conn_2"]
+
+
+def test_evidence_is_cut_at_the_exact_instant_a_watch_stopped(portal):
+    """Stamps a fraction of a millisecond apart are told apart (SQLite's julianday would round them
+    together): a tick just before the stop is not evidence for the new watch, one just after is."""
+    from datetime import datetime, timedelta
+
+    from awareness import queue
+
+    account = WatchAccount.parse("gmail/work@conn_1")
+    _watch()
+    stop_watching(account)
+    start_watching(account)
+    mark = datetime.fromisoformat(queue.read_state("evidence_since:" + account.key)[0])
+    with queue.transaction() as conn:
+        conn.execute("INSERT INTO awareness_events (at, kind, account) VALUES (?, 'tick', ?)",
+                     ((mark - timedelta(microseconds=300)).isoformat(), account.key))
+    assert "checked_at" not in queue.latest_evidence().get(account.key, {})
+    after = (mark + timedelta(microseconds=300)).isoformat()
+    with queue.transaction() as conn:
+        conn.execute("INSERT INTO awareness_events (at, kind, account) VALUES (?, 'tick', ?)", (after, account.key))
+    assert queue.latest_evidence()[account.key]["checked_at"] == after

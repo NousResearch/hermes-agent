@@ -357,7 +357,8 @@ class ConnectorClient:
     ) -> Optional[dict[str, Any]]:
         """``None`` when the gateway rejected the single-call form itself (an older gateway)."""
         body = wire.ConnectorExecuteSingleRequest(
-            call=wire.ConnectorExecuteCall(connector=plan.connector, tool=plan.tool, arguments=plan.arguments),
+            call=wire.ConnectorExecuteCall(connector=plan.connector, tool=plan.tool, arguments=plan.arguments,
+                                           account=plan.account),
             return_to=return_to, op=op,
         ).model_dump(by_alias=True, exclude_none=True)
         url = self._url(wire.CONNECTOR_EXECUTE_PATH)
@@ -399,7 +400,7 @@ class ConnectorClient:
         body = wire.ConnectorExecuteRequest(
             tools=[
                 wire.ConnectorExecuteCall(
-                    connector=plan.connector, tool=plan.tool, arguments=plan.arguments
+                    connector=plan.connector, tool=plan.tool, arguments=plan.arguments, account=plan.account
                 )
                 for plan in planned
             ],

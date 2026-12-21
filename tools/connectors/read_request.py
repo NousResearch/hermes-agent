@@ -15,6 +15,7 @@ from tools.mcp.schema import mcp_prefixed_tool_name
 
 __all__ = [
     "ACCOUNT_ARGUMENT",
+    "CONNECTION_ARGUMENT",
     "CONNECTOR_CALL",
     "CONNECTOR_CALL_STUB",
     "GRANT_PREFIX",
@@ -37,6 +38,11 @@ HOSTED_GRANT = "hosted"
 GRANT_PREFIX = f"{CONNECTOR_CALL}:"
 
 ACCOUNT_ARGUMENT = "connector_alias"
+# Hermes-internal: pins a hosted call to one connection id. ``tools.connectors.gateway.merge`` lifts it
+# out of the tool arguments into the execute call's top-level ``account``, which the gateway matches
+# against the caller's own account ids and sends to the vendor as that exact account (a name can move
+# to another connection on a reconnect; an id never does). Never a tool input.
+CONNECTION_ARGUMENT = "connector_connection_id"
 
 
 class Failure(str, Enum):
@@ -69,6 +75,8 @@ class ReadRequest:
     arguments: dict[str, Any] = field(default_factory=dict)
     account: Optional[str] = None
     mcp: bool = False
+    # A watched account's connection id: the read runs on exactly that connection or not at all.
+    connection_id: Optional[str] = None
 
     @classmethod
     def parse(cls, raw: Any) -> ReadRequest:
@@ -93,8 +101,8 @@ class ReadRequest:
         if request.mcp and request.account:
             raise_failure(Failure.refused, "account names a hosted connector account; an MCP server has none.")
         # Reserved for picking a hosted account only; an MCP tool keeps every input name its schema has.
-        if not request.mcp and ACCOUNT_ARGUMENT in request.arguments:
-            raise_failure(Failure.refused, f"Pick the account with account, not the {ACCOUNT_ARGUMENT} argument.")
+        if not request.mcp and (picked := {ACCOUNT_ARGUMENT, CONNECTION_ARGUMENT} & set(request.arguments)):
+            raise_failure(Failure.refused, f"Pick the account with account, not the {min(picked)} argument.")
         return request
 
     @property

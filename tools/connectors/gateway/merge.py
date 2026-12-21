@@ -10,6 +10,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from tools.connectors.gateway.errors import render_connection_required
 from tools.connectors.gateway.names import parse_connector_name
+from tools.connectors.read_request import ACCOUNT_ARGUMENT, CONNECTION_ARGUMENT
 from tools.connectors.turn import connection_surface
 
 __all__ = [
@@ -34,6 +35,8 @@ class PlannedCall:
     connector: str
     tool: str
     arguments: dict[str, Any]
+    # The connection id the call is pinned to (the execute call's top-level ``account``), else None.
+    account: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -55,13 +58,18 @@ def partition_calls(calls: Sequence[Any]) -> Partition:
         parsed = parse_connector_name(name)
         if parsed is not None:
             arguments = call.get("arguments")
+            args = dict(arguments) if isinstance(arguments, Mapping) else {}
+            pin = args.pop(CONNECTION_ARGUMENT, None)
+            if pin is not None:
+                args.pop(ACCOUNT_ARGUMENT, None)  # the gateway prefers a name over the id: a pinned call sends none
             remote.append(
                 PlannedCall(
                     position=position,
                     name=parsed.raw,
                     connector=parsed.connector,
                     tool=parsed.tool,
-                    arguments=dict(arguments) if isinstance(arguments, Mapping) else {},
+                    arguments=args,
+                    account=str(pin) if pin is not None else None,
                 )
             )
             continue

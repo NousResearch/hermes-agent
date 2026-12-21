@@ -98,3 +98,37 @@ def test_a_check_in_reads_only_accounts_it_can_still_address_and_records_each_re
     note_read("linear@conn_7")  # the check-in's own connector_read of it worked
     row = next(r for r in status_report().accounts if r.account == "linear@conn_7")
     assert row.last_checked == last_read("linear@conn_7") != ""
+
+
+
+def test_watching_an_account_without_a_feed_promises_the_check_in_and_logs_no_traceback(monkeypatch, capsys, caplog):
+    """``hermes connectors watch`` describes the cadence the account actually gets: an MCP server with
+    no feed tool is checked in on at most four times a day, three hours apart, outside quiet hours (never
+    "every 5m"). Rebuilding who matters skips it quietly (no feed is not a failure), while an account that
+    fails to read is still logged with its traceback."""
+    import logging
+
+    from awareness import people_signals, pull
+    from hermes_cli import connectors_cmd
+
+    def no_feed(server):
+        raise pull.NoFeed(f"MCP server {server!r} has none of the change-feed tools Hermes watches.")
+
+    monkeypatch.setattr(pull, "_mcp_definition", no_feed)
+    connectors_cmd._set_watch(WatchAccount.parse("mcp:notes"), True)
+    said = capsys.readouterr().out
+    assert "at most 4 times a day, at least 3 hours apart, outside your quiet hours" in said and "5m" not in said
+
+    def reader(account):
+        if account.mcp_server:
+            raise pull.NoFeed("no feed")
+        raise pull.WatcherBroken(pull.Failure.failed, "the app answered 500")
+
+    monkeypatch.setattr(pull, "account_reader", reader)
+    monkeypatch.setattr(people_signals, "_sessions", lambda store, now, out: None)
+    with caplog.at_level(logging.DEBUG, logger="awareness.people_signals"):
+        _out, failed = people_signals.collect(None, hermes_now(),
+                                              [WatchAccount.parse("mcp:notes"), WatchAccount.parse("linear/work@conn_7")])
+    assert failed == 1
+    traced = [r.getMessage() for r in caplog.records if r.exc_info]
+    assert traced == ["awareness people: linear@conn_7 could not be read"]

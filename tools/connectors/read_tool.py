@@ -14,6 +14,7 @@ unchanged.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any, Optional
 
@@ -95,6 +96,8 @@ def handle_connector_read(args: Any, **kw: Any) -> str:
         account, refusal = _watched_for(request)
         if account is None:
             raise_failure(Failure.refused, str(refusal))
+        if account.connection_id:  # pinned: the gateway runs it on that connection or not at all
+            request = dataclasses.replace(request, connection_id=account.connection_id)
         result = connector_read(request, connect_mcp=request.mcp, task_id=kw.get("task_id"),
                                 session_id=kw.get("session_id"))
         try:

@@ -26,7 +26,7 @@ from tools.connectors.portal import client as portal_client
 from tools.connectors.portal import tools_cache
 from tools.connectors.portal.errors import InvalidConnectorSlug
 from tools.connectors.read_allowlist import READ_ALLOWLIST
-from tools.connectors.read_request import ACCOUNT_ARGUMENT, ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
+from tools.connectors.read_request import ACCOUNT_ARGUMENT, CONNECTION_ARGUMENT, ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.mcp import manager as mcp_manager
 from tools.mcp.policy import READ_ONLY_REFUSED, read_only_call
 from tools.mcp.stderr_cause import BARE_TOOL_ERROR, StderrMark, logged_cause, stderr_mark
@@ -70,8 +70,12 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
     if gateway_config.guest_identity_pending() or not gateway_config.connectors_available():
         raise_failure(Failure.not_signed_in, f"Hosted connectors are not set up for this profile. {_SIGN_IN}")
     slug = _hosted_read_slug(app, request.tool)
-    arguments = dict(request.arguments)
-    if request.account:
+    arguments = {k: v for k, v in request.arguments.items() if k not in (ACCOUNT_ARGUMENT, CONNECTION_ARGUMENT)}
+    if request.connection_id:
+        # By id, never by name: the gateway resolves an id only to that owned account (a name would win
+        # over it, so none is sent), and a retry re-resolves the same id.
+        arguments[CONNECTION_ARGUMENT] = request.connection_id
+    elif request.account:
         arguments[ACCOUNT_ARGUMENT] = request.account
     value = _dispatch(format_connector_name(app, slug), arguments, identity)
     error = value.get("error")

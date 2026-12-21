@@ -239,7 +239,7 @@ def _sessions(store: Any, now: datetime, out: Collected) -> None:
 
 def collect(store: Any, now: datetime, accounts: Sequence[WatchAccount]) -> tuple[Collected, int]:
     """Signals from every readable watched account and the user's sessions; how many accounts failed."""
-    from awareness.pull import account_reader  # health: allow PLC0415 -- awareness.pull imports this module (its SENT hook)
+    from awareness.pull import NoFeed, account_reader  # health: allow PLC0415 -- awareness.pull imports this module (its SENT hook)
 
     out = Collected()
     failed = 0
@@ -249,6 +249,9 @@ def collect(store: Any, now: datetime, accounts: Sequence[WatchAccount]) -> tupl
             collector = _COLLECTORS.get(app)
             if collector is not None:
                 collector(read, now, out)
+        except NoFeed:
+            # No change feed to learn people from (the check-in covers the account): not a failure.
+            logger.debug("awareness people: %s has no feed to read", account.key)
         except Exception:  # health: allow BLE001 -- an unreadable account leaves its signals out, never fails the tick
             failed += 1
             logger.info("awareness people: %s could not be read", account.key, exc_info=True)

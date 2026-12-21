@@ -266,7 +266,11 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
         return _ask_for_call(server_name, tool_name, charge, booked, gated=gated, args=args)
 
 
-def _check_circuit_breaker(server_name: str) -> Optional[str]:
+def _check_circuit_breaker(server_name: str, tool_name: Optional[str] = None) -> Optional[str]:
+    """Open-breaker error, or None when calls may proceed. An open state reached on application
+    strikes only (the server answered every time) blocks the tools whose rejections struck in the
+    streak, not the whole server (#47851): the transport is healthy and the model's recovery route
+    via this server's other tools must stay open."""
     key = _resolve_server_key(server_name)
     failures = _store.error_counts.get(key, 0)
     age = time.monotonic() - _store.breaker_opened_at.get(key, 0.0)
@@ -274,9 +278,14 @@ def _check_circuit_breaker(server_name: str) -> Optional[str]:
         return None
     retry_in = max(1, int(_models._CIRCUIT_BREAKER_COOLDOWN_SEC - age))
     if _store.errors_all_application.get(key):
+        blocked = _store.breaker_application_tool.get(key)
+        if blocked and tool_name is not None and tool_name not in blocked:
+            return None
+        who = f"to MCP tool '{tool_name}' on server '{server_name}'" if tool_name else f"to MCP server '{server_name}'"
         return tool_error(
-            f"MCP server '{server_name}' rejected the last {failures} calls (it is reachable; see the error text those calls returned). "
-            f"Paused for ~{retry_in}s. Do NOT repeat the same call — fix the arguments/URL/target or use a different approach."
+            f"The last {failures} calls {who} were rejected (the server is reachable; see the error text those calls "
+            f"returned). This tool is paused for ~{retry_in}s. Do NOT repeat the same call — fix the "
+            f"arguments/URL/target, or use a different tool on this server."
         )
     return tool_error(
         f"MCP server '{server_name}' is unreachable after {failures} consecutive failures. "
@@ -291,11 +300,14 @@ def _result_is_error(result) -> bool:
         return False
 
 
-def _record_call_outcome(server_name: str, result) -> Any:
+def _record_call_outcome(server_name: str, result, tool_name: Optional[str] = None) -> Any:
+    """Breaker bookkeeping: an error payload from the tool itself still counts as a strike (#10447),
+    flagged as an application error so the open-breaker message stays truthful and scoped to the
+    rejected tool (#47851)."""
     if isinstance(result, _RefusedRetry):
         return result
     if _result_is_error(result):
-        _models._bump_server_error(server_name, application=True)
+        _models._bump_server_error(server_name, application=True, tool_name=tool_name)
     else:
         _models._reset_server_error(server_name)
     return result

@@ -72,5 +72,7 @@ export const frNotifications = {
     'Coupe les signaux automatiques de fin, d’activation et de réflexion, le retour haptique et les sons des notifications système. Les aperçus sonores et les réponses vocales restent audibles.',
   completionSoundTitle: 'Son de fin',
   completionSoundDesc: "Se joue à la fin d'un tour d'agent. Choisissez un préréglage et prévisualisez-le ici.",
-  completionSoundPreview: 'Aperçu'
+  completionSoundPreview: 'Aperçu',
+  completionSoundVolumeTitle: 'Volume du son de fin',
+  completionSoundVolumeDesc: "Règle le volume du son joué à la fin d'un tour d'agent."
 }

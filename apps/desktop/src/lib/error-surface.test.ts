@@ -213,7 +213,8 @@ describe('free-tier refusals', () => {
     expect(errorCardText(en.assistant.thread, bare).body).toBe(
       en.assistant.thread.errorCodes.free_tier_rate_limited.body
     )
-    expect(errorCardOffers(bare, 'retry')).toBe(true)
+    // No refresh is promised, so the card offers the two ways on instead of Retry.
+    expect(errorCardActions(bare)).toEqual({ primary: 'sign_in_free_tier', secondary: 'connect_provider' })
   })
 })
 
@@ -507,5 +508,46 @@ describe('signed-out OAuth provider auth surfaces (HADESK-207)', () => {
     expect(qwenByText.authKind).toBeUndefined()
     expect(qwenByText.provider).toBeUndefined()
     expect(errorCardActions(qwenByText).primary).not.toBe('sign_in_again')
+  })
+
+  it('suppresses blind retry and retry_at_reset across every action branch when toolsMayHaveRun is true', () => {
+    const resetsAt = Math.floor(Date.now() / 1000) + 120
+    const windowCase = {
+      code: 'usage_window',
+      layer: 'billing',
+      resets_at: resetsAt,
+      retryable: false,
+      tools_may_have_run: true,
+      usage_limit: { credits: { action: 'add_credits' }, suggestions: [] }
+    }
+    const authCase = {
+      auth_kind: 'oauth',
+      code: 'auth',
+      layer: 'auth',
+      provider: 'nous',
+      retryable: false,
+      tools_may_have_run: true
+    }
+    const cases = [
+      { code: 'rate_limit', layer: 'provider', resets_at: resetsAt, retryable: false, tools_may_have_run: true },
+      windowCase,
+      { code: 'free_tier_outage', layer: 'provider', retryable: false, tools_may_have_run: true },
+      { code: 'loop_error', layer: 'gateway', retryable: false, tools_may_have_run: true },
+      authCase
+    ]
+
+    for (const payload of cases) {
+      const surface = parseErrorSurface(payload)!
+      expect(surface.toolsMayHaveRun).toBe(true)
+      const actions = errorCardActions(surface)
+      expect(actions.primary).not.toBe('retry')
+      expect(actions.primary).not.toBe('retry_at_reset')
+      expect(actions.secondary).not.toBe('retry')
+      expect(actions.secondary).not.toBe('retry_at_reset')
+    }
+
+    // Non-retry primary actions remain intact when toolsMayHaveRun strips only the secondary retry.
+    expect(errorCardActions(parseErrorSurface(authCase)!)).toEqual({ primary: 'sign_in_again' })
+    expect(errorCardActions(parseErrorSurface(windowCase)!)).toEqual({ primary: 'open_billing' })
   })
 })

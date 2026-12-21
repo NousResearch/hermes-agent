@@ -183,6 +183,29 @@ class TestSpeakTextGuards:
         assert voice.speak_text("Hello world") is None
         assert played == [returned_path]
 
+    def test_speak_text_cut_while_synthesizing_plays_nothing(self, monkeypatch):
+        """The record key / barge-in sets the stop event while the whole-file path is still
+        synthesizing: the clip it then returns must not start playing after the cut."""
+        import threading
+        from hermes_cli import voice
+        from tools import tts_tool
+
+        played, stop = [], threading.Event()
+
+        def fake_tts(**kwargs):
+            stop.set()  # the cut lands mid-synthesis
+            return json.dumps({"success": True, "file_path": kwargs["output_path"]})
+
+        monkeypatch.setattr(tts_tool, "text_to_speech_tool", fake_tts)
+        monkeypatch.setattr(voice.os, "makedirs", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(voice.os.path, "isfile", lambda _path: True)
+        monkeypatch.setattr(voice.os.path, "getsize", lambda _path: 1000)
+        monkeypatch.setattr(voice.os, "unlink", lambda _path: None)
+        monkeypatch.setattr(voice, "play_audio_file", lambda path: played.append(path))
+
+        voice.speak_text("Hello world", stop)
+        assert played == []
+
     def test_speak_text_plays_returned_file_paths(self, monkeypatch):
         from hermes_cli import voice
         from tools import tts_tool

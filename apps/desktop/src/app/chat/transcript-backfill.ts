@@ -15,14 +15,16 @@
  * drift on the next page.
  */
 
+import { isLiveStreamBubble, pageHoldsLiveRow } from '@/app/chat/transcript-live-copy'
 import {
   dropPageFoldsCutByTheBoundary,
   dropPageRowsOfStoppedTurns,
-  dropReceiptTurnsThePageHolds
+  dropReceiptTurnsThePageHolds,
+  swapPageRowsCutByTheBoundaryForLiveCopy
 } from '@/app/chat/transcript-receipt-turns'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
-import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, heldSubmissionIds, toChatMessages } from '@/lib/chat-messages'
 import {
   recordTranscriptBackfillPage,
   tailStateFromPage,
@@ -92,6 +94,27 @@ export function transcriptBackfillAvailable(
  * Preserves reference identity when nothing changes: handing React a fresh
  * array of the same messages re-renders the runtime for nothing.
  */
+function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMessage[]): Set<number> {
+  const storedSubmissions = new Set(
+    olderPage.flatMap(message =>
+      message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []
+    )
+  )
+  const retired = new Set<number>()
+
+  if (storedSubmissions.size === 0) {
+    return retired
+  }
+
+  existing.forEach((message, index) => {
+    if (message.role === 'user' && message.rowId === undefined && storedSubmissions.has(message.id)) {
+      retired.add(index)
+    }
+  })
+
+  return retired
+}
+
 export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: ChatMessage[]): ChatMessage[] {
   // Backfill only makes sense under an already-hydrated tail. An empty store
   // here means the session was swapped or wiped mid-fetch; prepending would
@@ -99,6 +122,8 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
   if (existing.length === 0 || olderPage.length === 0) {
     return existing
   }
+
+  const retired = retiredOptimisticUserIndices(existing, olderPage)
 
   const existingRowIndices = new Map<number, number>()
   const existingIdIndices = new Map<string, number>()
@@ -176,7 +201,7 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
     insertions.set(position, [...(insertions.get(position) ?? []), ...pending])
   }
 
-  if (insertions.size === 0) {
+  if (insertions.size === 0 && retired.size === 0) {
     return existing
   }
 
@@ -189,7 +214,7 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
       merged.push(...additions)
     }
 
-    if (index < existing.length) {
+    if (index < existing.length && !retired.has(index)) {
       merged.push(existing[index])
     }
   }
@@ -346,12 +371,18 @@ export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessa
  * the screen but that splice would put an older stored id after a newer one,
  * merge by stored id. The fresh page wins where both sides share an id, and
  * a row with no stored id stays at the end. A page that shares no stored id
- * is the transcript now on screen — a compaction rewrite or a different
- * session — and replaces the window.
+ * is the transcript now on screen, whether a compaction rewrite or a different
+ * session, and replaces the window. A live stream bubble never blocks the
+ * replace: the page cannot carry it by id, and the callers' pending-turn
+ * reconcilers re-attach a live row the page has not persisted yet. A
+ * standalone interim row is not one of those: they never restore it.
  */
 function pageCoversWindow(previous: ChatMessage[], refreshedIds: Set<string>, refreshedRowIds: Set<number>): boolean {
   return previous.every(
-    message => (message.rowId !== undefined && refreshedRowIds.has(message.rowId)) || refreshedIds.has(message.id)
+    message =>
+      isLiveStreamBubble(message) ||
+      (message.rowId !== undefined && refreshedRowIds.has(message.rowId)) ||
+      refreshedIds.has(message.id)
   )
 }
 
@@ -442,7 +473,7 @@ interface StoredRowSlot {
  *  runs next see the same boundary as the short-chat path and re-attach live streams and queued
  *  follow-ups in order. */
 function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
-  const stored = new Set(page.flatMap(message => (message.submissionId ? [`user-${message.submissionId}`] : [])))
+  const stored = new Set(page.flatMap(message => heldSubmissionIds(message).map(id => `user-${id}`)))
   const start = trailing.findIndex(message => message.role === 'user' && stored.has(message.id))
 
   return start < 0 ? trailing : trailing.slice(0, start)
@@ -453,11 +484,18 @@ function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessag
  * front of it. A row with no stored id travels with the next stored row after
  * it, so a page-local fold stays in front of the row it preceded. Rows with no
  * stored id after the last stored row stay at the end (page first, then live).
+ * A stored window row newer than every row both sides share and older than the
+ * page's newest row is no longer stored, so it is not kept: an in-place
+ * compaction archives its head under the same ids but re-inserts the carried
+ * tail under fresh ids (the page holds those copies), and a rewind drops rows.
  */
 function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessage[]): ChatMessage[] {
-  // Compaction, rewind, or a different session arrives as new stored ids.
-  // This function is the path that puts that page on screen.
-  if (!sharesDurableRow(previous, refreshedTail)) {
+  // A folded reply can be the only shared row. Restore its own address before
+  // checking for overlap; compaction, rewind or a different session still wins.
+  const receiptDrop = dropReceiptTurnsThePageHolds(previous, refreshedTail)
+  const cut = swapPageRowsCutByTheBoundaryForLiveCopy(receiptDrop.window, refreshedTail)
+
+  if (!sharesDurableRow(previous, cut.page)) {
     return refreshedTail
   }
 
@@ -470,10 +508,26 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     }
   }
 
+  const pageNewest = Math.max(...refreshedBySource.keys())
+
+  const newestShared = Math.max(
+    ...previous.flatMap(message => transcriptRowIds(message).filter(rowId => refreshedBySource.has(rowId)))
+  )
+
+  // The overlap check above can pass on a live copy the boundary swap put in
+  // the page, which the raw page does not hold. With no row both sides really
+  // share there is no gap to prove, so nothing is dropped.
+  const noLongerStored = (message: ChatMessage): boolean => {
+    const rowIds = transcriptRowIds(message)
+
+    return (
+      Number.isFinite(newestShared) &&
+      rowIds.length > 0 &&
+      rowIds.every(rowId => rowId > newestShared && rowId < pageNewest)
+    )
+  }
+
   const byRowId = new Map<number, StoredRowSlot>()
-  // A turn the page holds whole is the page's to draw, whatever stored ids
-  // its live rows managed to bind (see transcript-receipt-turns).
-  const receiptDrop = dropReceiptTurnsThePageHolds(previous, refreshedTail)
   // Local notices of a dropped turn, keyed by the page row they precede.
   const anchored = new Map<number, ChatMessage[]>()
 
@@ -489,6 +543,16 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
 
     return true
   }
+
+  // The page rows that actually land on screen. Computed before placing the
+  // previous window so the live-copy check sees the filtered page, not the raw one.
+  const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, cut.page))
+  const freshRowHoldsLiveRow = pageHoldsLiveRow(freshRows, previous)
+
+  // A window row with no stored id stays unless the page carries it already,
+  // by its own id or as the hydrated copy of a live row.
+  const windowKeepsUnstoredRow = (message: ChatMessage): boolean =>
+    !refreshedIds.has(message.id) && !freshRowHoldsLiveRow(message)
 
   const place = (messages: ChatMessage[], fresh: boolean): ChatMessage[] => {
     let pending: ChatMessage[] = []
@@ -514,8 +578,9 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
       const rowId = covered ? (folded?.rowId ?? message.rowId) : message.rowId
 
       if (rowId === undefined) {
-        // The fresh page's copy of an unstored row wins over the window's.
-        if (fresh || !refreshedIds.has(message.id)) {
+        // The fresh page's copy of an unstored row wins over the window's:
+        // re-appending a live copy the page already holds renders the turn twice.
+        if (fresh || windowKeepsUnstoredRow(message)) {
           pending.push(message)
         }
 
@@ -540,20 +605,18 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     return pending
   }
 
-  const previousTrailing = withoutLiveTurnsThePageStores(
-    place(
-      receiptDrop.window.filter(message => !anchorNotice(message)),
-      false
-    ),
-    refreshedTail
+  const rawPreviousTrailing = place(
+    cut.window.filter(message => !anchorNotice(message) && !noLongerStored(message)),
+    false
   )
 
-  const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, refreshedTail))
   const refreshedTrailing = place(freshRows, true)
 
   const stored = [...byRowId.entries()]
     .sort((left, right) => left[0] - right[0])
     .flatMap(([rowId, { leading, message }]) => [...leading, ...(anchored.get(rowId) ?? []), message])
+
+  const previousTrailing = withoutLiveTurnsThePageStores(rawPreviousTrailing, [...stored, ...refreshedTrailing])
 
   // A notice whose anchor row the page dropped after all still stays on screen.
   const unplaced = [...anchored.entries()].filter(([rowId]) => !byRowId.has(rowId)).flatMap(([, notices]) => notices)

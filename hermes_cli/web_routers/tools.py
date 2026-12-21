@@ -6,6 +6,7 @@ monkeypatching on web_server stays authoritative.
 """
 
 import asyncio
+import copy
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
@@ -14,6 +15,7 @@ from fastapi import APIRouter, HTTPException
 
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _plugin_terminal_backend_rows
+from tools.image_generation_catalog import picker_model_id
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
     TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
@@ -21,7 +23,8 @@ from hermes_cli.web_models import (
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
     _profile_cli_args, _profile_scope, _spawn_hermes_action,
-    config_write_scope, log as _log, scoped_to_thread, spawn_profile_action)
+    config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
+    log as _log, scoped_to_thread, spawn_profile_action)
 
 router = APIRouter()
 
@@ -294,6 +297,7 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
 
     def _run():
         with config_write_scope(scope_profile):
+            config_write_allowed_or_409(f"save toolset {name}")
             _require_known_toolset(name)
             config = load_config()
             if name in _CONFIG_ONLY_TOOLSETS:
@@ -354,6 +358,7 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
         web_provider_capabilities)
     from hermes_cli.config import get_env_value
     from hermes_cli.nous_subscription import get_nous_subscription_features
+    from hermes_cli.tools_config_providers import provider_selection_keys
 
     def _read():
         with _profile_scope(profile):
@@ -361,17 +366,20 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
             config = load_config()
             cat = TOOL_CATEGORIES.get(name)
             providers = []
+            visible = _visible_providers(cat, config, force_fresh=True) if cat else []
             active_provider = None
             if cat:
                 # Entitlement state fetched once for the whole matrix.
                 features = get_nous_subscription_features(config, force_fresh=True)
-                for prov in _visible_providers(cat, config, force_fresh=True):
-                    env_vars = [
-                        {
-                            "key": e["key"], "prompt": e.get("prompt", e["key"]),
-                            "url": e.get("url"), "default": e.get("default"),
-                            "is_set": bool(get_env_value(e["key"]))}
-                        for e in prov.get("env_vars", [])]
+                for prov in visible:
+                    def _env_rows(entries):
+                        return [
+                            {
+                                "key": e["key"], "prompt": e.get("prompt", e["key"]),
+                                "url": e.get("url"), "default": e.get("default"),
+                                "is_set": bool(get_env_value(e["key"]))}
+                            for e in entries]
+                    env_vars = _env_rows(prov.get("env_vars", []))
                     # Same active-provider determination as the CLI picker, so the
                     # GUI highlights the provider actually written to config.
                     is_active = _is_provider_active(prov, config, force_fresh=True)
@@ -393,19 +401,40 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                         # post_setup installs).
                         "status": provider_readiness_status(
                             prov, config, features=features, is_active=is_active)}
+                    if prov.get("alt_env_vars"):
+                        # A credential the runtime also accepts instead of the row's sign-in (XAI_API_KEY).
+                        row["alt_env_vars"] = _env_rows(prov["alt_env_vars"])
+                    if row["managed_nous_feature"] and row["status"] == "needs_auth":
+                        # Signing in cannot fix a plan that does not include the feature, but only a
+                        # lookup that succeeded proves the plan: a refused token or an outage
+                        # (source "error") keeps the sign-in.
+                        account = features.account_info
+                        plan_known = bool(account and account.logged_in and account.source != "error")
+                        row["auth_detail"] = "not_entitled" if plan_known else "signed_out"
                     if name == "web" and prov.get("web_backend"):
                         # web is two capabilities (search/extract); surface each
                         # row's backend key + capabilities for per-capability selection.
                         row["web_backend"] = prov["web_backend"]
                         row["capabilities"] = web_provider_capabilities(prov["web_backend"])
-                    if name == "tts" and prov.get("tts_provider"):
-                        # Key written to tts.provider; doubles as the config section
-                        # (tts.<key>.*) holding the provider's voice/model settings.
-                        row["tts_provider"] = prov["tts_provider"]
+                    voice_marker = {"tts": "tts_provider", "stt": "stt_provider"}.get(name)
+                    if voice_marker and prov.get(voice_marker):
+                        # Key written to <tts|stt>.provider (``nous`` for the managed row); doubles
+                        # as the config section (<tts|stt>.<key>.*) holding its voice/model settings.
+                        row[voice_marker] = prov[voice_marker]
                     providers.append(row)
             payload = {
                 "name": name, "has_category": cat is not None, "providers": providers,
                 "active_provider": active_provider}
+            if name == "stt":
+                # The provider an unset stt.provider actually runs (the transcriber's resolver, in
+                # this profile's scope), so the picker names it instead of assuming Local Whisper.
+                # health: allow PLC0415 -- the transcriber pulls the audio stack; only the STT panel asks
+                from speech.transcription.transcriber import auto_stt_provider
+                payload["stt_auto_provider"] = auto_stt_provider(config.get("stt") or {})
+            if cat is not None:
+                # The keys a pick writes through PUT .../provider: the page never saves them through
+                # the plain config save, so a queued or rolled-back draft cannot write a pick back.
+                payload["selection_keys"] = provider_selection_keys(visible, config)
             if name == "web":
                 # Resolve active backends exactly as the web_search/web_extract dispatchers do, so badges
                 # reflect what a call would hit now — plus whether that call rides the Nous Tool Gateway
@@ -442,22 +471,29 @@ async def get_toolset_models(
         return _no_models(name)
 
     def _read():
+        from hermes_cli.tools_config import _is_provider_active
+
         with _profile_scope(profile):
             config = load_config()
             row = _find_toolset_provider_row(name, config, provider)
-            plugin = _resolve_toolset_model_plugin(name, row) if row else None
+            if not row:
+                return None
+            plugin = _resolve_toolset_model_plugin(name, row)
             if not plugin:
                 return None
 
             catalog, default_model = _toolset_model_catalog(name, plugin, config)
-            section_cfg = config.get(section)
             current = None
-            if isinstance(section_cfg, dict):
-                raw = section_cfg.get("model")
-                if isinstance(raw, str) and raw.strip():
-                    current = raw.strip()
-            if current not in catalog:
-                current = default_model if default_model in catalog else None
+            if _is_provider_active(row, config, force_fresh=True):
+                section_cfg = config.get(section)
+                if isinstance(section_cfg, dict):
+                    raw = section_cfg.get("model")
+                    if isinstance(raw, str) and raw.strip():
+                        current = raw.strip()
+                        if section == "image_gen":
+                            current = picker_model_id(current, plugin, catalog)
+                if current not in catalog:
+                    current = default_model if default_model in catalog else None
         models = [
             {
                 "id": model_id, "display": meta.get("display", model_id),
@@ -485,6 +521,7 @@ async def select_toolset_model(
 
     def _run():
         with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409(f"save the {name} model selection")
             config = load_config()
             row = _find_toolset_provider_row(name, config, body.provider)
             plugin = _resolve_toolset_model_plugin(name, row) if row else None
@@ -515,7 +552,8 @@ async def select_toolset_provider(
     entitlement (``needs_nous_auth`` + ``feature``): the GUI has no inline
     login, so an unentitled selection would write config and never activate.
     """
-    from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities
+    from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities, _write_web_tier
+    from hermes_cli.tools_config_providers import config_changes
     from hermes_cli.nous_subscription import (
         MANAGED_FEATURE_COVERAGE_CATEGORY, get_nous_subscription_features)
 
@@ -532,9 +570,12 @@ async def select_toolset_provider(
 
     def _run():
         with _profile_scope(body.profile or profile):
+            config_write_allowed_or_409(f"save the {name} provider selection")
             _require_known_toolset(name)
             with CONFIG_MUTATION_LOCK:
                 config = load_config()
+                before = copy.deepcopy(config)
+                preserve_keys = None
                 if body.capability is not None:
                     # Per-capability path writes web.<capability>_backend only —
                     # web.backend is untouched so the other capability keeps
@@ -552,15 +593,27 @@ async def select_toolset_provider(
                     # would read as the user's OWN Firecrawl key. Its pin is "nous" (gateway route).
                     from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 
-                    _dict_section(config, "web")[f"{body.capability}_backend"] = (
+                    web_cfg = _dict_section(config, "web")
+                    web_cfg[f"{body.capability}_backend"] = (
                         NOUS_MANAGED_PROVIDER if prov.get("managed_nous_feature") else backend)
+                    # Tiered rows (Exa/Parallel/Keenable Free vs Paid) share one backend name; persist the
+                    # picked tier like the whole-toolset path, or runtime resolution (and the next reload's
+                    # highlighted row) keeps auto-detecting from the key instead of the pick.
+                    _write_web_tier(web_cfg, backend, prov.get("web_tier"))
                 else:
                     try:
-                        apply_provider_selection(name, body.provider, config)
+                        selected = apply_provider_selection(name, body.provider, config)
                     except KeyError as exc:
                         raise _bad_request(str(exc).strip('"'))
-                save_config(config)
-                response: dict[str, Any] = {"ok": True, "name": name, "provider": body.provider}
+                    # Local Browser explicitly picks auto even when load_config supplied that default.
+                    if selected.get("browser_engine"):
+                        preserve_keys = {("browser", "engine")}
+                save_config(config, preserve_keys=preserve_keys)
+                # Exactly what this pick wrote (dotted key -> value, None when removed): the page
+                # shows these keys from the backend's answer, never from its own draft.
+                response: dict[str, Any] = {
+                    "ok": True, "name": name, "provider": body.provider,
+                    "written": config_changes(before, config)}
                 if body.capability is not None:
                     response["capability"] = body.capability
 
@@ -609,12 +662,18 @@ async def save_toolset_env(name: str, body: ToolsetEnvUpdate, profile: Optional[
                 raise _bad_request(
                     f"Unknown env var(s) for toolset {name}: {', '.join(sorted(unknown))}")
 
+            submitted = {k: v.strip() for k, v in body.env.items() if v and v.strip()}
+            # Every locked key must refuse before the first line reaches .env, so a save never
+            # leaves half the batch written with a 409 for the rest.
+            for key in submitted:
+                env_write_allowed_or_409(key, "set")
+
             saved: list[str] = []
             skipped: list[str] = []
             for key, value in body.env.items():
-                if value and value.strip():
+                if key in submitted:
                     try:
-                        save_env_value(key, value.strip())
+                        save_env_value(key, submitted[key])
                     except ValueError as exc:
                         raise _bad_request(str(exc))
                     saved.append(key)
@@ -690,6 +749,7 @@ async def select_terminal_backend(
 
     def _run():
         with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409(f"save the terminal backend {backend}")
             valid_names = {row["name"] for row in _terminal_backend_rows()}
             if backend not in valid_names:
                 raise _bad_request(

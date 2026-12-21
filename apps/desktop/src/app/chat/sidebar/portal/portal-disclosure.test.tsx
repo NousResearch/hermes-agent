@@ -1,57 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PortalDisclosure } from './portal-disclosure'
 import { useAgentOutline, useCaretFlip, useCountFade } from './portal-sidebar-motion'
-
-interface FakeCall {
-  animation: Animation
-  cancel: Mock
-  element: Element
-  finish: () => void
-  keyframes: Keyframe[]
-  options: KeyframeAnimationOptions
-}
-
-class FakeAnimations {
-  readonly calls: FakeCall[] = []
-
-  install() {
-    const calls = this.calls
-
-    Object.defineProperty(Element.prototype, 'animate', {
-      configurable: true,
-      writable: true,
-      value: function (
-        this: Element,
-        keyframes: Keyframe[] | PropertyIndexedKeyframes,
-        options?: number | KeyframeAnimationOptions
-      ) {
-        const { promise, reject, resolve } = Promise.withResolvers<void>()
-        const cancel = vi.fn(() => reject(new Error('cancelled')))
-        const animation = { cancel, finished: promise } as unknown as Animation
-
-        calls.push({
-          animation,
-          cancel,
-          element: this,
-          finish: resolve,
-          keyframes: (Array.isArray(keyframes) ? keyframes : [keyframes]) as Keyframe[],
-          options: typeof options === 'number' ? { duration: options } : (options ?? {})
-        })
-
-        return animation
-      }
-    })
-  }
-
-  finishAll() {
-    for (const call of this.calls) {
-      call.finish()
-    }
-  }
-}
+import { FakeAnimations } from './test-fake-animations'
 
 const fake = new FakeAnimations()
 const originalAnimate = Object.getOwnPropertyDescriptor(Element.prototype, 'animate')

@@ -10,6 +10,7 @@ import re
 from fastapi import HTTPException
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from cron.job_definition import PausedDraftConflict, create_paused_draft
 from hermes_cli.config import cfg_get
 from hermes_cli.web_models import CronJobCreate
 
@@ -230,7 +231,9 @@ def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args,
     """Run a cron.jobs helper against the selected profile's cron directory."""
     profile_name, home = _cron_profile_home(target_profile)
     with _cron_store_scope(home) as cron_jobs:
-        if func_name == "create_job":
+        if func_name == "create_paused_draft":
+            result = create_paused_draft(*args, **kwargs)
+        elif func_name == "create_job":
             from cron.scheduler import create_job_with_scheduler_registration
             result = create_job_with_scheduler_registration(*args, **kwargs)
         else:
@@ -244,32 +247,13 @@ def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args,
 
 
 def _notify_cron_provider_for_profile(target_profile: Optional[str]) -> None:
-    """Best-effort provider reconcile against one profile's job store.
-
-    Fail-closed for external providers on a multi-profile dashboard: an external ``reconcile``
-    converges its REMOTE (non-profile-scoped) registry toward one profile's jobs.json and cancels
-    every remote entry absent from it, so reconciling profile B would disarm profile A's one-shots.
-    Until the provider contract carries a profile identity, skip unscoped external reconciles; the
-    affected profile re-arms on its next fire/start (idempotent via dedup_key). The built-in
-    provider re-reads jobs.json each tick and stays a no-op here.
-    """
+    """Best-effort provider reconcile against one profile's job store; a no-op on a multi-profile
+    host, whose effective scheduler is the built-in ticker (the external registry is unscoped)."""
     try:
         _profile_name, home = _cron_profile_home(target_profile)
-        from cron.scheduler_provider import InProcessCronScheduler, resolve_cron_scheduler
+        from cron.scheduler_provider import effective_cron_scheduler
         with _cron_store_scope(home):
-            provider = resolve_cron_scheduler()
-            external = not isinstance(provider, InProcessCronScheduler)
-            # Every installed profile counts: a marked one's jobs can sit in the same remote registry.
-            if external and sum(1 for p in _cron_profile_dicts(include_run_elsewhere=True) if p.get("name")) > 1:
-                _log.warning(
-                    "Skipping cron provider reconcile for profile %s: "
-                    "external provider '%s' reconcile is not "
-                    "profile-scoped and would disarm other profiles' "
-                    "armed one-shots. The mutated profile re-arms "
-                    "idempotently on its next fire/start.", target_profile, provider.name,
-                )
-                return
-            provider.on_jobs_changed()
+            effective_cron_scheduler().on_jobs_changed()
     except Exception:
         _log.debug("Cron provider reconciliation failed for profile %s", target_profile, exc_info=True)
 
@@ -312,7 +296,7 @@ def _raise_if_cron_registration_error(e: Exception) -> None:
         raise HTTPException(status_code=424, detail=e.to_dict()) from e
 
 
-def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
+def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, draft_id: Optional[str] = None):
     try:
         profile_name, profile_home = _cron_profile_home(profile)
         script = _normalize_dashboard_cron_script(body.script, profile_home)
@@ -341,7 +325,8 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
         })
         return _mutate_cron_for_profile(
             profile_name,
-            "create_job",
+            "create_paused_draft" if draft_id else "create_job",
+            **({"draft_id": draft_id} if draft_id else {}),
             prompt=body.prompt or "",
             schedule=body.schedule,
             name=body.name,
@@ -364,6 +349,8 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
                if key in body.model_fields_set})
     except HTTPException:
         raise
+    except PausedDraftConflict as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except Exception as e:
         _raise_if_cron_registration_error(e)
         _log.exception("POST /api/cron/jobs failed")
@@ -379,9 +366,9 @@ def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False
     and external callers on the web_deps late-binding seam; do not add new uses.
     """
     _profile_name, home = _cron_profile_home(profile)
-    from cron.scheduler_provider import provider_fire_due_accepts, provider_supports_force_fire, resolve_cron_scheduler
+    from cron.scheduler_provider import effective_cron_scheduler, provider_fire_due_accepts, provider_supports_force_fire
     with _cron_store_scope(home):
-        provider = resolve_cron_scheduler()
+        provider = effective_cron_scheduler()
         if force:
             if not provider_supports_force_fire(provider):
                 raise HTTPException(

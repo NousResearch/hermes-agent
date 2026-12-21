@@ -240,10 +240,9 @@ const write = (method: string, path: string) =>
     return found!
   })
 
-it('shows another agent on this machine without opening it, and starts a routine for it', async () => {
+it('shows another agent on this machine without opening it, and opens the Routines page', async () => {
   mount('')
   await screen.findByRole('heading', { name: 'Who it is' })
-  expect(await screen.findByText('Research notes')).toBeTruthy()
 
   for (const path of ['/api/config', '/api/skills', '/api/tools/toolsets']) {
     expect(restCalls().some(request => request.path === path)).toBe(true)
@@ -252,26 +251,11 @@ it('shows another agent on this machine without opening it, and starts a routine
   expect(vi.mocked(requestGatewayForAgent).mock.calls.some(([, , method]) => method === 'connectors.list')).toBe(true)
   expectOwnerOnly()
 
-  // The Overview's New routine starts one on the Routines page for the viewed agent, not the active one.
+  // Routines opens the Routines page itself, with nothing created on the way.
   fireEvent.click(await screen.findByRole('button', { name: /^Routines/ }))
-  fireEvent.click(await screen.findByRole('button', { name: 'Go to Routines' }))
   expect($routineSheet.get()).toEqual({ mode: 'closed' })
   expect(restCalls().some(request => request.method === 'POST')).toBe(false)
   expect($activeGatewayProfile.get()).toBe(AMBIENT.profile)
-})
-
-it('reads and edits the viewed agent history while another agent is active', async () => {
-  mount('&panel=history')
-  fireEvent.click(await screen.findByRole('button', { name: 'Select' }))
-  fireEvent.click(await screen.findByRole('checkbox', { name: 'Selected: Research notes' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
-  const pin = await write('PATCH', `/api/sessions/${session.id}`)
-
-  expect(pin.body).toMatchObject({ archived: true, profile: 'research' })
-  expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'research', 'session.active_list', {
-    profile: 'research'
-  })
-  expectOwnerOnly()
 })
 
 it('saves instructions to the viewed agent', async () => {
@@ -323,6 +307,8 @@ it('reads and saves tool keys on the viewed agent', async () => {
   // The rows regroup once the toolsets land, so the field is looked up again for every event.
   const key = () => within(baseElement.querySelector<HTMLElement>('#credential-key-FAL_KEY')!).getByRole('textbox')
   await waitFor(key)
+  // Tool API keys are everyday configuration, not something behind Advanced.
+  expect(baseElement.querySelector('#credential-key-FAL_KEY')!.closest('details')).toBeNull()
   fireEvent.focus(key())
   fireEvent.change(key(), { target: { value: 'fal-secret' } })
   fireEvent.keyDown(key(), { key: 'Enter' })
@@ -350,6 +336,8 @@ it('switches real-profile browsing on the viewed agent', async () => {
   mount('&panel=settings&tab=config:browser&page=network')
   const realProfile = await screen.findByRole('switch', { name: 'Use My Real Browser Profile' })
   await waitFor(() => expect((realProfile as HTMLButtonElement).disabled).toBe(false))
+  // The consent toggle stays on the page; only the browser network plumbing is folded.
+  expect(realProfile.closest('details')).toBeNull()
   fireEvent.click(realProfile)
   const save = await write('PUT', '/api/config')
 

@@ -134,6 +134,46 @@ describe('PreviewPane console state', () => {
     forgetPreviewConsole(tabId)
   })
 
+  it('scales console panel resize drag delta by Webapp CSS zoom', async () => {
+    const tabId = 'url:http://localhost:5175'
+    forgetPreviewConsole(tabId)
+    const consoleState = previewConsoleState(tabId)
+    consoleState.setHeight(180)
+    consoleState.setOpen(true)
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+
+    let rendered!: ReturnType<typeof render>
+
+    try {
+      await act(async () => {
+        rendered = render(
+          <PreviewPane
+            tabId={tabId}
+            target={{
+              kind: 'url',
+              label: 'Preview',
+              source: 'http://localhost:5175',
+              url: 'http://localhost:5175'
+            }}
+          />
+        )
+      })
+
+      const separator = rendered.getByRole('separator')
+      Object.defineProperty(separator, 'currentCSSZoom', { configurable: true, value: 1.25 })
+
+      // Drag up -100 screen px = -80 CSS px -> 180 + 80 = 260 (not 280).
+      fireEvent.pointerDown(separator, { button: 0, clientY: 500, pointerId: 1 })
+      fireEvent.pointerMove(window, { clientY: 400, pointerId: 1 })
+      fireEvent.pointerUp(window, { clientY: 400, pointerId: 1 })
+
+      expect(consoleState.$height.get()).toBe(260)
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+      forgetPreviewConsole(tabId)
+    }
+  })
+
   it.each([false, true])('keeps the browser iframe sandbox with V2=%s and gates its address bar', async simplified => {
     globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
     $shellChoice.set(simplified)
@@ -500,6 +540,133 @@ describe('PreviewPane console state', () => {
     expect((rendered.getByRole('textbox', { name: 'Address' }) as HTMLInputElement).value).toBe(
       'http://localhost:5174/two'
     )
+  })
+
+  // #167906: Electron's `<webview>` methods throw until the guest attaches,
+  // and a throw inside an effect takes the whole tile to its error boundary.
+  describe('before the guest attaches', () => {
+    const UNATTACHED = new Error('The WebView must be attached to the DOM and the dom-ready event emitted')
+    const at = (url: string) => ({ kind: 'url', label: 'Preview', source: url, url }) as const
+
+    it('holds a steer until dom-ready and replays only the latest address', async () => {
+      const rendered = render(<PreviewPane tabId="early-steer" target={at('https://example.com/one')} />)
+      const webview = rendered.container.querySelector('webview') as HTMLElement
+      const loaded: string[] = []
+      let attached = false
+
+      Object.assign(webview, {
+        loadURL: (url: string) => {
+          if (!attached) {
+            throw UNATTACHED
+          }
+
+          loaded.push(url)
+
+          return Promise.resolve()
+        }
+      })
+
+      await act(async () => rendered.rerender(<PreviewPane tabId="early-steer" target={at('https://example.com/two')} />))
+      await act(async () => rendered.rerender(<PreviewPane tabId="early-steer" target={at('https://example.com/three')} />))
+      expect(loaded).toEqual([])
+
+      attached = true
+      act(() => void webview.dispatchEvent(new Event('dom-ready')))
+      expect(loaded).toEqual(['https://example.com/three'])
+    })
+
+    it('waits for dom-ready to load only the last typed address without showing a load error', async () => {
+      const rendered = render(<PreviewPane tabId="early-address" target={at('https://example.com/one')} />)
+      const webview = rendered.container.querySelector('webview') as HTMLElement
+      const address = rendered.getByRole('textbox', { name: 'Address' })
+      Object.assign(webview, {
+        loadURL: () => {
+          throw UNATTACHED
+        }
+      })
+
+      for (const value of ['https://example.com/two', 'https://example.com/three']) {
+        await act(async () => {
+          fireEvent.change(address, { target: { value } })
+          fireEvent.keyDown(address, { key: 'Enter' })
+        })
+        expect(rendered.container.textContent).not.toContain(UNATTACHED.message)
+        expect(webview.parentElement?.className).not.toContain('opacity-0')
+      }
+
+      const attachedLoad = vi.fn(async () => undefined)
+      Object.assign(webview, { loadURL: attachedLoad })
+      act(() => void webview.dispatchEvent(new Event('dom-ready')))
+      expect(attachedLoad.mock.calls).toEqual([['https://example.com/three']])
+    })
+
+    it('does not let a late address lookup override a newer target', async () => {
+      const lookup = Promise.withResolvers<string>()
+      const reachPreviewUrl = vi.fn(() => lookup.promise)
+      $connection.set({ mode: 'remote' } as never)
+      vi.stubGlobal('hermesDesktop', { reachPreviewUrl })
+      const rendered = render(<PreviewPane tabId="probe" target={at('https://example.com/one')} />)
+      const loadURL = vi.fn(async () => undefined)
+      Object.assign(rendered.container.querySelector('webview')!, { loadURL })
+      const address = rendered.getByRole('textbox', { name: 'Address' })
+      fireEvent.change(address, { target: { value: 'http://localhost:5174/old' } })
+      fireEvent.keyDown(address, { key: 'Enter' })
+      expect(reachPreviewUrl).toHaveBeenCalledOnce()
+      rendered.rerender(<PreviewPane tabId="probe" target={at('https://example.com/new')} />)
+      await act(async () => lookup.resolve('http://localhost:5174/old'))
+      expect(loadURL.mock.calls).toEqual([['https://example.com/new']])
+    })
+
+    it('ignores early DevTools, Escape and registered history commands', () => {
+      const target = at('https://example.com/one')
+      const tabId = previewTabId(target)
+      $previewTabs.set([{ id: tabId, target }])
+      const rendered = render(<PreviewPane tabId={tabId} target={target} />)
+      const webview = rendered.container.querySelector('webview') as HTMLElement
+      const refuse = vi.fn(() => {
+        throw UNATTACHED
+      })
+      Object.assign(webview, { canGoBack: refuse, canGoForward: refuse, isDevToolsOpened: refuse, openDevTools: refuse })
+
+      fireEvent.click(rendered.getByRole('button', { name: /DevTools/i }))
+      expect(fireEvent.keyDown(webview, { key: 'Escape' })).toBe(true)
+      const nav = activePreviewNav()!
+      expect(nav.back).not.toThrow()
+      expect(nav.forward).not.toThrow()
+      expect(refuse).toHaveBeenCalledTimes(4)
+    })
+
+    it('builds a rebuilt guest at the new address instead of steering it there', async () => {
+      const loadURL = vi.fn(() => {
+        throw UNATTACHED
+      })
+
+      Object.assign(HTMLElement.prototype, { loadURL })
+
+      try {
+        const rendered = render(<PreviewPane tabId="tab-one" target={at('https://example.com/one')} />)
+
+        await act(async () => rendered.rerender(<PreviewPane tabId="tab-two" target={at('https://example.com/two')} />))
+        expect(rendered.container.querySelector('webview')?.getAttribute('src')).toBe('https://example.com/two')
+        expect(loadURL).not.toHaveBeenCalled()
+      } finally {
+        delete (HTMLElement.prototype as { loadURL?: unknown }).loadURL
+      }
+    })
+
+    it('has nothing to reload yet', async () => {
+      const target = at('http://localhost:5174')
+      const rendered = render(<PreviewPane reloadRequest={0} tabId="early-reload" target={target} />)
+
+      Object.assign(rendered.container.querySelector('webview') as HTMLElement, {
+        reloadIgnoringCache: () => {
+          throw UNATTACHED
+        }
+      })
+
+      await act(async () => rendered.rerender(<PreviewPane reloadRequest={1} tabId="early-reload" target={target} />))
+      expect(rendered.container.querySelector('webview')).not.toBeNull()
+    })
   })
 
   it('continues comment numbering in one conversation and resets it when the conversation changes', async () => {

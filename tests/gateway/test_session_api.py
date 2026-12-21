@@ -511,6 +511,33 @@ async def test_session_chat_stream_classifies_failed_tool_completions(adapter, s
 
 
 @pytest.mark.asyncio
+async def test_session_chat_stream_tool_events_name_their_call(adapter, session_db):
+    """Parallel same-name calls finish in any order: each tool event carries its call id, so B failing
+    before A succeeds is not read as A failing."""
+    session_id = seed_session(session_db, "tool-ids-stream", "api_server")
+
+    async def fake_run(**kwargs):
+        progress = kwargs["tool_progress_callback"]
+        for call_id in ("call_A", "call_B"):
+            progress("tool.started", "web_search", call_id, {"query": call_id}, tool_call_id=call_id)
+        progress("tool.completed", "web_search", None, None, is_error=True, result="boom", tool_call_id="call_B")
+        progress("tool.completed", "web_search", None, None, is_error=False, result="ok", tool_call_id="call_A")
+        progress("tool.completed", "terminal", None, None, is_error=False)  # a runtime that sends no id
+        return {"final_response": "done", "session_id": session_id}, {"total_tokens": 1}
+
+    app = _create_session_app(adapter)
+    with patch.object(adapter, "_run_agent", side_effect=fake_run):
+        async with TestClient(TestServer(app)) as cli:
+            body = await (await cli.post(f"/api/sessions/{session_id}/chat/stream", json={"message": "go"})).text()
+
+    frames = [dict(line.split(": ", 1) for line in block.splitlines() if ": " in line) for block in body.split("\n\n")]
+    tool_events = [(f["event"], json.loads(f["data"]).get("tool_call_id", "absent"))
+                   for f in frames if f.get("event", "").startswith("tool.")]
+    assert tool_events == [("tool.started", "call_A"), ("tool.started", "call_B"), ("tool.failed", "call_B"),
+                           ("tool.completed", "call_A"), ("tool.completed", "absent")]
+
+
+@pytest.mark.asyncio
 async def test_session_chat_stream_run_completed_carries_turn_transcript(adapter, session_db):
     """run.completed must include the full interleaved turn transcript so a
     client that lost intermediate (pre-tool-call) assistant text from the live

@@ -10,6 +10,7 @@ import base64
 import hashlib
 import logging
 import os
+import socket
 import ssl
 import sys
 import threading
@@ -25,6 +26,7 @@ from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS,
     DEVICE_CODE_GRANT_TYPE, OAUTH_OVER_SSH_DOCS_URL, httpx)
 from hermes_cli.auth_error_copy import DeviceCodeExpired
+from hermes_cli.oauth_callback_page import render_provider_callback_page, send_callback_html
 from utils import is_truthy_value
 
 # Log-record parity with the origin module (caplog tests pin "hermes_cli.auth").
@@ -139,19 +141,60 @@ def _make_loopback_callback_handler(
             params = parse_qs(parsed.query)
             with result_lock:
                 result.update({key: params.get(key, [None])[0] for key in result})
+                err_val = result["error"]
 
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            outcome = "failed" if result["error"] else "received"
-            self.wfile.write(
-                f"<html><body><h1>{display_name} authorization {outcome}.</h1>"
-                "You can close this tab.</body></html>".encode())
+            send_callback_html(
+                self,
+                render_provider_callback_page(display_name, error=err_val),
+            )
 
         def log_message(self, format: str, *args: Any) -> None:
             return
 
     return _LoopbackCallbackHandler, result
+
+
+class LoopbackHTTPServer(ThreadingMixIn, HTTPServer):
+    """One daemon thread per connection, and closing the server also ends its idle connections.
+
+    Threads: a single-threaded server parked on an idle browser preconnect (Chrome holds one ~60 s)
+    delayed the redirect behind it, and a short read timeout dropped slow but real clients (SSH
+    tunnels). Daemon threads, so ``server_close()`` never joins an idle one.
+
+    Idle connections: ``server_close()`` closes only the listening socket. A spare keep-alive socket
+    the browser opened ahead of time stays attached to its handler, so a second sign-in on the same
+    fixed port sent its redirect over that socket to the OLD handler, which answered the browser
+    while the new listener waited until it timed out. Closing shuts the read side of every open
+    connection: an idle handler reads EOF and closes (the browser retries on a new connection), and
+    a response being written still goes out whole.
+    """
+
+    daemon_threads = True
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._open_requests: set[Any] = set()
+        self._open_requests_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address) -> None:
+        with self._open_requests_lock:
+            self._open_requests.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request) -> None:
+        with self._open_requests_lock:
+            self._open_requests.discard(request)
+        super().shutdown_request(request)
+
+    def server_close(self) -> None:
+        super().server_close()
+        with self._open_requests_lock:
+            open_requests, self._open_requests = self._open_requests, set()
+        for request in open_requests:
+            try:
+                request.shutdown(socket.SHUT_RD)
+            except OSError:
+                pass
 
 
 def _bind_loopback_callback_server(
@@ -161,12 +204,8 @@ def _bind_loopback_callback_server(
     """Bind the loopback listener up front (``port=0`` = OS-assigned) so the redirect URI sent to
     the authorization server names a port we already own — no probe-close-rebind race."""
 
-    class _ReuseHTTPServer(ThreadingMixIn, HTTPServer):
+    class _ReuseHTTPServer(LoopbackHTTPServer):
         allow_reuse_address = True
-        # One thread per connection: a single-threaded server parked on an idle browser preconnect (Chrome
-        # holds one ~60 s) delayed the redirect, and a short read timeout instead dropped slow but real
-        # clients (SSH tunnels). Daemon threads: server_close() never joins an idle one.
-        daemon_threads = True
 
     try:
         return _ReuseHTTPServer((host, port), handler_cls)

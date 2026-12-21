@@ -29,6 +29,25 @@ class _FakeParent:
         self.session_prompt_tokens = session_total if session_total is not None else used_tokens
 
 
+def test_batch_reuses_short_siblings_share_without_raising_ceiling(monkeypatch, tmp_path):
+    from agent.subagents import results as mod
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(mod.delegate_tool_config, "_load_config", lambda: {"max_summary_chars": 9000})
+    # 8k remaining tokens -> 16k chars; previously 4k each. One-pass
+    # redistribution would still trim the 8k reply after the 5k one fills up.
+    parent = _FakeParent(32000, 20000, 4000)
+    for lengths, expected in [((1000, 1000, 5000, 8000), []), ((1000, 10000), [1]),
+                              ((1000, 8000, 8000, 8000), [1, 2, 3])]:
+        batch = [{"summary": "x" * n} for n in lengths]
+        mod._apply_summary_budget(batch, parent)
+        assert [i for i, row in enumerate(batch) if row.get("summary_truncated")] == expected
+    # Near exhaustion the floor is not real headroom; never redistribute it.
+    batch = [{"summary": "x"}, {"summary": "x" * 3000}]
+    mod._apply_summary_budget(batch, _FakeParent(32000, 30000, 4000))
+    assert batch[1]["summary_truncated"]
+
+
 def test_small_summaries_pass_through_untouched():
     parent = _FakeParent(context_length=200_000, used_tokens=10_000, max_tokens=8_000)
     results = [

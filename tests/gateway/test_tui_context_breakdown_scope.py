@@ -192,6 +192,116 @@ async def test_an_idle_meter_draws_against_a_locally_known_window_and_asks_no_pr
 
 
 @pytest.mark.asyncio
+async def test_idle_meter_follows_checkpoint_replay_and_the_owners_live_opt_out(owner, monkeypatch):
+    """A compacted chat can fill the window on disk while the next request only replays a small tail."""
+    from agent.usage_anchor import capture_usage_anchor
+    from gateway.session_tui_reads import _model_history
+
+    route = {'model': 'gpt-5.6', 'provider': 'openai-codex', 'base_url': 'https://chatgpt.com/backend-api/codex'}
+    config = {'model': {'default': route['model'], 'provider': route['provider'], 'context_length': 32000}}
+    profile = owner.home / 'config.yaml'
+    profile.write_text(json.dumps(config))
+    sid, stored = await _agentless_session(owner, 'checkpoint', {'version': 'v', 'tools': []}, follow_profile_config=True)
+    db = owner.authority.persistence
+    db.sessions.patch_model_config(stored, {'gateway_runtime': {**route, 'api_mode': 'codex_responses'},
+                                            '_context_route': route})
+    seed_messages(db, stored,
+                  {'role': 'assistant', 'content': 'old output ' * 24000},
+                  {'role': 'user', 'content': 'keep this request ' * 200},
+                  {'role': 'assistant', 'content': 'done', 'codex_reasoning_items': [
+                      {'type': 'compaction', 'encrypted_content': 'opaque', '_issuer_kind': 'codex_backend',
+                       '_issuer_model': route['model']}]},
+                  {'role': 'user', 'content': 'next'})
+    compact = await owner.call('session.context_breakdown', session_id=sid)
+    assert compact['context_max'] == 32000
+    assert 500 < compact['context_used'] == compact['estimated_total'] < 8000
+    assert compact['context_estimated'] and compact['context_source'] == 'local_estimate'
+
+    with monkeypatch.context() as env:
+        env.setenv('OPENROUTER_BASE_URL', 'https://router.example/v1')
+        unrelated = await owner.call('session.context_breakdown', session_id=sid)
+        assert unrelated['estimated_total'] == compact['estimated_total']
+        env.setenv('HERMES_CODEX_BASE_URL', 'https://other.example/v1')
+        redirected = await owner.call('session.context_breakdown', session_id=sid)
+        assert redirected['estimated_total'] > 32000
+
+    profile.write_text(json.dumps({**config, 'compression': {'codex_responses_native': False}}))
+    full = await owner.call('session.context_breakdown', session_id=sid)
+    assert full['estimated_total'] > full['context_used'] == full['context_max']
+    profile.write_text(json.dumps(config))
+    assert (await owner.call('session.context_breakdown', session_id=sid))['estimated_total'] == compact['estimated_total']
+
+    profile.write_text(json.dumps({'model': {**config['model'], 'base_url': 'https://other.example/v1'}}))
+    moved = await owner.call('session.context_breakdown', session_id=sid)
+    assert moved['estimated_total'] == full['estimated_total']
+    profile.write_text(json.dumps(config))
+
+    db.sessions.patch_model_config(stored, {'_usage_anchor': capture_usage_anchor(12000, 34, _model_history(db, stored))})
+    measured = await owner.call('session.context_breakdown', session_id=sid)
+    assert measured['context_used'] == 12034 and not measured['context_estimated']
+    assert measured['categories'] == compact['categories']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('field', ['api_mode', 'transport'])
+async def test_idle_checkpoint_follows_named_transport_at_the_same_endpoint(owner, field):
+    route = {'model': 'gpt-5.6', 'provider': 'work', 'base_url': 'https://api.openai.com/v1'}
+    entry = {'base_url': route['base_url'], field: 'codex_responses'}
+    config = {'model': {'default': route['model'], 'provider': 'work', 'context_length': 32000},
+              'providers': {'work': entry}, 'compression': {'codex_responses_native': True}}
+    profile = owner.home / 'config.yaml'
+    profile.write_text(json.dumps(config))
+    sid, stored = await _agentless_session(owner, 'named', {'version': 'v', 'tools': []}, follow_profile_config=True)
+    db = owner.authority.persistence
+    db.sessions.patch_model_config(stored, {'gateway_runtime': {**route, 'api_mode': 'codex_responses'},
+                                            '_context_route': route})
+    seed_messages(db, stored,
+                  {'role': 'assistant', 'content': 'old output ' * 24000},
+                  {'role': 'assistant', 'content': 'done', 'codex_reasoning_items': [
+                      {'type': 'compaction', 'encrypted_content': 'opaque', '_issuer_kind': 'other:' + route['base_url'],
+                       '_issuer_model': route['model']}]},
+                  {'role': 'user', 'content': 'next'})
+    compact = await owner.call('session.context_breakdown', session_id=sid)
+    assert 0 < compact['estimated_total'] < 8000
+    entry[field] = 'chat_completions'
+    profile.write_text(json.dumps(config))
+    full = await owner.call('session.context_breakdown', session_id=sid)
+    assert full['estimated_total'] > 32000
+
+
+@pytest.mark.asyncio
+async def test_resident_meter_refreshes_the_owners_policy_without_mutating_the_agent(owner, monkeypatch):
+    from agent import system_prompt
+    from agent.context_compressor import ContextCompressor
+    from gateway.session_usage import tui_usage, usage_stats
+
+    sid, stored = await _agentless_session(owner, 'resident', {'version': 'v', 'tools': []})
+    seed_messages(owner.authority.persistence, stored,
+                  {'role': 'assistant', 'content': 'old output ' * 24000},
+                  {'role': 'assistant', 'content': 'done', 'codex_reasoning_items': [
+                      {'type': 'compaction', 'encrypted_content': 'opaque', '_issuer_kind': 'codex_backend',
+                       '_issuer_model': 'gpt-5.6'}]},
+                  {'role': 'user', 'content': 'next'})
+    agent = SimpleNamespace(model='gpt-5.6', provider='openai-codex', api_mode='codex_responses', tools=[],
+                            base_url='https://chatgpt.com/backend-api/codex', codex_responses_native_compaction=True)
+    owner.authority.runner._cached_agent_for = lambda route: agent
+    monkeypatch.setattr(system_prompt, 'build_system_prompt_parts', lambda a: {'stable': 'frozen identity'})
+    comp = agent.context_compressor = ContextCompressor(model='fixture', config_context_length=32000, quiet_mode=True)
+    comp.update_from_response({'prompt_tokens': 31000})
+    assert (await owner.call('session.context_breakdown', session_id=sid))['context_used'] == 31000
+    comp.note_native_compaction_checkpoint()
+    compact = await owner.call('session.context_breakdown', session_id=sid)
+    assert 0 < compact['context_used'] == compact['estimated_total'] < 8000
+    assert 'context_used' not in tui_usage(usage_stats(agent))
+    comp.update_from_response({'prompt_tokens': 31000})
+    assert (await owner.call('session.context_breakdown', session_id=sid))['context_used'] == 31000
+    (owner.home / 'config.yaml').write_text('compression:\n  codex_responses_native: false\n')
+    full = await owner.call('session.context_breakdown', session_id=sid)
+    assert full['estimated_total'] > 32000
+    assert agent.codex_responses_native_compaction is True
+
+
+@pytest.mark.asyncio
 async def test_an_idle_meter_reads_the_window_of_the_endpoint_the_session_switched_to(owner):
     """A Desktop model pick persists only the provider name on the row; the window is the picked
     endpoint's (its configured per-model context_length), not the profile default's."""
@@ -225,7 +335,7 @@ def test_the_idle_window_is_the_resolver_offline_for_every_route(tmp_path, monke
     import httpx
     import requests
     from agent.context_pin import is_fallback_context_length
-    from agent.model_metadata import get_model_context_length, save_context_length
+    from agent.model_metadata import _config_override_context_length, get_model_context_length, save_context_length
     from gateway.session_mutation_compress import _configured_context_length
     from gateway.session_tui_reads import _idle_lookup, _idle_route
     from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
@@ -282,6 +392,8 @@ def test_the_idle_window_is_the_resolver_offline_for_every_route(tmp_path, monke
                                         config_context_length=_configured_context_length(
                                             config, model, provider, base_url, custom))
         expected = 0 if is_fallback_context_length(full, model=model, base_url=base_url) else full
+        if base_url == loop and _config_override_context_length(model, base_url, provider, custom) is None:
+            expected = 0  # the endpoint's own /models decides; offline the built-in name match is a guess
         case = (model, provider, extra, full, cold)
         assert cold == expected, case
         assert _idle_lookup(config, model) == expected, case
@@ -346,3 +458,221 @@ def test_an_idle_read_reaches_no_credential_or_cloud_api_and_keeps_a_measured_re
     assert _idle_gauge(payload, 100_000)['context_used'] == 40_000
     stale = {**payload, 'context_used': 0, 'context_source': 'provider_usage'}  # no anchor prices it
     assert _idle_gauge({**stale, 'context_source': None}, 100_000)['context_used'] == 3_200
+
+
+def test_an_idle_custom_endpoint_shows_its_last_resolved_window_not_the_built_in_one(tmp_path, monkeypatch):
+    """A custom endpoint whose ``/models`` advertises 500k for a model id the built-in table lists at 1.05M:
+    the turn gets 500k, so a reopened idle chat draws against that window (saved beside the session's last
+    reading), never the built-in one, and with no saved window it shows the token count alone. Offline."""
+    import httpx
+    import requests
+    from agent import model_metadata
+    from agent.context_compressor import ContextCompressor
+    from agent.usage_anchor import persist_usage_anchor
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from gateway.session_tui_reads import _idle_lookup
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    url, model = 'https://gateway.example/v1', 'gpt-6-sol'
+    assert model_metadata.DEFAULT_CONTEXT_LENGTHS[model] == 1_050_000
+    config = {'model': {'default': model, 'provider': 'custom', 'base_url': url}}
+    catalog = {model: {'context_length': 500_000}}
+    monkeypatch.setattr(model_metadata, 'fetch_endpoint_model_metadata', lambda *a, **k: catalog)
+    compressor = ContextCompressor(model=model, base_url=url, provider='custom', quiet_mode=True)
+    assert compressor.context_length == 500_000  # the window an active session's meter draws against
+
+    attempts = []
+
+    def unreachable(*args, **kwargs):
+        attempts.append(args[:2])
+        raise requests.ConnectionError('an idle read is offline')
+    monkeypatch.setattr(requests.Session, 'request', unreachable)
+    monkeypatch.setattr(httpx.Client, 'send', unreachable)
+    monkeypatch.setattr(model_metadata, 'fetch_endpoint_model_metadata', lambda *a, **k: attempts.append(a) or catalog)
+    # No window saved for the route: the built-in 1.05M is a guess for this endpoint.
+    assert _idle_lookup(config, model) == 0
+
+    # The session's last provider reading saves the window its agent ran with beside the route.
+    patches = []
+    agent = SimpleNamespace(session_id='s1', model=model, provider='custom', base_url=url,
+                            context_compressor=compressor, _persist_disabled=False,
+                            _session_db=SimpleNamespace(patch_session_model_config=lambda sid, p: patches.append(p)))
+    anchor = {'prompt_tokens': 40_000, 'completion_tokens': 10, 'base_count': 2, 'base_last_role': 'assistant',
+              'base_last_fp': 'fp', 'base_prefix_fp': 'pfp'}
+    monkeypatch.setattr('agent.agent_init_session.agent_interface', lambda agent: None)
+    persist_usage_anchor(agent, anchor)
+    row = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY]})
+    assert _idle_lookup(config, model, row) == 500_000
+    # Another model on that row's route never borrows its window.
+    assert _idle_lookup({'model': {**config['model'], 'default': 'gpt-6-luna'}}, 'gpt-6-luna', row) == 0
+    assert attempts == []
+    # The endpoint edited with the model and provider kept: the saved window was the old server's.
+    moved = {'model': {**config['model'], 'base_url': 'https://other.example/v1'}}
+    assert _idle_lookup(moved, model, row) == 0
+    assert _idle_lookup({'model': {**config['model'], 'base_url': url + '/'}}, model, row) == 500_000
+    monkeypatch.setenv('CUSTOM_BASE_URL', 'https://env.example/v1')  # outranks config: the endpoint is unknown
+    assert _idle_lookup(config, model, row) == 0
+    assert attempts == []
+
+
+def test_a_custom_endpoint_listing_the_model_without_a_window_saves_no_built_in_guess(tmp_path, monkeypatch):
+    """A custom endpoint whose ``/models`` lists the model but advertises no window: the turn still runs on the
+    built-in table's 1.05M (a name match), but the session never saves that as the endpoint's window, so a
+    reopened idle chat shows the token count alone."""
+    from agent import model_metadata
+    from agent.context_compressor import ContextCompressor
+    from agent.usage_anchor import persist_usage_anchor
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from gateway.session_tui_reads import _idle_lookup
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    url, model = 'https://gateway.example/v1', 'gpt-6-sol'
+    config = {'model': {'default': model, 'provider': 'custom', 'base_url': url}}
+    monkeypatch.setattr(model_metadata, 'fetch_endpoint_model_metadata', lambda *a, **k: {model: {'id': model}})
+    monkeypatch.setattr(model_metadata, '_query_ollama_api_show', lambda *a, **k: None, raising=False)
+    compressor = ContextCompressor(model=model, base_url=url, provider='custom', quiet_mode=True)
+    assert compressor.context_length == 1_050_000  # live behavior kept: the catalog's name match
+
+    patches = []
+    agent = SimpleNamespace(session_id='s1', model=model, provider='custom', base_url=url,
+                            context_compressor=compressor, _persist_disabled=False,
+                            _session_db=SimpleNamespace(patch_session_model_config=lambda sid, p: patches.append(p)))
+    anchor = {'prompt_tokens': 40_000, 'completion_tokens': 10, 'base_count': 2, 'base_last_role': 'assistant',
+              'base_last_fp': 'fp', 'base_prefix_fp': 'pfp'}
+    monkeypatch.setattr('agent.agent_init_session.agent_interface', lambda agent: None)
+    persist_usage_anchor(agent, anchor)
+    route = patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY]
+    assert route['base_url'] == url and 'context_length' not in route
+    assert _idle_lookup(config, model, SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: route})) == 0
+
+
+def test_a_switch_to_an_endpoint_that_only_matches_the_catalog_saves_no_window(tmp_path, monkeypatch):
+    """A session that confirmed its window on one endpoint, then switched (``/model``, fallback) to one
+    whose ``/models`` lists the model without a window: the switched turn runs on the built-in name
+    match, which is never saved as the new endpoint's window. Switching back without a new lookup (a
+    primary restore) saves the first endpoint's confirmed window again."""
+    from agent import model_metadata
+    from agent.context_compressor import ContextCompressor
+    from agent.usage_anchor import persist_usage_anchor
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    model, confirmed, guessing = 'gpt-6-sol', 'https://gateway.example/v1', 'https://other.example/v1'
+    listings = {confirmed: {model: {'context_length': 500_000}}, guessing: {model: {'id': model}}}
+    monkeypatch.setattr(model_metadata, 'fetch_endpoint_model_metadata',
+                        lambda base_url, *a, **k: listings[base_url.rstrip('/')])
+    monkeypatch.setattr(model_metadata, '_query_ollama_api_show', lambda *a, **k: None, raising=False)
+    compressor = ContextCompressor(model=model, base_url=confirmed, provider='custom', quiet_mode=True)
+    assert compressor.context_length == 500_000
+
+    patches = []
+    agent = SimpleNamespace(session_id='s1', model=model, provider='custom', base_url=confirmed,
+                            context_compressor=compressor, _persist_disabled=False,
+                            _session_db=SimpleNamespace(patch_session_model_config=lambda sid, p: patches.append(p)))
+    anchor = {'prompt_tokens': 40_000, 'completion_tokens': 10, 'base_count': 2, 'base_last_role': 'assistant',
+              'base_last_fp': 'fp', 'base_prefix_fp': 'pfp'}
+    monkeypatch.setattr('agent.agent_init_session.agent_interface', lambda agent: None)
+
+    def saved_route():
+        persist_usage_anchor(agent, anchor)
+        return patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY]
+
+    assert saved_route()['context_length'] == 500_000
+    # The switch resolves the new endpoint's window as the model switch / fallback paths do.
+    guess = model_metadata.get_model_context_length(model, base_url=guessing, provider='custom')
+    assert guess == 1_050_000
+    compressor.update_model(model, guess, base_url=guessing, provider='custom')
+    agent.base_url = guessing
+    route = saved_route()
+    assert route['base_url'] == guessing and 'context_length' not in route
+    # Restored to the first endpoint from its snapshot (no new lookup): its confirmed window is saved again.
+    compressor.update_model(model, 500_000, base_url=confirmed, provider='custom')
+    agent.base_url = confirmed
+    assert saved_route()['context_length'] == 500_000
+
+
+def test_an_idle_named_provider_compares_its_saved_window_with_the_entry_url(tmp_path, monkeypatch):
+    """A named custom provider routes to ``providers.<name>.base_url`` (the turn's own resolver), even where
+    a model pick also wrote ``model.base_url``: editing only the entry's URL drops the old server's window,
+    and the entry's URL (not the stale ``model.base_url``) keeps it."""
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from gateway.session_tui_reads import _configured_url, _saved_window
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    model, old, new = 'gpt-6-sol', 'https://gateway.example/v1', 'https://moved.example/v1'
+    row = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: {
+        'model': model, 'provider': 'mygw', 'base_url': old, 'context_length': 500_000}})
+
+    def config(entry_url):
+        return {'model': {'default': model, 'provider': 'mygw', 'base_url': old},
+                'providers': {'mygw': {'name': 'mygw', 'base_url': entry_url, 'api_key': 'none'}}}
+
+    assert _configured_url(config(old), 'mygw') == old
+    assert _saved_window(row, model, _configured_url(config(old), 'mygw')) == 500_000
+    assert _configured_url(config(new), 'mygw') == new
+    assert _saved_window(row, model, _configured_url(config(new), 'mygw')) == 0
+    moved = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: {
+        **row.model_config[CONTEXT_ROUTE_MODEL_CONFIG_KEY], 'base_url': new}})
+    assert _saved_window(moved, model, _configured_url(config(new), 'mygw')) == 500_000
+
+
+def test_a_pinned_lookup_never_confirms_another_sessions_catalog_guess(tmp_path, monkeypatch):
+    """Two sessions on one custom route whose ``/models`` lists the model without a window: one pins
+    ``model.context_length``, the other runs on the built-in name match. The pinned lookup is that caller's own
+    choice, so the unpinned session still saves no window, even when the pin equals its guess."""
+    from agent import model_metadata
+    from agent.context_compressor import ContextCompressor
+    from agent.usage_anchor import persist_usage_anchor
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from gateway.session_tui_reads import _idle_lookup
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    url, model = 'https://gateway.example/v1', 'gpt-6-sol'
+    config = {'model': {'default': model, 'provider': 'custom', 'base_url': url}}
+    monkeypatch.setattr(model_metadata, 'fetch_endpoint_model_metadata', lambda *a, **k: {model: {'id': model}})
+    monkeypatch.setattr(model_metadata, '_query_ollama_api_show', lambda *a, **k: None, raising=False)
+    monkeypatch.setattr('agent.agent_init_session.agent_interface', lambda agent: None)
+    unpinned = ContextCompressor(model=model, base_url=url, provider='custom', quiet_mode=True)
+    assert unpinned.context_length == 1_050_000
+    pinned = ContextCompressor(model=model, base_url=url + '/', provider='custom', quiet_mode=True,
+                               config_context_length=1_050_000)
+    assert pinned.context_length == 1_050_000
+
+    patches = []
+    agent = SimpleNamespace(session_id='s1', model=model, provider='custom', base_url=url,
+                            context_compressor=unpinned, _persist_disabled=False,
+                            _session_db=SimpleNamespace(patch_session_model_config=lambda sid, p: patches.append(p)))
+    persist_usage_anchor(agent, {'prompt_tokens': 40_000, 'completion_tokens': 10, 'base_count': 2,
+                                 'base_last_role': 'assistant', 'base_last_fp': 'fp', 'base_prefix_fp': 'pfp'})
+    route = patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY]
+    assert 'context_length' not in route
+    assert _idle_lookup(config, model, SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: route})) == 0
+
+
+def test_an_idle_named_provider_launched_on_its_own_url_keeps_that_endpoints_window(tmp_path, monkeypatch):
+    """A named provider session created with an explicit ``base_url``: its turns call that launch URL (not the
+    entry's) while ``model.base_url`` still names it, so the idle read keeps the window saved for it. Once the
+    route moves off the launch URL, the entry's URL decides again."""
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from gateway import session_policy, session_tui_reads
+    from gateway.session_worker_construct import route_runtime
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    model, launch, entry = 'gpt-6-sol', 'https://launch.example/v1', 'https://entry.example/v1'
+    config = {'model': {'default': model, 'provider': 'mygw', 'base_url': launch},
+              'providers': {'mygw': {'name': 'mygw', 'base_url': entry, 'api_key': 'none'}}}
+    policy = SimpleNamespace(request_json=json.dumps({'base_url': launch}),
+                             effective=lambda authority, secrets=True: (config, model))
+    runtime, _ = route_runtime(policy, config, model, 'synthetic-key')
+    assert runtime['base_url'].rstrip('/') == launch
+    row = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: {
+        'model': model, 'provider': 'custom', 'base_url': launch, 'context_length': 500_000}})
+
+    assert session_tui_reads._idle_lookup(config, model, row, launch_url=launch) == 500_000
+    monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: policy)
+    monkeypatch.setattr(session_policy, 'profile_read_scope', lambda *a, **k: __import__('contextlib').nullcontext())
+    authority = SimpleNamespace(runner=None)
+    assert session_tui_reads._idle_context(authority, SimpleNamespace(source=None), row) == (500_000, None)
+    # A later pick moved model.base_url off the launch URL: the creation request no longer applies.
+    moved = {**config, 'model': {**config['model'], 'base_url': entry}}
+    assert session_tui_reads._idle_lookup(moved, model, row, launch_url=launch) == 0

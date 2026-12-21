@@ -32,8 +32,17 @@ def start_agent(agent_id: str, account: Optional[str] = None,
     return started
 
 
-def mint_agent_token(agent_id: str, account: Optional[str] = None, rejected: str = "") -> dict[str, Any]:
-    """The machine pass through the relay's cache (:func:`passes.machine_pass`): repeat calls reuse
-    one pass until ~60 s before it expires; *rejected* (a pass the machine refused) is re-minted."""
+def connect_agent(agent_id: str, account: Optional[str] = None,
+                  is_self: Optional[SelfIdentity] = None) -> dict[str, Any]:
+    """Reconnect a previously disconnected machine: clear suppression and re-save its connection."""
     owner, session = accounts.session_for(account)
-    return passes.machine_pass(owner, session, agent_id, rejected)
+    return machines.reconnect(owner, session, agent_id, is_self or own_identity())
+
+
+def mint_agent_token(agent_id: str, account: Optional[str] = None, rejected: str = "",
+                     actor_token: str = "") -> dict[str, Any]:
+    """The machine pass through the relay's cache (:func:`passes.machine_pass`): repeat calls reuse
+    one pass until ~60 s before it expires; *rejected* (a pass the machine refused) is re-minted.
+    *actor_token*: the viewer it is minted for, on a Hermes Cloud machine (:func:`passes.actor_of`)."""
+    owner, session = accounts.session_for(account)
+    return passes.machine_pass(owner, session, agent_id, rejected, actor_token)

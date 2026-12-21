@@ -27,7 +27,7 @@ import { modeBound, modeLayout } from '@/store/interface-mode'
 
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
-import { $pinnedSessionIds } from './pinned-sessions'
+import { $pinnedSessionIds, withoutPinIntent } from './pinned-sessions'
 import { $showAllProfiles, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
 import type { SessionStatusBucket } from './session-dot-state'
@@ -61,6 +61,7 @@ const SIDEBAR_CARD_ROWS_STORAGE_KEY = 'hermes.desktop.sidebarCardRows'
 const SIDEBAR_SHOW_ALL_SESSIONS_STORAGE_KEY = 'hermes.desktop.sidebarShowAllSessions'
 const SIDEBAR_STATUS_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarStatusFilter'
 const SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY = 'hermes.desktop.sidebarShowArchived'
+const SIDEBAR_HIDE_MESSAGING_STORAGE_KEY = 'hermes.desktop.sidebarHideMessaging'
 const SIDEBAR_PROJECT_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProjectFilter'
 const SIDEBAR_PROFILE_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProfileFilter'
 const SIDEBAR_PR_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarPrFilter'
@@ -365,6 +366,10 @@ function sameRowMeta(a: SidebarRowMeta[], b: SidebarRowMeta[]): boolean {
 // Archived sessions are a separate backend query (`archived: 'only'`), so this
 // flag both filters the list and drives the fetch.
 export const $sidebarShowArchived = persistentAtom(SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY, false, Codecs.bool)
+
+// Hides external messaging-app conversations from the Chats sidebar without
+// archiving, changing unread state, or disconnecting any platform (HADESK-611).
+export const $sidebarHideMessaging = persistentAtom(SIDEBAR_HIDE_MESSAGING_STORAGE_KEY, false, Codecs.bool)
 
 export const $sidebarStatusFilter = persistentAtom<SessionStatusBucket[]>(
   SIDEBAR_STATUS_FILTER_STORAGE_KEY,
@@ -898,6 +903,10 @@ export function setSidebarShowArchived(show: boolean) {
   $sidebarShowArchived.set(show)
 }
 
+export function setSidebarHideMessaging(hide: boolean) {
+  $sidebarHideMessaging.set(hide)
+}
+
 function toggleIn<T extends string>($atom: WritableAtom<T[]>, value: T) {
   const current = $atom.get()
 
@@ -930,6 +939,7 @@ function clearSidebarFilters() {
   $sidebarProfileFilter.set([])
   $sidebarPrFilter.set([])
   $sidebarShowArchived.set(false)
+  $sidebarHideMessaging.set(false)
 }
 
 /** Every knob the filter menu owns, back to the sidebar as it ships. Ordering
@@ -992,6 +1002,7 @@ export function setSidebarResizing(resizing: boolean) {
   $isSidebarResizing.set(resizing)
 }
 
+/** The user pins a chat: the pin is their intent, kept until the gateway acknowledges it. */
 export function pinSession(sessionId: string, index?: number) {
   const prev = $pinnedSessionIds.get()
 
@@ -1003,6 +1014,16 @@ export function unpinSession(sessionId: string) {
     $pinnedSessionIds,
     $pinnedSessionIds.get().filter(id => id !== sessionId)
   )
+}
+
+/** Pin `sessionId` here to match what the gateway already holds: no intent to send. */
+export function adoptPinnedSession(sessionId: string, index?: number) {
+  withoutPinIntent(() => pinSession(sessionId, index))
+}
+
+/** Unpin `sessionId` here to match the gateway, or because the chat is gone: no intent to send. */
+export function dropPinnedSession(sessionId: string) {
+  withoutPinIntent(() => unpinSession(sessionId))
 }
 
 // Apply a new pinned order from a drag. The dragged list only holds the pins

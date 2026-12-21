@@ -46,6 +46,7 @@ export const ERROR_CODE_KEYS = [
   'payload_too_large',
   'model_not_found',
   'provider_policy_blocked',
+  'data_policy_denied',
   'content_policy_blocked',
   'format_error',
   'truncated',
@@ -123,10 +124,13 @@ export interface ErrorSurface {
   /** free_plan_limit: the affected subscription's org and its external Manage Subscription page. */
   orgId?: string
   billingUrl?: string
+  freeModel?: boolean
   /** usage_window only: the plan's recommended models that still work past the
    *  limit (best first) and the credits option — the card's one-click buttons
    *  (agent/plan_limits.py). Absent on older backends. */
   usageLimit?: UsageLimitSurface
+  /** True when a tool of the failed turn may already have run (suppresses blind prompt retry). */
+  toolsMayHaveRun?: boolean
 }
 
 export interface UsageLimitSuggestion {
@@ -185,6 +189,10 @@ function freePlanFields(raw: { billing_url?: unknown; code?: unknown; org_id?: u
     ...(typeof raw.org_id === 'string' && raw.org_id ? { orgId: raw.org_id } : {}),
     ...(target?.kind === 'web' && /^https?:/i.test(target.url) ? { billingUrl: target.url } : {})
   }
+}
+
+function freeModelField(raw: { free_model?: unknown }): Partial<ErrorSurface> {
+  return raw.free_model === true ? { freeModel: true } : {}
 }
 
 // OAuth-only providers never take a pasted API key; an older backend that
@@ -249,6 +257,10 @@ export function resolveAuthErrorSurface(
   return surface
 }
 
+function toolsMayHaveRunField(raw: { tools_may_have_run?: unknown }): Pick<ErrorSurface, 'toolsMayHaveRun'> {
+  return raw.tools_may_have_run === true ? { toolsMayHaveRun: true } : {}
+}
+
 /** Validate a wire payload into an ErrorSurface, or null when absent/garbled. */
 // health: allow CC -- usage-window: one branch for the optional usageLimit payload (parsed in parseUsageLimit); over target on main
 export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurface | null {
@@ -261,6 +273,7 @@ export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurf
     auth_kind?: unknown
     billing_url?: unknown
     code?: unknown
+    free_model?: unknown
     layer?: unknown
     message?: unknown
     model?: unknown
@@ -269,6 +282,7 @@ export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurf
     provider_label?: unknown
     resets_at?: unknown
     retryable?: unknown
+    tools_may_have_run?: unknown
     usage_limit?: unknown
   }
 
@@ -294,7 +308,9 @@ export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurf
     ...(typeof raw.resets_at === 'number' && Number.isFinite(raw.resets_at) && raw.resets_at > 0
       ? { resetsAt: raw.resets_at }
       : {}),
-    ...(usageLimit ? { usageLimit } : {})
+    ...(usageLimit ? { usageLimit } : {}),
+    ...freeModelField(raw),
+    ...toolsMayHaveRunField(raw)
   }
 
   return resolveAuthErrorSurface(parsed, errorText) ?? parsed
@@ -473,6 +489,7 @@ export type ErrorActionId =
   | 'update_api_key'
   | 'sign_in_again'
   | 'sign_in_free_tier'
+  | 'connect_provider'
   | 'switch_provider'
   | 'choose_model'
   | 'compress'
@@ -487,6 +504,7 @@ export type ErrorActionId =
   | 'switch_to_model'
   | 'use_credits'
   | 'open_billing'
+  | 'upgrade_plan'
 
 export interface ErrorCardActions {
   primary: ErrorActionId | null
@@ -514,8 +532,11 @@ const CODE_ACTIONS: Partial<Record<ErrorCodeKey, ErrorCardActions>> = {
   billing: { primary: 'open_billing', secondary: 'switch_provider' },
   content_policy_blocked: { primary: 'edit_message' },
   context_overflow: { primary: 'compress', secondary: 'start_new_session' },
+  data_policy_denied: { primary: 'choose_model', secondary: 'start_new_session' },
   disk_full: { primary: 'open_hermes_folder', secondary: 'retry' },
   free_tier_at_capacity: { primary: 'sign_in_free_tier', secondary: 'retry' },
+  // The allowance is several limits at once, so neither the card nor Retry promises a refresh.
+  free_tier_rate_limited: { primary: 'sign_in_free_tier', secondary: 'connect_provider' },
   format_error: { primary: 'switch_provider', secondary: 'start_new_session' },
   free_tier_outage: { primary: 'retry' },
   model_not_found: { primary: 'choose_model' },
@@ -584,7 +605,17 @@ function endpointActions(surface: ErrorSurface, key: ErrorCardKey): ErrorCardAct
   return null
 }
 
-export function errorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
+const BLIND_RETRY_ACTIONS: ReadonlySet<ErrorActionId> = new Set(['retry', 'retry_at_reset'])
+
+function stripBlindRetryActions(actions: ErrorCardActions): ErrorCardActions {
+  const kept = [actions.primary, actions.secondary].filter(
+    (action): action is ErrorActionId => action != null && !BLIND_RETRY_ACTIONS.has(action)
+  )
+
+  return kept[1] ? { primary: kept[0], secondary: kept[1] } : { primary: kept[0] ?? null }
+}
+
+function rawErrorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
   if (!surface) {
     return { primary: 'retry' }
   }
@@ -615,6 +646,10 @@ export function errorCardActions(surface: ErrorSurface | null | undefined): Erro
     return { primary: 'choose_model' }
   }
 
+  if (surface.code === 'data_policy_denied' && surface.freeModel) {
+    return { primary: 'upgrade_plan', secondary: 'start_new_session' }
+  }
+
   if (byCode) {
     return byCode
   }
@@ -637,6 +672,12 @@ export function errorCardActions(surface: ErrorSurface | null | undefined): Erro
 
   // Another provider only helps when the provider side failed (not the gateway or the disk).
   return { primary: SWITCH_PROVIDER_LAYERS.includes(surface.layer) ? 'switch_provider' : null }
+}
+
+export function errorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
+  const actions = rawErrorCardActions(surface)
+
+  return surface?.toolsMayHaveRun === true ? stripBlindRetryActions(actions) : actions
 }
 
 /** Whether the card for this failure offers `action` (as its main action or second option). */

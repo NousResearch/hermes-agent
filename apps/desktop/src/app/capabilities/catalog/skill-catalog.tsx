@@ -9,7 +9,8 @@ import { memoArgs } from '@/lib/memo-args'
 import { HUB_SOURCES_KEY, installHubSkill, notifyHubActionFailed, OFFICIAL_SKILLS_KEY } from '@/store/hub-actions'
 import { notify } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
-import type { SkillHubSourcesResponse, SkillInfo } from '@/types/hermes'
+import type { SkillInfo } from '@/types/hermes'
+import type { SkillHubSourcesResponse } from '@/types/skill-hub'
 
 import { skillSearchTerms, usageOf } from '../skills/skills-data'
 
@@ -26,6 +27,7 @@ interface SkillCatalogProps {
   drilldownActive?: boolean
   onDrilldownChange?: (active: boolean) => void
   actions?: ReactNode
+  headerActions?: ReactNode
   installedPending?: boolean
   notice?: ReactNode
   renderDetailPane?: (skill: SkillInfo) => ReactNode
@@ -204,6 +206,7 @@ function ScopedSkillCatalog({
   drilldownActive,
   onDrilldownChange,
   actions,
+  headerActions,
   installedPending,
   notice,
   renderDetailPane,
@@ -322,6 +325,7 @@ function ScopedSkillCatalog({
       actions={actions}
       agentLayout={agentLayout}
       drilldownActive={drilldownActive}
+      headerActions={headerActions}
       installedEntries={catalog.entries}
       installedPending={installedPending || identityPending}
       isInstalled={catalog.isInstalled}

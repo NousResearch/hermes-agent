@@ -1,11 +1,27 @@
-"""A recorded waiver: publish an attempt past a flaky TEST red once its run has finished.
+"""Waivers: a stable attempt is publishable past a red TEST leg, never past a red build.
+
+A failed executed test leg is AUTO-WAIVED inside its own run: the acceptance and final gates
+read the run's job listing and treat a red test caller as passed when every red under it is a
+test leg or an aggregator of them (``auto_waive``). Nothing is pushed and nothing reruns; the
+gate writes a failure report (scripts/releases/failure_report.py) and the run is "green with N
+auto-waived". The human decision moves to publication: ``release.py publish`` prints the
+report and refuses without ``--accept-waived``, and the sequencer never autopublishes or
+flushes an attempt that has auto-waived legs (sequencer.plan). Auto-waiving never empties a
+platform's update coverage (``emptied``): while every leg of one platform's update path
+failed (every Windows signed-package leg, or every install-e2e Windows leg), the caller is
+BLOCKING. A person's ``release.py waive`` passes a signed-package caller; install-e2e's source
+gate needs a passed leg per OS, so its emptied platform passes only by rerunning the legs. A group with no leg that ran at
+all is named in the report instead (``lost_coverage``).
+
+The manual record below predates auto-waiving and is still read: a leg a manual waiver names
+is not counted as auto-waived (an admin already decided), so it needs no ``--accept-waived``.
 
 ``release.py waive`` checks the named jobs against the run's latest attempt, writes the
 waiver as a permanent annotated tag on the attempt's commit, and reruns the run's failed
 jobs. The acceptance and final gates read every waiver of their own run at gate time and
 treat a waived test job's red as passed, so staging, publication and the final gate run;
 the waived job reruns too, and its result no longer decides. ``publish`` puts one line per
-waived job at the top of the published notes.
+waived job at the bottom of the published notes (never the top).
 
 A waiver tag is ``waived-rc.<N>-vX.Y.Z-<k>`` (k counts from 1), peeled to the claim's
 commit, and its message is one JSON record::
@@ -36,8 +52,9 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from enum import Enum
 
-from scripts.releases import workflow_jobs
+from scripts.releases import lanes, workflow_jobs
 from scripts.releases.versioning import parse_attempt_ref, tag_record
 
 
@@ -74,11 +91,17 @@ WAIVABLE = {
     "windows-packaged": Caller("Windows signed-package acceptance"),
     "macos-packaged-arm64": Caller("macOS arm64 signed-package acceptance"),
 }
+# The stable gate that passes once every job whose output ships passed (builds, signing,
+# staging, smokes, Docker, the versioned bundle publish) while the test callers still run.
+PUBLISHABLE = "Stable release is publishable"
 # Summary gates that only repeat an upstream red; a waiver never needs to name them.
 GATES = frozenset({"All release acceptance checks pass", "All artifact publication succeeded",
-                   "Stable release is green"})
+                   "Stable release is green", PUBLISHABLE})
 # The final gate job: its success says every required job passed or was waived.
 COMPLETE = "Stable release is green"
+# A release run lists ~300-700 jobs. GitHub answered 100-job pages of one such run with
+# HTTP 502 on every read while 50-job pages of the same listing came back whole.
+JOBS_PAGE_SIZE = 50
 # A timed-out job ends `cancelled`; a reusable-workflow caller reports either result.
 FAILED = frozenset({"failure", "timed_out", "cancelled"})
 _PASSED = frozenset({"success", "skipped", "neutral"})
@@ -108,13 +131,26 @@ def _kind(job: str, listing: frozenset[str]) -> workflow_jobs.Kind | None:
     return None if caller is None else workflow_jobs.kind(caller, job, listing)
 
 
+def advisory(job: str, listing: frozenset[str]) -> bool:
+    """Whether ``job`` is a best-effort job under a test caller (workflow_jobs.Kind.ADVISORY):
+    its red fails nothing, so it is neither a test red nor a reason to block."""
+    return _kind(job, listing) is workflow_jobs.Kind.ADVISORY
+
+
+def _reds(jobs: dict[str, str | None]) -> dict[str, str | None]:
+    """``jobs`` with every advisory red read as passed."""
+    listing = frozenset(jobs)
+    return {name: ("success" if result in FAILED and advisory(name, listing) else result)
+            for name, result in jobs.items()}
+
+
 def leg_of(job: str, listing: frozenset[str]) -> str | None:
     """The waivable gate job whose executed test leg ``job`` is in the run listing ``listing``,
     or None (not waivable)."""
     return caller_of(job) if _kind(job, listing) is workflow_jobs.Kind.LEG else None
 
 
-def excuse(caller: str, jobs: dict[str, str | None], waived: set[str]) -> str | None:
+def excuse(caller: str, jobs: dict[str, str | None], waived: set[str], *, coverage: bool = True) -> str | None:
     """Why the red ``caller`` stays blocking with ``waived`` legs read as passed, or None.
 
     ``jobs`` is the run's latest attempt, ``{name: conclusion}``. The red is excused only on
@@ -122,7 +158,8 @@ def excuse(caller: str, jobs: dict[str, str | None], waived: set[str]) -> str | 
     an aggregator, a waived leg is among them, every job under it has a known conclusion, and
     when an aggregator is red, each coverage group still has a leg that passed.
     """
-    shape, listing = WAIVABLE[caller], frozenset(jobs)
+    listing = frozenset(jobs)
+    jobs = _reds(jobs)
     mine = {name: result for name, result in jobs.items() if workflow_jobs.owns(caller, name)}
     unknown = sorted(name for name, result in mine.items() if result not in FAILED | _PASSED)
     if unknown:
@@ -138,13 +175,190 @@ def excuse(caller: str, jobs: dict[str, str | None], waived: set[str]) -> str | 
         return f"a red no waiver names: {'; '.join(unread)}"
     if not failed & waived:
         return f"only its aggregator is red ({'; '.join(sorted(failed))}); no waived leg explains it"
-    if shape.coverage is not None and gates:
-        passed = {match.group("group") for name, result in mine.items()
-                  if result == "success" and (match := shape.coverage.fullmatch(shape.local(name)))}
-        lost = sorted(shape.groups - passed)
-        if lost:
-            return f"no {', '.join(lost)} source leg passed, so its gate's coverage is gone"
+    lost = lost_coverage(caller, jobs) if coverage and gates else ()
+    if lost:
+        return f"no {', '.join(lost)} source leg passed, so its gate's coverage is gone"
     return None
+
+
+def _platform(caller: str) -> str | None:
+    """The desktop platform lane a signed-package upgrade caller tests (lanes.JOB_LANES), or None."""
+    needs = lanes.JOB_LANES.get(caller, frozenset())
+    return next(iter(needs & set(lanes.DESKTOP)), None) if "upgrade" in needs else None
+
+
+def _group(caller: str, name: str) -> str | None:
+    """The update coverage group the run job ``name`` of ``caller`` tests, or None."""
+    shape = WAIVABLE[caller]
+    if shape.coverage is None:
+        return _platform(caller)
+    match = shape.coverage.fullmatch(shape.local(name))
+    return match.group("group") if match else None
+
+
+def emptied(caller: str, jobs: dict[str, str | None]) -> tuple[str, ...]:
+    """The coverage groups of ``caller`` (install-e2e: each OS; a signed-package caller: its
+    platform) that ran a leg and passed none: auto-waiving them would ship an update path
+    nothing tested (owner rule: a timeout is waivable while one leg of the platform passed)."""
+    listing = frozenset(jobs)
+    ran: dict[str, bool] = {}
+    for name, result in jobs.items():
+        group = _group(caller, name) if leg_of(name, listing) == caller else None
+        if group is not None and result in FAILED | {"success"}:
+            ran[group] = ran.get(group, False) or result == "success"
+    return tuple(sorted(group for group, passed in ran.items() if not passed))
+
+
+def lost_coverage(caller: str, jobs: dict[str, str | None]) -> tuple[str, ...]:
+    """The coverage groups of ``caller`` with no passed leg in ``jobs`` (empty when it declares none)."""
+    shape = WAIVABLE[caller]
+    if shape.coverage is None:
+        return ()
+    passed = {match.group("group") for name, result in jobs.items()
+              if result == "success" and workflow_jobs.owns(caller, name)
+              and (match := shape.coverage.fullmatch(shape.local(name)))}
+    return tuple(sorted(shape.groups - passed))
+
+
+@dataclass(frozen=True)
+class Auto:
+    """A red test caller the run's own listing excuses: its failed legs and lost coverage groups."""
+
+    caller: str
+    legs: tuple[str, ...]
+    lost: tuple[str, ...]
+
+
+def failed_legs(caller: str, jobs: dict[str, str | None]) -> tuple[str, ...]:
+    listing = frozenset(jobs)
+    return tuple(sorted(name for name, result in jobs.items()
+                        if result in FAILED and leg_of(name, listing) == caller))
+
+
+def auto_waive(jobs: dict[str, str | None]) -> tuple[dict[str, Auto], dict[str, str]]:
+    """Every test caller with a red under it in ``jobs`` (the run's latest attempt): ``Auto``
+    when each red under it is an executed test leg or an aggregator of them, else why it blocks.
+
+    A planner, setup or matrix job another job needs, a job the workflow graph cannot place, or
+    a red with no listed failed job keeps its caller blocking (``excuse``): those mean the tests
+    never ran, not that one failed. So does a platform whose every update leg failed (``emptied``).
+    """
+    excused, blocking = {}, {}
+    reds = _reds(jobs)
+    for caller, shape in WAIVABLE.items():
+        if not any(result in FAILED and workflow_jobs.owns(caller, name) for name, result in reds.items()):
+            continue
+        legs = failed_legs(caller, jobs)
+        reason = excuse(caller, jobs, set(legs), coverage=False)
+        gone = emptied(caller, jobs) if reason is None else ()
+        if gone:
+            reason = f"every {', '.join(gone)} leg failed, so no {', '.join(gone)} update path passed; " + (
+                # Its aggregator needs a passed leg per group, so a manual waiver is refused too (``excuse``).
+                "nothing waives an emptied platform here: rerun its failed legs"
+                if shape.coverage is not None else
+                "auto-waive never empties a platform: fix it, or waive it by name (release.py waive)")
+        if reason is None:
+            excused[caller] = Auto(caller, legs, lost_coverage(caller, jobs))
+        else:
+            blocking[caller] = reason
+    return excused, blocking
+
+
+def auto_waived(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> list[str]:
+    """The auto-waived legs no manual waiver of this run names: what publication must accept."""
+    decided = set().union(*named(waivers, run_id).values())
+    excused, _blocking = auto_waive(jobs)
+    return sorted(leg for auto in excused.values() for leg in auto.legs if leg not in decided)
+
+
+class Verdict(Enum):
+    """How the release policy treats one red job; failure_report owns the display text."""
+
+    ADVISORY = "advisory"        # a best-effort job under a test caller (``advisory``): fails nothing
+    MANUAL = "manual"            # a manual waiver of this run names it
+    AUTO_LEG = "auto_leg"        # an executed test leg, auto-waived
+    AGGREGATOR = "aggregator"    # an aggregator whose caller's reds are all auto-waived legs
+    BLOCKING = "blocking"        # nothing excuses it: the run does not publish
+    PENDING_TEST = "pending_test"    # under a test caller that is still running
+    PENDING_OTHER = "pending_other"  # outside the publishable set, in a run still running
+
+
+@dataclass(frozen=True)
+class Ruling:
+    """One red job's ``verdict``, and for a BLOCKING one under a test caller why it blocks."""
+
+    verdict: Verdict
+    why: str = ""
+
+
+def verdicts(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> dict[str, Ruling]:
+    """``{red job: Ruling}`` for every red job of a finished run but the summary gates."""
+    automatic, blocking = auto_waive(jobs)
+    manual = set().union(*named(waivers, run_id).values())
+    auto = {leg for found in automatic.values() for leg in found.legs}
+    out = {}
+    listing = frozenset(jobs)
+    for name, result in jobs.items():
+        if result not in FAILED or name in GATES:
+            continue
+        caller = caller_of(name)
+        if caller is not None and advisory(name, listing):
+            out[name] = Ruling(Verdict.ADVISORY)
+        elif name in manual:
+            out[name] = Ruling(Verdict.MANUAL)
+        elif name in auto:
+            out[name] = Ruling(Verdict.AUTO_LEG)
+        elif caller in automatic:
+            out[name] = Ruling(Verdict.AGGREGATOR)
+        else:
+            out[name] = Ruling(Verdict.BLOCKING, blocking.get(caller, ""))
+    return out
+
+
+def pending_verdicts(jobs: dict[str, str | None]) -> dict[str, Ruling]:
+    """``{red job: Ruling}`` for a run still in progress, gates excluded: a caller still
+    running cannot be judged by ``auto_waive`` (it needs every conclusion)."""
+    listing = frozenset(jobs)
+    return {name: Ruling((Verdict.ADVISORY if advisory(name, listing) else Verdict.PENDING_TEST)
+                         if caller_of(name) else Verdict.PENDING_OTHER)
+            for name, result in jobs.items() if result in FAILED and name not in GATES}
+
+
+def failed_tests(jobs: dict[str, str | None]) -> list[str]:
+    """The red jobs under a test caller in a listing still in progress, gates excluded.
+
+    While a caller still runs nothing can show its red is only test legs (``excuse`` needs
+    every conclusion), so each red job under one is listed for the human to accept."""
+    return sorted(name for name, result in _reds(jobs).items()
+                  if result in FAILED and name not in GATES and caller_of(name) is not None)
+
+
+def pending_tests(jobs: dict[str, str | None]) -> list[str]:
+    """The unfinished jobs under a test caller in a listing still in progress, gates excluded.
+
+    GitHub lists a reusable workflow's jobs once it starts, so a caller still waiting on its
+    needs has none listed yet (by the time the publishable gate passes, every caller whose
+    needs are builds and smokes has started)."""
+    return sorted(name for name, result in jobs.items()
+                  if result is None and name not in GATES and caller_of(name) is not None)
+
+
+# The pending entry of a run that is not completed but lists no unfinished job yet.
+RUN_FINISHING = "(the run itself has not concluded)"
+
+
+def pending_in_run(jobs: dict[str, str | None]) -> list[str]:
+    """What still runs in a listing of a run that has not completed: never empty.
+
+    The unfinished test jobs; once none is left, the unfinished gates (acceptance, the final
+    gate), which have not yet decided whether a red test job is a waivable leg or blocks; and
+    ``RUN_FINISHING`` while GitHub has not concluded the run. So such a run only ships with
+    ``--accept-pending``: ``--accept-waived`` needs a run whose gates concluded.
+    """
+    return (pending_tests(jobs)
+            or sorted(name for name, result in jobs.items() if result is None)
+            or [RUN_FINISHING])
+
 
 
 def plan(jobs: list[dict], names: list[str]) -> dict[str, list[str]]:
@@ -241,7 +455,7 @@ def read(repository: str, claim_tag: str, commit: str, run) -> list[dict]:
     return waivers
 
 
-def _waived(waivers: list[dict], run_id: int) -> dict[str, set[str]]:
+def named(waivers: list[dict], run_id: int) -> dict[str, set[str]]:
     """``{caller: waived leg names}`` over this run's waivers."""
     waived: dict[str, set[str]] = {}
     for entry in waivers:
@@ -257,9 +471,28 @@ def apply(needs: dict, waivers: list[dict], run_id: int,
 
     ``jobs`` is the run's latest attempt, ``{name: conclusion}``. A caller's red is excused only
     as ``excuse`` allows: the rerun of failed jobs can turn a sibling leg red, a planner red
-    means nothing ran, and a red nobody read or nobody can see is never waived.
+    means nothing ran, and a red nobody read or nobody can see is never waived. A red caller
+    no manual waiver clears is then auto-waived when ``auto_waive`` clears it.
     """
-    waived = _waived(waivers, run_id)
+    excused, notes = _apply_manual(needs, waivers, run_id, jobs)
+    automatic, blocking = auto_waive(jobs)
+    for caller, row in needs.items():
+        if caller not in WAIVABLE or excused[caller].get("result") not in FAILED:
+            continue
+        if caller not in automatic:
+            notes.append(f"{caller}: NOT auto-waived, {blocking.get(caller, 'no failed job is listed under it')}")
+            continue
+        auto = automatic[caller]
+        excused[caller] = {**row, "result": "success"}
+        notes.append(f"{caller}: {row['result']} AUTO-WAIVED ({len(auto.legs)} failed test leg"
+                     f"{'s' if len(auto.legs) != 1 else ''}: {'; '.join(auto.legs)})"
+                     + (f"; COVERAGE LOST: no {', '.join(auto.lost)} leg passed" if auto.lost else ""))
+    return excused, notes
+
+
+def _apply_manual(needs: dict, waivers: list[dict], run_id: int,
+                  jobs: dict[str, str | None]) -> tuple[dict, list[str]]:
+    waived = named(waivers, run_id)
     excused, notes = dict(needs), []
     for caller, names in waived.items():
         row = needs.get(caller)
@@ -276,31 +509,45 @@ def apply(needs: dict, waivers: list[dict], run_id: int,
     return excused, notes
 
 
-def latest_jobs(repository: str, run_id: int | str, run) -> dict[str, str | None]:
-    """``{job name: conclusion}`` for every job of the run's latest attempt."""
-    rows = run(["gh", "api", "--paginate", f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
-                "--jq", ".jobs[] | [.name, .conclusion] | @json"])
-    return {name: result for name, result in map(json.loads, (rows or "").splitlines())}
+_ROW = ("{name, conclusion, id, html_url, "
+        "steps: [(.steps // [])[] | {name, conclusion}]} | @json")
+
+
+def latest_rows(repository: str, run_id: int | str, run) -> list[dict]:
+    """Every job of the run's latest attempt: name, conclusion, id, html_url and step results."""
+    rows = run(["gh", "api", "--paginate", f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page={JOBS_PAGE_SIZE}",
+                "--jq", f".jobs[] | {_ROW}"])
+    return [json.loads(line) for line in (rows or "").splitlines() if line.strip()]
 
 
 def waived_green(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> bool:
-    """A finished red run that is green but for waived tests.
+    """A finished red run that is green but for waived or auto-waived tests.
 
     The final gate passed in the latest attempt, at least one of that attempt's jobs did not
-    pass, and every one that did not belongs to a test caller ``excuse`` clears with this run's
-    waivers. The workflow run still concludes ``failure`` when a waived leg fails its rerun, so
-    publication asks this instead. A red summary gate or a red outside the test callers keeps
-    the run red, and so does a listing that shows no red at all: nothing explains the failure.
+    pass, and every one that did not belongs to a test caller a manual waiver of this run or
+    ``auto_waive`` clears. The workflow run concludes ``failure`` whenever a test leg failed,
+    so publication asks this instead. A red summary gate or a red outside the test callers
+    keeps the run red, and so does a listing that shows no red at all: nothing explains it.
     """
-    waived = _waived(waivers, run_id)
+    waived = named(waivers, run_id)
     red = {name for name, result in jobs.items() if result not in _PASSED}
     callers = {caller_of(name) for name in red}
-    return (bool(waived) and bool(red) and jobs.get(COMPLETE) == "success" and None not in callers
-            and all(excuse(caller, jobs, waived.get(caller, set())) is None for caller in callers))
+    automatic, _blocking = auto_waive(jobs)
+    return (bool(red) and jobs.get(COMPLETE) == "success" and None not in callers
+            and all(caller in automatic or excuse(caller, jobs, waived.get(caller, set())) is None
+                    for caller in callers))
 
 
-def release_note(waivers: list[dict]) -> str:
-    """The lines the published notes open with; empty when nothing was waived."""
+def release_note(waivers: list[dict], auto: tuple[str, ...] | list[str] = (), run_url: str = "",
+                 pending: tuple[str, ...] | list[str] = ()) -> str:
+    """The block the published notes END with (owner rule: never at the top); empty when
+    nothing was waived. ``auto`` are the auto-waived legs accepted at publish; ``pending``
+    the test jobs still running when ``--accept-pending`` published."""
+    where = f" in [the release run]({run_url})" if run_url else ""
     lines = [f"> Published with waived test: `{name}` ({waiver['reason']}, waived by @{waiver['waivedBy']})"
              for waiver in waivers for names in waiver["jobs"].values() for name in names]
+    lines += [f"> Published with auto-waived test: `{name}` (failed{where}; accepted at publish)" for name in auto]
+    if pending:
+        lines.append(f"> Published before {len(pending)} test job{'s' if len(pending) != 1 else ''} finished"
+                     f"{where}: " + ", ".join(f"`{name}`" for name in pending))
     return "\n".join(["> [!NOTE]", *lines]) if lines else ""

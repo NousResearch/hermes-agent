@@ -248,6 +248,10 @@ from aiohttp import web
 
 from hermes_cli.proxy.server import create_app
 
+# Every /v1 caller presents the proxy's own token; the upstream sees only the adapter's.
+PROXY_TOKEN = "proxy-caller-token"
+PROXY_AUTH = {"Authorization": f"Bearer {PROXY_TOKEN}"}
+
 
 class FakeAdapter(UpstreamAdapter):
     """A test adapter that returns a fixed credential without touching disk."""
@@ -357,23 +361,51 @@ def _build_retrying_fake_upstream(captured: dict[str, Any]) -> web.Application:
 
 
 
-def test_server_strips_client_auth_header():
-    """The client's Authorization header MUST NOT reach the upstream."""
+def test_alternate_key_headers_never_reach_the_upstream_including_on_retry():
+    """A client that also sends its key as x-api-key / api-key / x-goog-api-key must not have
+    that copy forwarded, on the first attempt or the refreshed-credential retry."""
+    async def run():
+        seen: list[dict[str, str]] = []
+
+        async def upstream(request):
+            seen.append({k.lower(): v for k, v in request.headers.items()})
+            status = 401 if request.headers.get("Authorization") == "Bearer stale" else 200
+            return web.json_response({}, status=status)
+
+        upstream_app = web.Application()
+        upstream_app.router.add_route("*", "/v1/chat/completions", upstream)
+        upstream_runner, upstream_base = await _start_runner(upstream_app)
+        adapter = FakeAdapter(f"{upstream_base}/v1", bearer="stale", retry_bearer="fresh")
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
+        alternates = {"x-api-key": PROXY_TOKEN, "api-key": PROXY_TOKEN, "x-goog-api-key": PROXY_TOKEN}
+        try:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
+                async with session.post(f"{proxy_base}/v1/chat/completions", json={}, headers=alternates) as resp:
+                    assert resp.status == 200
+        finally:
+            await proxy_runner.cleanup()
+            await upstream_runner.cleanup()
+        assert [h["authorization"] for h in seen] == ["Bearer stale", "Bearer fresh"]
+        for headers in seen:
+            assert not set(alternates) & set(headers)
+            assert PROXY_TOKEN not in headers.values()
+
+    asyncio.run(run())
+
+
+def test_server_never_forwards_the_callers_token():
+    """The caller's Authorization (the proxy token) MUST NOT reach the upstream."""
     async def run():
         captured: dict[str, Any] = {"requests": []}
         upstream_runner, upstream_base = await _start_runner(_build_fake_upstream(captured))
         adapter = FakeAdapter(f"{upstream_base}/v1", bearer="ours")
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
-                    f"{proxy_base}/v1/chat/completions",
-                    json={},
-                    headers={"Authorization": "Bearer SHOULD_NOT_LEAK"},
-                ) as resp:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
+                async with session.post(f"{proxy_base}/v1/chat/completions", json={}) as resp:
                     await resp.read()
             assert captured["requests"][0]["auth"] == "Bearer ours"
-            assert "SHOULD_NOT_LEAK" not in captured["requests"][0]["auth"]
+            assert PROXY_TOKEN not in captured["requests"][0]["auth"]
         finally:
             await proxy_runner.cleanup()
             await upstream_runner.cleanup()
@@ -412,11 +444,11 @@ def test_loopback_proxy_serves_only_local_non_browser_requests(bound, headers, a
     async def run():
         captured: dict[str, Any] = {"requests": []}
         upstream_runner, upstream_base = await _start_runner(_build_fake_upstream(captured))
-        proxy_runner, proxy_base = await _start_runner(create_app(FakeAdapter(f"{upstream_base}/v1"), bound_host=bound))
+        proxy_runner, proxy_base = await _start_runner(create_app(FakeAdapter(f"{upstream_base}/v1"), bound_host=bound, proxy_token=PROXY_TOKEN))
         authority = proxy_base.removeprefix("http://")
         sent = {k: v.format(authority=authority, port=authority.rsplit(":", 1)[1]) for k, v in headers.items()}
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(f"{proxy_base}/v1/chat/completions", json={}, headers=sent) as resp:
                     await resp.read()
                     status = resp.status
@@ -427,6 +459,23 @@ def test_loopback_proxy_serves_only_local_non_browser_requests(bound, headers, a
         assert len(captured["requests"]) == int(allowed)
 
     asyncio.run(run())
+
+
+def test_a_browser_request_without_the_token_is_still_refused_as_a_browser():
+    """local_only runs before the token check, so a browser request without the token keeps the
+    403 it got before the token existed."""
+    async def run():
+        proxy_runner, proxy_base = await _start_runner(
+            create_app(FakeAdapter("http://127.0.0.1:1/v1"), proxy_token=PROXY_TOKEN))
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(f"{proxy_base}/v1/chat/completions", json={},
+                                        headers={"Origin": "https://site.example"}) as resp:
+                    return resp.status
+        finally:
+            await proxy_runner.cleanup()
+
+    assert asyncio.run(run()) == 403
 
 
 def _build_sse_upstream(
@@ -462,9 +511,9 @@ def test_proxy_appends_done_when_upstream_omits_sentinel():
             _build_sse_upstream(frames)
         )
         adapter = FakeAdapter(f"{upstream_base}/v1", bearer="ours")
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(
                     f"{proxy_base}/v1/chat/completions",
                     json={"stream": True},
@@ -493,9 +542,9 @@ def test_proxy_does_not_duplicate_existing_done():
             _build_sse_upstream(frames)
         )
         adapter = FakeAdapter(f"{upstream_base}/v1", bearer="ours")
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(
                     f"{proxy_base}/v1/chat/completions",
                     json={"stream": True},
@@ -519,9 +568,9 @@ def test_proxy_does_not_append_done_after_error_event():
             _build_sse_upstream(frames)
         )
         adapter = FakeAdapter(f"{upstream_base}/v1", bearer="ours")
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(
                     f"{proxy_base}/v1/chat/completions",
                     json={"stream": True},
@@ -546,9 +595,9 @@ def test_proxy_does_not_append_done_after_malformed_trailing_frame():
             _build_sse_upstream(frames)
         )
         adapter = FakeAdapter(f"{upstream_base}/v1", bearer="ours")
-        proxy_runner, proxy_base = await _start_runner(create_app(adapter))
+        proxy_runner, proxy_base = await _start_runner(create_app(adapter, proxy_token=PROXY_TOKEN))
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
                 async with session.post(
                     f"{proxy_base}/v1/chat/completions",
                     json={"stream": True},

@@ -39,6 +39,11 @@ const tray = discoveryCopy('en').tray
 const chat = { id: 'chat-1', title: 'Quarterly plan' } as SessionInfo
 const SIGN_UP = { kind: 'sign_up_required', signUpUrl: 'https://portal.example/sign-up' } as const
 
+/** DOM order is Tab order: the redesign reads the primary on the far right without reversing it. */
+function precedes(first: HTMLElement, second: HTMLElement): boolean {
+  return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+}
+
 /** The redesigned shell's pieces the splash deals with: the rail (with its bell) and the chat area. */
 function renderShell() {
   return render(
@@ -421,6 +426,47 @@ describe('the first-time splash in the shell', () => {
     expect($guidanceLedger.get().firstTimeSplash).toBe('seen')
     expect(assign).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps Switch back to classic on the far left and the way in on the far right (HADESK-1084)', () => {
+    renderShell()
+    settle([])
+
+    const next = screen.getByRole('button', { name: copy.splash.style.action })
+    expect(precedes(screen.getByRole('button', { name: en.simplifiedAgents.switchBackToClassic }), next)).toBe(true)
+    fireEvent.click(next)
+
+    // Nothing needs a sign up: classic, then Let’s get to work.
+    expect(
+      precedes(
+        screen.getByRole('button', { name: en.simplifiedAgents.switchBackToClassic }),
+        screen.getByRole('button', { name: copy.splash.start })
+      )
+    ).toBe(true)
+    cleanup()
+
+    window.localStorage.clear()
+    $guidanceLedger.set({})
+    $firstTimeSplash.set(null)
+    $sessionsLoading.set(true)
+    $visitorAccess.set(SIGN_UP)
+    renderShell()
+    settle([])
+    fireEvent.click(screen.getByRole('button', { name: copy.splash.style.action }))
+
+    // Sign up required: classic at the far left, Look around beside Sign up on the right.
+    expect(
+      precedes(
+        screen.getByRole('button', { name: en.simplifiedAgents.switchBackToClassic }),
+        screen.getByRole('button', { name: copy.splash.lookAround })
+      )
+    ).toBe(true)
+    expect(
+      precedes(
+        screen.getByRole('button', { name: copy.splash.lookAround }),
+        screen.getByRole('button', { name: copy.splash.signUp })
+      )
+    ).toBe(true)
+  })
 })
 
 describe('the tray for a first-timer', () => {
@@ -439,7 +485,7 @@ describe('the tray for a first-timer', () => {
     expect(within(cards[0]!).getByText(copy.tray.signUp.title)).toBeTruthy()
     expect(within(cards[0]!).getByText(copy.tray.signUp.description)).toBeTruthy()
     expect(within(cards[0]!).getByRole('button', { name: copy.tray.signUp.action })).toBeTruthy()
-    expect(bell.getAttribute('aria-description')).toBeNull()
+    expect(bell.getAttribute('aria-description')).toBe(tray.unseen)
 
     const meet = cards.find(card => within(card).queryByText(copy.tray.meet.title))!
     expect(within(meet).getByText(copy.tray.meet.description)).toBeTruthy()
@@ -455,7 +501,7 @@ describe('the tray for a first-timer', () => {
 
     const panel = screen.getByRole('dialog', { name: tray.title })
     const meet = within(panel).getByText(copy.tray.meet.title).closest('article')!
-    fireEvent.click(within(meet).getByRole('button', { name: tray.dismiss }))
+    fireEvent.click(within(meet).getByRole('button', { name: tray.dismissNamed(copy.tray.meet.title) }))
 
     // The row is cleared to an empty tray, but the welcome screen is still reachable from here.
     expect(within(panel).queryByText(copy.tray.meet.title)).toBeNull()
@@ -492,6 +538,27 @@ describe('a newcomer’s landing as they settle in (Onboarding 03)', () => {
 
   const heading = () => screen.getByRole('heading', { level: 1 }).textContent
 
+  it('greets a fresh install in two lines, the agent named in the heading', () => {
+    $guidanceLedger.set({ renameSplash: 'not_applicable' })
+    const { container } = renderLanding()
+
+    expect(heading()).toBe('Welcome to Hermes Agent')
+    expect(screen.getByText('What would you like your agent to work on?')).toBeTruthy()
+    // The retired eyebrow would be a redundant third line: the name is the heading's own last words.
+    expect(container.querySelector('.discovery-welcome-eyebrow')).toBeNull()
+    expect(container.querySelectorAll('.discovery-landing-greeting > *')).toHaveLength(1)
+  })
+
+  it('names the hosted Portal in the heading where sign up is required', () => {
+    $visitorAccess.set(SIGN_UP)
+    $guidanceLedger.set({ renameSplash: 'not_applicable' })
+    const { container } = renderLanding()
+
+    expect(heading()).toBe('Welcome to Hermes Portal')
+    expect(screen.getByText(copy.landing.subtitleRetired)).toBeTruthy()
+    expect(container.querySelector('.discovery-welcome-eyebrow')).toBeNull()
+  })
+
   it('says Welcome back after a first task (C4, C5)', () => {
     $guidanceLedger.set({ renameSplash: 'not_applicable', finishedTaskChats: ['a'] })
     renderLanding()
@@ -516,6 +583,12 @@ describe('a newcomer’s landing as they settle in (Onboarding 03)', () => {
     renderLanding()
 
     expect(screen.getByRole('region', { name: copy.checkIn.title })).toBeTruthy()
+    expect(
+      precedes(
+        screen.getByRole('button', { name: copy.checkIn.couldBeBetter }),
+        screen.getByRole('button', { name: copy.checkIn.goingWell })
+      )
+    ).toBe(true)
 
     fireEvent.click(screen.getByRole('button', { name: new RegExp(copy.checkIn.dismiss) }))
     expect(screen.queryByRole('region', { name: copy.checkIn.title })).toBeNull()
@@ -579,6 +652,13 @@ describe('the developer-view offer in a chat about code (C6)', () => {
     fireEvent.pointerLeave(preview)
     expect($interfaceMode.get()).toBe('simple')
 
+    expect(
+      precedes(
+        screen.getByRole('button', { name: copy.developerView.notNow }),
+        screen.getByRole('button', { name: copy.developerView.turnOn })
+      )
+    ).toBe(true)
+
     fireEvent.click(screen.getByRole('button', { name: copy.developerView.notNow }))
     expect($developerViewOfferOpen.get()).toBe(false)
     expect(screen.queryByRole('region', { name: copy.developerView.title })).toBeNull()
@@ -637,6 +717,12 @@ describe('the return from a sign up that did not sign the visitor in', () => {
     // No message held: no request row, and the line does not promise one.
     expect(within(steps).queryByText(copy.recovery.saved)).toBeNull()
     expect(screen.getByText(copy.recovery.subtitle)).toBeTruthy()
+    expect(
+      precedes(
+        screen.getByRole('button', { name: copy.recovery.otherEmail }),
+        screen.getByRole('button', { name: copy.recovery.tryAgain })
+      )
+    ).toBe(true)
 
     // Leaving for sign up clears the failure; each way on is tried from a fresh return.
     for (const name of [copy.recovery.tryAgain, copy.recovery.otherEmail, copy.recovery.requestNew]) {

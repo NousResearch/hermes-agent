@@ -1,5 +1,5 @@
 import type { AppendMessage } from '@assistant-ui/react'
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
 
 import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -8,9 +8,13 @@ import { type CommandsCatalogLike, filterDesktopCommandsCatalog } from '@/lib/de
 import type { ErrorSurface } from '@/lib/error-surface'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { shellCopy } from '@/lib/shell-copy'
+import type { VoiceAside } from '@/lib/voice-aside'
 import type { ComposerAttachment } from '@/store/composer'
+import type { ReplyTarget } from '@/store/reply-target'
+import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
+import type { SlashAttachmentSync } from './slash-message'
 import type { SubmissionDestination } from './submission-destination'
 
 export type GatewayRequest = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
@@ -51,12 +55,6 @@ export function inlineErrorMessage(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
 
   return (raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw).replace(/^Error:\s*/, '').trim()
-}
-
-export function isSessionNotFoundError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-
-  return /session not found/i.test(message)
 }
 
 /**
@@ -323,7 +321,7 @@ export function isAdmittedSubmissionConflict(error: unknown): boolean {
 // backends older than that contract. Deterministic until the owner lets go —
 // Retry reproduces it, so the card offers "Start new session" instead.
 export function isSessionNotOwnedError(error: unknown): boolean {
-  const reason = error instanceof JsonRpcGatewayError ? (error.data as { reason?: unknown } | undefined)?.reason : null
+  const reason = jsonRpcErrorReason(error)
 
   return reason === 'SESSION_NOT_OWNED' || /already has a live owner/i.test(error instanceof Error ? error.message : '')
 }
@@ -331,7 +329,7 @@ export function isSessionNotOwnedError(error: unknown): boolean {
 // prompt.submit refused because the gateway that owns this chat is mid-turn and could not queue
 // the send (4090 / SESSION_OWNER_BUSY, #140385). Transient: the turn ends on its own.
 export function isSessionOwnerBusyError(error: unknown): boolean {
-  return gatewayReason(error) === 'SESSION_OWNER_BUSY'
+  return jsonRpcErrorReason(error) === 'SESSION_OWNER_BUSY'
 }
 
 // The refused send's staged images are gone server-side: SESSION_OWNER_BUSY unstages them (#140968),
@@ -342,8 +340,10 @@ export function refusalDroppedImages(error: unknown): boolean {
   )
 }
 
-function gatewayReason(error: unknown): unknown {
-  return error instanceof JsonRpcGatewayError ? (error.data as { reason?: unknown } | undefined)?.reason : undefined
+// 4090 covers both a refusal and a forward whose receipt was lost after a
+// possible commit. The error card and Quick Entry must agree before offering Retry.
+function isUnconfirmedForward(error: unknown): boolean {
+  return jsonRpcErrorReason(error) === 'SESSION_OWNER_UNCONFIRMED'
 }
 
 // The error card's surface for an ownership refusal: another surface owns the session (#106217,
@@ -351,17 +351,17 @@ function gatewayReason(error: unknown): unknown {
 // queue the send (#140385, transient: Retry once the turn ends), or the chat is stored history
 // nothing can continue (deterministic). Empty for any other error.
 export function ownershipErrorSurface(error: unknown): { errorSurface?: ErrorSurface } {
+  if (isUnconfirmedForward(error)) {
+    // The owner may already hold the send: a Retry would run a second copy.
+    return { errorSurface: { layer: 'gateway', code: 'SESSION_OWNER_UNCONFIRMED', retryable: false } }
+  }
+
   if (isSessionNotOwnedError(error)) {
     return { errorSurface: { layer: 'gateway', code: 'SESSION_NOT_OWNED', retryable: false } }
   }
 
-  if (gatewayReason(error) === 'session_read_only') {
+  if (jsonRpcErrorReason(error) === 'session_read_only') {
     return { errorSurface: { layer: 'gateway', code: 'session_read_only', retryable: false } }
-  }
-
-  if (gatewayReason(error) === 'SESSION_OWNER_UNCONFIRMED') {
-    // The owner may already hold the send: a Retry would run a second copy.
-    return { errorSurface: { layer: 'gateway', code: 'SESSION_OWNER_UNCONFIRMED', retryable: false } }
   }
 
   return isSessionOwnerBusyError(error)
@@ -379,11 +379,13 @@ export function isForwardedReceipt(
   return legacyAccepted && result?.forwarded === true && result.status === 'queued'
 }
 
-/** TUI-26: the owner ended the session's voice chat on a typed stop phrase and admitted nothing. The
- * identityless legacy retry gets the same reply (the sidecar forwards it to the ledger owner), and no
- * turn will complete that send either. */
-export function isVoiceStoppedReceipt(result: { voice_stopped?: boolean } | undefined): boolean {
-  return result?.voice_stopped === true
+/** A typed stop ends voice chat without a turn. Only the identityless legacy path can also
+ * cancel a stale generated goal resume without an admission; owner receipts still need validation. */
+export function isNoTurnReceipt(
+  legacyAccepted: boolean,
+  result: { voice_stopped?: boolean; status?: string } | undefined
+): boolean {
+  return result?.voice_stopped === true || (legacyAccepted && result?.status === 'cancelled')
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
@@ -536,6 +538,24 @@ export async function readImageForRemoteAttach(
   const contentBase64 = dataUrl ? base64FromDataUrl(dataUrl) : ''
 
   return contentBase64 ? { contentBase64, filename: imageFilenameFromPath(filePath) } : null
+}
+
+// A path-only local file.attach the gateway could not read (macOS TCC denies a
+// launchd gateway ~/Downloads and ~/Desktop): retry once with Electron-read bytes.
+export function isLocalFilePathReadFallbackError(err: unknown): boolean {
+  if (!(err instanceof JsonRpcGatewayError)) {
+    return false
+  }
+
+  const data = err.data as { field?: unknown; reason?: unknown } | undefined
+
+  if (data?.reason === 'permission_denied' && data.field === 'path') {
+    return true
+  }
+
+  // Older gateways (<= v1.0.0) mapped source-file EPERM/PermissionError in
+  // gateway/session_ancillary.py::attach_file to storage_unavailable (#149139).
+  return data?.reason === 'storage_unavailable' || err.message === 'storage_unavailable'
 }
 
 // Read a non-image file as a data URL for upload via file.attach. Returns null
@@ -761,6 +781,16 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
   return message.role === 'user' && !message.hidden
 }
 
+/** A failed turn closes with an assistant error card, or — when the backend had
+ *  no usable error surface — with the Hermes failed-turn notice hydrated as a
+ *  system message. The notice IS the failure marker, never a success reply. */
+function closesFailedTurn(next: ChatMessage | undefined): boolean {
+  return (
+    (next?.role === 'assistant' && Boolean(next.error)) ||
+    (next?.role === 'system' && Boolean(next.failedTurnRetry))
+  )
+}
+
 /**
  * A user turn the gateway stored that then failed: the prompt has its row id (from the
  * submit receipt, or the stored row on a refresh) and an error closed the turn. It IS
@@ -769,9 +799,7 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
  * every admitted prompt durable before its turn runs).
  */
 export function isAdmittedFailedTurn(messages: readonly ChatMessage[], index: number): boolean {
-  const next = messages[index + 1]
-
-  return messages[index]?.rowId !== undefined && next?.role === 'assistant' && Boolean(next.error)
+  return messages[index]?.rowId !== undefined && closesFailedTurn(messages[index + 1])
 }
 
 /**
@@ -782,9 +810,24 @@ export function isAdmittedFailedTurn(messages: readonly ChatMessage[], index: nu
  * gateway's index and the rewind mis-aims / gets refused (#41275, #86573).
  */
 export function isFailedUserTurn(messages: readonly ChatMessage[], index: number): boolean {
-  const next = messages[index + 1]
+  return closesFailedTurn(messages[index + 1]) && !isAdmittedFailedTurn(messages, index)
+}
 
-  return next?.role === 'assistant' && Boolean(next.error) && !isAdmittedFailedTurn(messages, index)
+/**
+ * Whether a failed-turn notice may offer its inline resend. Only the latest
+ * failed turn in a writable chat qualifies: a newer user prompt means the
+ * failure is history, a read-only surface (watch window, historical page,
+ * stored transcript) cannot admit a turn, and a running/deduping retry must not
+ * admit a second copy. Callers still gate the actual submit on the same rules.
+ */
+export function failedTurnRetryAllowed(input: {
+  hasPayload: boolean
+  newerUserTurn: boolean
+  readOnly: boolean
+  running: boolean
+  retrying: boolean
+}): boolean {
+  return input.hasPayload && !input.newerUserTurn && !input.readOnly && !input.running && !input.retrying
 }
 
 /**
@@ -816,6 +859,12 @@ export function visibleUserIndexAtOrdinal(messages: readonly ChatMessage[], targ
 }
 
 export interface SubmitTextOptions {
+  /** A split pane stages and submits through its own session, never the foreground composer. */
+  submitSlashPrompt?: (text: string, options?: SubmitTextOptions) => Promise<boolean>
+  syncSlashAttachments?: SlashAttachmentSync
+  /** Hands the invocation's unconsumed files back to the draft it came from. `text`: an
+   *  ambiguous side send (a /steer whose receipt was lost) also returns its words, never re-sent. */
+  onAttachmentsUnconsumed?: (attachments: ComposerAttachment[], info: { prefill: boolean; text?: string }) => void
   /** Original slash invocation: retries must not re-expand a prepared prompt. */
   retryText?: string
   /** Captured by slash dispatch before asynchronous expansion. */
@@ -831,6 +880,8 @@ export interface SubmitTextOptions {
    *  (queue drain, steer, external submit requests): the check is a no-op
    *  without it. */
   composerScope?: string | null
+  /** The mounted composer’s scroll target while its runtime is unresolved. */
+  composerScrollSurface?: string
   /** This submit's fresh draft acquired a stored key. Never fired for navigation. */
   onComposerScopeAssigned?: (scope: string) => void
   /** What the transcript shows for this send, when it differs from the text
@@ -838,10 +889,16 @@ export interface SubmitTextOptions {
    *  body — model-facing scaffolding the UI must never render — so the slash
    *  dispatcher passes the invocation (`/work fix the leak`) here. */
   displayText?: string
+  /** Context for the agent only (a composer middleware's, e.g. Bot Mode's resolved @mentions),
+   *  appended to the text the agent receives (a `/skill` send's expanded body included) as the
+   *  gateway's model-facing `api_text`; the transcript shows and stores the text without it. */
+  agentNote?: string
   /** `hidden` types the persisted user row (display_kind) so no bubble
    *  renders anywhere — the off-screen path for widget intents. The agent
    *  still receives the text as a normal user turn. */
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
   /** Per-turn client surface the gateway turns into a model-bound note. The
    *  HUD sets `hud` from its own store; a GPT-Live delegation passes
    *  `voice-live` (spoken transcript in, speakable prose out). */
@@ -852,7 +909,15 @@ export interface SubmitTextOptions {
   /** A spoken turn from the chained voice conversation: the gateway runs it on
    *  `auxiliary.voice_chat` (the session model when that slot is on auto). */
   voiceTurn?: boolean
+  /** Said aloud to a voice chat as an aside's follow-up (lib/voice-aside.ts): the bubble is the
+   *  words, flagged; the backend frames them for the model. */
+  voiceAside?: VoiceAside
+  /** Quote-reply target (HADESK-838): the transcript shows the typed text alone; the
+   *  persisted row carries `display_metadata.reply_to` for the header, and the backend
+   *  frames the quoted excerpt for the model. Optional to every older backend. */
+  replyTo?: ReplyTarget
   fromQueue?: boolean
+  interruptTurn?: boolean
   /** Called once with the EXACT session identity the backend accepted the
    *  prompt into — the live runtime id after any stale-runtime recovery, plus
    *  the durable stored id when the caller knows it. A caller that must prove
@@ -860,6 +925,8 @@ export interface SubmitTextOptions {
    *  from the foreground session. Never called for a rejected or aborted
    *  submit, and never for slash commands, which never reach prompt.submit. */
   onAccepted?: (identity: { runtimeSessionId: string; storedSessionId: null | string }) => void
+  /** A prompt was dispatched but no admission or definite refusal came back. */
+  onDeliveryUnknown?: () => void
   /** Runtime session id to submit into. Queue drains pass this so a
    *  backgrounded/source session cannot be replaced by the current foreground
    *  session between enqueue and drain. */
@@ -867,4 +934,94 @@ export interface SubmitTextOptions {
   /** Stable stored session id for optimistic/cache updates and stale-runtime
    *  recovery. Distinct from the runtime session id minted by the gateway. */
   storedSessionId?: string | null
+}
+
+/** The model-facing `api_text` (`cli_turn_v1`) of a send carrying agent-only context: the text
+ *  the agent would receive, then the note. The persisted row keeps the text without it. */
+export function agentOnlyTextParam(
+  text: string,
+  options: Pick<SubmitTextOptions, 'agentNote'> | undefined
+): { api_text?: string } {
+  return options?.agentNote ? { api_text: text + options.agentNote } : {}
+}
+
+/** A backend older than `api_text` (v0.23.0) refusing it as an unknown key before any handler ran. */
+function isApiTextRefusal(error: unknown): boolean {
+  return (
+    error instanceof JsonRpcGatewayError &&
+    error.code === 4000 &&
+    error.message.startsWith('invalid params for prompt.submit: api_text:')
+  )
+}
+
+/** Distinguish lost receipts from explicit RPC refusals before a caller offers a resend. */
+export function reportUncertainDelivery(error: unknown, options?: SubmitTextOptions) {
+  if (isUnconfirmedForward(error)) {
+    options?.onDeliveryUnknown?.()
+
+    return
+  }
+  if (error instanceof JsonRpcGatewayError && typeof error.code === 'number' && error.code >= 4000 && error.code < 5000) {
+    return
+  }
+  if (!isSessionBusyError(error) && !isSessionNotFoundError(error)) {
+    options?.onDeliveryUnknown?.()
+  }
+}
+
+/**
+ * Send `prompt.submit` *params*; a backend that predates `api_text` gets the send once more with the
+ * agent-only note inlined into `text`, which the chat then shows and stores, as it did before the field.
+ */
+export async function submitWithAgentNoteFallback<T>(
+  params: Record<string, unknown>,
+  send: (params: Record<string, unknown>) => Promise<T>
+): Promise<T> {
+  try {
+    return await send(params)
+  } catch (error) {
+    if (typeof params.api_text !== 'string' || !isApiTextRefusal(error)) {
+      throw error
+    }
+
+    const { api_text: inlined, ...rest } = params
+
+    return send({ ...rest, text: inlined })
+  }
+}
+
+/** A backend that predates `reply_to` refusing it before any handler ran: the tui gateway's Pydantic
+ *  `prompt.submit` answers 4000, the canonical gateway refuses unknown submit fields as 4001
+ *  invalid_params (`gateway/session_controls.py`). */
+function isReplyToRefusal(error: unknown): boolean {
+  if (!(error instanceof JsonRpcGatewayError)) {
+    return false
+  }
+
+  return (
+    (error.code === 4000 && error.message.startsWith('invalid params for prompt.submit: reply_to:')) ||
+    (error.code === 4001 && (error.data as { reason?: unknown } | undefined)?.reason === 'invalid_params')
+  )
+}
+
+/**
+ * Send `prompt.submit` *params*; a backend that does not accept `reply_to` gets the send once more
+ * without it (the quote degrades to a plain message), keeping every other param — `submission_id`
+ * included — intact.
+ */
+export async function submitWithReplyToFallback<T>(
+  params: Record<string, unknown>,
+  send: (params: Record<string, unknown>) => Promise<T>
+): Promise<T> {
+  try {
+    return await send(params)
+  } catch (error) {
+    if (!('reply_to' in params) || !isReplyToRefusal(error)) {
+      throw error
+    }
+
+    const { reply_to: _replyTo, ...rest } = params
+
+    return send(rest)
+  }
 }

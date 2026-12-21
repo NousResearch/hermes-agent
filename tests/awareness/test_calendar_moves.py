@@ -61,21 +61,36 @@ class Cal:
                                  "end": {"dateTime": self.at(hours + 0.5)}, **extra}
         return dict(self.events[event_id])
 
-    def set_series(self, series_id: str, first: float, count: int = 3, every: float = 7 * 24) -> dict:
-        """A weekly series: its own item (first start, a recurrence) and its occurrences."""
+    def set_series(self, series_id: str, first: float, count: int = 3, every: float = 7 * 24,
+                   tombstones: str = "") -> dict:
+        """A weekly series: its own item (first start, a recurrence) and its occurrences, each keyed by
+        its original slot like the provider's instance ids. Set again (the whole series moved), its old
+        occurrences are gone; with ``tombstones`` ("start" / "no start") each is listed as cancelled
+        (with or without its start), as a provider may report them."""
         updated = self.stamp()
         for key in [k for k, e in self.events.items() if e.get("recurringEventId") == series_id]:
-            del self.events[key]
+            old = self.events.pop(key)
+            if tombstones and old["status"] != "cancelled":
+                tomb = {**old, "status": "cancelled", "updated": updated, "_bound_start": old["start"]["dateTime"],
+                        "_bound_end": old["end"]["dateTime"]}
+                if tombstones == "no start":
+                    tomb = {k: v for k, v in tomb.items() if k not in ("start", "end", "originalStartTime")}
+                self.events[key + "~"] = tomb
         self.series[series_id] = {"id": series_id, "status": "confirmed", "summary": "Weekly", "updated": updated,
                                   "recurrence": ["RRULE:FREQ=WEEKLY"], "start": {"dateTime": self.at(first)},
                                   "end": {"dateTime": self.at(first + 0.5)},
                                   "_last_end": self.at(first + every * (count - 1) + 0.5)}
         for n in range(count):
             at = first + every * n
-            self.events[f"{series_id}_{n}"] = {
-                "id": f"{series_id}_{n}", "status": "confirmed", "summary": "Weekly", "updated": updated,
+            self.events[f"{series_id}_{int(at)}"] = {
+                "id": f"{series_id}_{int(at)}", "status": "confirmed", "summary": "Weekly", "updated": updated,
                 "recurringEventId": series_id, "originalStartTime": {"dateTime": self.at(at)},
                 "start": {"dateTime": self.at(at)}, "end": {"dateTime": self.at(at + 0.5)}}
+        return dict(self.series[series_id])
+
+    def touch_series(self, series_id: str) -> dict:
+        """An edit of the series' own item that moves nothing (a new title)."""
+        self.series[series_id] = {**self.series[series_id], "updated": self.stamp(), "summary": "Renamed"}
         return dict(self.series[series_id])
 
     def _listed(self, args: dict) -> list[dict]:
@@ -90,16 +105,17 @@ class Cal:
             pool = list(self.events.values())
         found = []
         for event in pool:
-            end = event.get("_last_end") or event["end"]["dateTime"]
+            end = event.get("_last_end") or event.get("_bound_end") or event["end"]["dateTime"]
+            start = event.get("_bound_start") or event["start"]["dateTime"]
             if args.get("updatedMin") and when(event["updated"]) < when(args["updatedMin"]):
                 continue
             if args.get("timeMin") and when(end) <= when(args["timeMin"]):
                 continue
-            if args.get("timeMax") and when(event["start"]["dateTime"]) >= when(args["timeMax"]):
+            if args.get("timeMax") and when(start) >= when(args["timeMax"]):
                 continue
             if event["status"] == "cancelled" and not args.get("showDeleted"):
                 continue
-            found.append({k: v for k, v in event.items() if not k.startswith("_")})
+            found.append({**{k: v for k, v in event.items() if not k.startswith("_")}, "id": event["id"].rstrip("~")})
         return sorted(found, key=lambda e: e["id"], reverse=True)  # no promised order
 
     def read(self, request, *, connect_mcp: bool = False) -> dict:
@@ -553,14 +569,14 @@ def test_a_whole_series_moved_past_the_window_is_one_move_from_its_first_upcomin
     cal.set_series("weekly", 1)
     cal.set_series("other", FAR + 24)  # never in the window
     _tick()
-    assert {k for k, v in _stored().items() if v[3] == "weekly"} == {"weekly_0", "weekly_1"}
+    assert {"weekly_1", "weekly_169"} <= set(_stored()) and "weekly_337" not in _stored()
     moved = cal.set_series("weekly", FAR)
     cal.set_series("other", FAR + 48)
     split = cal.set_series("weekly-split", FAR + 1)  # a "this and following" split: a new series id
     result = _tick()
     assert _moved() == {f"weekly:{moved['updated']}": cal.at(1)}
     assert result.queued == 1 and result.filtered == 2
-    assert not any(v[3] == "weekly" and v[0] in (cal.at(1), cal.at(1 + 7 * 24)) for v in _stored().values())
+    assert "weekly_1" not in _stored() and "weekly_169" not in _stored()  # no longer there
     assert f"weekly-split:{split['updated']}" not in _moved()
     again = _tick()
     assert again.queued == 0 and len(_moved()) == 1  # the same move is never told twice
@@ -587,10 +603,10 @@ def test_a_moved_occurrence_never_seen_says_where_its_series_had_it(cal):
     cal.set_series("weekly", 1)
     _tick()
     delete_state(event_starts_key(KEY))  # its saved start lost
-    occurrence = cal.events["weekly_1"] = dict(cal.events["weekly_1"], updated=cal.stamp(), _moved=True,
+    occurrence = cal.events["weekly_169"] = dict(cal.events["weekly_169"], updated=cal.stamp(), _moved=True,
                                                start={"dateTime": cal.at(FAR)}, end={"dateTime": cal.at(FAR + 1)})
     _tick()
-    assert _moved() == {f"weekly_1:{occurrence['updated']}": cal.at(1 + 7 * 24)}
+    assert _moved() == {f"weekly_169:{occurrence['updated']}": cal.at(1 + 7 * 24)}
 
 
 def test_a_stale_revision_the_commit_drops_counts_as_filtered(cal, portal, monkeypatch):
@@ -607,3 +623,85 @@ def test_a_stale_revision_the_commit_drops_counts_as_filtered(cal, portal, monke
     monkeypatch.setattr(pull, "commit_tick", push_first)
     result = _tick()  # lists B, which the push's C made stale
     assert f"e1:{b['updated']}" not in _rows("e1") and result.queued == 0 and result.filtered == 1
+
+
+@pytest.mark.parametrize("tombstones", ["start", "no start"])
+def test_a_series_move_listed_after_its_old_occurrences_cancellations_is_still_one_move(cal, tombstones):
+    """The window feed lists the moved series' old occurrences as cancelled (with or without their
+    start) before the listing past the window brings the series itself: the move is judged against the
+    starts saved before this run, so it is still one row from the first upcoming occurrence, and those
+    cancellations are that move, not rows of their own."""
+    cal.set_series("weekly", 1)
+    _tick()
+    moved = cal.set_series("weekly", FAR, tombstones=tombstones)
+    _tick()
+    assert _moved() == {f"weekly:{moved['updated']}": cal.at(1)}
+    assert not any(c.kind == "event_cancelled" for c in list_changes(None, limit=100))
+
+
+def test_an_exception_pulled_into_the_window_is_no_evidence_of_a_series_move(cal):
+    """A series that starts past the window, one occurrence pulled forward into it (its
+    ``originalStartTime`` past the window): renaming the series moves nothing, so no move is told, and
+    the pulled-forward occurrence keeps its saved start."""
+    cal.set_series("late", FAR)
+    pulled = cal.events[f"late_{FAR}"] = dict(cal.events[f"late_{FAR}"], _moved=True,
+                                             start={"dateTime": cal.at(2)}, end={"dateTime": cal.at(2.5)})
+    _tick()
+    assert _stored()[f"late_{FAR}"][0] == cal.at(2)
+    cal.touch_series("late")
+    result = _tick()
+    assert _moved() == {} and result.queued == 0
+    assert _stored()[f"late_{FAR}"][:2] == [cal.at(2), pulled["updated"]]
+
+
+def test_a_real_series_move_keeps_its_exceptions(cal):
+    """The series moves past the window: its regular occurrences are the move and are forgotten; an
+    occurrence already moved on its own (an exception, its start off its original slot), untouched by
+    the series' move, keeps its saved start."""
+    cal.set_series("weekly", 1)
+    exception = cal.events["weekly_169"] = dict(cal.events["weekly_169"], _moved=True,
+                                                start={"dateTime": cal.at(30)}, end={"dateTime": cal.at(30.5)})
+    _tick()
+    moved = cal.set_series("weekly", FAR)
+    cal.events["weekly_169"] = exception  # the provider keeps the exception as it was
+    _tick()
+    assert _moved() == {f"weekly:{moved['updated']}": cal.at(1)}
+    assert _stored()["weekly_169"][0] == cal.at(30) and "weekly_1" not in _stored()
+
+
+def test_the_rolling_slice_only_seeds_and_never_takes_a_move_before_its_change_is_read(cal, monkeypatch):
+    """A seen meeting moved inside the window while the window feed's backlog has not reached its change:
+    the slice the window rolled over lists it at its new start first. The slice only seeds events
+    Hermes never saw, so when the change is read it still says where the meeting was."""
+    cal.set("e1", 0)
+    _tick()
+    _tick()
+    for n in range(4):
+        cal.set(f"f{n}", 60 + n)  # changed too, listed before e1 (the fake lists ids in reverse order)
+    cal.clock += timedelta(days=2)  # the window's end rolls two days
+    moved = cal.set("e1", 14 * 24 + 24)  # now inside the window, in the slice it rolled over
+    monkeypatch.setattr(pull, "_MAX_PAGES", 1)
+    cal.page_size = 2
+    for _ in range(4):
+        _tick()
+    assert _moved()[f"e1:{moved['updated']}"] == cal.at(0)
+
+
+@pytest.mark.parametrize("legacy", ["start only", "two fields", "three fields"])
+def test_saved_starts_in_earlier_formats_are_read_and_still_written_in_three_fields(cal, legacy):
+    """Saved starts from earlier versions (a start alone; start and revision; start, revision and
+    cancelled) are read, and what is written stays three fields, so an earlier version still reads it;
+    which series an occurrence belongs to is kept beside them."""
+    from awareness.queue import write_state
+
+    cal.set("e1", 0)
+    cal.set_series("weekly", 1)
+    _tick()
+    stored = _stored()
+    old = {"start only": stored["e1"][0], "two fields": stored["e1"][:2], "three fields": stored["e1"][:3]}[legacy]
+    write_state(event_starts_key(KEY), json.dumps({**stored, "e1": old}))
+    moved = cal.set("e1", 2)
+    _tick()
+    assert _moved()[f"e1:{moved['updated']}"] == cal.at(0)
+    assert all(len(v) <= 3 for v in _stored().values())
+    assert json.loads(read_state(f"event_series:{KEY}")[0])["weekly_1"][0] == "weekly"

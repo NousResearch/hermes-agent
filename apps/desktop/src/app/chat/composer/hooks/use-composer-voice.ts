@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import type { OwnerScope } from '@/api/client'
+import { $apiRequestScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
 import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
@@ -46,12 +46,12 @@ import {
 } from '@/store/voice-live'
 import {
   retainVoiceAction,
-  retainVoiceLiveOwner,
   snapshotVoiceOwner,
   voiceLiveOwnerKey,
   voiceLiveOwnerKeysEditable,
   voiceOwnerPinHeld,
-  type VoiceOwnerSnapshot
+  type VoiceOwnerSnapshot,
+  whileVoiceOwnerPinned
 } from '@/store/voice-live-owners'
 import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
@@ -69,6 +69,7 @@ import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 import { chatLiveHistory } from './use-voice-live-prewarm'
+import { useVoiceActionHost } from './use-voice-live-status'
 import { useVoiceRecorder } from './use-voice-recorder'
 import { useVoiceSpokenLineBinding } from './use-voice-spoken-line-binding'
 
@@ -108,6 +109,8 @@ interface UseComposerVoiceArgs {
  * consumes the draft/submit primitives passed in but nothing depends back on it,
  * so it lifts cleanly out of ChatBar.
  */
+const DROPPED_ASIDE: Promise<boolean> = Promise.resolve(false) // an aside its call's agent never got
+
 // health: allow FUNC_LINES -- #170929: voice ownership is part of this lifecycle; splitting the existing wake/TTS/session-switch wiring is separate work
 export function useComposerVoice({
   busy,
@@ -129,29 +132,9 @@ export function useComposerVoice({
 }: UseComposerVoiceArgs) {
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
-  const { $messages, connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
-  // The agent this chat belongs to: its voice status picks the engine, its config takes the writes.
-  const voiceOwner = useMemo(
-    () => ({ connectionId: ownerConnectionId ?? null, profile: ownerProfile ?? null }),
-    [ownerConnectionId, ownerProfile]
-  )
-  // Every action that runs later (a notice's button, a start waiting on status) goes through
-  // `retained`: it runs only while this composer is mounted and still on the agent it was made for.
-  const voiceOwnerRef = useRef(voiceOwner)
-  voiceOwnerRef.current = voiceOwner
-  const mountedRef = useRef(false)
-  useLayoutEffect(() => {
-    mountedRef.current = true
-
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-  const voiceActionHost = useMemo(
-    () => ({ mounted: () => mountedRef.current, owner: () => voiceOwnerRef.current }),
-    []
-  )
-  useEffect(() => retainVoiceLiveOwner(voiceOwner), [voiceOwner])
+  const { $messages } = useComposerScope()
+  // This chat's agent (its status picks the engine, its config takes writes) and deferred actions' host.
+  const { host: voiceActionHost, owner: voiceOwner } = useVoiceActionHost()
   // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
   // become a message, a submit or model input.
   const { beginSpokenLine, endSpokenLines, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
@@ -197,8 +180,11 @@ export function useComposerVoice({
   // status). Every teardown — chat switch, another composer taking the mic, end, unmount —
   // clears it, so a start that resolves afterwards is dropped.
   const handoffRef = useRef<symbol | null>(null)
-  // The owner the current (or last) call started on: its notices act for that agent only.
+  // The owner the current (or last) call started on: the call, its callbacks and its notices are
+  // that agent's from start to end (`onCall` drops a callback once the composer resolves elsewhere).
   const callOwnerRef = useRef<null | VoiceOwnerSnapshot>(null)
+  const onCall = <A extends unknown[], R>(fn: (...args: A) => R, dropped: R) =>
+    whileVoiceOwnerPinned(voiceActionHost, () => callOwnerRef.current, fn, dropped)
   const ownsWakeIndicatorRef = useRef(false)
   const previousSessionIdRef = useRef(sessionId)
   const voiceStartRequest = useStore($voiceConversationStartRequest)
@@ -408,7 +394,7 @@ export function useComposerVoice({
    *  ends goes through here too, so an engine picked in between is the one
    *  that connects (and bills), never the call that just ended. */
   const beginConversation = useCallback(
-    (status: null | VoiceLiveStatus, owner: OwnerScope) => {
+    (status: null | VoiceLiveStatus) => {
       const mode = selectedVoiceChatMode(status)
       const liveMode = liveEngineToStart(status)
 
@@ -444,11 +430,11 @@ export function useComposerVoice({
   // agent's status first: another agent's engine, or chained by default, must never start. The
   // read is a pending start: a teardown meanwhile, a disabled composer or another owner drops it.
   const activateConversation = useCallback(() => {
-    const owner = voiceOwnerRef.current
+    const owner = voiceActionHost.owner()
     const status = voiceLiveStatusFor(owner)
 
     if (status !== null || !voiceLiveOwnerKey(owner)) {
-      beginConversation(status, owner)
+      beginConversation(status)
 
       return
     }
@@ -461,7 +447,7 @@ export function useComposerVoice({
     handoffRef.current = token
     const start = retainVoiceAction(
       voiceActionHost,
-      (held, read: null | VoiceLiveStatus) => beginConversation(read, held ?? {}),
+      (_held, read: null | VoiceLiveStatus) => beginConversation(read),
       () => handoffRef.current === token && !callAgainBlockedRef.current
     )
     void refreshVoiceLiveStatus(owner)
@@ -494,10 +480,12 @@ export function useComposerVoice({
     // Speaking over the model mid-generation interrupts the in-flight turn —
     // the same seam as the Stop button — so the interjection becomes the next
     // turn instead of waiting behind a reply the user already rejected.
-    onInterrupt,
+    onInterrupt: onInterrupt && onCall(onInterrupt, undefined),
     // Words said while the turn runs join it as the user's own words, marked spoken: the backend frames
     // them for the model (it answers them briefly and keeps working).
-    onAside: onSteerHidden ? text => sendSpokenAside(() => onSteerHidden(text, spokenAside('chained'))) : undefined,
+    onAside: onSteerHidden
+      ? onCall((text: string) => sendSpokenAside(() => onSteerHidden(text, spokenAside('chained'))), DROPPED_ASIDE)
+      : undefined,
     voicePrompts,
     // A spoken stop command ("stop", "never mind", "goodbye", …) ends the
     // hands-free conversation. Flipping the flag is the authoritative off
@@ -507,8 +495,11 @@ export function useComposerVoice({
     beginSpokenLine,
     // Said as the turn finished, its answer unheard: sent as an aside's follow-up (the user's words,
     // marked spoken; the backend's chained note tells that turn to give the unheard answer again).
-    onSubmit: (text, followsUnheardAnswer) =>
-      submitVoiceTurn(text, followsUnheardAnswer ? spokenAside('chained') : undefined),
+    onSubmit: onCall(
+      (text: string, followsUnheardAnswer?: boolean) =>
+        submitVoiceTurn(text, followsUnheardAnswer ? spokenAside('chained') : undefined),
+      undefined
+    ),
     onTranscribeAudio,
     pendingResponse: pendingTurnResponse,
     // Before the conversation opens the mic, wait for any in-flight wake.pause
@@ -653,20 +644,24 @@ export function useComposerVoice({
     // The user's own words, marked said to a live voice: the backend frames them for the model
     // (voice_turn_route.VOICE_LIVE_ASIDE_NOTE: the voice already replied).
     onAside: onSteerHidden
-      ? text => sendSpokenAside(() => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')))
+      ? onCall(
+          (text: string) =>
+            sendSpokenAside(() => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live'))),
+          DROPPED_ASIDE
+        )
       : undefined,
     onAuthFallback: noteAuthFallback,
     onFatalError: () => setVoiceConversationActive(false),
     onReconnect: callAgain,
     callOwner: () => callOwnerRef.current?.resolved ?? null,
-    onInterrupt,
+    onInterrupt: onInterrupt && onCall(onInterrupt, undefined),
     onStartFailed: fallBackFromRefusedEngine,
     onStopWord: () => setVoiceConversationActive(false),
     // A live voice's steer_hermes, marked spoken: its correction row continues the voice turn (and is
     // where the redirected answer starts: live-voice-corrections.ts).
-    onSteer: onSteer ? text => onSteer(text, 'interrupt', spokenAside('live')) : undefined,
+    onSteer: onSteer ? onCall((text: string) => onSteer(text, 'interrupt', spokenAside('live')), false) : undefined,
     beginSpokenLine,
-    onSubmit: submitLiveDelegation,
+    onSubmit: onCall(submitLiveDelegation, undefined),
     pendingResponse: pendingTurnResponse,
     seedHistory: seedLiveHistory
   })
@@ -910,6 +905,17 @@ export function useComposerVoice({
     setVoiceConversationActive(false)
     void conversation.end()
   }, [conversation])
+
+  // A running call is its pinned agent's: once the composer resolves to another one (its chat's
+  // owner, or the ambient route), the call ends before another callback can dispatch for it.
+  const requestScope = useStore($apiRequestScope)
+  useEffect(() => {
+    const pin = callOwnerRef.current
+
+    if (voiceConversationActive && pin && !voiceOwnerPinHeld(voiceActionHost, pin)) {
+      endConversation()
+    }
+  }, [endConversation, requestScope, voiceActionHost, voiceConversationActive, voiceOwner])
 
   // ChatBar stays mounted across chat switches (HADESK-620), so the microphone
   // and hands-free conversation no longer unmount with the chat they started

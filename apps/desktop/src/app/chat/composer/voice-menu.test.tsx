@@ -24,9 +24,13 @@ const { configWrites, rig } = vi.hoisted(() => ({
   rig: {
     active: null as null | { connectionId: string; profile: string },
     dictation: null as null | PromiseWithResolvers<void>,
-    live: [] as Array<{ handlers: { onClosed: (reason: string, usage: number) => void }; owner: unknown }>,
+    live: [] as Array<{
+      handlers: { onClosed: (reason: string, usage: number) => void; onDelegation: (...args: unknown[]) => unknown }
+      owner: unknown
+    }>,
     notices: [] as Array<{ action?: { onClick: () => void }; id?: string }>,
-    open: null as null | PromiseWithResolvers<void>
+    open: null as null | PromiseWithResolvers<void>,
+    submits: [] as unknown[][]
   }
 }))
 
@@ -331,7 +335,9 @@ describe('VoiceEngineRows in a split of two agents (#137801)', () => {
               disabled: false,
               focusInput: vi.fn(),
               insertText: vi.fn(),
-              onSubmit: vi.fn(),
+              onSubmit: (...args: unknown[]) => {
+                rig.submits.push(args)
+              },
               onTranscribeAudio: vi.fn(),
               sessionId: 'session',
               sessionKey: 'session',
@@ -349,6 +355,10 @@ describe('VoiceEngineRows in a split of two agents (#137801)', () => {
 
         return {
           hook,
+          moveTo: (next: typeof A) => {
+            owner = next
+            hook.rerender()
+          },
           moveToB: () => {
             owner = B
             $voiceLiveOwnerStatuses.set({ [key('conn-b', 'bot')]: grok() })
@@ -361,10 +371,10 @@ describe('VoiceEngineRows in a split of two agents (#137801)', () => {
       await act(async () => closed.hook.result.current.startConversation())
       const call = rig.live.at(-1)!
       closed.moveToB()
+      // The owner change already ended A's call; a late close and its "Call again" start nothing.
+      expect(closed.hook.result.current.voiceConversationActive).toBe(false)
       act(() => call.handlers.onClosed('connection_lost', 5))
-      const callAgain = rig.notices.findLast(notice => notice.action)?.action?.onClick
-      expect(callAgain).toBeTypeOf('function')
-      await act(async () => callAgain?.())
+      await act(async () => rig.notices.findLast(notice => notice.action)?.action?.onClick())
       expect(closed.hook.result.current.voiceConversationActive).toBe(false)
       cleanup()
 
@@ -397,12 +407,46 @@ describe('VoiceEngineRows in a split of two agents (#137801)', () => {
         pinned.hook.result.current.startConversation()
         pinned.moveToB()
       })
-      await waitFor(() => expect(rig.live.length).toBeGreaterThan(sessions))
-      expect(rig.live.at(-1)?.owner).toEqual(A)
+      await act(async () => undefined)
+      // No session for B: the call either opened for A or ended on the owner change.
+      expect(rig.live.slice(sessions).filter(session => JSON.stringify(session.owner) !== JSON.stringify(A))).toEqual([])
+      expect(pinned.hook.result.current.voiceConversationActive).toBe(false)
+      cleanup()
+
+      // A request spoken to A's live voice after the composer resolved to B is not delivered to B:
+      // the call ended the moment the owner changed.
+      const spoken = pane()
+      await act(async () => spoken.hook.result.current.startConversation())
+      const delegating = rig.live.at(-1)!
+      spoken.moveToB()
+      expect(spoken.hook.result.current.voiceConversationActive).toBe(false)
+      await act(async () =>
+        delegating.handlers.onDelegation(
+          'd1',
+          [{ endMs: 1000, speaker: 'user', startMs: 0, text: 'Please check the calendar' }],
+          { action: 'ask', request: 'Please check the calendar' }
+        )
+      )
+      expect(rig.submits).toHaveLength(0)
+      cleanup()
+
+      // A notice made while the composer was ambient on A acts for A, even after the composer names
+      // A explicitly and the active route moved to B.
+      rig.open = Promise.withResolvers()
+      const ambientNotice = pane()
+      await act(async () => ambientNotice.hook.result.current.startConversation())
+      await act(async () => rig.open?.reject(new Error('refused')))
+      const useKey = rig.notices.findLast(notice => notice.id === 'voice-subscription-refused')?.action?.onClick
+      ambientNotice.moveTo(A)
+      rig.active = B
+      $apiRequestScope.set({ ...B })
+      configWrites.mockClear()
+      await act(async () => useKey?.())
+      expect(configWrites.mock.calls.map(call => (call as unknown[]).slice(0, 2))).toEqual([['conn-a', 'alpha']])
     } finally {
       $voiceLiveOwnerStatuses.set({})
       $apiRequestScope.set({ connectionId: null, profile: null })
-      Object.assign(rig, { active: null, dictation: null, live: [], notices: [], open: null })
+      Object.assign(rig, { active: null, dictation: null, live: [], notices: [], open: null, submits: [] })
     }
   })
 })

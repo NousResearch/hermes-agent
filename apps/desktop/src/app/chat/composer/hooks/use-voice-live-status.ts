@@ -1,10 +1,15 @@
 import { useStore } from '@nanostores/react'
-import { useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
 import type { OwnerScope } from '@/api/client'
 import type { VoiceLiveStatus } from '@/lib/voice-live'
 import { $voiceLiveStatus } from '@/store/voice-live'
-import { $voiceLiveOwnerStatuses, voiceLiveOwnerKey } from '@/store/voice-live-owners'
+import {
+  $voiceLiveOwnerStatuses,
+  retainVoiceLiveOwner,
+  type VoiceActionHost,
+  voiceLiveOwnerKey
+} from '@/store/voice-live-owners'
 
 import { useComposerScope } from '../scope'
 
@@ -23,4 +28,26 @@ export function useVoiceLiveStatus(): null | VoiceLiveStatus {
   const key = voiceLiveOwnerKey(owner)
 
   return key ? (entries[key] ?? null) : ambient
+}
+
+/** This composer's owner, retained while it is mounted, and the host its deferred voice actions
+ *  check (`retainVoiceAction`, `voiceOwnerPinHeld`): still mounted, and its owner now. */
+export function useVoiceActionHost(): { host: VoiceActionHost; owner: OwnerScope } {
+  const owner = useVoiceLiveOwner()
+  const ownerRef = useRef(owner)
+  ownerRef.current = owner
+  const mountedRef = useRef(false)
+
+  useLayoutEffect(() => {
+    mountedRef.current = true
+
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useEffect(() => retainVoiceLiveOwner(owner), [owner])
+
+  const host = useMemo(() => ({ mounted: () => mountedRef.current, owner: () => ownerRef.current }), [])
+
+  return { host, owner }
 }

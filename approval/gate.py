@@ -743,14 +743,14 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
     in *patterns* is written even if an earlier sync had it, a fail-open fallback read (``FailedConfigRead``)
     refuses the save, none governs before the re-read file holds every one of them (a concurrent check reading the
     written file first still asks), and the result is True only then; a failed re-read rolls the write back
-    (best-effort). The whole read-merge-write-reread runs under ``_allowlist_write_lock``, so a
+    (best-effort). The whole read-merge-write-reread and its cleanup run under ``_allowlist_write_lock``, so a
     live **Always** and such a save cannot drop each other's entry.
     """
     saved, grants, hidden = False, set(patterns), set()
     # Disk reads and writes run under ``_allowlist_write_lock`` alone; ``_lock`` is taken only around the
     # in-memory sets, so a stalled config write never blocks an approval check or a pending-request lookup.
-    try:
-        with _allowlist_write_lock:
+    with _allowlist_write_lock:  # held through the cleanup, so no later save's markers are dropped
+        try:
             config = _hermes_config.load_config()
             if require_written and isinstance(config, FailedConfigRead):  # a fallback cannot show it is saved
                 raise config.read_error
@@ -823,15 +823,15 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
                 # ``command_allowlist: []``) leaves the governing set here and is reported unsaved.
                 _sync_permanent_from_disk(governing, key, written)
                 return grants <= written
-    except Exception as e:
-        if not saved and grants and not require_written:
-            with _lock:
-                _unsaved_permanent_by_home.setdefault(_baseline_key(), set()).update(grants)
-        logger.warning("Could not save allowlist: %s", e)
-        return False
-    finally:
-        with _lock:  # verified (already published), refused or rolled back: stop hiding them
-            _unverified_by_home.get(_baseline_key(), set()).difference_update(hidden)
+        except Exception as e:
+            if not saved and grants and not require_written:
+                with _lock:
+                    _unsaved_permanent_by_home.setdefault(_baseline_key(), set()).update(grants)
+            logger.warning("Could not save allowlist: %s", e)
+            return False
+        finally:
+            with _lock:  # verified (already published), refused or rolled back: stop hiding them
+                _unverified_by_home.get(_baseline_key(), set()).difference_update(hidden)
     return True
 
 

@@ -463,10 +463,21 @@ def test_fallback_read_back_is_not_a_verified_write(gateway_session, monkeypatch
     assert expired_rules._expired[SESSION_KEY]["fallback"]["state"] == "expired"  # retryable
 
 
+def _approval_check():
+    return gate._is_permanently_approved("recursive delete"), gate.is_approved("other-chat", "recursive delete")
+
+
+def _bulk_reload():
+    loaded = gate.load_permanent_allowlist()
+    with gate._lock:
+        return "recursive delete" in loaded, "recursive delete" in gate._governing_set()[0]
+
+
+@pytest.mark.parametrize("check", [_approval_check, _bulk_reload], ids=["approval-check", "bulk-reload"])
 @pytest.mark.parametrize("read_back_fails", [True, False], ids=["read-back-fails", "verified"])
-def test_unverified_write_does_not_govern_a_concurrent_check(gateway_session, monkeypatch, read_back_fails):
-    """A command checked while the rule is on disk but not yet re-read still asks: the grant
-    governs only once the read-back holds it, and never after a failed one."""
+def test_unverified_write_does_not_govern_a_concurrent_check(gateway_session, monkeypatch, read_back_fails, check):
+    """A command checked (or the allowlist bulk-reloaded) while the rule is on disk but not yet re-read
+    still asks: the grant governs only once the read-back holds it, and never after a failed one."""
     from hermes_cli import config
     monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
     _record(SESSION_KEY, "window")
@@ -483,10 +494,9 @@ def test_unverified_write_does_not_govern_a_concurrent_check(gateway_session, mo
         real_save(cfg, *args, **kwargs)
         if not during and "recursive delete" in (cfg.get("command_allowlist") or []):
             # Written, not yet verified: an approval check in another thread runs now.
-            check = threading.Thread(target=lambda: during.append(
-                (gate._is_permanently_approved("recursive delete"), gate.is_approved("other-chat", "recursive delete"))))
-            check.start()
-            check.join(5)
+            reader = threading.Thread(target=lambda: during.append(check()))
+            reader.start()
+            reader.join(5)
     monkeypatch.setattr(config, "load_config", load_config)
     monkeypatch.setattr(config, "save_config", save_config)
     status = expired_rules.save_rule(SESSION_KEY, "window")["status"]
@@ -500,6 +510,64 @@ def test_unverified_write_does_not_govern_a_concurrent_check(gateway_session, mo
         assert ("recursive delete" in gate._permanent_baseline_by_home.get(key, set())) is (not read_back_fails)
     assert _keys_active(["recursive delete"]) is (not read_back_fails)
     assert ("recursive delete" in _saved_rules()) is (not read_back_fails)
+
+
+def test_overlapping_retry_keeps_its_unverified_marker(gateway_session, monkeypatch):
+    """Save A writes a rule, fails its read-back and rolls back; save B of the same rule starts as soon
+    as A lets go. A's cleanup must not drop B's marker: a check between B's write and B's read-back
+    still asks, and the rule governs once B has verified it."""
+    from hermes_cli import config
+    real_load, real_save, real_lock = config.load_config, config.save_config, gate._lock
+    a_thread, a_saves, a_loads = threading.current_thread(), [], []
+    b_written, b_release, b_result, b_start = threading.Event(), threading.Event(), [], []
+
+    def load_config(*args, **kwargs):
+        if threading.current_thread() is a_thread:
+            a_loads.append(1)
+            if len(a_loads) == 2:  # A's read-back
+                raise OSError("config unreadable")
+        return real_load(*args, **kwargs)
+
+    def save_config(cfg, *args, **kwargs):
+        real_save(cfg, *args, **kwargs)
+        if threading.current_thread() is a_thread:
+            a_saves.append(1)  # A's write, then A's rollback
+        elif "recursive delete" in (cfg.get("command_allowlist") or []):
+            b_written.set()  # B's write landed; hold B before its read-back
+            assert b_release.wait(10)
+
+    def save_b():
+        b_result.append(gate.save_permanent_grants(["recursive delete"]))
+
+    class CleanupStartsB:
+        """``gate._lock``; A's first take of it after its rollback (its marker cleanup) starts B first,
+        and lets B get as far as the save serialisation allows before A's cleanup runs."""
+        def __enter__(self):
+            if threading.current_thread() is a_thread and len(a_saves) == 2 and not b_start:
+                b_start.append(threading.Thread(target=save_b))
+                b_start[0].start()
+                if not gate._allowlist_write_lock._is_owned():  # B is not held off: let it write first
+                    assert b_written.wait(10)
+            return real_lock.__enter__()
+
+        def __exit__(self, *exc):
+            return real_lock.__exit__(*exc)
+    monkeypatch.setattr(config, "load_config", load_config)
+    monkeypatch.setattr(config, "save_config", save_config)
+    monkeypatch.setattr(gate, "_lock", CleanupStartsB())
+    try:
+        assert gate.save_permanent_grants(["recursive delete"]) is False  # A
+        assert b_start and b_written.wait(10)
+        assert "recursive delete" in _saved_rules()  # B's write is on disk, not yet verified
+        assert _approval_check() == (False, False)
+        assert _bulk_reload() == (False, False)
+    finally:
+        b_release.set()
+        if b_start:
+            b_start[0].join(10)
+    assert b_result == [True]
+    assert not any(gate._unverified_by_home.values())
+    assert _keys_active(["recursive delete"]) and "recursive delete" in _saved_rules()
 
 
 @pytest.mark.parametrize("previously_saved", [False, True], ids=["initial", "previously-saved"])

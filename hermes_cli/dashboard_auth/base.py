@@ -115,9 +115,13 @@ class DashboardAuthProvider(ABC):
     ``NotImplementedError`` stubs), ``supports_token`` (``verify_token`` for the token-auth seam),
     ``supports_peer_pass`` (``verify_peer_pass`` for the ``/api/peer`` route),
     ``supports_session`` (False for token-only credentials such as drain, never offered a login),
-    ``supports_webauthn`` (browser WebAuthn ceremony + the ``webauthn_*`` hooks below; the route
-    layer mediates a webauthn provider through ``/login`` exactly like a password provider instead
-    of the OAuth redirect dance),
+    ``supports_webauthn`` (the second factor of password sign-in: the browser WebAuthn ceremony
+    through the ``webauthn_*`` hooks below; such a provider mints no session and is never offered
+    as a sign-in of its own, so it sets ``supports_session`` False),
+    ``requires_second_factor`` (a password provider whose credentials never sign in alone: its
+    correct password parks the sign-in until the second factor passes, then
+    ``complete_second_factor`` mints the session; its ``verify_session``/``refresh_session``
+    reject any session minted without it),
     ``interactive_login`` (False for a provider that verifies credentials but has no browser
     sign-in flow — kept out of the login page, ``/api/auth/providers`` and the auto-SSO redirect
     even though its ``verify_session`` is real; a session provider presenting a provisioned
@@ -138,6 +142,7 @@ class DashboardAuthProvider(ABC):
     supports_peer_pass: bool = False
     supports_session: bool = True
     supports_webauthn: bool = False
+    requires_second_factor: bool = False
     interactive_login: bool = True
     refresh_reuse_detection: bool = True
     single_account: bool = False
@@ -186,6 +191,15 @@ class DashboardAuthProvider(ABC):
             f"{type(self).__name__} does not support password login "
             "(set supports_password = True and override complete_password_login)")
 
+    def complete_second_factor(self, *, user_id: str, factor: str) -> Session:
+        """Mint the session for *user_id*, whose password this provider verified and whose second
+        factor named *factor* (``"webauthn"``) just passed. Only called when
+        ``requires_second_factor``; the session it returns is the only kind that provider's
+        ``verify_session`` accepts. The default raises so a mis-flagged provider fails loudly."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not mint second-factor sessions "
+            "(set requires_second_factor only on a provider that overrides complete_second_factor)")
+
     def verify_token(self, *, token: str) -> Optional[TokenPrincipal]:
         """Verify a non-interactive bearer token; return its principal. Mirrors ``verify_session``:
         return ``None`` (never raise) for an unrecognised token so the seam falls through; raise
@@ -205,37 +219,34 @@ class DashboardAuthProvider(ABC):
             f"{type(self).__name__} does not support peer passes "
             "(set supports_peer_pass = True and override verify_peer_pass)")
 
-    # ---- WebAuthn ceremony hooks (only called when ``supports_webauthn``) ----
+    # ---- WebAuthn second-factor hooks (only called when ``supports_webauthn``) ----
 
     def webauthn_offered_for_request(self, request) -> bool:
-        """Whether this provider should be OFFERED on this HTTP request (the providers list, the
-        passkey button and the ceremony routes all consult it). Origin-gated activation lives
-        here: a provider whose credential scope binds to specific origins (WebAuthn RP ID) must
-        never half-appear on a request the origin cannot be presented from. The default raises
-        so a mis-flagged provider fails loudly."""
+        """Whether the ceremony can run on this HTTP request: its origin is one the credentials are
+        bound to (WebAuthn RP ID). A password sign-in that needs the second factor is refused on any
+        other origin. The default raises so a mis-flagged provider fails loudly."""
         raise NotImplementedError(
             f"{type(self).__name__} does not support webauthn "
             "(set supports_webauthn = True and override webauthn_offered_for_request)")
 
     def webauthn_login_options(self, *, client_ip: str) -> tuple[dict, str]:
-        """Build the browser's ``PublicKeyCredentialRequestOptions`` JSON for a login ceremony.
-
-        Returns ``(options_json, handle)`` where ``handle`` is an opaque one-shot ceremony id the
-        route carries back (HttpOnly cookie), and ``cred`` from the browser is then completed via
-        :meth:`complete_webauthn_login`. Raises ``ProviderError`` when the ceremony store is full.
-        The default raises so a mis-flagged provider fails loudly."""
+        """Build the browser's ``PublicKeyCredentialRequestOptions`` JSON for the second-factor
+        ceremony. Returns ``(options_json, handle)``: ``handle`` is an opaque one-shot ceremony id
+        the route carries back in an HttpOnly cookie and passes to
+        :meth:`verify_webauthn_assertion`. Raises ``ProviderError`` when no credential is enrolled
+        or the ceremony store is full. The default raises so a mis-flagged provider fails loudly."""
         raise NotImplementedError(
             f"{type(self).__name__} does not support webauthn "
             "(set supports_webauthn = True and override webauthn_login_options)")
 
-    def complete_webauthn_login(self, *, handle: str, credential: Mapping[str, Any]) -> Session:
-        """Verify a browser WebAuthn assertion (origin, RP ID hash, challenge, UP/UV, signature)
-        for the ``handle`` ceremony and mint a :class:`Session`. Raise ``InvalidCredentialsError``
-        on any rejection (the route answers a generic 401 — no credential oracle). The default
+    def verify_webauthn_assertion(self, *, handle: str, credential: Mapping[str, Any]) -> None:
+        """Verify a browser WebAuthn assertion (origin, RP ID hash, challenge, UP/UV, signature) for
+        the ``handle`` ceremony, consuming it. Returns on success; raises
+        ``InvalidCredentialsError`` on any rejection (the route answers a generic 401). The default
         raises so a mis-flagged provider fails loudly."""
         raise NotImplementedError(
             f"{type(self).__name__} does not support webauthn "
-            "(set supports_webauthn = True and override complete_webauthn_login)")
+            "(set supports_webauthn = True and override verify_webauthn_assertion)")
 
     def webauthn_register_options(self, *, client_ip: str) -> tuple[dict, str]:
         """Build the browser's ``PublicKeyCredentialCreationOptions`` JSON for an enrolment
@@ -255,7 +266,6 @@ class DashboardAuthProvider(ABC):
         raise NotImplementedError(
             f"{type(self).__name__} does not support webauthn "
             "(set supports_webauthn = True and override complete_webauthn_registration)")
-
 
 def assert_protocol_compliance(cls: type) -> None:
     """Raise ``TypeError`` if ``cls`` doesn't fully implement the protocol (call it from every

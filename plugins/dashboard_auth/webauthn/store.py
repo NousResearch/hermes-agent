@@ -1,7 +1,7 @@
 """Durable credential store for enrolled WebAuthn passkeys (public-key material only).
 
 A JSON document at ``dashboard.webauthn.credential_store`` (default
-``~/.hermes/dashboard_webauthn.json``, 0600, atomic temp+rename writes,
+``<hermes home>/dashboard_webauthn.json``, 0600, atomic temp+rename writes,
 ``version: 1``). Holds PUBLIC keys: leaking the *contents* is harmless, but
 tampering must not silently change authentication, so a load failure fails
 CLOSED (the provider declines to register rather than trusting garbage) —
@@ -9,9 +9,9 @@ integrity, not secrecy. Precedents: ``~/.hermes/auth.json``,
 ``sessions/sessions.json``; deliberately NOT config.yaml (human-managed) or
 state.db (a session-history DB, not auth-shaped).
 
-One-shot enrolment tokens from ``hermes dashboard webauthn enrol`` (CLI) ride
-the same file under ``pending_enrolments`` so a headless bootstrap can mint a
-URL the running dashboard process honours without any shared memory.
+One-shot enrolment tokens from ``hermes webapp passkey add`` (CLI) ride the
+same file under ``pending_enrolments`` so a headless bootstrap can mint a URL
+the running gateway honours without any shared memory.
 """
 
 from __future__ import annotations

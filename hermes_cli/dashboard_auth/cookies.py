@@ -257,22 +257,23 @@ def clear_sso_attempt_cookie(response: Response, *, prefix: str = "", gateway: s
 
 
 def set_webauthn_challenge_cookie(
-    response: Response, *, handle: str, max_age: int, use_https: bool, prefix: str = "") -> None:
+    response: Response, *, handle: str, max_age: int, use_https: bool, prefix: str = "",
+    gateway: str = "") -> None:
     """Carry the WebAuthn ceremony handle (opaque 256-bit one-shot id) to the
     verify POST; Max-Age is the challenge TTL both sides already honour."""
-    _set(response, WEBAUTHN_CHALLENGE_COOKIE, handle, max_age=max_age,
+    _set(response, gateway_cookie_name(WEBAUTHN_CHALLENGE_COOKIE, gateway), handle, max_age=max_age,
          use_https=use_https, prefix=prefix)
 
 
-def read_webauthn_challenge_cookie(request: Request) -> Optional[str]:
-    return _read_with_fallback(request, WEBAUTHN_CHALLENGE_COOKIE)
+def read_webauthn_challenge_cookie(request: Request, gateway: str = "") -> Optional[str]:
+    return _read_with_fallback(request, gateway_cookie_name(WEBAUTHN_CHALLENGE_COOKIE, gateway))
 
 
-def clear_webauthn_challenge_cookie(response: Response, *, prefix: str = "") -> None:
+def clear_webauthn_challenge_cookie(response: Response, *, prefix: str = "", gateway: str = "") -> None:
     """Delete the ceremony handle on every completion path (success or failure)."""
     _clear_cookie_variants(
-        response, WEBAUTHN_CHALLENGE_COOKIE, prefix=prefix, https_samesite="lax",
-        bare_attrs=_common_attrs(use_https=False, prefix=prefix))
+        response, gateway_cookie_name(WEBAUTHN_CHALLENGE_COOKIE, gateway), prefix=prefix,
+        https_samesite="lax", bare_attrs=_common_attrs(use_https=False, prefix=prefix))
 
 
 def detect_https(request: Request) -> bool:

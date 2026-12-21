@@ -1,32 +1,23 @@
-"""WebauthnDashboardAuthProvider — passkey (WebAuthn) dashboard auth.
+"""WebauthnDashboardAuthProvider — the passkey (WebAuthn) second factor of password sign-in.
 
-A credential provider with no password form and no OAuth redirect:
-``GET /auth/webauthn/options`` -> browser ``navigator.credentials.get()`` ->
-``POST /auth/webauthn/verify`` -> session. Sessions ride the SHARED stateless
-HMAC seam (``plugins/dashboard_auth/_shared::sign_session_token``) — bit-identical
-``{sub, kind, exp}`` tokens to the basic provider's password login, so cookies,
-middleware verify/refresh/rotation and the native broker tail are unchanged
-(``cookies.py`` untouched).
+Never a sign-in of its own and never a session minter (``supports_session`` False): when
+``dashboard.basic_auth.second_factor`` is ``webauthn``, a correct password parks the sign-in, this
+provider builds the request options and verifies the assertion, and the password provider mints the
+session (``hermes_cli.dashboard_auth.second_factor``, ``webauthn_routes``).
 
 Credential scope: enrolled passkeys live in ``dashboard.webauthn.credential_store``
-(default ``~/.hermes/dashboard_webauthn.json``, 0600, public-key material only,
-atomic writes, fail-closed load — integrity, not secrecy). Ceremony challenges
-are an in-memory TTL store (``hermes_cli/dashboard_auth/webauthn_state.py``,
-native_flow-shaped; documented single-process envelope).
+(default ``<hermes home>/dashboard_webauthn.json``, 0600, public-key material only, atomic writes,
+fail-closed load: integrity, not secrecy). Ceremony challenges are an in-memory TTL store
+(``hermes_cli/dashboard_auth/webauthn_state.py``; single gateway process).
 
-Offering (providers list / passkey button / ceremonies) is ORIGIN-GATED:
-``webauthn_offered_for_request`` matches the request origin against the
-configured origins, so plain ``http://<LAN-IP>`` binds keep the exact
-password-only status quo and the button never half-appears (design doc §11).
+The ceremony is origin-gated: ``webauthn_offered_for_request`` matches the request origin against
+the configured origins, and a password sign-in that needs the passkey is refused on any other origin.
 
-Config (config.yaml only — AGENTS.md ``.env``-is-secrets-only; ``secret`` may
-ride ``.env`` because it is a credential): ``dashboard.webauthn.{rp_id, rp_name,
-origins, allowed_credential_ids, user_verification, session_ttl_seconds,
-credential_store, challenge_ttl_seconds, secret}``.
+Config (config.yaml only; ``.env`` is secrets only): ``dashboard.webauthn.{rp_id, rp_name, origins,
+allowed_credential_ids, user_verification, credential_store, challenge_ttl_seconds}``.
 
-Dependency: Yubico ``fido2`` via the optional ``webauthn`` extra
-(``pip install 'hermes-agent[webauthn]'``); the import stays lazy so plugin
-discovery is cheap for installs that don't use it.
+Dependency: Yubico ``fido2`` via the opt-in ``webauthn`` extra (``hermes pm install --extra
+webauthn``); the import stays lazy so plugin discovery is cheap for installs that don't use it.
 """
 
 from __future__ import annotations
@@ -41,18 +32,12 @@ from hermes_cli.dashboard_auth import (
     DashboardAuthProvider, InvalidCredentialsError, ProviderError, RefreshExpiredError, Session)
 from hermes_cli.dashboard_auth import webauthn_state
 from plugins.dashboard_auth._shared import (
-    NonInteractiveMixin, SkipRegistration, load_config_section, register_provider,
-    resolve_session_secret, sign_session_token, unsign_session_token)
+    NonInteractiveMixin, SkipRegistration, load_config_section, register_provider)
 from plugins.dashboard_auth.webauthn import crypto, store
 
 logger = logging.getLogger(__name__)
 _TAG = "dashboard-auth-webauthn"
 
-# Access-token TTL default: mirrors basic's 12h (the middleware transparently
-# refreshes via the 30-day RT; the TTL controls refresh cadence, not session
-# length). Config ``dashboard.webauthn.session_ttl_seconds`` overrides.
-_DEFAULT_TTL_SECONDS = 12 * 60 * 60
-_REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60
 _USER_ID = "hermes-operator"
 _CHALLENGE_TTL_DEFAULT = 120
 _CHALLENGE_TTL_MIN = 30
@@ -99,10 +84,10 @@ def _fido2_or_skip() -> None:
         import fido2
     except ImportError as exc:
         raise SkipRegistration(
-            "dashboard.webauthn is configured but the 'fido2' library is not "
-            "installed. Install the optional extra: pip install 'hermes-agent[webauthn]' "
-            "(fido2>=2.2.1,<3), or restart the dashboard once — its start-up "
-            "provisions the extra from this block automatically.", level="warning") from exc
+            "dashboard.webauthn is configured but the 'fido2' library is not installed, so no "
+            "password can sign in while dashboard.basic_auth.second_factor requires the passkey. "
+            "Install the extra with `hermes pm install --extra webauthn` and restart the gateway.",
+            level="warning") from exc
 
 
 def _resolve_origins(section: dict, rp_id: str) -> tuple:
@@ -161,14 +146,6 @@ def _resolve_challenge_ttl(section: dict) -> int:
     return max(_CHALLENGE_TTL_MIN, min(_CHALLENGE_TTL_MAX, ttl))
 
 
-def _resolve_ttl(section: dict) -> int:
-    try:
-        ttl = int(section.get("session_ttl_seconds", 0))
-    except (TypeError, ValueError):
-        return _DEFAULT_TTL_SECONDS
-    return max(60, ttl)
-
-
 def _resolve_uv(section: dict) -> str:
     uv = str(section.get("user_verification", "preferred")).strip().lower() or "preferred"
     if uv not in ("preferred", "required"):
@@ -212,27 +189,14 @@ def _load_records(store_path, rp_id: str) -> list:
     return [record for record in doc.get("credentials") or []]
 
 
-def _resolve_secret(section: dict) -> bytes:
-    """Session-signing secret: rides the basic-auth deployment secret first
-    (design doc §7 — the passkey provider mints basic-shaped tokens), then the
-    webauthn credential/config twin, then a random per-process key (logged)."""
-    basic_section = load_config_section(logger, _TAG, "dashboard", "basic_auth")
-    return resolve_session_secret(
-        tag=_TAG, logger=logger, candidates=[
-            ("HERMES_DASHBOARD_BASIC_AUTH_SECRET", basic_section.get("secret")),
-            ("HERMES_DASHBOARD_WEBAUTHN_SECRET", section.get("secret")),
-        ])
-
-
 def _settings() -> dict:
     """Resolve WebauthnDashboardAuthProvider kwargs from config; raises
     ``SkipRegistration`` (default-off) with actionable reasons."""
     section = load_config_section(logger, _TAG, "dashboard", "webauthn")
     if not section:
         raise SkipRegistration(
-            "dashboard.webauthn is not configured (rp_id/rp_name/origins); the "
-            "passkey provider stays unregistered. See the web-dashboard docs for "
-            "the applicability matrix (TLS origins, or the localhost SSH tunnel).")
+            "dashboard.webauthn is not configured (rp_id/rp_name/origins), so there is no passkey "
+            "second factor. Run `hermes webapp passkey setup` to add one.")
     _fido2_or_skip()
     rp_id = str(section.get("rp_id", "")).strip().strip(".")
     rp_name = str(section.get("rp_name", "")).strip()
@@ -249,9 +213,7 @@ def _settings() -> dict:
         "rp_id": rp_id, "rp_name": rp_name, "origins": origins,
         "credential_store": store_path, "records": _load_records(store_path, rp_id),
         "allowed_credential_ids": _resolve_allowed_ids(section),
-        "user_verification": uv, "ttl_seconds": _resolve_ttl(section),
-        "challenge_ttl_seconds": _resolve_challenge_ttl(section),
-        "secret": _resolve_secret(section),
+        "user_verification": uv, "challenge_ttl_seconds": _resolve_challenge_ttl(section),
     }
 
 
@@ -274,30 +236,27 @@ def _log_ceremony_failure(phase: str, exc: BaseException) -> None:
 
 
 class WebauthnDashboardAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
-    """Passkey provider minting stateless basic-shaped HMAC sessions."""
+    """The passkey second factor: builds and verifies the WebAuthn ceremonies, mints no session."""
 
     name = "webauthn"
     display_name = "Passkey (WebAuthn)"
     supports_webauthn = True
-    _NOT_INTERACTIVE = "The webauthn provider signs in via the browser WebAuthn ceremony."
+    supports_session = False
+    _NOT_INTERACTIVE = "The passkey is the second factor of password sign-in, not a sign-in of its own."
     _NO_START_LOGIN = (
-        "The webauthn provider has no OAuth redirect flow; the login page runs the "
-        "ceremony via /auth/webauthn/options + /auth/webauthn/verify.")
+        "The passkey has no sign-in flow of its own; /auth/password-login starts its ceremony "
+        "after the password.")
 
     def __init__(
-        self, *, rp_id: str, rp_name: str, origins: tuple, secret: bytes, credential_store,
+        self, *, rp_id: str, rp_name: str, origins: tuple, credential_store,
         records: Optional[list] = None, allowed_credential_ids: tuple = (),
-        user_verification: str = "preferred", ttl_seconds: int = _DEFAULT_TTL_SECONDS,
+        user_verification: str = "preferred",
         challenge_ttl_seconds: int = _CHALLENGE_TTL_DEFAULT) -> None:
         if not rp_id or not rp_name or not origins:
             raise ValueError("rp_id, rp_name and origins are required")
-        if len(secret) < 16:
-            raise ValueError("secret must be at least 16 bytes")
         self._rp_id = rp_id
         self._rp_name = rp_name
         self._origins = tuple(origins)
-        self._secret = secret
-        self._ttl = max(60, int(ttl_seconds))
         self._challenge_ttl = max(
             _CHALLENGE_TTL_MIN, min(_CHALLENGE_TTL_MAX, int(challenge_ttl_seconds)))
         self._uv = user_verification
@@ -326,13 +285,12 @@ class WebauthnDashboardAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
     # ---- HTTP-surface identity ----------------------------------------------
 
     def webauthn_offered_for_request(self, request) -> bool:
-        """Origin-gated activation: the provider is offered only where the
-        browser can present a configured origin. A LAN ``http://<IP>`` request
-        (not a secure context, wrong RP ID) sees no passkey button and its
-        ceremonies answer 404 — the password-only status quo, by design."""
+        """Whether the request's origin is one the passkeys are bound to. Elsewhere (a LAN
+        ``http://<IP>``, another hostname) the ceremony cannot run, so a password sign-in that
+        needs it is refused and the routes answer 404."""
         return request_origin(request) in self._origins
 
-    # ---- login ceremony -------------------------------------------------------
+    # ---- second-factor ceremony -----------------------------------------------
 
     def webauthn_login_options(self, *, client_ip: str) -> tuple[dict, str]:
         # allowCredentials hints only credentials the config allowlist scopes to;
@@ -344,8 +302,8 @@ class WebauthnDashboardAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
                 "dashboard.webauthn.allowed_credential_ids")
         if not self._credentials:
             raise ProviderError(
-                "no passkey enrolled for this dashboard yet; enrol one with "
-                "'hermes dashboard webauthn enrol' or from a signed-in session")
+                "no passkey is enrolled yet; enrol one on the host with "
+                "'hermes webapp passkey add'")
         options, state = self._adapter.authenticate_options(
             user_verification=self._uv, credentials=usable)
         handle = webauthn_state.register_challenge(
@@ -353,7 +311,7 @@ class WebauthnDashboardAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
             kind="authentication", client_ip=client_ip, ttl_seconds=self._challenge_ttl)
         return options, handle
 
-    def complete_webauthn_login(self, *, handle: str, credential: Mapping) -> Session:
+    def verify_webauthn_assertion(self, *, handle: str, credential: Mapping) -> None:
         parked = webauthn_state.consume_challenge(handle, kind="authentication")
         credential_id_hex = ""
         try:
@@ -368,7 +326,6 @@ class WebauthnDashboardAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         if self._allowed and credential_id_b64(credential_id_hex) not in self._allowed:
             raise InvalidCredentialsError("passkey not allowed by configuration")
         self._update_sign_count(credential_id_hex, new_count)
-        return self._mint_session()
 
     # ---- enrolment ceremony -----------------------------------------------------
 
@@ -421,25 +378,15 @@ class WebauthnDashboardAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         return {"credential_id": credential_id, "label": fresh["label"],
                 "created_at": fresh["created_at"]}
 
-    # ---- session lifecycle (shared basic seam) ----------------------------------
+    # ---- no sessions: the password provider mints them --------------------------
 
     def verify_session(self, *, access_token: str) -> Optional[Session]:
-        payload = unsign_session_token(access_token, self._secret, "access")
-        if payload is None:
-            return None
-        return self._session(str(payload.get("sub", _USER_ID)), int(payload["exp"]),
-                             access_token, "")
+        return None
 
     def refresh_session(self, *, refresh_token: str) -> Session:
-        if not refresh_token:
-            raise RefreshExpiredError("no refresh token present in session")
-        payload = unsign_session_token(refresh_token, self._secret, "refresh")
-        if payload is None:
-            raise RefreshExpiredError("refresh token expired or invalid")
-        return self._mint_session(str(payload.get("sub", _USER_ID)))
+        raise RefreshExpiredError("the passkey provider mints no sessions")
 
     def revoke_session(self, *, refresh_token: str) -> None:
-        # Stateless tokens — nothing to revoke server-side; must not raise.
         return None
 
     # ---- one-shot CLI enrolment tokens (headless bootstrap, design §2.2) ----
@@ -471,21 +418,6 @@ class WebauthnDashboardAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         return consumed
 
     # ---- internals -----------------------------------------------------------
-
-    def _mint_session(self, user_id: str = _USER_ID) -> Session:
-        now = int(time.time())
-        exp = now + self._ttl
-        return self._session(
-            user_id, exp,
-            sign_session_token({"sub": user_id, "kind": "access", "exp": exp}, self._secret),
-            sign_session_token({"sub": user_id, "kind": "refresh",
-                                "exp": now + _REFRESH_TTL_SECONDS}, self._secret))
-
-    def _session(self, user_id: str, exp: int, access_token: str, refresh_token: str) -> Session:
-        return Session(
-            user_id=user_id, email="", display_name=self._rp_name, org_id="",
-            provider=self.name, expires_at=exp, access_token=access_token,
-            refresh_token=refresh_token)
 
     def _filter_credentials(self) -> list:
         """Credentials the config allowlist scopes to (empty allowlist = all)."""
@@ -541,8 +473,8 @@ def _client_transports(credential: Mapping) -> list:
 
 
 def register(ctx) -> None:
-    """Register ``WebauthnDashboardAuthProvider`` when a valid, WebAuthn-capable
-    config resolves; a no-op otherwise (default-off — ``/login`` is byte-identical)."""
+    """Register ``WebauthnDashboardAuthProvider`` when a valid, WebAuthn-capable config resolves; a
+    no-op otherwise. A password provider that requires the passkey then fails closed."""
     global LAST_SKIP_REASON
     LAST_SKIP_REASON = ""
     kwargs, LAST_SKIP_REASON = register_provider(

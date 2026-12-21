@@ -180,6 +180,13 @@ PKCE flow, while for a password-only backend Desktop chooses its embedded login
 window rendering the same `/login` form. See [Connecting to a remote
 backend](../user-guide/desktop.md#connecting-to-a-remote-backend).
 
+A password provider that requires the [passkey second
+factor](../user-guide/features/webapp-auth.md#passkey-second-factor) is advertised
+as not password-only (`supports_password: false`, `second_factor: "webauthn"`),
+so Desktop runs this system-browser flow for it: the passkey prompt works in the
+system browser and not in the embedded window. The one-time code reaches the
+loopback only after the passkey passes.
+
 The relevant endpoints (all public, pre-auth bootstrap, same as the existing
 `/auth/*` OAuth routes):
 

@@ -2157,6 +2157,10 @@ worker dashboard
 hermes webapp [options]
 hermes webapp register [--lan | --public-url URL | --redirect-uri URI] [--name NAME] [--portal-url URL]
 hermes webapp password [--username USERNAME] [--password-stdin]
+hermes webapp passkey setup [--rp-id DOMAIN] [--rp-name LABEL] [--origin URL ...] [--trusted-proxy IP] [--force] [--skip-preflight]
+hermes webapp passkey add [--label LABEL] [--origin URL]
+hermes webapp passkey list
+hermes webapp passkey remove (--all | --label LABEL | --credential-id ID) [--sign-out-everywhere]
 ```
 
 Open the Hermes Desktop workspace in a normal browser. The gateway serves it on its own listener when
@@ -2219,6 +2223,28 @@ exception: this command builds it, and the running gateway serves it at once.
 | `--build-only` | Build the bundle and stop |
 | `--status` | Show whether the running gateway serves the Webapp, and at which address |
 | `--sign-out` | Sign out every browser: tabs a link signed in need a new link, and behind the sign-in gate every login must sign in again; the account tokens those logins held stop working on the Webapp too. Native apps that signed in on their own stay signed in. Their connections close and the command reports how many. Waits for a gateway that is still starting; with none running, replaces the stored credential |
+| `--all-devices` | With `--sign-out`: also replace `dashboard.basic_auth.secret`, so every password session (browsers, Hermes Desktop, the mobile app) stops working once the gateway restarts |
+
+### `hermes webapp passkey`
+
+Require a passkey (a FIDO2 security key or a phone or password-manager passkey) after the Webapp
+password: once set up, every sign-in asks for both and neither signs in alone
+([Webapp Authentication → Passkey second factor](../user-guide/features/webapp-auth.md#passkey-second-factor)).
+Passkeys need an `https://` origin or `http://localhost`.
+
+| Subcommand | Description |
+|------------|-------------|
+| `setup` | Write `dashboard.webauthn` (`rp_id`, the domain passkeys bind to forever; `rp_name`; the exact `origins`) and `dashboard.basic_auth.second_factor: webauthn`. Interactive without flags. Checks for the `webauthn` extra first and offers to install it; `--skip-preflight` writes the config for another host. Switching `rp_id` while passkeys are enrolled needs `--force`. `--trusted-proxy IP` writes `dashboard.trusted_proxies` |
+| `add` | Print a single-use, 10-minute link that enrols a passkey; open it in a browser at the configured origin. Shell access to the host authorises it, so it is also the way back in after losing every key. `--label` names the key; `--origin` picks one of several configured origins |
+| `list` | Show the enrolled passkeys |
+| `remove` | Remove passkeys by `--label`, `--credential-id` or `--all`, then offer to sign out every device; `--sign-out-everywhere` does it without asking |
+
+```bash
+hermes webapp passkey setup --rp-id hermes.example.com --origin https://hermes.example.com
+hermes gateway restart
+hermes webapp passkey add --label "primary key"
+hermes webapp passkey add --label "backup key"
+```
 
 ### `hermes webapp register`
 

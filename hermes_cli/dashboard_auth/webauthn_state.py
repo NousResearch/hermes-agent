@@ -28,9 +28,9 @@ _DEFAULT_TTL_SECONDS = 120
 # Global cap so one client (or a flood) cannot grow the store unbounded: each
 # ceremony parks a few dozen bytes; a login page poll loop stays bounded anyway.
 _MAX_ENTRIES = 1024
-# Per-IP cap on concurrent IN-FLIGHT ceremonies: /auth/webauthn/options is a
-# public pre-auth route, one spammer must not fill the global store and lock
-# out other logins (the per-IP limiter semantics mirror native_flow).
+# Per-IP cap on concurrent IN-FLIGHT ceremonies: enrolment options and the passkey
+# step of a password sign-in are pre-auth routes, so one client must not fill the
+# global store and lock out other logins (the per-IP limiter mirrors native_flow).
 _MAX_CHALLENGES_PER_IP = 8
 
 _lock = threading.Lock()

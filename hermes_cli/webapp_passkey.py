@@ -1,23 +1,19 @@
-"""``hermes dashboard webauthn`` — enrol/forget passkeys for the dashboard gate.
+"""``hermes webapp passkey``: the passkey (WebAuthn) second factor of Webapp sign-in.
 
-``setup`` writes the ``dashboard.webauthn`` config block (rp_id / rp_name /
-origins): the values that MUST be decided before a first credential exists,
-because passkeys bind to ``rp_id`` forever. ``enrol`` gives a headless box a
-no-browser first credential: it writes a single-use, 10-minute enrolment token
-into the credential store and prints the ``<origin>/auth/webauthn/enrol?token=…``
-URL to open in a browser that presents a configured origin (TLS hostname or the
-localhost SSH tunnel). ``forget`` removes enrolled credentials by label/id or
-wholesale — the operator's admin surface for lost or suspicious credentials
-(single-credential lockout is otherwise already covered by the password
-provider fallback).
+``setup`` writes the ``dashboard.webauthn`` block (rp_id / rp_name / origins), the values that must
+be decided before a first credential exists because passkeys bind to ``rp_id`` forever, and turns
+the second factor on (``dashboard.basic_auth.second_factor: webauthn``): from then on every sign-in
+asks for the password and then a passkey. ``add`` prints a one-shot ``<origin>/auth/webauthn/enrol?
+token=…`` link; it is also Recovery, since shell access to the host is the only way back in after
+losing every passkey. ``list`` shows the enrolled passkeys and ``remove`` drops lost ones, offering
+to sign out every device (``hermes webapp --sign-out --all-devices``).
 """
 
 from __future__ import annotations
 
 import re
-import shutil
 import sys
-from time import strftime
+from typing import Any
 from urllib.parse import quote, urlsplit
 
 
@@ -32,12 +28,12 @@ def _resolve_provider_settings() -> dict:
     except SkipRegistration as skip:
         print(f"✗ {skip.reason}")
         if skip.reason.startswith("dashboard.webauthn"):
-            print("→ Configure it first: hermes dashboard webauthn setup")
+            print("→ Configure it first: hermes webapp passkey setup")
         sys.exit(1)
 
 
-def cmd_webauthn_enrol(args) -> None:
-    """Issue a one-shot enrolment URL: ``hermes dashboard webauthn enrol``."""
+def cmd_passkey_add(args) -> None:
+    """Issue a one-shot enrolment URL: ``hermes webapp passkey add``."""
     import time
 
     from plugins.dashboard_auth.webauthn import store as webauthn_store
@@ -79,39 +75,53 @@ def cmd_webauthn_enrol(args) -> None:
     print(f"single-use, expires {time.strftime('%H:%M:%S', time.gmtime(expires_at))}Z "
           f"({int(webauthn_store.ENROLMENT_TOKEN_TTL_SECONDS / 60)} minutes) — open it before then.")
     print()
-    print("After enrolling, enrol a SECOND passkey (another device or a hardware")
-    print("key) so a lost authenticator cannot lock you out. Re-running enrol does")
-    print("NOT invalidate earlier tokens, but a link whose token was already")
-    print("consumed (successful enrolment) shows 'unknown, already used' forever.")
+    print("Then enrol a second passkey (a backup security key) the same way, so one lost")
+    print("key cannot lock you out. A new link does not cancel earlier ones; a used link")
+    print("answers 'unknown, already used'.")
 
 
-def cmd_webauthn_forget(args) -> None:
-    """Remove enrolled credentials: ``hermes dashboard webauthn forget``."""
-    from plugins.dashboard_auth._shared import SkipRegistration
+def _load_store_or_exit():
+    """``(store module, store path, document)`` for the configured credential store; exits on a
+    missing block or an unreadable store (never edits a store it could not read)."""
+    from plugins.dashboard_auth._shared import load_config_section
     from plugins.dashboard_auth.webauthn import _TAG, logger, store
-    from plugins.dashboard_auth.webauthn import store as webauthn_store
 
-    del webauthn_store
+    section = load_config_section(logger, _TAG, "dashboard", "webauthn")
+    if not section:
+        print("✗ dashboard.webauthn is not configured; run `hermes webapp passkey setup` first.")
+        sys.exit(1)
+    store_path = store.resolve_store_path(str(section.get("credential_store", "")).strip())
+    try:
+        return store, store_path, store.load(store_path)
+    except Exception as exc:  # health: allow BLE001 -- fail closed, never edit a store it could not read
+        print(f"✗ Cannot read the credential store {store_path}: {exc}")
+        sys.exit(1)
+
+
+def cmd_passkey_list(args) -> None:
+    """Show the enrolled passkeys: ``hermes webapp passkey list``."""
+    del args
+    _store, store_path, doc = _load_store_or_exit()
+    credentials = doc.get("credentials") or []
+    if not credentials:
+        print(f"No passkey is enrolled ({store_path}). Add one with `hermes webapp passkey add`.")
+        return
+    for record in credentials:
+        print(f"  {record.get('label', '?'):<24} {record.get('credential_id', '')[:24]}…  "
+              f"enrolled {record.get('created_at', '?')}  transports: "
+              f"{', '.join(record.get('transports') or []) or '-'}")
+    print(f"{len(credentials)} passkey(s) in {store_path}.")
+
+
+def cmd_passkey_remove(args) -> None:
+    """Remove enrolled passkeys: ``hermes webapp passkey remove``."""
     forget_all = bool(getattr(args, "all_credentials", False))
     label = (getattr(args, "label", "") or "").strip()
     credential_id = (getattr(args, "credential_id", "") or "").strip()
     if not (forget_all or label or credential_id):
-        print("Nothing to forget: pass --all, --label <label> or --credential-id <b64url rawId>.")
-        print("(The password provider stays your recovery path regardless.)")
+        print("Nothing to remove: pass --all, --label <label> or --credential-id <b64url rawId>.")
         sys.exit(1)
-    from plugins.dashboard_auth._shared import load_config_section
-
-    section = load_config_section(logger, _TAG, "dashboard", "webauthn")
-    if not section:
-        print("✗ dashboard.webauthn is not configured; there is no credential store "
-              "to read. Add the dashboard.webauthn block to config.yaml first.")
-        sys.exit(1)
-    store_path = store.resolve_store_path(str(section.get("credential_store", "")).strip())
-    try:
-        doc = store.load(store_path)
-    except Exception as exc:  # health: allow BLE001 -- fail closed, never erase on a bad read
-        print(f"✗ Refusing to edit the credential store: {exc}")
-        sys.exit(1)
+    store, store_path, doc = _load_store_or_exit()
     credentials = doc.get("credentials") or []
     keep, removed = [], []
     for record in credentials:
@@ -132,11 +142,27 @@ def cmd_webauthn_forget(args) -> None:
     store.prune_pending_enrolments(doc)
     store.save(store_path, doc)
     for record in removed:
-        print(f"forgot: {record.get('label', '?')}  {record.get('credential_id', '')[:24]}…")
+        print(f"removed: {record.get('label', '?')}  {record.get('credential_id', '')[:24]}…")
     if not keep:
-        print("All credentials removed. New enrolments append to the same file.")
+        print("No passkey is left: nobody can sign in until you add one with "
+              "`hermes webapp passkey add`.")
     else:
-        print(f"{len(keep)} credential(s) remain enrolled.")
+        print(f"{len(keep)} passkey(s) remain enrolled.")
+    _offer_sign_out_everywhere(args)
+
+
+def _offer_sign_out_everywhere(args) -> None:
+    """A removed passkey does not end the sessions it opened; offer to end every session."""
+    wanted = bool(getattr(args, "sign_out_everywhere", False))
+    if not wanted and sys.stdin.isatty():
+        wanted = _confirm("Sign out every device too (browsers, Hermes Desktop, the mobile app)?", True)
+    if not wanted:
+        print("Sessions already signed in stay valid; end them with "
+              "`hermes webapp --sign-out --all-devices`.")
+        return
+    from hermes_cli.webapp_sign_out import sign_out_all_devices
+
+    sign_out_all_devices()
 
 
 # ---------------------------------------------------------------------------
@@ -177,7 +203,7 @@ def _preflight(args) -> None:
         return
     print("✗ fido2 (the 'webauthn' extra) is not installed — passkeys cannot be "
           "provisioned or served on this box without it.")
-    remedy = "pip install 'hermes-agent[webauthn]' (or: hermes pm install --extra webauthn)"
+    remedy = "hermes pm install --extra webauthn"
     usable = False
     if sys.stdin.isatty():
         try:
@@ -194,7 +220,7 @@ def _preflight(args) -> None:
                 else:
                     print("  ✓ webauthn extra installed, but this running process "
                           "still can't see it")
-                    print("→ Run `hermes dashboard webauthn setup` again — a fresh "
+                    print("→ Run `hermes webapp passkey setup` again — a fresh "
                           "process picks the extra up; nothing else is needed.")
                     sys.exit(1)
             except Exception as exc:  # health: allow BLE001 -- fall through to the manual remedy
@@ -203,7 +229,7 @@ def _preflight(args) -> None:
         print(f"→ {remedy}")
         print("  Run setup again after installing; --skip-preflight stages the "
               "config on THIS box without the check (use only when the "
-              "dashboard runs elsewhere).")
+              "gateway runs elsewhere).")
         sys.exit(1)
 
 
@@ -309,7 +335,7 @@ def _acquire_rp_id(args, section: dict) -> str:
         sys.exit(1)
     if not sys.stdin.isatty():
         print("✗ no interactive input available and --rp-id was not given. Flags:")
-        print("    hermes dashboard webauthn setup --rp-id <domain> --rp-name <label> --origin <url>")
+        print("    hermes webapp passkey setup --rp-id <domain> --rp-name <label> --origin <url>")
         sys.exit(1)
     current = str(section.get("rp_id", "")).strip().strip(".")
     prompt = "RP ID — registrable domain, e.g. dash.example.com (passkeys bind to it FOREVER)"
@@ -343,11 +369,11 @@ def _acquire_origins(args, rp_id: str, section: dict) -> list:
         else:
             if not sys.stdin.isatty():
                 print("✗ no interactive input available and --origin was not given. Flags:")
-                print("    hermes dashboard webauthn setup --rp-id <domain> --rp-name <label> --origin <url>")
+                print("    hermes webapp passkey setup --rp-id <domain> --rp-name <label> --origin <url>")
                 sys.exit(1)
             canonical = []
             if rp_id == "localhost":
-                port = _ask("Local port your SSH tunnel forwards to the dashboard", "9119")
+                port = _ask("Local port your SSH tunnel forwards to the Webapp", str(_webapp_port()))
                 canonical.append(_validated_origin(f"http://localhost:{port}", rp_id))
             else:
                 proposed = f"https://{rp_id}"
@@ -405,24 +431,20 @@ def _basic_auth_configured() -> bool:
 def _acquire_basic_auth(args) -> dict | None:
     """Offer to seed ``dashboard.basic_auth`` when no password login exists.
 
-    The passkey is a SECOND factor: without the password step beneath it the
-    enrolment serves nothing. The dashboard's first-boot prompt covers the
-    happy order, but it never fires once ANY provider is registered (Portal
-    OAuth, or this very block on the second setup run) — and there is no
-    password CLI — so the wizard closes that gap here. Interactive only;
-    default N; returns the block to write or None.
+    The passkey is a SECOND factor: without the password step beneath it no one can
+    sign in. Interactive only; default N; returns the block to write or None
+    (``hermes webapp password`` does the same outside the wizard).
     """
     if _basic_auth_configured():
         return None
     if not sys.stdin.isatty():
-        print("⚠ No password login is configured (dashboard.basic_auth) — the passkey is a")
-        print("  SECOND factor and needs the password step beneath it. Set one via the")
-        print("  dashboard's first-boot prompt (choice 1) or the dashboard.basic_auth config.")
+        print("⚠ No password login is configured (dashboard.basic_auth): the passkey is a")
+        print("  second factor and needs the password before it. Set one with")
+        print("  `hermes webapp password`.")
         return None
     print()
-    print("  The passkey is a SECOND factor on the password login, and no password")
-    print("  provider is configured yet (the first-boot prompt won't offer one once a")
-    print("  provider — e.g. Portal OAuth — is registered).")
+    print("  The passkey is a second factor on the password login, and no password")
+    print("  is configured yet.")
     if not _confirm("Configure the password login now (dashboard.basic_auth)?", False):
         return None
     import getpass
@@ -440,25 +462,22 @@ def _acquire_basic_auth(args) -> dict | None:
 
 
 def _write_webauthn_block(rp_id: str, rp_name: str, origins: list, args,
-                          basic_auth: dict | None = None) -> tuple:
-    """Timestamped-backup + partial save of the decided keys (webauthn trio,
-    plus dashboard.trusted_proxies when the operator confirmed a proxy);
-    returns ``(config_path, backup_path_or_None)``."""
+                          basic_auth: dict | None = None) -> str:
+    """Save the decided keys (the webauthn trio, the second factor, and dashboard.trusted_proxies
+    when the operator confirmed a proxy) through the config writer; returns the config path."""
     from hermes_cli import config as config_mod
 
     trusted = _acquire_trusted_proxy(origins, args)
     config_path = config_mod.get_config_path()
-    backup = None
-    if config_path.exists():
-        backup = config_path.with_name(f"config.yaml.bak-{strftime('%Y%m%d-%H%M%S')}")
-        shutil.copy2(config_path, backup)
-    partial: dict = {"dashboard": {"webauthn": {
-        "rp_id": rp_id, "rp_name": rp_name, "origins": origins}}}
+    # The webauthn block alone does nothing: second_factor makes the password require it.
+    dashboard: dict[str, Any] = {
+        "webauthn": {"rp_id": rp_id, "rp_name": rp_name, "origins": origins},
+        "basic_auth": {**(basic_auth or {}), "second_factor": "webauthn"}}
     if trusted:
-        partial["dashboard"]["trusted_proxies"] = trusted
-    if basic_auth:
-        partial["dashboard"]["basic_auth"] = basic_auth
-    preserve = {("dashboard", "webauthn", key) for key in ("rp_id", "rp_name", "origins")}
+        dashboard["trusted_proxies"] = trusted
+    partial: dict[str, Any] = {"dashboard": dashboard}
+    preserve: set[tuple[str, ...]] = {("dashboard", "webauthn", key) for key in ("rp_id", "rp_name", "origins")}
+    preserve.add(("dashboard", "basic_auth", "second_factor"))
     if trusted:
         preserve.add(("dashboard", "trusted_proxies"))
     if basic_auth:
@@ -484,35 +503,34 @@ def _write_webauthn_block(rp_id: str, rp_name: str, origins: list, args,
                 print("  ✓ re-enabled the bundled basic plugin (it was in plugins.disabled)")
         except Exception as exc:  # health: allow BLE001 -- informational; the boot gate re-checks
             print(f"  (plugin-enable re-check skipped: {exc})")
-    return str(config_path), str(backup) if backup else None
+    return str(config_path)
+
+
+def _webapp_port() -> int:
+    from hermes_cli.config import load_config_readonly
+
+    try:
+        return int(((load_config_readonly().get("webapp") or {}).get("port")) or 9120)
+    except (TypeError, ValueError):
+        return 9120
 
 
 def _topology_advisory(origins: list[str]) -> None:
-    """Post-write deployment note for public-https origins.
-
-    The wizard only stages the webauthn block; the server's bind and proxy
-    trust are LAUNCH-TIME decisions (``hermes dashboard --host`` defaults to
-    127.0.0.1 and there is no config key for it). A written https origin that
-    the dashboard never serves is the silent top cause of "config written but
-    enrolment fails" — the reverse-proxy topology must exist at launch, and
-    without ``dashboard.trusted_proxies`` uvicorn ignores X-Forwarded-Proto
-    (fail-closed), so the provider sees plain http and stays LAN-basic-only.
-    """
+    """Post-write deployment note for public-https origins: the Webapp must be served at that origin
+    behind a TLS proxy the gateway trusts, or the passkey step cannot run there and sign-in fails."""
     public_https = [o for o in origins
                     if o.startswith("https://") and "localhost" not in o]
     if not public_https:
         return
-    print("⚠ Deployment note: passkeys need the dashboard reachable at the origin, "
-          "serving https:")
-    print(f"  for {public_https[0]} behind a reverse proxy, launch with:")
-    print("    hermes dashboard --host 0.0.0.0        # the 127.0.0.1 default cannot serve the origin")
-    print("  and in config.yaml under 'dashboard:' add:")
-    print("    trusted_proxies: [<proxy IP>]   # without it X-Forwarded-Proto is ignored (fail-closed);")
-    print("                                    # the provider then sees http and the passkey form never shows")
-    print("  LAN plain-http access stays password-only by design.")
+    print(f"⚠ Deployment note: {public_https[0]} must reach the gateway's Webapp through a TLS")
+    print("  reverse proxy. In config.yaml:")
+    print(f"    webapp: {{enabled: true, host: 0.0.0.0, public_url: {public_https[0]}}}")
+    print("    dashboard: {trusted_proxies: [<proxy IP>]}   # else X-Forwarded-Proto is ignored")
+    print("  Sign-in on any other origin (a LAN http:// address) is refused: the passkey")
+    print("  step cannot run there.")
 
 
-def _proxy_candidates(port: int = 9119) -> list[str]:
+def _proxy_candidates(port: int = 0) -> list[str]:
     """Best-effort reverse-proxy IP candidates, from the established-connection
     table: if the dashboard is running and someone has opened it through the
     proxy, the proxy's IP is the non-loopback peer on the dashboard port.
@@ -521,6 +539,7 @@ def _proxy_candidates(port: int = 9119) -> list[str]:
     import ipaddress
     import subprocess
 
+    port = port or _webapp_port()
     try:
         proc = subprocess.run(["ss", "-tnH", "state", "established",
                                f"( sport = :{port} )"],
@@ -634,13 +653,13 @@ def _acquire_trusted_proxy(origins: list[str], args) -> list[str]:
         return []
 
 
-def cmd_webauthn_setup(args) -> None:
-    """Write the ``dashboard.webauthn`` block: ``hermes dashboard webauthn setup``."""
+def cmd_passkey_setup(args) -> None:
+    """Write the ``dashboard.webauthn`` block and require it: ``hermes webapp passkey setup``."""
     import logging
 
     from plugins.dashboard_auth._shared import SkipRegistration, load_config_section
 
-    log = logging.getLogger("hermes_cli.dashboard_webauthn")
+    log = logging.getLogger("hermes_cli.webapp_passkey")
 
     _preflight(args)
     section = load_config_section(log, "dashboard-webauthn-setup", "dashboard", "webauthn")
@@ -651,7 +670,7 @@ def cmd_webauthn_setup(args) -> None:
         warn = (
             f"⚠ {existing_rp_id!r} already has enrolled credentials in the store; every "
             f"passkey is bound to its rp_id — switching to {rp_id!r} makes ALL of them "
-            "unusable (remove them with 'hermes dashboard webauthn forget --all' or "
+            "unusable (remove them with 'hermes webapp passkey remove --all' or "
             "delete the store).")
         if getattr(args, "force", False):
             print(warn)
@@ -683,7 +702,7 @@ def cmd_webauthn_setup(args) -> None:
             print("Cancelled — nothing written.")
             return
 
-    config_path, backup = _write_webauthn_block(rp_id, rp_name, origins, args,
+    config_path = _write_webauthn_block(rp_id, rp_name, origins, args,
                                                 basic_auth=basic_auth)
 
     resolution = "the server re-validates it at boot"
@@ -697,21 +716,19 @@ def cmd_webauthn_setup(args) -> None:
         resolution = f"could not re-check on this box ({type(exc).__name__}: {exc}); the server re-validates at boot"
 
     print()
-    print(f"✓ dashboard.webauthn written to {config_path}" + (f"; backup: {backup}" if backup else ""))
+    print(f"✓ dashboard.webauthn written to {config_path}")
     print(f"  rp_id:   {rp_id}   ← frozen per credential; changing it later bricks every passkey")
     print(f"  rp_name: {rp_name}")
     print(f"  origins: {', '.join(origins)}")
     print(f"  config {resolution}.")
     _topology_advisory(origins)
     print()
+    print("  dashboard.basic_auth.second_factor: webauthn — every sign-in now needs the password")
+    print("  AND a passkey; until one is enrolled, nobody can sign in.")
+    print()
     print("Next:")
-    print("  1. Restart the dashboard process — the passkey provider registers at boot.")
-    print("  2. hermes dashboard webauthn enrol --label 'laptop touchid'")
-    print("     Open the printed URL in a browser on a device that has the passkey")
-    print("     manager you want (Touch ID, Windows Hello, iCloud/Google password")
-    print("     manager, or a plugged-in security key). The BROWSER creates the key")
-    print("     and sends only the public half to the dashboard — the private key")
-    print("     never leaves the authenticator. Authenticator on another device?")
-    print("     The browser shows a QR code for cross-device setup.")
-    print("  3. Enrol a SECOND key from a different device so a lost authenticator")
-    print("     cannot lock you out.")
+    print("  1. Restart the gateway (hermes gateway restart): the passkey check registers at boot.")
+    print("  2. hermes webapp passkey add --label 'primary key'")
+    print("     Open the printed link in a browser at that origin and touch the key; only the")
+    print("     public half reaches Hermes.")
+    print("  3. Add a backup key the same way, so a lost key cannot lock you out.")

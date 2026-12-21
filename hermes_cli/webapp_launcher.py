@@ -615,6 +615,18 @@ def _save_and_launch(target: Path, home: Path, changes: dict, *, asked: bool) ->
     return _launch(target, home, moved="webapp.host" in changes or "webapp.port" in changes, asked=asked)
 
 
+def _sign_out_command(target: Path, *, all_devices: bool, sign_out: bool) -> int:
+    """``--sign-out``, and with ``--all-devices`` every password session too (native apps' included)."""
+    if not sign_out:
+        print("--all-devices goes with --sign-out.", file=sys.stderr)
+        return 2
+    status = _sign_out(target)
+    if all_devices:
+        from hermes_cli.webapp_sign_out import sign_out_all_devices
+        status = sign_out_all_devices() or status
+    return status
+
+
 def cmd_webapp(args) -> int:
     from hermes_cli.webapp import WebappBuildError, packaged_webapp_dist
     from hermes_constants import get_hermes_home
@@ -630,8 +642,8 @@ def cmd_webapp(args) -> int:
         return 2
     if args.status:
         return _status(target)
-    if args.sign_out:
-        return _sign_out(target)
+    if args.sign_out or getattr(args, "all_devices", False):
+        return _sign_out_command(target, all_devices=getattr(args, "all_devices", False), sign_out=args.sign_out)
     changes: dict = {}
     if not args.build_only:
         changes, refusal = _config_changes(target, host, port)

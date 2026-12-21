@@ -1,4 +1,4 @@
-#!/usr/bin/env python3  # health: allow FILE_LINES -- additive provider wiring: three `_forward_command` registry lines plus a 5-line dashboard-start hook
+#!/usr/bin/env python3
 """Hermes CLI - Main entry point.
 
 Usage:
@@ -2321,13 +2321,6 @@ def cmd_dashboard(args):
 
     _ssh_session_token = _read_ssh_session_token_file(_token_file) if _token_file else None
     _mcp_discovery_after_bind = _dashboard_prepare_runtime(args, _headless_backend)
-
-    # A dashboard.webauthn block configured after a fresh (base-extras) install
-    # needs fido2; union the extra before web_server's import graph registers
-    # providers (the update-repair path covers this across updates, #124228).
-    from hermes_cli.dashboard_webauthn_extra import maybe_sync_webauthn_extra
-
-    maybe_sync_webauthn_extra()
 
     from hermes_cli.dashboard_procs import BACKEND_LOCK_NAME
     from hermes_cli.web_server import start_server

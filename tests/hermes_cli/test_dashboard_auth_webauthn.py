@@ -1,26 +1,16 @@
-"""End-to-end tests for the dashboard WebAuthn (passkey) provider.
+"""The passkey (WebAuthn) provider and its CLI: config resolution (skip vs fail-loud, store
+fail-closed), enrolment through a verified session or the one-shot CLI link (store written 0600),
+ceremony rejection paths, the login rate limit shared with the password route, origin gating of the
+ceremony routes, and ``hermes webapp passkey`` setup/add/list/remove with a temp HERMES_HOME.
 
-Covers the contracts from the plan's test list: config resolution (skip vs
-fail-loud, store fail-closed), enrolment via a verified session AND via the
-headless one-shot CLI token (store written 0600), assertion ceremony over the
-real gated middleware (session mint -> authenticated request -> transparent
-refresh - the 401_reauth harness), replay/origin/UV/signature rejection, the
-shared login rate limiter, providers-list + login-page origin gating (the
-LAN-http fail-inert contract), native broker tail parity, and CLI enrol/forget
-behaviour with a temp HERMES_HOME.
-
-Harness mirrors test_dashboard_auth_password_login.py: real ``gated_auth_middleware``
-+ ``TestClient`` from ``hermes_cli.web_server``. The stub authenticator
-(tests/hermes_cli/webauthn_helpers.py) speaks fido2's own response shapes - no
-device, no network. Skips (never errors) without the ``fido2`` extra so lean CI
-lanes still run the rest of the dashboard suites.
+The sign-in contracts of the second factor itself (password then passkey, never either alone) live
+in test_dashboard_auth_second_factor.py. The stub authenticator (webauthn_helpers.py) speaks fido2's
+own response shapes: no device, no network. Skips without the ``fido2`` extra.
 """
 
 from __future__ import annotations
 
 import base64
-import hashlib
-import hmac as hmac_mod
 import json
 import os
 import stat
@@ -37,8 +27,6 @@ from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
 from hermes_cli.dashboard_auth import routes as auth_routes
 from hermes_cli.dashboard_auth import webauthn_state
-from hermes_cli.dashboard_auth.cookies import SESSION_RT_COOKIE, WEBAUTHN_CHALLENGE_COOKIE
-from hermes_cli.dashboard_auth.login_page import render_login_html
 from hermes_cli.dashboard_auth.middleware import _GATE_PUBLIC_PREFIXES
 from hermes_cli.dashboard_auth.routes import _PW_RATE_MAX_ATTEMPTS
 from plugins.dashboard_auth._shared import SkipRegistration
@@ -72,7 +60,7 @@ def _write_webauthn_config(home: Path, *, rp_id: str = RP_ID, origins=None, **ex
     _write_config(home, {"dashboard": {"webauthn": {
         "rp_id": rp_id, "rp_name": "Hermes Test",
         "origins": origins if origins is not None else [HTTPS_ORIGIN],
-        "credential_store": str(home / "dashboard_webauthn.json"),
+        "credential_store": str(home / "webapp_passkey.json"),
         **extra}}})
 
 
@@ -125,15 +113,6 @@ def _lan_client() -> TestClient:
     return TestClient(web_server.app, base_url=LAN_ORIGIN, follow_redirects=False)
 
 
-def _cookie(client: TestClient, bare_name: str):
-    """Read a cookie across the ``__Host-``/``__Secure-``/bare variants."""
-    for variant in (f"__Host-{bare_name}", f"__Secure-{bare_name}", bare_name):
-        value = client.cookies.get(variant)
-        if value is not None:
-            return value
-    return None
-
-
 def _challenge_bytes(source) -> bytes:
     """The parked challenge from the options response body (Response or dict)."""
     from fido2.utils import websafe_decode
@@ -148,11 +127,6 @@ def _enrol(provider, auth: StubWebAuthnAuthenticator, label: str = "stub device"
     provider.complete_webauthn_registration(
         handle=handle, credential=auth.credential_json(
             auth.register(_challenge_bytes(options))), label=label)
-
-
-def _verify_body(auth: StubWebAuthnAuthenticator, options: dict, **kw) -> dict:
-    return {"credential": auth.credential_json(
-        auth.assert_login(_challenge_bytes(options), **kw))}
 
 
 # ---------------------------------------------------------------------------
@@ -175,7 +149,6 @@ class TestConfigResolution:
         assert settings["rp_id"] == RP_ID
         assert settings["user_verification"] == "preferred"
         assert settings["challenge_ttl_seconds"] == 120
-        assert isinstance(settings["secret"], bytes) and len(settings["secret"]) >= 16
 
     def test_origin_rp_id_mismatch_fails_loud(self, hermes_home):
         _write_webauthn_config(hermes_home, origins=["https://other.example.org"])
@@ -204,43 +177,22 @@ class TestConfigResolution:
 
     def test_corrupt_store_fails_closed(self, hermes_home):
         _write_webauthn_config(hermes_home)
-        (hermes_home / "dashboard_webauthn.json").write_text("not json{", encoding="utf-8")
+        (hermes_home / "webapp_passkey.json").write_text("not json{", encoding="utf-8")
         assert isinstance(_settings_or_skip(hermes_home), SkipRegistration)
 
     def test_unknown_store_version_fails_closed(self, hermes_home):
         _write_webauthn_config(hermes_home)
-        (hermes_home / "dashboard_webauthn.json").write_text(
+        (hermes_home / "webapp_passkey.json").write_text(
             json.dumps({"version": 99, "credentials": []}), encoding="utf-8")
         assert isinstance(_settings_or_skip(hermes_home), SkipRegistration)
 
     def test_store_rp_id_mismatch_fails_closed(self, hermes_home):
         _write_webauthn_config(hermes_home)
-        (hermes_home / "dashboard_webauthn.json").write_text(json.dumps(
+        (hermes_home / "webapp_passkey.json").write_text(json.dumps(
             {"version": 1, "rp_id": "frozen.example.com", "credentials": [
                 {"credential_id": "AAAA", "public_key": "BBBB", "sign_count": 0,
                  "label": "x", "created_at": "now"}]}), encoding="utf-8")
         assert isinstance(_settings_or_skip(hermes_home), SkipRegistration)
-
-    def test_secret_rides_the_basic_auth_secret(self, hermes_home):
-        _write_webauthn_config(hermes_home)
-        assert _settings_or_skip(hermes_home)["secret"] == _SECRET.encode()
-
-    def test_secret_decode_order_matches_basic_contract(self, hermes_home, monkeypatch):
-        """Same decoders as basic::_resolve_secret, same order: base64 first, then
-        hex, then raw text (documented contract — a hex-shaped string that is
-        also valid base64 decodes as base64)."""
-        monkeypatch.delenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET")
-        _write_webauthn_config(hermes_home, secret="0a1b2c3d4e5f60718293a4b5c6d7e8f9")
-        assert _settings_or_skip(hermes_home)["secret"] == base64.b64decode(
-            "0a1b2c3d4e5f60718293a4b5c6d7e8f9")
-
-    def test_webauthn_secret_overrides_when_basic_unset(self, hermes_home, monkeypatch):
-        monkeypatch.delenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET")
-        _write_webauthn_config(
-            hermes_home, secret="dashboard-webauthn-secret!notb64,16+len")
-        assert _settings_or_skip(hermes_home)["secret"] == \
-            b"dashboard-webauthn-secret!notb64,16+len"
-
 
 # ---------------------------------------------------------------------------
 # Store I/O: 0600, record shape, enrolment-token contract
@@ -251,7 +203,7 @@ class TestCredentialStore:
     def test_enrolment_writes_store_0600_posix(self, hermes_home, provider):
         auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
         _enrol(provider, auth, label="headless")
-        store_path = hermes_home / "dashboard_webauthn.json"
+        store_path = hermes_home / "webapp_passkey.json"
         assert store_path.exists()
         if os.name != "nt":  # POSIX-only 0600 assertion (CONTRIBUTING rule 8)
             assert stat.S_IMODE(store_path.stat().st_mode) & 0o077 == 0
@@ -289,118 +241,10 @@ class TestCredentialStore:
         entry = webauthn_state._challenges[handle]  # contract check
         object.__setattr__(entry, "expires_at", int(time.time()) - 1)
         with pytest.raises(Exception):
-            provider.complete_webauthn_login(
+            provider.verify_webauthn_assertion(
                 handle=handle, credential=auth.credential_json(
                     auth.assert_login(websafe_decode(
                         options["publicKey"]["challenge"]))))
-
-
-# ---------------------------------------------------------------------------
-# Login ceremony E2E over the real gated middleware
-# ---------------------------------------------------------------------------
-
-
-class TestLoginCeremony:
-    def test_full_ceremony_mints_session_cookies(self, gated_client, provider):
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
-        options = gated_client.get("/auth/webauthn/options")
-        assert options.status_code == 200
-        payload = options.json()["publicKey"]
-        assert payload["rpId"] == RP_ID
-        assert gated_client.cookies.get(WEBAUTHN_CHALLENGE_COOKIE) or \
-            _cookie(gated_client, WEBAUTHN_CHALLENGE_COOKIE)
-        assert _cookie(gated_client, WEBAUTHN_CHALLENGE_COOKIE)
-        verify = gated_client.post("/auth/webauthn/verify", json=_verify_body(auth, options))
-        assert verify.status_code == 200, verify.text
-        assert verify.json() == {"ok": True, "next": "/"}
-        cookie_names = " ".join(verify.headers.get_list("set-cookie"))
-        assert "hermes_session_at" in cookie_names
-        assert "hermes_session_rt" in cookie_names
-        # the ceremony handle is cleared on completion
-        assert _cookie(gated_client, WEBAUTHN_CHALLENGE_COOKIE) is None
-
-    def test_gated_route_accepts_passkey_session(self, gated_client, provider):
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
-        options = gated_client.get("/auth/webauthn/options")
-        assert gated_client.post(
-            "/auth/webauthn/verify", json=_verify_body(auth, options)).status_code == 200
-        me = gated_client.get("/api/auth/me")
-        assert me.status_code == 200, me.text
-        assert me.json()["provider"] == "webauthn"
-        assert me.json()["user_id"] == "hermes-operator"
-
-    def test_challenge_replay_rejected(self, gated_client, provider):
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
-        options = gated_client.get("/auth/webauthn/options")
-        body = _verify_body(auth, options)
-        assert gated_client.post("/auth/webauthn/verify", json=body).status_code == 200
-        assert gated_client.post("/auth/webauthn/verify", json=body).status_code == 401
-
-    def test_wrong_signature_rejected_generic_401(self, gated_client, provider):
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
-        options = gated_client.get("/auth/webauthn/options")
-        resp = gated_client.post("/auth/webauthn/verify", json=_verify_body(
-            auth, options, wrong_key=True))
-        assert resp.status_code == 401
-        assert "detail" in resp.json()  # generic — no credential oracle
-
-    def test_foreign_origin_rejected(self, gated_client, provider):
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
-        options = gated_client.get("/auth/webauthn/options")
-        resp = gated_client.post("/auth/webauthn/verify", json=_verify_body(
-            auth, options, origin="https://evil.example"))
-        assert resp.status_code == 401
-
-    def test_unknown_credential_rejected_generic_401(self, gated_client, provider):
-        """A credential that never enrolled: fido2's Unknown-credential-ID -> the
-        generic 401 (no oracle)."""
-        enrolled = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, enrolled)
-        stranger = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID,
-                                             credential_id=b"\xff" * 32)
-        options = gated_client.get("/auth/webauthn/options")
-        resp = gated_client.post("/auth/webauthn/verify", json=_verify_body(stranger, options))
-        assert resp.status_code == 401
-        assert "detail" in resp.json()
-
-    def test_unknown_401_when_challenge_cookie_missing(self, gated_client, provider):
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
-        options = gated_client.get("/auth/webauthn/options")
-        for variant in (f"__Host-{WEBAUTHN_CHALLENGE_COOKIE}",
-                        f"__Secure-{WEBAUTHN_CHALLENGE_COOKIE}", WEBAUTHN_CHALLENGE_COOKIE):
-            gated_client.cookies.delete(variant)
-        resp = gated_client.post("/auth/webauthn/verify", json=_verify_body(auth, options))
-        assert resp.status_code == 401
-
-    def test_uv_required_config_rejects_uv_absent(self, hermes_home, gated_client):
-        _write_webauthn_config(hermes_home, user_verification="required")
-        built = _build_provider(hermes_home)
-        webauthn_state._reset_for_tests()
-        try:
-            auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-            _enrol(built, auth)
-            options = gated_client.get("/auth/webauthn/options")
-            assert options.json()["publicKey"]["userVerification"] == "required"
-            resp = gated_client.post("/auth/webauthn/verify", json=_verify_body(
-                auth, options, uv=False))
-            assert resp.status_code == 401
-            options2 = gated_client.get("/auth/webauthn/options")
-            assert gated_client.post(
-                "/auth/webauthn/verify", json=_verify_body(auth, options2)).status_code == 200
-        finally:
-            clear_providers()
-            webauthn_state._reset_for_tests()
-
-    def test_empty_store_options_explain(self, gated_client, provider):
-        options = gated_client.get("/auth/webauthn/options")
-        assert options.status_code == 503
-        assert "no passkey enrolled" in options.json()["detail"]
 
 
 # ---------------------------------------------------------------------------
@@ -411,8 +255,6 @@ class TestLoginCeremony:
 class TestRateLimiting:
     def test_webauthn_and_password_share_one_budget(self, gated_client, provider):
         auth_routes._reset_login_rate_limit()
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
         # _PW_RATE_MAX_ATTEMPTS failed attempts each consume the shared budget...
         statuses = []
         for _ in range(_PW_RATE_MAX_ATTEMPTS):
@@ -455,10 +297,9 @@ class TestRateLimiting:
         auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
         _enrol(built, auth)
         options, handle = built.webauthn_login_options(client_ip="t")
-        session = built.complete_webauthn_login(
+        built.verify_webauthn_assertion(
             handle=handle, credential=auth.credential_json(
                 auth.assert_login(_challenge_bytes(options))))
-        assert session.provider == "webauthn"
 
 
 # ---------------------------------------------------------------------------
@@ -467,30 +308,17 @@ class TestRateLimiting:
 
 
 class TestOriginGating:
-    def test_webauthn_only_lan_request_providers_fail_closed(self, gated_client, provider):
-        body = _lan_client().get("/api/auth/providers")
-        # only webauthn registered; a LAN origin is never offered -> fail closed
-        assert body.status_code == 503, body.text
-
     def test_lan_ceremonies_answer_404(self, gated_client, provider):
         client = _lan_client()
-        assert client.get("/auth/webauthn/options").status_code == 404
         assert client.post("/auth/webauthn/verify", json={}).status_code == 404
         assert client.get("/auth/webauthn/register/options").status_code == 404
         assert client.get("/auth/webauthn/enrol?token=x").status_code == 404
-
-    def test_tls_origin_lists_webauthn(self, gated_client, provider):
-        body = gated_client.get("/api/auth/providers")
-        assert body.status_code == 200
-        assert body.json()["providers"][0]["name"] == "webauthn"
-        assert body.json()["providers"][0]["supports_password"] is False
 
     def test_register_options_json_shape(self, gated_client, provider):
         """The JSON the enrol page JS receives: a {"publicKey": …} wrapper whose
         challenge/user.id are base64url STRINGS (the browser must decode them —
         a page feeding this straight into parseCreationOptionsFromJSON gets
         'challenge is required and must be an instance of DOMString')."""
-        import base64
         import re as re_mod
 
         token = provider.issue_enrolment_token()
@@ -518,202 +346,24 @@ class TestOriginGating:
         assert "b64urlToBuffer(pk.challenge)" in html
         assert "parseCreationOptionsFromJSON" not in html
 
-    def test_login_page_button_only_on_matching_origin(self, gated_client, provider):
-        page = gated_client.get("/login")
-        assert page.status_code == 200
-        assert 'class="provider-form provider-webauthn"' in page.text
-        assert "Sign in with a passkey" in page.text
-        assert 'data-provider="webauthn"' in page.text
-        assert "auth/webauthn/options" in page.text
-        # no password provider registered -> the password script is NOT emitted
-        assert "auth/password-login" not in page.text
-
-    def test_password_script_never_attaches_to_the_passkey_form(
-            self, gated_client, provider):
-        """The UAT bug: the password form's script matched `form.provider-form` —
-        which also matches the passkey form — so every passkey-button submit
-        ALSO posted /auth/password-login with provider=webauthn (404) and
-        painted 'Sign-in failed' on the passkey form while the real ceremony
-        succeeded. The selector must exclude the webauthn form."""
-        from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
-
-        class _PW(StubAuthProvider):
-            name = "pwlan"
-            display_name = "PW LAN"
-            supports_password = True
-
-            def complete_password_login(self, *, username, password):
-                raise NotImplementedError
-
-        register_provider(_PW())
-        try:
-            page = gated_client.get("/login")
-            assert page.status_code == 200
-            html_text = page.text
-            # the password script IS emitted now (both forms render), and it
-            # must not attach to the passkey form
-            assert "auth/password-login" in html_text
-            assert "form.provider-form:not(.provider-webauthn)" in html_text
-            assert html_text.count("querySelectorAll('form.provider-form')") == 0
-        finally:
-            clear_providers()  # restore the fixture's registry state exactly
-            register_provider(provider)
-        # LAN http: no button, no script, no webauthn HTML at all
-        lan_page = _lan_client().get("/login")
-        assert "provider-webauthn" not in lan_page.text
-        assert "auth/webauthn" not in lan_page.text
-
     def test_gate_allowlist_covers_ceremony_prefix(self):
         assert "/auth/webauthn/" in _GATE_PUBLIC_PREFIXES
 
-    def test_login_page_render_without_filter_still_renders_button(self, provider):
-        page = render_login_html()
-        assert 'data-provider="webauthn"' in page
-
-    def test_basic_plus_webauthn_lan_shows_password_only(self, hermes_home, gated_client,
-                                                         provider):
-        """The live posture: basic + webauthn on LAN-http -> basic only."""
-        from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
-
-        class _PW(StubAuthProvider):
-            name = "pwlan"
-            display_name = "PW LAN"
-            supports_password = True
-
-            def complete_password_login(self, *, username, password):
-                raise NotImplementedError
-
-        register_provider(_PW())
-        try:
-            body = _lan_client().get("/api/auth/providers")
-            assert body.status_code == 200
-            names = [p["name"] for p in body.json()["providers"]]
-            assert names == ["pwlan"]
-        finally:
-            clear_providers()
 
 
 # ---------------------------------------------------------------------------
-# Session lifecycle parity (shared basic seam)
+# CLI add/remove (headless bootstrap + removal)
 # ---------------------------------------------------------------------------
 
 
-class TestSessionParity:
-    def test_tokens_are_basic_shaped_and_interoperable(self, provider):
-        from plugins.dashboard_auth.basic import _unsign as basic_unsign
-
-        session = provider._mint_session()
-        payload = basic_unsign(
-            session.access_token, provider._secret, "access")
-        assert payload == {"sub": "hermes-operator", "kind": "access",
-                           "exp": session.expires_at}
-        refresh = basic_unsign(
-            session.refresh_token, provider._secret, "refresh")
-        assert refresh["kind"] == "refresh" and refresh["sub"] == "hermes-operator"
-
-    def test_refresh_rotates_like_password_sessions(self, gated_client, provider):
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
-        options = gated_client.get("/auth/webauthn/options")
-        assert gated_client.post(
-            "/auth/webauthn/verify", json=_verify_body(auth, options)).status_code == 200
-        rt = _cookie(gated_client, SESSION_RT_COOKIE)
-        assert rt, "refresh-token cookie should be minted via the shared seam"
-        fresh = provider.refresh_session(refresh_token=rt)
-        assert fresh.provider == "webauthn"
-        assert fresh.access_token and fresh.refresh_token
-
-    def test_expired_access_token_refreshes_transparently(self, gated_client, provider):
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
-        options = gated_client.get("/auth/webauthn/options")
-        assert gated_client.post(
-            "/auth/webauthn/verify", json=_verify_body(auth, options)).status_code == 200
-        at = _cookie(gated_client, "hermes_session_at")
-        rt = _cookie(gated_client, SESSION_RT_COOKIE)
-        assert at and rt
-
-        def _expired(token: str) -> str:
-            blob = base64.urlsafe_b64decode(token.encode())
-            raw = blob[:-32]
-            payload = json.loads(raw)
-            payload["exp"] = int(time.time()) - 5
-            new_raw = json.dumps(payload, separators=(",", ":")).encode()
-            new_sig = hmac_mod.new(  # test-only signing
-                provider._secret, new_raw, hashlib.sha256).digest()
-            return base64.urlsafe_b64encode(new_raw + new_sig).decode()
-
-        gated_client.cookies.set("__Host-hermes_session_at", _expired(at),
-                                 domain="dash.example.com")
-        resp = gated_client.get("/api/auth/me")
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["provider"] == "webauthn"
-
-
-# ---------------------------------------------------------------------------
-# Native (desktop) broker tail parity
-# ---------------------------------------------------------------------------
-
-
-def _make_pkce() -> tuple:
-    def _b64u(raw: bytes) -> str:
-        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-    verifier = _b64u(b"desktop-verifier-secret-material-0123456789abcd")
-    return verifier, _b64u(hashlib.sha256(verifier.encode("ascii")).digest())
-
-
-class TestNativeBrokerParity:
-    def test_native_authorize_then_passkey_completes_with_loopback_code(
-            self, gated_client, provider):
-        verifier, challenge = _make_pkce()
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
-        start = gated_client.get("/auth/native/authorize", params={
-            "code_challenge": challenge, "code_challenge_method": "S256",
-            "redirect_uri": "http://127.0.0.1:53999/cb", "state": "desk"})
-        assert start.status_code == 302
-        assert start.headers["location"].endswith("/login")
-        options = gated_client.get("/auth/webauthn/options")
-        verify = gated_client.post("/auth/webauthn/verify", json=_verify_body(auth, options))
-        assert verify.status_code == 200
-        next_url = verify.json()["next"]
-        assert next_url.startswith("http://127.0.0.1:53999/cb?")
-        assert "code=" in next_url and "state=desk" in next_url
-        gw_code = next_url.split("code=", 1)[1].split("&", 1)[0]
-        token = gated_client.post("/auth/native/token", json={
-            "code": gw_code, "code_verifier": verifier})
-        assert token.status_code == 200, token.text
-        body = token.json()
-        assert body["provider"] == "webauthn"
-        assert body["access_token"] and body["token_type"] == "Bearer"
-
-    def test_native_wrong_provider_verify_is_rejected(self, gated_client, provider):
-        challenge = _make_pkce()[1]
-        auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
-        _enrol(provider, auth)
-        start = gated_client.get("/auth/native/authorize", params={
-            "code_challenge": challenge, "code_challenge_method": "S256",
-            "redirect_uri": "http://127.0.0.1:53999/cb", "state": "s"})
-        assert start.status_code == 302
-        # (provider mismatch for a webauthn completion would need a broker cookie
-        # naming another provider — the webauthn ceremony itself holds no such
-        # state; the check is the same parity as password-login's.)
-
-
-# ---------------------------------------------------------------------------
-# CLI enrol/forget (headless bootstrap + removal)
-# ---------------------------------------------------------------------------
-
-
-class TestCliEnrolAndForget:
+class TestCliAddAndRemove:
     def test_enrol_prints_valid_origin_url_and_token_pending(self, hermes_home, capsys):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
         from plugins.dashboard_auth.webauthn import store as webauthn_store
 
         _write_webauthn_config(hermes_home)
         args = type("A", (), {"origin": "", "label": "laptop"})()
-        dashboard_webauthn.cmd_webauthn_enrol(args)
+        webapp_passkey.cmd_passkey_add(args)
         out = capsys.readouterr().out
         assert "Open this URL" in out
         url = out.splitlines()[1].strip()
@@ -729,42 +379,87 @@ class TestCliEnrolAndForget:
         live = WebauthnDashboardAuthProvider(**settings)
         assert live.peek_enrolment_token(token)
         doc = webauthn_store.load(
-            webauthn_store.resolve_store_path(str(hermes_home / "dashboard_webauthn.json")))
+            webauthn_store.resolve_store_path(str(hermes_home / "webapp_passkey.json")))
         entry = next(iter(doc["pending_enrolments"].values()))
         assert entry["expires_at"] > entry["created_at"]
 
     def test_enrol_origin_selection(self, hermes_home, capsys):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         _write_webauthn_config(hermes_home, rp_id=RP_ID,
                                origins=[HTTPS_ORIGIN, "https://login.dash.example.com"])
         args = type("A", (), {"origin": "", "label": ""})()
         with pytest.raises(SystemExit):
-            dashboard_webauthn.cmd_webauthn_enrol(args)
+            webapp_passkey.cmd_passkey_add(args)
 
     def test_forget_removes_by_label(self, hermes_home, capsys, provider):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         auth = StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID)
         _enrol(provider, auth)
         args = type("A", (), {"all_credentials": False, "label": "stub device",
                               "credential_id": ""})()
-        dashboard_webauthn.cmd_webauthn_forget(args)
+        webapp_passkey.cmd_passkey_remove(args)
         out = capsys.readouterr().out
-        assert "forgot" in out
-        doc = json.loads((hermes_home / "dashboard_webauthn.json").read_text(encoding="utf-8"))
+        assert "removed" in out
+        doc = json.loads((hermes_home / "webapp_passkey.json").read_text(encoding="utf-8"))
         assert doc["credentials"] == []
 
     def test_forget_without_args_exits(self, hermes_home, capsys):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         args = type("A", (), {"all_credentials": False, "label": "", "credential_id": ""})()
         with pytest.raises(SystemExit):
-            dashboard_webauthn.cmd_webauthn_forget(args)
+            webapp_passkey.cmd_passkey_remove(args)
+
+    def test_list_shows_the_enrolled_passkeys(self, hermes_home, capsys, provider):
+        from hermes_cli import webapp_passkey
+
+        _enrol(provider, StubWebAuthnAuthenticator(HTTPS_ORIGIN, RP_ID), label="primary key")
+        webapp_passkey.cmd_passkey_list(None)
+        out = capsys.readouterr().out
+        assert "primary key" in out and "1 passkey(s)" in out
+
+
+class TestSignOutAllDevices:
+    """``hermes webapp --sign-out --all-devices``: every password session, native apps' included,
+    stops verifying once the gateway restarts with the replaced secret."""
+
+    @staticmethod
+    def _password_home(home: Path) -> None:
+        from plugins.dashboard_auth.basic import hash_password
+
+        _write_config(home, {"dashboard": {"basic_auth": {
+            "username": "owner", "password_hash": hash_password("pw"), "secret": "s" * 32}}})
+
+    @staticmethod
+    def _provider():
+        from plugins.dashboard_auth.basic import BasicAuthProvider, _settings
+
+        return BasicAuthProvider(**_settings())
+
+    def test_sessions_issued_before_stop_verifying(self, hermes_home, monkeypatch):
+        from hermes_cli.webapp_sign_out import sign_out_all_devices
+
+        monkeypatch.delenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET")
+        self._password_home(hermes_home)
+        session = self._provider().complete_password_login(username="owner", password="pw")
+        assert sign_out_all_devices() == 0
+        restarted = self._provider()
+        assert restarted.verify_session(access_token=session.access_token) is None
+        assert restarted.complete_password_login(username="owner", password="pw").access_token
+
+    def test_refuses_when_the_secret_comes_from_the_environment(self, hermes_home):
+        from hermes_cli.webapp_sign_out import sign_out_all_devices
+
+        self._password_home(hermes_home)
+        before = (hermes_home / "config.yaml").read_text(encoding="utf-8")
+        assert sign_out_all_devices() == 1
+        assert (hermes_home / "config.yaml").read_text(encoding="utf-8") == before
 
 
 # ---------------------------------------------------------------------------
-# CLI setup — the pre-enrolment wizard for the dashboard.webauthn block
+# CLI setup: the pre-enrolment wizard for dashboard.webauthn
 # ---------------------------------------------------------------------------
 
 
@@ -777,16 +472,18 @@ class TestCliSetup:
         return type("A", (), base)()
 
     def test_setup_flags_write_config_and_resolve(self, hermes_home, capsys):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
         from plugins.dashboard_auth._shared import load_config_section
         import logging
 
         args = self._args(rp_id="dash.example.com", rp_name="",  # rp_name default = rp_id
                           origin=["https://dash.example.com"])
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "✓ dashboard.webauthn written" in out
         assert "resolves cleanly" in out
+        written = yaml.safe_load((hermes_home / "config.yaml").read_text(encoding="utf-8"))
+        assert written["dashboard"]["basic_auth"]["second_factor"] == "webauthn"
         section = load_config_section(logging.getLogger("t"), "t",
                                       "dashboard", "webauthn")
         assert section["rp_id"] == "dash.example.com"
@@ -798,33 +495,33 @@ class TestCliSetup:
         assert cfg_get(load_config(), "dashboard", "webauthn", "rp_id") == "dash.example.com"
 
     def test_setup_rejects_unpairable_origin(self, hermes_home, capsys):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         args = self._args(rp_id="dash.example.com", rp_name="Dash",
                           origin=["https://other.example.com"])
         with pytest.raises(SystemExit):
-            dashboard_webauthn.cmd_webauthn_setup(args)
+            webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "does not pair with rp_id" in out
 
     def test_setup_rejects_plain_http_origin(self, hermes_home, capsys):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         args = self._args(rp_id="dash.example.com", rp_name="Dash",
                           origin=["http://dash.example.com"])
         with pytest.raises(SystemExit):
-            dashboard_webauthn.cmd_webauthn_setup(args)
+            webapp_passkey.cmd_passkey_setup(args)
         assert "plain http" in capsys.readouterr().out
 
     def test_setup_accepts_localhost_tunnel(self, hermes_home, capsys):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
         from plugins.dashboard_auth._shared import load_config_section
         import logging
         from plugins.dashboard_auth.webauthn import _settings
 
         args = self._args(rp_id="localhost", rp_name="Local",
                           origin=["http://localhost:9119"])
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "resolves cleanly" in out
         section = load_config_section(logging.getLogger("t"), "t",
@@ -833,10 +530,10 @@ class TestCliSetup:
         assert _settings()["origins"] == ("http://localhost:9119",)
 
     def test_setup_rp_id_change_requires_force(self, hermes_home, capsys):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         _write_webauthn_config(hermes_home)  # rp_id = dash.example.com
-        store = hermes_home / "dashboard_webauthn.json"
+        store = hermes_home / "webapp_passkey.json"
         store.write_text(json.dumps({
             "version": 1, "rp_id": RP_ID,
             "credentials": [{"credential_id": "abc", "label": "phone",
@@ -846,12 +543,12 @@ class TestCliSetup:
         args = self._args(rp_id="elsewhere.example.com", rp_name="Dash",
                           origin=["https://elsewhere.example.com"], force=False)
         with pytest.raises(SystemExit):
-            dashboard_webauthn.cmd_webauthn_setup(args)
+            webapp_passkey.cmd_passkey_setup(args)
         assert "unusable" in capsys.readouterr().out
         # with --force: proceeds and rewrites the block
         args = self._args(rp_id="elsewhere.example.com", rp_name="Dash",
                           origin=["https://elsewhere.example.com"], force=True)
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "proceeding (--force given)" in out
         assert "✓ dashboard.webauthn written" in out
@@ -859,7 +556,7 @@ class TestCliSetup:
     def test_setup_interactive_defaults(self, hermes_home, capsys, monkeypatch):
         import logging
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
         from plugins.dashboard_auth._shared import load_config_section
 
         # pytest's stdin isn't a tty; fake one so the wizard runs its prompt path.
@@ -868,13 +565,13 @@ class TestCliSetup:
             def isatty():
                 return True
 
-        monkeypatch.setattr(dashboard_webauthn.sys, "stdin", _FakeTty())
+        monkeypatch.setattr(webapp_passkey.sys, "stdin", _FakeTty())
         # rp_id, rp_name (blank -> default), confirm origin, decline www, no extras,
         # decline the password offer (fixtures carry no basic_auth), confirm the write
         answers = iter(["dash.example.com", "", "y", "n", "", "n", "y", ""])
         monkeypatch.setattr("builtins.input", lambda *a, **k: next(answers))
         args = self._args()
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "✓ dashboard.webauthn written" in out
         section = load_config_section(logging.getLogger("t"), "t",
@@ -882,12 +579,12 @@ class TestCliSetup:
         assert section["origins"] == ["https://dash.example.com"]
 
     def test_enrol_hints_setup_when_unconfigured(self, hermes_home, capsys):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         args = type("A", (), {"origin": "", "label": ""})()
         with pytest.raises(SystemExit):
-            dashboard_webauthn.cmd_webauthn_enrol(args)
-        assert "webauthn setup" in capsys.readouterr().out
+            webapp_passkey.cmd_passkey_add(args)
+        assert "passkey setup" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -908,7 +605,7 @@ class TestSetupPreflight:
         Non-interactive: prints the remedy and exits; config untouched."""
         import importlib.util
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         _write_webauthn_config(hermes_home)  # a readable config, so check 1 passes
         monkeypatch.setattr(importlib.util, "find_spec",
@@ -916,7 +613,7 @@ class TestSetupPreflight:
         args = self._args(rp_id="dash.example.com", rp_name="Dash",
                           origin=["https://dash.example.com"])
         with pytest.raises(SystemExit):
-            dashboard_webauthn.cmd_webauthn_setup(args)
+            webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "fido2" in out and "hermes pm install --extra webauthn" in out
         # nothing asked, nothing written:
@@ -931,14 +628,14 @@ class TestSetupPreflight:
         invalidated and the extra becomes visible -> setup proceeds."""
         import importlib.util
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         class _FakeTty:
             @staticmethod
             def isatty():
                 return True
 
-        monkeypatch.setattr(dashboard_webauthn.sys, "stdin", _FakeTty())
+        monkeypatch.setattr(webapp_passkey.sys, "stdin", _FakeTty())
         _write_webauthn_config(hermes_home)
         real_find = importlib.util.find_spec
         state = {"installed": False}
@@ -960,7 +657,7 @@ class TestSetupPreflight:
         answers = iter(["y", "", "y", "n", "", "n", "y", ""])
         monkeypatch.setattr("builtins.input", lambda *a, **k: next(answers))
         args = self._args(rp_id="dash.example.com", rp_name="")  # rp_name asked after preflight
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert calls == [["webauthn"]]
         assert "✓ webauthn extra installed" in out
@@ -973,14 +670,14 @@ class TestSetupPreflight:
         the re-run instruction instead of crashing in a later plugin import."""
         import importlib.util
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         class _FakeTty:
             @staticmethod
             def isatty():
                 return True
 
-        monkeypatch.setattr(dashboard_webauthn.sys, "stdin", _FakeTty())
+        monkeypatch.setattr(webapp_passkey.sys, "stdin", _FakeTty())
         _write_webauthn_config(hermes_home)
         real_find = importlib.util.find_spec
         monkeypatch.setattr(importlib.util, "find_spec",
@@ -993,7 +690,7 @@ class TestSetupPreflight:
         args = self._args(rp_id="dash.example.com", rp_name="Dash",
                           origin=["https://dash.example.com"])
         with pytest.raises(SystemExit):
-            dashboard_webauthn.cmd_webauthn_setup(args)
+            webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert calls == [["webauthn"]]
         assert "still can't see it" in out and "again" in out
@@ -1005,7 +702,7 @@ class TestSetupPreflight:
 
         import hermes_yaml as yaml
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
         args = self._args(rp_id="other.example.com", rp_name="Other",
@@ -1013,7 +710,7 @@ class TestSetupPreflight:
         # no config on disk at all (check 1 must ALSO be skippable):
         cfg_path = hermes_home / "config.yaml"
         cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
 
         cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
         assert cfg["dashboard"]["webauthn"]["rp_id"] == "other.example.com"
@@ -1021,7 +718,7 @@ class TestSetupPreflight:
     def test_unreadable_config_stops_before_input(self, hermes_home, capsys, monkeypatch):
         from hermes_cli import config
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         def _raise():
             raise RuntimeError("bad yaml")
@@ -1030,7 +727,7 @@ class TestSetupPreflight:
         args = self._args(rp_id="dash.example.com", rp_name="Dash",
                           origin=["https://dash.example.com"])
         with pytest.raises(SystemExit):
-            dashboard_webauthn.cmd_webauthn_setup(args)
+            webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "unreadable" in out and "nothing was written" in out
 
@@ -1047,23 +744,23 @@ class TestSetupTopologyAdvisory:
         return type("A", (), base)()
 
     def test_public_https_origin_prints_the_deployment_note(self, hermes_home, capsys, monkeypatch):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         _write_webauthn_config(hermes_home)
         args = self._args(rp_id="dash.example.com", rp_name="Dash",
                           origin=["https://dash.example.com"])
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "Deployment note" in out
-        assert "--host 0.0.0.0" in out and "trusted_proxies" in out
+        assert "host: 0.0.0.0" in out and "trusted_proxies" in out
 
     def test_localhost_tunnel_origin_prints_no_note(self, hermes_home, capsys, monkeypatch):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         _write_webauthn_config(hermes_home, rp_id="localhost")
         args = self._args(rp_id="localhost", rp_name="Local",
                           origin=["http://localhost:9119"])
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         assert "Deployment note" not in capsys.readouterr().out
 
 
@@ -1075,42 +772,42 @@ class TestProxyDetection:
     def test_own_lan_address_is_excluded(self, monkeypatch):
         import subprocess
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         class FakeProc:
             # `ss -tnH state established` layout (no State column):
-            stdout = ("0 0 192.168.1.11:9119 192.168.1.11:52100\n"
-                      "0 0 192.168.1.11:9119 192.168.1.3:44321\n")
+            stdout = ("0 0 192.168.1.11:9120 192.168.1.11:52100\n"
+                      "0 0 192.168.1.11:9120 192.168.1.3:44321\n")
 
         monkeypatch.setattr(subprocess, "run", lambda *a, **k: FakeProc())
-        monkeypatch.setattr(dashboard_webauthn, "_local_addrs",
+        monkeypatch.setattr(webapp_passkey, "_local_addrs",
                             lambda: {"192.168.1.11", "2a01:6247:ba36::11"})
-        assert dashboard_webauthn._proxy_candidates() == ["192.168.1.3"]
+        assert webapp_passkey._proxy_candidates() == ["192.168.1.3"]
 
     def test_plain_listing_layout_also_parses(self, monkeypatch):
         import subprocess
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         class FakeProc:
             # defensive: a State column present layout
-            stdout = "ESTAB 0 0 192.168.1.11:9119 192.168.1.3:44321\n"
+            stdout = "ESTAB 0 0 192.168.1.11:9120 192.168.1.3:44321\n"
 
         monkeypatch.setattr(subprocess, "run", lambda *a, **k: FakeProc())
-        monkeypatch.setattr(dashboard_webauthn, "_local_addrs",
+        monkeypatch.setattr(webapp_passkey, "_local_addrs",
                             lambda: {"192.168.1.11"})
-        assert dashboard_webauthn._proxy_candidates() == ["192.168.1.3"]
+        assert webapp_passkey._proxy_candidates() == ["192.168.1.3"]
 
     def test_ss_missing_yields_no_candidates(self, monkeypatch):
         import subprocess
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         def boom(*a, **k):
             raise FileNotFoundError("ss")
 
         monkeypatch.setattr(subprocess, "run", boom)
-        assert dashboard_webauthn._proxy_candidates() == []
+        assert webapp_passkey._proxy_candidates() == []
 
 
 class TestSetupPasswordOffer:
@@ -1130,14 +827,14 @@ class TestSetupPasswordOffer:
 
         import hermes_yaml as yaml
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         class _FakeTty:
             @staticmethod
             def isatty():
                 return True
 
-        monkeypatch.setattr(dashboard_webauthn.sys, "stdin", _FakeTty())
+        monkeypatch.setattr(webapp_passkey.sys, "stdin", _FakeTty())
         _write_webauthn_config(hermes_home)
         answers = iter(["y", "rich"])  # password offer Y, username
 
@@ -1148,7 +845,7 @@ class TestSetupPasswordOffer:
         monkeypatch.setattr(getpass, "getpass", lambda *a, **k: "s3cret-pw")
         args = self._args(rp_id="d.example.com", rp_name="D",
                           origin=["https://d.example.com"], trusted_proxy="192.0.2.10")
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "✓ dashboard.basic_auth written" in out
         cfg = yaml.safe_load((hermes_home / "config.yaml").read_text(encoding="utf-8"))
@@ -1161,14 +858,14 @@ class TestSetupPasswordOffer:
     def test_interactive_no_leaves_it_unset_with_advisory(self, hermes_home, capsys, monkeypatch):
         import hermes_yaml as yaml
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         class _FakeTty:
             @staticmethod
             def isatty():
                 return True
 
-        monkeypatch.setattr(dashboard_webauthn.sys, "stdin", _FakeTty())
+        monkeypatch.setattr(webapp_passkey.sys, "stdin", _FakeTty())
         _write_webauthn_config(hermes_home)
         answers = iter(["n", ""])  # password offer declined, proxy ask skipped
 
@@ -1178,29 +875,29 @@ class TestSetupPasswordOffer:
         monkeypatch.setattr("builtins.input", fake_input)
         args = self._args(rp_id="d.example.com", rp_name="D",
                           origin=["https://d.example.com"])
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         cfg = yaml.safe_load((hermes_home / "config.yaml").read_text(encoding="utf-8"))
-        assert "basic_auth" not in cfg["dashboard"]
-        assert "SECOND factor" in capsys.readouterr().out
+        assert "username" not in cfg["dashboard"]["basic_auth"]
+        assert "second factor" in capsys.readouterr().out
 
     def test_noninteractive_missing_prints_advisory_only(self, hermes_home, capsys):
         import hermes_yaml as yaml
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         _write_webauthn_config(hermes_home)
         args = self._args(rp_id="d.example.com", rp_name="D",
                           origin=["https://d.example.com"])
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "No password login is configured" in out
         cfg = yaml.safe_load((hermes_home / "config.yaml").read_text(encoding="utf-8"))
-        assert "basic_auth" not in cfg["dashboard"]  # never written without a tty
+        assert "username" not in cfg["dashboard"]["basic_auth"]  # never seeded without a tty
 
     def test_existing_password_no_ask(self, hermes_home, capsys, monkeypatch):
         import hermes_yaml as yaml
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         _write_webauthn_config(hermes_home)
         cfg_path = hermes_home / "config.yaml"
@@ -1210,34 +907,34 @@ class TestSetupPasswordOffer:
         cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
         args = self._args(rp_id="d.example.com", rp_name="D",
                           origin=["https://d.example.com"])
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         assert "No password login is configured" not in capsys.readouterr().out
 
     def test_trusted_proxy_flag_writes_the_config(self, hermes_home, capsys):
         """--trusted-proxy: non-interactive write of dashboard.trusted_proxies."""
         import hermes_yaml as yaml
 
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         _write_webauthn_config(hermes_home)
         args = self._args(rp_id="dash.example.com", rp_name="Dash",
                           origin=["https://dash.example.com"],
                           trusted_proxy="192.0.2.10")
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         cfg = yaml.safe_load((hermes_home / "config.yaml").read_text(encoding="utf-8"))
         assert cfg["dashboard"]["trusted_proxies"] == ["192.0.2.10/32"]
         assert "✓ dashboard.trusted_proxies" in capsys.readouterr().out
 
     def test_trusted_proxy_flag_rejects_wildcards(self, hermes_home, capsys):
         """0.0.0.0/0 would let any LAN peer forge X-Forwarded-Proto: refused."""
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         _write_webauthn_config(hermes_home)
         args = self._args(rp_id="dash.example.com", rp_name="Dash",
                           origin=["https://dash.example.com"],
                           trusted_proxy="0.0.0.0/0")
         with pytest.raises(SystemExit):
-            dashboard_webauthn.cmd_webauthn_setup(args)
+            webapp_passkey.cmd_passkey_setup(args)
         out = capsys.readouterr().out
         assert "too broad" in out
         import hermes_yaml as yaml
@@ -1248,16 +945,16 @@ class TestSetupPasswordOffer:
     def test_interactive_ask_confirms_detected_proxy(self, hermes_home, capsys, monkeypatch):
         """Interactive: the detected candidate is the DEFAULT (Enter accepts),
         the confirmed IP is written into the same save."""
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         class _FakeTty:
             @staticmethod
             def isatty():
                 return True
 
-        monkeypatch.setattr(dashboard_webauthn.sys, "stdin", _FakeTty())
+        monkeypatch.setattr(webapp_passkey.sys, "stdin", _FakeTty())
         _write_webauthn_config(hermes_home)
-        monkeypatch.setattr(dashboard_webauthn, "_proxy_candidates",
+        monkeypatch.setattr(webapp_passkey, "_proxy_candidates",
                             lambda port=9119: ["192.0.2.10"])
         # all three flags set → the write-confirm is skipped; prompts are the
         # password offer (decline — fixtures carry no basic_auth) then the
@@ -1272,7 +969,7 @@ class TestSetupPasswordOffer:
         monkeypatch.setattr("builtins.input", fake_input)
         args = self._args(rp_id="dash.example.com", rp_name="Dash",
                           origin=["https://dash.example.com"])
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         assert any("Trust the detected reverse proxy 192.0.2.10" in p for p in prompts)
         assert "✓ dashboard.trusted_proxies: 192.0.2.10/32" in capsys.readouterr().out
         import hermes_yaml as yaml
@@ -1281,22 +978,22 @@ class TestSetupPasswordOffer:
         assert cfg["dashboard"]["trusted_proxies"] == ["192.0.2.10/32"]
 
     def test_interactive_ask_skip_leaves_it_unset(self, hermes_home, capsys, monkeypatch):
-        from hermes_cli import dashboard_webauthn
+        from hermes_cli import webapp_passkey
 
         class _FakeTty:
             @staticmethod
             def isatty():
                 return True
 
-        monkeypatch.setattr(dashboard_webauthn.sys, "stdin", _FakeTty())
+        monkeypatch.setattr(webapp_passkey.sys, "stdin", _FakeTty())
         _write_webauthn_config(hermes_home)
-        monkeypatch.setattr(dashboard_webauthn, "_proxy_candidates", lambda port=9119: [])
+        monkeypatch.setattr(webapp_passkey, "_proxy_candidates", lambda port=0: [])
         # password offer declined, then the proxy ask skipped:
         answers = iter(["n", ""])
         monkeypatch.setattr("builtins.input", lambda *a, **k: next(answers))
         args = self._args(rp_id="dash.example.com", rp_name="Dash",
                           origin=["https://dash.example.com"])
-        dashboard_webauthn.cmd_webauthn_setup(args)
+        webapp_passkey.cmd_passkey_setup(args)
         import hermes_yaml as yaml
 
         cfg = yaml.safe_load((hermes_home / "config.yaml").read_text(encoding="utf-8"))

@@ -1679,14 +1679,9 @@ def build_turn_context(
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     # Opt-in plan-first note (todo.eager: suggest) on a session's first task.
-    try:
-        from agent.todo_reminders import eager_plan_note
+    from agent.todo_reminders import eager_plan_note
 
-        _plan_note = eager_plan_note(
-            agent, original_user_message, is_first_turn=(not bool(conversation_history)),
-        )
-    except Exception:
-        _plan_note = None
+    _plan_note = eager_plan_note(agent, original_user_message, is_first_turn=(not bool(conversation_history)))
     if _plan_note and not plugin_block_message:
         plugin_user_context = (
             plugin_user_context + "\n\n" + _plan_note if plugin_user_context else _plan_note

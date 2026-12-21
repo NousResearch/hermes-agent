@@ -28,6 +28,7 @@ from agent.prompt_builder import (
 )
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
+from agent.todo_reminders import todo_available
 from tools.toolsets import _select_tool_names
 from hermes_constants import get_default_hermes_root, get_hermes_home
 from utils import is_truthy_value
@@ -287,15 +288,6 @@ def _profile_name_for_home(home: Path) -> str:
         return "default"
 
 
-def _todo_available(agent: Any) -> bool:
-    try:
-        from agent.todo_reminders import todo_available
-
-        return todo_available(agent)
-    except Exception:
-        return False
-
-
 def _tool_guidance_block(agent: Any) -> Optional[str]:
     """Tool-aware behavioral guidance, injected only when the tools are loaded."""
     names = agent.valid_tool_names
@@ -318,7 +310,7 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
         memory_guidance,
         SESSION_SEARCH_GUIDANCE if "session_search" in names else None,
         SKILLS_GUIDANCE if "skill_manage" in names else None,
-        TODO_GUIDANCE if _todo_available(agent) else None,
+        TODO_GUIDANCE if todo_available(agent) else None,
         _kanban_guidance,
         _cron_guidance(agent),
     ]

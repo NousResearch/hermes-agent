@@ -84,30 +84,25 @@ def open_items(store: Any) -> list[dict[str, str]]:
     """Pending and in-progress items on the agent's todo list, in list order."""
     if store is None:
         return []
-    try:
-        items = store.read()
-    except Exception:
-        return []
-    return [item for item in items if item.get("status") in OPEN_STATUSES]
+    return [item for item in store.read() if item.get("status") in OPEN_STATUSES]
 
 
 def get_activity(agent: Any) -> TodoTurnActivity:
     """Return the agent's per-turn counters, creating them on first use."""
     activity = getattr(agent, "_todo_activity", None)
     if not isinstance(activity, TodoTurnActivity):
-        activity = TodoTurnActivity()
-        try:
-            agent._todo_activity = activity
-        except Exception:
-            pass
+        activity = agent._todo_activity = TodoTurnActivity()
     return activity
 
 
 def record_tool_result(agent: Any, tool_name: str, args: Any, result: Any, is_error: bool) -> None:
-    """Tool-executor hook: count one finished tool call for this turn."""
-    if is_todo_tool_name(tool_name) and not is_error:
-        is_error = _todo_result_is_error(result)
-    get_activity(agent).record(tool_name, args if isinstance(args, dict) else None, is_error)
+    """Tool-executor hook: count one finished tool call for this turn. Never raises."""
+    try:
+        if is_todo_tool_name(tool_name) and not is_error:
+            is_error = _todo_result_is_error(result)
+        get_activity(agent).record(tool_name, args if isinstance(args, dict) else None, is_error)
+    except Exception:  # bookkeeping must never fail a tool batch
+        logger.debug("todo activity record failed", exc_info=True)
 
 
 def _todo_result_is_error(result: Any) -> bool:
@@ -128,10 +123,7 @@ def log_turn_summary(agent: Any) -> None:
     """
     activity = get_activity(agent)
     store = getattr(agent, "_todo_store", None)
-    try:
-        has_items = bool(store and store.has_items())
-    except Exception:
-        has_items = False
+    has_items = bool(store and store.has_items())
     if not has_items and activity.todo_calls == 0:
         return
     still_open = len(open_items(store))

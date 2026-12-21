@@ -119,14 +119,11 @@ def todo_available(agent: Any) -> bool:
     names = getattr(agent, "valid_tool_names", None) or ()
     if any(is_todo_tool_name(name) for name in names):
         return True
-    try:
-        from agent.tool_executor import _tool_search_scoped_names
-        from session_rules.recovery import TOOL_CALL_NAME
+    from agent.tool_executor import _tool_search_scoped_names
+    from session_rules.recovery import TOOL_CALL_NAME
 
-        return TOOL_CALL_NAME in names and any(
-            is_todo_tool_name(name) for name in _tool_search_scoped_names(agent))
-    except Exception:
-        return False
+    return TOOL_CALL_NAME in names and any(
+        is_todo_tool_name(name) for name in _tool_search_scoped_names(agent))
 
 
 def get_settings(agent: Any) -> TodoReminderSettings:
@@ -138,12 +135,10 @@ def get_settings(agent: Any) -> TodoReminderSettings:
         from hermes_cli.config import load_config_readonly
 
         settings = TodoReminderSettings.from_config(load_config_readonly().get("todo"))
-    except Exception:
+    except Exception:  # an unreadable config keeps the defaults
+        logger.debug("todo settings: config unreadable, using defaults", exc_info=True)
         settings = TodoReminderSettings()
-    try:
-        agent._todo_reminder_settings = settings
-    except Exception:
-        pass
+    agent._todo_reminder_settings = settings
     return settings
 
 
@@ -261,7 +256,8 @@ def has_pending_wake(task_id: Optional[str]) -> bool:
         from terminal_backends.process_registry import process_registry
 
         sessions = process_registry.list_sessions(task_id=task_id)
-    except Exception:
+    except Exception:  # registry unavailable: assume nothing will wake the agent
+        logger.debug("todo reminder: process registry lookup failed", exc_info=True)
         return False
     for entry in sessions:
         if entry.get("status") != "running":
@@ -379,8 +375,16 @@ def apply_mid_run_nudge_to_tool_results(agent: Any, messages: list, num_tool_msg
     """Append a due nudge to the newest tool result of the batch just run.
 
     Nothing is inserted: role alternation and the cached prefix are kept, and
-    the note rides the result the model reads next (like a /steer).
+    the note rides the result the model reads next (like a /steer). Never
+    raises: a failed nudge must not break the tool batch.
     """
+    try:
+        _apply_mid_run_nudge(agent, messages, num_tool_msgs)
+    except Exception:  # optional guidance; the batch goes on without it
+        logger.debug("todo mid-run nudge failed", exc_info=True)
+
+
+def _apply_mid_run_nudge(agent: Any, messages: list, num_tool_msgs: int) -> None:
     if num_tool_msgs <= 0 or not messages:
         return
     target = None
@@ -397,13 +401,10 @@ def apply_mid_run_nudge_to_tool_results(agent: Any, messages: list, num_tool_msg
     content = target.get("content", "")
     if isinstance(content, str):
         target["content"] = content + nudge
+    elif isinstance(content, list):
+        target["content"] = [*content, {"type": "text", "text": nudge.lstrip()}]
     else:
-        try:
-            blocks = list(content) if content else []
-            blocks.append({"type": "text", "text": nudge.lstrip()})
-            target["content"] = blocks
-        except Exception:
-            target["content"] = f"{content}{nudge}"
+        target["content"] = f"{content or ''}{nudge}"
 
 
 # ---------------------------------------------------------------------------
@@ -430,10 +431,7 @@ def eager_plan_note(agent: Any, user_message: Any, *, is_first_turn: bool) -> Op
     if not todo_available(agent):
         return None
     store = getattr(agent, "_todo_store", None)
-    try:
-        if store is not None and store.has_items():
-            return None
-    except Exception:
+    if store is not None and store.has_items():
         return None
     if not isinstance(user_message, str):
         return None

@@ -255,9 +255,10 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[Pos
     _record_split("wake", plan.wake, 0.0, wake_id)
     try:
         result = run_wake(store, session_id, plan.wake)
-    except BaseException:  # a stopped run (BuiltinStopped) too: the items still need the user
-        queue.set_states([StateChange(i.account, i.item_id, ChangeState.digest, held=Held.wake_failed)
-                          for i in plan.wake])
+    except BaseException:  # a stopped run (BuiltinStopped) too
+        # Back to the digest keeping triage's needs_now verdict and no held reason: the digest reads
+        # that as "its alert failed" and lists it under Needs you (awareness.digest.alert_failed).
+        queue.set_states([StateChange(i.account, i.item_id, ChangeState.digest) for i in plan.wake])
         raise
     _record_split("wake_cost", plan.wake, result.cost_usd, wake_id)
     for proposal in result.proposals:

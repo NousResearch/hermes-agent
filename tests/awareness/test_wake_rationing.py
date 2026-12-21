@@ -246,7 +246,8 @@ def test_a_failed_wake_keeps_its_items_under_needs_you(monkeypatch):
     with pytest.raises(RuntimeError):
         pipeline.run_awareness_tick(now=datetime.now(UTC) + timedelta(hours=1))
     rows = queue.list_in_states(ChangeState.digest)
-    assert [r.held for r in rows] == [Held.wake_failed]
+    # Nothing new is stored (a rolled-back version reads the row as it always did): triage's verdict stays.
+    assert [(r.held, r.verdict) for r in rows] == [(None, queue.Verdict.needs_now)]
     text = render_plain(DigestInput(items=tuple(rows), broken=(), proposals=()))
     assert "Needs you:" in text and "Can wait" not in text and "Daily limit" not in text
 

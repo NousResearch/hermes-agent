@@ -17,7 +17,7 @@ from typing import Mapping, Optional, Sequence
 from awareness.consent import account_labels
 from awareness.notices import WatcherIncident
 from awareness.people import Person, people
-from awareness.queue import Held, QueuedChange
+from awareness.queue import Held, QueuedChange, Verdict
 from awareness.rationing import daily_limit_line
 from awareness.senders import show_sender
 
@@ -29,7 +29,7 @@ AUX_TASK = "awareness"
 
 _SYSTEM = """You write Hermes's once-a-day digest of what changed in the user's watched accounts.
 Write a short plain message with up to three sections, skipping empty ones:
-"Needs you" (items the daily limit held back, and held "wake_failed": their alert failed), "Can wait" (everything else, grouped, one line
+"Needs you" (items the daily limit held back, and held "alert_failed": their alert failed), "Can wait" (everything else, grouped, one line
 each) and "Could not check" (broken watchers, and items left unsorted: say "not sorted (triage limit)" for held
 "triage_limit", "not sorted" for the rest). Show each sender exactly as "from" gives it, and repeat any
 warning word for word; never merge items or say "same sender as above". If held_by_cap is
@@ -62,6 +62,13 @@ _UNSORTED = {Held.triage_unavailable: "triage was unavailable", Held.triage_limi
 _MAX_LINES = 40
 
 
+def alert_failed(item: QueuedChange) -> bool:
+    """Triage said it needs the user now, yet it is in the digest with no held reason: the wake about it
+    failed or was stopped (``awareness.pipeline._ration_and_wake``). Derived, never stored, so a row
+    written this way reads the same in any version."""
+    return item.verdict is Verdict.needs_now and item.held is None
+
+
 def _unsorted_label(held: Optional[Held]) -> str:
     return _UNSORTED.get(held, "") if held is not None else ""
 _MAX_FACTS = 120
@@ -86,9 +93,9 @@ def _line(item: QueuedChange, labels: Mapping[str, str], known: Sequence[Person]
 def render_plain(data: DigestInput) -> str:
     """The digest without a model: the fallback, and the facts the aux call is given."""
     needs = [i for i in data.items if i.held is Held.cap]
-    failed = [i for i in data.items if i.held is Held.wake_failed]  # needed the user; the alert failed
+    failed = [i for i in data.items if alert_failed(i)]  # needed the user; the alert failed
     unsorted = [i for i in data.items if _unsorted_label(i.held)]
-    rest = [i for i in data.items if i.held in (None, Held.muted)]  # muted: never interrupts, still listed
+    rest = [i for i in data.items if i.held in (None, Held.muted) and not alert_failed(i)]  # muted: never interrupts, still listed
     labels, known = account_labels(), people()
     parts: list[str] = ["Your awareness digest."]
     if needs or failed:
@@ -112,7 +119,7 @@ def render_plain(data: DigestInput) -> str:
 
 
 def _urgency(item: QueuedChange) -> int:
-    return 0 if item.held in (Held.cap, Held.wake_failed) else 1 if _unsorted_label(item.held) else 2
+    return 0 if item.held is Held.cap or alert_failed(item) else 1 if _unsorted_label(item.held) else 2
 
 
 def _facts(data: DigestInput) -> str:
@@ -123,7 +130,7 @@ def _facts(data: DigestInput) -> str:
     return json.dumps({
         "held_by_cap": data.held_by_cap,
         "items": [{"account": labels.get(i.account, i.account), "kind": i.kind, "from": _who(i, known), "title": i.title,
-                   "why": i.reason, "held": i.held.value if i.held else None} for i in ordered[:_MAX_FACTS]],
+                   "why": i.reason, "held": "alert_failed" if alert_failed(i) else i.held.value if i.held else None} for i in ordered[:_MAX_FACTS]],
         "items_not_listed": max(0, len(data.items) - _MAX_FACTS),
         "broken_watchers": [{"account": labels.get(b.account, b.account), "error": b.error} for b in data.broken],
         "proposed_jobs": list(data.proposals),

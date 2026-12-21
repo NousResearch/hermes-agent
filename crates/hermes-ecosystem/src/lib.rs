@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod evals;
+pub mod importer;
 pub mod kanban;
 pub mod oauth;
 pub mod plugins;
@@ -18,6 +19,10 @@ pub mod updater;
 pub mod worktree;
 
 pub use evals::{BatchRunner, EvalCase, EvalReport, EvalResult, EvalRunner};
+pub use importer::{
+    HomeImporter, ImportApplyReport, ImportArtifactKind, ImportDisposition, ImportItem,
+    ImportOptions, ImportPlan, ImportSource,
+};
 pub use kanban::{
     KanbanBoard, KanbanCard, KanbanCardPatch, KanbanColumn, KanbanPriority, KanbanStore, KanbanTool,
 };

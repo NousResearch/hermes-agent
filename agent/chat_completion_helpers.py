@@ -38,6 +38,7 @@ from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLif
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
+from agent.reasoning_params import is_reasoning_disabled
 from agent.turn_context import substitute_api_content
 from agent.wire_projection import project_tool_calls
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
@@ -51,8 +52,7 @@ from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
     normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
-from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
-    separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
+from agent.reasoning_summaries import (collect_streamed_reasoning, redact_reasoning_fields)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
@@ -2595,48 +2595,6 @@ class _BedrockStream:
         return _with_stream_emitters(self.agent, self._poll)
 
 
-def is_reasoning_disabled(api_kwargs: dict[str, Any] | None = None, agent: Any = None) -> bool:
-    """Return True when the request or agent explicitly disabled reasoning (e.g. effort == 'none')."""
-    if isinstance(api_kwargs, dict):
-        effort = api_kwargs.get("reasoning_effort")
-        if isinstance(effort, str) and effort.strip():
-            return effort.strip().lower() == "none"
-        extra_body = api_kwargs.get("extra_body")
-        if isinstance(extra_body, dict):
-            if extra_body.get("enable_thinking") is False:
-                return True
-            reasoning = extra_body.get("reasoning")
-            if isinstance(reasoning, dict):
-                if reasoning.get("enabled") is False:
-                    return True
-                r_effort = reasoning.get("effort")
-                if isinstance(r_effort, str) and r_effort.strip():
-                    return r_effort.strip().lower() == "none"
-                if reasoning.get("enabled") is True:
-                    return False
-            thinking = extra_body.get("thinking")
-            if isinstance(thinking, dict):
-                t_type = str(thinking.get("type") or "").strip().lower()
-                if t_type == "disabled":
-                    return True
-                if t_type == "enabled":
-                    return False
-    if agent is None or getattr(agent, "_reasoning_disable_rejected", False):
-        return False
-    agent_dict = getattr(agent, "__dict__", None)
-    if isinstance(agent_dict, dict) and "_wire_reasoning_config" in agent_dict:
-        rc = agent_dict["_wire_reasoning_config"]
-    else:
-        rc = getattr(agent, "reasoning_config", None)
-    if isinstance(rc, dict):
-        if rc.get("enabled") is False:
-            return True
-        c_effort = rc.get("effort")
-        if isinstance(c_effort, str) and c_effort.strip().lower() == "none":
-            return True
-    return False
-
-
 class _StreamingCall(StreamingWaitMonitor):
     """One streaming request on the chat_completions / anthropic_messages wire.
     State shared between the request worker and the poll-loop monitor (heartbeat,
@@ -3057,42 +3015,9 @@ class _StreamingCall(StreamingWaitMonitor):
                 reasoning_text = delta.model_extra.get("reasoning_content") or delta.model_extra.get("reasoning")
             # Text (list-of-blocks flattened once); Vertex/Google thought-flagged content joins the reasoning.
             delta_content, reasoning_text = route_google_thought(delta, getattr(delta, "content", None), reasoning_text)
-            if reasoning_disabled:
-                reasoning_text = None
-                rd_delta = None
-                detail_text = ""
-            else:
-                # A profile-declared text carrier doubles as the readable reasoning.
-                reasoning_text = carriers.feed(delta, reasoning_text)
-                if reasoning_text:
-                    # Summary-part models omit the separator between markdown blocks; re-insert it.
-                    reasoning_text = separate_glued_reasoning_blocks(
-                        reasoning_parts[-1] if reasoning_parts else "", reasoning_text)
-                    reasoning_parts.append(reasoning_text)
-                # Structured reasoning_details deltas carry the provider's replay data; the
-                # non-streaming path already keeps them, so dropping them here lost
-                # reasoning continuity on nearly every turn. Pydantic parks unknown fields
-                # in ``model_extra``.
-                rd_delta = getattr(delta, "reasoning_details", None)
-                if rd_delta is None and isinstance(getattr(delta, "model_extra", None), dict):
-                    rd_delta = delta.model_extra.get("reasoning_details")
-                detail_text_parts = []
-                for rd in rd_delta if isinstance(rd_delta, (list, tuple)) else ():
-                    detail_text_parts.append(streamed_reasoning_detail_text(rd))
-                    append_streamed_reasoning_detail(reasoning_details, rd)
-                # Details may carry the full text while ordinary reasoning is only
-                # a sparse fragment or a mirror. Deliver one representation per
-                # chunk, without rewriting either persisted/replayed field.
-                # Summary-part boundaries need the same repair the plain path applies:
-                # de-glue against the detail display's own accumulator (not
-                # ``reasoning_parts`` — with mirrored fields that would insert a
-                # spurious break on the first chunk), so the live box and the
-                # persisted ``reasoning_content`` agree.
-                detail_text = "".join(detail_text_parts)
-                if detail_text:
-                    detail_text = separate_glued_reasoning_blocks(
-                        detail_display_parts[-1] if detail_display_parts else "", detail_text)
-                    detail_display_parts.append(detail_text)
+            reasoning_text, detail_text = collect_streamed_reasoning(
+                delta, carriers, reasoning_text, reasoning_parts, reasoning_details,
+                detail_display_parts, suppressed=reasoning_disabled)
             display_reasoning = detail_text or reasoning_text
             if display_reasoning:
                 self._emit_reasoning(display_reasoning)

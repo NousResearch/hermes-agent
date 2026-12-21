@@ -818,6 +818,10 @@ class GatewayBusySessionMixin:
         text = label_shared_sender(
             source, text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
             thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
+        # Same reply pointer as a turn-opening message, outside the label: a mid-turn reply must
+        # still say *which* earlier message it answers (#101866).
+        from gateway.inbound_reply_context import prepend_reply_pointer
+        text = prepend_reply_pointer(event, source, text)
         origin = {
             "platform": source.platform.value,
             **{key: getattr(source, key) for key in (
@@ -1506,6 +1510,9 @@ class GatewayBusySessionMixin:
                 raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
                 channel_context=event.channel_context, edit_revision=event.edit_revision,
+                reply_to_message_id=event.reply_to_message_id, reply_to_text=event.reply_to_text,
+                reply_to_author_id=event.reply_to_author_id, reply_to_author_name=event.reply_to_author_name,
+                reply_to_is_own_message=event.reply_to_is_own_message,
             ), adapter, reply):
                 return None  # its commit sends the reply
             return reply

@@ -6,6 +6,8 @@
      badge tile. The notice card itself takes the 10px sheet-card step. */
   --portal-radius-tray-count: 6px;
   --portal-radius-tray-badge: 8px;
+  /* The mobile app card's QR tile: the tray's one white square. */
+  --portal-radius-tray-qr: 8px;
   /* Chips, counts, segments, tags (877:4186). */
   --portal-radius-chip: 2px;
   /* Buttons, inputs, selects, checkboxes, keycaps, chrome buttons, page-panel rows (1036:7409). */

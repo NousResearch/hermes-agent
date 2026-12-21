@@ -148,6 +148,10 @@ class MCPServerTask:
         # Status/URL/body of the last HTTP rejection the Streamable HTTP client saw; names the real
         # cause when the SDK reports only ``Server returned an error response``.
         self._http_rejection: dict = {}
+        # The 429 that failed the last connect attempt (a copy of ``_http_rejection``), kept until a connect
+        # succeeds or fails for another reason. Every Retry-After wait reads this, never ``_http_rejection``,
+        # which also records 429s a live session's tool calls get.
+        self._rate_limit: Optional[dict] = None
         self._was_parked: bool = False
         self._park_reason: Optional[str] = None
         self._last_park_line: Optional[str] = None
@@ -825,6 +829,8 @@ class MCPServerTask:
 
     async def _on_transport_error(self, exc: Exception, budget: _RetryBudget) -> bool:
         self._connect_failure_seq += 1
+        if not any(isinstance(node, _errors.McpRateLimitedError) for node in _errors._iter_exception_nodes(exc)):
+            self._rate_limit = None  # this attempt failed for another reason: no Retry-After to honour
         root = _errors._unwrap_exception_group(exc)
         failure_class = _errors._classify_mcp_failure(root)
         if self._is_recycled_stdio():
@@ -1125,6 +1131,7 @@ class MCPServerTask:
         self._reconnect_event.clear()
         self._ready.set()
         self._ever_connected = True
+        self._rate_limit = None
         _models._reset_server_error(self.name)
         self._session_proven = False
         events_task = _events.start_refresh_task(self)
@@ -1244,20 +1251,25 @@ class MCPServerTask:
         return self._http_rejection.get("status") == 429
 
     def _rate_limit_wait(self) -> Optional[float]:
-        """Seconds left on the last 429's ``Retry-After``, capped at the parked self-probe interval (the one
-        cap every wait, error and connect cooldown share); None when no rate limit named a wait."""
-        retry_at = self._http_rejection.get("retry_at") if self._rate_limited() else None
-        if retry_at is None:
+        """Seconds left on the ``Retry-After`` of the 429 that failed the last connect (the recorder already
+        capped it at the parked self-probe interval); None when no connect was rate limited with a wait."""
+        retry_at = (self._rate_limit or {}).get("retry_at")
+        return None if retry_at is None else max(0.0, retry_at - time.monotonic())
+
+    def _rate_limit_error(self) -> Optional[_errors.McpRateLimitedError]:
+        """The rate-limit error for the last failed connect, with what is left of its wait."""
+        if self._rate_limit is None:
             return None
-        return min(max(0.0, retry_at - time.monotonic()), _models._PARKED_RETRY_INTERVAL)
+        return _errors._rate_limited_error(self.name, self._rate_limit, self._rate_limit_wait())
 
     def _rate_limit_failure(self, handshake_before) -> Optional[Exception]:
         """The connect error for a 429 that failed this attempt: during the first connect any 429 (the
         handshake or the initial ``tools/list``); on a live session only a failed re-handshake, so an old
-        429 on a tool call cannot relabel a later network drop."""
+        429 on a tool call cannot relabel a later network drop. Latches it for the reconnect waits."""
         if not self._rate_limited() or (self._ever_connected and self.initialize_result is not handshake_before):
             return None
-        return _errors._rate_limited_error(self.name, self._http_rejection, self._rate_limit_wait())
+        self._rate_limit = dict(self._http_rejection)
+        return self._rate_limit_error()
 
     def _credentials_rejection(self, handshake_before) -> Optional[McpCredentialsRejectedError]:
         if not self._credentials_rejection_recorded() or self.initialize_result is not handshake_before:

@@ -229,7 +229,8 @@ def _make_http_rejection_recorder(sink: dict):
     MCP-Protocol-Version"}``) never reach the exception, so this is the only place they can be
     observed. SSE bodies are never read (a stream would block the hook). A 429 also stores ``retry_at``,
     the monotonic deadline its ``Retry-After`` header names (None when absent), so the reconnect loop
-    waits the server out instead of hammering a rate-limited host.
+    waits the server out instead of hammering a rate-limited host. The deadline is clamped here, once, to
+    the parked self-probe interval: every later wait, error and cooldown reads what is left of it.
 
     Every response to a ``tools/call`` POST also lands in the sending handler's :data:`_TOOL_CALL_STATUSES`
     under the request's JSON-RPC id: a folded 401 is the only sign that call needs sign-in. The last leg
@@ -251,6 +252,8 @@ def _make_http_rejection_recorder(sink: dict):
                 body = ""
         from agent.redact import redact_sensitive_text
         retry_after = parse_retry_after_seconds(response.headers) if response.status_code == 429 else None
+        if retry_after is not None:
+            retry_after = min(retry_after, _models._PARKED_RETRY_INTERVAL)
         sink.update(status=response.status_code, method=response.request.method,
                     url=_shown_url(str(response.request.url)),
                     body=redact_sensitive_text(body[:_HTTP_REJECTION_BODY_CHARS], redact_url_credentials=True),
@@ -290,11 +293,12 @@ def _credentials_rejected_error(server_name: str, rejection: dict) -> Optional[M
 
 def _rate_limited_error(server_name: str, rejection: dict, wait: Optional[float]) -> McpRateLimitedError:
     """The error for a 429 the recorder saw on a connect; ``wait`` is what is left of its ``Retry-After``
-    (capped), i.e. how long Hermes holds off before asking that server again."""
+    (already capped), i.e. how long Hermes holds off before asking that server again."""
     method, url, body = rejection["method"], rejection["url"], rejection["body"]
     return McpRateLimitedError(
         f"MCP server '{server_name}': rate limited (HTTP 429 from {method} {url}{': ' + body if body else ''})"
-        + (f"; retrying in {wait:.0f}s as its Retry-After asks" if wait is not None else ""), retry_after=wait)
+        + (f"; retrying in {wait:.0f}s as its Retry-After asks" if wait is not None and wait >= 0.5 else ""),
+        retry_after=wait)
 
 
 def _unwrap_exception_group(exc: BaseException) -> BaseException:

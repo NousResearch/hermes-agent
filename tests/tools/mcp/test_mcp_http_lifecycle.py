@@ -158,6 +158,33 @@ def test_http_429_connect_waits_out_retry_after_on_the_same_transport() -> None:
         assert not [m for m, _rpc, t in srv.faults.requests_seen if m == "GET" and first < t < second]
 
 
+@pytest.mark.parametrize(("protocol", "retry_after", "rpc"), [("auto", None, "server/discover"), ("legacy", "2", "initialize")])
+def test_http_429_without_retry_after_or_on_legacy_repeats_the_same_handshake(protocol, retry_after, rpc) -> None:
+    """No Retry-After: the normal backoff, still no legacy or SSE fallback. Legacy ``initialize``: same wait."""
+    with RunningFakeHttpMcpServer() as srv:
+        srv.faults.rate_limit_connects, srv.faults.rate_limit_retry_after = 1, retry_after
+        config = {"url": srv.url, "trust": "full"} | ({"protocol": protocol} if protocol != "auto" else {})
+        assert register_mcp_servers({"throttled": config})
+        handshakes = [(r, t) for m, r, t in srv.faults.requests_seen if r in ("server/discover", "initialize")]
+        assert [r for r, _t in handshakes[:2]] == [rpc, rpc]
+        (_, first), (_, second) = handshakes[:2]
+        assert not [m for m, _rpc, t in srv.faults.requests_seen if m == "GET" and first < t < second]
+        if retry_after is not None:
+            assert second - first >= 1.5
+
+
+def test_http_429_retry_cut_short_by_the_connect_timeout_reports_the_rate_limit() -> None:
+    """The Retry-After fits the connect timeout, the retry does not finish: the status names the 429."""
+    with RunningFakeHttpMcpServer() as srv:
+        srv.faults.rate_limit_connects, srv.faults.rate_limit_retry_after = 1, "1"
+        srv.faults.rate_limit_then_delay = 3.0
+        assert not register_mcp_servers({"throttled": {"url": srv.url, "trust": "full", "connect_timeout": 2}})
+        store = get_runtime_store()
+        with store.lock:
+            errors = {k[1] if isinstance(k, tuple) else k: v for k, v in store.connect_errors.items()}
+        assert "rate limited (HTTP 429" in errors["throttled"]
+
+
 def test_http_429_retry_after_past_connect_timeout_fails_fast_and_holds_discovery() -> None:
     with RunningFakeHttpMcpServer() as srv:
         srv.faults.rate_limit_connects, srv.faults.rate_limit_retry_after = 5, "600"
@@ -201,13 +228,38 @@ def test_reconnect_signal_during_a_short_backoff_still_waits_out_retry_after() -
 
     async def run() -> float:
         server = MCPServerTask("throttled")
-        server._http_rejection = {"status": 429, "retry_at": time.monotonic() + 2.0}
+        server._rate_limit = {"status": 429, "retry_at": time.monotonic() + 2.0}
         asyncio.get_running_loop().call_later(0.2, server._reconnect_event.set)
         started = time.monotonic()
         await server._backoff_sleep(_RetryBudget(backoff=30.0))
         return time.monotonic() - started
 
     assert asyncio.run(run()) >= 1.9
+
+
+def test_live_session_429_does_not_hold_a_later_reconnect_and_retry_after_is_capped_once() -> None:
+    """A 429 a live tool call got is not a connect rate limit: a later network drop backs off normally.
+    The recorder caps Retry-After once, so no wait built on it can exceed the five-minute cap."""
+    import asyncio
+
+    import httpx
+
+    from tools.mcp.connection import MCPServerTask, _RetryBudget
+    from tools.mcp.errors import _make_http_rejection_recorder
+
+    async def run() -> tuple[float, float]:
+        server = MCPServerTask("throttled")
+        server._ever_connected = True
+        request = httpx.Request("POST", "http://127.0.0.1/mcp")
+        await _make_http_rejection_recorder(server._http_rejection)(
+            httpx.Response(429, headers={"retry-after": "600"}, request=request))
+        started = time.monotonic()  # the session then drops on a network error: plain backoff, no 429 wait
+        await server._backoff_sleep(_RetryBudget(backoff=0.1))
+        return time.monotonic() - started, server._http_rejection["retry_at"] - time.monotonic()
+
+    elapsed, recorded_wait = asyncio.run(run())
+    assert elapsed < 2.0
+    assert 299 < recorded_wait <= 300
 
 
 def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> None:

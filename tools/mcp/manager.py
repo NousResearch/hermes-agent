@@ -363,15 +363,28 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
     try:
         server = await asyncio.wait_for(_connect_server(name, config),
                                         timeout=config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT))
-    except BaseException:
+    except BaseException as exc:
         server = claimed[0] if claimed else None
+        # The connect timeout cut short a retry made after a 429: report the rate limit, not the timeout.
+        # (That timeout can surface as a CancelledError no outer cancel asked for; a real cancel propagates.)
+        current = asyncio.current_task()
+        timed_out = isinstance(exc, TimeoutError) or (
+            isinstance(exc, asyncio.CancelledError) and not getattr(current, "cancelling", lambda: 1)())
+        rate_limited = server._rate_limit_error() if server is not None and timed_out else None
         task = server._task if server is not None else None
         task_cancelling = task.cancelling() if task is not None and hasattr(task, "cancelling") else 0
         if (server is not None and server._error is not None and task is not None
                 and not task.done() and not task_cancelling):
             _adopt_server(name, server)
         elif server is not None:
-            await server.shutdown()
+            try:
+                await server.shutdown()
+            except asyncio.CancelledError:
+                # Tearing down the timed-out connect re-raises its cancel; nothing cancelled this task.
+                if rate_limited is None or getattr(current, "cancelling", lambda: 1)():
+                    raise
+        if rate_limited is not None:
+            raise rate_limited from exc
         raise
     finally:
         _models._connect_server_claim.reset(claim_token)

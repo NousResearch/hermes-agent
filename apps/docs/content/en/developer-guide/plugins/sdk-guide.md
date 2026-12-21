@@ -6,7 +6,7 @@ description: Build a tool and a reply hook, prepare plugin.yaml, and migrate a r
 
 # Write a Python plugin
 
-The Python SDK ships with Hermes Agent. Use the checkout or installation that will run your plugin. `hermes plugins manifest --help` tells you whether that version includes the author command. The [SDK reference](./sdk/index.md) describes the API in this version of Agent. The [Desktop SDK](../desktop-plugin-sdk.md) is a separate JavaScript API.
+The Python SDK ships with Hermes Agent. Use the checkout or installation that will run your plugin. `hermes plugins manifest --help` tells you whether that version includes the author command. The [SDK reference](./sdk/index.md) describes the API in this version of Hermes Agent. The [Desktop SDK](../desktop-plugin-sdk.md) is a separate JavaScript API.
 
 Use `hermes_sdk.API_VERSION` (`"0.1.0-beta"`) to check the Python plugin API. It is independent of the Hermes release and your plugin's version.
 
@@ -50,7 +50,15 @@ def append_note(ctx: HookContext, event: ModelOutput) -> str | None:
     return None
 ```
 
-If `attach_note` receives `draft` and the assistant replies `Ready`, the user sees `Ready (draft)`. The next reply is unchanged. `hold_stream=True` delays delivery until the transform finishes. If an SDK hook requests the hold, each transform sees the previous edit. When only legacy hooks request it, every hook sees the original reply and the first nonempty rewrite wins. Hermes withholds a held reply if an SDK transform fails, or if a legacy transform fails and no hook supplies a rewrite. An output hook is not a delivery receipt. This example stores one note per session in memory and loses pending notes on reload.
+If `attach_note` receives `draft` and the assistant replies `Ready`, the user sees `Ready (draft)`. The next reply is unchanged.
+
+`hold_stream=True` delays delivery until the transform finishes:
+
+- If an SDK hook requests the hold, each transform sees the previous edit.
+- When only legacy hooks request it, every hook sees the original reply and the first nonempty rewrite wins.
+- Hermes withholds a held reply if an SDK transform fails, or if a legacy transform fails and no hook supplies a rewrite.
+
+An output hook is not a delivery receipt. This example stores one note per session in memory and loses pending notes on reload.
 
 ## Prepare and check the package
 
@@ -72,11 +80,22 @@ Install the directory using the [plugin installation guide](./index.md). Ask Her
 
 - Use `@plugin.tool(available=check)` to leave a tool out of the model's list until a local check succeeds. `check()` takes no arguments. A predicate declared as `check(services)` receives the plugin's services, so it can read `services.secrets.get(name)` or settings. Keep the login command registered. Availability is not authorization.
 - Return `ToolError("message", {"reason": "quota"})` for an expected failure. The model receives `{"error": "message", "reason": "quota"}`. Any other value except a string is sent as JSON.
-- For structured inputs, subclass `ToolParams` and use one instance as the tool's only model input. Pydantic field aliases become public parameter names. Declare defaults on the fields. By default, Hermes rejects unknown keys, wrong primitive types and nonfinite numbers. If an existing tool ignored extra keys, `class Inputs(ToolParams, extra="ignore")` preserves that behavior. `ctx` is always reserved. Hermes refuses invalid arguments before the tool runs and returns `{"error": ..., "error_type": "invalid_arguments"}`. The error names each field, its constraint, the received value and the field's `description`. A `field_validator` that raises `ValueError("...")` supplies its own message. Pydantic publishes a plain `default` in the schema; `default_factory` keeps it out.
+- For structured inputs, subclass `ToolParams` and use one instance as the tool's only model input.
+  - Pydantic field aliases become public parameter names, and `ctx` is always reserved. Declare defaults on the fields; a plain `default` appears in the schema, while `default_factory` keeps it out.
+  - By default, Hermes rejects unknown keys, wrong primitive types and nonfinite numbers. If an existing tool ignored extra keys, `class Inputs(ToolParams, extra="ignore")` preserves that behavior.
+  - Typed tool parameters reject `bytes`, `bytearray` and `memoryview` (including nested models, dataclasses, `TypedDict` and `TypeAliasType`); pass a base64-encoded `str` instead.
+  - Hermes refuses invalid arguments before the tool runs and returns `{"error": ..., "error_type": "invalid_arguments"}`, naming each field, its constraint, the received value and the field's `description`. A `field_validator` that raises `ValueError("...")` supplies its own message.
 - Keep an existing toolset name with `@plugin.tool(toolset="warehouse")` so saved selections still work. Without it, the toolset defaults to the plugin ID. `emoji` sets a display icon. `requires_env=("PACKING_ZONE",)` lists configuration names and does not grant access to secrets.
 - `plugin.include(group)` copies declarations in order. Import and include each group explicitly. Use ordinary Python objects, bound methods or closures to share dependencies. Only the root plugin can declare setup.
-- In `@plugin.setup`, call `ctx.on_cleanup(client.close)` immediately after acquiring a resource. Hermes also accepts a returned cleanup function. Use `ctx.services.settings`, `ctx.services.secrets.get(name)` for declared names, `ctx.services.redaction`, `ctx.services.llm`, `ctx.services.data_dir` and `ctx.services.media_dir("audio")`. Files in a media directory reach the user when a reply includes `MEDIA:<path>`. A setup context has no chat. A tool or hook can read `ctx.session.cwd` and `ctx.session.surface`. `ctx.task_id` on a `ToolCall` identifies the current task within a chat. It is `None` when no task was assigned. Use `services.llm.complete(messages, task="label_vision", purpose="read_label", temperature=0.25, timeout=30)` to route through a task declared with `plugin.auxiliary_task`.
-- `@plugin.command("voice-login")` receives `(ctx, raw_args)`. `@plugin.cli_command("voice-info", arguments=(CliArgument("user"),))` receives `(ctx, args)` with only declared values. Arguments can declare `kind=float`, `choices`, a `default`, `optional=True` for a positional and `repeat=True` for an option; repeated values arrive as a tuple. Return `CliResult(text, status)` to exit with a nonzero status. `plugin.skill("listen", "guide/SKILL.md")` publishes a package-relative file as `reply-note:listen`. RPC methods registered with `@plugin.rpc("voice.name")` are served as `plugin.reply-note.voice.name`.
+- In `@plugin.setup`, call `ctx.on_cleanup(client.close)` immediately after acquiring a resource (or return a cleanup function).
+  - Use `ctx.services.settings`, `ctx.services.secrets.get(name)` for declared names, `ctx.services.redaction`, `ctx.services.llm`, `ctx.services.data_dir` and `ctx.services.media_dir("audio")`. Files in a media directory reach the user when a reply includes `MEDIA:<path>`.
+  - A setup context has no chat. A tool or hook can read `ctx.session.cwd` and `ctx.session.surface`. `ctx.task_id` on a `ToolCall` identifies the current task within a chat (`None` when unassigned).
+  - Use `services.llm.complete(messages, task="label_vision", purpose="read_label", temperature=0.25, timeout=30)` to route through a task declared with `plugin.auxiliary_task`.
+- Register commands, skills and RPC methods on `plugin`:
+  - `@plugin.command("voice-login")` receives `(ctx, raw_args)`.
+  - `@plugin.cli_command("voice-info", arguments=(CliArgument("user"),))` receives `(ctx, args)` with only declared values. Arguments can declare `kind=float`, `choices`, a `default`, `optional=True` for a positional and `repeat=True` for an option (arriving as a tuple). Return `CliResult(text, status)` to exit with a nonzero status.
+  - `plugin.skill("listen", "guide/SKILL.md")` publishes a package-relative file as `reply-note:listen`.
+  - `@plugin.rpc("voice.name")` serves an RPC method as `plugin.reply-note.voice.name`.
 
 For model calls, Hermes repairs string-encoded integers and arrays when the schema
 requires those types. Strict field validation still runs. An optional argument editor
@@ -109,6 +128,7 @@ describes the parent process even when your code runs in a plugin host.
 | Schedule work | `services.cron.create(schedule, prompt)` | Only this plugin's jobs can be listed, edited, paused, resumed or removed. A scheduler failure can leave a saved job. Check the list before retrying. |
 | Choose a backend | `services.models` and `services.backends` | Use `update_config` for a backend you registered. Do not edit the profile file. |
 | Fetch data | `services.http.request` | The host checks destinations and applies declared authentication. |
+| Store plugin state | `services.state` ([`StateService`](./sdk/services.md#state-service)) | JSON key-value store separate from `data_dir` files. |
 
 Use `services.skills()` for installed skill folders and `services.host_settings.get(key)` for
 `display.language` or `terminal.backend`. `services.secrets.set` accepts only required names
@@ -203,7 +223,7 @@ Use `services.version` for the release in `hermes-cli/<version>`. Import `ApiEnd
 or `ExternalProcess` from `hermes_sdk.models`. A custom process client, including one
 that manages pooled CLI logins, requires `plugins.isolation: in_process`. Read
 `services.data_dir` inside each provider call so a profile switch selects the
-right directory. Native plugins keep existing `plugin-data/<id>` directories.
+right directory. Managed plugin state keeps its existing hashed `plugin-data/agent-plugin-<slug>-<hash>` directory (or `plugin-data/<data_namespace>` when a portable `agent-plugin-*` `data_namespace` is set), while SDK `services.data_dir` uses the dedicated `sdk_data_dir` (`plugin-data/<id>` for canonical native package IDs).
 Read `services.secrets.get(name)` inside the method, not while constructing the
 profile. Declare the name in `requires_env` or `optional_env`. The extraction
 process does not receive credentials. Never include secret values in profile fields.
@@ -230,7 +250,7 @@ process handles and requires `in_process`.
 `BrowserPageBackend` requires `in_process` and a bundled, verified or official
 plugin. Its `evaluate` method returns a `PageValue`.
 
-## Outside the v1 SDK
+## Outside the current SDK
 
 - **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback.
 - **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
@@ -265,7 +285,7 @@ Call `echo` and `wait` on the handler thread. The first Ctrl-C wakes `wait` for 
 
 Declare `oauth:` in `plugin.yaml` and list its client ID setting under `optional_env`. Keep the login command available when signed out. Use `ctx.services.oauth.sign_in("reader")` from an interactive CLI and `ctx.services.oauth.status("reader").signed_in` to check readiness. `sign_out("reader")` clears this profile's grant.
 
-Call `ctx.services.oauth.request("reader", "GET", "https://api.example.com/me")` for a declared HTTPS host. The host adds authorization, never follows redirects, refreshes under a lock and retries a rejected grant once. A revoked grant requires a new sign-in. Catch `OAuthError` and check `reason`; do not log response bodies.
+Call `ctx.services.oauth.request("reader", "GET", "https://api.example.com/me")` for a declared HTTPS host. The host adds authorization, never follows redirects, refreshes under a lock and retries a rejected grant once. A revoked grant requires a new sign-in. Catch `OAuthError` and check `reason`; do not log response bodies. Plain (non-OAuth) `services.http.request` fetches cap response bodies at `10 MiB` (raising `HttpError(..., "refused")`; signed/OAuth provider requests are not currently covered by this cap).
 
 The default store belongs to the plugin. For a migration from a profile's flat OAuth record, `store: provider` requires the client ID in the manifest to be the plugin's own name, not a built-in provider. A record without a fingerprint requires matching client ID, issuer and API origins. If they cannot be verified, ask the user to sign in again.
 
@@ -273,15 +293,33 @@ The default store belongs to the plugin. For a migration from a profile's flat O
 
 Pass a provider class or factory to `plugin.speech(Voice)`. It receives the activation’s `Services` and returns a `TTSProvider` or `TranscriptionProvider`. Use `plugin.provider(instance)` for a provider that needs no services.
 
-Before opening a file, pass its absolute path to `services.policy.check_read(path)` or `check_write(path)`. A refusal returns a message. `None` means the host did not deny that path; required approvals still apply.
-
 ## Check host policy
 
 `ctx.services.policy` asks the host that owns this profile. `version()` returns the base release. `is_managed("tts.provider")` checks whether writing that key would affect an operator pin, even if the effective value equals the default.
 
+Before opening a file, pass its absolute path to `services.policy.check_read(path)` or `check_write(path)`. A refusal returns a message. `None` means the host did not deny that path; required approvals still apply.
+
 For a local browser, call `check_navigation(url)` before navigation. On refusal, stop and return the decision's `error`. Otherwise use its normalized `url`. The check covers known secret patterns, metadata endpoints and the profile's website blocklist. It does not grant permission to fetch a URL from a server or authorize the next redirect.
 
 `cache_path(path)` translates a saved cache path for the active terminal backend. `ctx.services.redaction.redact_registered(text)` masks exact values registered for this profile. Use `ctx.services.redaction.redact(text)` for general output redaction.
+
+## Test a plugin offline
+
+Use `TestHost` and `FakeServices` to exercise tools, hooks and commands in memory without touching your home directory or the network (see the [testing reference](./sdk/testing.md)).
+
+```python
+from hermes_sdk import Plugin, ToolCall
+from hermes_sdk.testing import FakeServices, TestHost
+
+plugin = Plugin()
+
+@plugin.tool
+def greet(ctx: ToolCall, name: str) -> str:
+    return f"{ctx.services.settings.get('prefix', 'hi')} {name}"
+
+with TestHost(plugin, services=FakeServices(settings={"prefix": "hello"})) as host:
+    assert host.call_tool("greet", {"name": "world"}) == "hello world"
+```
 
 ## Migrate a native plugin
 
@@ -300,6 +338,6 @@ Move related callbacks together. A separate `register(ctx)` still takes preceden
 +    return event.response_text + " (draft)"
 ```
 
-With SDK subscribers, output edits feed the next transform. An all-native list keeps its existing reduction rules. Use `turn.end` for per-turn cleanup, including interrupted turns, and `session.close` to release a whole conversation. Test both orders when two plugins edit a reply, then check the next turn for repeated output.
+With SDK subscribers, output edits feed the next transform (pass `hold_stream=True` to `@plugin.on(model.output, hold_stream=True)` when a `model.output` hook needs to rewrite the reply shown to the user). An all-native list keeps its existing reduction rules. Use `turn.end` for per-turn cleanup, including interrupted turns, and `session.close` to release a whole conversation. Test both orders when two plugins edit a reply, then check the next turn for repeated output.
 
 Keep your plugin ID and storage layout. Regenerate the manifest locally and compare real results before and after the change. New applicable Python [catalog submissions](./catalog-submission.md) must use the public SDK. Existing installations still load. No removal is scheduled. The [deprecation policy](./index.md#deprecation-policy) requires migration guidance and coverage through at least two subsequent minor releases. Allow at least one full calendar month after notice as well.

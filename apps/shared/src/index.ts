@@ -145,6 +145,7 @@ export { pluginSocketPathFor, pluginWsPath } from './plugin-ws-path'
 export { PORTAL_SHELL_RELEASE_ENABLED } from './portal-shell-flag'
 export {
   applyProviderAuthEvent,
+  clearProviderAuthConnection,
   dismissProviderAuthBanner,
   EMPTY_PROVIDER_AUTH_HEALTH_STATE,
   hydrateProviderAuthState,

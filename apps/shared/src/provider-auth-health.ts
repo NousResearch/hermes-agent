@@ -209,6 +209,32 @@ export function hydrateProviderAuthState(
   return { dismissedKeys, entries }
 }
 
+/** Remove all entries and dismissal keys belonging to *connectionId* (empty/null = primary). */
+export function clearProviderAuthConnection(
+  state: ProviderAuthHealthState,
+  connectionId?: null | string
+): ProviderAuthHealthState {
+  const targetConn = connectionId?.trim() ?? ''
+  const entries: Record<string, ProviderAuthHealthEntry> = {}
+
+  for (const [key, entry] of Object.entries(state.entries)) {
+    if ((entry.connectionId?.trim() ?? '') !== targetConn) {
+      entries[key] = entry
+    }
+  }
+
+  const dismissedKeys = new Set<string>()
+  const connPrefix = `${targetConn}\u0000`
+
+  for (const key of state.dismissedKeys) {
+    if (!key.startsWith(connPrefix)) {
+      dismissedKeys.add(key)
+    }
+  }
+
+  return { dismissedKeys, entries }
+}
+
 /** Dismiss the current stale banner for *entry* until its failure key changes or it recovers. */
 export function dismissProviderAuthBanner(
   state: ProviderAuthHealthState,

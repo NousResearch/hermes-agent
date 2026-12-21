@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   applyProviderAuthEvent,
+  clearProviderAuthConnection,
   dismissProviderAuthBanner,
   EMPTY_PROVIDER_AUTH_HEALTH_STATE,
   hydrateProviderAuthState,
@@ -102,5 +103,15 @@ describe('provider-auth-health reducer', () => {
     )
 
     expect(visibleStaleProviders(afterReconnectWithoutCodex).map(e => e.provider)).toEqual(['anthropic'])
+
+    // Clearing the primary connection preserves secondary gateway entries AND dismissals.
+    const withPrimary = applyProviderAuthEvent(afterReconnectWithoutCodex, { ...STALE_CODEX, checked_at: 300 }).state
+    const secEntry = visibleStaleProviders(withPrimary).find(e => e.connectionId === 'gw-a')!
+    const dismissedSec = dismissProviderAuthBanner(withPrimary, secEntry)
+    const afterPrimaryReset = clearProviderAuthConnection(dismissedSec, null)
+
+    expect(visibleStaleProviders(afterPrimaryReset)).toHaveLength(0)
+    expect(Object.values(afterPrimaryReset.entries).every(e => Boolean(e.connectionId))).toBe(true)
+    expect(afterPrimaryReset.dismissedKeys.size).toBe(1)
   })
 })

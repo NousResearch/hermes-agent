@@ -26,21 +26,20 @@ export function isPromptMessage(message: ChatMessage): boolean {
 export const isCommittedPrompt = (message: ChatMessage): boolean =>
   isPromptMessage(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
 
-/** A live prompt a delivered result started hydrates as a system notice, which the prompt-run
- *  checks never see: its stored twin is the same notice after the latest prompt. */
-export function noticeAlreadyPersisted(messages: ChatMessage[], live: ChatMessage, latestPromptIndex: number): boolean {
-  if (live.role !== 'system') {
-    return false
-  }
+/** The live prompt's rows under `id`, without a system notice (a delivered result's prompt)
+ *  whose stored twin already follows the latest prompt: the prompt-run checks see user rows only. */
+export function unstoredLiveRows(messages: ChatMessage[], live: ChatMessage[], latestPromptIndex: number, id: string) {
+  const stored = messages.slice(latestPromptIndex + 1).filter(message => message.role === 'system')
 
-  const text = chatMessageText(live)
-
-  return messages
-    .slice(latestPromptIndex + 1)
-    .some(
-      message =>
-        message.role === 'system' && message.asyncResult === live.asyncResult && chatMessageText(message) === text
+  return live
+    .filter(
+      row =>
+        row.role !== 'system' ||
+        !stored.some(
+          message => message.asyncResult === row.asyncResult && chatMessageText(message) === chatMessageText(row)
+        )
     )
+    .map(row => ({ ...row, id }))
 }
 
 /** Collect the latest turn's contiguous prompt run, excluding `[System:`

@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { $apiRequestScope } from '@/api/client'
+import { $apiRequestScope, type OwnerScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import type { GatewayRequester } from '@/app/contrib/types'
 import { useI18n } from '@/i18n'
@@ -475,7 +475,8 @@ export function useComposerVoice({
     pendingResponse: pendingTurnResponse,
     // Before the conversation opens the mic, wait for any in-flight wake.pause
     // to finish releasing the capture device (see wakePauseBarrierRef).
-    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined
+    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
+    callOwner: onCall((): false | null | OwnerScope => callOwnerRef.current?.resolved ?? null, false)
   })
 
   /** Auto promised the best voice that works, not the first one with a credential: when that
@@ -855,7 +856,7 @@ export function useComposerVoice({
     const wanted = voiceConversationActive && !liveEngineActive
 
     if (wanted || !conversationElsewhere(voiceToken, true)) {
-      void syncTtsLease(CONVERSATION_LEASE, wanted)
+      void syncTtsLease(CONVERSATION_LEASE, wanted, callOwnerRef.current?.resolved) // the call's agent
     }
   }, [liveEngineActive, voiceConversationActive, voiceToken])
 

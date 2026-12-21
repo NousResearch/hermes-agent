@@ -184,6 +184,11 @@ _TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.Contex
 # tools/call failure can name what the server actually said instead of only the SDK's opaque -32603.
 _TOOL_CALL_REJECTIONS: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "mcp_tool_call_rejections", default=None)
+# Same per-call scoping for what the wire showed: ``{JSON-RPC id: {"sent": True, "cut_off": bool}}``. The
+# request hook marks a tools/call as sent when it leaves; the body stream marks it cut off when the
+# response body ends in an error. Together with the status above, this tells a lost answer from a
+# server's own JSON-RPC error without reading the message text.
+_TOOL_CALL_WIRE: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("mcp_tool_call_wire", default=None)
 
 
 _TRACKED_RPC_METHODS = frozenset({
@@ -207,10 +212,17 @@ def _tools_call_id(request):
 
 
 async def _clear_prior_rpc_status(request) -> None:
-    """An OAuth resend can run without returning headers to the response hook."""
-    statuses = _TOOL_CALL_STATUSES.get()
-    if statuses and (rid := _tools_call_id(request)) is not None:
+    """Request hook. An OAuth resend can run without returning headers to the response hook, so a leg
+    starts with no status; and the leg's request is about to leave, so it is marked sent."""
+    statuses, wire = _TOOL_CALL_STATUSES.get(), _TOOL_CALL_WIRE.get()
+    if not statuses and wire is None:
+        return
+    if (rid := _tools_call_id(request)) is None:
+        return
+    if statuses:
         statuses.pop(rid, None)
+    if wire is not None:
+        wire[rid] = {"sent": True, "cut_off": False}
 
 
 def _make_http_rejection_recorder(sink: dict):
@@ -525,13 +537,22 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
     own httpx module (``sdk_httpx()``): the transport is handed to that SDK's ``AsyncClient``."""
 
     class _CappedStream(httpx_mod.AsyncByteStream):
-        def __init__(self, inner, is_sse: bool, url: str):
-            self._inner, self._is_sse, self._url = inner, is_sse, url
+        def __init__(self, inner, is_sse: bool, url: str, wire_mark: Optional[dict] = None):
+            self._inner, self._is_sse, self._url, self._wire_mark = inner, is_sse, url, wire_mark
 
         def _reject(self, kind: str):
             return httpx_mod.ReadError(f"MCP {kind} exceeds {limit} bytes (from {_shown_url(self._url)})")
 
         async def __aiter__(self):
+            try:
+                async for chunk in self._capped():
+                    yield chunk
+            except Exception:
+                if self._wire_mark is not None:
+                    self._wire_mark["cut_off"] = True  # this tools/call's answer never fully arrived
+                raise
+
+        async def _capped(self):
             counted = 0
             tail = b""
             async for chunk in self._inner:
@@ -569,7 +590,9 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
                     raise httpx_mod.ReadError(f"MCP HTTP response declares Content-Length {declared} > {limit} "
                                               f"bytes cap (from {_shown_url(str(request.url))})")
             is_sse = "text/event-stream" in response.headers.get("content-type", "").lower()
-            response.stream = _CappedStream(response.stream, is_sse, str(request.url))
+            wire = _TOOL_CALL_WIRE.get()
+            mark = wire.get(_tools_call_id(request)) if wire else None
+            response.stream = _CappedStream(response.stream, is_sse, str(request.url), mark)
             return response
 
         async def aclose(self):

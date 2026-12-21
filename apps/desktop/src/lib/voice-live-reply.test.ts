@@ -27,6 +27,12 @@ const spoken = (paragraphs: string[], state: typeof sealed) =>
   replySentences(paragraphs.join('\n\n'), state).join(' ')
 
 describe('replySentences', () => {
+  it('keeps file paths for a voice profile that opts out of pruning', () => {
+    expect(replySentences('Check `~/my_project/config.yaml` first.', sealed, { prune_identifiers: false })).toEqual([
+      'Check ~/my_project/config.yaml first.'
+    ])
+  })
+
   it('keeps every complete full-width paragraph of a CJK reply, not only the last', () => {
     expect(replySentences('北京今天晴。\n\n上海今天有雨。', sealed)).toEqual(['北京今天晴。', '上海今天有雨。'])
   })
@@ -51,7 +57,7 @@ describe('replySentences', () => {
 
   it('a sealed reply loses nothing', () => {
     for (const paragraphs of corpus) {
-      const whole = paragraphs.map(sanitizeTextForSpeech).filter(Boolean).join(' ')
+      const whole = paragraphs.map(paragraph => sanitizeTextForSpeech(paragraph)).filter(Boolean).join(' ')
 
       expect(spoken(paragraphs, sealed), JSON.stringify(paragraphs)).toBe(whole)
     }

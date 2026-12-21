@@ -2,7 +2,8 @@ import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { sanitizeTextForSpeech } from '@/lib/speech-text'
+import { sanitizeTextForSpeech, type SpeechPreprocessingOptions } from '@/lib/speech-text'
+import { fetchVoiceClientConfig } from '@/lib/voice-client-direct'
 import {
   type LiveAuthFallback,
   type LiveEngineMode,
@@ -181,6 +182,7 @@ export function useVoiceLiveConversation({
   const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
+  const preprocessingRef = useRef<SpeechPreprocessingOptions | undefined>(undefined)
   // Bumped by every start/end so an in-flight start() that lost the race
   // (StrictMode double-effect, quick toggle) closes its session instead of
   // leaving a second billed one running.
@@ -340,7 +342,7 @@ export function useVoiceLiveConversation({
       return []
     }
 
-    return ledger.unsaid(replySentences(response.text, { final: true, sealed: true }))
+    return ledger.unsaid(replySentences(response.text, { final: true, sealed: true }, preprocessingRef.current))
   }, [corrections, ledger])
 
   /** The request was replaced (a redirect, a cancel, a newer request): nothing of its reply is
@@ -397,12 +399,16 @@ export function useVoiceLiveConversation({
 
     startingRef.current = true
     const epoch = ++startEpochRef.current
+    const owner = ownerRef.current
+    const voiceConfig = fetchVoiceClientConfig(owner).catch(() => null)
 
     try {
       await latest.current.beforeMicOpen?.()
     } catch {
       // A wake-pause failure must not block an explicit start.
     }
+
+    const preprocessing = (await voiceConfig)?.tts.preprocessing
 
     if (!enabledRef.current || startEpochRef.current !== epoch) {
       startingRef.current = false
@@ -791,8 +797,9 @@ export function useVoiceLiveConversation({
     }
 
     const sessionMode = modeRef.current
-    const session = LIVE_ENGINES[sessionMode].create(handlers, ownerRef.current)
+    const session = LIVE_ENGINES[sessionMode].create(handlers, owner)
 
+    preprocessingRef.current = preprocessing
     sessionRef.current = session
     startingRef.current = false
     setMuted(false)
@@ -924,7 +931,7 @@ export function useVoiceLiveConversation({
       // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
       const capped = capSpokenReply(response.text, { streaming: !final })
       const unsaid = ledger.unsaid(
-        replySentences(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut })
+        replySentences(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut }, preprocessingRef.current)
       )
       // Never over the user or the voice's own answer: unsaid sentences wait here for quiet, and a
       // newer delegation (submit clears the ledger and consumes this reply) drops them.
@@ -947,7 +954,7 @@ export function useVoiceLiveConversation({
         const pointer = wrapUpLine(capped.options.length > 0 ? 0 : capped.remainingItems)
         session.speak(delegationId, cutReplyClosing(capped, pointer))
       } else if (capped.cut) {
-        session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
+        session.wrapUp(delegationId, sanitizeTextForSpeech(response.text, preprocessingRef.current), capped.remainingItems)
       }
 
       latest.current.consumePendingResponse()

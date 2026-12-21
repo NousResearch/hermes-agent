@@ -15,16 +15,20 @@ vi.mock('@/hermes', () => ({
 
 vi.mock('@/lib/voice-client-direct', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  directTtsConfig: vi.fn(async () => ({
-    api_key: 'fixture',
-    base_url: 'https://tts.invalid/v1',
-    min_len: 20,
-    mode: 'direct',
-    model: 'kokoro',
-    provider: 'deepinfra',
-    speed: null,
-    voice: 'af_bella',
-    wire: 'openai-speech'
+  fetchVoiceClientConfig: vi.fn(async () => ({
+    stt: { mode: 'relay' },
+    tts: {
+      api_key: 'fixture',
+      base_url: 'https://tts.invalid/v1',
+      min_len: 20,
+      mode: 'direct',
+      model: 'kokoro',
+      provider: 'deepinfra',
+      speed: null,
+      voice: 'af_bella',
+      wire: 'openai-speech',
+      preprocessing: { prune_identifiers: false }
+    }
   })),
   synthesizeSpeechClientDirect: vi.fn(async (_tts: unknown, text: string) => {
     synthesized.push(text)
@@ -73,9 +77,9 @@ it('requests sentence N+1 before sentence N has finished playing', async () => {
   )
 
   const session = await startSpeechStream({ source: 'voice-conversation' })
-  session?.append('The first sentence is long enough. The second sentence is long enough. ')
+  session?.append('The first sentence is about ~/my_project/config.yaml. The second sentence is long enough. ')
 
   await vi.waitFor(() =>
-    expect(synthesized).toEqual(['The first sentence is long enough.', 'The second sentence is long enough.'])
+    expect(synthesized).toEqual(['The first sentence is about ~/my_project/config.yaml.', 'The second sentence is long enough.'])
   )
 })

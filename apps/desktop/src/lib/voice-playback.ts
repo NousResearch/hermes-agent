@@ -4,7 +4,7 @@ import { openGatewaySocket } from '@/api/canonical-protocol'
 import type { OwnerScope } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, speakText } from '@/hermes'
 import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
-import { directTtsConfig, type DirectTtsConfig } from '@/lib/voice-client-direct'
+import { type DirectTtsConfig, fetchVoiceClientConfig } from '@/lib/voice-client-direct'
 import { openClientDirectSpeechSession } from '@/lib/voice-direct-speech'
 import { clearVoiceSpeechFailure, reportVoiceSpeechFailure } from '@/lib/voice-speech-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
@@ -15,7 +15,7 @@ import {
   type VoicePlaybackState
 } from '@/store/voice-playback'
 
-import { sanitizeTextForSpeech } from './speech-text'
+import { sanitizeTextForSpeech, type SpeechPreprocessingOptions } from './speech-text'
 
 // Free Edge TTS occasionally hands back audio that never fires `playing`/`ended`
 // nor `error` — leaving voice mode stuck "speaking" forever. Reject if playback
@@ -391,7 +391,11 @@ function openDirectSession(tts: DirectTtsConfig, options: VoicePlaybackOptions):
  * streams PCM back while generation continues, so speech overlaps the text
  * stream (ChatGPT-style) with no per-sentence connection or synthesis gaps.
  */
-function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechStreamSession {
+function openSpeechStream(
+  wsUrl: string,
+  options: VoicePlaybackOptions,
+  preprocessing?: SpeechPreprocessingOptions
+): SpeechStreamSession {
   const ws = openGatewaySocket(wsUrl)
   ws.binaryType = 'arraybuffer'
 
@@ -458,7 +462,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
     window.setTimeout(() => {
       if (complete && started && !settled) {
-        markSpeechAudible(sanitizeTextForSpeech(sentText))()
+        markSpeechAudible(sanitizeTextForSpeech(sentText, preprocessing))()
       }
 
       settle('done')
@@ -596,9 +600,9 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 export async function startSpeechStream(options: VoicePlaybackOptions): Promise<null | SpeechStreamSession> {
   const startSequence = sequence
 
-  const direct = await directTtsConfig(options).catch(() => null)
+  const tts = (await fetchVoiceClientConfig(options).catch(() => null))?.tts
 
-  if (direct) {
+  if (tts?.mode === 'direct') {
     // A stop (barge-in, Stop button, another playback) landed while the
     // direct TTS config was resolving — do not resurrect stopped playback.
     if (sequence !== startSequence) {
@@ -608,7 +612,7 @@ export async function startSpeechStream(options: VoicePlaybackOptions): Promise<
     stopVoicePlayback()
     setVoicePlaybackState(currentState('preparing', options))
 
-    const session = openDirectSession(direct, options)
+    const session = openDirectSession(tts, options)
     const sessionSequence = sequence
 
     void session.done.then(outcome => {
@@ -639,7 +643,7 @@ export async function startSpeechStream(options: VoicePlaybackOptions): Promise<
   stopVoicePlayback()
   setVoicePlaybackState(currentState('preparing', options))
 
-  const session = openSpeechStream(wsUrl, options)
+  const session = openSpeechStream(wsUrl, options, tts?.preprocessing)
   const sessionSequence = sequence
 
   void session.done.then(outcome => {
@@ -654,8 +658,13 @@ export async function startSpeechStream(options: VoicePlaybackOptions): Promise<
 }
 
 /** One-shot playback of complete text over the streaming WS. */
-function playSpeechStream(wsUrl: string, text: string, options: VoicePlaybackOptions): Promise<'fallback' | 'played'> {
-  const session = openSpeechStream(wsUrl, options)
+function playSpeechStream(
+  wsUrl: string,
+  text: string,
+  options: VoicePlaybackOptions,
+  preprocessing?: SpeechPreprocessingOptions
+): Promise<'fallback' | 'played'> {
+  const session = openSpeechStream(wsUrl, options, preprocessing)
   session.append(text)
   session.finish()
 
@@ -820,12 +829,6 @@ async function playPrerendered(
 }
 
 async function startSpeechText(text: string, options: VoicePlaybackOptions): Promise<boolean> {
-  const speakableText = sanitizeTextForSpeech(text)
-
-  if (!speakableText) {
-    return false
-  }
-
   const ownSequence = sequence
   const isCurrent = () => ownSequence === sequence
 
@@ -834,16 +837,26 @@ async function startSpeechText(text: string, options: VoicePlaybackOptions): Pro
   try {
     // Ladder: prerendered clip → client-direct synthesis (profile's own TTS,
     // no gateway audio hop) → streaming WS relay → POST data-URL fallback.
+    const tts = (await fetchVoiceClientConfig(options).catch(() => null))?.tts
+    if (!isCurrent()) {
+      return false
+    }
+
+    const speakableText = sanitizeTextForSpeech(text, tts?.preprocessing)
+    if (!speakableText) {
+      setVoicePlaybackState(currentState('idle'))
+
+      return false
+    }
+
     const prerendered = await playPrerendered(speakableText, options, isCurrent)
 
     if (prerendered !== null) {
       return prerendered
     }
 
-    const direct = options.syncOnly ? null : await directTtsConfig(options).catch(() => null)
-
-    if (direct && isCurrent()) {
-      const session = openDirectSession(direct, options)
+    if (!options.syncOnly && tts?.mode === 'direct' && isCurrent()) {
+      const session = openDirectSession(tts, options)
       session.append(speakableText)
       session.finish()
 
@@ -867,7 +880,7 @@ async function startSpeechText(text: string, options: VoicePlaybackOptions): Pro
     const streamUrl = options.syncOnly ? null : await resolveSpeakStreamUrl(options)
 
     if (streamUrl && isCurrent()) {
-      const outcome = await playSpeechStream(streamUrl, speakableText, options)
+      const outcome = await playSpeechStream(streamUrl, speakableText, options, tts?.preprocessing)
 
       if (outcome === 'played') {
         if (!isCurrent()) {

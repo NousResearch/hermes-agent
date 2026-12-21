@@ -6,7 +6,7 @@ import { readFileDataUrlForIpc, resolvePreviewFilePath, resolveReadableFileForIp
 
 // Exercise Windows resolution without accessing a share on any test host.
 vi.mock('node:path', async importOriginal => {
-  const { win32 } = await importOriginal<typeof import('node:path')>()
+  const { win32 } = await importOriginal<{ win32: unknown }>()
 
   return { default: win32 }
 })

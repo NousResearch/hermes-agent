@@ -527,7 +527,7 @@ def _settle_on_surface(turn, adapter, request: IntakeRequest, outcome: Mapping[s
                      exc_info=True)
 
 
-def _adapter_surface(turn, agent, open_waiters, scope_state) -> Optional[IntakeSurface]:
+def _adapter_surface(turn, agent, track) -> Optional[IntakeSurface]:
     ctx = turn._ctx
     adapter = _intake_adapter(turn)
     user_id = str(getattr(getattr(ctx, "source", None), "user_id", "") or "")
@@ -543,10 +543,8 @@ def _adapter_surface(turn, agent, open_waiters, scope_state) -> Optional[IntakeS
 
         live = _intake_adapter(turn)  # a reconnect replaces the instance the turn started with
         waiter = IntakeWaiter()
-        with scope_state["lock"]:
-            if not scope_state["open"] or live is None:
-                return {"status": "cancelled", "error": "not_sent"}
-            open_waiters.append(waiter)
+        if live is None or not track(waiter):
+            return {"status": "cancelled", "error": "not_sent"}
         fut = turn._schedule(
             live.send_portal_secret_intake(ctx._status_chat_id, request, user_id=user_id, finish=waiter.finish,
                                            timeout_s=INTAKE_TIMEOUT_S, metadata=ctx._status_thread_metadata),
@@ -575,19 +573,20 @@ def portal_secret_intake_scope(turn, agent):
     from gateway.run_turn_progress import local_viewer_turn
 
     open_waiters: list[IntakeWaiter] = []
-    scope_state = {"lock": threading.Lock(), "open": True}
+    lock = threading.Lock()
+    accepting = True
 
     def track(waiter: IntakeWaiter) -> bool:
-        with scope_state["lock"]:
-            if scope_state["open"]:
+        with lock:
+            if accepting:
                 open_waiters.append(waiter)
-            return scope_state["open"]
+            return accepting
 
     if local_viewer_turn(turn):
         from gateway.session_secret_prompt import portal_intake_surface
         surface = portal_intake_surface(turn, agent, track)
     else:
-        surface = _adapter_surface(turn, agent, open_waiters, scope_state)
+        surface = _adapter_surface(turn, agent, track)
     if surface is None:
         yield
         return
@@ -595,8 +594,8 @@ def portal_secret_intake_scope(turn, agent):
         try:
             yield
         finally:
-            with scope_state["lock"]:
-                scope_state["open"] = False
+            with lock:
+                accepting = False
                 pending = list(open_waiters)
             for waiter in pending:  # a tool thread abandoned by its batch deadline may still wait
                 waiter.cancel()

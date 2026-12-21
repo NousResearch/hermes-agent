@@ -15,8 +15,8 @@ import { $storedIdByRuntime } from './stored-id-by-runtime'
 import {
   $subagentsBySession,
   activeSubagentCount,
-  type SubagentProgress,
   subagentListHeardAt,
+  type SubagentProgress,
   type SubagentStatus
 } from './subagents'
 

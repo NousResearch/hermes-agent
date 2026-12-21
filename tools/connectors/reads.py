@@ -201,7 +201,7 @@ def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any])
     raw = tool_calls.handle_function_call(name, arguments, **identity)
     if isinstance(raw, Mapping) and raw.get("_multimodal"):
         # On a native-vision route an MCP result carrying images is the model-facing envelope; its
-        # text_summary is the exact text result (MEDIA: paths included), which is what a script reads.
+        # text_summary is the handler's ordinary JSON result, which _mcp_response then reads as usual.
         raw = raw.get("text_summary") or ""
     try:
         value = json.loads(raw) if isinstance(raw, str) else raw

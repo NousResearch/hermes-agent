@@ -27,6 +27,19 @@ def _short(label: str, limit: int = 60) -> str:
     return repr(flat if len(flat) <= limit else flat[:limit] + "...")
 
 
+def _matching_tokens(original: dict[int, UIElement], fresh: dict[int, UIElement], snapshot: Any) -> dict[int, str]:
+    """Keep only controls whose captured identity and position survived the re-read."""
+    verified = {}
+    for i, old in original.items():
+        new = fresh.get(i)
+        if (new and old.element_token and old.bounds[2] > 0 and old.bounds[3] > 0
+                and (new.role, new.label, new.bounds) == (old.role, old.label, old.bounds)
+                and new.element_token and new.element_token != old.element_token
+                and (not isinstance(snapshot, str) or new.element_token == f"{snapshot}:{i}")):
+            verified[i] = new.element_token
+    return verified
+
+
 class _InputMixin:
     """Pointer / keyboard / value-setter actions against the sticky target."""
 
@@ -125,9 +138,8 @@ class _InputMixin:
         a token minted by a repeat of the capture's own request for the SAME window, taken behind the lease fence,
         in which every addressed index still shows the role, label and bounds the original capture observed. Any
         addressed index the capture never framed, a failed or foreign read, or a changed row refuses before input.
-        Only verified indices get fresh tokens; every other index keeps its capture token, which the re-read
-        superseded, so a later action on a control nobody re-checked is refused instead of resolving to whatever
-        took its number."""
+        The read replaces all tokens. Refresh every still-matching row, not just the action's target,
+        so a subsequent background click can still use an unchanged sibling."""
         indices = [args[k] for k in ("element_index", "from_element", "to_element") if isinstance(args.get(k), int)]
         if not indices:
             return None  # coordinate input: pixel grounding, unchanged
@@ -160,17 +172,11 @@ class _InputMixin:
             return stale("The window moved or resized since the capture.")
         rows = sc.get("elements")
         fresh = {e.index: e for e in _parse_elements_from_structured(rows if isinstance(rows, list) else [])}
-        snapshot, verified = sc.get("snapshot_id"), dict[int, str]()
+        verified = _matching_tokens(self._snapshot_elements, fresh, sc.get("snapshot_id"))
         for i, old in captured.items():
-            new = fresh.get(i)
-            if new is None or (new.role, new.label, new.bounds) != (old.role, old.label, old.bounds):
+            if i not in verified:
                 return stale(f"Element {i} ({_short(old.label)}) moved or changed since the capture.")
-            if not new.element_token or new.element_token == old.element_token or (
-                    isinstance(snapshot, str) and new.element_token != f"{snapshot}:{i}"):
-                return stale(f"Element {i} has no fresh token in the re-read.")
-            verified[i] = new.element_token
-        self._snapshot_tokens = {**{i: e.element_token for i, e in self._snapshot_elements.items() if e.element_token},
-                                 **verified}
+        self._snapshot_tokens = verified
         return None
 
     def click(self, *, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,

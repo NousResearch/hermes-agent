@@ -240,11 +240,38 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
     shutil.rmtree(holder, ignore_errors=True)
 
 
-def _rollback(snapshots, find_skill, results):
+def _provider_claim(directory):
+    """(marker bytes, dir inode) of a skill dir: what a catalog provider changes when it installs,
+    updates or uninstalls there (one atomic rename of the folder with its marker)."""
+    if directory is None:
+        return None, None
+    try:
+        data = (Path(directory) / provenance.MARKER).read_bytes()
+    except OSError:
+        data = None
+    try:
+        inode = os.stat(directory).st_ino
+    except OSError:
+        inode = None
+    return data, inode
+
+
+def _provider_changed(before, directory):
+    data, inode = _provider_claim(directory)
+    return data != before[0] or (before[1] is not None and inode != before[1])
+
+
+def _rollback(snapshots, find_skill, results, claims=None):
     """Restore every snapshot. ``results`` are the ops applied so far (their name/file_path
-    tell an adopted dir's rollback which files were the batch's). Returns (note, failed)."""
+    tell an adopted dir's rollback which files were the batch's). ``claims`` maps a name to its
+    dir and ``_provider_claim`` at snapshot time; a dir a catalog provider has since installed,
+    updated or removed is left as the provider made it. Returns (note, failed)."""
     notes = []
     for nm, (pre_dir, snap, dir_pre_existed, external) in snapshots.items():
+        if claims and nm in claims and _provider_changed(claims[nm][1], claims[nm][0]):
+            notes.append(f"ROLLBACK SKIPPED for '{nm}' (its catalog provider changed it during the batch)"
+                         + (f"; snapshot preserved at '{snap}'" if snap is not None else ""))
+            continue
         written = [posixpath.normpath(r["file_path"].lstrip("/")) for r in results
                    if r["name"] == nm and r["action"] == "write_file" and r["file_path"]]
         try:
@@ -298,13 +325,21 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             return staged
     # Every target's lock is held from the snapshot through commit or rollback; the per-op
     # skill_manage() calls re-enter them. Without the outer fence a concurrent writer landing
-    # between the snapshot and a rollback would be silently reverted.
-    with _smt._skill_mutation_locks(names), skill_file_lock(provenance.lock_path()):
+    # between the snapshot and a rollback would be silently reverted. The profile-wide catalog
+    # lock is held only for the short provider checks (the ownership check here, each op's own
+    # write, the rollback), never across snapshot copies or edits, so unrelated skills never
+    # wait on this batch; a provider change to a target in between is detected at rollback.
+    claims = {}
+    with _smt._skill_mutation_locks(names):
         try:
-            for i, name in enumerate(names):
-                existing = _smt._find_skill(name)
-                target = existing['path'] if existing else _smt._resolve_skill_dir(name, operations[i].get('category'))
-                provenance.refuse(target, name=name if operations[i]['action'] == 'create' else None)
+            with skill_file_lock(provenance.lock_path()):
+                for i, name in enumerate(names):
+                    existing = _smt._find_skill(name)
+                    target = existing['path'] if existing else _smt._resolve_skill_dir(name, operations[i].get('category'))
+                    provenance.refuse(target, name=name if operations[i]['action'] == 'create' else None)
+                    if name not in claims:
+                        directory = Path(existing['path']) if existing else Path(target)
+                        claims[name] = (directory, _provider_claim(directory))
         except provenance.CatalogError as exc:
             return tool_error(str(exc), success=False)
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))
@@ -327,7 +362,8 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 except Exception:
                     parsed = {"success": False, "error": "unparseable op result"}
                 if not parsed.get("success"):
-                    note, rollback_failed = _rollback(snapshots, _smt._find_skill, results)
+                    with skill_file_lock(provenance.lock_path()):
+                        note, rollback_failed = _rollback(snapshots, _smt._find_skill, results, claims)
                     fail = {  # key order is wire-visible
                         "success": False,
                         "error": (f"operations[{i}] ({op['action']} on '{names[i]}') failed: "

@@ -400,10 +400,12 @@ async def get_skills(profile: Optional[str] = None):
                 else "bundled" if s["name"] in bundled_names
                 else "external" if s["name"] in external_names
                 else "agent")
+        from hermes_cli.skill_catalog.http import _lookup
         from hermes_cli.skill_catalog.installed import extend_installed_rows
-        # Provider work never holds the process-wide skills/profile lock.
+        # Provider work never holds the process-wide skills/profile lock. A managed row first runs
+        # the hub routes' scoped plugin lookup, so a cold process loads its consented providers.
         with _config_profile_scope(profile):
-            return extend_installed_rows(skills)
+            return extend_installed_rows(skills, discover=lambda: _lookup(profile))
 
     return await run_in_threadpool(_run)
 

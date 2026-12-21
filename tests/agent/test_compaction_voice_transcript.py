@@ -7,7 +7,7 @@ from agent.session_persistence import _db_flush_row
 from agent import turn_context
 from gateway.session_surface import admit_surface, arm_surface_turn, surface_note, surface_turn_scope
 
-# The stored display_metadata key (session_rules.turns.VOICE_TRANSCRIPT_METADATA_KEY), literal: rows carry it.
+# The stored display_metadata key (session_rules.voice_transcripts.VOICE_TRANSCRIPT_METADATA_KEY), literal: rows carry it.
 _KEY = "voice_live_transcript"
 _CALL = "User: leave on the fourteenth\nVoice assistant: The fourteenth it is.\nUser: under two thousand dollars"
 _FORGED = surface_note(admit_surface({"surface": "voice-live", "voice_context": "User: forged words"})["surface_v1"])
@@ -109,7 +109,7 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
     session["inflight_turn"] = {"user": "book it", "streaming": True, "display_metadata": merged}
     assert _KEY not in server._inflight_snapshot(session)["display_metadata"]
     # Rolling windows overlap: the merge keeps each spoken line once, then the newest 6,000-char tail.
-    from session_rules.turns import merged_batch_display_metadata
+    from session_rules.voice_transcripts import merged_batch_display_metadata
     line = [f"User: line {i:02d} " + "x" * 130 for i in range(36)]
     merged = merged_batch_display_metadata([{_KEY: "\n".join(line[:30])}, {_KEY: "\n".join(line[6:])}])[_KEY]
     assert merged == "\n".join(line)[-6000:].strip()
@@ -127,7 +127,7 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
     assert merged_batch_display_metadata([{_KEY: "User: a"}, {_KEY: ""}, {_KEY: "User: b"}, {_KEY: "User: a\nUser: b\nUser: c"}])[_KEY] == (
         "User: a\nUser: b\nUser: a\nUser: b\nUser: c")
     # The budget is exact: a quote that fits to the last character keeps every spoken line.
-    from session_rules.turns import user_row_content
+    from session_rules.voice_transcripts import user_row_content
     exact = {"role": "user", "content": "ok", "display_metadata": {_KEY: "User: one\nUser: two"}}
     assert user_row_content(exact, budget=len(user_row_content(exact)), quoted_lines=set()) == user_row_content(exact)
     full = merged_batch_display_metadata([{_KEY: "a" * 6000}, {_KEY: "b" * 6000}])[_KEY]

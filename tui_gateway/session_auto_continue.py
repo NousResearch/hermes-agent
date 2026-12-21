@@ -649,7 +649,7 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     kwargs["goal_reply"] = tuple(part for e in batch for part in e.get("_goal_replies", ()))
     if image_paths := [p for e in batch for p in (e.get("image_paths") or [])]:
         kwargs["image_paths"] = image_paths
-    from session_rules.turns import merged_batch_display_metadata
+    from session_rules.voice_transcripts import merged_batch_display_metadata
     if metadata := merged_batch_display_metadata([e.get("_queued_display_metadata") for e in batch]):
         kwargs["display_metadata"] = metadata
     # Re-place the accept-time rows (if any) at the transcript END before the turn's rows follow

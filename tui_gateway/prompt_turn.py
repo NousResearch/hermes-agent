@@ -837,7 +837,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     # delegation takes only the voice reasoning (it keeps the session's model and its own note)
     agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
     # A live-voice delegation is a fact of THIS turn's envelope (methods_prompt binds it); an internal turn has none.
-    from session_rules.turns import VOICE_TRANSCRIPT_METADATA_KEY
+    from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
     spoken = (display_metadata or {}).get(VOICE_TRANSCRIPT_METADATA_KEY)
     agent._voice_reasoning_only_pending = isinstance(spoken, str)
     agent._voice_live_transcript = spoken if isinstance(spoken, str) else ""

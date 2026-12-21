@@ -93,6 +93,15 @@ export function scheduleSubagentPopoverOpen(target: SubagentPopoverTarget, immed
   }, HOVER_OPEN_DELAY_MS)
 }
 
+/** Keep an open popover's title in step with its row (a rename or auto-title while it shows). */
+export function refreshSubagentPopoverTitle(sessionId: string, title: string | undefined) {
+  const shown = $subagentPopoverTarget.get()
+
+  if (shown?.sessionId === sessionId && shown.title !== title) {
+    $subagentPopoverTarget.set({ ...shown, title })
+  }
+}
+
 function eligibleNow(sessionId: string): boolean {
   return isSubagentPopoverEligible(
     $sessionDotStateById.get()[sessionId] ?? 'idle',

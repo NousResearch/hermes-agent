@@ -29,6 +29,7 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import card_reason_with_why, ea_default_reason_text
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
+from gateway.run_turn_persistence import _literal_acp_reply
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
@@ -1300,9 +1301,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.response_filters import silence_allowed
                 # Where a bare marker would become the "needed a reply" warning, the agent ends a
                 # marker that follows a written reply on that reply, before transform/persistence.
-                agent._silence_marker_needs_reply = not silence_allowed(
-                    ctx.persist_user_display_kind, ctx.reply_expected)
-                if (not agent._silence_marker_needs_reply and not ctx.mute_notification_reply
+                eligible = silence_allowed(ctx.persist_user_display_kind, ctx.reply_expected)
+                agent._silence_marker_needs_reply = (
+                    not eligible and not _literal_acp_reply(getattr(self, "_runner", None), ctx.source, ctx.persist_user_display_kind))
+                # Literal editor replies need neither substitution nor an automation hold.
+                if (eligible and not ctx.mute_notification_reply
                         and ctx.source.platform == Platform.LOCAL and _accepts_keyword(agent.run_conversation, "hold_silence_reply")):
                     kwargs["hold_silence_reply"] = True
                 try:

@@ -23,6 +23,7 @@ from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent
+from gateway.response_filters import is_machinery_display_kind, strip_trailing_silence_marker
 from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
@@ -46,13 +47,24 @@ logger = logging.getLogger("gateway.run")
 
 
 def _acp_launch(runner, source) -> bool:
-    """An editor session: ACP shows no reasoning event yet, so its reply keeps the projected block."""
+    """Whether this local session was launched by an ACP editor."""
     from gateway.session_setting_commands import local_policy
     from persistence.core.errors import AuthorityRefusal
     try:
         return getattr(local_policy(runner, source), "source", None) == "acp"
     except AuthorityRefusal:  # a local route with no restored policy is not an editor launch
         return False
+
+
+def _literal_acp_reply(runner, source, display_kind) -> bool:
+    """An editor can request a literal marker; only machinery turns use it as an instruction."""
+    return (getattr(source, "platform", None) == Platform.LOCAL and not is_machinery_display_kind(display_kind)
+            and _acp_launch(runner, source))
+
+
+def _literal_acp_text(runner, source, display_kind, text) -> bool:
+    """An empty notification exit is a runtime signal, not literal model text."""
+    return isinstance(text, str) and bool(text.strip()) and _literal_acp_reply(runner, source, display_kind)
 
 
 class GatewayTurnPersistenceMixin:
@@ -118,17 +130,18 @@ class GatewayTurnPersistenceMixin:
         # and would be delivered verbatim (peer agents would ingest it as a completed turn).
         if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):
             response = ""
-        _intentional_silence = self._is_intentional_silence(agent_result, response)
-        if source.platform == Platform.LOCAL and type(agent_result.get('silenced')) is bool:
-            _intentional_silence = agent_result['silenced']
+
         # A queued (/queue) chain's TERMINAL turn owns the silence verdict, not the event that
         # opened the chain: an internal follow-up, or a message not addressed to the bot, may go
         # silent; any other human one must not.
-        from gateway.response_filters import is_machinery_display_kind, strip_trailing_silence_marker
         from gateway.run_turn import _unexpected_silence_reply
         _silence_kind = agent_result.get("queued_terminal_display_kind", persist_user_display_kind)
         _silence_reply_expected = agent_result.get("queued_terminal_reply_expected", reply_expected)
         _silence_source = agent_result.get("queued_terminal_source", source)
+        literal = _literal_acp_text(self, _silence_source, _silence_kind, response)
+        _intentional_silence = not literal and self._is_intentional_silence(agent_result, response)
+        if source.platform == Platform.LOCAL and type(agent_result.get('silenced')) is bool:
+            _intentional_silence = agent_result['silenced']
         # A bot peer expects no reply even when it addressed us (a DM, a mention): its message may end
         # the exchange in silence, and the visible fallback would be runtime text it answers (#137027).
         if not automatic_notices_allowed(_silence_source):
@@ -185,7 +198,7 @@ class GatewayTurnPersistenceMixin:
                 response = ''  # a failed marker-only turn needs the ordinary failure explanation
             _intentional_silence = local_silent
         if not _intentional_silence:
-            response = strip_trailing_silence_marker(response)
+            response = response if literal else strip_trailing_silence_marker(response)
             # A bot peer gets the model's own words only: the runtime's retry hints and "not
             # processed" lines are new inbound messages for its turn loop (#137027).
             if automatic_notices_allowed(source):
@@ -224,7 +237,7 @@ class GatewayTurnPersistenceMixin:
                 receipt['silenced'] = bool(_intentional_silence)
                 if _intentional_silence:
                     receipt.update(final_response='', pre_transform_response=None)
-                elif cast("GatewayRunner", self)._silence_allowed_for_source(
+                elif not literal and cast("GatewayRunner", self)._silence_allowed_for_source(
                     _silence_source, _silence_kind, _silence_reply_expected, agent_result,
                 ):
                     # Only eligible receipts drop a closing marker; keep their transform origin.

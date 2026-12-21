@@ -422,4 +422,36 @@ describe('inbox store', () => {
     expect($inboxItems.get().map(entry => entry.unread)).toEqual([false])
     expect($inboxUnreadCount.get()).toBe(0)
   })
+
+  it("never announces a profile's existing backlog: its first good list is its baseline, however late", async () => {
+    $profiles.set([{ name: 'default' }, { name: 'weatherbot' }])
+    const message = (profile: string, id: string, at: number) =>
+      item(`${profile}-${id}`, { delivered_at: at, kind: 'message', message_id: at, record_id: id })
+    const lists: Record<string, InboxItem[] | 'down'> = { default: [], weatherbot: 'down' }
+    requestGatewayForAgent.mockImplementation(async (_connection, profile) => {
+      const list = lists[profile as string] ?? []
+
+      if (list === 'down') {
+        throw new Error('socket hang up')
+      }
+
+      return { items: list, unread_count: list.filter(entry => entry.unread).length }
+    })
+
+    await refreshInbox() // weatherbot's first read fails
+    lists.weatherbot = [message('weatherbot', 'old', 1)]
+    await refreshInbox() // its first good list: what was waiting is not news
+    expect(notify).not.toHaveBeenCalled()
+
+    $profiles.set([{ name: 'default' }, { name: 'weatherbot' }, { name: 'notesbot' }])
+    lists.notesbot = [message('notesbot', 'old', 2)]
+    await refreshInbox() // a profile that joined the roster later: the same
+    expect(notify).not.toHaveBeenCalled()
+    expect($inboxUnreadCount.get()).toBe(2)
+
+    lists.weatherbot = [message('weatherbot', 'new', 3), message('weatherbot', 'old', 1)]
+    await refreshInbox() // only what arrived after a profile's baseline is news
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(dispatchNativeNotification.mock.calls[0][0].tag).toBe('inbox:message:weatherbot:new')
+  })
 })

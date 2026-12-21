@@ -103,8 +103,12 @@ export const $inboxLoadError = atom(false)
 
 interface ScopeState {
   scope: string
-  /** Runs already seen FINISHED in this scope. Null = no baseline yet. */
-  settled: null | Set<string>
+  /** Rows already seen FINISHED in this scope: never announced again. */
+  settled: Set<string>
+  /** Profiles whose first good list landed in this scope. A profile's first list is its baseline
+   *  (what was already waiting is not news), whenever it lands: on the first read, after a failed
+   *  read, or when the profile joins the roster later. */
+  seeded: Set<string>
   /** inboxItemKey -> unread value we wrote and have not seen confirmed. */
   pendingWrites: Map<string, boolean>
   /** False once this scope's backend refused `kinds` (it lists runs only). */
@@ -119,7 +123,8 @@ const freshState = (scope: string): ScopeState => ({
   messages: true,
   pendingWrites: new Map(),
   scope,
-  settled: null
+  seeded: new Set(),
+  settled: new Set()
 })
 
 let state: ScopeState = freshState('')
@@ -185,8 +190,14 @@ function announce(fresh: InboxItem[]): void {
   })
 }
 
-function commit(response: InboxListResponse): void {
+/** Paint `response`, the lists of `profiles` (the active one first) merged. Announces only finished
+ *  unread rows not seen before from a profile already seeded; a profile's first list is its baseline. */
+function commit(response: InboxListResponse, profiles: readonly string[]): void {
   const listedItems = response.items ?? []
+  const [active] = profiles
+  const newcomers = new Set(profiles.filter(name => !state.seeded.has(name)))
+  // A run is the active profile's; a message carries its own profile.
+  const baseline = (item: InboxItem) => newcomers.has(item.profile ?? active)
 
   const items = listedItems.map(item => {
     const key = inboxItemKey(item)
@@ -214,19 +225,17 @@ function commit(response: InboxListResponse): void {
   }
 
   const finished = items.filter(item => !item.running)
+  const settled = state.settled
+  const arrived = finished.filter(item => !baseline(item) && !settled.has(inboxItemKey(item)))
 
-  if (state.settled) {
-    const settled = state.settled
-
-    // The first routine result to land in an Inbox that had none (one alerting window counts it).
-    if (announces && settled.size === 0 && finished.length > 0) {
-      recordIaAction('ia.first_result.proactive', 'state')
-    }
-
-    announce(finished.filter(item => item.unread && !settled.has(inboxItemKey(item))))
+  // The first routine result to land in an Inbox that had none (one alerting window counts it).
+  if (announces && settled.size === 0 && arrived.length > 0) {
+    recordIaAction('ia.first_result.proactive', 'state')
   }
 
-  state.settled = new Set([...(state.settled ?? []), ...finished.map(inboxItemKey)])
+  announce(arrived.filter(item => item.unread))
+  finished.forEach(item => settled.add(inboxItemKey(item)))
+  newcomers.forEach(name => state.seeded.add(name))
   $inboxItems.set(items)
   $inboxUnreadCount.set(Math.max(0, unreadCount))
   $inboxAvailable.set(true)
@@ -323,12 +332,19 @@ async function fetchOnce(only: 'all' | Set<string>): Promise<void> {
     }
 
     // A profile no longer on the roster drops out; the rest show their last good list.
-    const shown = listedProfiles(profile).flatMap(name => cache.get(name) ?? [])
+    const shown = listedProfiles(profile).flatMap(name => {
+      const list = cache.get(name)
 
-    commit({
-      items: shown.flatMap(list => list.items ?? []).sort((a, b) => b.delivered_at - a.delivered_at),
-      unread_count: shown.reduce((sum, list) => sum + (list.unread_count ?? 0), 0)
+      return list ? [{ list, name }] : []
     })
+
+    commit(
+      {
+        items: shown.flatMap(({ list }) => list.items ?? []).sort((a, b) => b.delivered_at - a.delivered_at),
+        unread_count: shown.reduce((sum, { list }) => sum + (list.unread_count ?? 0), 0)
+      },
+      shown.map(({ name }) => name)
+    )
   } catch (error) {
     if (!isLive(scope)) {
       return

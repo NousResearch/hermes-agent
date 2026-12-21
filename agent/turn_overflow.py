@@ -536,6 +536,20 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
     return None
 
 
+def _shrink_context_request(st: _Recovery, retry: TurnRetryState) -> tuple[Optional[OverflowVerdict], bool, int]:
+    """Try one archive-only recovery before paying for a summary (#170560)."""
+    from agent.model_metadata import estimate_messages_tokens_rough
+    from agent.turn_proactive_prune import prune_for_overflow
+
+    tokens = st.request_tokens()
+    if st.compression_attempts == 1 and st.max_compression_attempts > 1:
+        pruned = prune_for_overflow(st.agent, st.messages, tokens, st.effective_task_id)
+        if pruned is not st.messages:
+            st.messages = pruned
+            return None, True, estimate_messages_tokens_rough(pruned)
+    return st.compress_scored_by_tokens(tokens, retry, fail_on_timeout=True)
+
+
 def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: str) -> OverflowVerdict:
     """Context-length error. Two shapes: "prompt too long" = INPUT overflows the window
     (shrink context_length + compress); "max_tokens too large" = input fits but
@@ -609,7 +623,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
         tokens=st.approx_tokens, attempt=st.compression_attempts, cap=st.max_compression_attempts,
     ))
 
-    deferred, shrank, new_tokens = st.compress_scored_by_tokens(st.request_tokens(), _retry, fail_on_timeout=True)
+    deferred, shrank, new_tokens = _shrink_context_request(st, _retry)
     if deferred is not None:
         return deferred
     st.approx_tokens = new_tokens

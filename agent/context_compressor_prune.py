@@ -13,11 +13,14 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
+
+if TYPE_CHECKING:
+    from agent.context_compressor import ContextCompressor
 
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
@@ -335,12 +338,30 @@ class ProactivePruneMixin:
         if before - sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs) < min_reclaim:
             self._warn_reclamation_no_op("prune:reclaim_below_minimum", current_tokens, before=before)
             return messages, 0
-        # No information loss: every shortened result's original goes to disk first and its stub names the
-        # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
+        return cast("ContextCompressor", self)._archive_and_commit_prune(
+            messages, pruned_msgs, pruned_count, current_tokens, before, min_reclaim, cold_cache=cold_cache,
+        )
+
+    def _archive_and_commit_prune(
+        self: ContextCompressor, messages: list[dict[str, Any]], pruned_msgs: list[dict[str, Any]], pruned_count: int,
+        current_tokens: int | None, before: int, min_reclaim: int, *, cold_cache: bool = False,
+        message_budget: int | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Share the archive, held-row check and durable commit with provider overflow recovery."""
+        from agent.model_metadata import estimate_messages_tokens_rough
         from tools.results import archive_pruned_originals, discard_archives
         from agent.context_compressor_tail import with_pruned_row_skill_safety_rule
+
+        session_db, session_id = getattr(self, "_session_db", None), getattr(self, "_session_id", "")
+        _estimate_msg_budget_tokens = _cc()._estimate_msg_budget_tokens
+        gate = self.proactive_prune_min_reclaim_tokens
+        # No information loss: every shortened result's original goes to disk first and its stub names the
+        # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
         pruned_msgs, archives, unarchived = archive_pruned_originals(messages, pruned_msgs, session_id)
         pruned_msgs = with_pruned_row_skill_safety_rule(messages, pruned_msgs)
+        if message_budget is not None and estimate_messages_tokens_rough(pruned_msgs) > message_budget:
+            discard_archives(archives)
+            return messages, 0
         pruned_count -= unarchived
         after = sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs)
         reclaimed = max(0, before - after)

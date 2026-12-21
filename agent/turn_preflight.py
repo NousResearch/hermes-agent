@@ -448,9 +448,16 @@ def _proactive_tool_result_prune(
     # _DB_PERSISTED_MARKER, and on a stale in-place flag the helper could seed unpersisted rows.
     if not pruned_n or pruned_msgs is messages:
         return messages
+    return _publish_tool_result_prune(agent, messages, pruned_msgs, pruned_n, effective_task_id)
+
+
+def _publish_tool_result_prune(
+    agent: Any, messages: list, pruned_msgs: list, pruned_n: int, effective_task_id: Any, *, overflow_reason: str | None = None,
+) -> list:
+    """Notify consumers only after the session store accepted the rewrite."""
     from agent.compaction_events import publish_prune
 
-    publish_prune(agent, messages, pruned_msgs, pruned_n)
+    publish_prune(agent, messages, pruned_msgs, pruned_n, overflow_reason=overflow_reason)
     if effective_task_id is not None:
         # A committed prune is a content-loss boundary like compaction: demoted skill_view / read_file
         # bodies survive only as one-line markers, so the repeat-read dedup must stop answering

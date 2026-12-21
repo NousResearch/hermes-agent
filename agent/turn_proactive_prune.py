@@ -26,6 +26,44 @@ def run_proactive_prune(
                                         effective_task_id=effective_task_id)
 
 
+def prune_for_overflow(agent: Any, messages: list, request_tokens: int, effective_task_id: Any) -> list:
+    """Retry with the same rows when archived tool results bring the request below preflight."""
+    from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
+    from agent.model_metadata import estimate_messages_tokens_rough
+    from agent.turn_interrupt_exit import is_interrupt_requested
+    from agent.turn_preflight import _publish_tool_result_prune
+
+    engine = agent.context_compressor
+    if (type(engine) is not ContextCompressor or getattr(agent, "compression_checkpoint_required", False)
+            or "read_file" not in (getattr(agent, "valid_tool_names", None) or ())
+            or not engine._session_id or engine._session_id != agent.session_id
+            or engine._session_db is None or is_interrupt_requested(agent)):
+        return messages
+    # Carry over system, tool schemas and request-only injections. The outer preflight checks
+    # the rebuilt request again, including any changes since the provider rejected it.
+    original = estimate_messages_tokens_rough(messages)
+    overhead = max(0, request_tokens - original) + max(0, int(getattr(agent, "max_tokens", 0) or 0))
+    budget = min(engine.threshold_tokens - overhead - 1, int(original * 0.95))
+    if budget <= 0:
+        return messages
+    try:
+        plan, count = engine._prune_old_tool_results(
+            messages, protect_tail_count=engine.protect_last_n, protect_tail_tokens=engine.tail_token_budget,
+        )
+        if not count or estimate_messages_tokens_rough(plan) > budget:
+            return messages
+        pruned, count = engine._archive_and_commit_prune(
+            messages, plan, count, request_tokens, sum(map(_estimate_msg_budget_tokens, messages)), 1,
+            message_budget=budget,
+        )
+    except Exception:  # health: allow BLE001 -- optional recovery, fall back to the regular fenced compaction
+        logger.debug("Overflow archive unavailable, falling back to compaction", exc_info=True)
+        return messages
+    if not count:
+        return messages
+    return _publish_tool_result_prune(agent, messages, pruned, count, effective_task_id, overflow_reason="context_overflow")
+
+
 def turn_start_cold_prune(agent: Any, out: Any, effective_task_id: Any) -> None:
     """Turn-start prune, only on an already-expired provider cache (the rewrite then costs no cache break).
 

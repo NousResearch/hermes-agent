@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -67,15 +68,77 @@ def _docker_client_env() -> dict[str, str]:
     return {key: os.environ[key] for key in _DOCKER_CLIENT_ENV if key in os.environ}
 
 
-def _remove_container(cidfile: Path, client_env: dict[str, str]) -> None:
-    """Killing ``docker run`` alone leaves the paid worker running; the cidfile is outside its mount."""
+_RM_TIMEOUT = 30
+# The counters a worker writes (run_case._USAGE); a timed-out case's file sits on the writable case mount.
+_USAGE_KEYS = ("api_calls", "prompt_tokens", "completion_tokens", "cache_read_tokens", "estimated_cost_usd")
+
+
+def _redact(text: str, secret: str | None) -> str:
+    return text.replace(secret, "[redacted]") if secret else text
+
+
+def _remove_container(cidfile: Path, client_env: dict[str, str]) -> str | None:
+    """Killing ``docker run`` alone leaves the paid worker running; the cidfile is outside its mount.
+
+    Never raises: a hung or failed ``docker rm -f``, or no client at all, comes back as a diagnostic
+    naming the container that may still run, so the caller still returns the case row."""
     try:
         cid = cidfile.read_text(encoding="ascii").strip()
-    except OSError:
-        return
-    if len(cid) == 64 and all(c in "0123456789abcdef" for c in cid):
-        subprocess.run(["docker", "rm", "-f", cid], env=client_env, stdin=subprocess.DEVNULL, timeout=30,
-                       check=False, capture_output=True)
+    except FileNotFoundError:
+        return None  # docker never created the container
+    except (OSError, ValueError) as exc:
+        return f"container cleanup skipped: cidfile unreadable ({type(exc).__name__})"
+    if not (len(cid) == 64 and all(c in "0123456789abcdef" for c in cid)):
+        return "container cleanup skipped: cidfile holds no container id"
+    try:
+        proc = subprocess.run(["docker", "rm", "-f", cid], env=client_env, stdin=subprocess.DEVNULL,
+                              timeout=_RM_TIMEOUT, check=False, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace")
+    except subprocess.TimeoutExpired:
+        return f"docker rm -f timed out after {_RM_TIMEOUT}s; container {cid} may still be running"
+    except FileNotFoundError:
+        return f"docker client not found for cleanup; container {cid} may still be running"
+    except OSError as exc:
+        return f"docker rm -f failed: {type(exc).__name__}; container {cid} may still be running"
+    if proc.returncode != 0:
+        detail = " ".join((proc.stderr or "").split())[-300:]
+        return f"docker rm -f exited {proc.returncode} for container {cid}: {detail}"
+    return None
+
+
+def _clean_usage(raw: Any) -> dict[str, Any]:
+    """Only the known, non-negative numeric counters, so a damaged value cannot crash the cost line."""
+    if not isinstance(raw, dict):
+        return {}
+    return {key: raw[key] for key in _USAGE_KEYS
+            if type(raw.get(key)) in (int, float) and math.isfinite(raw[key]) and raw[key] >= 0}
+
+
+def _read_usage(path: Path) -> tuple[dict[str, Any], str | None]:
+    """The usage a killed worker last wrote, plus a diagnostic when the file is damaged or unreadable."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, None
+    except UnicodeDecodeError:
+        return {}, "usage.json unparseable (not UTF-8)"
+    except OSError as exc:
+        return {}, f"usage.json unreadable: {type(exc).__name__}"
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        return {}, "usage.json unparseable (truncated or corrupt)"
+    if not isinstance(raw, dict):
+        return {}, "usage.json is not an object"
+    return _clean_usage(raw), None
+
+
+def _discard(path: Path) -> str | None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        return f"could not remove {path.name}: {type(exc).__name__}"
+    return None
 
 
 def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
@@ -108,25 +171,40 @@ def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
                    "-e", "HOME=/case/fh", "-e", "HERMES_HOME=/case/hermes", "-e", "TMPDIR=/case/tmp",
                    "-e", "PYTHONPATH=/src", "-e", "HERMES_INTERACTIVE=1", "-e", "TZ", "-e", args.api_key_env,
                    "--entrypoint=python", image, "/worker.py", "/case/case.json", "/case/result.json"]
+    secret = os.environ.get(args.api_key_env)
+
+    def failed(*problems: str | None, usage: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The case's error row: every diagnostic kept, the key never."""
+        error = "; ".join(_redact(p, secret) for p in problems if p)
+        return {"case_id": case["id"], "tool_calls": [], "final": "", "home": str(home), "usage": usage or {},
+                "error": error}
+
     try:
         proc = subprocess.run(command,
                               cwd=args.tree, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                              timeout=args.timeout, check=False)
+                              errors="replace", timeout=args.timeout, check=False)
     except subprocess.TimeoutExpired:
-        if image:
-            _remove_container(cidfile, client_env)
-            cidfile.unlink(missing_ok=True)
+        cleanup = [_remove_container(cidfile, client_env), _discard(cidfile)] if image else []
         # The worker rewrites its usage each second; a killed case still bills what it spent.
-        usage_file = home / "usage.json"
-        usage = json.loads(usage_file.read_text(encoding="utf-8")) if usage_file.exists() else {}
-        return {"case_id": case["id"], "tool_calls": [], "final": "", "home": str(home), "usage": usage,
-                "error": f"worker timed out after {args.timeout}s"}
-    cidfile.unlink(missing_ok=True)  # the container exited and ``--rm`` removed it
+        usage, usage_problem = _read_usage(home / "usage.json")
+        return failed(f"worker timed out after {args.timeout}s", *cleanup, usage_problem, usage=usage)
+    except FileNotFoundError:
+        return failed(f"could not start the worker: {'docker client' if image else 'interpreter'} not found",
+                      _discard(cidfile))
+    except OSError as exc:
+        return failed(f"could not start the worker: {type(exc).__name__}", _discard(cidfile))
+    discarded = _discard(cidfile)  # the container exited and ``--rm`` removed it
     (home / "worker.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
     if not out_file.exists():
-        return {"case_id": case["id"], "tool_calls": [], "final": "", "home": str(home),
-                "error": f"worker exited {proc.returncode}: {proc.stderr[-2000:]}"}
-    return {**json.loads(out_file.read_text(encoding="utf-8")), "home": str(home)}
+        # Redact before cutting, so the cut cannot leave a fragment of the key behind.
+        return failed(f"worker exited {proc.returncode}: {_redact(proc.stderr, secret)[-2000:]}", discarded)
+    try:
+        result = json.loads(out_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return failed(f"worker result unreadable ({type(exc).__name__})", discarded)
+    if not isinstance(result, dict):
+        return failed("worker result is not an object", discarded)
+    return {**result, "home": str(home)}
 
 
 def _tree_head(tree: Path) -> str:
@@ -136,7 +214,7 @@ def _tree_head(tree: Path) -> str:
 
 
 def _cost(results: list[dict[str, Any]], price_in: float, price_out: float) -> dict[str, Any]:
-    usage = [r.get("usage") or {} for r in results]
+    usage = [_clean_usage(r.get("usage")) for r in results]
     prompt = sum(int(u.get("prompt_tokens") or 0) for u in usage)
     completion = sum(int(u.get("completion_tokens") or 0) for u in usage)
     return {"prompt_tokens": prompt, "completion_tokens": completion,

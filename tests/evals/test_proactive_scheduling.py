@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from argparse import Namespace
 from pathlib import Path
+
+import pytest
 
 from evals.proactive_scheduling import run as runner
 from evals.proactive_scheduling.run_case import approval_recorder
@@ -239,9 +242,9 @@ def test_partial_runs_are_visible_on_the_cli_and_strict_refuses_them(tmp_path, c
     assert "missing case results: b" in capsys.readouterr().err
 
 
+@pytest.mark.platforms("posix")  # the Docker branch maps the host uid/gid (os.getuid / os.getgid)
 def test_docker_worker_and_its_cleanup_share_one_client_context_without_leaking(tmp_path, monkeypatch):
     """``docker run`` and the timeout's ``docker rm -f`` reach the same daemon; the key travels by name only."""
-    import subprocess
     calls = []
 
     def fake_run(command, **kwargs):
@@ -275,6 +278,92 @@ def test_docker_worker_and_its_cleanup_share_one_client_context_without_leaking(
     assert not list((tmp_path / "s").glob("*.cid"))
 
 
+SECRET = "sekrit-value"
+
+
+def _timeout_args(tmp_path: Path, monkeypatch, **extra) -> Namespace:
+    monkeypatch.setenv("EVAL_KEY", SECRET)
+    return Namespace(scratch=tmp_path / "s", tree=tmp_path, model="m", base_url="http://x", api_key_env="EVAL_KEY",
+                     toolsets=["cronjob"], removed_into_memory=False, max_iterations=1, python=sys.executable,
+                     timeout=1, **extra)
+
+
+@pytest.mark.parametrize("usage_text, expected, note", [
+    ("{", {}, "usage.json unparseable"),                                       # truncated mid-write
+    (b"\xff\xfe", {}, "usage.json unparseable"),                               # not UTF-8
+    ("[1, 2]", {}, "usage.json is not an object"),
+    # Only known, non-negative numeric counters survive, so the cost line cannot crash on them.
+    ('{"prompt_tokens": 7, "completion_tokens": "x", "api_calls": true, "estimated_cost_usd": 0.5, '
+     '"cache_read_tokens": -1, "extra": 9}', {"prompt_tokens": 7, "estimated_cost_usd": 0.5}, None),
+    ('{"prompt_tokens": Infinity, "completion_tokens": NaN, "api_calls": 2}', {"api_calls": 2}, None),
+    (None, {}, "usage.json unreadable: "),  # a directory: the OSError subclass differs per OS
+])
+def test_a_timeout_with_damaged_usage_still_reports_the_case(tmp_path, monkeypatch, usage_text, expected, note):
+    """A truncated, corrupt or unreadable usage file must not escape ``run_one`` and lose the report."""
+    def fake_run(command, **kwargs):
+        usage = Path(command[2]).parent / "usage.json"  # the non-Docker worker's case home
+        if usage_text is None:
+            usage.mkdir()
+        elif isinstance(usage_text, bytes):
+            usage.write_bytes(usage_text)
+        else:
+            usage.write_text(usage_text, encoding="utf-8")
+        raise subprocess.TimeoutExpired(command, 1)
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    result = runner.run_one({"id": "c1", "timezone": "UTC"}, _timeout_args(tmp_path, monkeypatch))
+
+    assert result["case_id"] == "c1" and "worker timed out after 1s" in result["error"]
+    assert result["usage"] == expected
+    assert (note in result["error"]) if note else ("usage" not in result["error"])
+    assert runner._cost([result, {"usage": {"prompt_tokens": "bad"}}], 1.0, 1.0)["prompt_tokens"] == expected.get(
+        "prompt_tokens", 0)
+
+
+@pytest.mark.platforms("posix")  # the Docker branch maps the host uid/gid (os.getuid / os.getgid)
+@pytest.mark.parametrize("failure, note", [
+    (subprocess.TimeoutExpired(["docker", "rm"], 30), "docker rm -f timed out after 30s"),
+    (FileNotFoundError(2, "No such file or directory", "docker"), "docker client not found"),
+    (PermissionError(13, "Permission denied"), "docker rm -f failed: PermissionError"),
+    (subprocess.CompletedProcess(["docker", "rm"], 1, "", f"daemon said no to {SECRET}\n"), "docker rm -f exited 1"),
+])
+def test_a_failed_container_cleanup_keeps_the_report_and_no_secret(tmp_path, monkeypatch, failure, note):
+    """Cleanup that hangs, has no client, or fails is reported on the case row; the run goes on."""
+    cid = "b" * 64
+
+    def fake_run(command, **kwargs):
+        if command[:2] == ["docker", "run"]:
+            Path(command[command.index("--cidfile") + 1]).write_text(cid, encoding="ascii")
+            home = Path(command[command.index("-v", command.index("-v") + 1) + 1].rsplit(":", 1)[0])
+            (home / "usage.json").write_text('{"prompt_tokens": 40}', encoding="utf-8")
+            raise subprocess.TimeoutExpired(command, 1)
+        if isinstance(failure, BaseException):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    args = _timeout_args(tmp_path, monkeypatch, worker_image="eval-image:1")
+    result = runner.run_one({"id": "c1", "timezone": "UTC"}, args)
+
+    assert "worker timed out after 1s" in result["error"] and note in result["error"]
+    assert cid in result["error"]  # the container that may still run (and bill) is named
+    assert result["usage"] == {"prompt_tokens": 40}
+    assert SECRET not in json.dumps(result)
+
+
+@pytest.mark.platforms("posix")
+def test_a_missing_docker_client_is_one_errored_case(tmp_path, monkeypatch):
+    def fake_run(command, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", command[0])
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    args = _timeout_args(tmp_path, monkeypatch, worker_image="eval-image:1")
+    result = runner.run_one({"id": "c1", "timezone": "UTC"}, args)
+
+    assert result["case_id"] == "c1" and "could not start the worker: docker client not found" in result["error"]
+    assert SECRET not in json.dumps(result) and not list((tmp_path / "s").glob("*.cid"))
+
+
 def test_widened_eval_refuses_host_tools_before_agent_setup():
     import pytest
     from evals.proactive_scheduling.run_case import run
@@ -297,10 +386,10 @@ def test_a_timed_out_case_still_reports_the_usage_it_spent(tmp_path: Path, monke
     (tmp_path / "w").mkdir()
     worker = tmp_path / "w" / "run_case.py"
     worker.write_text(
-        "import json, sys, time\n"
+        "import json, sys, threading\n"
         "case = json.load(open(sys.argv[-2]))\n"
         "open(case['_runner']['usage_file'], 'w').write(json.dumps({'prompt_tokens': 1200, 'api_calls': 3}))\n"
-        "time.sleep(60)\n", encoding="utf-8")
+        "threading.Event().wait()  # alive until the parent kills it on timeout\n", encoding="utf-8")
     monkeypatch.setattr(runner, "HERE", tmp_path / "w")
     monkeypatch.delenv("PYTHONPATH", raising=False)  # inherited entries point into the real checkout
     monkeypatch.setenv("EVAL_KEY", "k")

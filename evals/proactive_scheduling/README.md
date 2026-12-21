@@ -104,7 +104,10 @@ system prompt and the real `cronjob_manage` tool:
 Any OpenAI-compatible endpoint works (the run's model is also the config's, so auxiliary calls use it).
 The result file records the tree and its `HEAD`, token counts, and the cost at the given list price;
 a `--price-in` / `--price-out` left at 0 is warned about on stderr and in the summary line. A case
-killed at `--timeout` still reports the usage it spent (the worker rewrites it each second).
+killed at `--timeout` still reports the usage it spent (the worker rewrites it each second). Only known,
+finite, non-negative counters are kept; a truncated or unreadable usage file, a hung or failed
+`docker rm -f`, or a missing `docker` client is noted in that case's `error` (the key redacted, any
+container that may still run named) and never stops the run or loses its report.
 Run each tree several times (`--out ...-r2.json`) for repetitions; the scorer aggregates by `model`.
 
 ## Not covered yet

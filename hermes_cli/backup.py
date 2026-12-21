@@ -16,7 +16,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, _get_platform_default_hermes_home, get_default_hermes_root, get_hermes_home,
-    archived_tombstone_name, display_hermes_home, named_profile_is_live, restoring_profile_homes,
+    archived_tombstone_name, display_hermes_home, named_profile_is_deleted, named_profile_is_live,
+    restoring_profile_homes,
 )
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin, profile_scope, store_exists
@@ -1619,11 +1620,7 @@ def _sibling_profile_homes(invoking_home: Path) -> list[tuple[str, Path]]:
     """
     homes: list[tuple[str, Path]] = []
     try:
-        from hermes_cli.profiles import (
-            _get_default_hermes_home,
-            _get_profiles_root,
-            _PROFILE_ID_RE,
-        )
+        from hermes_cli.profiles import _get_default_hermes_home, _get_profiles_root, _PROFILE_ID_RE
 
         invoking = invoking_home.resolve()
         default_home = _get_default_hermes_home()
@@ -1637,6 +1634,7 @@ def _sibling_profile_homes(invoking_home: Path) -> list[tuple[str, Path]]:
                     and entry.name != "default"
                     and _PROFILE_ID_RE.match(entry.name)
                     and entry.resolve() != invoking
+                    and not named_profile_is_deleted(entry)
                 ):
                     homes.append((entry.name, entry))
     except Exception as exc:

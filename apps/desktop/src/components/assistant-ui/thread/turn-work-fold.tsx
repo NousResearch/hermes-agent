@@ -1,6 +1,8 @@
 import { useAuiState } from '@assistant-ui/react'
+import { useStore } from '@nanostores/react'
 import { createContext, type ReactNode, use } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
 import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
@@ -11,7 +13,8 @@ import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { connectorTitle } from '@/lib/connector-tools'
 import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
-
+import { useSessionSlice } from '@/lib/use-session-slice'
+import { $subagentsBySession } from '@/store/subagents'
 /**
  * A finished turn's work folds into one line.
  *
@@ -34,14 +37,16 @@ import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
  */
 
 /** One delegated child, as the summary's task list needs it. */
-export type TurnWorkTask = WorkTaskRowModel
+export interface TurnWorkTask extends WorkTaskRowModel {
+  delegationId?: string
+}
 
 export interface TurnWorkConnection {
   action: string
   failed: boolean
   names: string[]
+  skipped?: boolean
 }
-
 /** One tool call the fold hides, with only what the summary line needs. */
 export interface TurnWorkAction {
   connection?: TurnWorkConnection
@@ -254,9 +259,20 @@ function connectionAction(part: WorkPart): TurnWorkConnection | undefined {
       ? [target.name.trim().toLowerCase()]
       : []
   )
-  const failed = toolFailed(part) || (states.length > 0 && connectedNames.length === 0)
+  const skippedNames = targets.flatMap(target =>
+    target.state === 'skipped' && typeof target.name === 'string' && target.name.trim()
+      ? [target.name.trim().toLowerCase()]
+      : []
+  )
+  const allSkipped = !toolFailed(part) && states.length > 0 && states.every(state => state === 'skipped')
+  const failed = toolFailed(part) || (states.length > 0 && connectedNames.length === 0 && !allSkipped)
 
-  return { action, failed, names: connectedNames.length > 0 ? connectedNames : names }
+  return {
+    action,
+    failed,
+    names: connectedNames.length > 0 ? connectedNames : allSkipped && skippedNames.length > 0 ? skippedNames : names,
+    ...(allSkipped ? { skipped: true } : {})
+  }
 }
 
 function toolFailed(part: WorkPart): boolean {
@@ -280,9 +296,11 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
 
           return {
             activity: row.activity,
+            ...(row.delegationId ? { delegationId: row.delegationId } : {}),
             ...(childDuration !== undefined ? { durationSeconds: childDuration } : {}),
             goal: row.goal,
             id: row.id,
+            ...(row.sessionId ? { sessionId: row.sessionId } : {}),
             status: workTaskStatus(row.status)
           }
         })
@@ -466,6 +484,33 @@ export function FoldedMessageMark(): ReactNode {
   return whole && !keepsSomething ? <span aria-hidden className="hidden" data-slot="aui_work-folded-message" /> : null
 }
 
+function SettledTasks({ tasks }: { tasks: readonly TurnWorkTask[] }) {
+  const live = useSessionSlice($subagentsBySession, useStore(useSessionView().$runtimeId))
+  const rows = tasks.map((task, index) => {
+    // A later turn can repeat the goal. Only enrich from this call's own child.
+    const child = live.find(
+      row =>
+        row.id === `delegate-tool:${task.id}` ||
+        (task.delegationId && row.delegationId === task.delegationId && row.taskIndex === index && row.goal === task.goal)
+    )
+
+    if (!child) {
+      return task
+    }
+
+    const steps = child.stream.filter(entry => entry.kind !== 'summary').map(entry => entry.text)
+    const sessionId = task.sessionId ?? child.sessionId
+
+    return {
+      ...task,
+      ...(sessionId ? { sessionId } : {}),
+      activity: [...steps, ...task.activity]
+    }
+  })
+
+  return <WorkTaskList tasks={rows} />
+}
+
 /** The single line a finished turn's work folds into. */
 export function TurnWorkSummary({
   action,
@@ -508,7 +553,7 @@ export function TurnWorkSummary({
           <span className={SCAFFOLD_LABEL_CLASS}>{label}</span>
           {userDevice && <UserDeviceMark />}
         </ScaffoldRow>
-        {details && open && <WorkTaskList tasks={tasks} />}
+        {details && open && <SettledTasks tasks={tasks} />}
       </div>
     )
   }
@@ -546,6 +591,9 @@ function actionLabel(action: TurnWorkAction, copy: WorkCopy): string {
     return copy.couldNotConnect(names)
   }
 
+  if (connection.skipped) {
+    return copy.skipped(names)
+  }
   switch (connection.action) {
     case 'connect':
       return copy.connected(names)

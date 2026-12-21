@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { I18nProvider } from '@/i18n/context'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { clearSessionSubagents, upsertSubagent } from '@/store/subagents'
+import * as windowsStore from '@/store/windows'
 
 import { DelegateTool } from './delegate'
 
@@ -45,7 +47,11 @@ function renderCard(args: unknown = TWO_TASKS, result?: unknown) {
   )
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  clearSessionSubagents(SESSION)
+  vi.restoreAllMocks()
+})
 
 describe('delegate tasks', () => {
   it('lists the user’s goals with their status in words, never a tool name or child id', () => {
@@ -96,5 +102,33 @@ describe('delegate tasks', () => {
     expect(activity?.textContent).toBe('Checked calendar connection · 56s')
     expect(container.textContent).not.toContain('Checked inbox connection')
     expect(getByRole('button', { name: /Tomorrow's events/ }).getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('shows a parked background dispatch as Dispatched, never Checking', () => {
+    const { getByText, queryByText } = renderCard(
+      { tasks: [{ goal: 'Check files' }] },
+      { status: 'dispatched', tasks: [{ goal: 'Check files' }] }
+    )
+
+    expect(getByText('Dispatched')).toBeTruthy()
+    expect(queryByText('Checking')).toBeNull()
+  })
+
+  it('opens a child session in a watch window when the child reports a session id', () => {
+    const openSpy = vi.spyOn(windowsStore, 'openSessionInNewWindow').mockResolvedValue()
+    upsertSubagent(
+      SESSION,
+      { child_session_id: 'child-sess-42', delegation_id: 'batch-watch', goal: 'Inspect logs', subagent_id: 'worker-42', task_index: 0 },
+      true,
+      'subagent.start'
+    )
+
+    const { getByRole } = renderCard(
+      { tasks: [{ goal: 'Inspect logs' }] },
+      { delegation_id: 'batch-watch', results: [{ status: 'ok', summary: '' }] }
+    )
+
+    fireEvent.click(getByRole('button', { name: 'Open Inspect logs in new window' }))
+    expect(openSpy).toHaveBeenCalledWith('child-sess-42', { parentSessionId: null, watch: true })
   })
 })

@@ -212,4 +212,23 @@ describe('work summary actions', () => {
     expect(turnWorkFold([turnWorkRow('a', [failed, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks).toBeUndefined()
     expect(turnWorkFold([turnWorkRow('a', [dispatched, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks).toBeUndefined()
   })
+
+  it('marks an all-skipped connection offer as skipped rather than failed', () => {
+    const skipped = {
+      args: { action: 'connect', targets: ['gmail'] },
+      completedAt: 105,
+      result: { targets: [{ name: 'gmail', state: 'skipped' }] },
+      timestamp: 100,
+      toolName: 'manage_connections',
+      type: 'tool-call'
+    }
+    const fold = turnWorkFold([turnWorkRow('a', [skipped, { text: 'Okay', type: 'text' }])], 100)
+
+    expect(fold?.actions[0]?.connection).toEqual({
+      action: 'connect',
+      failed: false,
+      names: ['gmail'],
+      skipped: true
+    })
+  })
 })

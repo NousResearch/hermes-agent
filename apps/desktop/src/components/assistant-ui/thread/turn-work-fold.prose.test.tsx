@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
+import { clearSessionSubagents, upsertSubagent } from '@/store/subagents'
 import { $toolDisclosureStates, setToolViewMode } from '@/store/tool-view'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime, userMessage } from '../test-utils'
@@ -47,6 +48,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  clearSessionSubagents('sess-prose-fold')
   $activeSessionId.set(null)
 })
 
@@ -88,6 +90,47 @@ describe('a settled turn folds its steps, never its prose', () => {
 })
 
 describe('a settled delegation', () => {
+  it('keeps the matching child tool preview when the summary takes over', async () => {
+    const goal = 'Check files'
+    const child = { subagent_id: 'worker', delegation_id: 'batch', goal, task_index: 0 }
+    upsertSubagent('sess-prose-fold', { ...child, tool_name: 'terminal', tool_preview: 'ls data/' }, true, 'subagent.tool')
+    upsertSubagent('sess-prose-fold', { ...child, status: 'completed' }, false, 'subagent.complete')
+    const delegate = {
+      ...call,
+      toolName: 'delegate_task',
+      args: { goal },
+      argsText: JSON.stringify({ goal }),
+      result: { delegation_id: 'batch', results: [{ status: 'ok', summary: 'Files checked' }] }
+    }
+    const { container, findByRole } = render(
+      <ThreadRuntime messages={[userMessage(), settled('a-1', [delegate, text(CLOSER)])]}>
+        <Thread />
+      </ThreadRuntime>
+    )
+
+    fireEvent.click(await findByRole('button', { name: /1 task complete/ }))
+    fireEvent.click(await findByRole('button', { name: /Check files/ }))
+    expect(container.querySelector('[data-slot="aui_work-task-activity"]')?.textContent).toContain('ls data/')
+  })
+
+  it('summarizes a skipped connection offer as Skipped instead of Could not connect', async () => {
+    const skipped = {
+      type: 'tool-call' as const,
+      toolCallId: 'conn-skip-1',
+      toolName: 'manage_connections',
+      args: { action: 'connect', targets: ['gmail'] },
+      argsText: JSON.stringify({ action: 'connect', targets: ['gmail'] }),
+      result: { targets: [{ name: 'gmail', state: 'skipped' }] }
+    }
+    const { findByRole } = render(
+      <ThreadRuntime messages={[userMessage(), settled('a-1', [skipped, text('Okay, skipped.')])]}>
+        <Thread />
+      </ThreadRuntime>
+    )
+
+    expect((await findByRole('button', { name: /Skipped Gmail/ })).textContent).not.toContain('Could not connect')
+  })
+
   it('folds two finished tasks into one line, then restores their names and activity', async () => {
     const delegate = {
       type: 'tool-call' as const,

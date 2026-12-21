@@ -4364,12 +4364,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         connected: (name: string) => string
         couldNotConnect: (name: string) => string
         disabled: (name: string) => string
+        dispatched: string
         enabled: (name: string) => string
         failed: string
         installed: (name: string) => string
+        openTask: (goal: string) => string
         reconnected: (name: string) => string
         removed: (name: string) => string
         renamed: (name: string) => string
+        skipped: (name: string) => string
         tasksComplete: (count: number) => string
         tasksFinished: (done: number, total: number) => string
       }

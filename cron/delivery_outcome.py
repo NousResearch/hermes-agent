@@ -231,6 +231,7 @@ def record_delivery_result(
 # next run's continuity block carries. Silent ticks (``suppressed``) never produced the archive
 # continuity reads.
 _UNDELIVERED_NOTES = {
+    "held": "That output was withheld by a plugin. Do not assume the user saw it or resend it solely for that reason.",
     "failed": ("That output was NOT delivered: the platform refused it{reason}. The user has not "
                "seen it, so do not treat it as already reported."),
     "not_configured": ("That output was not delivered anywhere (the job had no delivery target). "

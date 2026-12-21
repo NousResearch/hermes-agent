@@ -371,6 +371,7 @@ _DELIVERY_OUTCOME_LABELS = {
     "not_configured": ("not delivered: no target", Colors.YELLOW),
     "suppressed": ("nothing sent", Colors.DIM),
     "suppressed_acked": ("notice withheld", Colors.DIM),
+    "held": ("held by plugin", Colors.DIM),
 }
 
 

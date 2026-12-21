@@ -930,6 +930,52 @@ def test_a_stop_matching_several_entries_ends_and_cleans_up_each_one_it_removed(
     assert portal.fake.watched == ({"conn_4"} if again else set())
 
 
+def test_watching_again_replaces_only_the_gone_connection_never_the_watched_one(portal, portal_rows):
+    """Watching an account again retires a reconnected-away grant of the same name, exactly that one:
+    the account being watched keeps its cursor and pending rows (a label match would reset them)."""
+    from awareness.consent import set_watching
+    from awareness.watch_jobs import ensure_watcher_job, watcher_job
+
+    account = WatchAccount.parse("gmail/work@conn_1")
+    _watch()
+    commit_tick(account.key, [pull.Change(app="gmail", item_id="p1", kind="message", summary={})], None)
+    gone = WatchAccount.parse("gmail/work@conn_0")  # retired by a reconnect: not listed active
+    set_watching(gone, True)
+    ensure_watcher_job(gone)
+    start_watching(account)  # watched again, e.g. from another surface
+    assert [a.key for a in watched_accounts()] == [account.key] and watcher_job(gone) is None
+    assert read_cursor(account.key) == "10" and [c.item_id for c in list_changes(None, limit=100)] == ["p1"]
+
+
+def test_a_stops_cleanup_spares_nothing_for_a_new_grant_that_only_shares_a_name(portal, portal_rows):
+    """A stop removing a bare ``gmail`` beside ``gmail@conn_1`` cleans up both, though the user watched a
+    new ``gmail@conn_4`` (whose name a bare grant would match) while the stop waited for the Portal;
+    the new grant keeps its own job and state."""
+    from awareness.consent import set_watching
+    from awareness.watch_jobs import ensure_watcher_job, watcher_job
+
+    portal_rows.append({"connector": "gmail", "connectionId": "conn_4"})
+    first, legacy, new = (WatchAccount.parse(e) for e in ("gmail@conn_1", "gmail", "gmail@conn_4"))
+    start_watching(first)
+    set_watching(legacy, True)
+    ensure_watcher_job(legacy)
+    for entry in (first, legacy):
+        commit_tick(entry.key, [], "7")
+    real = portal.fake.request
+
+    def watch_new_during_delete(method, url, **kw):
+        answer = real(method, url, **kw)
+        if method == "DELETE" and new.key not in {a.key for a in watched_accounts()}:
+            start_watching(new)
+        return answer
+
+    portal.fake.request = watch_new_during_delete
+    stop_watching(first)
+    assert [a.key for a in watched_accounts()] == [new.key] and watcher_job(new) is not None
+    for entry in (first, legacy):
+        assert (watcher_job(entry), read_cursor(entry.key)) == (None, None)
+
+
 def test_an_older_stops_delete_never_lands_after_a_newer_watchs_put(portal):
     """Requests about one connection go to the Portal one at a time, each re-reading the choice just
     before it is sent. Both orders end with the Portal holding the user's latest choice: a re-watch

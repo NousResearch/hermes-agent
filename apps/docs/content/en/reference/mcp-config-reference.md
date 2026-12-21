@@ -54,7 +54,7 @@ mcp_servers:
 | `client_cert` | string or list | HTTP | mTLS client certificate. String = path to a PEM file containing cert + key. List `[cert, key]` = separate files. List `[cert, key, password]` = encrypted key |
 | `client_key` | string | HTTP | Path to the client private key, when `client_cert` is a string and the key is in a separate file |
 | `enabled` | bool | both | Skip the server entirely when false |
-| `timeout` | number | both | Tool call timeout in seconds (default: `300`) |
+| `timeout` | number | both | Tool call idle timeout in seconds (default: `300`). Each progress notification from the server restarts it; a call that keeps reporting progress may run up to 4x this value. `timeouts.mcp.tool_call` sets the same idle timeout for servers without their own |
 | `connect_timeout` | number | both | Initial connection timeout in seconds (default: `60`) |
 | `protocol` | string | both | Protocol-era negotiation: `auto` (default — probes the 2026-07-28 `server/discover` stateless endpoint first and falls back to the legacy `initialize` handshake), `stateless` (aliases `modern`, `2026-07-28` — same `server/discover`-first probe with legacy fallback), or `legacy` (alias `handshake` — `initialize` handshake only, no `server/discover` probe) |
 | `supports_parallel_tool_calls` | bool | both | Allow tools from this server to run concurrently |

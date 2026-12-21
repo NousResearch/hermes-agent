@@ -54,7 +54,12 @@ import { resolveMacAppBundle } from './mac-bundle-location'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, payloadPycacheEnv, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
-import { cleanupPendingAppImageRollback, mountFreeEnv, ownAppImage } from './relaunch-target'
+import {
+  APPIMAGE_ROLLBACK_BACKUP_ENV,
+  cleanupPendingAppImageRollback,
+  mountFreeEnv,
+  ownAppImage
+} from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
 import {
   guardSourceToBundleMigration,
@@ -67,6 +72,7 @@ import {
   checkBundledPayloadStateCompat,
   checkStateCompat,
   formatStateCompatBlockSummary,
+  STATE_COMPAT_BLOCKED_EXIT,
   type StateCompatCheckResult,
   unverifiedStateCompat
 } from './state-compat-guard'
@@ -646,6 +652,17 @@ export function buildBundleMigrationCliArgs(
   return args
 }
 
+// A supervised update needs a failure signal to restore the old image. Ordinary quits and
+// intentional relaunches still exit successfully.
+function activationExitCode(result: LinuxAppImageGuardResult | SourceMigrationGuardResult): number {
+  return process.platform === 'linux' &&
+    process.env[APPIMAGE_ROLLBACK_BACKUP_ENV] &&
+    result.action === 'exit' &&
+    result.reason === 'state-compat-blocked'
+    ? STATE_COMPAT_BLOCKED_EXIT
+    : 0
+}
+
 /**
  * Runs inside `app.whenReady()` when a secondary Stable bundled macOS or Linux AppImage
  * launched while another copy held SingletonLock. Always exits when done (or relaunches).
@@ -670,8 +687,10 @@ export async function runSecondaryBundleHandoff(deps: SecondaryBundleHandoffDeps
       const userDataDir = deps.app.getPath('userData')
       const plan = resolveLinuxPayloadCopyPlan(deps.resourcesPath, deps.installStamp, homeDir, deps.log)
 
-      await guardLinuxAppImageLaunch(createLinuxGuardOptions(deps, { homeDir, userDataDir, plan, isSecondaryHandoff: true }))
-      deps.app.exit(0)
+      const result = await guardLinuxAppImageLaunch(
+        createLinuxGuardOptions(deps, { homeDir, userDataDir, plan, isSecondaryHandoff: true })
+      )
+      deps.app.exit(activationExitCode(result))
     }
   } catch (error) {
     deps.log(`[install] secondary bundle handoff failed: ${String(error)}`)
@@ -820,7 +839,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     )
 
     if (linuxGuardResult.action === 'relaunching' || linuxGuardResult.action === 'exit') {
-      deps.app.exit(0)
+      deps.app.exit(activationExitCode(linuxGuardResult))
 
       return {
         macGuardResult,
@@ -969,7 +988,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     })
 
     if (sourceMigrationResult.action === 'exit') {
-      deps.app.exit(0)
+      deps.app.exit(activationExitCode(sourceMigrationResult))
 
       return {
         macGuardResult,

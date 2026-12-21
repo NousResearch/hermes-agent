@@ -467,6 +467,13 @@ it.skipIf(process.platform !== 'linux').each([
         chmodAfterSpawn: false
       },
       {
+        sub: 'state-compat-refusal',
+        oldName: 'Hermes.AppImage',
+        newName: 'Hermes-0.99.1-linux-arm64.AppImage',
+        payload: Buffer.from('#!/bin/sh\nexit 4\n'),
+        chmodAfterSpawn: false
+      },
+      {
         sub: 'exit-nonzero-after-exec',
         oldName: 'Hermes-0.99.0-linux-arm64.AppImage',
         newName: 'Hermes-0.99.1-linux-arm64.AppImage',

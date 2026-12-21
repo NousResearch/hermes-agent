@@ -301,6 +301,22 @@ class _CaptureMixin:
                 args["timeout_ms"] = 4000
         return args
 
+    def can_wait_for_label(self) -> bool:
+        return all(self._session.supports_input_property("verify_state", key) for key in (
+            "pid", "window_id", "expect", "timeout_ms", "stable_samples", "include_screenshot", "session"))
+
+    def wait_for_label(self, *, pid: int, window_id: int, label: str) -> None:
+        """Wait on this window only. A substring hit wakes us; it is never an input target."""
+        out = self._call_capture_tool("verify_state", {
+            "session": self._session_id, "pid": pid, "window_id": window_id,
+            "expect": [{"element": {"selector": {"label_contains": label}, "exists": True}}],
+            "timeout_ms": 1500, "stable_samples": 1, "include_screenshot": False,
+        })
+        result = out.get("structuredContent")
+        if not isinstance(result, dict) or result.get("status") != "satisfied" or result.get("stable") is not True:
+            self._clear_active_target()
+            raise ValueError("Control not confirmed before refresh; inspect the current window")
+
     def capture_for_press(self, *, pid: int, window_id: int, app: str, label: str) -> CaptureResult:
         """Resolve a bound press on a new projection, never a cached or differential read."""
         # Filtering is optional; a complete, token-validated structured read is not.

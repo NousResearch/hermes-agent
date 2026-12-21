@@ -965,12 +965,24 @@ def _live_ax(backend, target, anchor, fence):
     if not anchor or lookup(windows, target) != anchor or backend._last_target != target:
         raise ValueError("Window changed before live refresh")
     app = backend._last_app
+    label = book.runtime.wait_label
+    if label is not None:
+        backend.wait_for_label(**target, label=label)
+        fence()
+        windows = observation.inventory(backend)
+        fence()
+        if backend._last_target != target or lookup(windows, target) != anchor:
+            backend._clear_active_target()
+            raise ValueError("Window changed during control wait")
     backend._clear_active_target()
     cap = backend.capture(mode="ax", app=app, **target)
     fence()
     if backend._last_target != target or not cap.elements:
         backend._clear_active_target()
         raise ValueError("No fresh AX rows on the original window")
+    if label is not None and not any(row.label == label for row in cap.elements):
+        backend._clear_active_target()
+        raise ValueError("Exact label missing from fresh controls")
     _remember_capture(backend, cap)
     book.windows = windows
     return book.target
@@ -989,6 +1001,8 @@ def _execute_live(backend, args, target, plan, fence, session_id):
             steps, state, output = plan
             if report["completed"] + len(steps) > _MAX_BATCH_STEPS:
                 raise ValueError("At most 16 inputs across live segments")
+            if runtime.wait_label is not None and not backend.can_wait_for_label():
+                raise ValueError("Driver lacks control waits; use yield refresh()")
             if book.runtime.pending and report["live_ax_reads"] >= 4:
                 raise ValueError("At most four live refreshes per program")
             if not anchor:

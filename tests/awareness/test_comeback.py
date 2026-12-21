@@ -232,3 +232,43 @@ def test_the_first_morning_after_turning_watching_on_is_greeted(waiting, monkeyp
                       else (evening + timedelta(hours=1) - timedelta(days=1)).isoformat())  # the last 22:00 start
     morning = evening.replace(hour=7, minute=30) + timedelta(days=1)
     assert "While you were away" in away_note(_person(), now=morning)
+
+
+def test_the_bot_chat_intro_takes_no_note_and_the_users_first_message_gets_it(waiting, monkeypatch):
+    """The server's self-introduction (gateway.session_intro) is no person's turn: it neither gets the
+    come-back summary nor records the user as seen, so their first real message, even with the very
+    same words, still gets it."""
+    from agent.turn_context import awareness_turn_notes
+    from gateway.session_intro import intro_turn_scope
+
+    _old_digest(monkeypatch)
+    now = hermes_now()
+    away_note(_person(), now=now - timedelta(hours=9))  # last seen nine hours ago
+    seen = queue.read_state(queue.STATE_LAST_SEEN)
+    with intro_turn_scope(True):
+        assert away_note(_person(), now=now) == ""
+        assert awareness_turn_notes(_person(), "Hey, tell me about yourself!") == ""
+    assert queue.read_state(queue.STATE_LAST_SEEN) == seen
+    note = away_note(_person(), now=now)
+    assert "While you were away" in note
+
+
+def test_the_bot_chat_intro_never_names_the_alert_still_queued_behind_it(waiting, monkeypatch):
+    """A delivery mints the Bot Chat, queues its intro, then the alert behind it: during the intro the
+    chat already carries awareness data and the alert's row waits for its wake. The intro neither names
+    that item nor marks it noted, so the user's first message, the very same words included, gets it."""
+    from agent.turn_context import awareness_turn_notes
+    from awareness import lookup
+    from gateway.session_intro import intro_turn_scope
+
+    commit_tick("mcp:mail", [Change(app="gmail", item_id="m2", kind="email",
+                                    summary={"from": "Dana <dana@acme.example>", "subject": "Contract"})], None)
+    queue.set_states([StateChange("mcp:mail", "m2", ChangeState.wake)])  # its alert not delivered yet
+    monkeypatch.setattr(lookup, "in_awareness_session", lambda agent: True)
+    agent = _person()
+    with intro_turn_scope(True):
+        assert awareness_turn_notes(agent, "Hey, tell me about yourself!") == ""
+        assert lookup.alerted_items_note(agent) == ""
+    assert not hasattr(agent, "_awareness_alerted_noted")
+    note = lookup.alerted_items_note(agent)
+    assert '"id": "m2"' in note and agent._awareness_alerted_noted == frozenset({("mcp:mail", "m2")})

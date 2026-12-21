@@ -405,6 +405,8 @@ async def _execute_claimed(authority, ref, row):
         event._claimed_owner = (ref.session_id, row['generation'])
     author = event.metadata.get('turn_author')
     author_token = admission_author.set(author if author is not None else row_turn_author(local_policy, row))
+    from gateway.session_intro import bind_intro_turn, is_intro_admission
+    intro_token = bind_intro_turn(is_intro_admission(row))
     from gateway.session_operator import is_viewer_input
     viewer_token = viewer_turn.set(live if is_viewer_input(row) else None)
     # Capture human text before the handler adds turn context. A mixed claim has a separate
@@ -482,6 +484,8 @@ async def _execute_claimed(authority, ref, row):
         execution_result.reset(result_token)
         api_execution.reset(api_token)
         admission_author.reset(author_token)
+        from gateway.session_intro import reset_intro_turn
+        reset_intro_turn(intro_token)
         viewer_turn.reset(viewer_token)
 
 

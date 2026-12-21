@@ -85,6 +85,7 @@ def _automation_kind(row):
 
 def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.session_ingress import row_turn_author
+    from gateway.session_intro import is_intro_admission
     from gateway.session_policy import route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
     terminal = json.loads(policy.terminal_json)
@@ -108,7 +109,9 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         **({'preapproved': True} if preapproved.is_active(live.route) else {}),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
-        **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
+        **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {}),
+        # The Bot Chat's self-introduction (gateway.session_intro): no person sent it.
+        **({'bot_chat_intro': True} if is_intro_admission(row) else {})})
     from gateway.session_worker_construct import construct_inputs
     request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
@@ -172,7 +175,10 @@ def worker_turn_scope(frame):
         yield
         return
     from gateway.response_filters import MACHINERY_DISPLAY_KINDS
-    flags = {k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1', 'automation_kind')} if isinstance(turn, dict) else None
+    flags = {k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1', 'automation_kind', 'bot_chat_intro')} \
+        if isinstance(turn, dict) else None
+    if isinstance(turn, dict) and 'bot_chat_intro' in turn and turn['bot_chat_intro'] is not True:
+        raise ValueError('invalid_managed_worker_bootstrap')
     if (isinstance(turn, dict) and 'automation_kind' in turn
             and (not isinstance(turn['automation_kind'], str) or turn['automation_kind'] not in MACHINERY_DISPLAY_KINDS)):
         raise ValueError('invalid_managed_worker_bootstrap')
@@ -191,9 +197,11 @@ def worker_turn_scope(frame):
         enable_session_yolo(frame['route'])
     if turn.get('preapproved'):
         preapproved.enable(frame['route'])
+    from gateway.session_intro import intro_turn_scope
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
             surface_turn_scope(surface), \
-            display_turn_scope(frame['scope']['execution_id'], display):
+            display_turn_scope(frame['scope']['execution_id'], display), \
+            intro_turn_scope(turn.get('bot_chat_intro') is True):
         from agent.reply_delivery import reply_admission
         token = reply_admission.set(frame['scope']['execution_id'].removeprefix('admission-worker:'))
         try:

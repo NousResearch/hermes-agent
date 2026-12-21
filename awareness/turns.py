@@ -50,9 +50,14 @@ def own_turn(agent: Any) -> bool:
     session is, not only which transport carries it): the CLI, the TUI and Web app, the Desktop app,
     and a direct message on a messaging platform. Everything else is someone or something other than
     the user: an A2A peer, a Kanban worker, the API server, cron (a wake), a subagent, a group chat
-    (the whole group would read what the turn adds)."""
+    (the whole group would read what the turn adds), the Bot Chat's self-introduction
+    (``gateway.session_intro``: the server sends it when it mints the chat)."""
     if getattr(agent, "_delegate_depth", 0) or getattr(agent, "_turn_origin", None):
         return False
+    from gateway.session_intro import bot_chat_intro_turn
+
+    if bot_chat_intro_turn():
+        return False  # the Bot Chat's self-introduction: the server sent it, not the user
     platform = getattr(agent, "platform", None)
     if not platform:
         return False  # a library caller: no person on the other end

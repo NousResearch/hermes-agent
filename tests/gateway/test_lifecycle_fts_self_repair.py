@@ -196,3 +196,32 @@ def test_a_rebuild_cut_off_by_a_restart_resumes_at_the_next_start(tmp_path, monk
     assert quick_check(path) == ["ok"]
     assert hits(path, "zebra") == (59, 59)
     assert leftovers(path) == []
+
+
+def test_a_resume_finding_damage_outside_the_search_indexes_leaves_the_store_as_it_was(tmp_path, monkeypatch):
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_FTS_REBUILD_CHUNK_ROWS", 5)
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_next_chunk_rows", lambda self, rows, cost, target: 5)
+    path = legacy_store(tmp_path / "state.db", rows=60)
+    damage_legacy_trigram(path)
+    step = maintenance._FtsStorageOptimizer.fts_rebuild_step
+    calls = iter(range(10**6))
+
+    def dies_after_two_chunks(self, progress=None):
+        if next(calls) == 2:
+            raise RuntimeError("process killed")
+        return step(self, progress)
+
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "fts_rebuild_step", dies_after_two_chunks)
+    _run(tmp_path)
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "fts_rebuild_step", step)
+    # Damage quick_check does not see, such as an index whose keys no longer match its table.
+    full = doctor.DoctorAdmin.integrity_findings
+    monkeypatch.setattr(doctor.DoctorAdmin, "integrity_findings", lambda self, **kw: (
+        ("row 7 missing from index idx_messages_session",) if kw.get("quick") is False else full(self, **kw)))
+    before = path.read_bytes()
+
+    assert _run(tmp_path) == "ok"
+
+    assert [r["result"] for r in _rebuild_records(tmp_path)][-1] == (
+        "not rebuilt: the full check reports row 7 missing from index idx_messages_session")
+    assert path.read_bytes() == before

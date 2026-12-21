@@ -723,13 +723,17 @@ class MaintenanceAdmin(AdminFile):
     def fts_rebuild_interrupted(self) -> bool:
         """Whether a rebuild started by :meth:`rebuild_fts_indexes` has not finished."""
         with self._reader() as holder, holder._read_ctx() as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'state_meta'").fetchone() is None:
+                return False
             return _meta_row(conn, FTS_SELF_REPAIR_KEY) is not None
 
-    def rebuild_fts_indexes(self, *, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
+    def rebuild_fts_indexes(self, *, restart: bool = True,
+                            progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
         """Rebuild every search index from the messages through the storage optimizer, so the store stays in use and
         the write lock is only held a chunk at a time: an older layout is demoted and rebuilt in the current one, a
-        current one is emptied (FTS5 ``'delete-all'``) and refilled. Resumes an interrupted run. Returns
-        :meth:`optimize_fts_storage`'s answer; a run that did not finish stays marked for the next call."""
+        current one is emptied (FTS5 ``'delete-all'``) and refilled. ``restart=False`` resumes an interrupted run
+        from its saved progress instead of emptying the index again. Returns :meth:`optimize_fts_storage`'s answer;
+        a run that did not finish stays marked for the next call."""
         with self._writer("rebuild_fts_indexes") as holder:
             holder._raise_if_db_corrupt(storage=True)
             optimizer = _FtsStorageOptimizer(holder)
@@ -737,7 +741,8 @@ class MaintenanceAdmin(AdminFile):
             def _start(conn) -> None:
                 holder.set_meta(FTS_SELF_REPAIR_KEY, str(int(time.time())), cursor=conn)
                 pending = _meta_row(conn, "fts_rebuild_high_water") is not None or _has_fts_trash(holder, conn)
-                if not pending and not _db_needs_fts_storage_upgrade(conn.cursor()):
+                # Saved progress only covers rows indexed before; fresh damage may sit in them, so start over.
+                if (restart or not pending) and not _db_needs_fts_storage_upgrade(conn.cursor()):
                     optimizer._reset_fts_index_to_empty(conn)
                     optimizer._seed_fts_rebuild_markers(conn, force=True)
 

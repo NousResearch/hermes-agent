@@ -208,12 +208,39 @@ def test_a_rebuild_cut_off_halfway_leaves_a_usable_store_and_resumes(tmp_path, m
         holder.close()
 
     monkeypatch.setattr(maintenance._FtsStorageOptimizer, "fts_rebuild_step", step)
-    assert SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes()["ok"] is True
+    assert SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(restart=False)["ok"] is True
 
     assert quick_check(path) == ["ok"]
     assert hits(path, "zebra") == (60, 60)
     assert leftovers(path) == []
     assert SQLiteStoreAdmin(path).fts_rebuild_interrupted() is False
+
+
+def test_fresh_damage_in_the_part_an_interrupted_rebuild_filled_starts_it_over(tmp_path, monkeypatch):
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_FTS_REBUILD_CHUNK_ROWS", 20)
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_next_chunk_rows", lambda self, rows, cost, target: 20)
+    path = legacy_store(tmp_path / "state.db", rows=60)
+    damage_legacy_trigram(path)
+    step = maintenance._FtsStorageOptimizer.fts_rebuild_step
+    calls = iter(range(10**6))
+
+    def dies_after_two_chunks(self, progress=None):
+        if next(calls) == 2:
+            raise RuntimeError("process killed")
+        return step(self, progress)
+
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "fts_rebuild_step", dies_after_two_chunks)
+    with pytest.raises(RuntimeError):
+        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes()
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "fts_rebuild_step", step)
+    damage_index_blob(path)  # the part already filled
+    assert quick_check(path)[0].startswith("fts5: corruption found reading blob")
+
+    assert SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(restart=True)["ok"] is True
+
+    assert quick_check(path) == ["ok"]
+    assert hits(path, "zebra") == (59, 59)
+    assert leftovers(path) == []
 
 
 def test_a_file_that_is_not_a_store_raises_the_store_error(tmp_path):

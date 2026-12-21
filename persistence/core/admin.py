@@ -151,8 +151,8 @@ class StoreAdmin(Protocol):
         """Whether a rebuild started by ``rebuild_fts_indexes`` has not finished."""
         ...
 
-    def rebuild_fts_indexes(self, *, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
-        """Rebuild every search index from the stored messages in short transactions while the store stays in use (an older layout moves to the current one on the way), or resume an interrupted rebuild; returns ``optimize_fts_storage``'s answer."""
+    def rebuild_fts_indexes(self, *, restart: bool = True, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
+        """Rebuild every search index from the stored messages in short transactions while the store stays in use (an older layout moves to the current one on the way); ``restart=False`` resumes an interrupted rebuild from its saved progress. Returns ``optimize_fts_storage``'s answer."""
         ...
 
     def fts_layout_drift(self) -> list[str]:

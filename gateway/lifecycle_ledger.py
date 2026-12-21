@@ -553,11 +553,9 @@ def _search_index_rebuild_refusal(reader, path: Path, deadline_s: Optional[float
     other = reader.deleted_sidecar_holders() + [h for h in reader.foreign_holders() if h[1] not in current]
     if other:
         return f"a process may hold an older copy of the file ({other})", []
-    if resuming:
-        return None, []
     findings = reader.integrity_findings(deadline_s=deadline_s, quick=False)
     if findings == ("ok",):
-        return "the full check finds nothing to rebuild", []
+        return (None, []) if resuming else ("the full check finds nothing to rebuild", [])
     other_finding = next((finding for finding in findings if fts_index_in_finding(finding) is None), None)
     if other_finding is not None:
         return f"the full check reports {other_finding}", []
@@ -575,6 +573,8 @@ def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadlin
     from storage_errors import fts_index_in_finding
 
     first = fts_index_in_finding(verdict)
+    if first is None and verdict != "ok":
+        return
     record: dict[str, Any] = {"ts": _now_iso(), "tag": "gateway.state_db_fts_rebuild"}
     try:
         from persistence.core.admin import AdminUnsupported
@@ -586,23 +586,29 @@ def _rebuild_damaged_search_index(verdict: str, *, home: Optional[Path], deadlin
         reader, admin = open_store_admin(scope), open_store_admin(scope, read_only=False)
         if path is None or isinstance(reader, AdminUnsupported) or isinstance(admin, AdminUnsupported):
             return
-        resuming = first is None and verdict == "ok" and reader.fts_rebuild_interrupted()
-        if first is None and not resuming:
-            return
+        if first is None:
+            # A sound store, so only an earlier unfinished rebuild matters; a store that cannot say stays quiet.
+            try:
+                if not reader.fts_rebuild_interrupted():
+                    return
+            except Exception:  # health: allow BLE001 -- nothing to resume is the safe reading
+                logger.debug("Could not read whether a search index rebuild is pending", exc_info=True)
+                return
+        resuming = first is None
         record["indexes"] = [first] if first else []
         refusal, indexes = _search_index_rebuild_refusal(reader, path, deadline_s, resuming=resuming)
         if refusal is not None:
             record["result"] = f"not rebuilt: {refusal}"
             logger.warning("state.db search index %s not rebuilt: %s", first or "rebuild", refusal)
             return
-        if resuming:
+        if resuming and not indexes:
             logger.warning("state.db search index rebuild did not finish in an earlier run; resuming it")
         else:
             record["indexes"] = indexes
             logger.warning("state.db search index %s is damaged and nothing else is; rebuilding the search indexes "
                            "from the messages in short steps", ", ".join(indexes))
         started = time.monotonic()
-        result = admin.rebuild_fts_indexes()
+        result = admin.rebuild_fts_indexes(restart=bool(indexes))
         record["seconds"] = round(time.monotonic() - started, 1)
         if not result.get("ok"):
             record["result"] = f"not rebuilt: {result.get('reason')}"

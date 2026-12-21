@@ -121,21 +121,37 @@ async def test_stop_during_stalled_budget_read_drops_turn():
 
 
 @pytest.mark.asyncio
-async def test_stalled_budget_read_still_honours_default_hold_deadline():
+async def test_unanswered_lock_cannot_expire_on_an_unconfirmed_budget():
     from gateway.run_compression_hold import hold_for_inflight_compression
 
     runner = _make_runner()
     release = threading.Event()
-    runner._hygiene_default_settings = lambda: SimpleNamespace(max_turn_hold_seconds=0.05)
-    runner._is_session_run_current = lambda *_: True
+    reading = threading.Event()
+    runner._hygiene_default_settings = lambda: SimpleNamespace(max_turn_hold_seconds=0.0)
+
+    def budget():
+        reading.set()
+        release.wait(15)
+        return 30.0
+
+    runner._hygiene_turn_hold_budget = budget
+    generation = runner._begin_session_run_generation("k")
     check = asyncio.create_task(asyncio.Event().wait())
     runner._session_has_compression_in_flight = lambda _: check
+    turn = asyncio.create_task(hold_for_inflight_compression(runner, "k", generation))
     try:
-        _park_pool(runner._get_hold_budget_executor(), release)
-        assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", 1), 2) is True
+        assert await asyncio.to_thread(reading.wait, 5)
+        done, _ = await asyncio.wait({turn}, timeout=2)
+        assert not done, "an unobserved lock must not expire on the guessed default"
+        release.set()
+        runner._begin_session_run_generation("k")
+        assert await asyncio.wait_for(turn, 2) is False
         assert check.cancelled()
     finally:
         release.set()
+        turn.cancel()
+        check.cancel()
+        await asyncio.gather(turn, check, return_exceptions=True)
         runner._shutdown_executor(drain_timeout=5)
 
 

@@ -10,8 +10,9 @@
 //!   enabled explicitly with [`WeixinConfig::with_plaintext_webhook`];
 //! - timestamps are bounded to [`WEIXIN_MAX_CLOCK_SKEW_SECS`] seconds, verified
 //!   callbacks are deduplicated through a bounded replay cache, and callback
-//!   XML is scanned by a depth-tracking parser that skips comments and CDATA
-//!   without smuggling and rejects `DOCTYPE`/`ENTITY` declarations;
+//!   XML is scanned by a strict depth-1 parser that skips comments and CDATA
+//!   without smuggling, rejects nested child elements and `DOCTYPE`/`ENTITY`
+//!   declarations;
 //! - `openid` values use a strict bounded ASCII grammar, and envelopes are
 //!   bound to the configured account `ToUserName` when set;
 //! - the bridge/API base is SSRF-validated, resolved, and address-pinned with
@@ -101,9 +102,6 @@ const MAX_ENCRYPTED_CHARS: usize = 32 * 1024;
 
 /// Maximum XML element name length, in bytes.
 const MAX_XML_NAME_BYTES: usize = 64;
-
-/// Maximum XML element nesting depth accepted by the callback scanner.
-const MAX_XML_DEPTH: usize = 16;
 
 /// Configuration for the Weixin adapter.
 ///
@@ -570,18 +568,14 @@ fn parse_open_tag(rest: &str) -> HermesResult<(String, &str)> {
     Ok((name.to_owned(), &after_bracket[name_end + 1..]))
 }
 
-/// Scan one element, returning its raw content and the text after its close tag.
+/// Scan one depth-1 leaf element, returning its raw content and the text after
+/// its close tag.
 ///
-/// CDATA sections, comments, processing instructions, and nested child
-/// elements are consumed without terminating the scan, so a literal close tag
-/// inside CDATA cannot truncate a value and a nested element cannot smuggle
-/// content into a sibling.
-fn scan_element<'a>(rest: &'a str, tag: &str, depth: usize) -> HermesResult<(String, &'a str)> {
-    if depth > MAX_XML_DEPTH {
-        return Err(malformed_xml(
-            "weixin callback XML nests elements too deeply",
-        ));
-    }
+/// CDATA sections, comments, and processing instructions are consumed without
+/// terminating the scan, so a literal close tag inside CDATA cannot truncate a
+/// value. Nested child elements are rejected because callback fields are strict
+/// depth-1 leaves.
+fn scan_element<'a>(rest: &'a str, tag: &str) -> HermesResult<(String, &'a str)> {
     let close = format!("</{tag}>");
     let mut consumed = 0;
     loop {
@@ -610,9 +604,10 @@ fn scan_element<'a>(rest: &'a str, tag: &str, depth: usize) -> HermesResult<(Str
             consumed = rest.len() - after.len();
             continue;
         }
-        let (name, after_open) = parse_open_tag(at)?;
-        let (_, after_nested) = scan_element(after_open, &name, depth + 1)?;
-        consumed = rest.len() - after_nested.len();
+        let (name, _) = parse_open_tag(at)?;
+        return Err(malformed_xml(&format!(
+            "weixin callback XML element <{tag}> must not contain nested element <{name}>"
+        )));
     }
 }
 
@@ -620,8 +615,9 @@ fn scan_element<'a>(rest: &'a str, tag: &str, depth: usize) -> HermesResult<(Str
 ///
 /// Requires a single `<xml>` root after optional whitespace, comments, and an
 /// `<?xml ...?>` declaration; ignores stray text between children; preserves
-/// CDATA content verbatim; and rejects duplicates of [`PROTECTED_XML_TAGS`],
-/// mismatched close tags, and trailing content after the root.
+/// comments and CDATA content verbatim; and rejects nested child elements,
+/// duplicates of [`PROTECTED_XML_TAGS`], mismatched close tags, and trailing
+/// content after the root.
 fn scan_xml_children(xml: &str) -> HermesResult<Vec<(String, String)>> {
     let mut rest = xml.trim_start();
     loop {
@@ -665,7 +661,7 @@ fn scan_xml_children(xml: &str) -> HermesResult<Vec<(String, String)>> {
                 "weixin callback XML contains duplicate <{name}> elements"
             )));
         }
-        let (value, after_close) = scan_element(after_open, &name, 1)?;
+        let (value, after_close) = scan_element(after_open, &name)?;
         children.push((name, value));
         rest = after_close;
     }
@@ -2244,14 +2240,36 @@ mod tests {
         let comments = format!("{base}<!-- <FromUserName>spoof</FromUserName> -->{tail}");
         let children = scan_xml_children(&comments).unwrap();
         assert_eq!(xml_child(&children, "FromUserName"), None);
-        for hijack in [
-            format!(
-                "{base}<Content><![CDATA[<FromUserName>spoof</FromUserName>]]></Content>{tail}"
-            ),
+        let cdata_hijack = format!(
+            "{base}<Content><![CDATA[<FromUserName>spoof</FromUserName>]]></Content>{tail}"
+        );
+        let children = scan_xml_children(&cdata_hijack).unwrap();
+        assert_eq!(xml_child(&children, "FromUserName"), None, "{cdata_hijack}");
+        assert_eq!(
+            xml_child(&children, "Content").map(|raw| cdata_value(raw).0),
+            Some("<FromUserName>spoof</FromUserName>"),
+            "{cdata_hijack}"
+        );
+        let inline_comment = format!(
+            "{base}<Content>hello<!-- <FromUserName>spoof</FromUserName> --></Content>{tail}"
+        );
+        let children = scan_xml_children(&inline_comment).unwrap();
+        assert_eq!(
+            xml_child(&children, "FromUserName"),
+            None,
+            "{inline_comment}"
+        );
+        for nested in [
             format!("{base}<Content><FromUserName>spoof</FromUserName></Content>{tail}"),
+            format!("{base}<Content><Nested>spoof</Nested></Content>{tail}"),
+            format!("{base}<EventKey><Inner/></EventKey>{tail}"),
+            "<xml><ToUserName><Inner/></ToUserName></xml>".to_owned(),
         ] {
-            let children = scan_xml_children(&hijack).unwrap();
-            assert_eq!(xml_child(&children, "FromUserName"), None, "{hijack}");
+            let error = scan_xml_children(&nested).unwrap_err();
+            assert!(
+                matches!(error, HermesError::Validation(_)),
+                "{nested}: {error}"
+            );
         }
         let literal = format!("{base}<Content><![CDATA[a</Content>b]]></Content>{tail}");
         let children = scan_xml_children(&literal).unwrap();

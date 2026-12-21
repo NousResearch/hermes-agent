@@ -1063,12 +1063,19 @@ fn check_open_delta_block(
     expected: BlockKind,
 ) -> Result<(), ProviderError> {
     let Some(block) = state.blocks.get(&index) else {
-        return Ok(());
+        return Err(protocol_violation(format!(
+            "content block delta for unopened block {index}"
+        )));
     };
-    if block.closed || block.kind != expected {
-        return Err(protocol_violation(
-            "content block delta for closed or mismatched block",
-        ));
+    if block.closed {
+        return Err(protocol_violation(format!(
+            "content block delta for closed block {index}"
+        )));
+    }
+    if block.kind != expected {
+        return Err(protocol_violation(format!(
+            "content block delta for mismatched block {index}"
+        )));
     }
     Ok(())
 }
@@ -1162,14 +1169,13 @@ async fn handle_content_block_delta(
     state: &mut AnthropicStreamState,
     context: &mut AnthropicStreamContext<'_>,
 ) -> Result<(), ProviderError> {
+    let index = required_stream_index(event)?;
     let Some(delta) = event.get("delta") else {
         return Ok(());
     };
     match delta.get("type").and_then(Value::as_str) {
         Some("text_delta") => {
-            if let Some(index) = event.get("index").and_then(Value::as_u64) {
-                check_open_delta_block(state, index, BlockKind::Text)?;
-            }
+            check_open_delta_block(state, index, BlockKind::Text)?;
             if let Some(text) = delta.get("text").and_then(Value::as_str) {
                 context.budget.charge(text.len())?;
                 state.content.push_str(text);
@@ -1177,21 +1183,23 @@ async fn handle_content_block_delta(
             }
         }
         Some("thinking_delta") => {
-            if let Some(index) = event.get("index").and_then(Value::as_u64) {
-                check_open_delta_block(state, index, BlockKind::Thinking)?;
-            }
+            check_open_delta_block(state, index, BlockKind::Thinking)?;
             if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
                 context.budget.charge(text.len())?;
                 state.reasoning.push_str(text);
                 emit_chunk(context.sender, context.timing, "", Some(text), false, None).await?;
             }
         }
+        Some("signature_delta") => {
+            check_open_delta_block(state, index, BlockKind::Thinking)?;
+        }
         Some("input_json_delta") => {
-            let index = required_stream_index(event)?;
-            let Some(block) = state.blocks.get(&index) else {
-                return Err(protocol_violation("input_json_delta for unopened block"));
-            };
-            if block.closed || block.kind != BlockKind::ToolUse || block.has_initial_input {
+            check_open_delta_block(state, index, BlockKind::ToolUse)?;
+            let has_initial_input = state
+                .blocks
+                .get(&index)
+                .is_some_and(|block| block.has_initial_input);
+            if has_initial_input {
                 return Err(protocol_violation(
                     "input_json_delta requires an open tool_use block without initial input",
                 ));
@@ -1258,6 +1266,11 @@ async fn finish_stream(
     sender: Option<&ChunkSender>,
     timing: &ApiAttemptTiming,
 ) -> Result<ChatResponse, ProviderError> {
+    if let Some((index, _)) = state.blocks.iter().find(|(_, block)| !block.closed) {
+        return Err(protocol_violation(format!(
+            "content block {index} was not closed before stream completion"
+        )));
+    }
     let finish_reason = state
         .finish_reason
         .clone()
@@ -1573,9 +1586,14 @@ mod tests {
     #[tokio::test]
     async fn dropped_receiver_stops_upstream_consumption() {
         let chunks = Arc::new([
-            b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\n\n".to_vec(),
-            b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"second\"}}\n\n".to_vec(),
-            b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"third\"}}\n\n".to_vec(),
+            concat!(
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\n\n"
+            )
+            .as_bytes()
+            .to_vec(),
+            b"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"second\"}}\n\n".to_vec(),
+            b"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"third\"}}\n\n".to_vec(),
         ]);
         let release_second = Arc::new(Notify::new());
         let poll_count = Arc::new(AtomicUsize::new(0));
@@ -1635,6 +1653,8 @@ mod tests {
     #[tokio::test]
     async fn parse_stream_rejects_abrupt_eof_after_partial_delta() {
         let body = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,",
+            "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
             "data: {\"type\":\"content_block_delta\",\"index\":0,",
             "\"delta\":{\"type\":\"text_delta\",\"text\":\"truncated\"}}\n\n"
         );
@@ -2191,6 +2211,21 @@ mod tests {
         .await
     }
 
+    fn block_start(index: u64, content_block: Value) -> Value {
+        let mut event = json!({"type": "content_block_start", "index": index});
+        event["content_block"] = content_block;
+        event
+    }
+
+    fn block_delta(delta: Value, index: Option<u64>) -> Value {
+        let mut event = json!({"type": "content_block_delta"});
+        event["delta"] = delta;
+        if let Some(index) = index {
+            event["index"] = json!(index);
+        }
+        event
+    }
+
     #[tokio::test]
     async fn stream_preserves_tool_use_and_max_tokens_finish_reasons() {
         for stop_reason in ["tool_use", "max_tokens"] {
@@ -2279,6 +2314,7 @@ mod tests {
             let events = [
                 json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "run", "input": {}}}),
                 json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": fragment}}),
+                json!({"type": "content_block_stop", "index": 0}),
                 json!({"type": "message_stop"}),
             ];
             let error = parse_sse_events(&events, None).await.unwrap_err();
@@ -2287,6 +2323,248 @@ mod tests {
                 "{fragment}: {error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_orphan_and_indexless_deltas() {
+        let stop = json!({"type": "message_stop"});
+        let cases = [
+            (
+                "orphan text_delta",
+                vec![
+                    block_delta(json!({"type": "text_delta", "text": "orphan"}), Some(7)),
+                    stop.clone(),
+                ],
+                "content block delta for unopened block 7",
+            ),
+            (
+                "orphan thinking_delta",
+                vec![
+                    block_delta(
+                        json!({"type": "thinking_delta", "thinking": "orphan"}),
+                        Some(5),
+                    ),
+                    stop.clone(),
+                ],
+                "content block delta for unopened block 5",
+            ),
+            (
+                "orphan signature_delta",
+                vec![
+                    block_delta(
+                        json!({"type": "signature_delta", "signature": "orphan"}),
+                        Some(6),
+                    ),
+                    stop.clone(),
+                ],
+                "content block delta for unopened block 6",
+            ),
+            (
+                "indexless text_delta",
+                vec![
+                    block_start(0, json!({"type": "text", "text": ""})),
+                    block_delta(json!({"type": "text_delta", "text": "missing"}), None),
+                    stop.clone(),
+                ],
+                "event missing numeric content block index",
+            ),
+            (
+                "indexless thinking_delta",
+                vec![
+                    block_start(0, json!({"type": "thinking", "thinking": ""})),
+                    block_delta(
+                        json!({"type": "thinking_delta", "thinking": "missing"}),
+                        None,
+                    ),
+                    stop.clone(),
+                ],
+                "event missing numeric content block index",
+            ),
+            (
+                "indexless signature_delta",
+                vec![
+                    block_start(0, json!({"type": "thinking", "thinking": ""})),
+                    block_delta(
+                        json!({"type": "signature_delta", "signature": "missing"}),
+                        None,
+                    ),
+                    stop,
+                ],
+                "event missing numeric content block index",
+            ),
+        ];
+        for (label, events, needle) in cases {
+            let error = parse_sse_events(&events, None).await.unwrap_err();
+            assert!(
+                matches!(&error, ProviderError::Protocol(message) if message.contains(needle)),
+                "{label}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_mismatched_delta_block_kinds() {
+        let stop = json!({"type": "message_stop"});
+        let text_start = || block_start(0, json!({"type": "text", "text": ""}));
+        let tool_start = || {
+            block_start(
+                0,
+                json!({"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {}}),
+            )
+        };
+        let cases = [
+            (
+                "text_delta on tool_use block",
+                vec![
+                    tool_start(),
+                    block_delta(json!({"type": "text_delta", "text": "bad"}), Some(0)),
+                    stop.clone(),
+                ],
+            ),
+            (
+                "thinking_delta on text block",
+                vec![
+                    text_start(),
+                    block_delta(
+                        json!({"type": "thinking_delta", "thinking": "bad"}),
+                        Some(0),
+                    ),
+                    stop.clone(),
+                ],
+            ),
+            (
+                "signature_delta on text block",
+                vec![
+                    text_start(),
+                    block_delta(
+                        json!({"type": "signature_delta", "signature": "bad"}),
+                        Some(0),
+                    ),
+                    stop.clone(),
+                ],
+            ),
+            (
+                "input_json_delta on text block",
+                vec![
+                    text_start(),
+                    block_delta(
+                        json!({"type": "input_json_delta", "partial_json": "{}"}),
+                        Some(0),
+                    ),
+                    stop,
+                ],
+            ),
+        ];
+        for (label, events) in cases {
+            let error = parse_sse_events(&events, None).await.unwrap_err();
+            assert!(
+                matches!(&error, ProviderError::Protocol(message) if message.contains("mismatched block 0")),
+                "{label}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_deltas_after_block_stop() {
+        let stop = json!({"type": "message_stop"});
+        let close = json!({"type": "content_block_stop", "index": 0});
+        let text_start = || block_start(0, json!({"type": "text", "text": ""}));
+        let thinking_start = || block_start(0, json!({"type": "thinking", "thinking": ""}));
+        let cases = [
+            (
+                "text_delta after stop",
+                vec![
+                    text_start(),
+                    close.clone(),
+                    block_delta(json!({"type": "text_delta", "text": "late"}), Some(0)),
+                    stop.clone(),
+                ],
+            ),
+            (
+                "thinking_delta after stop",
+                vec![
+                    thinking_start(),
+                    close.clone(),
+                    block_delta(
+                        json!({"type": "thinking_delta", "thinking": "late"}),
+                        Some(0),
+                    ),
+                    stop.clone(),
+                ],
+            ),
+            (
+                "signature_delta after stop",
+                vec![
+                    thinking_start(),
+                    close,
+                    block_delta(
+                        json!({"type": "signature_delta", "signature": "late"}),
+                        Some(0),
+                    ),
+                    stop,
+                ],
+            ),
+        ];
+        for (label, events) in cases {
+            let error = parse_sse_events(&events, None).await.unwrap_err();
+            assert!(
+                matches!(&error, ProviderError::Protocol(message) if message.contains("closed block 0")),
+                "{label}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_unclosed_blocks_at_completion() {
+        let cases = [
+            (
+                "unclosed text block",
+                vec![
+                    block_start(0, json!({"type": "text", "text": ""})),
+                    json!({"type": "message_stop"}),
+                ],
+                "content block 0 was not closed before stream completion",
+            ),
+            (
+                "unclosed tool block after closed text block",
+                vec![
+                    block_start(0, json!({"type": "text", "text": ""})),
+                    json!({"type": "content_block_stop", "index": 0}),
+                    block_start(
+                        1,
+                        json!({"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {}}),
+                    ),
+                    json!({"type": "message_stop"}),
+                ],
+                "content block 1 was not closed before stream completion",
+            ),
+        ];
+        for (label, events, needle) in cases {
+            let error = parse_sse_events(&events, None).await.unwrap_err();
+            assert!(
+                matches!(&error, ProviderError::Protocol(message) if message.contains(needle)),
+                "{label}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_accepts_signature_delta_on_open_thinking_block() {
+        let events = [
+            block_start(0, json!({"type": "thinking", "thinking": ""})),
+            block_delta(
+                json!({"type": "thinking_delta", "thinking": "plan"}),
+                Some(0),
+            ),
+            block_delta(
+                json!({"type": "signature_delta", "signature": "sig"}),
+                Some(0),
+            ),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_stop"}),
+        ];
+        let response = parse_sse_events(&events, None).await.unwrap();
+        assert_eq!(response.message.reasoning.as_deref(), Some("plan"));
     }
 
     #[derive(Clone)]

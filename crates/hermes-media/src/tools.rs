@@ -585,12 +585,12 @@ fn truncate_f64_to_f32(value: f64) -> f32 {
     value as f32
 }
 
-/// Trim a transcript to the tool-result budget on a character boundary.
+/// Trim a transcript to the tool-result byte budget on a character boundary.
 fn truncate_transcript(text: &str) -> String {
     if text.len() <= MAX_TOOL_TRANSCRIPT_BYTES {
         return text.to_owned();
     }
-    let mut cutoff = MAX_TOOL_TRANSCRIPT_BYTES;
+    let mut cutoff = MAX_TOOL_TRANSCRIPT_BYTES - "...".len();
     while cutoff > 0 && !text.is_char_boundary(cutoff) {
         cutoff -= 1;
     }
@@ -1079,6 +1079,21 @@ mod tests {
             b"original"
         );
         assert!(!directory.path().join("missing.wav").exists());
+    }
+
+    #[test]
+    fn truncate_transcript_reserves_ellipsis_inside_byte_cap() {
+        let ascii = "a".repeat(MAX_TOOL_TRANSCRIPT_BYTES + 64);
+        let truncated = truncate_transcript(&ascii);
+        assert!(truncated.len() <= MAX_TOOL_TRANSCRIPT_BYTES);
+        assert_eq!(truncated.len(), MAX_TOOL_TRANSCRIPT_BYTES);
+        assert!(truncated.ends_with("..."));
+
+        let multibyte = "é".repeat(MAX_TOOL_TRANSCRIPT_BYTES);
+        let truncated = truncate_transcript(&multibyte);
+        assert!(truncated.len() <= MAX_TOOL_TRANSCRIPT_BYTES);
+        assert!(truncated.ends_with("..."));
+        assert!(truncated.is_char_boundary(truncated.len()));
     }
 
     #[tokio::test]

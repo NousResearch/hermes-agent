@@ -61,8 +61,8 @@ vi.mock('@/lib/speech-text', () => ({
   sanitizeTextForSpeech: (text: string) => text
 }))
 
-vi.mock('@/lib/voice-stop-word', () => ({ isVoiceStopCommand: () => false }))
-vi.mock('@/lib/voice-tts-echo', () => ({ isTtsEcho: () => false }))
+vi.mock('@/lib/voice-stop-word', () => ({ isVoiceStopCommand: () => false, isVoiceTaskCancel: () => false }))
+vi.mock('@/lib/voice-tts-echo', () => ({ isTtsEcho: () => false, MIN_FRAGMENT_LENGTH_FOR_ECHO: 10 }))
 
 vi.mock('@/store/notifications', () => ({
   notify: vi.fn(),
@@ -139,7 +139,8 @@ describe('useVoiceConversation STT readiness barrier', () => {
 
   function renderConversation(
     onTranscribeAudio: (audio: Blob, owner?: unknown) => Promise<string>,
-    onSubmit: (text: string) => void = () => undefined
+    onSubmit: (text: string) => void = () => undefined,
+    parkText?: (text: string) => void
   ) {
     const hook = renderHook(() =>
       useVoiceConversation({
@@ -148,6 +149,7 @@ describe('useVoiceConversation STT readiness barrier', () => {
         enabled: true,
         onSubmit,
         onTranscribeAudio,
+        parkText,
         pendingResponse: () => null
       })
     )
@@ -199,9 +201,12 @@ describe('useVoiceConversation STT readiness barrier', () => {
     expect(await transcribe.mock.results[0].value).toBe('hello world')
   })
 
-  // #128668 review (P1): end() while the warm-up is still settling fences the
-  // turn — no transcription, no submit into a conversation that is over.
-  it('drops the turn when the conversation ends while the warm-up is settling', async () => {
+  // #128668 review (P1), superseded for End by #166440: end() while the
+  // warm-up is still settling must never SUBMIT into a conversation that is
+  // over — but the captured words are no longer discarded either. end()
+  // awaits the turn through the warm-up, transcribes, and parks the
+  // transcript in the draft; the STT lease releases only after the flush.
+  it('parks instead of submitting when the conversation ends while the warm-up is settling', async () => {
     let settleWarmup!: () => void
     syncSttLeaseSpy.mockImplementationOnce(
       () =>
@@ -212,7 +217,8 @@ describe('useVoiceConversation STT readiness barrier', () => {
 
     const transcribe = vi.fn(async () => 'hello world')
     const onSubmit = vi.fn()
-    const hook = renderConversation(transcribe, onSubmit)
+    const parkText = vi.fn()
+    const hook = renderConversation(transcribe, onSubmit, parkText)
 
     await act(async () => {
       await hook.result.current.start()
@@ -225,18 +231,24 @@ describe('useVoiceConversation STT readiness barrier', () => {
       await Promise.resolve()
     })
 
-    await act(async () => {
-      hook.result.current.end()
+    let ending!: Promise<void>
+
+    act(() => {
+      ending = hook.result.current.end()
     })
-    expect(syncSttLeaseSpy).toHaveBeenLastCalledWith('desktop:voice-input:test', false, OWNER_A)
+    // The flush holds at the warm-up barrier; the lease is not released yet.
+    expect(transcribe).not.toHaveBeenCalled()
 
     settleWarmup()
     await act(async () => {
+      await ending
       await turnPromise
     })
 
-    expect(transcribe).not.toHaveBeenCalled()
+    expect(transcribe).toHaveBeenCalledTimes(1)
     expect(onSubmit).not.toHaveBeenCalled()
+    expect(parkText).toHaveBeenCalledWith('hello world')
+    expect(syncSttLeaseSpy).toHaveBeenLastCalledWith('desktop:voice-input:test', false, OWNER_A)
   })
 
   // #128668 review: one owner per conversation, resolved at start().

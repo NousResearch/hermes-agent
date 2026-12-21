@@ -138,6 +138,75 @@ function heardOwnReply(transcript: string, take: MicRecording, takeEndedAt: numb
   return Boolean(audible) && isTtsEcho(transcript, audible)
 }
 
+/** Silence, or the reply's own tail: re-listen instead of submitting. */
+function isSilenceOrEcho(transcript: string, take: MicRecording, takeEndedAt: number) {
+  return !transcript || heardOwnReply(transcript, take, takeEndedAt)
+}
+
+/** Ending (#166440): park the already-said words in the owning session's draft, never submit.
+ *  True when parked. Focus is the caller's concern — never steal it across a chat switch. */
+function parkEndingTranscript(transcript: string, ending: boolean, parkText?: (text: string) => void) {
+  if (!ending) {
+    return false
+  }
+
+  parkText?.(transcript)
+
+  return true
+}
+
+/** The barge capture's pre-submit guards, in order: a stop command interrupts the task, a
+ *  bare stop phrase may end the chat, reply echo is dropped as silence, and at End the words
+ *  park in the draft. True when the transcript is consumed. */
+function handleBargePreSubmitGuards(args: {
+  consumeStopPhrase: () => boolean
+  echoSource: string
+  ending: boolean
+  onStopCommand: () => void
+  park: () => void
+  resumeListening: () => void
+  transcript: string
+}): boolean {
+  if (isVoiceStopCommand(args.transcript)) {
+    args.onStopCommand()
+  }
+
+  if (args.consumeStopPhrase()) {
+    return true
+  }
+
+  if (isTtsEcho(args.transcript, args.echoSource)) {
+    takeVoicePlaybackInterrupted()
+    args.resumeListening()
+
+    return true
+  }
+
+  if (args.ending) {
+    args.park()
+
+    return true
+  }
+
+  return false
+}
+
+/** Run/await the captured take and any in-flight transcription (turn or barge) at End so they
+ *  settle — and park — before teardown (#166440). */
+async function flushEndingTake(
+  take: ListenTake | null,
+  turnClosing: boolean,
+  launchTurn: (forceTranscribe?: boolean) => Promise<void>,
+  inFlight: Promise<void> | null,
+  bargeInFlight: Promise<void> | null
+) {
+  if (take && !turnClosing) {
+    await launchTurn(true)
+  }
+
+  await Promise.allSettled([inFlight, bargeInFlight].filter((promise): promise is Promise<void> => Boolean(promise)))
+}
+
 /** `heardSpeech` comes from the level meter alone. When the meter died
  *  (AudioContext device error) it is unknown, not false — let STT judge the
  *  clip instead of silently dropping the turn (#75329). */
@@ -231,6 +300,7 @@ function whenCallCannotSpeak(call: { current: Conversation | null }): void {
     .catch(() => undefined)
 }
 
+// health: allow FUNC_LINES -- #166440: the ending-flush state (ending/in-flight refs, launcher, park seam) is intrinsic to this lifecycle hook and coordinates refs that live here; launcher/park/flush helpers are already extracted to module level
 export function useVoiceConversation({
   activeToolLabel,
   asideRows,
@@ -279,6 +349,14 @@ export function useVoiceConversation({
   const turnTimeoutRef = useRef<number | null>(null)
   const pendingStartRef = useRef(false)
   const turnClosingRef = useRef(false)
+  // End pressed: flush the captured/in-flight take to the draft before teardown (#166440).
+  const endingRef = useRef(false)
+  const inFlightTurnRef = useRef<Promise<void> | null>(null)
+  const bargeInFlightRef = useRef<Promise<void> | null>(null)
+  // The in-flight end() flush: start() awaits it before swapping conversations, so a quick
+  // End → restart cannot interleave the old teardown (capture release, lease drop, forced
+  // idle) with the new call (#166440 review).
+  const endingPromiseRef = useRef<Promise<void> | null>(null)
   const meterFailuresRef = useRef(0)
   const awaitingSpokenResponseRef = useRef(false)
   // The live conversation. Every await in a turn is followed by a check that
@@ -612,7 +690,7 @@ export function useVoiceConversation({
           // Silence, or the reply's own tail heard by a take that opened right
           // after it finished playing over speakers (same echo guard as a barge
           // capture): re-listen instead of submitting.
-          if (!transcript || heardOwnReply(transcript, result, takeEndedAt)) {
+          if (isSilenceOrEcho(transcript, result, takeEndedAt)) {
             resumeAfterEmptyTake(enabledRef.current)
 
             return
@@ -626,6 +704,10 @@ export function useVoiceConversation({
           if (await answerAskedPrompt(transcript)) {
             resumeAfterEmptyTake(enabledRef.current)
 
+            return
+          }
+
+          if (parkEndingTranscript(transcript, endingRef.current, parkText)) {
             return
           }
 
@@ -681,10 +763,29 @@ export function useVoiceConversation({
       meterGaveUp,
       onSubmit,
       onTranscribeAudio,
+      parkText,
       timing,
       transcribeTake,
       voiceCopy.transcriptionFailed
     ]
+  )
+
+  const launchTurn = useCallback(
+    (forceTranscribe = false) => {
+      const turn = handleTurn(forceTranscribe)
+
+      inFlightTurnRef.current = turn
+      void turn
+        .catch(() => undefined)
+        .finally(() => {
+          if (inFlightTurnRef.current === turn) {
+            inFlightTurnRef.current = null
+          }
+        })
+
+      return turn
+    },
+    [handleTurn]
   )
 
   /** Let the wake-word listener fully release the capture device before we
@@ -756,10 +857,10 @@ export function useVoiceConversation({
           pendingStartRef.current = false
           onFatalError?.()
         },
-        onMeterFailure: () => void handleTurn(),
+        onMeterFailure: () => void launchTurn(),
         // The OS ended the capture: close the turn with what was heard; the next listen opens a fresh stream.
-        onCaptureEnded: () => void handleTurn(),
-        onSilence: () => void handleTurn()
+        onCaptureEnded: () => void launchTurn(),
+        onSilence: () => void launchTurn()
       })
 
       if (!current()) {
@@ -789,7 +890,7 @@ export function useVoiceConversation({
       // the middle of a new listen, cutting it short (or, after enough idle
       // re-listens, wedging the loop into a state it doesn't re-arm from).
       clearTurnTimeout()
-      turnTimeoutRef.current = window.setTimeout(() => void handleTurn(), 60_000)
+      turnTimeoutRef.current = window.setTimeout(() => void launchTurn(), 60_000)
     } catch (error) {
       if (takeRef.current === take) {
         take?.cancel()
@@ -806,7 +907,7 @@ export function useVoiceConversation({
       setStatus('idle')
       onFatalError?.()
     }
-  }, [handle, handleTurn, listener, onFatalError, pauseWakeBeforeFirstOpen, voiceCopy])
+  }, [handle, launchTurn, listener, onFatalError, pauseWakeBeforeFirstOpen, voiceCopy])
 
   const settleAfterSpeech = useCallback(
     (barged: boolean, stoppedDuringSetup = false) => {
@@ -960,26 +1061,18 @@ export function useVoiceConversation({
           }
         }
 
-        // A stop command said mid-task stops the task even when it also ends the chat.
-        if (isVoiceStopCommand(transcript)) {
-          interruptTurn()
-        }
-
-        // A spoken stop command while barging: playback was already cut at trip
-        // time. It ends the conversation only if nothing follows.
-        if (consumeStopPhrase(transcript)) {
-          return
-        }
-
-        // Fail-closed echo guard (speech/voice_mode_transcript.is_tts_echo):
-        // over speakers the reply bleeds into the mic and trips the playback-
-        // phase trigger. A transcript matching what was being spoken is
-        // Hermes hearing itself — treat it as silence: no submit, and clear
-        // the interruption latch so a later real turn isn't annotated.
-        if (isTtsEcho(transcript, echoSource)) {
-          takeVoicePlaybackInterrupted()
-          resumeListening()
-
+        // Pre-submit guards: stop command/phrase, fail-closed echo guard, ending park (#166440).
+        if (
+          handleBargePreSubmitGuards({
+            consumeStopPhrase: () => consumeStopPhrase(transcript),
+            echoSource,
+            ending: endingRef.current,
+            onStopCommand: interruptTurn,
+            park: () => parkText?.(transcript),
+            resumeListening,
+            transcript
+          })
+        ) {
           return
         }
 
@@ -1140,7 +1233,15 @@ export function useVoiceConversation({
         stopBargePcmRef.current = null
         bargeCapturePendingRef.current = false
         stopBargeMonitorRef.current = null
-        void submitCapturedUtterance(audio, take)
+        // Track the barge transcription so end() awaits it and it parks rather
+        // than dropping when the call ends mid-transcription (#166440).
+        const barge = submitCapturedUtterance(audio, take)
+        bargeInFlightRef.current = barge
+        void barge.finally(() => {
+          if (bargeInFlightRef.current === barge) {
+            bargeInFlightRef.current = null
+          }
+        })
       }
     })
   }, [ackGate, listener, pendingResponse, submitCapturedUtterance])
@@ -1445,6 +1546,15 @@ export function useVoiceConversation({
   )
 
   const start = useCallback(async () => {
+    // A previous call's end() flush may still be transcribing its final take: let its
+    // teardown finish before swapping conversationRef, or the old teardown would
+    // release the new call's capture/lease and force it idle mid-start (#166440 review).
+    const waitedForEnding = Boolean(endingPromiseRef.current)
+
+    if (endingPromiseRef.current) {
+      await endingPromiseRef.current.catch(() => undefined)
+    }
+
     if (!onTranscribeAudio) {
       notify({
         kind: 'warning',
@@ -1457,6 +1567,17 @@ export function useVoiceConversation({
     }
 
     setMuted(false)
+
+    // Only on the restart path: the mirror refs lag the teardown's state setters by a
+    // render, and startListening would bail on the stale 'transcribing' and consume
+    // pendingStartRef. Syncing unconditionally breaks a plain double-start (state
+    // listening→idle→listening can batch to a same-value bail-out, stranding the ref).
+    if (waitedForEnding) {
+      mutedRef.current = false
+      statusRef.current = 'idle'
+      setStatus('idle')
+    }
+
     awaitingSpokenResponseRef.current = false
     owedRef.current = owedNothing()
     dropSpeechSession()
@@ -1467,6 +1588,7 @@ export function useVoiceConversation({
     // Replacing the ref also fences any continuation of a previous one.
     const owner = resolveOwnerNow(ownerRef.current)
     conversationRef.current = { owner, speaks: true, warmup: Promise.resolve() }
+    endingRef.current = false
     stopPendingRef.current = false
     listener.probeStreaming(owner)
     whenCallCannotSpeak(conversationRef)
@@ -1489,40 +1611,78 @@ export function useVoiceConversation({
   ])
 
   const end = useCallback(async () => {
-    pendingStartRef.current = false
-    stopPendingRef.current = false
-    clearTurnTimeout()
-    stopVoicePlayback()
-    releaseCapture()
-    turnClosingRef.current = false
-    awaitingSpokenResponseRef.current = false
-    owedRef.current = owedNothing()
-    dropSpeechSession()
-    consumePendingResponse()
-    ackGate.reset()
-    clearVoiceSpeechFailure()
-    timing.finish()
-    // Conversation over: drop the STT lease to the owner that acquired it,
-    // and fence every continuation still awaiting a warm-up or transcript.
-    // One lease is shared per renderer, so a concurrent dictation session
-    // re-acquires on its next start; the backend keeps the model resident
-    // regardless of the count.
-    const conversation = conversationRef.current
-    conversationRef.current = null
-
-    if (conversation) {
-      void syncSttLease(VOICE_INPUT_LEASE, false, conversation.owner)
+    if (endingPromiseRef.current) {
+      return endingPromiseRef.current
     }
 
-    setMuted(false)
-    setStatus('idle')
-  }, [ackGate, consumePendingResponse, releaseCapture, timing])
+    // Token-scope teardown to the conversation being ended: if a restart (or unmount)
+    // replaced conversationRef while the flush awaited, the shared teardown below must
+    // not release the successor's capture, lease, or status (#166440 review).
+    const conversation = conversationRef.current
+    const ending = (async () => {
+      pendingStartRef.current = false
+      stopPendingRef.current = false
+      clearTurnTimeout()
+      stopVoicePlayback()
+      // Flush before teardown (#166440): run/await the captured take with
+      // conversationRef still live so it parks in the draft, never submits.
+      // Barge-in transcription is awaited too, so its words park instead of
+      // fencing out at the live() check once teardown clears the conversation.
+      endingRef.current = true
+
+      await flushEndingTake(
+        takeRef.current,
+        turnClosingRef.current,
+        launchTurn,
+        inFlightTurnRef.current,
+        bargeInFlightRef.current
+      ).catch(() => undefined)
+
+      if (conversationRef.current !== conversation) {
+        return
+      }
+
+      pendingStartRef.current = false
+      releaseCapture()
+      turnClosingRef.current = false
+      awaitingSpokenResponseRef.current = false
+      owedRef.current = owedNothing()
+      dropSpeechSession()
+      consumePendingResponse()
+      ackGate.reset()
+      clearVoiceSpeechFailure()
+      timing.finish()
+      // Conversation over: drop the STT lease to the owner that acquired it,
+      // and fence every continuation still awaiting a warm-up or transcript.
+      // One lease is shared per renderer, so a concurrent dictation session
+      // re-acquires on its next start; the backend keeps the model resident
+      // regardless of the count.
+      conversationRef.current = null
+
+      if (conversation) {
+        void syncSttLease(VOICE_INPUT_LEASE, false, conversation.owner)
+      }
+
+      setMuted(false)
+      setStatus('idle')
+    })()
+
+    endingPromiseRef.current = ending
+
+    try {
+      await ending
+    } finally {
+      if (endingPromiseRef.current === ending) {
+        endingPromiseRef.current = null
+      }
+    }
+  }, [ackGate, consumePendingResponse, launchTurn, releaseCapture, timing])
 
   const stopTurn = useCallback(() => {
     if (statusRef.current === 'listening') {
-      void handleTurn(true)
+      void launchTurn(true)
     }
-  }, [handleTurn])
+  }, [launchTurn])
 
   const resumeRunningTurn = useCallback(async () => {
     // Unmuted mid-task: mute closed the mic and the interruption listener. Reopen the mic and go

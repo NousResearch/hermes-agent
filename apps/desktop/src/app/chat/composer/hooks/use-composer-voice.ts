@@ -25,7 +25,14 @@ import {
 import { authFallbackNotice, engineShortName } from '@/lib/voice-live-copy'
 import { type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
-import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
+import {
+  $voiceConversationStartRequest,
+  draftKey,
+  isFreshDraftScope,
+  stashSessionDraft,
+  takeSessionDraft,
+  takeVoiceConversationStart
+} from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
@@ -60,6 +67,7 @@ import { useVoiceLiveConversation } from './use-voice-live-conversation'
 import { chatLiveHistory } from './use-voice-live-prewarm'
 import { useVoiceRecorder } from './use-voice-recorder'
 import { useVoiceSpokenLineBinding } from './use-voice-spoken-line-binding'
+import { parkTranscriptInOwningScope } from './voice-conversation-listener'
 
 interface UseComposerVoiceArgs {
   busy: boolean
@@ -89,6 +97,60 @@ interface UseComposerVoiceArgs {
   /** This composer's focus-bus key — voice toggles targeting another
    *  composer (or the active one, when not us) are ignored. */
   target: ComposerTarget
+}
+
+/** The draft scope that owns the live call (`owner`, captured at activation) vs the scope
+ *  currently loaded in the editor (`current`) — an ending flush parks into `owner` (#166440). */
+interface ParkScope {
+  current: string | null
+  owner: string | null
+  wasActive: boolean
+}
+
+/** Capture the owning draft scope on the activation edge (and on the fresh→stored handoff,
+ *  which is the same chat) — never on a plain switch, whose layout effect ends the call. */
+function useParkOwnerScope(sessionKey: string | null, sessionHandoff: boolean, active: boolean) {
+  const ref = useRef<ParkScope>({ current: sessionKey, owner: null, wasActive: false })
+
+  ref.current.current = sessionKey
+
+  useLayoutEffect(() => {
+    if (active && (!ref.current.wasActive || sessionHandoff)) {
+      ref.current.owner = sessionKey
+    }
+
+    ref.current.wasActive = active
+  }, [active, sessionHandoff, sessionKey])
+
+  return ref
+}
+
+/** Park an undeliverable transcript in the OWNING session's draft (#166440): live insert when
+ *  that session is still on screen, stash merge after a switch — never the draft of whichever
+ *  chat happens to be shown when the async flush lands. */
+function createParkTextForConversation(
+  scopeRef: { current: ParkScope },
+  insertText: (text: string) => void,
+  focusInput: () => void
+) {
+  return (text: string) => {
+    const ownerKey = scopeRef.current.owner
+
+    if (!ownerKey?.trim()) {
+      insertText(text)
+      focusInput()
+
+      return
+    }
+
+    parkTranscriptInOwningScope(text, {
+      focusLive: focusInput,
+      insertLive: insertText,
+      isLiveScope: draftKey(ownerKey) === draftKey(scopeRef.current.current),
+      readStash: () => takeSessionDraft(ownerKey),
+      writeStash: (next, attachments) => stashSessionDraft(ownerKey, next, attachments)
+    })
+  }
 }
 
 /**
@@ -155,6 +217,8 @@ export function useComposerVoice({
   // that stale closure does not silently drop the next voice turn.
   const busyRef = useRef(busy)
   busyRef.current = busy
+  // The draft scope that OWNED the call when it started (#166440) — see useParkOwnerScope.
+  const parkScopeRef = useParkOwnerScope(sessionKey, sessionHandoff, voiceConversationActive)
   // A live call's end notice keeps the "Call again" callback from the render that call ended in:
   // read the current gate when it is clicked, so an old notice cannot restart (and re-pick the
   // engine of) a call already running, nor start one on a composer that is disabled now.
@@ -430,6 +494,8 @@ export function useComposerVoice({
     onSubmit: (text, followsUnheardAnswer) =>
       submitVoiceTurn(text, followsUnheardAnswer ? spokenAside('chained') : undefined),
     onTranscribeAudio,
+    // Undeliverable transcripts park in the owning session's draft — #166440.
+    parkText: createParkTextForConversation(parkScopeRef, insertText, focusInput),
     pendingResponse: pendingTurnResponse,
     // Before the conversation opens the mic, wait for any in-flight wake.pause
     // to finish releasing the capture device (see wakePauseBarrierRef).

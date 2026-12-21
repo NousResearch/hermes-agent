@@ -44,7 +44,7 @@ function spanReader(text: string): (index: number) => boolean {
 
       if (char === '`') {
         code = code === 0 ? run : code === run ? 0 : code
-      } else if (code === 0 && char === '[') {
+      } else if (code === 0 && char === '[' && link !== 'target') {
         link = 'text'
       } else if (code === 0 && char === ']' && link === 'text') {
         link = text[at + 1] === '(' ? 'target' : null

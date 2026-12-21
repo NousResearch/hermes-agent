@@ -1,6 +1,6 @@
 name: resend-mail
 repo: https://github.com/AiSolve-me/hermes-resend-mail
-sha: fb44492f9d0f9ea1f70c7d25bbb2b196af8f089d
+sha: 5455dc1c2e9b0c89312a9a3a6c9f89d2d0fbb25e
 title: Resend Mail
 description: "Resend mail client and account console in Hermes Desktop: inboxes and threads (read, reply, forward, labels, drafts, bulk read/archive/delete), sent and received mail with filters, compose, and a schema-driven screen for every official Resend MCP tool (contacts, segments, broadcasts, templates, automations, domains, webhooks, API keys, suppressions, logs, usage). Works through the official Resend MCP configured as mcp_servers.resend. Disclosure — public plugin API only: every call goes through ctx.call_mcp to the resend server, which the operator must grant with plugins.entries.resend-mail.mcp_allowlist: [resend] (default-deny; the grant gives the plugin the same access to that server the model has); no other network access; write tools (send, reply, forward, delete, updates) run only after a confirmation dialog, enforced server-side, and opening an unread thread marks it read; email HTML renders in a script-less sandbox with remote images off until allowed; stores no credentials, reads no files outside the plugin, no shell, no background processes, no telemetry."
 maintainer: AiSolve-me
@@ -8,13 +8,13 @@ tier: community
 category: desktop
 requires_hermes: ">=0.22.6"
 docs_url: https://github.com/AiSolve-me/hermes-resend-mail#readme
-version: "0.3.1"
+version: "0.3.2"
 screenshots:
-  - https://raw.githubusercontent.com/AiSolve-me/hermes-resend-mail/fb44492f9d0f9ea1f70c7d25bbb2b196af8f089d/docs/screenshots/01-inboxes.png
-  - https://raw.githubusercontent.com/AiSolve-me/hermes-resend-mail/fb44492f9d0f9ea1f70c7d25bbb2b196af8f089d/docs/screenshots/02-settings-domains.png
-  - https://raw.githubusercontent.com/AiSolve-me/hermes-resend-mail/fb44492f9d0f9ea1f70c7d25bbb2b196af8f089d/docs/screenshots/03-marketing-broadcasts.png
-  - https://raw.githubusercontent.com/AiSolve-me/hermes-resend-mail/fb44492f9d0f9ea1f70c7d25bbb2b196af8f089d/docs/screenshots/04-audience-contacts.png
-  - https://raw.githubusercontent.com/AiSolve-me/hermes-resend-mail/fb44492f9d0f9ea1f70c7d25bbb2b196af8f089d/docs/screenshots/05-all-tools.png
+  - https://raw.githubusercontent.com/AiSolve-me/hermes-resend-mail/5455dc1c2e9b0c89312a9a3a6c9f89d2d0fbb25e/docs/screenshots/01-inboxes.png
+  - https://raw.githubusercontent.com/AiSolve-me/hermes-resend-mail/5455dc1c2e9b0c89312a9a3a6c9f89d2d0fbb25e/docs/screenshots/02-settings-domains.png
+  - https://raw.githubusercontent.com/AiSolve-me/hermes-resend-mail/5455dc1c2e9b0c89312a9a3a6c9f89d2d0fbb25e/docs/screenshots/03-marketing-broadcasts.png
+  - https://raw.githubusercontent.com/AiSolve-me/hermes-resend-mail/5455dc1c2e9b0c89312a9a3a6c9f89d2d0fbb25e/docs/screenshots/04-audience-contacts.png
+  - https://raw.githubusercontent.com/AiSolve-me/hermes-resend-mail/5455dc1c2e9b0c89312a9a3a6c9f89d2d0fbb25e/docs/screenshots/05-all-tools.png
 platforms: []
 known_issues:
   - "Needs the official Resend MCP (mcp_servers.resend) and the operator grant plugins.entries.resend-mail.mcp_allowlist: [resend]; the pane shows the missing step. Input schemas ship with the plugin, so a tool Resend adds later has an empty form until the plugin lists it."

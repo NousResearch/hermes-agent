@@ -6,8 +6,8 @@ from dataclasses import dataclass, field, replace as dataclass_replace
 from typing import Any, Callable, Optional, Sequence
 
 from tools.connectors.gateway.config import connectors_available, guest_identity_pending
-from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
-from tools.connectors.gateway.files import execute_with_files, model_parameters
+from tools.connectors.gateway.errors import GatewayAuthError, GatewayNoResponse, GatewayUnavailable, ToolGatewayError
+from tools.connectors.gateway.files import SendRefused, execute_with_files, model_parameters
 from tools.connectors.gateway.merge import fill_remote_failure, splice_remote_results
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.managed_gateway_identity import CallRef
@@ -127,7 +127,10 @@ def run_remote(
     client_factory: Optional[Callable[[], Any]],
     turn_id: Optional[str] = None,
     task_id: Optional[str] = None,
+    before_send: Optional[Callable[[], Optional[str]]] = None,
 ) -> list[dict[str, Any]]:
+    """``before_send`` runs after each attempt's files are staged and right before it is sent (the
+    literal-name retry included); a refusal it returns sends nothing (:class:`SendRefused`)."""
     try:
         available = (availability or connectors_available)()
     except Exception:
@@ -143,24 +146,32 @@ def run_remote(
     sent = [dataclass_replace(plan, tool=vendor_slug_candidates(plan.connector, plan.tool)[0]) for plan in planned]
     connect = functools.cache(client_factory or functools.partial(
         _default_client_factory, CallRef(turn_id=turn_id, tool_call_id=dispatch_id)))
-    entries = _execute(connect, sent, task_id, dispatch_id)
+    entries = _execute(connect, sent, task_id, dispatch_id, before_send)
     misses = [slot for slot, entry in enumerate(entries) if entry.get("error", {}).get("code") == "TOOL_NOT_FOUND"]
     if misses:
-        for slot, entry in zip(misses, _execute(connect, [planned[slot] for slot in misses], task_id, dispatch_id)):
+        retry = [planned[slot] for slot in misses]
+        for slot, entry in zip(misses, _execute(connect, retry, task_id, dispatch_id, before_send)):
             entries[slot] = entry
     return entries
 
 
-def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str],
-             dispatch_id: Optional[str]) -> list[dict[str, Any]]:
+def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], dispatch_id: Optional[str],
+             before_send: Optional[Callable[[], Optional[str]]] = None) -> list[dict[str, Any]]:
     try:
-        return splice_remote_results(planned, execute_with_files(connect(), planned, task_id))
+        return splice_remote_results(planned, execute_with_files(connect(), planned, task_id, before_send=before_send))
+    except SendRefused as exc:
+        # Nothing was sent, so the gateway said nothing about the account either.
+        entries = fill_remote_failure(planned, str(exc), code="APPROVAL_CHANGED")
+        for entry in entries:
+            entry["account_unreported"] = True
+        return entries
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
         entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
-        # Only a transport failure (no gateway answer at all) is proven to say nothing about the
-        # account; an auth refusal or any answered error stays an unknown-account result.
-        if exc.code == "TRANSPORT_ERROR" and not isinstance(exc, GatewayAuthError):
+        # Only a request no attempt of which got an HTTP response is proven to say nothing about the
+        # account. The error code alone is no proof: an answered body may carry ``TRANSPORT_ERROR``.
+        # An auth refusal or any answered error stays an unknown-account result.
+        if isinstance(exc, GatewayNoResponse) and exc.status is None and not isinstance(exc, GatewayAuthError):
             for entry in entries:
                 entry["account_unreported"] = True
         return entries

@@ -246,7 +246,14 @@ def _prepare_failure(exc: Exception) -> dict:
 _FAILURES = (ToolGatewayError, OutboundFileError, DeviceRequestError, OSError, ValueError, RecursionError)
 
 
-def execute_with_files(client, planned: list[PlannedCall], task_id: str | None) -> list:
+class SendRefused(Exception):
+    """``before_send`` refused the call after its files were staged; nothing was sent."""
+
+
+def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, *,
+                       before_send: Callable[[], str | None] | None = None) -> list:
+    """``before_send`` is the last check before ``client.execute``: it runs after every file is staged,
+    and a refusal it returns raises :class:`SendRefused` (staging is unwound, nothing is sent)."""
     task = task_id or "default"
     results: list[dict | None] = [None] * len(planned)
     runnable = []
@@ -262,6 +269,8 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None) 
                 results[slot] = _prepare_failure(exc)
         if not runnable:
             return results
+        if before_send is not None and (refusal := before_send()):
+            raise SendRefused(refusal)
         remote = client.execute([call.plan for _, call in runnable], **return_to_args())
         for (slot, call), result in zip(runnable, remote or ()):
             try:

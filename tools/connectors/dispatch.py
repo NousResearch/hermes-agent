@@ -11,19 +11,21 @@ from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.connectors.gateway.merge import assemble_results, fill_remote_failure, partition_calls
 
 
-def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id=None):
+def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id=None, approved=None):
+    """``approved`` (an :class:`~tools.connectors.effects.ApprovalSnapshot`) is re-checked right before
+    the call is sent, after its files are staged: an account change recorded meanwhile sends nothing."""
     from tools.connectors.gateway.bridge import run_remote
 
     partition = partition_calls([{"name": name, "arguments": arguments}])
     generation = account_generation()
     entries = run_remote(partition.remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id,
-                         task_id=task_id)
+                         task_id=task_id, before_send=approved.account_refusal if approved is not None else None)
     entry = entries[0]
     record_data_use(entry.get("data_use") or ())
     if entry.get("untrusted"):
         record_untrusted(name)
-    # A request that never got a gateway answer (``account_unreported``: a transport failure) says
-    # nothing about the account, so it neither confirms nor drops the record a pending card names.
+    # A request that never got a gateway answer (``account_unreported``: no HTTP response, or refused
+    # before sending) says nothing about the account, so it neither confirms nor drops the record a pending card names.
     # Every answered failure, including a refused sign-in, still drops it: no identity is kept on doubt.
     if not entry.get("account_unreported"):
         remember_account(name, arguments, entry.get("account"), generation)

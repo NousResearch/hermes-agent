@@ -12,6 +12,7 @@ from tools.connectors.turn import CARD, LINK, SIDE
 __all__ = [
     "SIDE_AGENT_HINT",
     "GatewayAuthError",
+    "GatewayNoResponse",
     "GatewayUnavailable",
     "IdempotencyConflict",
     "ToolGatewayError",
@@ -41,6 +42,16 @@ class ToolGatewayError(RuntimeError):
 
 class GatewayAuthError(ToolGatewayError):
     """Authentication or entitlement failure."""
+
+
+class GatewayNoResponse(ToolGatewayError):
+    """No HTTP response arrived on any attempt of the request (connect, read or timeout failures only).
+
+    Raised by the client, never by :func:`parse_gateway_error`: an answered error whose body carries
+    ``TRANSPORT_ERROR`` is a plain :class:`ToolGatewayError` with a status, not this."""
+
+    def __init__(self, message: str, *, code: str = "TRANSPORT_ERROR", retryable: bool = True) -> None:
+        super().__init__(message, code=code, retryable=retryable)
 
 
 class GatewayUnavailable(ToolGatewayError):

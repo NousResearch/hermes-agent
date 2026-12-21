@@ -464,11 +464,17 @@ class ApprovalSnapshot:
                     "The user has NOT consented to the changed call. Do NOT retry.")
         # Selectors (connector_alias included) are equal here, so the approved effect's own record is the one
         # this call reads: the same predicate the gate applied to the answer (:meth:`Effect.account_current`).
-        if not self.effect.account_current():
-            return (f"BLOCKED: the account '{self.name}' acts as changed after it was approved and before it ran. "
-                    "The user approved it as the account Hermes had recorded then, not the current one. "
-                    "Do NOT retry without telling the user.")
-        return None
+        return self.account_refusal()
+
+    def account_refusal(self) -> Optional[str]:
+        """The refusal when the account record the card named changed since it was read, or None.
+        Dispatch passes it down as the last check before the call is sent (after files are staged,
+        and again before a literal-name retry), so a change Hermes recorded meanwhile sends nothing."""
+        if self.effect.account_current():
+            return None
+        return (f"BLOCKED: the account '{self.name}' acts as changed after it was approved and before it ran. "
+                "The user approved it as the account Hermes had recorded then, not the current one. "
+                "Do NOT retry without telling the user.")
 
 
 # The approval the agent loop's own pre_tool_call gate froze for the call it is dispatching: that gate

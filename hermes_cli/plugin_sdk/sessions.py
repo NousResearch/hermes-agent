@@ -1,6 +1,6 @@
-"""Host side of `Services.sessions` and `SessionService` chat I/O, served as the `ctx.sessions` facade.
+"""`Services.sessions` and `SessionService` chat I/O: the `ctx.sessions` host facade and its SDK adapters.
 
-Every method answers plain data, so a hosted plugin reaches it by method call. Reads and deletes open
+Every `HostSessions` method answers plain data, so a hosted plugin reaches it by method call. Reads and deletes open
 the plugin's own profile store; chat operations read the session bound in the calling context.
 """
 
@@ -12,10 +12,24 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .adapters import _ensure_active, _rebuilt
+
 if TYPE_CHECKING:
+    from cron.execution_identity import CronExecution
     from persistence_assembly import Persistence, ProfileScope
 
     from hermes_cli.plugins_context import PluginContext
+    from hermes_sdk.services import (
+        Choice,
+        PostedMessage,
+        SessionHit,
+        SessionInfo,
+        SessionMessage,
+        SessionOrigin,
+        SessionService,
+        SessionUsage,
+    )
+    from .activation import Registrar
 
 JsonRecord = dict[str, object]
 
@@ -250,3 +264,98 @@ class HostSessions:
         from gateway.session_context import bound_session_key
 
         return self._ctx.inject_message(str(text), session_key=bound_session_key() or None)
+
+
+class _Sessions:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
+
+    def list(self, *, limit: int = 20, offset: int = 0) -> "tuple[SessionInfo, ...]":
+        from hermes_sdk.services import SessionInfo
+
+        self._check()
+        rows = self._ctx.sessions.list_sessions(limit, offset)
+        return tuple(_rebuilt(SessionInfo, row) for row in rows)
+
+    def transcript(
+        self, session_id: str, *, limit: int | None = None
+    ) -> "tuple[SessionMessage, ...]":
+        from hermes_sdk.services import SessionMessage
+
+        self._check()
+        rows = self._ctx.sessions.transcript(session_id, limit)
+        return tuple(_rebuilt(SessionMessage, row) for row in rows)
+
+    def usage(self, session_id: str) -> "SessionUsage | None":
+        from hermes_sdk.services import SessionUsage
+
+        self._check()
+        row = self._ctx.sessions.usage(session_id)
+        return None if row is None else _rebuilt(SessionUsage, row)
+
+    def search(self, query: str, *, limit: int = 20) -> "tuple[SessionHit, ...]":
+        from hermes_sdk.services import SessionHit
+
+        self._check()
+        rows = self._ctx.sessions.search(query, limit)
+        return tuple(_rebuilt(SessionHit, row) for row in rows)
+
+    def delete(self, session_id: str) -> tuple[str, ...]:
+        self._check()
+        return tuple(str(removed) for removed in self._ctx.sessions.delete(session_id))
+
+
+def bind_session(
+    ctx: "Registrar",
+    session_id: str,
+    cwd: Callable[[], str],
+    surface: Callable[[], str],
+    cron: "Callable[[], CronExecution | None]",
+    *,
+    is_disposed: Callable[[], bool] | None = None,
+) -> "SessionService":
+    """The session a call serves. Chat operations run on the host in the calling context."""
+    from hermes_sdk.services import PostedMessage, SessionOrigin, SessionService
+
+    check = _ensure_active(is_disposed)
+
+    def identity() -> "tuple[str, SessionOrigin | None]":
+        check()
+        answer = ctx.sessions.identity()
+        origin = answer.get("origin")
+        return str(answer.get("key") or ""), None if origin is None else _rebuilt(SessionOrigin, origin)
+
+    def posted(answer: Mapping[str, object]) -> "PostedMessage":
+        message_id = answer.get("message_id")
+        error = answer.get("error")
+
+        def edit(mid: str, text: str) -> "PostedMessage":
+            check()
+            return posted(ctx.sessions.edit(mid, text, str(answer.get("receipt", ""))))
+
+        return PostedMessage(
+            bool(answer.get("ok")),
+            None if message_id is None else str(message_id),
+            None if error is None else str(error),
+            edit,
+        )
+
+    def post(text: str) -> "PostedMessage":
+        check()
+        return posted(ctx.sessions.post(text))
+
+    def ask(question: str, choices: "Sequence[Choice]") -> str | None:
+        check()
+        offered = [
+            {"value": c.value, "label": c.label, "description": c.description}
+            for c in choices
+        ]
+        answer = ctx.sessions.ask(question, offered)
+        return None if answer is None else str(answer)
+
+    def inject(text: str) -> bool:
+        check()
+        return bool(ctx.sessions.inject(text))
+
+    return SessionService(session_id, cwd, surface, cron, identity, post, ask, inject)

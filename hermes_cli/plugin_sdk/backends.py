@@ -10,7 +10,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 import json
 
 if TYPE_CHECKING:
@@ -170,3 +170,33 @@ class PluginBackends:
             if self._ctx.backends.replace_config(name, before, json.loads(json.dumps(block, allow_nan=False))):
                 return
         raise RuntimeError(f"config.yaml kept changing while backend {name!r} was edited; try again")
+
+
+class _Backends:
+    def __init__(self, inner: Any, check: Callable[[], None]) -> None:
+        self._inner = inner
+        self._check = check
+
+    def list(self, family: str):
+        self._check()
+        return self._inner.list(family)
+
+    def selected(self, family: str) -> str:
+        self._check()
+        return self._inner.selected(family)
+
+    def select(self, family: str, name: str, *, now=None) -> None:
+        self._check()
+        self._inner.select(family, name, now=now)
+
+    def section(self, family: str):
+        self._check()
+        return self._inner.section(family)
+
+    def config(self, name: str):
+        self._check()
+        return self._inner.config(name)
+
+    def update_config(self, name: str, change) -> None:
+        self._check()
+        self._inner.update_config(name, change)

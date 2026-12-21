@@ -9,7 +9,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from .services import DISPOSED_ERROR, _rebuilt, bind_services, bind_session
+from .adapters import DISPOSED_ERROR, _rebuilt
+from .services import bind_services
+from .sessions import bind_session
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_host_child import RemotePluginContext

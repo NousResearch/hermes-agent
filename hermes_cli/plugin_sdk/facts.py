@@ -9,10 +9,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from .adapters import _rebuilt
+
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
     from hermes_cli.providers import ProviderDef
     from hermes_sdk.models import AccountUsage, ModelRoute, ProviderRow, UsageCost
+    from .activation import Registrar
 
 
 def _count(usage: Mapping[str, object], name: str) -> int:
@@ -158,3 +161,53 @@ class HostModels:
         definition = self._definition(provider)
         with _plugin_home_scope(self._home()):
             return usage_cost(model, usage, provider, definition.base_url if definition else None)
+
+
+class _Models:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
+
+    def providers(self) -> "tuple[ProviderRow, ...]":
+        from hermes_sdk.models import ProviderRow
+
+        self._check()
+        return tuple(_rebuilt(ProviderRow, row) for row in self._ctx.models.providers())
+
+    def models(self, provider: str) -> tuple[str, ...]:
+        self._check()
+        return tuple(str(model) for model in self._ctx.models.models(provider))
+
+    def efforts(self, provider: str, model: str) -> tuple[str, ...]:
+        self._check()
+        return tuple(str(level) for level in self._ctx.models.efforts(provider, model))
+
+    def known(self, provider: str) -> bool:
+        self._check()
+        return self._ctx.models.known(provider) is True
+
+    def route(self) -> "ModelRoute":
+        from hermes_sdk.models import ModelRoute
+
+        self._check()
+        return _rebuilt(ModelRoute, self._ctx.models.route())
+
+    def account_usage(self, provider: str) -> "AccountUsage | None":
+        from hermes_sdk.models import AccountUsage, UsageWindow
+
+        self._check()
+        value = self._ctx.models.account_usage(provider)
+        if value is None or isinstance(value, AccountUsage):
+            return value
+        if not isinstance(value, Mapping):
+            raise TypeError(f"Expected AccountUsage, got {type(value).__name__}")
+        fields = {str(key): item for key, item in value.items()}
+        windows = fields.pop("windows", ())
+        details = fields.pop("details", ())
+        if not isinstance(windows, (list, tuple)) or not isinstance(details, (list, tuple)):
+            raise TypeError("Expected AccountUsage windows and details")
+        return _rebuilt(AccountUsage, {
+            **fields,
+            "windows": tuple(_rebuilt(UsageWindow, window) for window in windows),
+            "details": tuple(str(detail) for detail in details),
+        })

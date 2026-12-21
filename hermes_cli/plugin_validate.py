@@ -252,6 +252,13 @@ class RecordingContext:
     plugin_id = "hermes_validate_probe_plugin"
     manifest = type("Manifest", (), {"path": plugin_dir})()
 
+    @property
+    def policy(self):
+        # The real class over this stub: SDK services read settings, state and paths through it.
+        from hermes_cli.plugin_sdk.policy import HostPolicy
+        from hermes_constants import get_hermes_home
+        return HostPolicy(get_hermes_home, self)
+
     def register_tool(self, name, *args, **kwargs):
         recorded["tools"].append(str(name))
         return _registration("register_tool", name)
@@ -324,6 +331,7 @@ class _ProbeState:
         from pathlib import Path
         self.data_dir = Path(os.environ["HERMES_HOME"]) / "plugin-data" / "probe"
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.sdk_data_dir = self.data_dir
         self.path = self.data_dir / "state.json"
         self.quota_bytes = 1024 * 1024
         self._data = {}

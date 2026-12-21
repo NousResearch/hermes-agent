@@ -33,6 +33,7 @@ def check(root: Path) -> None:
     bindings = root / "hermes_cli" / "plugin_sdk"
     for name in (
         "activation",
+        "adapters",
         "admission",
         "backends",
         "cli",
@@ -40,9 +41,14 @@ def check(root: Path) -> None:
         "delivery",
         "facts",
         "http",
+        "llm",
         "manifest",
         "model",
+        "model_host",
+        "model_publish",
         "platform",
+        "policy",
+        "runtime",
         "services",
         "sessions",
         "surface",

@@ -108,16 +108,21 @@ def native_image_handles(content: list) -> list[tuple[int, int, str]]:
     Both native builders append the handles after the caption. Keep their part and text
     offsets so a quoted copy of the same path earlier in the caption stays untouched.
     """
-    images = 0
+    slots = []
     hints = []
     for index, part in enumerate(content):
         if not isinstance(part, dict):
             continue
         if part.get('type') in _IMAGE_PART_TYPES:
-            images += 1
+            slots.append(True)
             continue
         text = part.get('text')
         if not isinstance(text, str):
+            continue
+        # Replay emits a standalone marker for each skipped image. Keep its position
+        # for pairing but never report its absent pixels to vision deduplication.
+        if _MARKER_RE.fullmatch(text):
+            slots.append(False)
             continue
         if text.startswith('[Video frames from ') and '\n' not in text and ' | ' in text:
             break
@@ -126,7 +131,7 @@ def native_image_handles(content: list) -> list[tuple[int, int, str]]:
             if hint := _HINT_RE.match(line):
                 hints.append((index, offset, hint['ref']))
             offset += len(line) + 1
-    return hints[-images:] if images else []
+    return [hint for hint, present in zip(hints[-len(slots):], slots) if present]
 
 
 def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:

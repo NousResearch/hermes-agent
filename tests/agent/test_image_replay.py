@@ -206,6 +206,13 @@ def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
     hint = outgoing["content"][0]["text"].split("[Image attached at: ")[1].split("]")[0]
     alias = Path(hint)
     assert alias.is_absolute() and alias.read_bytes() == _PNG and alias.suffix == ".png"
+    from agent.image_replay import replay_recent_images, native_image_handles
+    mixed, _ = build_native_content_parts("compare", [str(path)], ["https://example.org/remote.png"])
+    partial = {"role": "user", "content": _durable_content(mixed)}
+    assert replay_recent_images([partial], 3) == 1
+    shorten_attachment_notes([partial])
+    assert partial["content"][-1]["text"] == "[screenshot]"
+    assert [ref for _, _, ref in native_image_handles(partial["content"])] == [hint]
     assert len(alias.stem.split("-")) == 4 and first.read_bytes() == b"another attachment"
     first.unlink()  # an occupied name becoming free must not change a previously published path
     refs = capture_native_media([tmp_path / name])

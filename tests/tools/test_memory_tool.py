@@ -130,6 +130,20 @@ def test_embedded_separator_never_splits_a_saved_entry(store, target):
     assert fresh._entries_for(target) == [original, "See § 2"]
 
 
+def test_memory_join_cannot_move_a_section_sign_into_the_next_entry(store):
+    from tools.memory_tool import _pin_matched_entries
+
+    assert store.add("memory", "tea\n§")["success"]
+    op = {"action": "add", "content": "coffee"}
+    before = store._path_for("memory").read_bytes()
+    assert not store.apply_batch("memory", [op])["success"]
+    assert not store.resolve_batch_entries("memory", [op])["success"]
+    assert "separator" in _pin_matched_entries(store, {"target": "memory", **op})
+    assert store._path_for("memory").read_bytes() == before
+    assert store.patch("memory", "§", "tea § 2")["success"]
+    assert store.add("memory", "coffee")["success"]
+
+
 @pytest.mark.parametrize("route", ["patch", "replace", "batch"])
 def test_edit_to_existing_fact_matches_reload(store, route):
     # Seed fits exactly; the longer edit fits only if the duplicate is removed first.

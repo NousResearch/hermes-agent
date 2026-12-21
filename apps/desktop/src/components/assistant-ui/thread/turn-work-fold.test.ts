@@ -94,3 +94,64 @@ describe('turnWorkFold', () => {
     })
   })
 })
+
+const connection = (result?: unknown) => ({
+  args: { action: 'status' },
+  completedAt: 156,
+  result,
+  timestamp: 100,
+  toolName: 'manage_connections',
+  toolResultMetadata: result === undefined ? undefined : { duration_s: 4 },
+  type: 'tool-call'
+})
+
+describe('work summary actions', () => {
+  it('folds a settled connection into its own action with its own duration', () => {
+    const fold = turnWorkFold([turnWorkRow('a', [connection({ targets: [] }), { text: 'Done', type: 'text' }])], 100)
+
+    expect(fold?.actions).toHaveLength(1)
+    expect(fold?.actions[0]).toMatchObject({
+      connection: { action: 'status', failed: false, names: [] },
+      durationS: 4
+    })
+    // The call's reported length wins over the turn's own span (100 -> 156).
+    expect(fold?.actions[0]?.durationS).toBe(4)
+  })
+
+  it('keeps a live connection offer out of the fold, and settled work still folds', () => {
+    const fold = turnWorkFold(
+      [turnWorkRow('a', [connection(undefined), ran(130)]), turnWorkRow('b', [{ text: 'Answer', type: 'text' }])],
+      100
+    )
+
+    expect(fold?.actions.map(action => action.toolName)).toEqual(['terminal'])
+    // Only the live card stays out; the terminal call still folds.
+    expect(fold?.cutoffs).toEqual({ a: 1, b: -1 })
+  })
+
+  it('carries delegated children as named tasks, with each child’s own length', () => {
+    const delegate = {
+      args: { tasks: [{ goal: "Tomorrow's events" }, { goal: 'Inbox reminders' }] },
+      completedAt: 160,
+      result: {
+        results: [
+          { duration_seconds: 56, status: 'ok', summary: 'Checked calendar connection' },
+          { duration_seconds: 4, status: 'ok', summary: 'Checked inbox connection' }
+        ]
+      },
+      timestamp: 100,
+      toolCallId: 'delegate-1',
+      toolName: 'delegate_task',
+      type: 'tool-call'
+    }
+    const fold = turnWorkFold([turnWorkRow('a', [delegate, { text: 'Done', type: 'text' }])], 100)
+    const tasks = fold?.actions[0]?.tasks
+
+    expect(tasks?.map(task => [task.goal, task.status, task.durationSeconds])).toEqual([
+      ["Tomorrow's events", 'complete', 56],
+      ['Inbox reminders', 'complete', 4]
+    ])
+    // The fold's own duration is the turn's, never passed off as one child's.
+    expect(fold?.actions[0]?.durationS).toBe(60)
+  })
+})

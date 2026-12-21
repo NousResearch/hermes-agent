@@ -1,5 +1,5 @@
 import type { ThreadMessage } from '@assistant-ui/react'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
@@ -62,7 +62,7 @@ describe('a settled turn folds its steps, never its prose', () => {
       [settled('a-1', [text(REPORT)]), settled('a-2', [thought, call]), settled('a-3', [text(CLOSER)])]
     ]
   ])('keeps a report written before the last call in view (%s)', async (_shape, messages) => {
-    const { container, getAllByText, getByRole, queryAllByRole } = render(
+    const { container, getAllByText, queryAllByRole } = render(
       <ThreadRuntime messages={[userMessage(), ...messages]}>
         <Thread />
       </ThreadRuntime>
@@ -75,13 +75,50 @@ describe('a settled turn folds its steps, never its prose', () => {
       expect(getAllByText(REPORT)).toHaveLength(1)
       expect(getAllByText(CLOSER)).toHaveLength(1)
     }
+    const toggle = () => within(summary(container)!).getByRole('button')
     checkFold(false)
-    fireEvent.click(getByRole('button', { name: /worked/i, expanded: false }))
+    fireEvent.click(toggle())
     checkFold(true)
-    fireEvent.click(getByRole('button', { name: /worked/i, expanded: true }))
+    fireEvent.click(toggle())
     checkFold(false)
     // Only a bubble of nothing but folded work is hidden whole (styles.css), never one holding prose.
     const hiddenWhole = [...container.querySelectorAll('[data-slot="aui_work-folded-message"]')]
     expect(hiddenWhole.filter(mark => mark.closest('[data-message-id]')?.textContent?.includes(REPORT))).toHaveLength(0)
+  })
+})
+
+describe('a settled delegation', () => {
+  it('folds two finished tasks into one line, then restores their names and activity', async () => {
+    const delegate = {
+      type: 'tool-call' as const,
+      toolCallId: 'delegate-1',
+      toolName: 'delegate_task',
+      args: { tasks: [{ goal: "Tomorrow's events" }, { goal: 'Inbox reminders' }] },
+      argsText: JSON.stringify({ tasks: [{ goal: "Tomorrow's events" }, { goal: 'Inbox reminders' }] }),
+      result: {
+        results: [
+          { duration_seconds: 56, status: 'ok', summary: 'Checked calendar connection' },
+          { duration_seconds: 4, status: 'ok', summary: 'Checked inbox connection' }
+        ]
+      }
+    }
+    const { container, findByRole } = render(
+      <ThreadRuntime messages={[userMessage(), settled('a-1', [delegate, text('Both done.')])]}>
+        <Thread />
+      </ThreadRuntime>
+    )
+
+    const toggle = await findByRole('button', { name: /2 tasks complete/ })
+
+    expect(container.textContent).toContain('Both done.')
+    expect(container.querySelector('[data-delegate-card]')).toBeNull()
+    fireEvent.click(toggle)
+    expect(await findByRole('button', { name: /Tomorrow's events/ })).toBeTruthy()
+    fireEvent.click(await findByRole('button', { name: /Tomorrow's events/ }))
+    expect(container.textContent).toContain('Checked calendar connection · 56s')
+    // The reply stays on screen through both opens.
+    expect(container.textContent).toContain('Both done.')
+    // The original delegate card never doubles the task list.
+    expect(container.querySelector('[data-delegate-card]')).toBeNull()
   })
 })

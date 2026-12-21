@@ -66,15 +66,6 @@ const VERB = {
   update: (copy: SetupCopy) => copy.updateAction
 } satisfies Record<DisplayAction, (copy: SetupCopy) => string>
 
-const DONE = {
-  authorize: (copy: SetupCopy, server: string) => copy.authorized(server),
-  disable: (copy: SetupCopy, server: string) => copy.disabled(server),
-  enable: (copy: SetupCopy, server: string) => copy.enabled(server),
-  install: (copy: SetupCopy, server: string) => copy.installed(server),
-  remove: (copy: SetupCopy, server: string) => copy.removed(server),
-  update: (copy: SetupCopy, server: string) => copy.updated(server)
-} satisfies Record<DisplayAction, (copy: SetupCopy, server: string) => string>
-
 const LAUNCH_LINE = {
   remote: (copy: SetupCopy, target: string) => copy.launchRemote(target),
   stdio: (copy: SetupCopy, target: string) => copy.launchCommand(target)
@@ -125,8 +116,8 @@ interface SettledTarget {
   update?: boolean
 }
 
-/** A settled operation is a static per-target summary: one word per row, no controls. */
-function McpSetupSummary({ action, rows }: { action: SetupAction; rows: SettledTarget[] }) {
+/** A settled operation is a scaffold row per server: its state in words, then any detail it earned. */
+function McpSetupSummary({ rows }: { rows: SettledTarget[] }) {
   const { t } = useI18n()
   const copy = t.assistant.mcpSetup
 
@@ -135,21 +126,25 @@ function McpSetupSummary({ action, rows }: { action: SetupAction; rows: SettledT
       {rows.map(row => {
         const title = prettyName(row.name)
         const connected = row.state === 'connected'
-        const done = DONE[displayAction(action, row.update)](copy, title)
-
-        const line = connected
-          ? row.toolsUnavailable
-            ? `${done} · ${t.connectors.authorizedToolsUnavailable}`
-            : done
+        const status = connected
+          ? t.connectors.connected
           : row.state === 'skipped'
             ? t.connectors.skipped
             : t.connectors.notConnected
+        const detail = connected
+          ? row.toolsUnavailable
+            ? t.connectors.authorizedToolsUnavailable
+            : row.tools > 0
+              ? copy.toolCount(row.tools)
+              : undefined
+          : undefined
 
         return (
           <ConnectorSummary
             connector={{ name: row.name, title }}
+            detail={detail}
             key={row.name}
-            meta={connected && row.tools > 0 ? `${line} · ${copy.toolCount(row.tools)}` : line}
+            status={status}
             tone={connected ? 'ok' : undefined}
           />
         )
@@ -201,11 +196,10 @@ const McpSetupLive = (props: ToolCallMessagePartProps) => {
   return <McpSetupPending {...props} />
 }
 
-function McpSetupSettled({ args, result }: ToolCallMessagePartProps) {
-  const action = useMemo(() => readSetupAction(args), [args])
+function McpSetupSettled({ result }: ToolCallMessagePartProps) {
   const rows = useMemo(() => readSetupResult(result), [result])
 
-  return <McpSetupSummary action={action} rows={rows} />
+  return <McpSetupSummary rows={rows} />
 }
 
 export function McpSetupPending(props: ToolCallMessagePartProps) {
@@ -302,7 +296,7 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
   }
 
   if (request.settled) {
-    return <McpSetupSummary action={action} rows={settledRows} />
+    return <McpSetupSummary rows={settledRows} />
   }
 
   return (

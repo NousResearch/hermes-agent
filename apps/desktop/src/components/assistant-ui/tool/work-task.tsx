@@ -1,0 +1,99 @@
+import { type ReactNode, useState } from 'react'
+
+import {
+  SCAFFOLD_LABEL_CLASS,
+  SCAFFOLD_META_CLASS,
+  ScaffoldRow,
+  WORK_STATUS_SUCCESS_CLASS
+} from '@/components/chat/scaffold-row'
+import { useI18n } from '@/i18n'
+import { cn } from '@/lib/utils'
+
+import { formatDurationSeconds } from './fallback-model'
+
+/** How a delegated child stands, in the three words the task list says aloud. */
+export type WorkTaskStatus = 'checking' | 'complete' | 'failed'
+
+export interface WorkTaskRowModel {
+  /** The child's relayed activity, oldest first. */
+  activity: string[]
+  /** The child's own measured length, when its result carried one. */
+  durationSeconds?: number
+  goal: string
+  id: string
+  status: WorkTaskStatus
+}
+
+/** Map a backend / subagent status onto the list's three words. */
+export function workTaskStatus(status: string): WorkTaskStatus {
+  if (status === 'completed') {
+    return 'complete'
+  }
+
+  return status === 'failed' || status === 'interrupted' ? 'failed' : 'checking'
+}
+
+const STATUS_CLASS = {
+  checking: 'text-(--ui-text-tertiary)',
+  complete: WORK_STATUS_SUCCESS_CLASS,
+  failed: 'text-destructive'
+} satisfies Record<WorkTaskStatus, string>
+
+/** One named task, its status read in text, and its own activity folded underneath. */
+export function WorkTaskRow({ task }: { task: WorkTaskRowModel }): ReactNode {
+  const { t } = useI18n()
+  const copy = t.assistant.thread.work
+  const [open, setOpen] = useState(false)
+  const hasActivity = task.activity.length > 0
+
+  return (
+    <li data-slot="aui_work-task" data-task-id={task.id}>
+      <div data-conversation-scaffold="">
+        <ScaffoldRow onToggle={hasActivity ? () => setOpen(current => !current) : undefined} open={open}>
+          <span className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>{task.goal}</span>
+          <span aria-hidden className={SCAFFOLD_META_CLASS}>
+            {' · '}
+          </span>
+          <span
+            aria-live="polite"
+            className={cn(SCAFFOLD_META_CLASS, STATUS_CLASS[task.status])}
+            data-slot="aui_work-task-status"
+            data-status={task.status}
+            role="status"
+          >
+            {task.status === 'complete' ? copy.complete : task.status === 'failed' ? copy.failed : copy.checking}
+          </span>
+          {!hasActivity && task.durationSeconds !== undefined && (
+            <span className={SCAFFOLD_META_CLASS}> · {formatDurationSeconds(task.durationSeconds)}</span>
+          )}
+        </ScaffoldRow>
+      </div>
+      {open && hasActivity && (
+        <div className="grid min-w-0 gap-0.5" data-slot="aui_work-task-activity">
+          {task.activity.map((text, index) => (
+            <p
+              className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)')}
+              key={`${task.id}:activity:${index}`}
+            >
+              {text}
+              {index === task.activity.length - 1 && task.durationSeconds !== undefined
+                ? ` · ${formatDurationSeconds(task.durationSeconds)}`
+                : ''}
+            </p>
+          ))}
+        </div>
+      )}
+    </li>
+  )
+}
+
+/** A run of delegated children, in dispatch order. A settled row keeps its place as its status changes. */
+export function WorkTaskList({ tasks }: { tasks: readonly WorkTaskRowModel[] }): ReactNode {
+  return (
+    <ul className="grid min-w-0 gap-1" data-slot="aui_work-task-list">
+      {tasks.map(task => (
+        <WorkTaskRow key={task.id} task={task} />
+      ))}
+    </ul>
+  )
+}

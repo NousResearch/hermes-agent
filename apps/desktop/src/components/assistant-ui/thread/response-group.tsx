@@ -398,6 +398,16 @@ function TurnWorkSection({
   const disclosureIds = folds.map((fold, index) => (index ? `${responseId}:turn-${fold.ordinal}` : responseId))
   const open = useOpenDisclosures(disclosureIds)
 
+  const summaryOwned = useMemo(
+    () =>
+      new Set(
+        folds.flatMap(fold =>
+          fold.actions.filter(action => action.toolName === 'delegate_task').map(action => action.id)
+        )
+      ),
+    [folds]
+  )
+
   const context = useMemo(() => {
     const closed = folds.filter((_, index) => open[index] !== '1')
 
@@ -405,15 +415,18 @@ function TurnWorkSection({
       ? {
           cutoffs: Object.assign({}, ...closed.map(fold => fold.cutoffs)),
           folded: closed.length > 0,
-          lateAfter: Object.assign({}, ...closed.map(fold => fold.lateAfter))
+          lateAfter: Object.assign({}, ...closed.map(fold => fold.lateAfter)),
+          summaryOwned
         }
       : null
-  }, [folds, open])
+  }, [folds, open, summaryOwned])
 
   const summaries = new Map(
     folds.map((fold, index) => [
       fold.startId,
       <TurnWorkSummary
+        action={fold.actions.length === 1 ? fold.actions[0] : undefined}
+        actions={fold.actions}
         durationS={fold.durationS}
         key={`turn-work-summary:${fold.startId}`}
         onToggle={() => setToolDisclosureOpen(disclosureIds[index]!, open[index] !== '1')}

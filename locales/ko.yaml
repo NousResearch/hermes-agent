@@ -2504,6 +2504,7 @@ cli:
     failed: "조정 실패: {error}"
     queued: "⏩ 조정 지시가 대기열에 추가됐어요 — 다음 도구 호출 후에 전달돼요: {preview}"
     rejected_empty: "조정이 거부됐어요 (내용이 비어 있음)."
+    unconfirmed: "조정 전달을 확인할 수 없어 중복을 막기 위해 다시 보내지 않았습니다. 필요하면 위쪽 화살표로 입력을 불러오세요."
     no_agent_queued: "실행 중인 에이전트가 없어 다음 턴으로 대기열에 추가했어요: {preview}"
   title:
     session_id: "세션 ID: {session_id}"

@@ -2765,6 +2765,7 @@ cli:
     failed: "Échec de l'orientation : {error}"
     queued: "⏩ Consigne mise en file — transmise après le prochain appel d'outil : {preview}"
     rejected_empty: "Consigne refusée (contenu vide)."
+    unconfirmed: "La livraison de la correction n'a pas pu être confirmée ; elle n'a pas été renvoyée pour éviter les doublons. Appuyez sur Flèche haut pour rappeler votre texte si besoin."
     no_agent_queued: "Aucun agent en cours ; mis en file pour le prochain tour : {preview}"
   title:
     session_id: "ID de session : {session_id}"

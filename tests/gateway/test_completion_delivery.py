@@ -1530,6 +1530,29 @@ def test_a_cancelled_delivery_leaves_a_late_claim_to_its_defer(isolated_registry
     assert (row["delivery_state"], row["delivery_attempts"]) == ("pending", 0)
 
 
+def test_a_held_batch_marks_every_sibling_so_none_holds_the_restart():
+    """A batch held because this gateway has no transport for its route must mark every sibling
+    ``_no_transport``, not just the first: restart-when-idle counts an unmarked queued notice as live
+    work, so one unmarked sibling keeps a graceful restart waiting forever."""
+    from gateway.restart_when_idle import queued_notice_units
+    from agent.subagents import background as async_delegation
+
+    events = [_async_event(f"deleg_held_sibling_{i}") for i in range(3)]
+    for event in events:
+        _persist_pending_completion(event)
+    runner = _runner(SimpleNamespace(handle_message=AdmittingHandler()))
+    runner.adapters = {}
+    runner._async_notices_in_delivery = events
+
+    assert asyncio.run(runner._deliver_async_delegation_group(events)) is False
+
+    held = [unit["id"] for unit in queued_notice_units(runner) if str(unit["id"]).startswith("deleg_held_sibling_")]
+    assert held == []
+    for event in events:
+        row = async_delegation.get_durable_delegation(event["delegation_id"])
+        assert (row["delivery_state"], row["delivery_attempts"]) == ("pending", 0)
+
+
 @pytest.mark.parametrize("unavailable", ["raw_adapter", "transport", "owner_db", "api_db"])
 @pytest.mark.parametrize("batch_size", [1, 2])
 def test_unavailable_delivery_preserves_budget_across_restarts(tmp_path, unavailable, batch_size):

@@ -509,10 +509,10 @@ def _sync_permanent_from_disk(approved: set, key: str, on_disk: Optional[set] = 
     _permanent_baseline_by_home[key] = on_disk
 
 
-def _read_permanent_allowlist_logged(key: str) -> Optional[set]:
+def _read_permanent_allowlist_logged(key: str, durable: bool = False) -> Optional[set]:
     """:func:`_read_permanent_allowlist`, or None when it raised (each distinct failure logged once)."""
     try:
-        on_disk = _read_permanent_allowlist()
+        on_disk = _read_permanent_allowlist(durable)
     except Exception as e:
         # Every approval check lands here while the file stays broken: log each distinct failure once.
         if _permanent_read_failure.get(key) != repr(e):
@@ -586,7 +586,7 @@ def permanently_covers(pattern_keys: list[str]) -> bool:
     if _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys:
         return False
     with _allowlist_write_lock:
-        on_disk = _read_permanent_allowlist_logged(_baseline_key())
+        on_disk = _read_permanent_allowlist_logged(_baseline_key(), durable=True)
         if on_disk is None:
             return False
         with _lock:
@@ -682,13 +682,15 @@ _worker_live_cache: dict[str, tuple[Any, dict]] = {}
 _permanent_read_failure: dict[str, str] = {}
 
 
-def _read_permanent_allowlist() -> set:
-    """``command_allowlist`` of the active profile's config as a set (empty on a malformed value).
-    In an ordinary managed worker an unreadable live file raises; callers keep their state."""
+def _read_permanent_allowlist(durable: bool = False) -> set:
+    """``command_allowlist`` of the active profile's config as a set (empty on a malformed value). An unreadable
+    live file in a managed worker raises (callers keep their state), and so does, if *durable*, a fallback read."""
     config = _worker_live_config()
     if config is None:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly()
+    if durable and isinstance(config, FailedConfigRead):
+        raise config.read_error
     return allowlist_of(config)
 
 
@@ -728,32 +730,30 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
 
     ``command_allowlist`` is a file an operator edits by hand; removing an entry there is the documented
     way to withdraw a standing approval. Returns whether the write landed; on failure the governing set is
-    left as it was. This process read it once at import and ``load_permanent`` only ever unions, so writing
-    the in-memory set straight back deleted entries added on disk since import and resurrected the ones
-    removed. The result written is ``what is on disk now`` plus ``what this process approved since its own
-    baseline``; revoked entries are also dropped from the governing permanent set so ``is_approved()``
-    stops honouring them (``_sync_permanent_from_disk`` does the same on every check). ``patterns`` may
+    left as it was. The result written is ``what is on disk now`` plus ``what this process approved since
+    its own baseline`` (writing the in-memory set straight back would resurrect removed entries and drop
+    ones added since); revoked entries also leave the governing set, as on every check. ``patterns`` may
     only ADD: an entry left out of it is not removed, because the on-disk list wins for anything this
-    process did not approve itself. Remove entries by editing ``command_allowlist``. After a write, the
-    file is re-read and is authoritative: an entry removed between the write and that read stops being
-    honoured. A grant whose write failed or was refused (a managed install's ``save_config`` prints an
-    error and returns) stays in memory only, outside the baseline, so the next check keeps honouring it
-    instead of reading it as a removal.
+    process did not approve itself. After a write, the file is re-read and is authoritative: an entry
+    removed between the write and that read stops being honoured. A grant whose write failed or was
+    refused (a managed install's ``save_config`` prints an error and returns) stays in memory only,
+    outside the baseline, so the next check keeps honouring it instead of reading it as a removal.
 
-    ``require_written`` is for a rule saved on purpose outside a live answer (an expired prompt's rule):
-    every key in *patterns* is written even if an earlier sync had it, none governs before the re-read
-    file holds every one of them (a concurrent check reading the written file first still asks), and the
-    result is True only then. A write whose re-read raises is rolled back (best-effort) to the prior list,
-    so False never leaves on disk a grant the next check would honour.
-    The whole read-merge-write-reread runs under ``_allowlist_write_lock``, so a live **Always**
-    and such a save cannot drop each other's entry; ``_lock`` is never held across that disk I/O.
+    ``require_written`` is for a rule saved on purpose outside a live answer (an expired prompt's rule): every key
+    in *patterns* is written even if an earlier sync had it, a fail-open fallback read (``FailedConfigRead``)
+    refuses the save, none governs before the re-read file holds every one of them (a concurrent check reading the
+    written file first still asks), and the result is True only then; a failed re-read rolls the write back
+    (best-effort). The whole read-merge-write-reread runs under ``_allowlist_write_lock``, so a
+    live **Always** and such a save cannot drop each other's entry.
     """
     saved, grants, hidden = False, set(patterns), set()
+    # Disk reads and writes run under ``_allowlist_write_lock`` alone; ``_lock`` is taken only around the
+    # in-memory sets, so a stalled config write never blocks an approval check or a pending-request lookup.
     try:
-        # Disk reads and writes run under ``_allowlist_write_lock`` alone; ``_lock`` is taken only around the
-        # in-memory sets, so a stalled config write never blocks an approval check or a pending-request lookup.
         with _allowlist_write_lock:
             config = _hermes_config.load_config()
+            if require_written and isinstance(config, FailedConfigRead):  # a fallback cannot show it is saved
+                raise config.read_error
             # A frozen worker's load_config() is its creation snapshot; the list comes from the live file.
             live = _worker_live_config()
             on_disk = allowlist_of(live if live is not None else config)

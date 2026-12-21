@@ -502,6 +502,42 @@ def test_unverified_write_does_not_govern_a_concurrent_check(gateway_session, mo
     assert ("recursive delete" in _saved_rules()) is (not read_back_fails)
 
 
+@pytest.mark.parametrize("previously_saved", [False, True], ids=["initial", "previously-saved"])
+def test_a_fallback_read_holding_the_rule_is_not_a_saved_rule(gateway_session, monkeypatch, previously_saved):
+    """An unreadable config served as a fail-open fallback (``FailedConfigRead``, e.g. last-known-good)
+    that still holds the key is no proof it is saved: neither ``already_covered`` nor ``already_saved``
+    stands on it, and the save reports ``not_saved`` without writing. Ordinary checks keep honouring the
+    fallback, as before."""
+    from hermes_cli import config
+    from hermes_cli.config_read_errors import FailedConfigRead
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    _record(SESSION_KEY, "stale")
+    if previously_saved:
+        assert expired_rules.save_rule(SESSION_KEY, "stale")["status"] == "saved"
+        cfg = config.load_config()  # the operator removes it by hand ...
+        cfg["command_allowlist"] = [k for k in cfg.get("command_allowlist") or [] if k != "recursive delete"]
+        config.save_config(cfg)
+    assert "recursive delete" not in _saved_rules()
+    real_load, real_readonly = config.load_config, config.load_config_readonly
+
+    def stale(real):  # ... and the file then fails to read: the fallback still holds the rule
+        def read(*args, **kwargs):
+            return FailedConfigRead({**real(*args, **kwargs), "command_allowlist": ["recursive delete"]},
+                                    error=OSError("config unreadable"), fallback="last-known-good")
+        return read
+    monkeypatch.setattr(config, "load_config", stale(real_load))
+    monkeypatch.setattr(config, "load_config_readonly", stale(real_readonly))
+    assert _keys_active(["recursive delete"])  # the governing fallback for ordinary checks is unchanged
+    assert gate.permanently_covers(["recursive delete"]) is False
+    assert gate.save_permanent_grants(["recursive delete"]) is False
+    assert expired_rules.save_rule(SESSION_KEY, "stale") == {"status": "not_saved"}
+    monkeypatch.setattr(config, "load_config", real_load)
+    monkeypatch.setattr(config, "load_config_readonly", real_readonly)
+    assert "recursive delete" not in _saved_rules()
+    assert expired_rules.save_rule(SESSION_KEY, "stale") == {"status": "saved", "pattern_keys": ["recursive delete"]}
+    assert expired_rules.save_rule(SESSION_KEY, "stale") == {"status": "already_saved"}
+
+
 @pytest.mark.parametrize("managed", [False, True], ids=["write-failed", "managed"])
 def test_memory_only_always_is_not_reported_as_a_saved_rule(gateway_session, monkeypatch, managed):
     """A live Always whose save failed (or a managed install refused) governs this process only. An
@@ -588,11 +624,11 @@ def test_stalled_allowlist_read_does_not_block_a_second_save(gateway_session, mo
     _record(SESSION_KEY, "stalled-read")
     real_read, in_read, release = gate._read_permanent_allowlist, threading.Event(), threading.Event()
 
-    def read():
+    def read(*args, **kwargs):
         if threading.current_thread().name == "first":
             in_read.set()
             release.wait(10)
-        return real_read()
+        return real_read(*args, **kwargs)
     monkeypatch.setattr(gate, "_read_permanent_allowlist", read)
     results = {}
     first = threading.Thread(name="first",

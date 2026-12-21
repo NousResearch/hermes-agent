@@ -266,6 +266,17 @@ SESSION_SEARCH_GUIDANCE = (
     "context exists, use session_search to recall it before asking them to repeat themselves."
 )
 
+# Task-list discipline, only when todo_list is available. The tool schema says how to call it; this
+# says when, because models write a plan and then stop updating it (ported from oh-my-pi's
+# system-prompt rules). Static text: byte-stable for the life of a conversation.
+TODO_GUIDANCE = (
+    "For work with 3 or more steps, keep a todo list and keep it current: mark "
+    "each item done as soon as it is, in the same response as your next tool "
+    "call. A finished item is not a stopping point; do not end your turn while "
+    "items are still open unless you need the user to decide something, and "
+    "then ask."
+)
+
 # The opening sentence is worded deliberately: Anthropic's server-side filter rejected the previous phrasing
 # ("After completing a complex task (5+ tool calls)... save the approach as a skill...") on subscription OAuth
 # credentials, surfacing as a billing-shaped HTTP 400. If you rewrite it, re-verify with a subscription OAuth

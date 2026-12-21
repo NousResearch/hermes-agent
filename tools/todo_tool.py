@@ -381,11 +381,16 @@ TODO_SCHEMA = {
         "For 'all N items' tasks, enumerate every instance as its own checklist "
         "item so none are silently dropped. "
         "Call with no parameters to read the current list.\n"
+        "Write todos to lay out or replace the plan; use op to change one "
+        "thing (done, start, drop, append) without re-sending the list. "
+        "Never spend a response on todo_list alone: send it beside your next "
+        "real tool call.\n"
         "List order is priority. Only ONE item in_progress at a time. "
         "Break large phases into subtasks via parent. "
         "Mark an item completed only after the work is verified done, never "
-        "based on intent. If something fails, cancel it and add a revised "
-        "item. Always returns the full current list."
+        "based on intent, and right away, not in a batch at the end. If "
+        "something fails, cancel it and add a revised item. Always returns "
+        "the full current list."
     ),
     "parameters": {
         "type": "object",

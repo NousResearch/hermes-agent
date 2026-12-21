@@ -1219,15 +1219,48 @@ def _memory_turn_start_and_prefetch(
     return ext_prefetch_cache
 
 
-def _record_voice_transcript(agent: Any, msg: dict[str, Any]) -> str:
+def _record_voice_transcript(agent: Any, msg: dict[str, Any]) -> None:
     """Record the spoken exchange this turn's voice note carries (set with the note by
     gateway/session_surface.py or tui_gateway/prompt_turn.py) on the user row, as structured data
-    compaction reads instead of parsing ``api_content`` (#160155). One-shot; ``""`` without one."""
+    compaction reads instead of parsing ``api_content`` (#160155). One-shot, in every API mode: the
+    flush writes it on a fresh row, and a row another writer materialized first is merged by id."""
     spoken = (getattr(agent, "_voice_live_transcript", "") or "").strip()
     agent._voice_live_transcript = ""
-    if spoken:
-        msg["display_metadata"] = {**(msg.get("display_metadata") or {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
-    return spoken
+    if not spoken:
+        return
+    msg["display_metadata"] = {**(msg.get("display_metadata") or {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
+    from agent.agent_init_session import agent_interface
+    from agent.session_persistence import _persist_lock
+    with _persist_lock(agent):  # ``_row_id`` is written back under this lock (see _stamp_api_content_sidecar)
+        row_id, store = msg.get("_row_id"), agent_interface(agent)
+        if not isinstance(row_id, int) or store is None:
+            return
+        try:
+            store.messages.merge_message_display_metadata(
+                agent.session_id, row_id, display_kind=None, display_metadata={VOICE_TRANSCRIPT_METADATA_KEY: spoken})
+        except Exception:
+            logger.warning("voice transcript backfill failed for session=%s", agent.session_id or "none", exc_info=True)
+
+
+def _stamp_turn_user_row(
+    agent: Any, messages: list[Any], idx: int, ext_prefetch_cache: str, plugin_user_context: str,
+    plugin_block_message: Any, original_user_message: Any, *, preflight_compressed: bool,
+) -> None:
+    """What the turn's user row records beside its content: the withheld prompt, the injected context
+    (sidecar skipped for codex_app_server; list content carries it as a part in every mode) and, in
+    every mode, the spoken transcript of a live-voice delegation."""
+    if not (0 <= idx < len(messages) and messages[idx].get("role") == "user"):
+        return
+    if plugin_block_message:
+        _withhold_blocked_prompt(agent, messages[idx], original_user_message)
+        return
+    if isinstance(messages[idx].get("content"), list):
+        _append_multimodal_context(agent, messages[idx], ext_prefetch_cache, plugin_user_context,
+                                   preflight_compressed=preflight_compressed)
+    elif getattr(agent, "api_mode", None) != "codex_app_server":
+        _stamp_api_content_sidecar(agent, messages, idx, ext_prefetch_cache, plugin_user_context,
+                                   preflight_compressed=preflight_compressed)
+    _record_voice_transcript(agent, messages[idx])
 
 
 def _stamp_api_content_sidecar(
@@ -1247,7 +1280,6 @@ def _stamp_api_content_sidecar(
     if _api_content is None or _api_content == durable_content:
         return
     _turn_user_msg["api_content"] = _api_content
-    spoken = _record_voice_transcript(agent, _turn_user_msg)
 
     # When another writer materialized this turn's user row BEFORE the sidecar existed — in-place
     # preflight compaction, or a close/early flush that raced the prologue (#102194) — the crash
@@ -1273,8 +1305,6 @@ def _stamp_api_content_sidecar(
         try:
             if isinstance(_row_id, int):
                 _db.set_message_api_content(agent.session_id, _row_id, durable_content, _api_content)
-                if spoken and (merge := getattr(_db, "merge_message_display_metadata", None)):
-                    merge(agent.session_id, _row_id, display_kind=None, display_metadata={VOICE_TRANSCRIPT_METADATA_KEY: spoken})
             else:
                 # Compacted copies carry no row id; positional is safe only because
                 # archive_and_compact just made this message the newest active user row.
@@ -1543,20 +1573,8 @@ def build_turn_context(
     if not plugin_block_message:
         _maybe_title_session_at_turn_start(agent, messages, title_user_message)
 
-    # Sidecar skipped for codex_app_server; list content carries its context as a part in every mode.
-    if 0 <= current_turn_user_idx < len(messages) and messages[current_turn_user_idx].get("role") == "user":
-        if plugin_block_message:
-            _withhold_blocked_prompt(agent, messages[current_turn_user_idx], original_user_message)
-        elif isinstance(messages[current_turn_user_idx].get("content"), list):
-            _append_multimodal_context(
-                agent, messages[current_turn_user_idx], ext_prefetch_cache, plugin_user_context,
-                preflight_compressed=compaction.compressed,
-            )
-        elif getattr(agent, "api_mode", None) != "codex_app_server":
-            _stamp_api_content_sidecar(
-                agent, messages, current_turn_user_idx, ext_prefetch_cache,
-                plugin_user_context, preflight_compressed=compaction.compressed,
-            )
+    _stamp_turn_user_row(agent, messages, current_turn_user_idx, ext_prefetch_cache, plugin_user_context,
+                         plugin_block_message, original_user_message, preflight_compressed=compaction.compressed)
 
     _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
 

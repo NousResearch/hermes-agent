@@ -53,6 +53,27 @@ afterEach(() => {
 })
 
 describe('a settled turn folds its steps, never its prose', () => {
+  it('keeps the user’s typed directory answer visible while other work folds', async () => {
+    const said = 'Use the local files instead.'
+    const directory = {
+      ...call,
+      toolCallId: 'directory',
+      toolName: 'manage_connections',
+      args: { action: 'display' },
+      argsText: JSON.stringify({ action: 'display' }),
+      result: JSON.stringify({ newly_connected: [], said })
+    }
+    const { container, getByText } = render(
+      <ThreadRuntime messages={[userMessage(), settled('a-1', [directory, call, text(CLOSER)])]}>
+        <Thread />
+      </ThreadRuntime>
+    )
+
+    await waitFor(() => expect(summary(container)).not.toBeNull())
+    expect(getByText(said)).toBeTruthy()
+    expect(getByText(CLOSER)).toBeTruthy()
+  })
+
   it.each([
     ['one bubble', [settled('a-1', [text(REPORT), thought, call, text(CLOSER)])]],
     [

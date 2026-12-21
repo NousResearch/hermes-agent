@@ -1453,11 +1453,11 @@ function ToolRunFrame({
 }
 
 // The name the run splitter classifies a part by: connector and MCP calls are cards, and so is set_theme
-// reached through the tool_call bridge (a reloaded transcript). A live (unsettled) card carries a
-// marker so the fold can tell an unanswered connection card from a stored one.
-const LIVE_KEY_SUFFIX = '\u0001live'
+// reached through the tool_call bridge (a reloaded transcript). Keep only the visibility bit,
+// not the receipt text, in the selector key.
+const KEEP_KEY_SUFFIX = '\u0001keep'
 
-function toolGroupKey(part: { args: ToolCallMessagePartProps['args']; result?: unknown; toolName: string }): string {
+function toolGroupKey(part: { args: ToolCallMessagePartProps['args']; result?: ToolCallMessagePartProps['result']; toolName: string }): string {
   const { args, result, toolName } = part
   const card = connectorCalls(toolName, args).length || mcpTargets(toolName, args).length
     ? CONNECTION_CARD_KEY
@@ -1465,13 +1465,13 @@ function toolGroupKey(part: { args: ToolCallMessagePartProps['args']; result?: u
       ? SET_THEME_TOOL
       : toolName
 
-  return result === undefined ? `${card}${LIVE_KEY_SUFFIX}` : card
+  return keepsWhenWorkFolded({ result, toolName: card }) ? `${card}${KEEP_KEY_SUFFIX}` : card
 }
 
-function toolGroupPart(key: string): { result?: unknown; toolName: string } {
-  return key.endsWith(LIVE_KEY_SUFFIX)
-    ? { toolName: key.slice(0, -LIVE_KEY_SUFFIX.length) }
-    : { result: {}, toolName: key }
+function toolGroupPart(key: string): { keep: boolean; toolName: string } {
+  const keep = key.endsWith(KEEP_KEY_SUFFIX)
+
+  return { keep, toolName: keep ? key.slice(0, -KEEP_KEY_SUFFIX.length) : key }
 }
 
 /**
@@ -1516,7 +1516,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   // A finished turn's work is one line above the answer; only what the user
   // asked for or decided on (an image, a consent card) stays out of it.
   if (folded) {
-    return rows.filter((_, index) => keepsWhenWorkFolded(partKeys[index] ?? { toolName: '' }))
+    return rows.filter((_, index) => partKeys[index]?.keep)
   }
 
   // The run scaffold ("Explored N files") is part of the tool feed and follows

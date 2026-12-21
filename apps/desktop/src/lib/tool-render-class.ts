@@ -1,3 +1,5 @@
+import { connectorText, recordOf } from './connector-tools'
+
 /**
  * Which surface a tool call renders as.
  *
@@ -81,7 +83,8 @@ export function keepsWhenWorkFolded(part: { result?: unknown; toolName: string }
   // A reloaded transcript can name a connection card by its split key rather
   // than the tool itself.
   if (toolName === 'manage_connections' || toolName === CONNECTION_CARD_KEY) {
-    return result === undefined
+    // A directory reply has no separate user message: the receipt renders it.
+    return result === undefined || Boolean(connectorText(recordOf(result).said)?.trim())
   }
 
   return VISIBLE_WHEN_WORK_FOLDED.has(toolName)

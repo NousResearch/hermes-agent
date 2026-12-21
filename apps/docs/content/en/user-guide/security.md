@@ -367,7 +367,9 @@ gateway: its answer was lost or unreadable (the connection dropped after it may 
 success reply was cut off, or the reply could not be read or held no result for the call), or it
 arrived whole without the call's outcome (a timeout, whether the gateway's `PROVIDER_TIMEOUT` or a
 proxy's 504 page, a bad-gateway page or other 5xx, a gateway failure, or a redirect). A success reply
-read whole is always kept. A failure that settles the call (the request or its arguments rejected,
+read whole is always kept. If saving a file that reply returned then fails on your side, the result
+reports that download failure, although the gateway already reported the action as completed. A
+failure that settles the call (the request or its arguments rejected,
 the app not connected, the provider's own error or rate limit, the policy check unavailable), read
 whole after requests proven never to reach the gateway, keeps its own guidance. A redirect from the
 gateway is not followed, so it cannot resend the call past that check.

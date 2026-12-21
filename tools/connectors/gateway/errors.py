@@ -270,7 +270,10 @@ _UNCERTAIN_LINK_HINTS = {
 _UNCERTAIN_REPAIR_NOTE = "Reconnecting does not show whether the earlier attempt ran."
 # Only a plain code is quoted from the failed answer; its message and hint may invite a resubmission.
 _QUOTABLE_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-_REPAIR_KEYS = ("connect_url", "connection_id")
+
+
+def _text(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and value else None
 
 
 def uncertain_outcome(error: Mapping[str, Any], *, surface: str = LINK, final: bool = False) -> dict[str, Any]:
@@ -280,25 +283,25 @@ def uncertain_outcome(error: Mapping[str, Any], *, surface: str = LINK, final: b
     got no answer saying how it ended (:data:`FINAL_SEND_UNCERTAIN_MESSAGE`); otherwise only an
     earlier one may have run it (:data:`EARLIER_SEND_UNCERTAIN_MESSAGE`). The failure's message, hint, details and
     retry flags are dropped, since a "retry the call" was written for a request that never ran; only
-    its plain code is quoted. A connection failure keeps what repairs the connection (the connector,
-    account, and link or card) with a repair hint that does not invite a rerun."""
+    its plain code and the connector are kept. A connection failure keeps what repairs the connection
+    (the account, and the link or card *surface* allows, as :func:`render_connection_required` renders
+    it) with a repair hint that does not invite a rerun."""
     code = str(error.get("code") or "")
     failed = f" ({code})" if _QUOTABLE_CODE.fullmatch(code) else ""
-    message = FINAL_SEND_UNCERTAIN_MESSAGE if final else EARLIER_SEND_UNCERTAIN_MESSAGE
-    payload: dict[str, Any] = {"code": REPLAY_STOPPED_CODE, "message": message.format(failed=failed)}
-    connector = error.get("connector")
-    if isinstance(connector, str) and connector:
-        payload["connector"] = connector
-    hint = REPLAY_STOPPED_HINT
+    message = (FINAL_SEND_UNCERTAIN_MESSAGE if final else EARLIER_SEND_UNCERTAIN_MESSAGE).format(failed=failed)
+    connector = _text(error.get("connector"))
     if code in _HINTS:
-        payload.update({key: error[key] for key in _REPAIR_KEYS if isinstance(error.get(key), str) and error[key]})
-        if surface != LINK:
-            payload.pop("connect_url", None)
-        if surface == CARD:
-            payload["connect_card_available"] = True
-        repair = _HINTS[code][surface] if surface != LINK else (
-            _UNCERTAIN_LINK_HINTS[code] if "connect_url" in payload else None)
-        if repair:
-            hint = f"{repair} {_UNCERTAIN_REPAIR_NOTE} {REPLAY_STOPPED_HINT}"
-    payload["hint"] = hint
+        connect_url = _text(error.get("connect_url"))
+        payload = render_connection_required(
+            connector=connector, message=message, connect_url=connect_url, surface=surface, code=code,
+            hint=_UNCERTAIN_LINK_HINTS[code] if connect_url else None)
+        payload["code"] = REPLAY_STOPPED_CODE
+        if connection_id := _text(error.get("connection_id")):
+            payload["connection_id"] = connection_id
+    else:
+        payload = {"code": REPLAY_STOPPED_CODE, "message": message}
+        if connector:
+            payload["connector"] = connector
+    repair = payload.pop("hint", None)
+    payload["hint"] = f"{repair} {_UNCERTAIN_REPAIR_NOTE} {REPLAY_STOPPED_HINT}" if repair else REPLAY_STOPPED_HINT
     return payload

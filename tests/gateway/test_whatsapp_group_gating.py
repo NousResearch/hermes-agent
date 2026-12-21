@@ -85,6 +85,23 @@ def test_group_messages_can_require_direct_trigger_via_config():
     assert adapter._should_process_message(_group_message("/status")) is True
 
 
+def test_owner_messages_bypass_the_mention_gate_in_an_allowlisted_group():
+    """The bridge forwards owner-typed group messages only when the operator
+    opted in and the group passed the same policy gate; requiring a mention
+    here as well would make the group one-way (bot can send, owner cannot
+    answer)."""
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+
+    assert adapter._should_process_message(_group_message("hello everyone")) is False
+    assert adapter._should_process_message(_group_message("status?", fromOwner=True)) is True
+
+
+def test_non_owner_messages_still_need_a_mention():
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+
+    assert adapter._should_process_message(_group_message("status?", fromOwner=False)) is False
+
+
 def test_regex_mention_patterns_allow_custom_wake_words():
     adapter = _make_adapter(
         require_mention=True,

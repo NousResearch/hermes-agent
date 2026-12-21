@@ -61,7 +61,10 @@ async def test_batched_completions_follow_the_owning_profile(
         # The batch window is a wall-clock timer: under load the second completion can still be in
         # its profile-scope entry when a 10 ms window closes, and it then flushes as its own turn.
         # Open the window only once both completions are queued (or one returned before queueing).
-        await asyncio.wait_for(gate["all_in"].wait(), 10)
+        try:
+            await asyncio.wait_for(gate["all_in"].wait(), 10)
+        except TimeoutError:
+            pass  # still flush: a broken count must fail the assertions, not strand the waiters
         return await flush(key)
 
     monkeypatch.setattr(runner, "_flush_process_completion_batch", flush_after_both_arrive)

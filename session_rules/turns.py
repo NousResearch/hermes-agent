@@ -863,7 +863,8 @@ def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: 
     VOICE_TRANSCRIPT_METADATA_KEY; a row without it stays content-only. With ``quoted_lines`` (the
     verbatim block): only the user's own spoken lines not already quoted, since delegation windows
     overlap. The block's closing ``]`` sits on its own line, so each transcript line stays exact. With
-    ``budget`` the oldest spoken lines go first, so a capped quote keeps the newest constraints."""
+    ``budget`` the oldest spoken lines go first, so a capped quote keeps the newest constraints; a line
+    too long for the room left is skipped, never a stop. The kept lines stay in chronological order."""
     text = msg.get("content") if text is None else text
     if msg.get("role") != "user" or not isinstance(text, str):
         return text
@@ -875,10 +876,10 @@ def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: 
     head = "[Spoken in the live voice call before this message (transcript, newest last):\n"
     if budget is not None:
         room, kept = budget - len(text) - len(head) - 3, []
-        for line in reversed(spoken):
-            if (room := room - len(line) - 1) < 0:
-                break
-            kept.append(line)
+        for line in reversed(spoken):  # a line too long for what is left is skipped, older ones still fill
+            if len(line) + 1 <= room:
+                room -= len(line) + 1
+                kept.append(line)
         spoken = kept[::-1]
     return f"{text}\n{head}" + "\n".join(spoken) + "\n]" if spoken else text
 

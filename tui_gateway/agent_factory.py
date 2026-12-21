@@ -725,6 +725,7 @@ def _make_agent(
     if fallback_notice:
         # Emitted once at the start of the next turn via _emit_pending_fallback_notice -> status_callback.
         agent._pending_fallback_notice = fallback_notice
+        agent._pre_agent_fallback = True  # The route outlives the one-shot notice.
     return agent
 
 

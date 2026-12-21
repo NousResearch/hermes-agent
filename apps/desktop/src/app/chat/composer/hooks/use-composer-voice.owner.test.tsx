@@ -8,6 +8,8 @@ import { I18nProvider } from '@/i18n'
 import { useComposerVoice } from './use-composer-voice'
 
 const spies = vi.hoisted(() => ({ lease: vi.fn(async () => undefined), resume: vi.fn(async () => undefined) }))
+// A release of this window's conversation lease (its owner argument is the call's agent, if any).
+const warmVoiceReleased = () => spies.lease.mock.calls.some(call => (call as unknown[])[1] === false)
 const handle = vi.hoisted(() => ({ cancel: vi.fn(), recording: false, start: vi.fn(), stop: vi.fn() }))
 
 vi.mock('./use-mic-recorder', () => ({ useMicRecorder: () => ({ handle, recording: handle.recording }) }))
@@ -65,12 +67,12 @@ describe('one voice conversation at a time (#140954)', () => {
       await act(async () => chats[next]!.result.current.startConversation())
       expect(chats.map(chat => chat.result.current.voiceConversationActive)).toEqual(chats.map((_, i) => i === next))
       expect(spies.resume).not.toHaveBeenCalled()
-      expect(spies.lease).not.toHaveBeenCalledWith(expect.anything(), false)
+      expect(warmVoiceReleased()).toBe(false)
     }
 
     await act(async () => chats[0]!.result.current.endConversation())
     expect(spies.resume).toHaveBeenCalledTimes(1)
-    expect(spies.lease).toHaveBeenCalledWith(expect.anything(), false)
+    expect(warmVoiceReleased()).toBe(true)
   })
 
   it('releases a late microphone open without taking voice back from the newer chat', async () => {
@@ -135,7 +137,7 @@ describe('one voice conversation at a time (#140954)', () => {
     await vi.waitFor(() => expect(a.result.current.voiceConversationActive).toBe(false))
     // The other window's call holds the wake word; this window's warm voice is still its own to release.
     expect(spies.resume).not.toHaveBeenCalled()
-    expect(spies.lease).toHaveBeenCalledWith(expect.anything(), false)
+    expect(warmVoiceReleased()).toBe(true)
     otherWindow.close()
   })
 })

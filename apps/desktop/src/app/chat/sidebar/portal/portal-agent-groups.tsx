@@ -29,6 +29,7 @@ import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import { screenBotOwnFirst } from '@/plugins/hermes-bots/screen-portal'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
+import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $hiddenSidebarAgents, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction } from '@/store/desktop-metrics'
@@ -84,13 +85,13 @@ import type { NewAgentOffer } from './new-agent-offers'
 import { SearchHeldTip } from './portal-agent-collapse-tip'
 import { PortalAgentContextMenu, PortalAgentMenu } from './portal-agent-menu'
 import { AgentScreenRow } from './portal-agent-screen'
+import { PortalAgentSection, type SectionDragState } from './portal-agent-section'
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
 import { PortalDisclosure } from './portal-disclosure'
 import { resetPortalSidebarFilters } from './portal-filter-menu'
 import { PortalHiddenAgents } from './portal-hidden-agents'
 import { useCollapsedLiveSummary } from './portal-live-mark'
 import { useRevealWhenSelected } from './portal-reveal'
-import { PortalSectionHeader } from './portal-section-header'
 import { useAgentOutline, useCaretFlip } from './portal-sidebar-motion'
 
 interface PortalAgentGroupsProps {
@@ -676,6 +677,11 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const [dragOverMachine, setDragOverMachine] = useState<null | string>(null)
   const [dragAgent, setDragAgent] = useState<null | { key: string; machineKey: string }>(null)
   const [dragOverAgent, setDragOverAgent] = useState<null | string>(null)
+  // Bot Mode section reorder: the section ids in their one stored order (shared by every machine
+  // and by the classic Bots pane), the heading in flight, and the section it would land on.
+  const sectionOrder = useStore($botSections).map(section => section.id)
+  const [dragSection, setDragSection] = useState<null | string>(null)
+  const [dragOverSection, setDragOverSection] = useState<null | string>(null)
 
   // A release or cancel outside the row must still disarm it, or the next press would start a drag.
   useEffect(() => {
@@ -767,6 +773,13 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     }
   }
 
+  const sectionDragState: SectionDragState = {
+    dragging: dragSection,
+    dropTarget: dragOverSection,
+    setDragging: setDragSection,
+    setDropTarget: setDragOverSection
+  }
+
   const agentDragState: AgentDragState = {
     dragging: dragAgent,
     dropTarget: dragOverAgent,
@@ -845,24 +858,24 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
       const open = Boolean(query) || (props.expanded[id] ?? true)
 
       return (
-        <div
-          aria-label={block.name || b.sections.unassigned}
-          className="portal-agent-section"
-          data-open={open}
+        <PortalAgentSection
+          count={block.rows.length}
+          draggingClassName={DRAGGING}
+          dropTargetClassName={DROP_TARGET}
           key={block.key}
-          role="group"
+          label={block.name || b.sections.unassigned}
+          onToggle={query ? undefined : () => props.onToggle(id, open)}
+          open={open}
+          order={sectionOrder}
+          reorderable={!query}
+          sectionId={block.id}
+          state={sectionDragState}
         >
-          <PortalSectionHeader
-            count={block.rows.length}
-            label={block.name || b.sections.unassigned}
-            onToggle={query ? undefined : () => props.onToggle(id, open)}
-            open={open}
-          />
           {open &&
             block.rows.map(agent =>
               renderCard(agent, machineKey, block.rows, `${machineKey}:${block.key}`, deviceOpen)
             )}
-        </div>
+        </PortalAgentSection>
       )
     })
   }

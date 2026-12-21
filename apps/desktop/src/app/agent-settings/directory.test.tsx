@@ -630,6 +630,59 @@ describe('Bot Mode roster sections on the Agents page', () => {
     )
     expect(ops.getAttribute('data-drop-hover')).toBeNull()
   })
+
+  it('reorders sections by dragging a heading onto another section, and from the heading’s menu', async () => {
+    stubMenuDomApis()
+    $botSections.set([
+      { id: 'r', name: 'Research' },
+      { id: 'w', name: 'Writing' },
+      { id: 'o', name: 'Ops' }
+    ])
+    mountDirectory()
+    const names = () => sectionsShown().map(([name]) => name)
+    const headOf = (name: string) =>
+      screen.getByRole('group', { name }).querySelector<HTMLElement>('.agent-directory-group-head')!
+
+    expect(names()).toEqual(['Research', 'Writing', 'Ops', expect.stringMatching(/unassigned/i)])
+    // Unassigned has no record to move: no drag handle.
+    expect(screen.getByRole('group', { name: /unassigned/i }).querySelector('.agent-directory-group-head')).toBeNull()
+
+    const data = new Map<string, string>()
+    const dataTransfer = {
+      dropEffect: 'none',
+      effectAllowed: 'all',
+      getData: (type: string) => data.get(type) ?? '',
+      setData: (type: string, value: string) => void data.set(type, value),
+      get types() {
+        return [...data.keys()]
+      }
+    }
+
+    // Ops dragged up onto Research takes the first slot.
+    fireEvent.dragStart(headOf('Ops'), { dataTransfer })
+    const research = screen.getByRole('group', { name: 'Research' })
+    fireEvent.dragOver(research, { dataTransfer })
+    expect(research.getAttribute('data-drop-hover')).toBe('true')
+    fireEvent.drop(research, { dataTransfer })
+    fireEvent.dragEnd(headOf('Ops'))
+
+    expect(names()).toEqual(['Ops', 'Research', 'Writing', expect.stringMatching(/unassigned/i)])
+    // The agents went with their sections; nobody was refiled.
+    expect(sectionsShown()).toEqual([
+      ['Ops'],
+      ['Research', 'Literature · Laptop'],
+      ['Writing', 'Drafts · Laptop'],
+      [expect.stringMatching(/unassigned/i), 'Notes · Laptop']
+    ])
+    expect($botMeta.get()['alpha::literature']).toEqual({ sectionId: 'r' })
+
+    fireEvent.contextMenu(headOf('Writing'))
+    expect(
+      (await screen.findByRole('menuitem', { name: botsText().sections.moveDown })).hasAttribute('data-disabled')
+    ).toBe(true)
+    fireEvent.click(screen.getByRole('menuitem', { name: botsText().sections.moveUp }))
+    await waitFor(() => expect(names()).toEqual(['Ops', 'Writing', 'Research', expect.stringMatching(/unassigned/i)]))
+  })
 })
 
 it('lays the Agents header out as title, description, then one wrapping actions group', () => {

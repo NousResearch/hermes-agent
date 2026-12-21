@@ -8,15 +8,19 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import pytest
 
-from tests._fixtures.hermes_home import HermesHome
-from tests.fakes.fake_llm_provider import FakeLLMServer
+if TYPE_CHECKING:  # the root conftest imports this module in every test process; the server loads on use
+    from tests._fixtures.hermes_home import HermesHome
+    from tests.fakes.fake_llm_provider import FakeLLMServer
 
 
 @pytest.fixture(scope="module")
 def _module_fake_llm() -> Iterator[FakeLLMServer]:
+    from tests.fakes.fake_llm_provider import FakeLLMServer
+
     with FakeLLMServer() as srv:
         yield srv
 

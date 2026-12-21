@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import hermes_yaml as yaml
 import pytest
 
 if TYPE_CHECKING:
@@ -55,6 +54,8 @@ class HermesHome(os.PathLike[str]):
 
     def write_config(self, data: dict[str, Any], *, merge: bool = True) -> Path:
         """Write ``config.yaml`` (deep-merging existing keys by default)."""
+        import hermes_yaml as yaml  # deferred: the root conftest imports this module in every test process
+
         current: dict[str, Any] = {}
         if merge and self.config_path.exists():
             loaded = yaml.safe_load(self.config_path.read_text(encoding="utf-8"))

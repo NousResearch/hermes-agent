@@ -355,6 +355,68 @@ describe('toChatMessages', () => {
     expect(chatMessageText(assistant)).toBe(content)
   })
 
+  describe('pasted screenshot rows with notes after the image block', () => {
+    const hint = '[Image attached at: /cache/native-inputs/abc/shot.png]'
+    const notes = '[System: The skills available changed.\nNow available: x]\n[style] American English spelling only.'
+
+    const userRow = (content: string) => ({ role: 'user' as const, content, timestamp: 1, row_id: 31 })
+
+    it('lifts the image and keeps the trailing notes as text', () => {
+      const [message] = toChatMessages([userRow(`What do you see?\n\n${hint}\n[screenshot]\n${notes}`)])
+
+      expect(message.attachmentRefs).toEqual(['@image:/cache/native-inputs/abc/shot.png'])
+      expect(chatMessageText(message)).toBe(`What do you see?\n\n${notes}`)
+    })
+
+    it('still lifts a clean row that ends at the placeholder', () => {
+      const [message] = toChatMessages([userRow(`What do you see?\n\n${hint}\n[screenshot]`)])
+
+      expect(message.attachmentRefs).toEqual(['@image:/cache/native-inputs/abc/shot.png'])
+      expect(chatMessageText(message)).toBe('What do you see?')
+    })
+
+    it('lifts two images when notes follow', () => {
+      const second = '[Image attached: https://example.test/two.png]'
+      const [message] = toChatMessages([userRow(`Compare.\n\n${hint}\n${second}\n[screenshot]\n[screenshot]\n${notes}`)])
+
+      expect(message.attachmentRefs).toEqual(['@image:/cache/native-inputs/abc/shot.png', '@image:https://example.test/two.png'])
+      expect(chatMessageText(message)).toBe(`Compare.\n\n${notes}`)
+    })
+
+    it('leaves the row alone when hints and placeholders differ in number', () => {
+      const content = `Compare.\n\n${hint}\n[Image attached: /other.png]\n[screenshot]\n${notes}`
+      const [message] = toChatMessages([userRow(content)])
+
+      expect(message.attachmentRefs).toBeUndefined()
+      expect(chatMessageText(message)).toBe(content)
+    })
+
+    it('does not lift a hint quoted in the caption', () => {
+      const caption = 'Explain [Image attached at: /not/an/attachment.png] in this sentence.'
+      const [message] = toChatMessages([userRow(`${caption}\n\n${hint}\n[screenshot]\n${notes}`)])
+
+      expect(message.attachmentRefs).toEqual(['@image:/cache/native-inputs/abc/shot.png'])
+      expect(chatMessageText(message)).toBe(`${caption}\n\n${notes}`)
+
+      const quotedOnly = `${caption}\n\n[Image attached at: /literal.png]\n${notes}`
+      const [prose] = toChatMessages([userRow(quotedOnly)])
+
+      expect(prose.attachmentRefs).toBeUndefined()
+      expect(chatMessageText(prose)).toBe(quotedOnly)
+    })
+
+    it('lifts the real block when the caption ends with a quoted block', () => {
+      const quoted = 'Why?\n\n[Image attached at: /quoted.png]\n[screenshot]'
+
+      for (const tail of ['', `\n${notes}`]) {
+        const [message] = toChatMessages([userRow(`${quoted}\n\n${hint}\n[screenshot]${tail}`)])
+
+        expect(message.attachmentRefs).toEqual(['@image:/cache/native-inputs/abc/shot.png'])
+        expect(chatMessageText(message)).toBe(`${quoted}${tail ? `\n\n${notes}` : ''}`)
+      }
+    })
+  })
+
   it('lifts @image directive lines into attachmentRefs instead of inline text', () => {
     const [message] = toChatMessages([
       {

@@ -1038,6 +1038,7 @@ mod tests {
             entry: "dist/plugin.wasm".to_owned(),
             sha256: "a".repeat(64),
             capabilities: vec![PluginCapability::Tools],
+            extra_files_sha256: BTreeMap::new(),
         };
         assert!(guard.validate_manifest(&good).is_ok());
 
@@ -1109,6 +1110,7 @@ mod tests {
             entry: "bin/main.wasm".to_owned(),
             sha256: Redactor::sha256_hex(entry_bytes),
             capabilities: vec![PluginCapability::Tools, PluginCapability::ReadWorkspace],
+            extra_files_sha256: BTreeMap::new(),
         };
         std::fs::write(
             src.join("plugin.json"),
@@ -1155,6 +1157,7 @@ mod tests {
             entry: "entry.wasm".to_owned(),
             sha256: Redactor::sha256_hex(orig),
             capabilities: vec![PluginCapability::Hooks],
+            extra_files_sha256: BTreeMap::new(),
         };
         std::fs::write(
             src.join("plugin.json"),
@@ -1201,6 +1204,7 @@ mod tests {
             entry: "entry.wasm".to_owned(),
             sha256: Redactor::sha256_hex(b"outside"),
             capabilities: vec![PluginCapability::Tools],
+            extra_files_sha256: BTreeMap::new(),
         };
         std::fs::write(
             src.join("plugin.json"),
@@ -1977,6 +1981,7 @@ mod tests {
             entry: "entry.wasm".to_owned(),
             sha256: Redactor::sha256_hex(orig_bytes),
             capabilities: vec![PluginCapability::Hooks],
+            extra_files_sha256: BTreeMap::new(),
         };
         std::fs::write(
             src.join("plugin.json"),
@@ -2069,6 +2074,7 @@ mod tests {
             entry: "entry.wasm".to_owned(),
             sha256: Redactor::sha256_hex(entry_bytes),
             capabilities: vec![PluginCapability::Tools],
+            extra_files_sha256: BTreeMap::new(),
         };
         assert!(matches!(
             PluginGuard::strict_default()

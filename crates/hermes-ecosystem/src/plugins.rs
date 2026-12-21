@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use hermes_core::{HermesError, HermesHome, HermesResult, ensure_private_dir, reject_yaml_aliases};
 use hermes_security::{PathPolicy, Redactor};
@@ -110,6 +110,10 @@ pub struct PluginManifest {
     /// Requested capability set enforced against [`PluginGuard`]'s allowlist.
     #[serde(default)]
     pub capabilities: Vec<PluginCapability>,
+    /// Optional SHA-256 digests for bundled files other than `plugin.json`, keyed by
+    /// slash-delimited relative path inside the plugin directory.
+    #[serde(default)]
+    pub extra_files_sha256: BTreeMap<String, String>,
 }
 
 /// Persisted lock entry for an installed plugin.
@@ -125,6 +129,10 @@ pub struct PluginLockEntry {
     pub sha256: String,
     /// Granted capabilities.
     pub capabilities: Vec<PluginCapability>,
+    /// Complete SHA-256 inventory of every regular file installed under the plugin directory
+    /// other than `plugin.json`, keyed by slash-delimited relative path.
+    #[serde(default)]
+    pub extra_files_sha256: BTreeMap<String, String>,
     /// Whether this plugin is currently enabled for loading.
     pub enabled: bool,
     /// UTC timestamp when the plugin was installed.
@@ -158,6 +166,9 @@ impl Default for PluginLockFile {
 
 impl PluginLockFile {
     /// Load an existing `plugins.lock.json`, or return an empty lockfile if absent.
+    ///
+    /// Refuses unknown lockfile schema versions and entries whose map key diverges from the
+    /// stored plugin name or is not a valid plugin slug.
     pub fn load(path: &Path) -> HermesResult<Self> {
         reject_symlink(path)?;
         if !path.exists() {
@@ -165,6 +176,32 @@ impl PluginLockFile {
         }
         let raw = read_to_string_bounded(path, MAX_PLUGIN_LOCK_BYTES, "plugin lockfile")?;
         let parsed: Self = serde_json::from_str(&raw)?;
+        if parsed.schema_version != PLUGIN_LOCK_SCHEMA_VERSION {
+            return Err(HermesError::Security(format!(
+                "plugin lockfile '{}' uses unsupported schema version {} (expected {PLUGIN_LOCK_SCHEMA_VERSION})",
+                path.display(),
+                parsed.schema_version
+            )));
+        }
+        for (key, entry) in &parsed.plugins {
+            validate_slug(key, "plugin").map_err(|err| {
+                HermesError::Security(format!(
+                    "plugin lockfile key '{key}' is not a valid plugin slug: {err}"
+                ))
+            })?;
+            validate_slug(&entry.name, "plugin").map_err(|err| {
+                HermesError::Security(format!(
+                    "plugin lockfile entry name '{}' is not a valid plugin slug: {err}",
+                    entry.name
+                ))
+            })?;
+            if key.as_str() != entry.name.as_str() {
+                return Err(HermesError::Security(format!(
+                    "plugin lockfile key '{key}' does not match entry name '{}'",
+                    entry.name
+                )));
+            }
+        }
         Ok(parsed)
     }
 
@@ -237,6 +274,7 @@ impl PluginGuard {
         }
         validate_safe_relative_path(&manifest.entry, "plugin entry")?;
         let _ = normalize_sha256_hex(&manifest.sha256)?;
+        let _ = normalize_plugin_extra_files(&manifest.extra_files_sha256, &manifest.name)?;
 
         for capability in &manifest.capabilities {
             if !self.allowed_capabilities.contains(capability) {
@@ -250,14 +288,27 @@ impl PluginGuard {
     }
 
     /// Verify a plugin directory on disk: validates the manifest, forbids symlinks anywhere
-    /// inside `plugin_dir`, enforces entry-count/depth/file/size caps, confines `entry`, and
-    /// checks its SHA-256 digest in constant time.
+    /// inside `plugin_dir`, enforces entry-count/depth/file/size caps, confines `entry`, checks
+    /// its SHA-256 digest in constant time, and verifies any manifest-declared bundle digests.
     pub fn verify_plugin_dir(
         &self,
         plugin_dir: &Path,
         manifest: &PluginManifest,
     ) -> HermesResult<PathBuf> {
         self.verify_plugin_dir_with_limits(
+            plugin_dir,
+            manifest,
+            MAX_PLUGIN_ENTRIES,
+            MAX_PLUGIN_WALK_DEPTH,
+        )
+    }
+
+    fn verify_plugin_dir_inventory(
+        &self,
+        plugin_dir: &Path,
+        manifest: &PluginManifest,
+    ) -> HermesResult<VerifiedPluginDir> {
+        self.verify_plugin_dir_inventory_with_limits(
             plugin_dir,
             manifest,
             MAX_PLUGIN_ENTRIES,
@@ -272,120 +323,268 @@ impl PluginGuard {
         max_entries: usize,
         max_depth: usize,
     ) -> HermesResult<PathBuf> {
+        Ok(self
+            .verify_plugin_dir_inventory_with_limits(plugin_dir, manifest, max_entries, max_depth)?
+            .entry_path)
+    }
+
+    fn verify_plugin_dir_inventory_with_limits(
+        &self,
+        plugin_dir: &Path,
+        manifest: &PluginManifest,
+        max_entries: usize,
+        max_depth: usize,
+    ) -> HermesResult<VerifiedPluginDir> {
         self.validate_manifest(manifest)?;
         reject_symlink(plugin_dir)?;
         let policy = PathPolicy::new(plugin_dir)?;
+        let extra_files_sha256 =
+            collect_plugin_bundle_inventory(plugin_dir, &policy, manifest, max_entries, max_depth)?;
+        let entry_path =
+            verify_plugin_bundle_claims(plugin_dir, &policy, manifest, &extra_files_sha256)?;
+        Ok(VerifiedPluginDir {
+            entry_path,
+            extra_files_sha256,
+        })
+    }
+}
 
-        // Reject any symlink or special file hiding inside the plugin directory tree and enforce
-        // entry-count, nesting-depth, file-count, cumulative-byte, and manifest size caps even
-        // when `verify_plugin_dir` is invoked directly.
-        let mut entry_count: usize = 0;
-        let mut file_count: usize = 0;
-        let mut total_bytes: u64 = 0;
-        for walk_entry in WalkDir::new(plugin_dir)
-            .follow_links(false)
-            .max_depth(max_depth.saturating_add(1))
-        {
-            let item = walk_entry.map_err(|err| {
-                HermesError::Io(std::io::Error::other(format!(
-                    "failed scanning plugin directory '{}': {err}",
-                    plugin_dir.display()
-                )))
-            })?;
-            if item.depth() > 0 {
-                entry_count = entry_count.saturating_add(1);
-                if entry_count > max_entries {
-                    return Err(HermesError::Security(format!(
-                        "plugin '{}' exceeds maximum entry count ({max_entries})",
-                        manifest.name
-                    )));
-                }
-            }
-            if item.depth() > max_depth {
+struct VerifiedPluginDir {
+    entry_path: PathBuf,
+    extra_files_sha256: BTreeMap<String, String>,
+}
+
+fn collect_plugin_bundle_inventory(
+    plugin_dir: &Path,
+    policy: &PathPolicy,
+    manifest: &PluginManifest,
+    max_entries: usize,
+    max_depth: usize,
+) -> HermesResult<BTreeMap<String, String>> {
+    // Reject any symlink or special file hiding inside the plugin directory tree and enforce
+    // entry-count, nesting-depth, file-count, cumulative-byte, and manifest size caps even when
+    // `verify_plugin_dir` is invoked directly.
+    let mut entry_count: usize = 0;
+    let mut file_count: usize = 0;
+    let mut total_bytes: u64 = 0;
+    let mut extra_files_sha256 = BTreeMap::new();
+    for walk_entry in WalkDir::new(plugin_dir)
+        .follow_links(false)
+        .max_depth(max_depth.saturating_add(1))
+    {
+        let item = walk_entry.map_err(|err| {
+            HermesError::Io(std::io::Error::other(format!(
+                "failed scanning plugin directory '{}': {err}",
+                plugin_dir.display()
+            )))
+        })?;
+        if item.depth() > 0 {
+            entry_count = entry_count.saturating_add(1);
+            if entry_count > max_entries {
                 return Err(HermesError::Security(format!(
-                    "plugin '{}' exceeds maximum directory depth ({max_depth})",
-                    manifest.name
-                )));
-            }
-            if item.path_is_symlink() {
-                return Err(HermesError::Security(format!(
-                    "plugin '{}' contains forbidden symlink '{}'",
-                    manifest.name,
-                    item.path().display()
-                )));
-            }
-            if item.depth() == 0 {
-                continue;
-            }
-            if item.file_type().is_dir() {
-                continue;
-            }
-            if !item.file_type().is_file() {
-                return Err(HermesError::Security(format!(
-                    "plugin '{}' contains non-regular entry '{}'",
-                    manifest.name,
-                    item.path().display()
-                )));
-            }
-            file_count = file_count.saturating_add(1);
-            if file_count > MAX_PLUGIN_FILES {
-                return Err(HermesError::Security(format!(
-                    "plugin '{}' exceeds maximum file count ({MAX_PLUGIN_FILES})",
-                    manifest.name
-                )));
-            }
-            let meta = item.metadata().map_err(|err| {
-                HermesError::Io(std::io::Error::other(format!(
-                    "failed reading plugin file metadata '{}': {err}",
-                    item.path().display()
-                )))
-            })?;
-            if let Some(file_name) = item.file_name().to_str()
-                && (file_name == PLUGIN_MANIFEST_JSON || file_name == PLUGIN_MANIFEST_YAML)
-                && meta.len() > MAX_PLUGIN_MANIFEST_BYTES as u64
-            {
-                return Err(HermesError::Security(format!(
-                    "plugin '{}' manifest '{}' size ({} bytes) exceeds limit ({MAX_PLUGIN_MANIFEST_BYTES} bytes)",
-                    manifest.name,
-                    file_name,
-                    meta.len()
-                )));
-            }
-            if meta.len() > MAX_PLUGIN_ENTRY_BYTES as u64 {
-                return Err(HermesError::Security(format!(
-                    "plugin '{}' file '{}' size ({} bytes) exceeds limit ({MAX_PLUGIN_ENTRY_BYTES} bytes)",
-                    manifest.name,
-                    item.path().display(),
-                    meta.len()
-                )));
-            }
-            total_bytes = total_bytes.saturating_add(meta.len());
-            if total_bytes > MAX_PLUGIN_TOTAL_BYTES {
-                return Err(HermesError::Security(format!(
-                    "plugin '{}' total bundle size exceeds limit ({MAX_PLUGIN_TOTAL_BYTES} bytes)",
+                    "plugin '{}' exceeds maximum entry count ({max_entries})",
                     manifest.name
                 )));
             }
         }
-
-        let entry_rel = Path::new(&manifest.entry);
-        let raw_entry = plugin_dir.join(entry_rel);
-        reject_symlink(&raw_entry)?;
-        let canonical_entry = policy.check_read(entry_rel)?;
-        if !canonical_entry.is_file() {
-            return Err(HermesError::Validation(format!(
-                "plugin '{}' entry '{}' is not a regular file",
-                manifest.name, manifest.entry
+        if item.depth() > max_depth {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' exceeds maximum directory depth ({max_depth})",
+                manifest.name
             )));
         }
-        let bytes = read_file_bounded(
-            &canonical_entry,
-            MAX_PLUGIN_ENTRY_BYTES,
-            "plugin entrypoint",
-        )?;
-        let _ = verify_sha256_hex(&bytes, &manifest.sha256)?;
-        Ok(canonical_entry)
+        if item.path_is_symlink() {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' contains forbidden symlink '{}'",
+                manifest.name,
+                item.path().display()
+            )));
+        }
+        if item.depth() == 0 || item.file_type().is_dir() {
+            continue;
+        }
+        if !item.file_type().is_file() {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' contains non-regular entry '{}'",
+                manifest.name,
+                item.path().display()
+            )));
+        }
+        file_count = file_count.saturating_add(1);
+        if file_count > MAX_PLUGIN_FILES {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' exceeds maximum file count ({MAX_PLUGIN_FILES})",
+                manifest.name
+            )));
+        }
+        let meta = item.metadata().map_err(|err| {
+            HermesError::Io(std::io::Error::other(format!(
+                "failed reading plugin file metadata '{}': {err}",
+                item.path().display()
+            )))
+        })?;
+        if let Some(file_name) = item.file_name().to_str()
+            && (file_name == PLUGIN_MANIFEST_JSON || file_name == PLUGIN_MANIFEST_YAML)
+            && meta.len() > MAX_PLUGIN_MANIFEST_BYTES as u64
+        {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' manifest '{}' size ({} bytes) exceeds limit ({MAX_PLUGIN_MANIFEST_BYTES} bytes)",
+                manifest.name,
+                file_name,
+                meta.len()
+            )));
+        }
+        if meta.len() > MAX_PLUGIN_ENTRY_BYTES as u64 {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' file '{}' size ({} bytes) exceeds limit ({MAX_PLUGIN_ENTRY_BYTES} bytes)",
+                manifest.name,
+                item.path().display(),
+                meta.len()
+            )));
+        }
+        if total_bytes.saturating_add(meta.len()) > MAX_PLUGIN_TOTAL_BYTES {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' total bundle size exceeds limit ({MAX_PLUGIN_TOTAL_BYTES} bytes)",
+                manifest.name
+            )));
+        }
+        let relative = item.path().strip_prefix(plugin_dir).map_err(|err| {
+            HermesError::Security(format!(
+                "plugin '{}' file path escaped plugin directory: {err}",
+                manifest.name
+            ))
+        })?;
+        let relative_text = relative_bundle_path(relative, "plugin bundle file")?;
+        let confined = policy.check_read(Path::new(&relative_text))?;
+        let bytes = read_file_bounded(&confined, MAX_PLUGIN_ENTRY_BYTES, "plugin bundle file")?;
+        total_bytes = total_bytes.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        if total_bytes > MAX_PLUGIN_TOTAL_BYTES {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' total bundle size exceeds limit ({MAX_PLUGIN_TOTAL_BYTES} bytes)",
+                manifest.name
+            )));
+        }
+        if relative_text != PLUGIN_MANIFEST_JSON {
+            let digest = Redactor::sha256_hex(&bytes);
+            if extra_files_sha256
+                .insert(relative_text.clone(), digest)
+                .is_some()
+            {
+                return Err(HermesError::Security(format!(
+                    "plugin '{}' contains duplicate bundle path '{relative_text}'",
+                    manifest.name
+                )));
+            }
+        }
     }
+    Ok(extra_files_sha256)
+}
+
+fn verify_plugin_bundle_claims(
+    plugin_dir: &Path,
+    policy: &PathPolicy,
+    manifest: &PluginManifest,
+    extra_files_sha256: &BTreeMap<String, String>,
+) -> HermesResult<PathBuf> {
+    let declared_extra =
+        normalize_plugin_extra_files(&manifest.extra_files_sha256, &manifest.name)?;
+    for (path, expected_digest) in &declared_extra {
+        let Some(actual_digest) = extra_files_sha256.get(path) else {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' manifest declares missing bundle file '{path}'",
+                manifest.name
+            )));
+        };
+        if !Redactor::constant_time_eq(actual_digest.as_bytes(), expected_digest.as_bytes()) {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' bundle file '{path}' SHA-256 diverges from manifest declaration",
+                manifest.name
+            )));
+        }
+    }
+
+    let entry_rel = Path::new(&manifest.entry);
+    let raw_entry = plugin_dir.join(entry_rel);
+    reject_symlink(&raw_entry)?;
+    let canonical_entry = policy.check_read(entry_rel)?;
+    if !canonical_entry.is_file() {
+        return Err(HermesError::Validation(format!(
+            "plugin '{}' entry '{}' is not a regular file",
+            manifest.name, manifest.entry
+        )));
+    }
+    let bytes = read_file_bounded(
+        &canonical_entry,
+        MAX_PLUGIN_ENTRY_BYTES,
+        "plugin entrypoint",
+    )?;
+    let _ = verify_sha256_hex(&bytes, &manifest.sha256)?;
+    Ok(canonical_entry)
+}
+
+fn normalize_bundle_relative_path(raw: &str, kind: &str) -> HermesResult<String> {
+    validate_safe_relative_path(raw, kind)?;
+    relative_bundle_path(Path::new(raw), kind)
+}
+
+fn relative_bundle_path(path: &Path, kind: &str) -> HermesResult<String> {
+    let mut segments = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(segment) => {
+                let segment = segment.to_str().ok_or_else(|| {
+                    HermesError::Validation(format!(
+                        "{kind} path '{}' is not valid UTF-8",
+                        path.display()
+                    ))
+                })?;
+                segments.push(segment);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(HermesError::Security(format!(
+                    "{kind} path '{}' contains a forbidden path component",
+                    path.display()
+                )));
+            }
+        }
+    }
+    if segments.is_empty() {
+        return Err(HermesError::Security(format!(
+            "{kind} path '{}' has no file component",
+            path.display()
+        )));
+    }
+    let normalized = segments.join("/");
+    validate_safe_relative_path(&normalized, kind)?;
+    Ok(normalized)
+}
+
+fn normalize_plugin_extra_files(
+    files: &BTreeMap<String, String>,
+    plugin_name: &str,
+) -> HermesResult<BTreeMap<String, String>> {
+    if files.len() > MAX_PLUGIN_FILES {
+        return Err(HermesError::Security(format!(
+            "plugin '{plugin_name}' bundle digest map exceeds maximum file count ({MAX_PLUGIN_FILES})"
+        )));
+    }
+    let mut normalized = BTreeMap::new();
+    for (raw_path, raw_digest) in files {
+        let path = normalize_bundle_relative_path(raw_path, "plugin bundle file")?;
+        if path == PLUGIN_MANIFEST_JSON {
+            return Err(HermesError::Security(format!(
+                "plugin '{plugin_name}' bundle digest map must not pin reserved manifest '{PLUGIN_MANIFEST_JSON}'"
+            )));
+        }
+        let digest = normalize_sha256_hex(raw_digest)?;
+        if normalized.insert(path, digest).is_some() {
+            return Err(HermesError::Security(format!(
+                "plugin '{plugin_name}' bundle digest map contains duplicate path '{raw_path}' after normalization"
+            )));
+        }
+    }
+    Ok(normalized)
 }
 
 /// Lifecycle manager for local plugins stored in `<home>/plugins` with atomic lockfile updates.
@@ -454,12 +653,14 @@ impl PluginManager {
     }
 
     /// Install a plugin from `source_dir` into `<plugins_root>/<name>` after full manifest,
-    /// symlink, capability, and SHA-256 verification, staging into a sibling directory before
-    /// swapping into place and atomically updating `plugins.lock.json` under an exclusive lock.
+    /// symlink, capability, bundle-file, and SHA-256 verification, staging into a sibling
+    /// directory before swapping into place and atomically updating `plugins.lock.json` under an
+    /// exclusive lock.
     ///
-    /// Replacing an already-locked plugin keeps its recorded `enabled` state and installation
-    /// timestamp, so an update never turns an inactive plugin back on; activation stays on the
-    /// explicit [`Self::enable`] path, which re-verifies the swapped tree against the updated lock
+    /// Replacing an already-locked plugin rejects semantic-version downgrades, keeps its recorded
+    /// installation timestamp, and preserves its `enabled` state only when no new capability is
+    /// requested; an update that adds capabilities disables the plugin until the explicit
+    /// [`Self::enable`] re-consent path re-verifies the swapped tree against the updated lock
     /// entry.
     pub fn install(&self, source_dir: &Path) -> HermesResult<PluginLockEntry> {
         self.install_inner(source_dir, None)
@@ -486,7 +687,9 @@ impl PluginManager {
     ) -> HermesResult<PluginLockEntry> {
         let mut manifest = load_manifest_from_dir(source_dir)?;
         manifest.sha256 = normalize_sha256_hex(&manifest.sha256)?;
-        let _ = self.guard.verify_plugin_dir(source_dir, &manifest)?;
+        let source_verified = self
+            .guard
+            .verify_plugin_dir_inventory(source_dir, &manifest)?;
         if let Some(expected_name) = expected_name
             && manifest.name != expected_name
         {
@@ -522,7 +725,12 @@ impl PluginManager {
                 manifest.name
             )));
         }
-        let _ = self.guard.verify_plugin_dir(&staging_dir, &manifest)?;
+        let staged_inventory = verify_staged_plugin_bundle(
+            &self.guard,
+            &staging_dir,
+            &staged_manifest,
+            &source_verified.extra_files_sha256,
+        )?;
 
         let _lock_guard = self.acquire_lock()?;
         let mut lock = PluginLockFile::load(&self.lock_path())?;
@@ -533,6 +741,8 @@ impl PluginManager {
                 "plugin '{expected_name}' is not installed"
             )));
         }
+        let (enabled, installed_at) =
+            replacement_state(&manifest, lock.plugins.get(&manifest.name))?;
         let dest_rel = PathBuf::from(&manifest.name);
         let dest_dir = policy.check_write(&dest_rel)?;
         let dest_existed = match std::fs::symlink_metadata(&dest_dir) {
@@ -572,24 +782,15 @@ impl PluginManager {
             return Err(HermesError::Io(err));
         }
 
-        // Consent for activation is the explicit `enable` path, so a replacement keeps the
-        // installed plugin's recorded state; only a first install (no prior lock entry)
-        // defaults to enabled.
-        let enabled = match lock.plugins.get(&manifest.name) {
-            Some(previous) => previous.enabled,
-            None => true,
-        };
         let lock_entry = PluginLockEntry {
             name: manifest.name.clone(),
             version: manifest.version.clone(),
             entry: manifest.entry.clone(),
             sha256: manifest.sha256.clone(),
             capabilities: manifest.capabilities,
+            extra_files_sha256: staged_inventory,
             enabled,
-            installed_at: lock
-                .plugins
-                .get(&manifest.name)
-                .map_or_else(OffsetDateTime::now_utc, |previous| previous.installed_at),
+            installed_at,
         };
         lock.plugins.insert(manifest.name, lock_entry.clone());
         if let Err(save_err) = lock.save_atomic(&self.lock_path()) {
@@ -623,7 +824,8 @@ impl PluginManager {
 
     /// Verify an installed plugin against both its manifest and `plugins.lock.json`.
     ///
-    /// Detects post-install tampering of either the manifest or the entrypoint file.
+    /// Detects post-install tampering of the manifest, entrypoint, or any auxiliary bundle file,
+    /// including file deletion or unexpected file injection.
     pub fn verify(&self, name: &str) -> HermesResult<PluginManifest> {
         validate_slug(name, "plugin")?;
         if !self.root_exists_checked()? {
@@ -647,7 +849,10 @@ impl PluginManager {
         let manifest = load_manifest_from_dir(&plugin_dir)?;
         verify_manifest_against_lock(&manifest, locked)?;
 
-        let _ = self.guard.verify_plugin_dir(&plugin_dir, &manifest)?;
+        let verified = self
+            .guard
+            .verify_plugin_dir_inventory(&plugin_dir, &manifest)?;
+        verify_locked_bundle_inventory(name, &verified.extra_files_sha256, locked)?;
         Ok(manifest)
     }
 
@@ -655,8 +860,8 @@ impl PluginManager {
     ///
     /// Skips `.install-staging-*` directories and cross-checks every plugin present in
     /// `plugins.lock.json` against its locked SHA-256 digest, entrypoint path, semantic
-    /// version, and capability list. Malformed or tampered plugins are logged and skipped
-    /// rather than aborting discovery of unrelated plugins.
+    /// version, capability list, and complete bundle-file inventory. Malformed or tampered
+    /// plugins are logged and skipped rather than aborting discovery of unrelated plugins.
     pub fn discover(&self) -> HermesResult<Vec<DiscoveredPlugin>> {
         if !self.root_exists_checked()? {
             return Ok(Vec::new());
@@ -722,17 +927,23 @@ impl PluginManager {
                 manifest.name
             )));
         }
-        let enabled = if let Some(locked) = lock.plugins.get(&manifest.name) {
+        let locked = lock.plugins.get(&manifest.name);
+        if let Some(locked) = locked {
             verify_manifest_against_lock(&manifest, locked)?;
+        }
+        let verified = self
+            .guard
+            .verify_plugin_dir_inventory(&canonical_dir, &manifest)?;
+        let enabled = if let Some(locked) = locked {
+            verify_locked_bundle_inventory(&manifest.name, &verified.extra_files_sha256, locked)?;
             locked.enabled
         } else {
             false
         };
-        let entry_path = self.guard.verify_plugin_dir(&canonical_dir, &manifest)?;
         Ok(Some(DiscoveredPlugin {
             manifest,
             dir: canonical_dir,
-            entry_path,
+            entry_path: verified.entry_path,
             enabled,
         }))
     }
@@ -865,6 +1076,49 @@ impl Drop for PluginStagingGuard {
     }
 }
 
+fn verify_staged_plugin_bundle(
+    guard: &PluginGuard,
+    staging_dir: &Path,
+    manifest: &PluginManifest,
+    source_inventory: &BTreeMap<String, String>,
+) -> HermesResult<BTreeMap<String, String>> {
+    let staged_verified = guard.verify_plugin_dir_inventory(staging_dir, manifest)?;
+    if staged_verified.extra_files_sha256 != *source_inventory {
+        return Err(HermesError::Security(format!(
+            "plugin '{}' bundle files changed during staged copy",
+            manifest.name
+        )));
+    }
+    Ok(staged_verified.extra_files_sha256)
+}
+
+fn replacement_state(
+    manifest: &PluginManifest,
+    previous: Option<&PluginLockEntry>,
+) -> HermesResult<(bool, OffsetDateTime)> {
+    let Some(previous) = previous else {
+        return Ok((true, OffsetDateTime::now_utc()));
+    };
+    let new_version = SemVer::parse(&manifest.version)?;
+    let previous_version = SemVer::parse(&previous.version)?;
+    if new_version < previous_version {
+        return Err(HermesError::Security(format!(
+            "refusing to downgrade plugin '{}' from {} to {}",
+            manifest.name, previous.version, manifest.version
+        )));
+    }
+    let previous_capabilities: BTreeSet<PluginCapability> =
+        previous.capabilities.iter().copied().collect();
+    let capability_escalated = manifest
+        .capabilities
+        .iter()
+        .any(|capability| !previous_capabilities.contains(capability));
+    Ok((
+        previous.enabled && !capability_escalated,
+        previous.installed_at,
+    ))
+}
+
 fn verify_manifest_against_lock(
     manifest: &PluginManifest,
     locked: &PluginLockEntry,
@@ -894,6 +1148,51 @@ fn verify_manifest_against_lock(
             "plugin '{}' manifest capabilities diverge from lockfile",
             manifest.name
         )));
+    }
+    let manifest_extra =
+        normalize_plugin_extra_files(&manifest.extra_files_sha256, &manifest.name)?;
+    let locked_extra = normalize_plugin_extra_files(&locked.extra_files_sha256, &manifest.name)?;
+    for (path, digest) in &manifest_extra {
+        let Some(locked_digest) = locked_extra.get(path) else {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' manifest declares bundle file '{path}' absent from lockfile",
+                manifest.name
+            )));
+        };
+        if !Redactor::constant_time_eq(digest.as_bytes(), locked_digest.as_bytes()) {
+            return Err(HermesError::Security(format!(
+                "plugin '{}' manifest bundle file '{path}' SHA-256 diverges from lockfile",
+                manifest.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn verify_locked_bundle_inventory(
+    plugin_name: &str,
+    actual: &BTreeMap<String, String>,
+    locked: &PluginLockEntry,
+) -> HermesResult<()> {
+    let expected = normalize_plugin_extra_files(&locked.extra_files_sha256, plugin_name)?;
+    if actual.len() != expected.len() {
+        return Err(HermesError::Security(format!(
+            "plugin '{plugin_name}' bundle file inventory diverges from lockfile (locked {} files, found {})",
+            expected.len(),
+            actual.len()
+        )));
+    }
+    for (path, expected_digest) in &expected {
+        let Some(actual_digest) = actual.get(path) else {
+            return Err(HermesError::Security(format!(
+                "plugin '{plugin_name}' bundle file '{path}' pinned in lockfile is missing or was replaced"
+            )));
+        };
+        if !Redactor::constant_time_eq(actual_digest.as_bytes(), expected_digest.as_bytes()) {
+            return Err(HermesError::Security(format!(
+                "plugin '{plugin_name}' bundle file '{path}' SHA-256 diverges from lockfile"
+            )));
+        }
     }
     Ok(())
 }
@@ -1029,6 +1328,7 @@ fn copy_directory_confined_with_limits(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
 
     use hermes_core::HermesError;
@@ -1037,12 +1337,18 @@ mod tests {
     use time::{Duration as TimeDuration, OffsetDateTime};
 
     use super::{
-        MAX_PLUGIN_ENTRIES, MAX_PLUGIN_FILES, MAX_PLUGIN_WALK_DEPTH, PLUGIN_STAGING_PREFIX,
-        PluginCapability, PluginGuard, PluginLockFile, PluginManager, PluginManifest,
-        copy_directory_confined_with_limits, load_manifest_from_dir,
+        MAX_PLUGIN_ENTRIES, MAX_PLUGIN_FILES, MAX_PLUGIN_WALK_DEPTH, PLUGIN_LOCK_SCHEMA_VERSION,
+        PLUGIN_STAGING_PREFIX, PluginCapability, PluginGuard, PluginLockFile, PluginManager,
+        PluginManifest, copy_directory_confined_with_limits, load_manifest_from_dir,
     };
 
-    fn write_valid_plugin(dir: &Path, name: &str, version: &str, payload: &[u8]) {
+    fn write_plugin_with_capabilities(
+        dir: &Path,
+        name: &str,
+        version: &str,
+        payload: &[u8],
+        capabilities: Vec<PluginCapability>,
+    ) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("entry.wasm"), payload).unwrap();
         let manifest = PluginManifest {
@@ -1051,13 +1357,18 @@ mod tests {
             description: "Test plugin".to_owned(),
             entry: "entry.wasm".to_owned(),
             sha256: Redactor::sha256_hex(payload),
-            capabilities: vec![PluginCapability::Tools],
+            capabilities,
+            extra_files_sha256: BTreeMap::new(),
         };
         std::fs::write(
             dir.join("plugin.json"),
             serde_json::to_vec_pretty(&manifest).unwrap(),
         )
         .unwrap();
+    }
+
+    fn write_valid_plugin(dir: &Path, name: &str, version: &str, payload: &[u8]) {
+        write_plugin_with_capabilities(dir, name, version, payload, vec![PluginCapability::Tools]);
     }
 
     #[test]
@@ -1463,5 +1774,332 @@ mod tests {
             "unexpected deep copy error: {deep_copy_err}"
         );
         assert!(!deep_dst_err.join("n0/n1/n2/n3").exists());
+    }
+
+    #[test]
+    fn install_rejects_semver_downgrades_and_allows_upgrades() {
+        let dir = tempdir().unwrap();
+        let current = dir.path().join("current");
+        let downgrade = dir.path().join("downgrade");
+        let upgrade = dir.path().join("upgrade");
+        write_valid_plugin(&current, "demo", "2.0.0", b"v2-bytes");
+        write_valid_plugin(&downgrade, "demo", "1.9.0", b"downgrade-bytes");
+        write_valid_plugin(&upgrade, "demo", "2.1.0", b"v2-1-bytes");
+
+        let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
+        mgr.install(&current).unwrap();
+        let lock_before = std::fs::read(mgr.lock_path()).unwrap();
+
+        let err = mgr.install_update("demo", &downgrade).unwrap_err();
+        assert!(
+            matches!(err, HermesError::Security(_)),
+            "unexpected downgrade error: {err}"
+        );
+        assert_eq!(std::fs::read(mgr.lock_path()).unwrap(), lock_before);
+        assert_eq!(
+            std::fs::read(mgr.root().join("demo/entry.wasm")).unwrap(),
+            b"v2-bytes"
+        );
+        assert_eq!(mgr.verify("demo").unwrap().version, "2.0.0");
+
+        // Direct install replacement must enforce the same downgrade guard.
+        assert!(matches!(
+            mgr.install(&downgrade).unwrap_err(),
+            HermesError::Security(_)
+        ));
+
+        let upgraded = mgr.install_update("demo", &upgrade).unwrap();
+        assert_eq!(upgraded.version, "2.1.0");
+        assert_eq!(
+            std::fs::read(mgr.root().join("demo/entry.wasm")).unwrap(),
+            b"v2-1-bytes"
+        );
+
+        // A minor upgrade from 1.0.0 to 1.1.0 is allowed and keeps the plugin enabled.
+        let v1 = dir.path().join("minor-v1");
+        let v1_1 = dir.path().join("minor-v1-1");
+        write_valid_plugin(&v1, "minor-plug", "1.0.0", b"minor-v1");
+        write_valid_plugin(&v1_1, "minor-plug", "1.1.0", b"minor-v1-1");
+        mgr.install(&v1).unwrap();
+        let minor_upgrade = mgr.install_update("minor-plug", &v1_1).unwrap();
+        assert_eq!(minor_upgrade.version, "1.1.0");
+        assert!(minor_upgrade.enabled);
+    }
+
+    #[test]
+    fn update_with_escalated_capabilities_requires_explicit_enable_reconsent() {
+        let dir = tempdir().unwrap();
+        let v1 = dir.path().join("v1");
+        let same_caps = dir.path().join("same-caps");
+        let escalated_caps = dir.path().join("escalated-caps");
+        let reduced_caps = dir.path().join("reduced-caps");
+        write_plugin_with_capabilities(
+            &v1,
+            "demo",
+            "1.0.0",
+            b"v1-bytes",
+            vec![PluginCapability::Tools],
+        );
+        write_plugin_with_capabilities(
+            &same_caps,
+            "demo",
+            "1.1.0",
+            b"v1-1-bytes",
+            vec![PluginCapability::Tools],
+        );
+        write_plugin_with_capabilities(
+            &escalated_caps,
+            "demo",
+            "1.2.0",
+            b"v1-2-bytes",
+            vec![PluginCapability::Tools, PluginCapability::Hooks],
+        );
+        write_plugin_with_capabilities(
+            &reduced_caps,
+            "demo",
+            "1.3.0",
+            b"v1-3-bytes",
+            vec![PluginCapability::Tools],
+        );
+
+        let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
+        assert!(mgr.install(&v1).unwrap().enabled);
+
+        // Identical capabilities preserve the enabled state across an update.
+        let same = mgr.install_update("demo", &same_caps).unwrap();
+        assert!(same.enabled);
+        assert!(mgr.discover().unwrap()[0].enabled);
+
+        // Any newly added capability resets enabled so the user must re-consent explicitly.
+        let escalated = mgr.install_update("demo", &escalated_caps).unwrap();
+        assert!(!escalated.enabled);
+        assert_eq!(
+            escalated.capabilities,
+            vec![PluginCapability::Tools, PluginCapability::Hooks]
+        );
+        assert!(!mgr.discover().unwrap()[0].enabled);
+        assert!(mgr.verify("demo").is_ok());
+
+        let reenabled = mgr.enable("demo").unwrap();
+        assert!(reenabled.enabled);
+        assert!(mgr.discover().unwrap()[0].enabled);
+
+        // Reduced capabilities preserve the explicit enabled state.
+        let reduced = mgr.install_update("demo", &reduced_caps).unwrap();
+        assert!(reduced.enabled);
+        assert_eq!(reduced.capabilities, vec![PluginCapability::Tools]);
+    }
+
+    #[test]
+    fn installed_bundle_inventory_detects_tampering_deletion_and_extra_files() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        write_valid_plugin(&src, "bundle-plug", "1.0.0", b"entry-v1");
+        std::fs::create_dir_all(src.join("assets")).unwrap();
+        std::fs::write(src.join("assets/data.txt"), b"trusted-data").unwrap();
+        std::fs::write(src.join("helper.txt"), b"trusted-helper").unwrap();
+
+        let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
+        let installed = mgr.install(&src).unwrap();
+        let expected_entry = Redactor::sha256_hex(b"entry-v1");
+        let expected_data = Redactor::sha256_hex(b"trusted-data");
+        let expected_helper = Redactor::sha256_hex(b"trusted-helper");
+        assert_eq!(
+            installed.extra_files_sha256.get("entry.wasm"),
+            Some(&expected_entry)
+        );
+        assert_eq!(
+            installed.extra_files_sha256.get("assets/data.txt"),
+            Some(&expected_data)
+        );
+        assert_eq!(
+            installed.extra_files_sha256.get("helper.txt"),
+            Some(&expected_helper)
+        );
+        assert!(!installed.extra_files_sha256.contains_key("plugin.json"));
+        assert_eq!(mgr.verify("bundle-plug").unwrap().version, "1.0.0");
+        assert_eq!(mgr.discover().unwrap().len(), 1);
+        mgr.disable("bundle-plug").unwrap();
+
+        let installed_dir = mgr.root().join("bundle-plug");
+
+        // Modifying an auxiliary file must be detected by verify, enable, and discover.
+        std::fs::write(installed_dir.join("assets/data.txt"), b"tampered").unwrap();
+        assert!(matches!(
+            mgr.verify("bundle-plug").unwrap_err(),
+            HermesError::Security(_)
+        ));
+        assert!(matches!(
+            mgr.enable("bundle-plug").unwrap_err(),
+            HermesError::Security(_)
+        ));
+        assert_eq!(mgr.discover().unwrap().len(), 0);
+
+        // Deleting a pinned auxiliary file fails closed as well.
+        std::fs::remove_file(installed_dir.join("assets/data.txt")).unwrap();
+        assert!(matches!(
+            mgr.verify("bundle-plug").unwrap_err(),
+            HermesError::Security(_)
+        ));
+        assert!(matches!(
+            mgr.enable("bundle-plug").unwrap_err(),
+            HermesError::Security(_)
+        ));
+        assert_eq!(mgr.discover().unwrap().len(), 0);
+
+        // Restoring the file passes verification until an unexpected extra file is injected.
+        std::fs::write(installed_dir.join("assets/data.txt"), b"trusted-data").unwrap();
+        assert!(mgr.verify("bundle-plug").is_ok());
+        std::fs::write(installed_dir.join("assets/evil.bin"), b"injected").unwrap();
+        assert!(matches!(
+            mgr.verify("bundle-plug").unwrap_err(),
+            HermesError::Security(_)
+        ));
+        assert!(matches!(
+            mgr.enable("bundle-plug").unwrap_err(),
+            HermesError::Security(_)
+        ));
+        assert_eq!(mgr.discover().unwrap().len(), 0);
+
+        // Removing the injected file restores integrity and explicit enable succeeds.
+        std::fs::remove_file(installed_dir.join("assets/evil.bin")).unwrap();
+        assert!(mgr.enable("bundle-plug").unwrap().enabled);
+        assert_eq!(mgr.discover().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn manifest_declared_extra_files_are_verified_and_tampering_rejected() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        write_valid_plugin(&src, "declared-plug", "1.0.0", b"entry-v1");
+        std::fs::create_dir_all(src.join("assets")).unwrap();
+        std::fs::write(src.join("assets/data.txt"), b"trusted-data").unwrap();
+        let mut manifest = load_manifest_from_dir(&src).unwrap();
+        manifest.extra_files_sha256 = BTreeMap::from([(
+            "assets/data.txt".to_owned(),
+            Redactor::sha256_hex(b"trusted-data"),
+        )]);
+        std::fs::write(
+            src.join("plugin.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
+        let installed = mgr.install(&src).unwrap();
+        assert!(installed.enabled);
+        assert_eq!(
+            mgr.verify("declared-plug").unwrap().extra_files_sha256,
+            manifest.extra_files_sha256
+        );
+
+        // A manifest that declares a digest for a missing file is refused during install.
+        let bad = dir.path().join("bad");
+        write_valid_plugin(&bad, "bad-plug", "1.0.0", b"entry-v1");
+        let mut bad_manifest = load_manifest_from_dir(&bad).unwrap();
+        bad_manifest.extra_files_sha256 = BTreeMap::from([(
+            "assets/missing.txt".to_owned(),
+            Redactor::sha256_hex(b"missing"),
+        )]);
+        std::fs::write(
+            bad.join("plugin.json"),
+            serde_json::to_vec_pretty(&bad_manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            mgr.install(&bad).unwrap_err(),
+            HermesError::Security(_)
+        ));
+
+        // Post-install tampering is rejected even when the manifest declaration is present.
+        std::fs::write(
+            mgr.root().join("declared-plug/assets/data.txt"),
+            b"tampered",
+        )
+        .unwrap();
+        assert!(matches!(
+            mgr.verify("declared-plug").unwrap_err(),
+            HermesError::Security(_)
+        ));
+    }
+
+    #[test]
+    fn lockfile_load_rejects_invalid_schema_version_and_inconsistent_keys() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("plugins.lock.json");
+
+        for bad_version in [0_u32, 2_u32] {
+            std::fs::write(
+                &path,
+                serde_json::to_vec(&serde_json::json!({
+                    "schema_version": bad_version,
+                    "plugins": {}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let err = PluginLockFile::load(&path).unwrap_err();
+            assert!(
+                matches!(&err, HermesError::Security(message) if message.contains("schema version")),
+                "unexpected error for schema_version {bad_version}: {err}"
+            );
+        }
+
+        // Omitting schema_version remains backwards compatible with schema version 1.
+        std::fs::write(&path, br#"{"plugins":{}}"#).unwrap();
+        assert_eq!(
+            PluginLockFile::load(&path).unwrap().schema_version,
+            PLUGIN_LOCK_SCHEMA_VERSION
+        );
+
+        // A map key that diverges from entry.name is rejected.
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "plugins": {
+                    "locked-name": {
+                        "name": "different-name",
+                        "version": "1.0.0",
+                        "entry": "entry.wasm",
+                        "sha256": "a".repeat(64),
+                        "capabilities": ["tools"],
+                        "enabled": true,
+                        "installed_at": "2026-01-01T00:00:00Z"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            PluginLockFile::load(&path).unwrap_err(),
+            HermesError::Security(_)
+        ));
+
+        // Invalid plugin slugs are rejected even when key and entry.name agree.
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "plugins": {
+                    "../escape": {
+                        "name": "../escape",
+                        "version": "1.0.0",
+                        "entry": "entry.wasm",
+                        "sha256": "a".repeat(64),
+                        "capabilities": ["tools"],
+                        "enabled": true,
+                        "installed_at": "2026-01-01T00:00:00Z"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            PluginLockFile::load(&path).unwrap_err(),
+            HermesError::Security(_)
+        ));
     }
 }

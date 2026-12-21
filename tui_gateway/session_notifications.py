@@ -1021,7 +1021,7 @@ def bind_voice_live_turn(session: dict, voice_context: Any, display_metadata: di
     which a queued turn keeps, so a later submit or an internal turn never inherits it. The model gets
     it in the voice note, the row keeps it for compaction, and display views strip it. The session copy
     is only the last submit's, for a caller that asks without an envelope; anything else clears it."""
-    from session_rules.turns import VOICE_CONTEXT_LIMIT, VOICE_TRANSCRIPT_METADATA_KEY
+    from session_rules.voice_transcripts import VOICE_CONTEXT_LIMIT, VOICE_TRANSCRIPT_METADATA_KEY
     live = session.get("client_surface") == "voice-live"
     session["voice_live_context"] = voice_context[-VOICE_CONTEXT_LIMIT:] if live and isinstance(voice_context, str) else ""
     if not live:

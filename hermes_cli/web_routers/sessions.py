@@ -952,7 +952,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
                 return {**message, "content": _coerce_message_text(message["content"], image_urls=False)}
             return message
 
-    from session_rules.turns import without_voice_transcript
+    from session_rules.voice_transcripts import without_voice_transcript
 
     projected_messages = []
     for message in messages:

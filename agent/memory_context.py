@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any
-from session_rules.turns import VOICE_TRANSCRIPT_METADATA_KEY, sanitize_context
+from session_rules.turns import sanitize_context
+from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 
 logger = logging.getLogger(__name__)
 

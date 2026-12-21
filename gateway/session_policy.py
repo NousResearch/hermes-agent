@@ -328,9 +328,8 @@ class LocalSessionPolicy:
         if not self.follows_profile:
             return self.reasoning_config
         from gateway.session_authorities import active_authority
-        from hermes_constants import resolve_reasoning_config
         config, model = self.effective(active_authority(runner), secrets=False)
-        return resolve_reasoning_config(config, model or '')
+        return _model_reasoning_config(config, model)
 
     def current_service_tier(self, runner, session_key):
         """The next turn's tier: a typed session /fast, else the policy's (frozen, or the profile's when following)."""
@@ -396,8 +395,21 @@ class LocalSessionPolicy:
 
     @property
     def reasoning_config(self):
-        from hermes_constants import resolve_reasoning_config
-        return resolve_reasoning_config(self.config(), self.model or '')
+        return _model_reasoning_config(self.config(), self.model)
+
+
+def _model_reasoning_config(config, model):
+    """A profile preference survives a model switch, but is only effective on a compatible model."""
+    from agent.reasoning_effort import model_supports_persistent_reasoning
+    from hermes_cli.reasoning_persistent import is_persistent
+    from hermes_constants import resolve_reasoning_config
+
+    model = model or profile_target(config)[0]
+    reasoning = resolve_reasoning_config(config, model)
+    if reasoning and is_persistent(reasoning.get('effort')) and model and not model_supports_persistent_reasoning(model):
+        # Let the target use its default rather than clamping Astra's mode up to its maximum.
+        return None
+    return reasoning
 
 
 def profile_target(config):

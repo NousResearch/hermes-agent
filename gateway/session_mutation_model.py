@@ -150,9 +150,9 @@ async def prepare_model(authority, live, payload, prepared):
                 result.base_url, result.api_mode) is not None:
             from gateway.session_policy import profile_config, unpin_reasoning
             profile = {} if old.ignore_user_config else await asyncio.to_thread(profile_config, authority)
+            # Drop the session pin, not the profile preference. The next turn filters the
+            # restored preference by model, including after profile refresh or resume.
             unpin_reasoning(frozen, profile)
-            if is_persistent((frozen.get('agent') or {}).get('reasoning_effort')):
-                frozen.setdefault('agent', {}).pop('reasoning_effort', None)
     if old.follows_profile:
         # A committed /model holds while the profile still targets what it targets now (main's
         # composer_override_profile); a later profile edit supersedes it.

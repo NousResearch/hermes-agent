@@ -3,7 +3,9 @@ before anything is pinned: ``reasoning`` (prepare_reasoning), ``model --reasonin
 which deferred typed picks also commit through), ``config.set reasoning`` and launch overrides."""
 import asyncio
 import contextlib
+import json
 import sys
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
@@ -150,7 +152,7 @@ def test_launch_override_accepts_codex_astra_persistent_on_claude_default_profil
     assert config['agent']['reasoning_effort'] == 'persistent'
 
 
-def test_model_mutation_clears_stale_persistent_when_leaving_astra(monkeypatch):
+def test_model_mutation_unpins_persistent_without_erasing_profile_default(monkeypatch):
     import gateway.session_policy as sp
     import hermes_cli.model_switch as ms
 
@@ -188,5 +190,88 @@ def test_model_mutation_clears_stale_persistent_when_leaving_astra(monkeypatch):
 
     prepared = {'snapshot': {'receipt': {'policy': {}, 'session_id': 's'}}}
     asyncio.run(smm.prepare_model(None, None, {'model': GPT62[1]}, prepared))
-    import json
-    assert 'reasoning_effort' not in (json.loads(captured['config_json']).get('agent') or {})
+    config = json.loads(captured['config_json'])
+    assert config['session_pins']['reasoning'] is False
+    assert config['agent']['reasoning_effort'] == 'persistent'
+
+
+
+@pytest.mark.parametrize(("follows_profile", "effort", "pin_persistent", "fallback"), [
+    (True, "persistent", False, "medium"),
+    (False, "persistent", False, "medium"),
+    (True, "high", False, "high"),
+    (True, "high", True, "high"),
+])
+def test_profile_reasoning_across_model_switch_and_resume(
+    monkeypatch, tmp_path, follows_profile, effort, pin_persistent, fallback,
+):
+    from agent.transports.codex import _resolve_reasoning
+    from gateway.session_policy import LocalSessionPolicy, pin_reasoning_effort, restore_policy
+    from gateway.session_policy_refresh import refreshed_policy
+
+    config = {
+        "model": {"provider": ASTRA[0], "default": ASTRA[1], "base_url": ASTRA[2], "api_mode": ASTRA[3]},
+        "agent": {"reasoning_effort": effort},
+    }
+    profile_file = tmp_path / "config.yaml"
+    profile_file.write_text(json.dumps(config), encoding="utf-8")
+    runner = SimpleNamespace()
+    authority = SimpleNamespace(
+        runner=runner, persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path)),
+    )
+    runner.session_authority = authority
+    frozen_config = json.loads(json.dumps(config))
+    if pin_persistent:
+        pin_reasoning_effort(frozen_config, "persistent", session=True)
+    policy = LocalSessionPolicy(
+        source="gui", platform="desktop", cwd=str(tmp_path), model=ASTRA[1], toolsets=(),
+        config_json=json.dumps(frozen_config), request_json=json.dumps({"follow_profile_config": follows_profile}),
+        terminal_json=json.dumps({"TERMINAL_CWD": str(tmp_path)}),
+    )
+
+    def resolve_pick(**kwargs):
+        return SimpleNamespace(
+            success=True, target_provider=ASTRA[0], new_model=kwargs["raw_input"],
+            base_url=ASTRA[2], api_mode=ASTRA[3], api_key="", context_length=None, resolved_via_alias="",
+        )
+
+    async def no_guard(*args):
+        return None  # Don't probe a provider or ask a user to confirm a test model switch.
+
+    monkeypatch.setattr(smm, "resolve_model_pick", resolve_pick)
+    monkeypatch.setattr(smm, "_selection_guard_refusal", no_guard)
+
+    def switch(current, target):
+        def current_runtime(**kwargs):
+            settings, model = current.effective(authority, secrets=False)
+            return model, settings["model"]
+
+        runner._resolve_session_agent_runtime = current_runtime
+        prepared = {"snapshot": {"receipt": {"policy": asdict(current), "session_id": "s"}}}
+        result = asyncio.run(smm.prepare_model(
+            authority, SimpleNamespace(source=None, route="s"), {"model": target}, prepared,
+        ))
+        return restore_policy(result["policy"])
+
+    def wire_effort(current):
+        settings, model = current.effective(authority, secrets=False)
+        return _resolve_reasoning(model, {
+            **settings["model"], "is_codex_backend": True,
+            "reasoning_config": current.current_reasoning_config(runner),
+        })[0]
+
+    switched = switch(policy, GPT62[1])
+    assert switched.current_model(authority) == GPT62[1]
+    assert wire_effort(switched) == fallback
+    if follows_profile and effort == "persistent":
+        # A later profile edit still takes effect without a new /reasoning command.
+        profile_file.write_text(json.dumps({**config, "agent": {"reasoning_effort": "low"}}), encoding="utf-8")
+        assert wire_effort(switched) == "low"
+        profile_file.write_text(json.dumps(config), encoding="utf-8")
+    resumed, _, _ = refreshed_policy(switched, config, {})
+    assert resumed.current_model(authority) == GPT62[1]
+    assert wire_effort(resumed) == fallback
+
+    restored = switch(resumed, ASTRA[1])
+    assert restored.current_reasoning_config(runner)["effort"] == effort
+    assert json.loads(profile_file.read_text(encoding="utf-8")) == config

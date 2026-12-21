@@ -2169,6 +2169,8 @@ cli:
     secret_prompt: "{var_name} の値を入力してください"
     secret_fallback_name: "シークレット"
     secret_body: "下にシークレットを入力してください (非表示)。ESC または Ctrl+C でスキップします"
+    secret_portal_title: "🛡 Portal Secrets Plane 用のシークレット"
+    secret_portal_body: "送信先 {target}\n書き込み専用 · .env には書き込まれません · エージェントには表示されません"
     connection_connect: "接続"
     connection_continue: "続行"
     hint_sudo: "パスワードは非表示 · Enter でスキップ"
@@ -2464,6 +2466,9 @@ cli:
     bell_verification_code: "{site} の確認コード"
     code_not_entered: "⏭ {site} のコードは入力されませんでした"
     code_entered: "✓ {site} にコードを入力しました"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 送信先: {target} · 書き込み専用 · .env には書き込まれません · エージェントには表示されません"
+    portal_sent: "→ {target} に送信しました。.env には何も書き込まれていません。Portal が保存したかはエージェントが報告します。"
   display:
     ui_redrawn: "✓ UI を再描画しました"
     status_bar_visible: "ステータスバーを表示"

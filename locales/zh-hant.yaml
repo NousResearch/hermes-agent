@@ -2169,6 +2169,8 @@ cli:
     secret_prompt: "輸入 {var_name} 的值"
     secret_fallback_name: "密鑰"
     secret_body: "在下方輸入密鑰（隱藏），ESC 或 Ctrl+C 略過"
+    secret_portal_title: "🛡 Portal Secrets Plane 的密鑰"
+    secret_portal_body: "送往 {target}\n僅可寫入 · 絕不寫入 .env · 絕不顯示給代理"
     connection_connect: "連線"
     connection_continue: "繼續"
     hint_sudo: "密碼已隱藏 · Enter 略過"
@@ -2464,6 +2466,9 @@ cli:
     bell_verification_code: "{site} 的驗證碼"
     code_not_entered: "⏭ 未輸入 {site} 的驗證碼"
     code_entered: "✓ 已在 {site} 輸入驗證碼"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 目的地：{target} · 僅可寫入 · 絕不寫入 .env · 絕不顯示給代理"
+    portal_sent: "→ 已送往 {target}；沒有寫入 .env。代理會回報 Portal 是否已儲存。"
   display:
     ui_redrawn: "✓ UI 已重繪"
     status_bar_visible: "狀態列已顯示"

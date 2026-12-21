@@ -2261,6 +2261,8 @@ cli:
     secret_prompt: "Enter value for {var_name}"
     secret_fallback_name: "secret"
     secret_body: "Enter secret below (hidden), ESC or Ctrl+C to skip"
+    secret_portal_title: "🛡 Secret for the Portal Secrets Plane"
+    secret_portal_body: "Goes to {target}\nwrite-only · never written to .env · never shown to the agent"
     connection_connect: "Connect"
     connection_continue: "Continue"
     hint_sudo: "password hidden · Enter to skip"
@@ -2560,6 +2562,9 @@ cli:
     bell_verification_code: "verification code for {site}"
     code_not_entered: "⏭ No code entered for {site}"
     code_entered: "✓ Code entered into {site}"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 Destination: {target} · write-only · never written to .env · never shown to the agent"
+    portal_sent: "→ Sent to {target}; nothing was written to .env. The agent reports whether Portal stored it."
   display:
     ui_redrawn: "✓ UI redrawn"
     status_bar_visible: "Status bar visible"

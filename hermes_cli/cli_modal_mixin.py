@@ -1376,10 +1376,10 @@ class CLIModalMixin:
         _cprint(f"\n{_DIM}  {t('cli.secret.code_entered', site=site)}{_RST}")
         return result
 
-    def _secret_capture_callback(self, var_name: str, prompt: str, metadata=None) -> dict:
+    def _secret_capture_callback(self, var_name: str, prompt: str, metadata=None, *, portal_target=None) -> dict:
         self._capture_modal_input_snapshot()
         try:
-            return prompt_for_secret(self, var_name, prompt, metadata)
+            return prompt_for_secret(self, var_name, prompt, metadata, portal_target=portal_target)
         finally:
             self._restore_modal_input_snapshot()
             self._paint_now()

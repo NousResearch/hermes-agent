@@ -2169,6 +2169,8 @@ cli:
     secret_prompt: "Digite o valor de {var_name}"
     secret_fallback_name: "segredo"
     secret_body: "Digite o segredo abaixo (oculto), ESC ou Ctrl+C para pular"
+    secret_portal_title: "🛡 Segredo para o Portal Secrets Plane"
+    secret_portal_body: "Vai para {target}\nsomente escrita · nunca gravado no .env · nunca mostrado ao agente"
     connection_connect: "Conectar"
     connection_continue: "Continuar"
     hint_sudo: "senha oculta · Enter para pular"
@@ -2464,6 +2466,9 @@ cli:
     bell_verification_code: "código de verificação para {site}"
     code_not_entered: "⏭ Nenhum código inserido para {site}"
     code_entered: "✓ Código inserido em {site}"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 Destino: {target} · somente escrita · nunca gravado no .env · nunca mostrado ao agente"
+    portal_sent: "→ Enviado para {target}; nada foi gravado no .env. O agente informará se o Portal o armazenou."
   display:
     ui_redrawn: "✓ Interface redesenhada"
     status_bar_visible: "Barra de status visível"

@@ -589,6 +589,35 @@ def test_gateway_secret_request_opens_mains_secret_panel_and_the_gateway_saves(m
     assert local_writes == []  # the gateway saves; this process never writes .env
 
 
+def test_gateway_portal_intake_secret_names_portal_before_entry_and_never_claims_env(make_agent, monkeypatch):
+    """``secret`` with ``delivery="portal_intake"``: the gateway posts the answer to Portal, so the
+    classic prompt names that destination before entry and never prints a local ``.env`` save."""
+    from hermes_cli import callbacks
+    from tools import skills_tool
+    request = {"jsonrpc": "2.0", "id": "srq-portal", "method": "secret",
+               "params": {"session_id": SID, "env_var": "HAB_KEY", "prompt": "Enter HAB_KEY",
+                          "delivery": "portal_intake", "target_label": "Portal Secrets Plane (portal.test)"}}
+    agent, _ = make_agent([request, frame("message.complete", {"text": "ok", "outcome": "completed"})])
+    replies = []
+    agent.connection.reply = lambda rid, result: replies.append((rid, result)) or True
+    local_writes, events = [], []
+    monkeypatch.setattr(callbacks, "save_env_value_secure", lambda k, v: local_writes.append((k, v)))
+    monkeypatch.setattr(callbacks, "cprint", lambda text, *a, **k: events.append(("print", str(text))))
+
+    class Cli:  # no prompt_toolkit app: the masked-prompt fallback
+        pass
+    monkeypatch.setattr(callbacks, "masked_secret_prompt", lambda prompt: events.append(("prompt", prompt)) or "sekrit")
+    monkeypatch.setattr(skills_tool, "_secret_capture_callback",
+                        lambda var, prompt, metadata=None, **kw: callbacks.prompt_for_secret(Cli(), var, prompt, metadata, **kw))
+    agent.run_conversation("store the key")
+    assert replies == [("srq-portal", {"value": "sekrit"})] and local_writes == []
+    kinds = [kind for kind, _text in events]
+    before = " ".join(text for kind, text in events[:kinds.index("prompt")] if kind == "print")
+    after = " ".join(text for kind, text in events[kinds.index("prompt") + 1:])
+    assert "Portal Secrets Plane (portal.test)" in before
+    assert "Stored secret" not in after and "✓" not in after and ".env as" not in after
+
+
 def test_gateway_clarify_batch_request_opens_mains_batch_panel(make_agent):
     """All questions arrive in one ``clarify`` request; main's batch panel answers the set."""
     request = {"jsonrpc": "2.0", "id": "srq-clr", "method": "clarify", "params": {"session_id": SID, "questions": [

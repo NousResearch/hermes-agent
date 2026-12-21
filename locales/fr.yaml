@@ -2421,6 +2421,8 @@ cli:
     secret_prompt: "Saisissez la valeur de {var_name}"
     secret_fallback_name: "secret"
     secret_body: "Saisissez le secret ci-dessous (masqué), Échap ou Ctrl+C pour passer"
+    secret_portal_title: "🛡 Secret pour le Portal Secrets Plane"
+    secret_portal_body: "Envoyé à {target}\nécriture seule · jamais écrit dans .env · jamais montré à l'agent"
     connection_connect: "Connecter"
     connection_continue: "Continuer"
     hint_sudo: "mot de passe masqué · Entrée pour passer"
@@ -2725,6 +2727,9 @@ cli:
     bell_verification_code: "code de vérification pour {site}"
     code_not_entered: "⏭ Aucun code saisi pour {site}"
     code_entered: "✓ Code saisi sur {site}"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 Destination : {target} · écriture seule · jamais écrit dans .env · jamais montré à l'agent"
+    portal_sent: "→ Envoyé à {target} ; rien n'a été écrit dans .env. L'agent indiquera si Portal l'a enregistré."
   display:
     ui_redrawn: "✓ Interface redessinée"
     status_bar_visible: "Barre d'état affichée"

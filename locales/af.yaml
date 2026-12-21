@@ -2169,6 +2169,8 @@ cli:
     secret_prompt: "Voer waarde vir {var_name} in"
     secret_fallback_name: "geheim"
     secret_body: "Voer die geheim hieronder in (versteek), ESC of Ctrl+C om oor te slaan"
+    secret_portal_title: "🛡 Geheim vir die Portal Secrets Plane"
+    secret_portal_body: "Gaan na {target}\nslegs skryf · nooit in .env geskryf nie · nooit aan die agent gewys nie"
     connection_connect: "Verbind"
     connection_continue: "Gaan voort"
     hint_sudo: "wagwoord versteek · Enter om oor te slaan"
@@ -2464,6 +2466,9 @@ cli:
     bell_verification_code: "verifikasiekode vir {site}"
     code_not_entered: "⏭ Geen kode vir {site} ingevoer nie"
     code_entered: "✓ Kode by {site} ingevoer"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 Bestemming: {target} · slegs skryf · nooit in .env geskryf nie · nooit aan die agent gewys nie"
+    portal_sent: "→ Gestuur na {target}; niks is in .env geskryf nie. Die agent meld of Portal dit gestoor het."
   display:
     ui_redrawn: "✓ UI herteken"
     status_bar_visible: "Statusbalk sigbaar"

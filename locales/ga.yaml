@@ -2169,6 +2169,8 @@ cli:
     secret_prompt: "Cuir isteach luach do {var_name}"
     secret_fallback_name: "rún"
     secret_body: "Cuir isteach an rún thíos (folaithe), ESC nó Ctrl+C le léim thairis"
+    secret_portal_title: "🛡 Rún don Portal Secrets Plane"
+    secret_portal_body: "Téann sé chuig {target}\nscríobh amháin · ní scríobhtar riamh i .env é · ní thaispeántar riamh don ghníomhaire é"
     connection_connect: "Ceangail"
     connection_continue: "Lean ar aghaidh"
     hint_sudo: "pasfhocal folaithe · Enter le léim thairis"
@@ -2464,6 +2466,9 @@ cli:
     bell_verification_code: "cód fíoraithe do {site}"
     code_not_entered: "⏭ Níor iontráladh aon chód do {site}"
     code_entered: "✓ Cód iontráilte i {site}"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 Ceann scríbe: {target} · scríobh amháin · ní scríobhtar riamh i .env é · ní thaispeántar riamh don ghníomhaire é"
+    portal_sent: "→ Seolta chuig {target}; níor scríobhadh aon rud i .env. Inseoidh an gníomhaire ar stóráil Portal é."
   display:
     ui_redrawn: "✓ Comhéadan aththarraingthe"
     status_bar_visible: "Barra stádais le feiceáil"

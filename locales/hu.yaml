@@ -2186,6 +2186,8 @@ cli:
     secret_prompt: "Add meg a(z) {var_name} értékét"
     secret_fallback_name: "titok"
     secret_body: "Írd be a titkot lent (rejtve), ESC vagy Ctrl+C a kihagyáshoz"
+    secret_portal_title: "🛡 Titok a Portal Secrets Plane számára"
+    secret_portal_body: "Ide kerül: {target}\ncsak írható · soha nem kerül a .env fájlba · az ügynök soha nem látja"
     connection_connect: "Kapcsolódás"
     connection_continue: "Folytatás"
     hint_sudo: "a jelszó rejtve · Enter a kihagyáshoz"
@@ -2481,6 +2483,9 @@ cli:
     bell_verification_code: "ellenőrző kód: {site}"
     code_not_entered: "⏭ Nem lett kód megadva ehhez: {site}"
     code_entered: "✓ Kód megadva itt: {site}"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 Cél: {target} · csak írható · soha nem kerül a .env fájlba · az ügynök soha nem látja"
+    portal_sent: "→ Elküldve ide: {target}; semmi sem került a .env fájlba. Az ügynök jelzi, hogy a Portal eltárolta-e."
   display:
     ui_redrawn: "✓ Felület újrarajzolva"
     status_bar_visible: "Állapotsor látható"

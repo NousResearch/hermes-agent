@@ -2169,6 +2169,8 @@ cli:
     secret_prompt: "Введите значение для {var_name}"
     secret_fallback_name: "секрет"
     secret_body: "Введите секрет ниже (скрыт), ESC или Ctrl+C — пропустить"
+    secret_portal_title: "🛡 Секрет для Portal Secrets Plane"
+    secret_portal_body: "Отправляется в {target}\nтолько запись · никогда не пишется в .env · никогда не показывается агенту"
     connection_connect: "Подключить"
     connection_continue: "Продолжить"
     hint_sudo: "пароль скрыт · Enter — пропустить"
@@ -2464,6 +2466,9 @@ cli:
     bell_verification_code: "код подтверждения для {site}"
     code_not_entered: "⏭ Код для {site} не введён"
     code_entered: "✓ Код введён на {site}"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 Назначение: {target} · только запись · никогда не пишется в .env · никогда не показывается агенту"
+    portal_sent: "→ Отправлено в {target}; в .env ничего не записано. Агент сообщит, сохранил ли его Portal."
   display:
     ui_redrawn: "✓ Интерфейс перерисован"
     status_bar_visible: "Строка состояния показана"

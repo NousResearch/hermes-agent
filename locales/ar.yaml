@@ -2169,6 +2169,8 @@ cli:
     secret_prompt: "أدخل قيمة {var_name}"
     secret_fallback_name: "سر"
     secret_body: "أدخل السر أدناه (مخفي)، ESC أو Ctrl+C للتخطّي"
+    secret_portal_title: "🛡 سرّ لـ Portal Secrets Plane"
+    secret_portal_body: "يُرسَل إلى {target}\nللكتابة فقط · لا يُكتب أبدًا في .env · لا يُعرض أبدًا على الوكيل"
     connection_connect: "اتصال"
     connection_continue: "متابعة"
     hint_sudo: "كلمة المرور مخفية · Enter للتخطّي"
@@ -2464,6 +2466,9 @@ cli:
     bell_verification_code: "رمز التحقق لـ {site}"
     code_not_entered: "⏭ لم يُدخل أي رمز لـ {site}"
     code_entered: "✓ أُدخل الرمز في {site}"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 الوجهة: {target} · للكتابة فقط · لا يُكتب أبدًا في .env · لا يُعرض أبدًا على الوكيل"
+    portal_sent: "→ أُرسل إلى {target}؛ لم يُكتب شيء في .env. سيُبلغ الوكيل ما إذا كان Portal قد خزّنه."
   display:
     ui_redrawn: "✓ أُعيد رسم الواجهة"
     status_bar_visible: "شريط الحالة ظاهر"

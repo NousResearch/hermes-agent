@@ -2169,6 +2169,8 @@ cli:
     secret_prompt: "{var_name} için değer girin"
     secret_fallback_name: "gizli anahtar"
     secret_body: "Gizli anahtarı aşağıya girin (gizli), atlamak için ESC veya Ctrl+C"
+    secret_portal_title: "🛡 Portal Secrets Plane için gizli anahtar"
+    secret_portal_body: "{target} hedefine gider\nyalnızca yazma · asla .env'e yazılmaz · asla ajana gösterilmez"
     connection_connect: "Bağlan"
     connection_continue: "Devam"
     hint_sudo: "parola gizli · atlamak için Enter"
@@ -2464,6 +2466,9 @@ cli:
     bell_verification_code: "{site} için doğrulama kodu"
     code_not_entered: "⏭ {site} için kod girilmedi"
     code_entered: "✓ Kod {site} sitesine girildi"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 Hedef: {target} · yalnızca yazma · asla .env'e yazılmaz · asla ajana gösterilmez"
+    portal_sent: "→ {target} hedefine gönderildi; .env'e hiçbir şey yazılmadı. Portal'ın saklayıp saklamadığını ajan bildirecek."
   display:
     ui_redrawn: "✓ Arayüz yeniden çizildi"
     status_bar_visible: "Durum çubuğu görünür"

@@ -1432,8 +1432,13 @@ class GatewayAgent:
         callback = skills_tool._secret_capture_callback
         if callback is None:
             return ""
+        from agent.i18n import t
         from hermes_cli import callbacks
         captured = []
+        # A Portal intake request: the gateway posts the answer to Portal, never to a ``.env``; the
+        # panel names that destination before entry (only then, so plain callbacks keep main's call).
+        portal = {"portal_target": params.get("target_label") or t("cli.secret.portal_target")} \
+            if params.get("delivery") == "portal_intake" else {}
 
         def capture(key: str, value: str) -> dict[str, Any]:
             captured.append(value)
@@ -1442,7 +1447,7 @@ class GatewayAgent:
         with _SECRET_LOCK:
             saver, cb_mod.save_env_value_secure = cb_mod.save_env_value_secure, capture
             try:
-                callback(params.get("env_var") or "", params.get("prompt") or "", params.get("metadata"))
+                callback(params.get("env_var") or "", params.get("prompt") or "", params.get("metadata"), **portal)
             finally:
                 cb_mod.save_env_value_secure = saver
         return captured[0] if captured else ""

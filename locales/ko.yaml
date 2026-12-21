@@ -2169,6 +2169,8 @@ cli:
     secret_prompt: "{var_name} 값을 입력하세요"
     secret_fallback_name: "시크릿"
     secret_body: "아래에 시크릿을 입력하세요 (숨김). ESC 또는 Ctrl+C로 건너뛰기"
+    secret_portal_title: "🛡 Portal Secrets Plane용 시크릿"
+    secret_portal_body: "{target}(으)로 전송\n쓰기 전용 · .env에 기록되지 않음 · 에이전트에게 표시되지 않음"
     connection_connect: "연결"
     connection_continue: "계속"
     hint_sudo: "비밀번호 숨김 · Enter로 건너뛰기"
@@ -2464,6 +2466,9 @@ cli:
     bell_verification_code: "{site} 인증 코드"
     code_not_entered: "⏭ {site}에 입력된 코드가 없어요"
     code_entered: "✓ {site}에 코드를 입력했어요"
+    portal_target: "Portal Secrets Plane"
+    portal_destination: "🛡 대상: {target} · 쓰기 전용 · .env에 기록되지 않음 · 에이전트에게 표시되지 않음"
+    portal_sent: "→ {target}(으)로 보냈어요. .env에는 아무것도 기록되지 않았어요. Portal 저장 여부는 에이전트가 알려 줘요."
   display:
     ui_redrawn: "✓ UI를 다시 그렸어요"
     status_bar_visible: "상태 표시줄 표시됨"

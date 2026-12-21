@@ -1,14 +1,14 @@
 name: eos
-title: EOS (Epic Operating System)
-repo: https://github.com/novaspivack/eos
-sha: 90029a59055f4ac0e8721981a42c340d55910407
+title: "SwarmCNS™ (CNS, formerly EOS)"
+repo: https://github.com/swarmcns/swarmcns
+sha: 69af9ae722c013f28d7a7c4eed92c709775164cb
 subdir: plugins/agent-plugin
-version: "1.3.1"
-description: "Git-native execution memory, zero-trust multi-agent coordination, Chief of Staff MCP tools (readonly 14, cos 27, full 29), and verified work cards for AI coding agents. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — runs your locally installed `eos` CLI (`eos mcp serve --profile cos`, installed separately and not covered by this pin) over stdio against local Git repositories, where its tools create and update work cards and board messages; no telemetry and no credentials; the only network traffic is card and board events posted to webhook targets you configure yourself in an untracked local EOS webhooks file (none by default); requires a one-time local install of EOS (`pip install epic-operating-system` or `scripts/install_global.py` with `~/.eos/bin` on `PATH`)."
+version: "2.0.1"
+description: "SwarmCNS™ (CNS, formerly EOS / Epic Operating System) — Git-native execution memory, zero-trust multi-agent coordination, Chief of Staff MCP tools (readonly 33, owner_readonly 33, inbox_only 1, cos 67, full 69), 17 portable skills, and SHA-256 verified work cards for AI coding agents. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — runs your locally installed `cns` CLI (`cns mcp serve --profile cos`, installed separately and not covered by this pin) over stdio against local Git repositories, where its tools create, update, archive and trash work cards, post board messages, rewind claimed cards and clean up worktrees; no telemetry; the CLI's network features stay off until you configure them: card and board events posted to webhook targets you set in an untracked local SwarmCNS webhooks file, skill-catalog lookups on api.github.com when you enable discovery, and outbound email through an email provider whose key you supply (email to your own owner addresses sends without a per-message prompt, email to anyone else needs your approval in the terminal or a mandate you activate); requires a one-time local install of SwarmCNS (`pip install swarmcns` or `scripts/install_global.py` with `~/.cns/bin` on `PATH`)."
 maintainer: Nova Spivack
 tier: community
 category: automation
-docs_url: https://github.com/novaspivack/eos/tree/main/plugins/agent-plugin
+docs_url: https://github.com/swarmcns/swarmcns/tree/main/plugins/agent-plugin
 requires_hermes: ">=0.21.6"
 readme: true
 platforms: []

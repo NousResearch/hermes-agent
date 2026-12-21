@@ -85,9 +85,9 @@ describe('hermes:user-device:set-mode', () => {
 
   afterAll(() => fs.rmSync(dir, { force: true, recursive: true }))
 
-  it('a save that fails leaves the mode where the renderer shows it; an older Off reads as on', async () => {
+  it('a save that fails leaves the mode where the renderer shows it; an older Off reads as not asked', async () => {
     electron.userData = dir
-    // An older build saved a machine-wide `mode` (Off by default): the setting is per agent and on now.
+    // An older build saved a machine-wide `mode` (Off by default): the setting is per agent now, asked first.
     fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'off' }))
 
     const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
@@ -102,7 +102,8 @@ describe('hermes:user-device:set-mode', () => {
 
     expect(() => call('set-mode', agent, 'off')).toThrow()
     expect(call('state')).toMatchObject({ agents: {} })
-    expect(call('authorize', authorize, agent)).toMatchObject({ ok: true, result: { scope: 'session' } })
+    expect(call('authorize', authorize, agent)).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
+    expect(call('authorize', authorize, agent, true)).toMatchObject({ ok: true, result: { scope: 'session' } })
 
     api.dispose()
   })
@@ -113,7 +114,7 @@ describe('an older build\'s saved settings', () => {
 
   afterAll(() => fs.rmSync(dir, { force: true, recursive: true }))
 
-  it('reads Ask every time and Always allow as On, and keeps Off', () => {
+  it('reads Ask every time and Always allow as not asked yet, and keeps Off', () => {
     electron.userData = dir
     const key = (profile: string) => JSON.stringify(['spark', profile])
 
@@ -133,9 +134,9 @@ describe('an older build\'s saved settings', () => {
         profile
       })
 
-    expect(call('state')).toMatchObject({ agents: { [key('quiet')]: 'off' } })
-    expect(authorize('asker')).toMatchObject({ ok: true, result: { scope: 'session' } })
-    expect(authorize('always')).toMatchObject({ ok: true, result: { scope: 'session' } })
+    expect(call('state')).toEqual(expect.objectContaining({ agents: { [key('quiet')]: 'off' } }))
+    expect(authorize('asker')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
+    expect(authorize('always')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
     expect(authorize('quiet')).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
 
     api.dispose()
@@ -165,9 +166,9 @@ describe('a removed connection', () => {
     const exec = (grant: string, command: string) =>
       call('exec', { command, device_id: DEVICE, exec_id: command, grant, profile: 'coder', session_id: 's1' }, agent)
 
-    // On (nothing saved for it): authorize grants for the chat at once.
+    // Allowed on its first-use card (nothing saved for it): the chat's grant.
     const authorize = { device_id: DEVICE, profile: 'coder', session_id: 's1', summary: 'sleep', tool: 'terminal' }
-    const { result } = call('authorize', authorize, agent) as { result: { grant: string } }
+    const { result } = call('authorize', authorize, agent, true) as { result: { grant: string } }
     const running = exec(result.grant, 'sleep 30')
 
     evictConnectionCaches('spark')

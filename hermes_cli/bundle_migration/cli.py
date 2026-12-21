@@ -180,6 +180,8 @@ def cleanup_source_install_cli(args) -> int:
     result = migrate_from_source(
         source_root=explicit_src,
         delete_checkout=not keep_checkout,
+        require_compatible=bool(getattr(args, "require_compatible", False)),
+        confirmed_downgrade=bool(getattr(args, "confirmed_downgrade", False)),
         force_stop=bool(getattr(args, "force_stop", False)),
         re_register_service=not bool(getattr(args, "no_reregister_service", False)),
         running_app_path=running_app,

@@ -16,6 +16,7 @@ from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtim
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
 from ..core.identity import JsonValue, SessionId
+from .search import SenderScope
 
 __all__ = [
     "ACTIVITY_DESCRIPTION_MAX",
@@ -36,6 +37,7 @@ __all__ = [
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
     "PREVIEW_MAX_CHARS",
+    "PROVIDER_OUTAGE_PREFIX",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -47,6 +49,7 @@ __all__ = [
     "SKILL_SCAFFOLD_PREFIX",
     "YOLO_KEY",
     "ArchiveChange",
+    "BotChatHead",
     "CanonicalTitleLocked",
     "CronRunEntry",
     "CronRunIdentity",
@@ -84,6 +87,7 @@ __all__ = [
     "SessionRecencyEntry",
     "SessionRecord",
     "SessionRepository",
+    "SessionTitleRef",
     "SessionWindow",
     "SkillScaffoldedSession",
     "TitleConflict",
@@ -142,6 +146,10 @@ LOCAL_CHAT_PREFIX = "local-"
 
 #: State-meta key prefix of the once-per-root gate ``retag_worker_sessions`` records (prefix plus the normalized root).
 RETAG_GATE_PREFIX = "kanban_worker_source_retagged:"
+
+#: State-meta key prefix of a chat's provider-outage records (``agent/provider_outage_budget.py``): prefix, session id,
+#: ``:``, then a colon-free route digest. A session delete drops the chat's records.
+PROVIDER_OUTAGE_PREFIX = "provider_outage:"
 RETAG_SOURCE_FROM = "cli"
 RETAG_SOURCE_TO = "kanban"
 
@@ -536,7 +544,7 @@ class SessionQuery:
 
 @dataclass(frozen=True, slots=True)
 class SessionCountQuery:
-    """Filters of ``count_sessions``; children are counted unless ``exclude_children``."""
+    """Counts include children and hidden sessions by default, unlike listings."""
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
@@ -547,6 +555,7 @@ class SessionCountQuery:
     exclude_children: bool = False
     include_subagents: bool = False
     local_created_sources: Optional[tuple[str, ...]] = None
+    include_hidden: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -602,13 +611,15 @@ class SessionListEntry:
 
 @dataclass(frozen=True, slots=True)
 class SessionListRow:
-    """The picker columns of one row."""
+    """The picker and identity columns of one row, read without waiting for queued usage (no token column)."""
 
     session_id: SessionId
     source: str
     title: Optional[str]
     started_at: float
     ended_at: Optional[float]
+    end_reason: Optional[str]
+    parent_session_id: Optional[SessionId]
     message_count: int
     model: Optional[str]
     hidden: bool
@@ -652,6 +663,14 @@ class DeclaredScopeIdentity:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionTitleRef:
+    """A session's id and its stored title (``None`` when untitled)."""
+
+    session_id: SessionId
+    title: Optional[str]
+
+
+@dataclass(frozen=True, slots=True)
 class DeleteManyOutcome:
     """``deleted`` counts the requested ids that existed and went; ``skipped_guarded`` the requested ids kept by a live lease (sorted); ``removed_ids`` every row removed."""
 
@@ -678,8 +697,34 @@ class SessionEdge:
 
 
 @dataclass(frozen=True, slots=True)
+class BotChatHead:
+    """The FIFO that owns the turn and the physical transcript producers pin.
+
+    The title selects a member, not necessarily the owner. Only the receipt
+    proves membership. Readers inside a transaction supply its own lookups.
+    """
+
+    owner: SessionId
+    tip: SessionId
+
+    @classmethod
+    def resolve(cls, session_id, lineage_owner, current_segments) -> BotChatHead:
+        owner = lineage_owner(session_id)
+        return cls(owner, current_segments([owner]).get(owner, session_id))
+
+    def matches(self, other: BotChatHead) -> bool:
+        # Unbound legacy compression segments only share the tip.
+        return self.owner == other.owner or self.tip == other.tip
+
+    @staticmethod
+    def display_title(root_title, end_reason, tip_title) -> str:
+        # Legacy compression summaries expose the continuation's title.
+        return (tip_title if end_reason == END_REASON_COMPRESSION else root_title) or ""
+
+
+@dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (``resolved_id``), the tip's title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
 
     id: SessionId
     resolved_id: SessionId
@@ -738,6 +783,8 @@ class RecentBrowseQuery:
     timeout_seconds: float = 3.0
     candidate_limit: Optional[int] = None
     lineage_limit: Optional[int] = None
+    #: Only sessions this :class:`~persistence.conversation.search.SenderScope` admits; ``None`` = no limit.
+    sender_scope: Optional[SenderScope] = None
 
     def __post_init__(self) -> None:
         limit = max(1, int(self.limit))
@@ -1172,6 +1219,11 @@ class SessionRepository(Protocol):
         """Another session holding exactly ``title``."""
         ...
 
+    def title_by_id_or_key(self, *, session_id: Optional[SessionId] = None,
+                           session_key: Optional[str] = None) -> Optional[SessionTitleRef]:
+        """The row with ``session_id`` (titled or not), else the row carrying ``session_key`` with the newest ``last_activity_at`` (``started_at`` when unstamped), ties in no set order; an empty argument is not looked up. ``None`` when neither matches."""
+        ...
+
     def get_model_config_value(self, session_id: SessionId, key: str, default: JsonValue = None) -> JsonValue:
         """One ``model_config`` key, else ``default``."""
         ...
@@ -1237,7 +1289,7 @@ class SessionRepository(Protocol):
         ...
 
     def list_row(self, session_id: SessionId) -> Optional[SessionListRow]:
-        """The picker columns of one row."""
+        """The picker and identity columns of one row; never waits on the usage writer, so a turn reads it on its critical path."""
         ...
 
     def summary(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionListEntry]:

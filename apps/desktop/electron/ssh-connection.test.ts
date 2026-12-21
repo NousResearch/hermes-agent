@@ -255,6 +255,48 @@ test('classifySshError detects unreachable', () => {
   assert.equal(classifySshError('connect to host x port 22: Connection refused'), SSH_ERROR.UNREACHABLE)
 })
 
+test('FIX #171516: a connect-stage "Permission denied" is unreachable, not an auth failure', () => {
+  // Windows Filtering Platform / a VPN kill-switch denies the TCP connect and
+  // ssh renders the EACCES as this line; it must stay a connectivity verdict.
+  assert.equal(
+    classifySshError('ssh: connect to host example.invalid port 22: Permission denied'),
+    SSH_ERROR.UNREACHABLE
+  )
+  assert.equal(
+    classifySshError('connect to host 2001:db8::1 port 2222: Permission denied'),
+    SSH_ERROR.UNREACHABLE
+  )
+  assert.equal(
+    classifySshError('ssh: connect to host [2001:db8::1] port 22: Operation not permitted'),
+    SSH_ERROR.UNREACHABLE
+  )
+  assert.equal(
+    classifySshError('ssh: connect to host example.invalid port 2222: Operation not permitted'),
+    SSH_ERROR.UNREACHABLE
+  )
+})
+
+test('FIX #171516: genuine ssh credential rejections still classify as auth failure', () => {
+  for (const stderr of [
+    'user@example.invalid: Permission denied (publickey).',
+    'Permission denied (publickey,password).',
+    'Permission denied, please try again.',
+    'Too many authentication failures'
+  ]) {
+    assert.equal(classifySshError(stderr), SSH_ERROR.AUTH_FAILED, stderr)
+  }
+
+  // Multi-address stderr: one address was denied at connect, another reached
+  // auth. The credential verdict wins so the user is told to fix the key.
+  assert.equal(
+    classifySshError(
+      'ssh: connect to host example.invalid port 22: Permission denied\n' +
+        'user@example.invalid: Permission denied (publickey).'
+    ),
+    SSH_ERROR.AUTH_FAILED
+  )
+})
+
 // A fake child process that emits a scripted result on next tick.
 // Node's `close` is `(code, signal)`: a signal death has `code === null`.
 function fakeChild({ code = 0, signal = null, stdout = '', stderr = '', errorEvent = null, hang = false }: any = {}) {

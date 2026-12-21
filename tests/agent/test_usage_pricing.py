@@ -411,6 +411,20 @@ def test_curated_google_flash_models_resolve_official_snapshot_pricing(monkeypat
         assert model in _PROVIDER_MODELS["vertex"], model
 
 
+def test_gemini_helium_is_priced_like_hydrogen(monkeypatch):
+    monkeypatch.setattr("agent.usage_pricing.fetch_endpoint_model_metadata", lambda *_args, **_kwargs: {})
+    usage = CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000)
+    hydrogen = estimate_usage_cost("gemini-4-hydrogen", usage, provider="gemini")
+    for model in ("gemini-helium", "gemini-4-helium"):
+        cost = estimate_usage_cost(model, usage, provider="gemini")
+        vertex_cost = estimate_usage_cost(f"google/{model}", usage, provider="vertex")
+        assert (cost.status, cost.source, cost.pricing_version) == (
+            "estimated", "official_docs_snapshot", "google-pricing-2026-12-18",
+        ), model
+        assert cost.amount_usd == hydrogen.amount_usd and str(cost.amount_usd) == "9.075", model
+        assert vertex_cost.amount_usd == cost.amount_usd, model
+
+
 def test_gemini_4_neon_is_pickable_and_priced(monkeypatch):
     from hermes_cli.models import static_catalog
 

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { resolveTypechecker } from '../../../scripts/build/run-tsrs.mjs'
+import { resolveTypechecker, withIncremental } from '../../../scripts/build/run-tsrs.mjs'
 
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const checker = resolveTypechecker({ cwd: desktopDir })
@@ -35,7 +35,7 @@ const checks = [
 
 function runCheck({ name, args }) {
   return new Promise(resolveResult => {
-    const child = spawn(process.execPath, [checker.bin, ...args], {
+    const child = spawn(process.execPath, [checker.bin, ...withIncremental(args, { cwd: desktopDir })], {
       cwd: desktopDir,
       stdio: ['ignore', 'pipe', 'pipe']
     })

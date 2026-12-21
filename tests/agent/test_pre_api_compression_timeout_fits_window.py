@@ -131,7 +131,7 @@ def test_timed_out_pre_api_pass_on_a_fitting_request(provider_overflow_preflight
         context_compressor=compressor, compression_enabled=True, model="m", provider="openrouter",
         base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True,
         _emit_status=lambda _msg: None, _compress_context=_timed_out,
-        iteration_budget=SimpleNamespace(refund=lambda: None),
+        iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
     )
     messages = [{"role": "user", "content": "old"}, {"role": "user", "content": "ask"}]
     prepared_moa = {"messages": messages, "guidance": "for this request only"}

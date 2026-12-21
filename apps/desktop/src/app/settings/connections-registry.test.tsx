@@ -340,6 +340,40 @@ describe('ConnectionsRegistrySection', () => {
     expect(save.mock.calls[0][0]).toMatchObject({ id: 'build-host', remoteHermesPath: '' })
   })
 
+  it('toggles Allow agent tools on an SSH connection and shows Agent tools on the saved row', async () => {
+    const sshRegistry: DesktopConnectionsRegistry = {
+      ...registry,
+      connections: [
+        registry.connections[0],
+        {
+          agentExec: true,
+          host: 'rtx.ts.net',
+          id: 'rtx',
+          kind: 'ssh',
+          label: 'RTX Box',
+          tokenPreview: null,
+          tokenSet: false,
+          user: 'dev'
+        }
+      ]
+    }
+
+    list.mockResolvedValueOnce(sshRegistry)
+    render(<ConnectionsRegistrySection />)
+
+    await screen.findByText('RTX Box')
+    expect(screen.getByText(/Agent tools/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const toggle = screen.getByRole('switch', { name: 'Allow agent tools' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByText('Save connection').closest('button')!)
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toMatchObject({ agentExec: false, id: 'rtx' })
+  })
+
   it('disables Local on create while the managed entry exists', async () => {
     render(<ConnectionsRegistrySection />)
 
@@ -710,13 +744,15 @@ describe('ConnectionsRegistrySection in the redesign', () => {
     expect(await screen.findByRole('button', { name: en.settings.connections.save })).toBeTruthy()
   })
 
-  it('files the fleet-wide update inside Advanced instead of a footer bar on the list card', async () => {
+  it('keeps the launch policy on the page and files only the machine chores inside Advanced', async () => {
     $shellChoice.set(true)
     const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
     Object.assign(window.hermesDesktop!.connections!, { updateAll })
 
     const { container } = render(<ConnectionsRegistrySection />)
 
+    const policy = await screen.findByRole('switch', { name: en.settings.connections.launchModeTitle })
+    expect(policy.closest('.global-settings-disclosure')).toBeNull()
     const row = await screen.findByRole('button', { name: en.settings.connections.updateAll })
     expect(row.closest('.global-settings-disclosure')).toBeTruthy()
     // It is the page's only closing action row: the list card keeps no footer bar of its own.

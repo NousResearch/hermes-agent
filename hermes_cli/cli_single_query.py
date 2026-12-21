@@ -14,6 +14,7 @@ import sys
 import time
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
+from hermes_cli.gateway_tools_notify import gateway_store
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -287,6 +288,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
                     getattr(cli, "session_id", "") or "",
                     _follow_up,
                     owns_event=getattr(cli, "_owns_process_notification", None),
+                    include_delegations=gateway_store(cli) is None,
                     linger_budget=quiet_notify_linger_seconds(),
                 )
             finally:

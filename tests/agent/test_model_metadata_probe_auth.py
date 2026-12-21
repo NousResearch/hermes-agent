@@ -68,6 +68,23 @@ def _port(url: str) -> int:
     return int(url.rsplit(":", 1)[1].split("/")[0])
 
 
+def test_live_lookup_failure_keeps_probe_keyless_and_logs_no_secrets(monkeypatch, caplog):
+    from agent.model_metadata_auth import probe_api_key
+
+    url = "https://example.invalid/v1?token=endpoint-marker"
+    save_config({"model": {"provider": "custom", "base_url": url, "api_key": KEY}})
+
+    def unavailable(name):
+        raise RuntimeError("lookup-marker")
+
+    monkeypatch.setattr("agent.auxiliary_client._runtime_main_value", unavailable)
+    with caplog.at_level("DEBUG", logger="agent.model_metadata_auth"):
+        assert probe_api_key("", url) == ""
+    assert "Live runtime lookup failed" in caplog.text
+    assert "endpoint-marker" not in caplog.text
+    assert "lookup-marker" not in caplog.text
+
+
 def test_no_saved_key_goes_beside_a_live_credential_source(gated_server):
     """A live main runtime that authenticates the endpoint with a credential source (key_cmd, Entra ID)
     owns it: a keyless probe sends neither the saved key nor a minted token, yet keeps the configured
@@ -127,3 +144,17 @@ def test_entra_id_main_endpoint_probe_sends_no_leftover_key(gated_server):
     assert get_model_context_length("probe-model", base_url=configured, api_key="", provider="azure-foundry") != 123456
     probes = [auth for port, path, auth, _gw in seen if port == _port(configured) and path == "/v1/models"]
     assert probes and set(probes) == {""}
+
+
+def test_config_lookup_failure_omits_sensitive_details_from_probe_log(monkeypatch, caplog):
+    from agent.model_metadata_auth import probe_headers
+
+    def unavailable():
+        raise RuntimeError("config-error-marker")
+
+    monkeypatch.setattr("agent.model_metadata_auth.load_config", unavailable)
+    with caplog.at_level("DEBUG", logger="agent.model_metadata_auth"):
+        assert probe_headers("", "https://example.invalid/v1?token=query-marker") == {}
+    assert "Probe credential lookup failed" in caplog.text
+    assert "query-marker" not in caplog.text
+    assert "config-error-marker" not in caplog.text

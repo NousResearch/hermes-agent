@@ -425,7 +425,34 @@ def test_failed_background_refresh_reports_unavailable_through_the_real_cache(mo
     assert read(error=RuntimeError("transport"))[0] == unavailable  # (c) never the stale 40%
     usage, _ = read(snapshot=_snapshot(55.0))  # (d) a later success restores the gauge
     assert usage["windows"][0]["used_percent"] == 55.0 and "unavailable" not in usage
-    codex["result"] = RuntimeError("codex down")  # (e) undeclared rows keep the cached gauge
+    codex["result"] = RuntimeError("codex down")  # (e) undeclared rows keep the cached reading, dated
     _, codex_usage = read(snapshot=_snapshot(55.0))
-    assert codex_usage["windows"][0]["used_percent"] == 15.0
+    assert codex_usage["windows"] == [] and "unavailable" not in codex_usage
+    assert codex_usage["last_known"]["windows"][0]["used_percent"] == 15.0
+    assert codex_usage["last_known"]["reason"] == "failed"
     assert account_usage_cache.cached_account_usage("openai-codex").windows[0].used_percent == 15.0
+    signed_in._policy = {"display_mode": "persistent", "show_unavailable": False}
+    assert read(error=RuntimeError("transport"))[0] is None  # opt-out cannot resurrect a live 55%
+
+def test_first_failed_saved_login_reports_unavailable_only_for_that_login(monkeypatch, tmp_path):
+    import json
+
+    from agent import account_usage_cache as cache
+    from hermes_cli import inventory
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    profile = _register(monkeypatch, _PolicyProfile(policy={"display_mode": "persistent", "show_unavailable": True},
+                                                    error=RuntimeError("offline")))
+
+    def login(token):
+        entry = {"id": "1", "auth_type": "api_key", "source": "manual", "access_token": token}
+        (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {SLUG: [entry]}}))
+
+    login("fake-a")
+    for worker in cache.refresh_account_usage_async([SLUG]):
+        worker.join(10)
+    row: dict = {"slug": SLUG, "authenticated": True}
+    inventory._apply_usage([row])
+    assert profile.calls == 1 and row["usage"]["unavailable"] is True
+    login("fake-b")
+    assert not cache.account_usage_refresh_failed(SLUG)

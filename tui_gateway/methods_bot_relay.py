@@ -37,11 +37,13 @@ TURN_MAX_ATTEMPTS = 2  # first admission + the owner's one transient-failure ret
 
 @method("bot_relay.roster.sync")
 def _(rid, params: dict, _root=_relay_root) -> dict:
-    """Replace this gateway's view of agents on OTHER connections → ``{count}`` accepted rows
+    """Replace THIS Desktop's view of agents on OTHER connections → ``{count}`` accepted rows
     (``agents`` rows ``{profile, handle, connection_id, ...}``; invalid rows are dropped).
     A roster that changes is logged with its rows: a peer connection listed with this machine's
-    own profiles, or two publishers alternating, shows up as a flapping line (the pushing window
-    is in the Desktop's desktop.log ``[bot-relay win=…]`` lines at the same time)."""
+    own profiles shows up as a flapping line (the pushing window is in the Desktop's desktop.log
+    ``[bot-relay win=…]`` lines at the same time).
+    ``desktop`` is the caller's relay identity: several Desktops may hold a line to one gateway,
+    and each publishes its own registry's ids, so a roster replaces only its own rows."""
     try:
         from bots.relay import read_remote_roster, write_remote_roster
 
@@ -51,7 +53,7 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
                 f"{r.get('connection_id')}/{r.get('profile')}={r.get('title')!r}" for r in rows) + "]"
 
         before = trace()
-        count = write_remote_roster(_root(), params.get("agents"))
+        count = write_remote_roster(_root(), params.get("agents"), params.get("desktop"))
         after = trace()
         if after != before:
             logging.getLogger(__name__).info("bot_relay roster changed: %s -> %s", before, after)
@@ -62,11 +64,14 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
 
 @method("bot_relay.outbox.drain")
 def _(rid, params: dict, _root=_relay_root) -> dict:
-    """Claim every pending cross-connection envelope queued here → ``{envelopes}``; claimed
-    envelopes move to ``claimed/`` atomically so concurrent drains can't double-deliver."""
+    """Claim the pending cross-connection envelopes the calling Desktop may carry (``desktop``, its
+    relay identity): unstamped ones and those addressed through it → ``{envelopes}``. Claimed
+    envelopes move to ``claimed/`` atomically so concurrent drains can't double-deliver; an envelope
+    another Desktop addressed stays queued for it until it expires — its connection id names a
+    machine only that Desktop's registry can resolve."""
     try:
         from bots.relay import claim_pending_envelopes
-        return _ok(rid, {"envelopes": claim_pending_envelopes(_root())})
+        return _ok(rid, {"envelopes": claim_pending_envelopes(_root(), params.get("desktop"))})
     except Exception as e:
         return _err(rid, 5091, str(e))
 

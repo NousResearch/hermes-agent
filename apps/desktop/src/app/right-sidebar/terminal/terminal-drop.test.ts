@@ -425,7 +425,7 @@ function posixWords(text: string): string[] {
 
 // csh and tcsh: as POSIX sh, except that '!' starts a history substitution everywhere, inside
 // single quotes too, unless a backslash escapes it (csh(1), "History substitution").
-function cshWords(text: string): string[] {
+function cshWords(text: string, backslashQuote = false): string[] {
   const words: string[] = []
   let word = ''
   let i = 0
@@ -445,7 +445,8 @@ function cshWords(text: string): string[] {
       i += 1
 
       while (i < text.length && text[i] !== "'") {
-        if (text[i] === '\\' && text[i + 1] === '!') {
+        const next = text[i + 1]
+        if (text[i] === '\\' && (next === '!' || (backslashQuote && /[\\'"$]/.test(next)))) {
           i += 1
         } else if (text[i] === '!') {
           return [...words, '<history>']
@@ -589,6 +590,14 @@ describe("terminal drop types each path as one literal word of the terminal's sh
       expect(droppedText(shell, '/home/me/x!!:s^e^;touch PWNED;^.txt')).toBe(
         "'/home/me/x\\!\\!:s^e^;touch PWNED;^.txt' "
       )
+    }
+  })
+
+  it('preserves literal backslashes with tcsh backslash_quote on or off', () => {
+    for (const path of ['/work/a\\!b', '/work/a\\\\b', '/work/end\\', "/work/a\\'b", '/work/a\\$b']) {
+      const text = droppedText('tcsh', path)
+      expect(cshWords(text)).toEqual([path])
+      expect(cshWords(text, true)).toEqual([path])
     }
   })
 

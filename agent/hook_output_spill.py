@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.results import _coerce_int, _coerce_positive_int
 
 logger = logging.getLogger(__name__)
@@ -97,14 +98,16 @@ def spill_if_oversized(
         spill_path = spill_dir / f"{uuid.uuid4().hex}.txt"
         # Trailing newline so tail readers don't report "missing newline".
         write_text_exclusive(spill_path, text if text.endswith("\n") else text + "\n", private=True)
-        saved_path = str(spill_path)
+        saved_path = to_agent_visible_cache_path(str(spill_path), host_spill=True)
+        unavailable = "unavailable in this sandbox"
     except Exception as exc:
         logger.warning("hook output spill failed: %s", exc)
+        unavailable = "unavailable — spill write failed"
 
     total = len(text)
     parts = [
         f"[{source} output truncated — {total:,} chars; full content "
-        + (f"saved to {saved_path}]" if saved_path else "unavailable — spill write failed]"),
+        + (f"saved to {saved_path}]" if saved_path else f"{unavailable}]"),
     ]
     if head > 0 and text[:head]:
         parts.extend(["--- head ---", text[:head]])

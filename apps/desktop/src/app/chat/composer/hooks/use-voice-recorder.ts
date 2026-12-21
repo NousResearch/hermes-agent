@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { hermesApiAs } from '@/api/client'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
 import { type DictationStreamSession, openDictationStream } from '@/lib/voice-stream'
@@ -16,6 +17,7 @@ import type { VoiceActivityState, VoiceStatus } from '../types'
 import { useMicRecorder } from './use-mic-recorder'
 
 interface VoiceRecorderOptions {
+  onDictationChange?: (active: boolean) => void
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
   focusInput: () => void
   onTranscript: (text: string) => void
@@ -40,9 +42,13 @@ interface Dictation {
   warmup: Promise<void>
   /** Live STT session (stt.streaming): resolves to null when the host has no live wire. */
   live?: () => Promise<DictationStreamSession | null>
+  /** False once audio captured before the live session opened overflowed its buffer: the live
+   *  text misses those words, so the recorded clip is transcribed instead. */
+  liveComplete?: () => boolean
 }
 
 export function useVoiceRecorder({
+  onDictationChange,
   onTranscribeAudio,
   focusInput,
   onTranscript,
@@ -205,7 +211,7 @@ export function useVoiceRecorder({
   const liveTranscript = async (dictation: Dictation): Promise<null | string> => {
     const session = await dictation.live?.()
 
-    if (!session) {
+    if (!session || dictation.liveComplete?.() === false) {
       return null
     }
 
@@ -221,6 +227,7 @@ export function useVoiceRecorder({
   // shared model resident regardless.
   const finish = (dictation: Dictation) => {
     dictationRef.current = null
+    onDictationChange?.(false)
     setPartial('')
     void dictation.live?.().then(session => session?.cancel())
     void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
@@ -240,8 +247,9 @@ export function useVoiceRecorder({
     const owner = resolveOwnerNow(ownerRef.current)
     let dictation: Dictation
     const stream = liveStream(owner, () => dictationRef.current === dictation)
-    dictation = { live: stream.session, owner, warmup: Promise.resolve() }
+    dictation = { live: stream.session, liveComplete: stream.complete, owner, warmup: Promise.resolve() }
     dictationRef.current = dictation
+    onDictationChange?.(true)
 
     try {
       const ownerCap = readOwnerCap(owner)
@@ -314,6 +322,7 @@ export function useVoiceRecorder({
   const liveStream = (owner: ResolvedOwner, isActive: () => boolean) => {
     let session: DictationStreamSession | null = null
     let settled = false
+    let overflowed = false
     let buffered: ArrayBuffer[] = []
     let opening: Promise<DictationStreamSession | null> | null = null
 
@@ -325,9 +334,14 @@ export function useVoiceRecorder({
 
     const open = (sampleRate: number) => {
       opening = (async () => {
-        const config = await fetchVoiceClientConfigFor(owner).catch(() => null)
+        // The same per-agent gate as every transcription: audio streams to the provider only when
+        // this agent's speech-to-text is on now. Closed, the clip's own transcription refuses.
+        const [config, gate] = await Promise.all([
+          fetchVoiceClientConfigFor(owner).catch(() => null),
+          readOwnerSttGate(owner)
+        ])
         // No live wire: the host's re-transcribe preview still shows the words (the clip stays the text).
-        const stt = config?.stt
+        const stt = gate === 'on' ? config?.stt : undefined
         const opened =
           stt?.streaming || stt?.preview
             ? await openDictationStream(owner, sampleRate, onPartial, 'dictation', !stt.streaming)
@@ -349,10 +363,12 @@ export function useVoiceRecorder({
         session.pushAudio(chunk)
       } else if (!settled && buffered.length < 64) {
         buffered.push(chunk)
+      } else if (!settled) {
+        overflowed = true
       }
     }
 
-    return { open, push, session: () => opening ?? Promise.resolve(null) }
+    return { complete: () => !overflowed, open, push, session: () => opening ?? Promise.resolve(null) }
   }
 
   // Dismiss a take without transcribing it (the strip's × and Esc). The mic closes, the audio is
@@ -360,16 +376,13 @@ export function useVoiceRecorder({
   const cancel = () => {
     clearTimers()
     const dictation = dictationRef.current
-    dictationRef.current = null
-    setPartial('')
     setVoiceStatus('idle')
     // Synchronous teardown: the next dictation must not race the old MediaRecorder's onstop
     // ("Capture already started" AbortError on a quick re-click).
     handle.cancel()
 
     if (dictation) {
-      void dictation.live?.().then(session => session?.cancel())
-      void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
+      finish(dictation)
     }
   }
 
@@ -384,7 +397,18 @@ export function useVoiceRecorder({
 
   /** Turn dictation off for a hand-off (a call starting): resolves once the mic is released and the
    *  take's transcript is in the draft, or at once when nothing is being dictated. Never sends. */
-  const finishDictation = (): Promise<void> => stop(false, true)
+  const finishDictation = (superseded = false): Promise<void> => {
+    // A different composer already owns voice. Retire a pending open now, before
+    // it can publish `recording` and reclaim the mic. An open take still goes
+    // to its original draft, as does a same-composer handoff to Talk.
+    if (superseded && dictationRef.current?.opening) {
+      cancel()
+
+      return Promise.resolve()
+    }
+
+    return stop(false, true)
+  }
 
   const stopAndSend = () => {
     if (voiceStatus === 'recording') {

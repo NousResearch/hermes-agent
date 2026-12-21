@@ -13,7 +13,7 @@ import { activeGatewayConnectionId } from '@/store/gateway'
 import { normalizeProfileKey } from '@/store/profile'
 
 import { invalidateConnectors } from './keys'
-import { accountOperationStatus } from './rpc'
+import { accountOperationStatus, connectorOwner } from './rpc'
 
 /** What started an operation, so a retry sends the same request and the backend reuses that operation. */
 export interface AccountOperationRequest {
@@ -27,6 +27,9 @@ export interface AccountOperation {
   deadlineAt: number
   opId: string
   request: AccountOperationRequest
+  /** Where the sign-in started, fixed before its first await: every later call and every page lookup uses it.
+   *  Every start sets it; absent only on a hand-built operation, which resolves its `scope` instead. */
+  owner?: AccountOperationOwner
   /** Where the browser's return shows the user; absent means the app's Connectors page. */
   returnRoute?: string
   scope: ProfileScope
@@ -34,6 +37,13 @@ export interface AccountOperation {
   settled: boolean
   settledBy: ConnectionSettleReason | null
   targets: ConnectionTarget[]
+}
+
+/** `route` is the backend the sign-in lives on (status, wake, cancel go there); `key` is its (connection,
+ *  profile), so another machine's same-named profile neither shows nor cancels it. */
+export interface AccountOperationOwner {
+  key: string
+  route: ProfileScope
 }
 
 export const $accountOperations = atom<Readonly<Record<string, AccountOperation>>>({})
@@ -69,6 +79,12 @@ function resolvedScopeKey(scope: ProfileScope): string {
   return `${active}::${normalizeProfileKey(scope)}`
 }
 
+/** The owner of a sign-in started now from `scope`; read it before the start's first await. */
+export const accountOperationOwner = (scope: ProfileScope): AccountOperationOwner => ({
+  key: resolvedScopeKey(scope),
+  route: connectorOwner(scope)
+})
+
 /** The open (else newest) operation for one app in one profile scope; other profiles' sign-ins are not this one's. */
 export function accountOperationFor(
   operations: Readonly<Record<string, AccountOperation>>,
@@ -78,7 +94,8 @@ export function accountOperationFor(
   const key = resolvedScopeKey(scope)
 
   const mine = Object.values(operations).filter(
-    operation => operation.connectors.includes(slug) && resolvedScopeKey(operation.scope) === key
+    operation =>
+      operation.connectors.includes(slug) && (operation.owner?.key ?? resolvedScopeKey(operation.scope)) === key
   )
 
   return mine.find(operation => !operation.settled) ?? mine[mine.length - 1] ?? null
@@ -105,12 +122,14 @@ export function startAccountOperation(
   connectors: readonly string[],
   snapshot: ConnectorsConnectResult,
   request: AccountOperationRequest = { reconnect: false },
-  returnRoute?: string
+  returnRoute?: string,
+  owner: AccountOperationOwner = accountOperationOwner(scope)
 ): AccountOperation {
   const operation: AccountOperation = {
     connectors: [...connectors],
     deadlineAt: snapshot.deadline_at,
     opId: snapshot.op_id,
+    owner,
     request,
     returnRoute,
     scope,
@@ -190,7 +209,7 @@ export async function syncAccountOperation(opId: string): Promise<void> {
   }
 
   try {
-    const status = await accountOperationStatus(operation.scope, opId)
+    const status = await accountOperationStatus(operation.owner?.route ?? operation.scope, opId)
     applySnapshot(opId, status, 'reply')
     // eslint-disable-next-line no-empty
   } catch {}

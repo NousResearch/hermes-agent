@@ -37,15 +37,25 @@ const MAX_WIDTH = 90
 /** Rows of the effort step (step 3/3): the shared ladder, the off state, then
  *  "keep current" (empty value = no `--reasoning` flag on the emitted command).
  *  Resolved at call time so the two labelled rows follow the active language;
- *  the ladder levels are the literal `--reasoning` values and stay as-is. */
-export function reasoningPickerRows(): ReadonlyArray<{ label: string; value: string }> {
+ *  the ladder levels are the literal `--reasoning` values and stay as-is.
+ *  `persistent` (GPT-6.3 Astra Persistent mode) is offered only when the catalog
+ *  marks the picked route `persistent_reasoning`, never on other models. */
+export function reasoningPickerRows(persistentSupported = false): ReadonlyArray<{ label: string; value: string }> {
   const r = messages().pickers.model.reasoning
 
   return [
-    ...REASONING_EFFORTS.map(level => ({ label: level, value: level })),
+    ...REASONING_EFFORTS.filter(level => persistentSupported || level !== 'persistent').map(level => ({
+      label: level,
+      value: level
+    })),
     { label: r.none, value: 'none' },
     { label: r.keepCurrent, value: '' }
   ]
+}
+
+/** Whether the catalog marks `model` on this route as GPT-6.3 Astra Persistent-capable. */
+export function pickerOffersPersistent(provider: ModelOptionProvider | undefined, model: string): boolean {
+  return provider?.capabilities?.[model]?.persistent_reasoning === true
 }
 
 /** False only when the catalog says the picked model has no reasoning control;
@@ -123,7 +133,6 @@ export function ModelPicker({
   const T = useT()
   const M = T.pickers.model
   const C = T.pickers.common
-  const reasoningRows = reasoningPickerRows()
 
   const { stdout } = useStdout()
   // Pin the picker to a stable width so the FloatBox parent (which shrinks-
@@ -148,6 +157,7 @@ export function ModelPicker({
   )
   const provider = filteredProviderRows[providerIdx]?.provider
   const models = useMemo(() => filterModelRows(provider?.models ?? [], modelFilter), [provider, modelFilter])
+  const reasoningRows = reasoningPickerRows(pickerOffersPersistent(provider, pendingModel))
 
   const applyOptions = (result: ModelOptionsResult, opening: boolean) => {
     const next = result.providers ?? []

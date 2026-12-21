@@ -45,6 +45,7 @@ export interface EditorState {
   host: string
   keyPath: string
   remoteHermesPath: string
+  agentExec: boolean
   // ssh remote profile, hydrated on edit so the duplicate key matches the
   // main-process one (user@host:port + profile); the editor doesn't expose it.
   remoteProfile: string
@@ -69,6 +70,7 @@ function editorFromConnection(conn: DesktopRegistryConnection): EditorState {
     host: conn.host ? `${conn.user ? `${conn.user}@` : ''}${conn.host}${conn.port ? `:${conn.port}` : ''}` : '',
     keyPath: conn.keyPath || '',
     remoteHermesPath: conn.remoteHermesPath || '',
+    agentExec: Boolean(conn.agentExec),
     remoteProfile: conn.remoteProfile || '',
     headers: (conn.headerNames || []).map(name => ({ name, stored: true, value: '' }))
   }
@@ -82,6 +84,7 @@ function emptyEditor(kind: DesktopConnectionKind): EditorState {
     host: '',
     keyPath: '',
     remoteHermesPath: '',
+    agentExec: false,
     remoteProfile: '',
     headers: []
   }
@@ -259,8 +262,6 @@ function ComposeCard({ dialogs, fields }: { dialogs: ReactNode; fields: ReactNod
 interface ConnectionsRegistrySectionProps {
   /** Page-owned rows the redesign files under Advanced, after the launch policy's own row. */
   advanced?: ReactNode
-  /** How many settings `advanced` holds, for the disclosure's count badge. */
-  advancedCount?: number
   /** Redesign-only: sections the page files under the saved-connections card, above Advanced
    *  (This computer, the Web access link), so Advanced stays the page's last section. */
   afterMachines?: ReactNode
@@ -270,7 +271,6 @@ interface ConnectionsRegistrySectionProps {
 
 export function ConnectionsRegistrySection({
   advanced,
-  advancedCount = 0,
   afterMachines,
   compose
 }: ConnectionsRegistrySectionProps = {}) {
@@ -430,6 +430,7 @@ export function ConnectionsRegistrySection({
           payload.host = editor.host
           payload.keyPath = editor.keyPath || undefined
           payload.remoteHermesPath = editor.remoteHermesPath.trim()
+          payload.agentExec = editor.agentExec
         }
 
         const result = await bridge.save(payload)
@@ -792,9 +793,9 @@ export function ConnectionsRegistrySection({
   )
 
   // Redesign (856:5142): the saved connections as one list card, the editor as its own card under
-  // it, and the launch policy plus page extras under Advanced. Adding machine is the page header's
-  // action (HADESK-627), and the fleet-wide restart rides inside Advanced with the other machine
-  // chores instead of a footer bar on the list.
+  // it, the launch policy on the page, and page extras under Advanced. Adding machine is the page
+  // header's action (HADESK-627), and the fleet-wide restart rides inside Advanced with the other
+  // machine chores instead of a footer bar on the list.
   return (
     <>
       <SettingsPageHeaderActions>
@@ -817,17 +818,36 @@ export function ConnectionsRegistrySection({
         {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}
       </SettingsGroup>
       {afterMachines}
-      <SettingsDisclosure
-        count={advancedCount + 1 + (updateAllRow ? 1 : 0)}
-        description={pages.gateway.advancedDesc}
-        title={t.settings.sections.advanced}
-      >
-        {advanced}
-        {launchPolicy}
-        {updateAllRow && <SettingsCard>{updateAllRow}</SettingsCard>}
-      </SettingsDisclosure>
+      {launchPolicy}
+      <MachinesAdvanced advanced={advanced} description={pages.gateway.advancedDesc} title={t.settings.sections.advanced}>
+        {updateAllRow}
+      </MachinesAdvanced>
       {dialogs}
     </>
+  )
+}
+
+/** Advanced is the page's last section; an empty one (webapp, devices subpage) renders nothing. */
+function MachinesAdvanced({
+  advanced,
+  children,
+  description,
+  title
+}: {
+  advanced?: ReactNode
+  children: ReactNode
+  description: string
+  title: string
+}) {
+  if (!advanced && !children) {
+    return null
+  }
+
+  return (
+    <SettingsDisclosure description={description} title={title}>
+      {advanced}
+      {children && <SettingsCard>{children}</SettingsCard>}
+    </SettingsDisclosure>
   )
 }
 

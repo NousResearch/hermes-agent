@@ -94,12 +94,13 @@ const MCP_VERBS = {
   skipped: 'none'
 } satisfies Record<ConnectionTargetState, McpVerb>
 
-// Two states read differently per action. A pending authorize is the backend still minting the link,
-// so there is nothing for the user to consent to. An initiated row with a link is that link waiting
+// Two states read differently per action. A pending OAuth authorize is the backend still minting the
+// link, so there is nothing for the user to consent to; an authorize that replaces saved credentials
+// carries their fields and reads like an install. An initiated row with a link is that link waiting
 // to be opened, whatever the action: an install of an OAuth entry reaches it too. An initiated row
 // with no link is the backend working.
 const rowVerb = (target: ConnectionTarget, action: SetupAction): McpVerb => {
-  if (action === 'authorize') {
+  if (action === 'authorize' && target.requiredEnv.length === 0) {
     return target.state === 'pending' ? 'none' : MCP_VERBS[target.state]
   }
 

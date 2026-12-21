@@ -134,6 +134,42 @@ def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy
         assert db._conn is not conn
 
 
+@pytest.mark.parametrize("detach", [False, True])
+def test_queued_writer_rechecks_quarantine_under_mutex(tmp_path, monkeypatch, detach):
+    from threading import Event
+
+    from persistence.sqlite._schema import _enter_fts_fail_open
+
+    with closing(StoreHolder(tmp_path / "state.db")) as db, ThreadPoolExecutor(1) as pool:
+        checked = Event()
+        original = db._raise_if_db_corrupt
+        statements = []
+        db._conn.set_trace_callback(statements.append)
+
+        def check(**kwargs):
+            original(**kwargs)
+            checked.set()
+
+        monkeypatch.setattr(db, "_raise_if_db_corrupt", check)
+        with db._lock:
+            if detach:
+                if not db._fts_enabled:
+                    pytest.skip("needs FTS")
+                error = sqlite3.DatabaseError("fts5: corruption in messages_fts")
+                error.sqlite_errorcode = sqlite3.SQLITE_CORRUPT_VTAB
+                pending = pool.submit(_enter_fts_fail_open, db, error)
+            else:
+                pending = pool.submit(db._execute_write, lambda _: None)
+            assert checked.wait(5)
+            db._db_corrupt = True
+        if detach:
+            assert pending.result(timeout=5) is False
+        else:
+            with pytest.raises(type(db._corrupt_error())):
+                pending.result(timeout=5)
+        assert "BEGIN IMMEDIATE" not in statements
+
+
 def test_failed_rollback_keeps_writer_for_corruption_quarantine(tmp_path):
     with closing(StoreHolder(tmp_path / "state.db")) as db:
         conn = db._conn

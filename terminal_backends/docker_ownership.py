@@ -272,10 +272,11 @@ def hand_back_sandbox_files(docker_exe: str, container_id: str, mounts: list[tup
 
 
 def open_sandbox_media(host_path: str, find_docker: Callable[[], str | None]) -> BinaryIO | None:
-    """Pin a restricted attachment before a new root container can reclaim it.
+    """Pin an attachment before a new root container can reclaim it.
 
-    Another send (or teardown) may already have handed this file back. Check the
-    record before testing readability, and don't run Docker for ordinary files.
+    Another send (or teardown) may already have handed this file back, so test
+    readability under the lock, and don't run Docker for readable files. A readable
+    file is pinned too: the container can relink its own mounts after validation.
     """
     if sys.platform != "linux":
         return None
@@ -287,28 +288,39 @@ def open_sandbox_media(host_path: str, find_docker: Callable[[], str | None]) ->
             continue
         with _ownership_lock(mount.parent):
             if os.access(path, os.R_OK):
-                record = mount.parent / HANDBACK_RECORD
-                dst = "/workspace" if mount.name == "workspace" else "/root"
-                inner = os.fsencode(f"{dst}/{path.relative_to(mount)}")
-                if record.is_file() and inner in record.read_bytes().split(b"\0"):
-                    return _open_regular(path)
-                return None
+                return _open_regular(path)
         break
     else:
         if os.access(path, os.R_OK):
-            return None
+            return _open_regular(path)
     if docker_exe := find_docker():
         return _hand_back_media_file(docker_exe, host_path)
     return None
 
 
+def _open_parent(path: Path, stack: ExitStack) -> int | None:
+    parent = None
+    for part in path.parts[:-1]:
+        parent = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        stack.callback(os.close, parent)
+    return parent
+
+
+def regular_file_in_place(host_path: str) -> bool:
+    """Whether ``host_path`` is still a regular file reached without following any link."""
+    path = Path(host_path)
+    try:
+        with ExitStack() as stack:
+            parent = _open_parent(path, stack)
+            return stat.S_ISREG(os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
 def _open_regular(path: Path) -> BinaryIO | None:
     # The live container can still replace entries. Don't follow links or block on a FIFO.
     with ExitStack() as stack:
-        parent = None
-        for part in path.parts[:-1]:
-            parent = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-            stack.callback(os.close, parent)
+        parent = _open_parent(path, stack)
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             os.close(fd)

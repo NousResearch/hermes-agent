@@ -22,7 +22,7 @@ import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/ass
 import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { useTextPartFolded, useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
+import { useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
 import { parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
@@ -209,22 +209,25 @@ const PREVIEW_RELOCK_THRESHOLD_PX = 24
 
 type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; timestamp?: number }
 
+// Quoting is prose-only: the markdown surface carries the reply-content marker, not the message
+// container that also wraps tool drawers, reasoning accordions and stopped/error notices.
+const REPLY_CONTENT_CONTAINER_PROPS = { 'data-reply-content': '' } as ComponentProps<'div'>
+
 const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
   const { text } = useMessagePartText()
-  const messageId = useAuiState(s => s.message.id)
-  // What the agent said between steps is part of the work a finished turn folds away.
-  const folded = useTextPartFolded(messageId)
 
   // assistant-ui adds an empty continuation after a tool starts. It is not
   // prose yet and must not create paragraph spacing above pending approvals.
-  if (!text.trim() || folded) {
+  // Prose never folds: what the agent wrote for the user stays where it was
+  // written, even when a later step closes the turn under "Worked for".
+  if (!text.trim()) {
     return null
   }
 
   return (
     <>
       <TimelineTimestamp className="mb-0.5 block" completedAt={completedAt} timestamp={timestamp} />
-      <MarkdownText />
+      <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
     </>
   )
 }

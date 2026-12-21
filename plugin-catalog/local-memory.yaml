@@ -1,11 +1,11 @@
 name: local-memory
 repo: https://github.com/zahidabdillahdev/local-memory
-sha: 2469e588ed35985dc69c26e11d9544dad32f11b7
-description: "Local-first SQLite memory with hybrid FTS5/vector recall, tiered session context, and evidence-sufficiency gating. Disclosure — stores memories, conversation events and session summaries in a local SQLite database in the profile's home, keeps automatic backups of that database there (on by default), and backfills past sessions from that profile's Hermes state.db (read-only); installing it adds PyTorch, transformers and sentence-transformers to the Hermes environment, even if you never turn on embeddings; with a remote embedding provider configured, memory text and queries are sent to that provider using the key you set, and switching embedding models re-sends stored conversation chunks to that provider in the background; fact extraction and summaries use the profile's configured model."
+sha: 58e2d5c8cb4213a39501b13cf4cae0f4857945a3
+description: "Local-first SQLite memory with hybrid FTS5/vector recall, tiered session context, and evidence-sufficiency gating. Disclosure — default installs use SQLite and FTS5, with remote BYOK embeddings available when configured; it stores memories, conversation events and session summaries in a local SQLite database in the profile's home, keeps automatic backups of that database there (on by default), and backfills past sessions from that profile's Hermes state.db (read-only); torch, transformers, and sentence-transformers are optional under the local-embeddings extra and are not required for install; with a remote embedding provider configured, memory text and queries are sent to that provider using the key you set, and switching embedding models re-sends stored conversation chunks to that provider in the background; fact extraction and summaries use the profile's configured model. By default, background jobs link new facts and may send their text to your configured embedding provider. Optional query rewriting sends the question to a configured Hermes model. Human-readable doctor checks GitHub for the latest release and caches the result locally; --no-update-check or LOCAL_MEMORY_UPDATE_CHECK=0 skips it. It does not install updates."
 maintainer: zahidabdillahdev
 tier: community
 category: memory
-version: "1.2.0"
+version: "1.3.0"
 requires_hermes: ">=0.22.3"
 docs_url: https://github.com/zahidabdillahdev/local-memory#readme
 readme: true

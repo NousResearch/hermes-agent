@@ -666,6 +666,8 @@ class CorrectionStatus(WireEnum):
 class SessionCorrectionParams(SessionParams):
     text: str
     voice_aside: VoiceAside | None = None
+    # ``session.steer`` only: staged media ``[{path, mime}]``, the ``prompt.submit`` attachment shape.
+    attachments: list[dict[str, str]] | None = None
 
 
 class SessionCorrectionResult(Result):

@@ -254,6 +254,11 @@ def mount_spa(application: FastAPI):
             for attr in ('href="/assets/', 'src="/assets/', 'href="/favicon.ico"', 'href="/fonts/',
                          'href="/ds-assets/', 'src="/ds-assets/'):
                 html = html.replace(attr, attr.replace('"/', f'"{prefix}/', 1))
+        if surface == "webapp" and "/" in request.url.path.lstrip("/"):
+            # Desktop builds with Vite base './'. On a nested SPA fallback such as
+            # /webapp/ the browser would request /webapp/assets/* and get HTML.
+            # Anchor the entry links at the listener mount, not the client route.
+            html = html.replace('src="./', f'src="{prefix}/').replace('href="./', f'href="{prefix}/')
         theme_bootstrap = _render_active_theme_bootstrap_css()
         if theme_bootstrap:
             html = html.replace("</head>", f"{theme_bootstrap}</head>", 1)
@@ -814,6 +819,14 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
     return plugins
 
 
+def _warn_if_override(plugin: dict[str, Any]) -> None:
+    """A user copy of a bundled dashboard plugin whose API failed: one extra line with its path and the remedy
+    (#125437 R), after the warning above. Hermes never switches copies; nothing is stored."""
+    from hermes_cli.plugins_overrides import warn_if_dashboard_override
+
+    warn_if_dashboard_override(plugin)
+
+
 def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in p.items() if not k.startswith("_")}
 
@@ -1125,9 +1138,9 @@ class PluginApiWebSocketGate:
     on its websocket routes until restart (#134889).
 
     It refuses before the route's own credential check, which is the disabled plugin's code, so it
-    cannot wait for auth (a gated-mode ticket is single-use: only the route may redeem it). That is
-    no plugin-name oracle: a close before accept reaches the client as the same 403 handshake
-    answer whether the plugin is disabled, unknown, or the credential was refused.
+    cannot wait for auth. That is no plugin-name oracle: a close before accept reaches the client as
+    the same 403 handshake answer whether the plugin is disabled, unknown, or the credential was
+    refused.
 
     A Desktop's native grant is the exception: it names the profile the socket acts for, so it is
     redeemed here, once (:func:`_native_ws_scope`), and consent is checked in that profile. A
@@ -1135,7 +1148,11 @@ class PluginApiWebSocketGate:
 
     First it runs the core sockets' Host/Origin/peer gate (``_ws_request_is_allowed``, 4403), which
     HTTP middleware never applies to an upgrade. Here it covers every plugin socket, whatever form
-    declares it: a router dependency reaches ``@router.websocket`` routes only.
+    declares it: a router dependency reaches ``@router.websocket`` routes only. Behind the sign-in
+    gate it checks the credential too (:meth:`_signed_in_scope`), so a plugin socket that checks
+    nothing itself opens only for a signed-in caller, as its HTTP routes do. A gated-mode ticket is
+    single-use, so it is redeemed there once and the route's own check reads the stamped principal,
+    as for a native grant.
     """
 
     def __init__(self, app) -> None:
@@ -1164,12 +1181,32 @@ class PluginApiWebSocketGate:
                 # single-use subprotocol tickets; URL tokens and query/gateway tickets are forbidden.
                 await send({"type": "websocket.close", "code": 4401, "reason": "auth: plugin_ticket_required"})
                 return
+            if getattr(app_state, "auth_required", False):
+                scope = await self._signed_in_scope(scope, send, ws)
+                if scope is None:
+                    return
         with _native_ws_scope(scope) as admitted, plugin_request_scope(scope):
             if admitted and not await _plugin_api_request_refused(name):
                 if not await refuse_secondary_plugin_socket(scope, receive, send, name):
                     await self.app(scope, receive, send)
                 return
         await send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
+
+    @staticmethod
+    async def _signed_in_scope(scope, send, ws: WebSocket):
+        """Behind the sign-in gate (HTTP middleware, blind to upgrades) the socket's credential is
+        checked here, before any plugin code runs, as the core sockets check theirs; the scope is
+        returned with the principal stamped, or None after closing 4401. A one-use ticket is
+        redeemed here only: the route's own ``_ws_auth_ok`` reads the stamp
+        (``web_session_sockets.gate_admitted_plugin_ws``)."""
+        from hermes_cli.web_server_chat import _ws_auth_reason, _ws_close_reason
+        from hermes_cli.web_session_sockets import GATE_PRINCIPAL
+        reason, _cred = _ws_auth_reason(ws)
+        if reason is not None:
+            await send({"type": "websocket.close", "code": 4401, "reason": _ws_close_reason(f"auth: {reason}")})
+            return None
+        principal = dict(getattr(ws, "_hermes_auth_identity", None) or {})
+        return {**scope, "state": {**(scope.get("state") or {}), GATE_PRINCIPAL: principal}}
 
     async def _handle_plugin_ticket_ws(self, scope, receive, send, ws: WebSocket, name: str) -> None:
         from hermes_cli.web_server_plugin_profiles import refuse_secondary_plugin_socket
@@ -1484,6 +1521,7 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return False
     if not api_path.exists():
         _log.warning("Plugin %s declares api=%s but file not found", plugin["name"], api_file_name)
+        _warn_if_override(plugin)
         return False
     try:
         from hermes_cli.plugin_isolation import import_user_code
@@ -1493,11 +1531,10 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         # string annotations (``from __future__ import annotations``) by module name.
         mod = import_user_code(api_path, f"hermes_dashboard_plugin_{plugin['name']}")
         if mod is None:
+            _warn_if_override(plugin)
             return False
-        router = getattr(mod, "router", None)
-        if router is None:
-            _log.warning("Plugin %s api file has no 'router' attribute", plugin["name"])
-            return False
+        from hermes_cli.plugin_events import dashboard_router
+        router = dashboard_router(mod, plugin["name"])
         app.include_router(
             router,
             prefix=f"/api/plugins/{plugin['name']}",
@@ -1507,4 +1544,5 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return True
     except Exception as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server
         _log.warning("Failed to load plugin %s API routes: %s", plugin["name"], exc, exc_info=True)
+        _warn_if_override(plugin)
         return False

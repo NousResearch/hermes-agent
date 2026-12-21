@@ -115,6 +115,47 @@ async def _drain_until(condition, timeout=5.0):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_only_human_admissions_after_the_blocker_can_answer_it(hermes_home, fresh):
+    from gateway.session_authority import LiveSession, SessionAuthority, admission_row
+    from gateway.session_contract import SessionRef
+    from gateway.session_queue_batch import claim_ready, claimed_goal_reply, compile_claim
+    from hermes_cli.goals import manager as goals
+    from tests.fixtures.storage_seed import seed_session
+
+    runner, _, entry, src = _make_runner_with_adapter("s")
+    store = goals._get_session_db()
+    assert store is not None
+    seed_session(store, "s", "test")
+    epoch = store.runtime.begin_epoch(instance_id="test")
+    runner._draining = False
+    authority = SessionAuthority(runner, profile_id="owned", instance_id="test", epoch=epoch, persistence=store)
+    ref = SessionRef("owned", "s")
+    authority.sessions["s"] = live = LiveSession(src, "route")
+    mgr = goals.GoalManager("s")
+    mgr.set("ship")
+
+    def admit(text, **extra):
+        record, _ = store.admissions.admit(epoch=epoch, principal_id="human", session_id="s",
+                                           request_id=text, payload={"text": text, **extra})
+        return admission_row(record)
+
+    rows = [admit("yes")]
+    with mgr.unless_replaced():
+        mgr._pause_state(goals.NEEDS_USER_PAUSE_PREFIX + "publish?")
+    if fresh:
+        rows.extend([admit("approved", local_automation_v1={"identity": "process-exit"}), admit("not yet")])
+    batch = rows if fresh else []
+    row = await claim_ready(authority, store, ref, live, compile_claim(rows[0], batch), batch)
+    assert "yes" in row["payload"]["text"]  # model still gets the entire turn
+    with patch("hermes_cli.goals.manager.judge_goal", return_value=("continue", "wait", False, None, False)) as judge:
+        await runner._post_turn_goal_continuation(
+            session_entry=entry, source=None, final_response="OK",
+            user_message=claimed_goal_reply(row))
+    assert [call.args[1] for call in judge.call_args_list] == (["User's reply:\nnot yet"] if fresh else [])
+
+
+@pytest.mark.asyncio
 async def test_goal_verdict_continue_enqueues_continuation(hermes_home):
     """When the judge says continue, both the 'continuing' status and the
     continuation-prompt event must be delivered. The continuation prompt is

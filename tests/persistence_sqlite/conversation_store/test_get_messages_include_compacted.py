@@ -163,7 +163,7 @@ class TestDisplayDedupe:
 
     def _copy_tail_as_new_generation(self, db, sid, ids):
         """Simulate one compaction epoch: duplicate rows as active=0,
-        compacted=1 with the SAME content and timestamp (the real
+        compacted=1 with the SAME UID, content and timestamp (the real
         copy-protected-tail behaviour)."""
 
         def _do(conn):
@@ -172,9 +172,9 @@ class TestDisplayDedupe:
                 f"""
                 INSERT INTO messages
                     (session_id, role, content, tool_call_id, tool_calls,
-                     tool_name, timestamp, active, compacted)
+                     tool_name, timestamp, active, compacted, message_uid)
                 SELECT session_id, role, content, tool_call_id, tool_calls,
-                       tool_name, timestamp, 0, 1
+                       tool_name, timestamp, 0, 1, message_uid
                 FROM messages
                 WHERE session_id = ? AND id IN ({placeholders})
                 """,
@@ -379,7 +379,8 @@ class TestDisplayDedupe:
             f"{HISTORICAL_TASK_HEADING}\nold work\n\n"
             f"{_SUMMARY_END_MARKER}"
         )
-        carrier_id = append_message(db, sid, role="user", content=carrier, timestamp=100.0)
+        uid = db._read_one("SELECT message_uid FROM messages WHERE id = ?", (original_id,))[0]
+        carrier_id = append_message(db, sid, role="user", content=carrier, timestamp=100.0, message_uid=uid)
         # Simulate rows written before display_order existed; lazy backfill must use
         # the same normalized user-turn key as the historical Python projection.
         db._execute_write(lambda conn: conn.execute(
@@ -399,10 +400,13 @@ class TestDisplayDedupe:
         assert not {"display_identity", "display_order"} & set(messages[0])
         json.dumps(messages)
         # SQLite stores -0.0 and 0.0 as one value; the hashed identity must agree with that.
-        append_message(db, sid, role="assistant", content="same", timestamp=-0.0)
+        first_id = append_message(db, sid, role="assistant", content="same", timestamp=-0.0)
         newest_id = append_message(db, sid, role="assistant", content="same", timestamp=0.0)
-        assert [m["id"] for m in get_messages(db, sid, include_compacted=True)][-1:] == [newest_id]
-        assert len([m for m in get_messages(db, sid, include_compacted=True) if m["content"] == "same"]) == 1
+        assert db._read_one("SELECT COUNT(DISTINCT display_identity) FROM messages WHERE id IN (?, ?)",
+                            (first_id, newest_id))[0] == 1
+        # Equal hashes are not an identity: both independent live turns must survive.
+        assert [m["id"] for m in get_messages(db, sid, include_compacted=True) if m["content"] == "same"] == [
+            first_id, newest_id]
 
     def test_display_metadata_update_does_not_invalidate_display_identity(self, tmp_path):
         # Install the pre-narrowing trigger (``display_metadata`` in UPDATE OF, no WHEN) as an existing
@@ -474,8 +478,8 @@ class TestDisplayDedupe:
         path = tmp_path / "legacy.db"
         writer = StoreHolder(path)
         create_session(writer, "legacy", source="desktop")
-        append_message(writer, "legacy", role="assistant", content="same", timestamp=1.0)
-        append_message(writer, "legacy", role="assistant", content="same", timestamp=1.0)
+        first = append_message(writer, "legacy", role="assistant", content="same", timestamp=1.0)
+        second = append_message(writer, "legacy", role="assistant", content="same", timestamp=1.0)
         new_store_missing = writer._read_one(
             "SELECT COUNT(*) FROM messages "
             "WHERE display_order IS NULL OR display_identity IS NULL")
@@ -501,7 +505,7 @@ class TestDisplayDedupe:
         reader = StoreHolder(path, read_only=True)
         try:
             legacy_messages = get_messages(reader, "legacy", include_compacted=True)
-            assert len(legacy_messages) == 1
+            assert [m["id"] for m in legacy_messages] == [first, second]
             json.dumps(legacy_messages)
             assert "display_order" not in {
                 row[1] for row in reader._conn.execute("PRAGMA table_info(messages)")}
@@ -510,7 +514,7 @@ class TestDisplayDedupe:
 
         migrated = StoreHolder(path)
         try:
-            assert len(get_messages(migrated, "legacy", include_compacted=True)) == 1
+            assert [m["id"] for m in get_messages(migrated, "legacy", include_compacted=True)] == [first, second]
             columns = {row[1] for row in migrated._conn.execute("PRAGMA table_info(messages)")}
             assert {"display_order", "display_identity"} <= columns
             assert migrated._conn.execute(
@@ -565,9 +569,8 @@ class TestDisplayDedupe:
 
         assert [m["content"] for m in msgs] == ["A", "B", "C"]
 
-    def test_dedupe_prefers_live_row_then_newest_generation(self, db):
-        """When generations conflict, the live row wins; otherwise the newest
-        generation (highest id) wins."""
+    def test_dedupe_prefers_live_row_then_first_archived_generation(self, db):
+        """Prefer the live row, otherwise the first archived occurrence of the UID."""
         sid = "s1"
         create_session(db, sid, source="cli")
         append_messages_batch(db, sid, [{"role": "user", "content": "dup q"}])
@@ -577,7 +580,7 @@ class TestDisplayDedupe:
         assert len(msgs) == 1
         assert msgs[0]["active"] == 1  # live row wins
 
-        # Archive the live row and copy again: the newest compacted copy wins.
+        # Archive the live row and copy again: the audit keeps all three generations.
         db._execute_write(
             lambda conn: conn.execute(
                 "UPDATE messages SET active = 0, compacted = 1 WHERE session_id = ?",
@@ -588,7 +591,8 @@ class TestDisplayDedupe:
         newest_id = max(m["id"] for m in get_messages(db, sid, include_inactive=True))
         msgs = get_messages(db, sid, include_compacted=True)
         assert len(msgs) == 1
-        assert msgs[0]["id"] == newest_id  # newest generation wins
+        assert [m["id"] for m in get_messages(db, sid, include_inactive=True)][-1] == newest_id > gen1[0]
+        assert msgs[0]["id"] == gen1[0]
 
     def test_dedupe_applies_before_paging(self, db):
         """Deduping happens over the full display set, not per page, so

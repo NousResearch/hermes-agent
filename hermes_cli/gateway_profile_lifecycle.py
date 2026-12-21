@@ -174,10 +174,33 @@ def restart_all_verb_scope(owner):
             "without its online notice to home channels.") or write_planned_restart_marker()
 
 
+def _replace_listener(args) -> None:
+    from gateway.control_socket import identify_gateway, query_gateway_control
+
+    if any(getattr(args, flag, False) for flag in ("system", "all", "force", "interrupt", "detach", "platform")):
+        raise SystemExit("--listener-only cannot be combined with service restart options")
+    home = get_hermes_home()
+    owner = identify_gateway(home) or {}
+    pid = owner.get("pid")
+    if not pid or pid != owned_gateway_pid() or not owner.get("instance_id") or not owner.get("listener_pid"):
+        raise SystemExit("No isolated listener owned by this profile. Check webapp.isolate_listener and gateway status.")
+    params = {key: owner[key] for key in ("instance_id", "listener_pid")}
+    result = query_gateway_control(home, "replace-listener", params=params, timeout=10)
+    current = identify_gateway(home) or {}
+    if (not result or not result.get("listener_pid") or result["listener_pid"] == owner["listener_pid"]
+            or current.get("pid") != pid or current.get("instance_id") != owner["instance_id"]
+            or current.get("listener_pid") != result["listener_pid"]):
+        raise SystemExit("Listener replacement not confirmed. No service restart requested; check gateway status.")
+    print(f"Webapp listener {owner['listener_pid']} → {result['listener_pid']}; gateway {pid} kept running.")
+
+
 def profile_lifecycle(command: str, args) -> bool:
-    """True when a named-profile command was handled (including an unconfirmed request)."""
+    """True when a command was handled without a service-manager action."""
     from hermes_cli import gateway as gw
 
+    if command == "restart" and getattr(args, "listener_only", False):
+        _replace_listener(args)
+        return True
     name = gw._current_profile_name()
     if not name or name == "default" or getattr(args, "all", False) or getattr(args, "force", False):
         return False

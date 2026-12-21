@@ -60,6 +60,167 @@ def coerce_tool_name(name: Any, fallback: str = "invalid_tool_call") -> str:
     return coerced[:64] or fallback
 
 
+# Strict providers (Anthropic Messages, Bedrock Converse, and OpenAI-compatible proxies
+# forwarding to them) reject tool-call IDs outside ``^[A-Za-z0-9_-]+$`` with HTTP 400
+# (#167419). OpenAI-compatible routes such as Moonshot/Kimi mint IDs like ``read_file:17``
+# or ``functions.read_file:0`` that wedge a session when switched to a strict model.
+_VALID_TOOL_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+_INVALID_TOOL_ID_CHARS_RE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def _split_tool_id_half(raw: str) -> tuple[str, str]:
+    """Split a composite Responses ID ``call_x|fc_y`` into ``(call_half, '|fc_y')``;
+    non-composite IDs (or an empty call half before ``|``) return ``(raw, '')``."""
+    call_half, sep, item_half = raw.partition("|")
+    if sep and call_half:
+        return call_half, sep + item_half
+    return raw, ""
+
+
+def _base_sanitized_tool_id(raw: str) -> str:
+    """Deterministic ``^[A-Za-z0-9_-]+$`` base candidate for an invalid tool-call ID.
+    All-illegal-character IDs (e.g. ``:::``) fall back to a sha256 digest so distinct
+    degenerate IDs stay non-empty and collision-free."""
+    if not _INVALID_TOOL_ID_CHARS_RE.sub("", raw):
+        digest = hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+        return f"call_{digest}"
+    return _INVALID_TOOL_ID_CHARS_RE.sub("_", raw)
+
+
+def _rewrite_tool_call_entry(tc: Any, new_id: str | None, new_call_id: str | None) -> dict[str, Any]:
+    """Copy-on-write clone of a tool_call (dict or SDK object) with rewritten id/call_id."""
+    if isinstance(tc, dict):
+        out = dict(tc)
+        if new_id is not None:
+            out["id"] = new_id
+        if new_call_id is not None:
+            out["call_id"] = new_call_id
+        return out
+    fn = getattr(tc, "function", None)
+    args = getattr(fn, "arguments", None) if fn is not None else None
+    out = {
+        "id": new_id if new_id is not None else (getattr(tc, "id", "") or ""),
+        "type": getattr(tc, "type", None) or "function",
+        "function": {
+            "name": (getattr(fn, "name", None) if fn is not None else None) or "",
+            "arguments": args if isinstance(args, str) else "{}",
+        },
+    }
+    raw_call_id = getattr(tc, "call_id", None)
+    if new_call_id is not None:
+        out["call_id"] = new_call_id
+    elif isinstance(raw_call_id, str) and raw_call_id:
+        out["call_id"] = raw_call_id
+    return out
+
+
+def _scan_tool_call_ids(messages: list[dict[str, Any]]) -> tuple[set[str], bool]:
+    """Collect already-valid call-half IDs and report whether any non-conforming ID exists."""
+    valid_ids: set[str] = set()
+    has_invalid = False
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "assistant":
+            for tc in msg.get("tool_calls") or ():
+                for key in ("id", "call_id"):
+                    val = _tc_field(tc, key)
+                    if not isinstance(val, str) or not val:
+                        continue
+                    call_half, _ = _split_tool_id_half(val)
+                    if _VALID_TOOL_ID_RE.fullmatch(call_half):
+                        valid_ids.add(call_half)
+                    else:
+                        has_invalid = True
+        elif role == "tool":
+            val = msg.get("tool_call_id")
+            if isinstance(val, str) and val:
+                call_half, _ = _split_tool_id_half(val)
+                if _VALID_TOOL_ID_RE.fullmatch(call_half):
+                    valid_ids.add(call_half)
+                else:
+                    has_invalid = True
+    return valid_ids, has_invalid
+
+
+def _sanitize_assistant_tool_calls(tcs: list[Any], map_half: Callable[[str], str]) -> list[Any] | None:
+    """Copy-on-write rewrite of non-conforming ``id``/``call_id`` entries in one turn; None if untouched."""
+    new_tcs: list[Any] | None = None
+    for idx, tc in enumerate(tcs):
+        rewritten: dict[str, str] = {}
+        for key in ("id", "call_id"):
+            raw = _tc_field(tc, key)
+            if isinstance(raw, str) and raw:
+                call_half, tail = _split_tool_id_half(raw)
+                if not _VALID_TOOL_ID_RE.fullmatch(call_half):
+                    rewritten[key] = map_half(call_half) + tail
+        if rewritten:
+            if new_tcs is None:
+                new_tcs = list(tcs)
+            new_tcs[idx] = _rewrite_tool_call_entry(tc, rewritten.get("id"), rewritten.get("call_id"))
+    return new_tcs
+
+
+def sanitize_tool_call_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deterministically rewrite non-conforming tool-call IDs to ``^[A-Za-z0-9_-]+$`` on
+    wire copies while keeping assistant calls and ``role: "tool"`` results paired (#167419).
+
+    Prompt-cache invariant: already-valid IDs (and valid composite Responses IDs
+    ``call_x|fc_y`` where ``call_x`` matches ``^[A-Za-z0-9_-]+$``) stay byte-identical
+    without copying. Collisions among rewritten IDs or against any existing valid ID
+    resolve deterministically via ``_d<n>`` suffixes without mutating any existing valid
+    ID. Strictly copy-on-write — never mutates caller dicts or SDK objects.
+    """
+    valid_ids, has_invalid = _scan_tool_call_ids(messages)
+    if not has_invalid:
+        return messages
+
+    used: set[str] = set(valid_ids)
+    mapping: dict[str, str] = {}
+
+    def map_half(raw_half: str) -> str:
+        if _VALID_TOOL_ID_RE.fullmatch(raw_half):
+            return raw_half
+        if raw_half in mapping:
+            return mapping[raw_half]
+        base = _base_sanitized_tool_id(raw_half)
+        if base not in used:
+            assigned = base
+        else:
+            assigned = next(f"{base}_d{n}" for n in range(2, len(used) + 3) if f"{base}_d{n}" not in used)
+        used.add(assigned)
+        mapping[raw_half] = assigned
+        return assigned
+
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
+        role = msg.get("role")
+        if role == "assistant" and isinstance(msg.get("tool_calls"), list) and msg["tool_calls"]:
+            new_tcs = _sanitize_assistant_tool_calls(msg["tool_calls"], map_half)
+            out.append({**msg, "tool_calls": new_tcs} if new_tcs is not None else msg)
+        elif role == "tool":
+            raw_tcid = msg.get("tool_call_id")
+            if isinstance(raw_tcid, str) and raw_tcid:
+                call_half, _ = _split_tool_id_half(raw_tcid)
+                if not _VALID_TOOL_ID_RE.fullmatch(call_half):
+                    out.append({**msg, "tool_call_id": map_half(call_half)})
+                    continue
+            out.append(msg)
+        else:
+            out.append(msg)
+
+    if mapping:
+        logger.warning(
+            "Pre-call sanitizer: sanitized %d non-conforming tool_call_id(s) for provider compatibility",
+            len(mapping),
+        )
+    return out
+
+
 def _strip_non_ascii(text: str) -> str:
     """Drop non-ASCII characters — last resort for ASCII-only system encodings (LANG=C)."""
     if text.isascii():
@@ -537,6 +698,7 @@ __all__ = [
     "rejected_reasoning_carriers",
     "route_reasoning_carriers",
     "sanitize_outbound_kwargs",
+    "sanitize_tool_call_ids",
     "stale_thinking_reaches_wire",
     "strip_images_for_rejecting_model",
     "strip_internal_markup",

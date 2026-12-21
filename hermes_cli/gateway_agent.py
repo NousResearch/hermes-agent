@@ -315,9 +315,11 @@ class GatewayAgent:
         state.usage_listeners.append(self.apply_session_usage)
         state.request_listeners.append(self._on_request_withdrawn)
         state.suggestion_listeners.append(self._on_prompt_suggestion)
-        self.connection.provider_auth_listeners.append(self._on_provider_auth_payload)
+        auth_listeners = getattr(self.connection, "provider_auth_listeners", None)
+        if isinstance(auth_listeners, list):
+            auth_listeners.append(self._on_provider_auth_payload)
+            self._hydrate_provider_auth_health()
         self._adopt_attach_usage(state)
-        self._hydrate_provider_auth_health()
 
     def _on_provider_auth_payload(self, payload: dict):
         self._on_provider_auth_changed(payload, None, None)

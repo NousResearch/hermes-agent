@@ -1066,6 +1066,23 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(mockRunSessionControlAction).toHaveBeenCalledTimes(1)
   })
 
+  it('reopens a kept editor with its text when its chat is selected again after a recycle', async () => {
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': goalEntry('Ship the release') })
+    render(stackAt('rt-1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox')
+    fireEvent.change(editor, { target: { value: 'Ship the release today' } })
+
+    // A backend recycle wipes the selection; the draft stays and comes back with the chat.
+    act(() => $selectedStoredSessionId.set(null))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    act(() => $selectedStoredSessionId.set('stored-goal'))
+    const reopened = await screen.findByRole<HTMLTextAreaElement>('textbox')
+    await waitFor(() => expect(reopened.ownerDocument.activeElement).toBe(reopened))
+    expect(reopened.value).toBe('Ship the release today')
+  })
+
   it('does not let Escape close Add criterion while it is saving', async () => {
     $selectedStoredSessionId.set('stored-goal')
     $sessionControlBySession.set({ 'rt-1': goalEntry('Execute complete work order') })

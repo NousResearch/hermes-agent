@@ -48,8 +48,6 @@ class ToolGatewayError(RuntimeError):
         self.status = status
         self.request_id = request_id
         self.retryable = retryable
-        # Set by the client when an earlier transmission of the failed request may have run the call.
-        self.earlier_send_uncertain = False
 
 
 class GatewayAuthError(ToolGatewayError):

@@ -8,36 +8,32 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
-from tools.connectors.gateway.errors import REPLAY_STOPPED_CODE, render_connection_required, uncertain_outcome
+from tools.connectors.gateway.errors import render_connection_required, uncertain_outcome
 from tools.connectors.gateway.names import parse_connector_name
 from tools.connectors.turn import connection_surface
 
 __all__ = [
     "ACCOUNT_UNREPORTED",
-    "EARLIER_SEND_UNCERTAIN",
     "REFUSED_SEND",
     "UNANSWERED_SEND",
+    "CallTrace",
     "Partition",
     "PlannedCall",
     "assemble_results",
     "fill_remote_failure",
     "partition_calls",
     "render_remote_entry",
-    "settle_uncertain",
+    "settle",
     "splice_remote_results",
 ]
 
-# Internal entry metadata, never rendered to the model: why an entry says nothing about the account
-# its call acts as. The execute guard refused its transmission (REFUSED_SEND), or no attempt of its
-# request (a send or its preparation) was answered (UNANSWERED_SEND). Dispatch keeps the account record
-# either way; a literal-name retry tells them apart.
-ACCOUNT_UNREPORTED = "account_unreported"
+# Why a call's result says nothing about the account it acts as: the execute guard refused its
+# transmission (REFUSED_SEND), or no attempt of its request (a send or its preparation) was answered
+# (UNANSWERED_SEND). Dispatch keeps the account record either way; a literal-name retry tells them apart.
 REFUSED_SEND = "refused"
 UNANSWERED_SEND = "unanswered"
-# Internal entry metadata :func:`settle_uncertain` lifts off before the bridge returns: a failed call an
-# earlier transmission of whose request may have run, so its answer (a miss) licenses no fresh-key
-# fallback (``refuse_fresh_request``) and its failure renders as an unknown outcome.
-EARLIER_SEND_UNCERTAIN = "earlier_send_uncertain"
+# The one key :func:`settle` writes for dispatch (which never renders it): the trace's account axis.
+ACCOUNT_UNREPORTED = "account_unreported"
 
 # Codes the user resolves by connecting the app; both carry the card or link.
 _CONNECTION_CODES = frozenset({"CONNECTION_REQUIRED", "CONNECTION_EXPIRED"})
@@ -51,6 +47,21 @@ class PlannedCall:
     connector: str
     tool: str
     arguments: dict[str, Any]
+
+
+@dataclass
+class CallTrace:
+    """What one remote call's request proved, kept beside its result: never inside the dict the gateway
+    sent, so no answer can forge or erase it. The bridge creates one per planned call; the files layer
+    and the client fill it. Its two axes are independent."""
+
+    # An earlier transmission of the call's request may have run it (it failed in transport after it may
+    # have connected, or was answered, whole or with its body lost, anything but 4xx), and the request
+    # then failed (returned, raised, or a result slot left empty). That failure licenses no fresh-key
+    # fallback (``refuse_fresh_request``) and renders as an unknown outcome (:func:`settle`).
+    earlier_may_have_run: bool = False
+    # REFUSED_SEND or UNANSWERED_SEND when the result says nothing about the account; None otherwise.
+    account_unreported: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -145,23 +156,22 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
     family = _opt_str(error.get("family"))
     if family:
         payload["family"] = family
-    entry = _with_account({"index": planned.position, "name": planned.name, "error": payload}, account)
-    if disposition := remote.get(ACCOUNT_UNREPORTED):  # metadata for dispatch, which never renders it
-        entry[ACCOUNT_UNREPORTED] = disposition
-    if remote.get(EARLIER_SEND_UNCERTAIN):  # metadata for the bridge, which lifts it off
-        entry[EARLIER_SEND_UNCERTAIN] = True
-    return entry
+    return _with_account({"index": planned.position, "name": planned.name, "error": payload}, account)
 
 
-def settle_uncertain(entry: dict[str, Any]) -> dict[str, Any]:
-    """The terminal-result policy every remote entry passes before it leaves the bridge: it lifts the
-    :data:`EARLIER_SEND_UNCERTAIN` mark, and a marked failure (returned or raised) renders as
-    :func:`~tools.connectors.gateway.errors.uncertain_outcome` for this turn's connection surface. A
-    success is authoritative and kept, as are the account the call reported and the dispatch
-    disposition, so account observation and invalidation are unchanged."""
+def settle(entry: dict[str, Any], trace: CallTrace) -> dict[str, Any]:
+    """The terminal-result policy every remote entry passes before it leaves the bridge. A failure
+    whose *trace* says an earlier transmission may have run the call renders as
+    :func:`~tools.connectors.gateway.errors.uncertain_outcome` for this turn's connection surface,
+    whatever its code: a gateway may spell any code, ``OUTCOME_UNKNOWN`` included, so only the trace
+    (provenance the wire cannot carry) decides. Hermes's own stopped-replay entries get a fresh trace,
+    so their wording is kept. A success is authoritative and kept, as is the account the call
+    reported; the trace's account axis goes to dispatch as :data:`ACCOUNT_UNREPORTED`."""
     error = entry.get("error")
-    if entry.pop(EARLIER_SEND_UNCERTAIN, None) and isinstance(error, Mapping) and error.get("code") != REPLAY_STOPPED_CODE:
+    if trace.earlier_may_have_run and isinstance(error, Mapping):
         entry["error"] = uncertain_outcome(error, surface=connection_surface())
+    if trace.account_unreported:
+        entry[ACCOUNT_UNREPORTED] = trace.account_unreported
     return entry
 
 

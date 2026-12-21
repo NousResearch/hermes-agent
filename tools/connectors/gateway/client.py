@@ -11,9 +11,8 @@ import re
 import time
 from urllib.parse import urlsplit
 import uuid
-from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Mapping, Optional, Protocol, Sequence
+from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 
 import httpx
 import requests
@@ -34,7 +33,7 @@ from tools.connectors.gateway.errors import (
     refuse_fresh_request,
 )
 
-from tools.connectors.gateway.merge import EARLIER_SEND_UNCERTAIN, PlannedCall
+from tools.connectors.gateway.merge import CallTrace, PlannedCall
 from tools.managed_gateway_auth import note_gateway_status
 from tools.managed_gateway_identity import CallRef, connector_headers, log_connector_outcome, response_request_id
 
@@ -82,7 +81,19 @@ class _Reply:
 class _Attempts:
     """One request's evidence across every transmission (its retries, refreshed-bearer resend and
     legacy fallback), and the execute *guard* run before each of them. Only a request with no status
-    and nothing ambiguous is proven unanswered."""
+    and nothing ambiguous is proven unanswered.
+
+    Lifecycle of the two uncertainty flags. Every transmission starts with :meth:`preparing` (before
+    its headers, bearer and guard), which sets ``uncertain_before_last`` from ``maybe_ran``: each
+    transmission so far is now earlier than the one being prepared. The transmission's outcome then
+    updates only ``maybe_ran`` (:meth:`answered`, :meth:`failed`). So when the request ends:
+
+    - after a transmission (its answer refused or failed it, or its body did not parse),
+      ``uncertain_before_last`` covers only the transmissions before it;
+    - while preparing the next one (no bearer, a header provider that raised, a refused guard),
+      nothing more left, and ``uncertain_before_last`` covers every transmission sent.
+
+    :meth:`settle` and :meth:`settle_raise` write that evidence into each call's :class:`CallTrace`."""
 
     # The execute guard: a refusal it returns stops the transmission (:class:`SendRefused`).
     guard: Optional[Callable[[], Optional[str]]] = None
@@ -93,11 +104,15 @@ class _Attempts:
     # refusing the request itself: a 401 the resend replaces, a 429, a rejected single-call form),
     # whole or with its body lost, and anything but a proven failure to connect (no byte left).
     maybe_ran: bool = False
-    # Whether a transmission before the latest one (answered or failed) may have run the call. That
-    # outcome (a miss, a rejected single-call form, any terminal error) refused or failed only its own
-    # transmission: it licenses no fresh-key fallback (:func:`refuse_fresh_request`), and the request's
-    # failure is rendered as an unknown outcome (:data:`EARLIER_SEND_UNCERTAIN`).
+    # Whether a transmission before the latest one prepared may have run the call. The outcome that
+    # ends the request (a miss, a rejected single-call form, any terminal error or preparation failure)
+    # refused or failed only its own transmission: it licenses no fresh-key fallback
+    # (:func:`refuse_fresh_request`), and the request's failure renders as an unknown outcome.
     uncertain_before_last: bool = False
+
+    def preparing(self) -> None:
+        """The next transmission is being prepared: every one so far is earlier than it."""
+        self.uncertain_before_last = self.maybe_ran
 
     def check_guard(self) -> None:
         """Raise :class:`SendRefused` when the guard refuses the next transmission; the refusal says
@@ -107,7 +122,6 @@ class _Attempts:
 
     def answered(self, status: int) -> None:
         self.statuses.append(status)
-        self.uncertain_before_last = self.maybe_ran
         self.maybe_ran = self.maybe_ran or not 400 <= status < 500
 
     def failed(self, exc: BaseException) -> bool:
@@ -123,29 +137,27 @@ class _Attempts:
             self.answered(status)
             return 200 <= status < 300 or status in _RETRY_ONCE_STATUSES
         silent = evidence is None and _never_connected(exc)
-        self.uncertain_before_last = self.maybe_ran
         self.ambiguous = self.ambiguous or not silent
         self.maybe_ran = self.maybe_ran or not silent
         return evidence is None and isinstance(exc, OSError) and not isinstance(exc, ValueError)
 
-    def marked(self, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """*results*, each failed call marked :data:`EARLIER_SEND_UNCERTAIN` when an earlier
-        transmission than the one that answered may have run it."""
-        if self.uncertain_before_last:
-            for result in results:
-                if result.get("error") is not None:
-                    result[EARLIER_SEND_UNCERTAIN] = True
+    def settle(self, results: list[dict[str, Any]], traces: Sequence[CallTrace]) -> list[dict[str, Any]]:
+        """*results* unchanged; the trace of each call whose result failed, or that the answer left
+        without a result (a short legacy array), records whether an earlier transmission may have run it."""
+        for slot, trace in enumerate(traces):
+            result = results[slot] if slot < len(results) else None
+            if not isinstance(result, Mapping) or result.get("error") is not None:
+                trace.earlier_may_have_run = self.uncertain_before_last
         return results
 
-    @contextmanager
-    def raised_marked(self) -> Iterator[None]:
-        """A :class:`ToolGatewayError` the request ends with keeps the same evidence as a returned
-        failure: ``earlier_send_uncertain`` when an earlier transmission may have run the call."""
-        try:
-            yield
-        except ToolGatewayError as exc:
-            exc.earlier_send_uncertain = exc.earlier_send_uncertain or self.uncertain_before_last
-            raise
+    def settle_raise(self, exc: Exception, traces: Sequence[CallTrace]) -> None:
+        """The evidence of a request that ends raising *exc*, written into every trace the bridge will
+        fill with that one failure. A :class:`ToolGatewayError` happens at a known point of the
+        lifecycle; any other exception (a guard or header provider that broke) may come from any
+        point, so every transmission sent counts."""
+        flag = self.uncertain_before_last if isinstance(exc, ToolGatewayError) else self.maybe_ran
+        for trace in traces:
+            trace.earlier_may_have_run = flag
 
     def failure(self, message: str, *, retryable: bool = True) -> ToolGatewayError:
         """The error for a request whose last attempt got no usable response."""
@@ -434,7 +446,7 @@ class ConnectorClient:
 
     def execute(
         self, planned: Sequence[PlannedCall], *, return_to: Optional[wire.ConnectorReturnTarget] = None, op: Optional[str] = None,
-        before_send: Optional[Callable[[], Optional[str]]] = None,
+        before_send: Optional[Callable[[], Optional[str]]] = None, traces: Optional[Sequence[CallTrace]] = None,
     ) -> list[dict[str, Any]]:
         """One result per planned call, in request order: ``{"data", "error"}``.
 
@@ -446,44 +458,53 @@ class ConnectorClient:
 
         ``before_send`` runs before every execute transmission (each retry, the refreshed-bearer
         resend and the legacy fallback); a refusal it returns raises :class:`SendRefused`. Its caller
-        sends one call per request, so no earlier call's result is lost to the raise. A failed call
-        an earlier transmission of whose request may have run is marked :data:`EARLIER_SEND_UNCERTAIN`,
-        and a :class:`ToolGatewayError` it raises carries ``earlier_send_uncertain`` the same way."""
+        sends one call per request, so no earlier call's result is lost to the raise.
+
+        *traces* (one per planned call; the caller reads them) record whether an earlier transmission
+        of a failed call's request may have run it (:meth:`_Attempts.settle`). A request that raises
+        writes its evidence into every trace in one place (:meth:`_Attempts.settle_raise`); a
+        :class:`SendRefused` carries its own (``after_uncertain_send``)."""
+        traces = list(traces) if traces is not None else [CallTrace() for _ in planned]
         origin = self._endpoint_resolver()
-        if origin and origin in _LEGACY_EXECUTE_ORIGINS:
-            attempts = _Attempts(guard=before_send)
-            with attempts.raised_marked():
-                return attempts.marked(self._execute_legacy(planned, return_to=return_to, op=op, attempts=attempts))
-        results: list[dict[str, Any]] = []
-        for index, plan in enumerate(planned):
-            attempts = _Attempts(guard=before_send)
-            try:
-                with attempts.raised_marked():
+        attempts = _Attempts(guard=before_send)
+        try:
+            if origin and origin in _LEGACY_EXECUTE_ORIGINS:
+                return attempts.settle(self._execute_legacy(planned, return_to=return_to, op=op, attempts=attempts),
+                                       traces)
+            results: list[dict[str, Any]] = []
+            for index, plan in enumerate(planned):
+                attempts = _Attempts(guard=before_send)
+                try:
                     result = self._execute_one(plan, return_to=return_to, op=op, attempts=attempts)
-            except GatewayAuthError as exc:
-                if not results:
-                    raise
-                # The calls already answered keep their results and the rest are not sent, so retrying
-                # the batch would replay work the gateway already did. This call's own transmission may
-                # have been sent before the refusal, so it keeps that evidence.
-                if exc.status == 401:
-                    unsent = {"code": exc.code, "message": f"Not sent: the connector gateway refused the sign-in ({exc})."}
-                    current, rest = dict(unsent), [{"data": None, "error": dict(unsent)} for _ in planned[index + 1:]]
-                else:
-                    current = {"code": exc.code, "message": str(exc)}
-                    skipped = {"code": exc.code, "message": f"Not sent: an earlier call in the batch was rejected ({exc})."}
-                    rest = [{"data": None, "error": dict(skipped)} for _ in planned[index + 1:]]
-                return results + attempts.marked([{"data": None, "error": current}]) + rest
-            if result is None:
-                refuse_fresh_request(attempts.guard, earlier_may_have_run=attempts.uncertain_before_last)
-                if origin:
-                    _LEGACY_EXECUTE_ORIGINS.add(origin)
-                logger.info("Connector gateway predates single-call execute; using the array form")
-                with attempts.raised_marked():
-                    return results + attempts.marked(
-                        self._execute_legacy(planned[index:], return_to=return_to, op=op, attempts=attempts))
-            results.extend(attempts.marked([result]))
-        return results
+                except GatewayAuthError as exc:
+                    if not results:
+                        raise
+                    # The calls already answered keep their results and the rest are not sent, so
+                    # retrying the batch would replay work the gateway already did. This call's own
+                    # transmission may have been sent before the refusal, so it keeps that evidence.
+                    if exc.status == 401:
+                        unsent = {"code": exc.code, "message": f"Not sent: the connector gateway refused the sign-in ({exc})."}
+                        current, rest = dict(unsent), [{"data": None, "error": dict(unsent)} for _ in planned[index + 1:]]
+                    else:
+                        current = {"code": exc.code, "message": str(exc)}
+                        skipped = {"code": exc.code, "message": f"Not sent: an earlier call in the batch was rejected ({exc})."}
+                        rest = [{"data": None, "error": dict(skipped)} for _ in planned[index + 1:]]
+                    return results + attempts.settle([{"data": None, "error": current}], traces[index:index + 1]) + rest
+                if result is None:
+                    refuse_fresh_request(attempts.guard, earlier_may_have_run=attempts.uncertain_before_last)
+                    if origin:
+                        _LEGACY_EXECUTE_ORIGINS.add(origin)
+                    logger.info("Connector gateway predates single-call execute; using the array form")
+                    return results + attempts.settle(
+                        self._execute_legacy(planned[index:], return_to=return_to, op=op, attempts=attempts),
+                        traces[index:])
+                results.extend(attempts.settle([result], traces[index:index + 1]))
+            return results
+        except SendRefused:
+            raise
+        except Exception as exc:
+            attempts.settle_raise(exc, traces)
+            raise
 
     def _execute_one(
         self, plan: PlannedCall, *, return_to: Optional[wire.ConnectorReturnTarget], op: Optional[str],
@@ -577,12 +598,17 @@ class ConnectorClient:
 
         A 401 refuses the bearer it carried for the process, and the request goes once more only when
         the header provider now yields a different bearer: a 401 means the gateway ran nothing, so the
-        resend replays no work, and a provider with no new bearer gets the 401 back."""
+        resend replays no work, and a provider with no new bearer gets the 401 back.
+
+        Each transmission's preparation (its bearer and headers) starts with
+        :meth:`_Attempts.preparing`, so a failure there keeps what the transmissions before it proved."""
+        attempts.preparing()
         headers = self._attempt_headers(url, idempotency_key)
         response = self._transmit(method, url, body, headers, timeout=timeout, retry_transport=retry_transport,
                                   attempts=attempts)
         if response is None or not note_gateway_status(headers, int(getattr(response, "status_code", 0))):
             return response
+        attempts.preparing()
         fresh = dict(self._header_provider(url))
         if not fresh or fresh.get("Authorization") == headers.get("Authorization"):
             return response

@@ -20,12 +20,11 @@ from tools.connectors.gateway.errors import (
 )
 from tools.connectors.gateway.files import execute_with_files, model_parameters
 from tools.connectors.gateway.merge import (
-    ACCOUNT_UNREPORTED,
-    EARLIER_SEND_UNCERTAIN,
     REFUSED_SEND,
     UNANSWERED_SEND,
+    CallTrace,
     fill_remote_failure,
-    settle_uncertain,
+    settle,
     splice_remote_results,
 )
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
@@ -159,8 +158,9 @@ def run_remote(
     The literal retry is a fresh-key request, so a miss whose request may already have run the call
     (an earlier transmission was cut off or answered 5xx) gets none (:func:`refuse_fresh_request`); it
     reports the outcome as unknown instead. Only a retry a plain miss licensed starts fresh evidence.
-    Every other failure such a request ends with, returned or raised, leaves through
-    :func:`~tools.connectors.gateway.merge.settle_uncertain`, which never asks for the call again."""
+    Each call's :class:`~tools.connectors.gateway.merge.CallTrace` records what its request proved;
+    every entry leaves through :func:`~tools.connectors.gateway.merge.settle`, so a failure (returned
+    or raised) after a transmission that may have run the call never asks for it again."""
     try:
         available = (availability or connectors_available)()
     except Exception:
@@ -176,7 +176,7 @@ def run_remote(
     sent = [dataclass_replace(plan, tool=vendor_slug_candidates(plan.connector, plan.tool)[0]) for plan in planned]
     connect = functools.cache(client_factory or functools.partial(
         _default_client_factory, CallRef(turn_id=turn_id, tool_call_id=dispatch_id)))
-    entries = _execute(connect, sent, task_id, dispatch_id, before_send)
+    entries, traces = _execute(connect, sent, task_id, dispatch_id, before_send)
     misses = [slot for slot, entry in enumerate(entries) if entry.get("error", {}).get("code") == "TOOL_NOT_FOUND"]
     if misses:
         if observe is not None:
@@ -186,32 +186,33 @@ def run_remote(
         retried = []
         for slot in misses:
             try:
-                refuse_fresh_request(before_send, earlier_may_have_run=bool(entries[slot].get(EARLIER_SEND_UNCERTAIN)))
+                refuse_fresh_request(before_send, earlier_may_have_run=traces[slot].earlier_may_have_run)
             except SendRefused as exc:
-                entries[slot] = _refused(planned[slot:slot + 1], exc)[0]
+                (entries[slot],), (traces[slot],) = _refused(planned[slot:slot + 1], exc)
                 continue
             retried.append(slot)
         if retried:
             retry = [planned[slot] for slot in retried]
-            for slot, entry in zip(retried, _execute(connect, retry, task_id, dispatch_id, before_send)):
-                entries[slot] = _after_miss(entries[slot], entry)
-    return [settle_uncertain(entry) for entry in entries]
+            for slot, entry, trace in zip(retried, *_execute(connect, retry, task_id, dispatch_id, before_send)):
+                entries[slot], traces[slot] = entry, _after_miss(entries[slot], trace)
+    return [settle(entry, trace) for entry, trace in zip(entries, traces)]
 
 
-def _after_miss(miss: dict[str, Any], retry: dict[str, Any]) -> dict[str, Any]:
-    """The retry's entry, keeping what its answered *miss* said about the account. An unanswered retry
+def _after_miss(miss: dict[str, Any], retry: CallTrace) -> CallTrace:
+    """The retry's trace, keeping what its answered *miss* said about the account. An unanswered retry
     (not a refused one) of a miss that reported no account is an answered request with no account,
     so it is not account-unreported; a miss that reported one was already observed."""
-    if retry.get(ACCOUNT_UNREPORTED) == UNANSWERED_SEND and not miss.get("account"):
-        retry = {key: value for key, value in retry.items() if key != ACCOUNT_UNREPORTED}
+    if retry.account_unreported == UNANSWERED_SEND and not miss.get("account"):
+        retry.account_unreported = None
     return retry
 
 
-def _refused(planned: list, exc: SendRefused) -> list[dict[str, Any]]:
+def _refused(planned: list, exc: SendRefused) -> tuple[list[dict[str, Any]], list[CallTrace]]:
     """The refused transmission never left the client and nothing this request received names an
     account, so the record the guard checked (or the newer one it refused on) stands (REFUSED_SEND).
     A refused first send never ran. After a transmission with an unknown outcome only the replay or
-    fallback was stopped, so it must not read as "never ran", nor blame an account that is unchanged."""
+    fallback was stopped, so it must not read as "never ran", nor blame an account that is unchanged.
+    The message is Hermes's own and already safe, so its trace is fresh: :func:`settle` keeps it."""
     if exc.after_uncertain_send:
         message = REPLAY_STOPPED_MESSAGE if exc.account_changed else FALLBACK_WITHHELD_MESSAGE
         entries = fill_remote_failure(planned, message, code=REPLAY_STOPPED_CODE)
@@ -220,28 +221,32 @@ def _refused(planned: list, exc: SendRefused) -> list[dict[str, Any]]:
     for entry in entries:
         if exc.after_uncertain_send:
             entry["error"]["hint"] = REPLAY_STOPPED_HINT
-        entry[ACCOUNT_UNREPORTED] = REFUSED_SEND
-    return entries
+    return entries, [CallTrace(account_unreported=REFUSED_SEND) for _ in planned]
 
 
 def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], dispatch_id: Optional[str],
-             before_send: Optional[Callable[[], Optional[str]]] = None) -> list[dict[str, Any]]:
+             before_send: Optional[Callable[[], Optional[str]]] = None,
+             ) -> tuple[list[dict[str, Any]], list[CallTrace]]:
+    """One request's entries and their traces. A raised failure fills every call; the client has
+    already written whether an earlier transmission may have run it into each trace it was given."""
+    traces = [CallTrace() for _ in planned]
     try:
-        return splice_remote_results(planned, execute_with_files(connect(), planned, task_id, before_send=before_send))
+        results = execute_with_files(connect(), planned, task_id, before_send=before_send, traces=traces)
+        return splice_remote_results(planned, results), traces
     except SendRefused as exc:
         return _refused(planned, exc)
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
         entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
-        # Only a request no attempt of which got an HTTP response says nothing about the account; an
-        # auth refusal or any answered error stays an unknown-account result.
-        for entry in entries:
-            if proven_unanswered(exc):
-                entry[ACCOUNT_UNREPORTED] = UNANSWERED_SEND
-            if exc.earlier_send_uncertain:  # the same evidence and code a returned failure carries
-                entry[EARLIER_SEND_UNCERTAIN] = True
+        for entry, trace in zip(entries, traces):
+            # Only a request no attempt of which got an HTTP response says nothing about the account; an
+            # auth refusal or any answered error stays an unknown-account result.
+            trace.account_unreported = UNANSWERED_SEND if proven_unanswered(exc) else None
+            if trace.earlier_may_have_run:  # quote the request's own code, as a returned failure does
                 entry["error"]["code"] = exc.code
-        return entries
+        return entries, traces
     except Exception:
         logger.exception("Connector execute for dispatch %s failed unexpectedly", dispatch_id)
-        return fill_remote_failure(planned, "The connector gateway request failed unexpectedly.")
+        for trace in traces:
+            trace.account_unreported = None
+        return fill_remote_failure(planned, "The connector gateway request failed unexpectedly."), traces

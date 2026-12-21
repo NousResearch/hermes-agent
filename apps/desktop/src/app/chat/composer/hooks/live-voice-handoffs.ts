@@ -46,6 +46,34 @@ export class LiveHandOffs {
     return record
   }
 
+  /** `sentences` cut into consecutive runs that are all retries or all fresh, each its own hand-off:
+   *  a fresh sentence never rides a retry (which is given up if it times out) and so keeps its own. */
+  batches(sentences: readonly string[]): string[][] {
+    const retrying = new Set(this.waiting().flatMap(record => record.sentences))
+    const runs: string[][] = []
+    let last: boolean | null = null
+
+    for (const sentence of sentences) {
+      const retry = retrying.has(sentence)
+
+      if (retry === last) {
+        runs[runs.length - 1].push(sentence)
+      } else {
+        runs.push([sentence])
+        last = retry
+      }
+    }
+
+    return runs
+  }
+
+  /** Hand `sentences` to the voice through `speak`, one hand-off per run of `batches`. */
+  handOver(sentences: readonly string[], speak: (content: string) => null | number | void): void {
+    for (const batch of this.batches(sentences)) {
+      this.handed(speak(batch.join(' ')), batch.join(' '), batch)
+    }
+  }
+
   /** The voice started reading these hand-offs. */
   heard(ids: readonly number[]): void {
     for (const record of this.records) {

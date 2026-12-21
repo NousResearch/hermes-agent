@@ -145,7 +145,7 @@ def stop_watching(account: WatchAccount, *, report: bool = False) -> Any:
 
     from awareness.consent import set_watching
     from awareness.pipeline import ensure_retry_job, remove_pipeline_jobs
-    from awareness.queue import retire_account
+    from awareness.queue import end_watch_generation, retire_account
 
     with watch_change_lock():
         account = _stored(account) or account
@@ -153,6 +153,8 @@ def stop_watching(account: WatchAccount, *, report: bool = False) -> Any:
         # retry_withdrawals reads them under: a retry can never find it watched and drop the unwatch.
         changed = set_watching(account, False)
         owed = owe_withdrawal(account)
+        if changed:  # with the "no", before the Portal is asked: a watch begun before it keeps nothing
+            end_watch_generation(account.key)
     portal = withdraw_owed(account) if owed else WITHDRAWN
     removed = False
     # The local cleanup under the same owner as the choice, rechecked after the Portal answered: a watch

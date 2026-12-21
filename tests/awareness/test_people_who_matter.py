@@ -207,10 +207,8 @@ def test_a_full_rebuild_runs_at_most_once_a_day(accounts):
         store.close()
 
 
-def test_mail_the_user_sends_counts_between_rebuilds(monkeypatch):
-    """The Gmail watcher's own SENT items (never queued) raise the people they went to."""
-    from awareness import people
-
+def _sent_mail_reads(monkeypatch, during_detail=None) -> None:
+    """The Gmail watcher's history lists one message, m5, mail the user sent to Ana."""
     sent_at = int(NIGHT.timestamp() * 1000)
 
     def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
@@ -219,15 +217,45 @@ def test_mail_the_user_sends_counts_between_rebuilds(monkeypatch):
                                           "historyId": "5"}}}
         return {"response": {"data": {"id": "m5", "labelIds": ["SENT"], "internalDate": str(sent_at), "payload": {
             "headers": [{"name": "From", "value": ME}, {"name": "To", "value": "Ana Ruiz <ana@acme.example>"},
-                        {"name": "Subject", "value": "re: plan"}]}}}}
+                        {"name": "Subject", "value": "re: plan"}]}}}} if during_detail is None or during_detail() \
+            else None
 
     monkeypatch.setattr(pull, "connector_read", read)
+    set_watching(WatchAccount.parse("gmail"), True)  # what the watcher reads is a watched account
     commit_tick("gmail", [], "4")
+
+
+def test_mail_the_user_sends_counts_between_rebuilds(monkeypatch):
+    """The Gmail watcher's own SENT items (never queued) raise the people they went to."""
+    from awareness import people
+
+    _sent_mail_reads(monkeypatch)
     for _ in range(2):  # the second tick re-reads the same message: counted once
         pull.run_watch_tick(WatchAccount.parse("gmail"), now=NIGHT)
     ana = next(p for p in people.people() if p.person_id == "ana@acme.example")
     assert (ana.name, ana.signals.sent) == ("Ana Ruiz", 1)
     assert queue.list_changes(None) == []  # still never queued
+
+
+@pytest.mark.parametrize("watched_again", [False, True], ids=["stopped", "watched-again"])
+def test_mail_sent_read_by_a_tick_stopped_meanwhile_says_nothing_about_people_or_rhythm(monkeypatch, watched_again):
+    """A stop (or a stop and a new watch) landing while the tick reads the user's sent mail ends that
+    watch: what it read never counts for the people it went to nor for when the user is active."""
+    from awareness import people
+    from awareness.watch_jobs import start_watching, stop_watching
+
+    account = WatchAccount.parse("gmail")
+
+    def stop() -> bool:
+        stop_watching(account)
+        if watched_again:
+            start_watching(account)
+        return True
+
+    _sent_mail_reads(monkeypatch, during_detail=stop)
+    pull.run_watch_tick(account, now=NIGHT)
+    assert [p for p in people.people() if p.person_id == "ana@acme.example"] == []
+    assert queue.read_state(queue.STATE_ACTIVITY) is None
 
 
 def test_reactions_to_wakes_raise_and_lower_the_score():

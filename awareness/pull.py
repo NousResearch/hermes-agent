@@ -137,17 +137,22 @@ def _mcp_feed_payload(response: Any) -> Any:
     return response
 
 
-def account_reader(account: WatchAccount) -> tuple[str, Callable[[str, Mapping[str, Any]], Any]]:
+def account_reader(account: WatchAccount, generation: Optional[str] = _NOW
+                   ) -> tuple[str, Callable[[str, Mapping[str, Any]], Any]]:
     """The account's app and a read of one of its tools through the watcher's own read path (the
     read-only gate, an MCP server connected under the job's profile), for ``awareness.people_signals``
     and a pushed change's event read. The account is resolved first (``awareness.accounts.readable``:
-    its connection, on for this agent, addressed by a name that reaches only it), like a watcher tick."""
+    its connection, on for this agent, addressed by a name that reaches only it), like a watcher tick.
+    ``generation``: the watch the reads belong to (:func:`current_watch`), when the caller captured it
+    earlier than this; else the watch as it is now."""
     try:
         account = readable(account)
     except AccountGone as exc:
         raise WatcherBroken(exc.failure, str(exc)) from exc
     definition = definition_for(account)
-    reader = _Reader(account=account, app=definition.app, generation=watch_generation(account.key))
+    if generation is _NOW:
+        generation = watch_generation(account.key)
+    reader = _Reader(account=account, app=definition.app, generation=generation)
     return definition.app, lambda tool, arguments: reader.read(Call(tool, dict(arguments)), {})
 
 
@@ -551,8 +556,6 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     window_keys = {key for key in (item_key(definition, item) for item in items) if key}
     beyond = dataclasses.replace(side.moved_out, items=[
         item for item in side.moved_out.items if item_key(definition, item) not in window_keys])
-    if definition.app == "gmail":
-        sent_from_watcher(items, started)  # the user's own mail is never queued, but says who matters
     complete = listing.complete and handled == len(listing.items)
     rule = FILTERS[definition.app]
     ctx = TickContext(now=started, window_days=definition.window_days, cursor=cursor,
@@ -620,6 +623,8 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         if not current:
             logger.info("Watcher %s: stopped while it read; keeping nothing of this tick", account.key)
             return TickResult(app=definition.app, seen=seen, queued=0, filtered=0, cursor=cursor)
+        if definition.app == "gmail":
+            sent_from_watcher(items, started)  # the user's own mail is never queued, but says who matters
         queued = commit_tick(account.key, list(changes.values()), new_cursor, event_revisions=revisions,
                              dropped=dropped)
         # Filtered: everything the window and moved-out listings read that is no change, or a change the

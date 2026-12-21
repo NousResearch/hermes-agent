@@ -853,6 +853,20 @@ def watch_generation(account: str) -> Optional[str]:
     return held[0] if held is not None else None
 
 
+def end_watch_generation(account: str) -> None:
+    """End the account's current watch now (call under ``watch_change_lock`` with the consent
+    withdrawal): a run begun in it keeps nothing, also when the account is watched again before the
+    stop's cleanup (``retire_account``, which moves the mark again) runs, or instead of it."""
+    with _transaction() as conn:
+        _end_watch(conn, account)
+
+
+def _end_watch(conn: sqlite3.Connection, account: str) -> None:
+    now = _hermes_now().isoformat()
+    conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
+                 (_WATCH_SINCE + account, now, now))
+
+
 def latest_evidence() -> dict[str, dict]:
     """Per account, what actually happened last (never what was only set up): the newest change
     received (``received_at``, ``source`` push/pull, triage ``verdict``/``reason``), and the newest
@@ -1026,7 +1040,5 @@ def retire_account(account: str) -> int:
                      ("read_ok:" + account, "no_feed:" + account, "checkin_through:" + account,
                       event_starts_key(account), event_series_key(account)))
         # Its evidence too, without deleting the events the day's counts and costs are summed from.
-        now = _hermes_now().isoformat()
-        conn.execute("INSERT OR REPLACE INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)",
-                     (_WATCH_SINCE + account, now, now))
+        _end_watch(conn, account)
     return int(cur.rowcount or 0)

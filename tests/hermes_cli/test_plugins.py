@@ -1025,6 +1025,39 @@ class TestDeliveryParity:
         assert plugins_mod.has_middleware("tool_request") is True
         assert mgr._discovered is True
 
+    def test_concurrent_delivery_waits_for_a_lazy_sweep_in_flight(self, monkeypatch):
+        """``_discovered`` flips when a sweep starts: a second thread's delivery must wait for the
+        sweep another thread's hook started, not read the half-loaded registry and drop its call."""
+        import hermes_cli.plugins as plugins_mod
+        from tests.waiting import wait_until
+
+        started, release = threading.Event(), threading.Event()
+
+        def _register(m):
+            started.set()
+            assert release.wait(timeout=10)
+            m._hooks.setdefault("llm_http_response", []).append(lambda **kw: None)
+
+        self._fresh_manager(monkeypatch, _register)
+        results = {}
+
+        def _deliver(name):
+            results[name] = plugins_mod.has_hook("llm_http_response")
+
+        sweeping = threading.Thread(target=_deliver, args=("sweeping",))
+        sweeping.start()
+        assert started.wait(timeout=10)
+        waiting = threading.Thread(target=_deliver, args=("waiting",))
+        waiting.start()
+        # Either the delivery already returned (the bug) or it is blocked on the sweep's lock.
+        wait_until(lambda: not waiting.is_alive() or getattr(
+            getattr(sys._current_frames().get(waiting.ident), "f_code", None), "co_name", None) == "discover_and_load",
+            what="the second delivery to return or wait for the sweep")
+        release.set()
+        for thread in (sweeping, waiting):
+            thread.join(timeout=10)
+        assert results == {"sweeping": True, "waiting": True}
+
 
     def test_execution_chain_lazily_discovers(self, monkeypatch):
         """Execution middleware must fire on cold surfaces too (#105827).

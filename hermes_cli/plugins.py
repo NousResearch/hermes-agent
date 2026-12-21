@@ -300,6 +300,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._saw_home = os.path.isdir(self.home_path)
         self._discovery_lock = threading.RLock()
         self._discovered: bool = False
+        # Set once a sweep has finished: ``_discovered`` flips when one starts (re-entrancy guard).
+        self._sweep_finished: bool = False
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
         # before the first.
         self.tree_signature: Optional[tuple] = None
@@ -538,6 +540,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             except BaseException:
                 self._discovered = False
                 raise
+            self._sweep_finished = True
             loaded_after = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
             reloaded_keys = [
                 k for k, old_mod in loaded_before.items()
@@ -1154,7 +1157,9 @@ def _delivery_manager() -> PluginManager:
     # running after one full join is hung (a plugin's register() blocked): later hooks stop waiting.
     if not _delivery_join_abandoned:
         _delivery_join_abandoned = _join_background_discovery()
-    if not getattr(manager, "_discovered", True):
+    # Until a first sweep finishes, discover_and_load waits out one another thread's hook started
+    # (its lock), instead of reading the half-loaded registry and dropping this delivery.
+    if not getattr(manager, "_discovered", True) or not getattr(manager, "_sweep_finished", True):
         manager.discover_and_load()
     return manager
 

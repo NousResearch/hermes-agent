@@ -17,7 +17,7 @@ import {
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { clearLiveGrants } from '@/lib/voice-live-grant'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
-import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
+import { activeGatewayConnectionId, activeGatewayProfileKey, requestGatewayForAgent } from '@/store/gateway'
 import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 
 /**
@@ -35,14 +35,45 @@ let writeEpoch = 0
 
 let inflight: null | { key: string; promise: Promise<null | VoiceLiveStatus> } = null
 
-// The single-flight slot is shared only within one (connection, profile, write)
-// scope; a switch or a write strands the older fetch instead of joining it.
-function voiceLiveScopeKey(): string {
-  return `${backendScopeKey(activeGatewayConnectionId(), activeGatewayProfileKey())}::${writeEpoch}`
+// The agent the composer's voice controls belong to. A Bot chat opened in place
+// keeps the launch profile as the active gateway, so the ambient scope would read
+// and write the launch profile's voice settings (#137801). Empty halves follow
+// the ambient scope.
+let statusOwner: OwnerScope = {}
+
+function ownerRoute(owner: OwnerScope = statusOwner): { connectionId: null | string; profile: string } {
+  const profile = owner.profile?.trim()
+
+  return {
+    connectionId: owner.connectionId?.trim() || (profile ? null : activeGatewayConnectionId()),
+    profile: profile || activeGatewayProfileKey()
+  }
 }
 
-export async function refreshVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
+// The single-flight slot is shared only within one (connection, profile, write)
+// scope; a switch or a write strands the older fetch instead of joining it.
+function voiceLiveScopeKey(owner?: OwnerScope): string {
+  const { connectionId, profile } = ownerRoute(owner)
+
+  return `${backendScopeKey(connectionId ?? activeGatewayConnectionId(), profile)}::${writeEpoch}`
+}
+
+/** Re-read the voice status of `owner` (a composer's chat owner), which later
+ *  owner-less refreshes and engine-picker writes then keep addressing. */
+export async function refreshVoiceLiveStatus(owner?: OwnerScope): Promise<null | VoiceLiveStatus> {
+  if (owner) {
+    // Another agent's engines must not stay on offer while this one's answer is out.
+    if (voiceLiveScopeKey(owner) !== voiceLiveScopeKey()) {
+      $voiceLiveStatus.set(null)
+    }
+
+    statusOwner = owner
+  }
+
   const key = voiceLiveScopeKey()
+  const scope = statusOwner.profile?.trim()
+    ? { connectionId: statusOwner.connectionId, profile: statusOwner.profile }
+    : undefined
 
   if (inflight?.key === key) {
     return inflight.promise
@@ -50,7 +81,7 @@ export async function refreshVoiceLiveStatus(): Promise<null | VoiceLiveStatus> 
 
   const flight = {
     key,
-    promise: fetchVoiceLiveStatus()
+    promise: fetchVoiceLiveStatus(scope)
       .then(status => {
         // A late answer for a previous scope still resolves for its caller but
         // must not overwrite the status the current profile/connection reads.
@@ -70,6 +101,14 @@ export async function refreshVoiceLiveStatus(): Promise<null | VoiceLiveStatus> 
   inflight = flight
 
   return flight.promise
+}
+
+/** Point the shared status at `owner` when it describes another agent (a hovered or focused
+ *  composer in a split); a no-op while it already does. */
+export function claimVoiceLiveStatus(owner: OwnerScope): void {
+  if (voiceLiveScopeKey(owner) !== voiceLiveScopeKey()) {
+    void refreshVoiceLiveStatus(owner).catch(() => undefined)
+  }
 }
 
 /**
@@ -165,12 +204,12 @@ export async function setLiveEngineAuth(mode: LiveEngineMode, auth: LiveAuthMode
 async function writeVoiceConfig(key: string, value: string): Promise<null | VoiceLiveStatus> {
   // The profile rides in the params too: on a backend shared by several
   // profiles an unscoped write edits its launch profile.
-  const profile = activeGatewayProfileKey()
-  await requestGatewayForActiveRoute(profile, 'config.set', {
-    key,
-    profile,
-    value
-  })
+  // The owner whose status the engine picker shows, not the launch profile.
+  const { connectionId, profile } = ownerRoute()
+  const params = { key, profile, value }
+  await (connectionId
+    ? requestGatewayForAgent(connectionId, profile, 'config.set', params)
+    : requestGatewayForActiveRoute(profile, 'config.set', params))
 
   writeEpoch += 1
   // A prewarmed grant carries the old engine's persona/voice.

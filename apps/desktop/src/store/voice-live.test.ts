@@ -4,7 +4,7 @@ import type { VoiceLiveStatus } from '@/lib/voice-live'
 import type * as GrantModule from '@/lib/voice-live-grant'
 
 const { fetches, request, requestAgent, route } = vi.hoisted(() => ({
-  fetches: [] as Array<{ resolve: (status: null | VoiceLiveStatus) => void }>,
+  fetches: [] as Array<{ resolve: (status: null | VoiceLiveStatus) => void; scope?: unknown }>,
   request: vi.fn(async (_profile: string, _method: string, _params?: Record<string, unknown>) => undefined),
   requestAgent: vi.fn(
     async (_connectionId: null | string, _profile: string, _method: string, _params?: Record<string, unknown>) =>
@@ -22,9 +22,9 @@ vi.mock('@/store/gateway', () => ({
 
 vi.mock('@/lib/voice-live', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  fetchVoiceLiveStatus: () =>
+  fetchVoiceLiveStatus: (scope?: unknown) =>
     new Promise<null | VoiceLiveStatus>(resolve => {
-      fetches.push({ resolve })
+      fetches.push({ resolve, scope })
     })
 }))
 
@@ -139,6 +139,41 @@ describe('refreshVoiceLiveStatus', () => {
 
     expect(await first).toEqual(await second)
     expect($voiceLiveStatus.get()?.mode).toBe('gpt-live')
+  })
+})
+
+describe('voice status of a Bot chat on the launch profile (#137801)', () => {
+  it("reads and writes the chat owner's voice settings, not the active profile's", async () => {
+    try {
+      const bot = { connectionId: 'conn-b', profile: 'bot' }
+      const read = refreshVoiceLiveStatus(bot)
+      expect(fetches.map(fetch => fetch.scope)).toEqual([bot])
+      fetches.shift()?.resolve(status('grok-live'))
+      await read
+
+      // An owner-less refresh (a config snapshot) keeps describing the same chat.
+      const again = refreshVoiceLiveStatus()
+      expect(fetches.map(fetch => fetch.scope)).toEqual([bot])
+      fetches.shift()?.resolve(status('grok-live'))
+      await again
+      expect($voiceLiveStatus.get()?.mode).toBe('grok-live')
+
+      requestAgent.mockClear()
+      const write = setVoiceChatMode('chained')
+      await vi.waitFor(() => expect(fetches).toHaveLength(1))
+      expect(fetches[0].scope).toEqual(bot)
+      fetches[0].resolve(status('chained'))
+      await write
+
+      expect(requestAgent).toHaveBeenCalledWith('conn-b', 'bot', 'config.set', {
+        key: 'voice.voice_chat_mode',
+        profile: 'bot',
+        value: 'chained'
+      })
+    } finally {
+      void refreshVoiceLiveStatus({})
+      await drainFetches()
+    }
   })
 })
 

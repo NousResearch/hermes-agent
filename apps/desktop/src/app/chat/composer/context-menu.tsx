@@ -15,11 +15,22 @@ import {
 import { Kbd } from '@/components/ui/kbd'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { Clipboard, FileText, FolderOpen, type IconComponent, ImageIcon, Link, MessageSquareText } from '@/lib/icons'
+import {
+  Clipboard,
+  FileText,
+  FolderOpen,
+  type IconComponent,
+  ImageIcon,
+  Link,
+  MessageSquareText,
+  NotebookTabs
+} from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import type { ComposerAttachment } from '@/store/composer'
 
 import { useComposerAttachmentProviders } from './contrib'
 import { GHOST_ICON_BTN } from './controls'
+import { useNoteSelection } from './note-selection'
 import type { ChatBarState } from './types'
 
 const SNIPPET_KEYS = ['codeReview', 'implementationPlan', 'explainThis']
@@ -27,6 +38,7 @@ const SNIPPET_KEYS = ['codeReview', 'implementationPlan', 'explainThis']
 export function ContextMenu({
   sessionKey,
   state,
+  onAddAttachment,
   onInsertText,
   onOpenUrlDialog,
   onPasteClipboardImage,
@@ -48,6 +60,7 @@ export function ContextMenu({
   // `composer.attachments` contributions — plugin/core-registered rows that
   // extend this menu through the same registry as every other surface.
   const attachmentProviders = useComposerAttachmentProviders()
+  const noteSelection = useNoteSelection(onAddAttachment)
 
   return (
     <>
@@ -92,6 +105,11 @@ export function ContextMenu({
           <ContextMenuItem icon={Link} onSelect={onOpenUrlDialog}>
             {c.url}
           </ContextMenuItem>
+          {noteSelection.read && (
+            <ContextMenuItem icon={NotebookTabs} onSelect={() => void noteSelection.read?.()}>
+              {c.noteSelection.menu}
+            </ContextMenuItem>
+          )}
 
           <DropdownMenuSeparator />
 
@@ -122,6 +140,7 @@ export function ContextMenu({
       </DropdownMenu>
 
       <PromptSnippetsDialog onInsertText={onInsertText} onOpenChange={setSnippetsOpen} open={snippetsOpen} />
+      {noteSelection.dialog}
     </>
   )
 }
@@ -190,6 +209,7 @@ interface ContextMenuItemProps {
 }
 
 interface ContextMenuProps {
+  onAddAttachment?: (attachment: ComposerAttachment) => void
   onInsertText: (text: string) => void
   onOpenUrlDialog: () => void
   onPasteClipboardImage?: (opts?: { silent?: boolean }) => Promise<boolean> | void

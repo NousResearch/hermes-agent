@@ -397,6 +397,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),
   readWindowBelow: () => ipcRenderer.invoke('hermes:window:readBelow'),
+  foregroundNote: {
+    supported: () => ipcRenderer.invoke('hermes:foreground-note:supported'),
+    read: () => ipcRenderer.invoke('hermes:foreground-note:read')
+  },
   readFileDataUrl: filePath => ipcRenderer.invoke('hermes:readFileDataUrl', filePath),
   readFileDataUrlForAttach: filePath => ipcRenderer.invoke('hermes:readFileDataUrlForAttach', filePath),
   dataUrlReadMax: {

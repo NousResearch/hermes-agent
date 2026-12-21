@@ -3330,6 +3330,22 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     folder: string
     images: string
     pasteImage: string
+    noteSelection: {
+      menu: string
+      dialogTitle: string
+      dialogDescription: string
+      truncated: string
+      attach: string
+      cancel: string
+      errorTitle: string
+      ambiguous: string
+      changed: string
+      locked: string
+      noSelection: string
+      notNotes: string
+      unavailable: string
+      unsupported: string
+    }
     url: string
     promptSnippets: string
     tipPre: string

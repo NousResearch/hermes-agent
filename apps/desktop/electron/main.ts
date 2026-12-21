@@ -1,5 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { registerForegroundNoteIpc, resolveForegroundNoteNative } from './foreground-note'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import type { GatewayEndpoint } from './local-gateway'
@@ -712,7 +713,12 @@ import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-sel
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
 import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
 import { windowAcceleratorAction } from './window-accelerator'
-import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
+import {
+  enumerateWindowsFrontToBack,
+  enumerationFailed,
+  registerWindowBelowIpc,
+  windowTitlesAvailable
+} from './window-below'
 import { type WindowChromeKind } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
 import { bindWindowChromeEvents } from './window-chrome-events'
@@ -14637,24 +14643,18 @@ ipcMain.handle('hermes:requestMicrophoneAccess', async () => {
   return systemPreferences.askForMediaAccess('microphone')
 })
 
-// read_window_below tool: which OS window is directly underneath this one.
-// Metadata only (app, title, bounds) — never pixels. On macOS, other apps'
-// window titles are gated behind the Screen Recording permission; pass titles
-// through only when it is ALREADY granted, and never prompt for it here.
-ipcMain.handle('hermes:window:readBelow', async event => {
-  const win = BrowserWindow.fromWebContents(event.sender)
-
-  if (!win || win.isDestroyed()) {
-    return null
-  }
-
-  const titlesAvailable = IS_MAC ? systemPreferences.getMediaAccessStatus?.('screen') === 'granted' : true
-
-  const [x, y] = win.getPosition()
-  const [width, height] = win.getSize()
-
-  return readWindowBelow(process.pid, { x, y, width, height }, titlesAvailable)
-})
+registerWindowBelowIpc(ipcMain)
+// Composer "Selection from Notes": one read-only read per explicit click.
+registerForegroundNoteIpc(
+  ipcMain,
+  resolveForegroundNoteNative({
+    enumerate: () => enumerateWindowsFrontToBack(process.pid, windowTitlesAvailable()),
+    env: process.env,
+    isPackaged: app.isPackaged,
+    platform: process.platform
+  }),
+  process.pid
+)
 
 // Re-route remote-profile session requests to the owning remote backend. Returns
 // `undefined` when not interceptable (caller takes the normal local path), else

@@ -43,7 +43,7 @@ from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.agent_init_memory_provider import _memory_provider_init_kwargs, resolve_memory_provider
 from agent.agent_init_session import _publish_session_id, stand_in_interface
-from awareness.session import scoped_toolsets
+from awareness.session import chat_store, scoped_toolsets
 from agent.think_scrubber import StreamingThinkScrubber
 from agent.tool_guardrails import (
     ToolCallGuardrailConfig, ToolCallGuardrailController
@@ -2035,7 +2035,7 @@ def init_agent(
         fallback_model = {}
     _install_safe_stdio()
     # An awareness wake (written over third-party mail) runs read-only; the user's own turns there get their tools plus its reads.
-    enabled_toolsets, disabled_toolsets, tools_direct = scoped_toolsets(persistence if persistence is not None else stand_in_interface(session_db), session_id, enabled_toolsets, disabled_toolsets)
+    enabled_toolsets, disabled_toolsets, tools_direct = scoped_toolsets(chat_store(persistence, session_db), session_id, enabled_toolsets, disabled_toolsets)
 
     _params = locals()
     for _name in _PASSTHROUGH_PARAMS:

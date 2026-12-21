@@ -144,6 +144,22 @@ def test_memory_join_cannot_move_a_section_sign_into_the_next_entry(store):
     assert store.add("memory", "coffee")["success"]
 
 
+def test_single_pending_patch_defers_budget_and_keeps_lookup_evidence(store):
+    from tools.memory_tool import _pin_matched_entries
+
+    store.memory_char_limit = 14
+    for text in ("tea hot", "pear"):
+        assert store.add("memory", text)["success"]
+    op = {"action": "patch", "old_text": "tea", "content": "milk"}
+    miss = json.loads(_pin_matched_entries(store, {**op, "old_text": "absent"}))
+    assert miss["current_entries"] == ["tea hot", "pear"]
+    assert _pin_matched_entries(store, op) is None
+    assert op["matched_entry"] == "tea hot"
+    assert store.remove("memory", "pear")["success"]
+    assert store.patch("memory", "tea", "milk", op["matched_entry"])["success"]
+    assert store._entries_for("memory") == ["milk hot"]
+
+
 @pytest.mark.parametrize("route", ["patch", "replace", "batch"])
 def test_edit_to_existing_fact_matches_reload(store, route):
     # Seed fits exactly; the longer edit fits only if the duplicate is removed first.

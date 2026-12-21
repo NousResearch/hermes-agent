@@ -1,0 +1,24 @@
+name: vault-memory
+repo: https://github.com/roborick/hermes-vault-memory
+sha: f45298c5bb0531964678f59759cf734390833c0b
+subdir: plugin
+version: "0.1.0"
+title: "Vault Memory"
+description: "Plain-Markdown memory vault: exports each finished chat and Kanban session to one scrubbed Markdown note (usable as an Obsidian vault) and adds vault_search, a local SQLite FTS5/BM25 search over that folder, plus vault_activity (one day's sessions and outcomes, for digests), a skill, a `hermes vault-memory` CLI and two opt-in automation blueprints (a nightly digest written into the vault and a morning brief delivered where you choose). The export and index use the Python standard library. It is not a memory provider and pairs with any of them. Disclosure — Automatically exports full transcripts from the profile database to a local Markdown folder and indexes the vault. Secret scrubbing is best effort. Folder sync can copy transcripts elsewhere. Search and activity excerpts can reach the configured model. Optional scheduled digests use that model and may deliver externally. Absolute VAULT_MEMORY_* overrides can share paths across profiles."
+maintainer: roborick
+tier: community
+category: general
+docs_url: https://github.com/roborick/hermes-vault-memory#readme
+readme: true
+known_issues:
+  - "vault_search shares its name with the obsidian-rag and obsidian-memex tools; Hermes rejects the second registration, so enable only one of these plugins."
+capabilities:
+  provides_tools:
+    - vault_search
+    - vault_activity
+  provides_hooks:
+    - on_session_end
+    - on_session_finalize
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.23.0"

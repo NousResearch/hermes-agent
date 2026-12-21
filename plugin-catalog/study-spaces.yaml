@@ -1,0 +1,35 @@
+name: study-spaces
+title: Study Spaces
+repo: https://github.com/whg20001/study_space_pluging
+sha: 80d8bec126e961efcb85b585b4ba030ee4130a8d
+description: "Multi-session Study Spaces (学习空间) with bookshelf PDF/image/Markdown/code close-reading in a modal reader, CAS-versioned Wiki with Unified Diff & rollback, idle auto-digest, space skill promotion, select-to-quote, Dynamic Island composer badge, and a 3-pose retro pixel companion with custom skin upload. Bilingual English/Chinese UI. Disclosure — stores spaces, materials, wiki revisions and a SQLite database under <HERMES_HOME>/study-spaces/; reads <HERMES_HOME>/state.db read-only to list sessions and to read the chats you bind to a space. Two per-space switches are on by default for every new space: background digests (after a bound chat goes idle, a per-profile background thread sends its new messages and excerpts of the space's materials to your configured model and updates the space wiki) and automatic skill generation (that digest may also create or edit space skills). The model can also edit the space wiki and space skills through study_space_apply_patch. Every space skill the model or a digest creates or edits is saved disabled and stays out of prompts until you enable it; each turn of a bound chat gets the space's wiki index and its enabled skills added as context. Promote (a button you click) copies a space skill into <HERMES_HOME>/skills/study-spaces/<slug>/, where Hermes loads it like any other installed skill in every session of that profile, without Hermes' skill install scan. PDF uploads run local poppler tools (pdfinfo, pdftotext, pdftoppm) that inherit Hermes' environment. No network calls of its own, no telemetry, no self-update."
+maintainer: whg20001
+tier: community
+category: desktop
+requires_hermes: ">=0.21.6"
+version: "0.1.0"
+docs_url: https://github.com/whg20001/study_space_pluging#readme
+image: https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/images/chat-companion.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/images/wiki-workbench.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/images/materials-bookshelf.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/images/reader-modal.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/80d8bec126e961efcb85b585b4ba030ee4130a8d/docs/images/companion-sprites.gif
+readme: true
+platforms: []
+known_issues:
+  - PDF text extraction and page rendering require local Poppler binaries (pdfinfo, pdftotext, pdftoppm); Markdown, code, text, and image materials work without Poppler.
+capabilities:
+  provides_tools:
+    - study_space_get_context
+    - study_space_read_wiki
+    - study_space_read_material
+    - study_space_apply_patch
+    - study_space_trigger_digest
+  provides_hooks:
+    - pre_llm_call
+    - post_llm_call
+    - on_session_end
+  provides_middleware: []
+  requires_env: []

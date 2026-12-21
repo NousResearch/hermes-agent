@@ -21,10 +21,10 @@ import { engineShortName } from '@/lib/voice-live-copy'
 import { $activeConnectionId } from '@/store/connections'
 import { DESKTOP_BUTTON_ACTIONS, recordAction, recordFeatureToggle, recordFeatureUse } from '@/store/desktop-metrics'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
+import { useVoiceLiveStatus } from '../hooks/use-voice-live-status'
 import { usePaneGatedMenu } from '../use-pane-gated-menu'
 import { titleCasePhrase, useWakeUnheardNotice } from '../wake-unheard'
 
@@ -182,7 +182,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
 export function CallKindStatus() {
   const { t } = useI18n()
   const kinds = useVoiceKindsCopy()
-  const status = useStore($voiceLiveStatus)
+  const status = useVoiceLiveStatus()
 
   if (status === null) {
     return null

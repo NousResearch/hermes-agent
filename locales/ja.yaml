@@ -2504,6 +2504,7 @@ cli:
     failed: "ステアに失敗しました: {error}"
     queued: "⏩ ステアをキューに追加しました — 次のツール呼び出しの後に届きます: {preview}"
     rejected_empty: "ステアを拒否しました（内容が空です）。"
+    unconfirmed: "修正の送信を確認できませんでした。重複を防ぐため再送していません。必要なら上矢印キーで入力を呼び出してください。"
     no_agent_queued: "実行中のエージェントがないため、次のターンとしてキューに追加しました: {preview}"
   title:
     session_id: "セッション ID: {session_id}"

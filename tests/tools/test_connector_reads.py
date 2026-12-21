@@ -103,6 +103,16 @@ def test_app_turned_off_for_this_agent_is_refused_without_a_portal_call(hosted, 
     assert hosted.dispatched == [] and listed == []
 
 
+def test_connector_alias_is_reserved_for_hosted_accounts_only():
+    """Hosted: the account is picked with ``account``, never smuggled in as a tool input. MCP: a tool
+    input that happens to be named connector_alias is the tool's own and passes through."""
+    with pytest.raises(ConnectorReadError) as raised:
+        ReadRequest.parse({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "arguments": {"connector_alias": "work"}})
+    assert raised.value.failure is Failure.refused
+    request = ReadRequest.parse({"app": "inbox", "tool": "echo", "mcp": True, "arguments": {"connector_alias": "x"}})
+    assert request.arguments == {"connector_alias": "x"}
+
+
 def test_script_reads_only_what_its_session_may_call():
     allowed = _sandbox_tools_for(["terminal", "mcp__inbox__list_messages"])
     dispatched: list[str] = []
@@ -222,6 +232,8 @@ def test_generated_helper_forwards_every_tool_argument_and_raises_by_class(hoste
     # Tool inputs named like the helper's own parameters ride in arguments=, merged with keywords.
     connector_call(app="gmail", tool="GMAIL_FETCH_EMAILS", arguments={"app": 1, "tool": 2, "mcp": 3}, q="x")
     assert hosted.dispatched[-1] == ("connectors__gmail__FETCH_EMAILS", {"app": 1, "tool": 2, "mcp": 3, "q": "x"})
+    connector_call("gmail", "GMAIL_FETCH_EMAILS", arguments={"arguments": [1]})  # a tool input named arguments
+    assert hosted.dispatched[-1] == ("connectors__gmail__FETCH_EMAILS", {"arguments": [1]})
     with pytest.raises(TypeError):
         connector_call("gmail", "GMAIL_FETCH_EMAILS", arguments={"q": 1}, q=2)
 

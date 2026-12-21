@@ -27,13 +27,13 @@ export const canonicalProfile = (profile: unknown): string =>
 export const canonicalSessionKey = (sessionId: unknown, profile?: unknown): string =>
   JSON.stringify([canonicalProfile(profile), sessionId])
 
-type AdmissionObserver = (admissionId: string, status: string, submissionId?: string) => void
+type AdmissionObserver = (admissionId: string, status: string, submissionId?: string, sessionId?: string) => void
 
 const admissionObservers = new Set<AdmissionObserver>()
 
 /** Every `prompt.submit` this Desktop's canonical clients send (composer, edit and regenerate,
  *  Quick Entry, bots) reports its accepted admission here, whichever surface sent it, with the
- *  `submission_id` the send chose (how a sender finds its own admission). */
+ *  `submission_id` the send chose (how a sender finds its own admission) and the session it went to. */
 export function observeCanonicalAdmissions(observer: AdmissionObserver): () => void {
   admissionObservers.add(observer)
 
@@ -782,7 +782,12 @@ export class CanonicalDesktopProtocol {
       const submission = params.submission_id ?? params.input_id
 
       for (const observe of admissionObservers) {
-        observe(value.admission_id, String(value.status ?? ''), typeof submission === 'string' ? submission : undefined)
+        observe(
+          value.admission_id,
+          String(value.status ?? ''),
+          typeof submission === 'string' ? submission : undefined,
+          value.ref.session_id
+        )
       }
 
       return { ...value, session_id: value.ref.session_id, submission_id: params.submission_id ?? params.input_id }

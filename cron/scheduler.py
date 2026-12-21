@@ -3220,7 +3220,14 @@ def _run_one_job_body(
         return finish_completed_run(d, fire_owner, execution_id, adapters=adapters, loop=loop)
 
     except BaseException as e:
-        from cron.scheduler_authority import CronExecutionUnknown
+        from cron.scheduler_authority import CronExecutionUnknown, CronAdmissionHeld
+        if isinstance(e, CronAdmissionHeld):
+            # A provable non-admission (drain refusal, boot-vs-disk skew): nothing ran, so the
+            # fire is HELD — never marked failed, never alerted — and recovers on the ladder
+            # or the next tick (cron/scheduler_bookkeeping.record_admission_hold).
+            from cron.scheduler_bookkeeping import record_admission_hold
+            record_admission_hold(job, execution_id, e)
+            return True
         if isinstance(e, CronExecutionUnknown):
             from cron.executions import give_up_execution
             from cron.jobs_error_text import sanitize_persisted_error

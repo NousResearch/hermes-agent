@@ -38,16 +38,40 @@ RETRY_DELAYS_SECONDS: tuple[int, ...] = (300, 900, 1800)
 
 MODEL_UNREACHABLE_CAUSE = "model_unreachable"
 STORAGE_BUSY_CAUSE = "storage_busy"
+GATEWAY_DRAINING_CAUSE = "gateway_draining"
 
 # A locked session store has already outwaited the store's own write patience by
 # the time the turn fails closed, so its ladder is shorter: two re-runs, then the
 # schedule's own next occurrence.
 STORAGE_BUSY_RETRY_DELAYS_SECONDS: tuple[int, ...] = (60, 300)
 
+# A drain is bounded by the gateway's restart budget (``agent.restart_after_turn_timeout``,
+# default 30 min — gateway/drain_control.py), so its ladder is two re-runs like the storage
+# one; the ops sweeper (hermes-profile-ops cron-refire) is the long-window backstop.
+GATEWAY_DRAINING_RETRY_DELAYS_SECONDS: tuple[int, ...] = (300, 900)
+
 _RETRY_DELAYS_BY_CAUSE: dict[str, tuple[int, ...]] = {
     MODEL_UNREACHABLE_CAUSE: RETRY_DELAYS_SECONDS,
     STORAGE_BUSY_CAUSE: STORAGE_BUSY_RETRY_DELAYS_SECONDS,
+    GATEWAY_DRAINING_CAUSE: GATEWAY_DRAINING_RETRY_DELAYS_SECONDS,
 }
+
+# Reasons that name a drain refusal, client-side verdict or RPC/authority refusal alike.
+DRAINING_REFUSAL_REASONS = frozenset({"draining", "runtime_draining", "runtime_retired"})
+
+
+def is_draining_refusal(exc: BaseException) -> bool:
+    """True when *exc* is the gateway owner's own drain refusal: the client-side ``draining``
+    verdict (mirrors ``hermes_cli/gateway_owner_restart.py``) or an RPC/authority refusal whose
+    bounded reason names a drain (``runtime_draining``/``runtime_retired``). Nothing was
+    admitted — a provable non-admission with zero side effects, which bookkeeping must hold,
+    never book as ``failed``."""
+    from hermes_cli.gateway_client import GatewayUnavailableError
+
+    if isinstance(exc, GatewayUnavailableError):
+        return exc.state == "draining"
+    reason = getattr(exc, "reason", None)
+    return isinstance(reason, str) and reason in DRAINING_REFUSAL_REASONS
 
 # Persisted on the job while a retry cycle is active: {"attempt": <1-based count of
 # retries already scheduled>, "at": <ISO instant of the pending retry>, "expr": <the cron
@@ -145,6 +169,14 @@ def _ladder_applies(job: dict[str, Any]) -> bool:
     return is_recurring(job) and job.get("state") != "paused" and retry_enabled()
 
 
+def _cause_label(cause: Any) -> str:
+    if cause == STORAGE_BUSY_CAUSE:
+        return "session storage still busy"
+    if cause == GATEWAY_DRAINING_CAUSE:
+        return "gateway draining"
+    return "model unreachable"
+
+
 def _ladder_instant(job: dict[str, Any], natural_next: Optional[datetime],
                     now: datetime, cause: Any = None) -> Optional[datetime]:
     """The ladder instant ``plan_retry`` parks for this flagged failure, or None when it
@@ -229,8 +261,7 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
                 "Job '%s': %s after %d automatic re-runs — waiting for the "
                 "scheduled occurrence at %s",
                 job.get("name", job.get("id", "?")),
-                "session storage still busy" if cause == STORAGE_BUSY_CAUSE else "model unreachable",
-                attempt, job.get("next_run_at"))
+                _cause_label(cause), attempt, job.get("next_run_at"))
         clear_state(job)
         return False
     delay = delays[attempt]
@@ -246,6 +277,11 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
         logger.info(
             "Job '%s': session storage busy before any tool ran — automatic re-run %d/%d "
             "in %ds (at %s)",
+            job.get("name", job.get("id", "?")), attempt + 1, len(delays), delay, retry_at)
+    elif cause == GATEWAY_DRAINING_CAUSE:
+        logger.info(
+            "Job '%s': gateway draining (non-admission hold, nothing admitted) — automatic "
+            "re-run %d/%d in %ds (at %s)",
             job.get("name", job.get("id", "?")), attempt + 1, len(delays), delay, retry_at)
     else:
         logger.info(

@@ -305,6 +305,8 @@ def _start_gateway_claim_pid_file(force: bool = False) -> bool:
         release_gateway_runtime_lock()
         logger.error("PID file race lost to another gateway instance. Exiting.")
         return False
+    from gateway.boot_identity import capture_boot_sha
+    capture_boot_sha()  # boot checkout SHA for the cron skew guard; never raises
     atexit.register(remove_pid_file)
     atexit.register(release_gateway_runtime_lock)
     from hermes_cli.gateway_multiplex_mode import publish_pending_multiplex_decision

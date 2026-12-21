@@ -7,6 +7,43 @@ from typing import Optional
 EMPTY_RESPONSE_ERROR = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
 
 
+def record_admission_hold(job, execution_id, hold):
+    """Book a provable non-admission hold (cron/scheduler_authority.CronAdmissionHeld).
+
+    The execution row closes ``cancelled`` — never ``failed``: nothing was admitted, no tool
+    ran, zero side effects (design t_06dec010 §2 step 6). The job's ``last_fire_error`` names
+    the hold for ``hermes cron list``. A drain hold parks the bounded re-run ladder
+    (cron/unreachable_retry.py) so the fire recovers once the gateway is ready; a skew hold
+    parks nothing — the mismatch outlives any ladder until a restart, and the next tick
+    re-checks admission against the repaired checkout.
+    """
+    from cron import scheduler
+    from cron.executions import finish_execution
+    from cron.jobs import _hermes_now, _with_job, compute_next_run, save_jobs
+    from cron.unreachable_retry import GATEWAY_DRAINING_CAUSE, plan_retry
+
+    finish_execution(execution_id, success=False, error=hold.held_message, cancelled=True)
+
+    def _stamp(jobs, _i, j):
+        j["last_fire_error"] = {"at": _hermes_now().isoformat(),
+                                "detail": str(hold.held_message)[:500]}
+        if getattr(hold, "held_class", None) == GATEWAY_DRAINING_CAUSE:
+            # Mirror _advance_after_run: plan_retry compares against the schedule's NATURAL
+            # occurrence, not the previously parked rung — recompute it, then park this rung.
+            natural = compute_next_run(j["schedule"], _hermes_now().isoformat(),
+                                       timezone=j.get("timezone"))
+            if natural is not None:
+                j["next_run_at"] = natural
+            plan_retry(j, cause=GATEWAY_DRAINING_CAUSE)
+        save_jobs(jobs)
+
+    try:
+        _with_job(job.get("id"), _stamp)
+    except Exception:
+        scheduler.logger.debug("admission-hold stamp failed for job %s", job.get("id"),
+                               exc_info=True)
+
+
 def fail_empty_response(d, final_response):
     """A "successful" run with a blank answer is a soft failure (never ``ok``): the ordinary tail and
     receipt recovery both book it, so a recovered whitespace answer cannot turn the job green."""

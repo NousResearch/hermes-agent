@@ -10,6 +10,34 @@ class CronExecutionUnknown(RuntimeError):
     """The owner may have accepted this fire; never book it as failed or re-fire."""
 
 
+class CronAdmissionHeld(RuntimeError):
+    """A provable non-admission: the owner refused this fire before anything was admitted —
+    a drain refusal (an update holds the install) or a boot-vs-disk code-skew hold. Nothing
+    ran and nothing was submitted, so bookkeeping must HOLD it — never book ``failed`` — and
+    a drain hold parks the bounded re-run ladder (cron/unreachable_retry.py). ``held_class``
+    names the class (``gateway_draining`` / ``code_skew``)."""
+
+    def __init__(self, held_class: str, message: str):
+        super().__init__(message)
+        self.held_class = held_class
+        self.held_message = message
+
+
+CODE_SKEW_HOLD_CLASS = "code_skew"
+
+
+def _code_skew_refusal():
+    """The typed skew message when the gateway's boot checkout SHA differs from the disk
+    HEAD, else None. Fails OPEN: no boot capture, no disk SHA, or an unreadable probe never
+    holds a fire — a held fleet is worse than a stale one (design t_06dec010 §7)."""
+    try:
+        from gateway.boot_identity import skew_refusal
+
+        return skew_refusal()
+    except Exception:
+        return None
+
+
 def job_executes_in_gateway(job: dict) -> bool:
     """Whether *job*'s work runs inside the gateway process via ``run_canonical_job``.
 
@@ -85,6 +113,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
     from gateway.session_cron import owner_for_home, operation
     from hermes_cli.gateway_client import connect_gateway
     from hermes_constants import get_hermes_home
+    from cron.unreachable_retry import GATEWAY_DRAINING_CAUSE, is_draining_refusal
     from storage_user_copy import error_type_name
     from utils import atomic_json_write
 
@@ -101,6 +130,13 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         if record['params'] != params:
             raise CronExecutionUnknown('cron admission identity conflict')
     attempted = journal.exists()
+    if not attempted and booked is None:
+        # Boot-vs-disk code skew: a fire admitted now would build agents against modules the
+        # running gateway never imported (the stale-cached-class failure class). Hold, never
+        # fail; an already-attempted or booked identity is observed, never re-gated.
+        skew = _code_skew_refusal()
+        if skew is not None:
+            raise CronAdmissionHeld(CODE_SKEW_HOLD_CLASS, skew)
     owner = owner_for_home(get_hermes_home())
 
     def write_journal():
@@ -136,6 +172,12 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             if owner is not None or isinstance(exc, GatewayRPCError):
                 state = await call('recover', params)
                 if state['status'] == 'missing':
+                    if is_draining_refusal(exc):
+                        # The owner's own drain refusal, provably never admitted: drop the
+                        # journal (recovery must not re-book it) and hold, never book failed.
+                        journal.unlink(missing_ok=True)
+                        raise CronAdmissionHeld(GATEWAY_DRAINING_CAUSE,
+                                                f'gateway draining: {exc}') from exc
                     error = f'{error_type_name(exc)}: {exc}'
                     result = [False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error]
                     record['refusal'] = result
@@ -213,8 +255,14 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 observe(lambda op, data: operation(authority, op, data)), loop).result()
         return asyncio.run(remote())
     except Exception as exc:
+        if isinstance(exc, CronAdmissionHeld):
+            raise  # a hold is deliberate; the attempted/unverified conversion below is not for it
         if attempted:
             raise CronExecutionUnknown(f'Cron execution unverified; reconcile {journal}: {exc}') from exc
+        if is_draining_refusal(exc):
+            # A drain refusal is a provable non-admission (nothing was submitted): hold it,
+            # never book ``failed`` (design t_06dec010 §2 step 6).
+            raise CronAdmissionHeld(GATEWAY_DRAINING_CAUSE, f'gateway draining: {exc}') from exc
         error = f'{error_type_name(exc)}: {exc}'
         return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
 

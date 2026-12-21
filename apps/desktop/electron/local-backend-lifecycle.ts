@@ -18,7 +18,7 @@ export async function waitForTeardown(tasks: readonly Promise<unknown>[], timeou
 }
 
 interface LocalBackendLifecycleDeps<Child> {
-  stopChild: (child: Child) => void
+  stopChild: (child: Child) => void | Promise<void>
   waitForExit: (child: Child) => Promise<void>
   cancelSetup: () => void
   timeoutMs?: number
@@ -61,7 +61,7 @@ export function createLocalBackendLifecycle<Child>(
     }
 
     const stopping = (async (): Promise<void> => {
-      deps.stopChild(child)
+      await deps.stopChild(child)
       await deps.waitForExit(child)
     })()
 

@@ -1855,9 +1855,9 @@ let mainWindow: BrowserWindow | null = null
 const backendConnectionState = createBackendConnectionState<ReturnType<typeof spawn>, any>()
 
 const localBackendLifecycle = createLocalBackendLifecycle<ChildProcess>({
-  stopChild: (child: ChildProcess): void => {
+  stopChild: async (child: ChildProcess): Promise<void> => {
     if (child.exitCode === null && child.signalCode === null) {
-      stopBackendChildImpl(child, { forceKillProcessTree, isWindows: IS_WINDOWS })
+      await stopBackendChildImpl(child, { forceKillProcessTree, isWindows: IS_WINDOWS })
     }
   },
   waitForExit: (child: ChildProcess): Promise<void> =>
@@ -3598,7 +3598,7 @@ function venvHermesShimPath(updateRoot) {
 // .exe on Windows refuses an O_RDWR open with a sharing violation. On POSIX
 // this practically always succeeds (no mandatory locking), so it returns false
 // — correct, since the shim-contention brick is Windows-only.
-function isShimLocked(shimPath) {
+async function isShimLocked(shimPath) {
   if (!IS_WINDOWS) {
     return false
   }
@@ -3606,7 +3606,7 @@ function isShimLocked(shimPath) {
   let fd
 
   try {
-    fd = fs.openSync(shimPath, 'r+')
+    fd = await fs.promises.open(shimPath, 'r+')
 
     return false
   } catch (err) {
@@ -3616,7 +3616,7 @@ function isShimLocked(shimPath) {
   } finally {
     if (fd !== undefined) {
       try {
-        fs.closeSync(fd)
+        await fd.close()
       } catch {
         void 0
       }
@@ -3632,15 +3632,15 @@ function isShimLocked(shimPath) {
 // held installation. Selection lives in the pure
 // venv-holder-select module (ordinal path-prefix, no PowerShell -like
 // wildcard hazards) so it's testable without Electron.
-function scanWindowsProcesses(): Array<{ ProcessId?: unknown; ExecutablePath?: string; CommandLine?: string }> {
-  const out = execFileSync(
+async function scanWindowsProcesses(): Promise<Array<{ ProcessId?: unknown; ExecutablePath?: string; CommandLine?: string }>> {
+  const out = await execText(
     'powershell',
     [
       '-NoProfile',
       '-Command',
       'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.CommandLine } | Select-Object ProcessId, ExecutablePath, CommandLine | ConvertTo-Json -Compress'
     ],
-    hiddenWindowsChildOptions({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 })
+    { timeout: 15_000 }
   )
 
   const parsed = JSON.parse(String(out || '[]'))
@@ -3648,17 +3648,17 @@ function scanWindowsProcesses(): Array<{ ProcessId?: unknown; ExecutablePath?: s
   return Array.isArray(parsed) ? parsed : [parsed]
 }
 
-function killHermesOwnedVenvDaemons(updateRoot) {
+async function killHermesOwnedVenvDaemons(updateRoot) {
   if (!IS_WINDOWS) {
     return
   }
 
   const scriptsDir = path.join(resolveVenvDir(updateRoot), 'Scripts')
 
-  let holders: ReturnType<typeof scanWindowsProcesses> = []
+  let holders: Awaited<ReturnType<typeof scanWindowsProcesses>> = []
 
   try {
-    holders = scanWindowsProcesses().filter(p => isHermesOwnedVenvDaemon(p?.ExecutablePath, p?.CommandLine, scriptsDir))
+    holders = (await scanWindowsProcesses()).filter(p => isHermesOwnedVenvDaemon(p?.ExecutablePath, p?.CommandLine, scriptsDir))
   } catch {
     // Best-effort: the uninstall lock probe remains the backstop.
     return
@@ -3671,7 +3671,7 @@ function killHermesOwnedVenvDaemons(updateRoot) {
       rememberLog(`[updates] stopping Hermes-owned venv daemon (hindsight) PID ${pid} before hand-off`)
 
       try {
-        forceKillProcessTree(pid)
+        await forceKillProcessTree(pid)
       } catch (error) {
         // Update hand-off only. Close/stop must not swallow this; see
         // windowsCloseStopOwnedBackends.
@@ -3692,17 +3692,17 @@ function killHermesOwnedVenvDaemons(updateRoot) {
 // probe still aborts the hand-off for those. Called before the release gate
 // AND inside each gate pass, so a respawning autostart holder is re-killed
 // instead of winning the 15s race.
-function killExternalVenvHolders(updateRoot) {
+async function killExternalVenvHolders(updateRoot) {
   if (!IS_WINDOWS) {
     return
   }
 
   const scriptsDir = path.join(resolveVenvDir(updateRoot), 'Scripts')
 
-  let holders: ReturnType<typeof scanWindowsProcesses> = []
+  let holders: Awaited<ReturnType<typeof scanWindowsProcesses>> = []
 
   try {
-    holders = scanWindowsProcesses().filter(p => isExternalVenvHolder(p?.ExecutablePath, p?.CommandLine, scriptsDir))
+    holders = (await scanWindowsProcesses()).filter(p => isExternalVenvHolder(p?.ExecutablePath, p?.CommandLine, scriptsDir))
   } catch {
     // Best-effort: the shim-lock probe remains the backstop.
     return
@@ -3717,7 +3717,7 @@ function killExternalVenvHolders(updateRoot) {
       )
 
       try {
-        forceKillProcessTree(pid)
+        await forceKillProcessTree(pid)
       } catch (error) {
         rememberLog(`[updates] taskkill PID ${pid} failed: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -3729,13 +3729,13 @@ function killExternalVenvHolders(updateRoot) {
 // only signals the direct child, so on Windows a backend `hermes.exe` that
 // spawned its own grandchildren (a `hermes` REPL, a pty terminal session, the
 // gateway) would survive and keep the venv shim locked. taskkill /T /F reaps
-// the whole tree synchronously. The command is not widened: one owned PID,
+// the whole tree before verification. The command is not widened: one owned PID,
 // /T /F, nothing else. Failures propagate — close/stop must not discard them.
 // Windows-only: this is called solely from the Windows shim-unlock and
 // close/stop paths, and the backend is NOT spawned detached (so it's not a
 // process-group leader — a POSIX negative-pgid kill would be meaningless
 // here anyway). POSIX teardown stays with the existing before-quit SIGTERM.
-function forceKillProcessTree(pid) {
+async function forceKillProcessTree(pid) {
   if (!IS_WINDOWS) {
     return
   }
@@ -3744,7 +3744,7 @@ function forceKillProcessTree(pid) {
     return
   }
 
-  execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], hiddenWindowsChildOptions({ stdio: 'ignore' }))
+  await execText('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 0 })
 }
 
 function holderPidsFromLockFile(lockPath: string): Pick<RuntimeLock, 'holderPids' | 'held'> {
@@ -3775,35 +3775,37 @@ function holderPidsFromLockFile(lockPath: string): Pick<RuntimeLock, 'holderPids
   }
 }
 
-function collectCloseStopLocks(): RuntimeLock[] {
+async function collectCloseStopLocks(): Promise<RuntimeLock[]> {
   const roots = [HERMES_HOME]
   const profilesRoot = path.join(HERMES_HOME, 'profiles')
 
   try {
-    for (const name of fs.readdirSync(profilesRoot)) {
+    for (const name of await fs.promises.readdir(profilesRoot)) {
       roots.push(path.join(profilesRoot, name))
     }
   } catch {
     // No profiles directory — the default home lock is enough.
   }
 
-  const locks: RuntimeLock[] = []
+  const paths: string[] = []
 
   for (const root of roots) {
     const lockPath = path.join(root, 'gateway.lock')
 
     try {
-      if (!fs.statSync(lockPath).isFile()) {
+      if (!(await fs.promises.stat(lockPath)).isFile()) {
         continue
       }
     } catch {
       continue
     }
 
-    locks.push({ path: lockPath, ...holderPidsFromLockFile(lockPath) })
+    paths.push(lockPath)
   }
 
-  return locks
+  // Finish the directory walk before taking any holder snapshots. Do not
+  // leave a disk wait between inspecting the first lock and clearing it.
+  return paths.map(file => ({ path: file, ...holderPidsFromLockFile(file) }))
 }
 
 // Captured before teardown drops the handles. Node keeps each process handle
@@ -3821,7 +3823,7 @@ function collectOwnedBackendChildren(): ChildProcess[] {
 // same tree-kill for any owned child that is still running, an inventory of
 // those PIDs, and a clear of only the locks no live holder owns. Never throws;
 // returns the failure for the caller to surface once cleanup is done.
-function windowsCloseStopOwnedBackends(children: ChildProcess[]): Error | null {
+async function windowsCloseStopOwnedBackends(children: ChildProcess[]): Promise<Error | null> {
   if (!IS_WINDOWS) {
     return null
   }
@@ -3829,11 +3831,17 @@ function windowsCloseStopOwnedBackends(children: ChildProcess[]): Error | null {
   try {
     const running = children.filter(child => child.exitCode === null && child.signalCode === null)
 
-    const result = finishWindowsCloseStop(
+    const result = await finishWindowsCloseStop(
       running.map(child => child.pid as number),
-      collectCloseStopLocks(),
+      collectCloseStopLocks,
       {
-        killTree: forceKillProcessTree,
+        killTree: pid => {
+          // A previous tree kill may have finished another child while we waited.
+          const child = running.find(candidate => candidate.pid === pid)
+          if (child?.exitCode === null && child.signalCode === null) {
+            return forceKillProcessTree(pid)
+          }
+        },
         isPidAlive: isPidAliveWindows,
         clearLock: lockPath => {
           fs.rmSync(lockPath, { force: true })
@@ -3962,7 +3970,7 @@ async function stopOwnedBackend(identity) {
 
   if (IS_WINDOWS) {
     try {
-      forceKillProcessTree(identity.pid)
+      await forceKillProcessTree(identity.pid)
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       const stillThere = await processIdentityMatches(identity, REAP_PROBE_TIMEOUT_MS)
@@ -4106,25 +4114,25 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
   // backend) yet runs off venv\Scripts\pythonw.exe, keeping venv files
   // mapped past the backend teardown (#75477/#75478). Narrowly scoped
   // (venv-holder-select) — external holders are never killed here.
-  killHermesOwnedVenvDaemons(updateRoot)
+  await killHermesOwnedVenvDaemons(updateRoot)
 
   // External autostart Hermes processes (gateway Startup item, dashboard
   // Scheduled Task) also hold the venv shim and are invisible to the backend
   // teardown (#62311). Kill them before the gate AND re-scan inside each gate
   // pass, so a respawning holder loses the race instead of the update.
-  killExternalVenvHolders(updateRoot)
+  await killExternalVenvHolders(updateRoot)
 
   const shim = venvHermesShimPath(updateRoot)
 
   const gate = await waitForBackendRelease(
     initialPids,
     {
-      isShimLocked: () => Boolean(isShimLocked(shim)),
+      isShimLocked: () => isShimLocked(shim),
       isPidAlive: isPidAliveWindows,
-      collectStragglerPids: () => {
+      collectStragglerPids: async () => {
         // Re-kill resurgent external holders (autostart gateway/dashboard) on
         // every pass — #62311 — before collecting the desktop-owned stragglers.
-        killExternalVenvHolders(updateRoot)
+        await killExternalVenvHolders(updateRoot)
         const stragglers: number[] = []
 
         const currentHermesProcess = backendConnectionState.getProcess()
@@ -4135,9 +4143,9 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 
         return stragglers
       },
-      killProcessTree: pid => {
+      killProcessTree: async pid => {
         try {
-          forceKillProcessTree(pid)
+          await forceKillProcessTree(pid)
         } catch (error) {
           rememberLog(`[${tag}] taskkill PID ${pid} failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -10768,7 +10776,7 @@ async function stopAllPoolBackends() {
  * every live Hermes runtime process, so it is only the net for what
  * detached. Best effort throughout; see package-process-reap.ts.
  */
-function reapInstallRootedStragglers(excludePids: number[]): void {
+async function reapInstallRootedStragglers(excludePids: number[]): Promise<void> {
   if (!IS_WINDOWS) {
     return
   }
@@ -10776,16 +10784,9 @@ function reapInstallRootedStragglers(excludePids: number[]): void {
   const payloadRoot = installShape() === 'bundled' ? process.resourcesPath : null
 
   try {
-    reapPackageRootedProcesses({
+    await reapPackageRootedProcesses({
       installRoots: [payloadRoot],
-      listProcesses: () =>
-        listWindowsProcesses(
-          (file, args, options) =>
-            execFileSync(file, args, {
-              ...hiddenWindowsChildOptions({ encoding: 'utf8', timeout: options.timeout }),
-              windowsHide: options.windowsHide
-            }) as unknown as string
-        ),
+      listProcesses: () => listWindowsProcesses(execText),
       killProcess: pid => process.kill(pid, 'SIGKILL'),
       selfPid: process.pid,
       excludePids,
@@ -10810,10 +10811,10 @@ const backendShutdown = createBackendShutdownCoordinator(async (): Promise<void>
   // Bounded: a backend that ignores SIGTERM must not wedge app quit (main's 7 s teardown budget).
   await waitForTeardown([localShutdown, primaryStop, pooledStops], 7_000)
 
-  reapInstallRootedStragglers(primary?.pid !== undefined && Number.isInteger(primary.pid) ? [primary.pid] : [])
+  await reapInstallRootedStragglers(primary?.pid !== undefined && Number.isInteger(primary.pid) ? [primary.pid] : [])
 
   // Verify last, so a surviving child cannot skip the teardown above.
-  const closeStopFailure = windowsCloseStopOwnedBackends(ownedChildren)
+  const closeStopFailure = await windowsCloseStopOwnedBackends(ownedChildren)
 
   if (closeStopFailure) {
     rememberLog(`[close-stop] ${closeStopFailure.message}`)

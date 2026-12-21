@@ -41,7 +41,9 @@ function makeDeps(overrides: Partial<ReleaseGateDeps> = {}): ReleaseGateDeps & {
     isShimLocked: () => false,
     isPidAlive: () => false,
     collectStragglerPids: () => [],
-    killProcessTree: pid => kills.push(pid),
+    killProcessTree: pid => {
+      kills.push(pid)
+    },
     sleep: clock.sleep,
     now: clock.now,
     log: line => logs.push(line),
@@ -160,4 +162,29 @@ describe('waitForBackendRelease (#74805 first-attempt race)', () => {
     expect(result.unlocked).toBe(true)
     expect(deps.kills).toEqual([])
   })
+})
+
+it('the gate waits for asynchronous holder discovery and termination before checking again', async () => {
+  let locked = true
+  let now = 0
+  const result = await waitForBackendRelease(
+    [],
+    {
+      isShimLocked: async () => locked,
+      isPidAlive: () => false,
+      collectStragglerPids: async () => [42],
+      killProcessTree: async pid => {
+        await Promise.resolve()
+        locked = pid !== 42
+      },
+      sleep: async ms => {
+        now += ms
+      },
+      now: () => now,
+      log: () => {}
+    },
+    'test'
+  )
+
+  expect(result.unlocked).toBe(true)
 })

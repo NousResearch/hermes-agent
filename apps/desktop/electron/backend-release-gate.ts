@@ -25,16 +25,16 @@
 
 export interface ReleaseGateDeps {
   /** Probe the venv hermes.exe shim (real: O_RDWR open attempt). */
-  isShimLocked: () => boolean
+  isShimLocked: () => boolean | Promise<boolean>
   /** True while `pid` is still enumerable in the process table. */
   isPidAlive: (pid: number) => boolean
   /**
    * Re-collect PIDs that may have (re)spawned since the initial sweep —
    * the supervised primary backend and pool entries. Called every pass.
    */
-  collectStragglerPids: () => number[]
+  collectStragglerPids: () => number[] | Promise<number[]>
   /** Tree-kill (real: taskkill /PID n /T /F). */
-  killProcessTree: (pid: number) => void
+  killProcessTree: (pid: number) => void | Promise<void>
   /** Async sleep; injectable so tests run on a fake clock. */
   sleep: (ms: number) => Promise<void>
   /** Monotonic-enough clock; injectable for tests. */
@@ -73,7 +73,7 @@ export async function waitForBackendRelease(
   while (deps.now() < deadline) {
     const lingering = [...killedPids].filter(pid => deps.isPidAlive(pid))
 
-    if (!deps.isShimLocked() && lingering.length === 0) {
+    if (!(await deps.isShimLocked()) && lingering.length === 0) {
       deps.log(`[${tag}] venv shim unlocked and ${killedPids.size} signalled backend PID(s) exited; safe to proceed`)
 
       return { unlocked: true, lingeringPids: [] }
@@ -82,10 +82,10 @@ export async function waitForBackendRelease(
     // A supervised backend can respawn between kill and check (grandchildren,
     // pool entries registered mid-teardown). Re-collect and re-kill each pass
     // instead of trusting the initial sweep.
-    for (const pid of deps.collectStragglerPids()) {
+    for (const pid of await deps.collectStragglerPids()) {
       if (Number.isInteger(pid) && pid > 0) {
         killedPids.add(pid)
-        deps.killProcessTree(pid)
+        await deps.killProcessTree(pid)
       }
     }
 
@@ -98,7 +98,7 @@ export async function waitForBackendRelease(
   // a locked shim still fails the probe.
   const lingering = [...killedPids].filter(pid => deps.isPidAlive(pid))
 
-  if (!deps.isShimLocked()) {
+  if (!(await deps.isShimLocked())) {
     deps.log(
       `[${tag}] proceeding after deadline: venv shim unlocked, but ${lingering.length} signalled PID(s) still enumerable`
     )

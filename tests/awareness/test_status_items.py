@@ -52,53 +52,54 @@ def test_the_panel_reads_evidence_never_setup():
     assert after["gmail@c1"].push is None  # the Portal never confirmed a watch: nothing claims push is set up
 
 
-def test_the_model_is_credited_only_with_verdicts_a_call_really_returned(monkeypatch):
-    """Sorted counts and the named model come from completed verdicts: a reservation or a failed call
-    credits nothing, a partial answer credits only the items it answered, code-sorted mail is sorted
-    but credits no model, and the configured model is never named for work it did not do."""
-    from awareness import pipeline, triage
-    from awareness.queue import Change, Held, commit_tick, take_for_triage
-    from awareness.triage import TriageResult
+def _settled(account, items, model, ref):
+    """A ``triage_done`` row as #165747's producer writes it after a call (``awareness_events.model``)."""
+    from hermes_cli.sqlite_util import add_column_if_missing
 
+    with queue._transaction() as conn:
+        add_column_if_missing(conn, "awareness_events", "model", "model TEXT NOT NULL DEFAULT ''")
+        conn.execute("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref, model) "
+                     "VALUES (?, 'triage_done', ?, ?, 0, 0.0, ?, ?)",
+                     (queue._hermes_now().isoformat(), account, items, ref, model))
+
+
+def test_sorted_counts_and_the_model_come_only_from_settled_verdicts():
+    """Read from the durable per-call settlement, never the reservation: a reserved call credits
+    nothing, a failed one 0 and no model, a partial answer only what it answered; code-sorted mail
+    counts as sorted but names no model; the configured model is never named for work it did not do."""
     queue.record_event(queue.EVENT_SORTED_IN_CODE, account="gmail@c1", items=4)
     queue.write_state(queue.STATE_TRIAGE_MODEL, "configured-or-last-tried")
+    queue.record_event("triage", account="gmail@c1", items=3, ref="r1")  # reserved: not settled yet
     report = status_report()
     assert (report.triaged_today, report.triaged_by_model_today, report.sorted_by_model) == (4, 0, "")
 
-    from contextlib import contextmanager
-    from types import SimpleNamespace
-
-    @contextmanager
-    def unmetered(store, session_id):
-        yield SimpleNamespace(usd=0.0)
-
-    monkeypatch.setattr(pipeline, "_measured", unmetered)
-
-    def run_batch(tag, result):
-        commit_tick("gmail@c1", [Change(app="gmail", item_id=f"{tag}{n}", kind="message", summary={})
-                                 for n in range(3)], None)
-        once = iter([True])
-        monkeypatch.setattr(pipeline, "_triage_due", lambda now, wait: next(once, False))
-        monkeypatch.setattr(triage, "triage_batch", lambda batch, now: result)
-        pipeline._triage_all(None, "s1", _now())
-
-    # A failed call: reserved ("triage" event) and counted against the limit, but it sorted nothing.
-    run_batch("f", TriageResult(ok=False, verdicts={}, model="failed-model"))
+    _settled("gmail@c1", 0, "", "r1")  # the call failed
     report = status_report()
     assert (report.triaged_today, report.triaged_by_model_today, report.sorted_by_model) == (4, 0, "")
-    assert take_for_triage(limit=10) == []  # its items went to the digest, unsorted (held triage_unavailable)
 
-    # A partial answer: two of three items got verdicts; the third is held unanswered, not credited.
-    run_batch("p", TriageResult(ok=True, verdicts={0: (queue.Verdict.digest, "a newsletter"),
-                                              2: (queue.Verdict.ignore, "a receipt")}, model="real-model"))
+    queue.record_event("triage", account="gmail@c1", items=3, ref="r2")
+    _settled("gmail@c1", 2, "real-model", "r2")  # answered two of three
     report = status_report()
     assert (report.triaged_today, report.triaged_by_model_today, report.sorted_by_model) == (6, 2, "real-model")
-    assert Held.unanswered.value in queue._UNSORTED_HELD
 
 
-def _now():
-    from hermes_time import now
-    return now()
+def test_settled_verdicts_survive_unwatching_the_account():
+    """Stopping a watch retires the account's queue rows; what was sorted today stays sorted."""
+    from awareness.consent import WatchAccount
+    from awareness.queue import Change, commit_tick
+    from awareness.watch_jobs import start_watching, stop_watching
+
+    account = WatchAccount.parse("mcp:mail")
+    start_watching(account)
+    commit_tick("mcp:mail", [Change(app="mail", item_id=f"m{n}", kind="message", summary={}) for n in range(3)], None)
+    queue.record_event("triage", account="mcp:mail", items=3, ref="r1")
+    _settled("mcp:mail", 3, "real-model", "r1")
+    assert status_report().triaged_by_model_today == 3
+
+    stop_watching(account)
+
+    report = status_report()
+    assert (report.triaged_by_model_today, report.sorted_by_model) == (3, "real-model")
 
 
 def test_a_push_from_an_earlier_watch_is_not_proof_after_turning_it_on_again(monkeypatch):

@@ -272,12 +272,6 @@ EVENT_SORTED_IN_CODE = "sorted_in_code"
 STATE_LAST_SEEN = "user_last_seen"  # when the user last sent Hermes a message (the come-back note)
 STATE_LAST_DIGEST = "last_digest_text"  # the last daily digest, reused by the come-back note
 STATE_TRIAGE_MODEL = "triage_model"  # the model the last triage call ran on (`hermes awareness status`)
-# The model of the last triage call that returned verdicts (its ``updated_at`` says when): what really
-# sorted something, unlike a reservation, a failed call, or the configured model.
-STATE_SORTED_MODEL = "triage_sorted_model"
-# Why a row was sent to the digest WITHOUT a model verdict (triage failed, was over its limit, or did
-# not answer that item): such a row was never sorted by the model.
-_UNSORTED_HELD = ("triage_unavailable", "triage_limit", "unanswered")
 STATE_PEOPLE_BUILT = "people_built_at"  # the last full people rebuild (at most daily)
 STATE_PEOPLE_TRIED = "people_tried_at"  # the last rebuild attempt (a failed one retries after an hour)
 STATE_ACTIVITY = "activity_hours"  # when the user is active: counts per local hour (awareness.rhythm)
@@ -509,17 +503,6 @@ def latest_evidence() -> dict[str, dict]:
     for row in pushed:
         out[row["account"]]["pushed_at"] = row["at"]
     return dict(out)
-
-
-def count_model_verdicts_since(since_iso: str) -> int:
-    """Rows a triage call really gave a verdict since ``since_iso``: reservations, failed calls, items
-    the answer left out and rows held unsorted by the limit are not counted."""
-    marks = ",".join("?" for _ in _UNSORTED_HELD)
-    with _transaction() as conn:
-        return int(conn.execute(
-            f"SELECT COUNT(*) FROM awareness_changes WHERE triaged_at IS NOT NULL AND verdict IS NOT NULL "
-            f"AND julianday(triaged_at) >= julianday(?) AND (held IS NULL OR held NOT IN ({marks}))",
-            (since_iso, *_UNSORTED_HELD)).fetchone()[0])
 
 
 def count_changes_since(since_iso: str) -> dict[str, int]:

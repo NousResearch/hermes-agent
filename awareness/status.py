@@ -116,14 +116,18 @@ _COUNT = {
 }
 
 
-def _sorted_by_model(day: str) -> str:
-    """The model of the last triage call that returned verdicts, when that call was today."""
-    held = queue.read_state(queue.STATE_SORTED_MODEL)
-    if held is None or not held[0]:
-        return ""
-    from datetime import datetime
+# The backend's settled-triage event (``awareness.pipeline.EVENT_TRIAGE_DONE``, #165747): written once per
+# account after each triage call, ``items`` = the verdicts the model actually returned (a partial answer
+# only those, a failed call 0) and ``model`` = the model that answered. Durable and content-free: it
+# survives the queue rows being retired on unwatch. The panel reads only it, never a reservation.
+_TRIAGE_DONE = "triage_done"
 
-    return held[0] if datetime.fromisoformat(held[1]) >= datetime.fromisoformat(day) else ""
+
+def _sorted_by_model(today: list[dict]) -> tuple[int, str]:
+    """Today's verdicts the model really returned, and the model of the newest call that returned any."""
+    done = [e for e in today if e["kind"] == _TRIAGE_DONE]
+    answered = [e for e in done if int(e["items"]) > 0 and str(e.get("model") or "")]
+    return sum(int(e["items"]) for e in done), (str(answered[-1]["model"]) if answered else "")
 
 
 def _triage_model() -> str:
@@ -202,7 +206,7 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     day = local_day_start(now).isoformat()
     today = queue.events_since(day)
     wakes_today = len({e["ref"] for e in today if e["kind"] == "wake"})
-    by_model = queue.count_model_verdicts_since(day)
+    by_model, sorted_by = _sorted_by_model(today)
     accounts = tuple(sorted(rows.values(), key=lambda r: r.account))
     settings = awareness_settings()
     calls = set().union(*(r.triage_calls for r in accounts))
@@ -218,7 +222,7 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
         waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),
         in_digest=len(queue.list_in_states(queue.ChangeState.digest)),
         triage_model=_triage_model(),
-        triaged_by_model_today=by_model, sorted_by_model=_sorted_by_model(day) if by_model else "",
+        triaged_by_model_today=by_model, sorted_by_model=sorted_by,
         people=tuple(people_status()), quiet_hours=settings.quiet_label, quiet_start=f"{settings.quiet_start:%H:%M}",
         quiet_end=f"{settings.quiet_end:%H:%M}", quiet_source=settings.quiet_source.value,
         digest_at=settings.digest_label,

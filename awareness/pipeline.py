@@ -175,8 +175,6 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
             result = triage_batch(batch, now=now)
         if result.model:
             queue.write_state(queue.STATE_TRIAGE_MODEL, result.model)
-        if result.model and result.ok and any(index in result.verdicts for index in range(len(batch))):
-            queue.write_state(queue.STATE_SORTED_MODEL, result.model)  # it really sorted something
         changes = []
         for index, item in enumerate(batch):
             if result.ok and index in result.verdicts:

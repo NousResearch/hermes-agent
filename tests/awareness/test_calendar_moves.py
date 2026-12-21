@@ -14,7 +14,7 @@ import pytest
 
 from awareness import pull, push, queue
 from awareness.consent import WatchAccount, set_watching
-from awareness.queue import EVENT_STARTS_KEEP, event_starts_key, list_changes, read_state
+from awareness.queue import EVENT_STARTS_KEEP, delete_state, event_starts_key, list_changes, read_state
 from awareness.watch_jobs import ensure_watcher_job, start_watching, stop_watching
 from hermes_time import now as hermes_now
 from tests.awareness import test_push_events
@@ -29,7 +29,8 @@ class Cal:
     """The watched calendar: events by id, each edit a new ``updated`` revision on the calendar's own
     clock, which the ticks share. ``events.list`` honours its request the way Google does: ``updatedMin``
     (last modified at or after), ``timeMin`` (ends after), ``timeMax`` (starts before), ``showDeleted``,
-    ``orderBy=updated`` and ``maxResults`` pages, so only what the production request reaches is seen."""
+    ``singleEvents`` (a series as its occurrences, else as its own item plus its moved occurrences),
+    ``maxResults`` pages behind an opaque token; ``orderBy`` is ignored (no order is promised)."""
 
     def __init__(self) -> None:
         now = hermes_now().replace(microsecond=0)
@@ -37,58 +38,89 @@ class Cal:
         self.clock = now - timedelta(hours=3)
         self.base = (now + timedelta(hours=3)).replace(minute=0, second=0)
         self.events: dict[str, dict] = {}
+        self.series: dict[str, dict] = {}  # series id -> its own item; occurrences are in ``events``
         self.lists: list[dict] = []
         self.page_size = 0  # a page the server cuts shorter than maxResults
-        self.newest_first = False  # a server not honouring orderBy=updated
+        self.fail: set[str] = set()  # "window" / "moved_out" / "slice": that listing answers an error
+        self.stamp_frozen = ""  # every edit stamped with this one instant (a bulk import)
 
     def at(self, hours: float) -> str:
         return (self.base + timedelta(hours=hours)).isoformat()
 
     def stamp(self) -> str:
         self.clock += timedelta(seconds=1)
-        return self.clock.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        return self.stamp_frozen or self.clock.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
-    def tick_now(self):
+    def tick_now(self, micros: int = 0):
         self.clock = max(self.clock + timedelta(seconds=1), hermes_now().replace(microsecond=0))
-        return self.clock
+        return self.clock.replace(microsecond=micros)
 
-    def set(self, event_id: str, hours: float, status: str = "confirmed") -> dict:
+    def set(self, event_id: str, hours: float, status: str = "confirmed", **extra) -> dict:
         self.events[event_id] = {"id": event_id, "status": status, "summary": "1:1", "updated": self.stamp(),
                                  "start": {"dateTime": self.at(hours)},
-                                 "end": {"dateTime": self.at(hours + 0.5)}}
+                                 "end": {"dateTime": self.at(hours + 0.5)}, **extra}
         return dict(self.events[event_id])
+
+    def set_series(self, series_id: str, first: float, count: int = 3, every: float = 7 * 24) -> dict:
+        """A weekly series: its own item (first start, a recurrence) and its occurrences."""
+        updated = self.stamp()
+        for key in [k for k, e in self.events.items() if e.get("recurringEventId") == series_id]:
+            del self.events[key]
+        self.series[series_id] = {"id": series_id, "status": "confirmed", "summary": "Weekly", "updated": updated,
+                                  "recurrence": ["RRULE:FREQ=WEEKLY"], "start": {"dateTime": self.at(first)},
+                                  "end": {"dateTime": self.at(first + 0.5)},
+                                  "_last_end": self.at(first + every * (count - 1) + 0.5)}
+        for n in range(count):
+            at = first + every * n
+            self.events[f"{series_id}_{n}"] = {
+                "id": f"{series_id}_{n}", "status": "confirmed", "summary": "Weekly", "updated": updated,
+                "recurringEventId": series_id, "originalStartTime": {"dateTime": self.at(at)},
+                "start": {"dateTime": self.at(at)}, "end": {"dateTime": self.at(at + 0.5)}}
+        return dict(self.series[series_id])
 
     def _listed(self, args: dict) -> list[dict]:
         def when(value: str) -> datetime:
             return datetime.fromisoformat(value)
 
+        if args.get("singleEvents") is False:
+            pool = [*self.series.values(), *(e for e in self.events.values()
+                                            if e.get("recurringEventId") and e.get("_moved"))]
+            pool += [e for e in self.events.values() if not e.get("recurringEventId")]
+        else:
+            pool = list(self.events.values())
         found = []
-        for event in self.events.values():
+        for event in pool:
+            end = event.get("_last_end") or event["end"]["dateTime"]
             if args.get("updatedMin") and when(event["updated"]) < when(args["updatedMin"]):
                 continue
-            if args.get("timeMin") and when(event["end"]["dateTime"]) <= when(args["timeMin"]):
+            if args.get("timeMin") and when(end) <= when(args["timeMin"]):
                 continue
             if args.get("timeMax") and when(event["start"]["dateTime"]) >= when(args["timeMax"]):
                 continue
             if event["status"] == "cancelled" and not args.get("showDeleted"):
                 continue
-            found.append(event)
-        if args.get("orderBy") == "updated":
-            found.sort(key=lambda e: when(e["updated"]), reverse=self.newest_first)
-        return found
+            found.append({k: v for k, v in event.items() if not k.startswith("_")})
+        return sorted(found, key=lambda e: e["id"], reverse=True)  # no promised order
 
     def read(self, request, *, connect_mcp: bool = False) -> dict:
+        from tools.connectors.read_request import ConnectorReadError, Failure
+
         if request.tool == "GOOGLECALENDAR_EVENTS_LIST":
             args = dict(request.arguments)
             self.lists.append(args)
+            name = "moved_out" if args.get("singleEvents") is False else \
+                "window" if args.get("showDeleted") else "slice"
+            if name in self.fail:
+                raise ConnectorReadError(Failure.failed, f"the {name} listing answered 503")
             found, size = self._listed(args), int(args.get("maxResults") or 250)
             size = min(size, self.page_size) if self.page_size else size
-            offset = int(args.get("pageToken") or 0)
-            page = {"items": [dict(e) for e in found[offset:offset + size]]}
+            offset = int(str(args.get("pageToken") or "tok0")[3:])
+            page = {"items": found[offset:offset + size]}
             if offset + size < len(found):
-                page["nextPageToken"] = str(offset + size)
+                page["nextPageToken"] = f"tok{offset + size}"
             return {"response": {"data": page}}
-        return {"response": {"data": self.events[request.arguments["event_id"]]}}
+        event_id = request.arguments["event_id"]
+        return {"response": {"data": self.series.get(event_id) or self.events[event_id]}}
 
 
 @pytest.fixture
@@ -104,8 +136,8 @@ def cal(portal, monkeypatch):
 _CAL: list = []
 
 
-def _tick():
-    return pull.run_watch_tick(WatchAccount.parse("googlecalendar/cal@conn_2"), now=_CAL[-1].tick_now())
+def _tick(micros: int = 0):
+    return pull.run_watch_tick(WatchAccount.parse("googlecalendar/cal@conn_2"), now=_CAL[-1].tick_now(micros))
 
 
 def _push(portal, *payloads):
@@ -213,7 +245,7 @@ def test_a_cancelled_event_and_another_account_carry_no_move(cal, portal):
     cancelled = cal.set("e1", 0, status="cancelled")
     _tick()
     assert _moved()[f"e1:{cancelled['updated']}"] == ""
-    assert _stored()["e1"][1:] == [cancelled["updated"], True]  # kept as cancelled, at that revision
+    assert _stored()["e1"][1:3] == [cancelled["updated"], True]  # kept as cancelled, at that revision
     assert _stored("googlecalendar@conn_9") == {}
 
 
@@ -412,55 +444,166 @@ def test_distant_events_that_were_never_upcoming_stay_filtered(cal, portal, via)
     assert _stored()["far"][0] == cal.at(FAR + 48) and _stored()["new"][0] == cal.at(FAR)
 
 
-def test_the_poll_requests_stay_bounded_and_the_seed_reads_only_the_window(cal):
-    """The production requests: every tick's feed is the window (``timeMax`` = horizon, recurring
-    events expanded); a tick with a cursor adds one listing of events changed since it that now end
-    past the window, unexpanded (a series is one item) and oldest change first; the first tick has no
-    cursor, so it reads only the window."""
-    _tick()
+def _state(name: str) -> dict:
+    """A side listing's saved state (``moved_out`` / ``window_slice``)."""
+    row = read_state(f"{name}:{KEY}")
+    return json.loads(row[0]) if row else {}
+
+
+def test_the_poll_requests_are_bounded_and_share_one_whole_second_window(cal):
+    """The exact production requests. The first tick reads only the window (no ``updatedMin``: the
+    seed). Later ticks: the window feed (changed since the cursor, starting before the window's end,
+    occurrences expanded, cancellations shown); the listing past it (changed since its own cursor,
+    ending past the same window end, series unexpanded, no ``timeMax``); and the slice the window rolled
+    over since the last read (starting in it, expanded, no ``updatedMin``). One whole-second window end
+    for all three, though the tick's clock has microseconds."""
+    first = cal.tick_now(micros=0)
+    pull.run_watch_tick(WatchAccount.parse("googlecalendar/cal@conn_2"), now=first.replace(microsecond=654321))
     (seed,) = cal.lists
-    assert seed["timeMax"] and seed["singleEvents"] is True and "updatedMin" not in seed
+    horizon0 = (first + timedelta(days=14)).isoformat()
+    assert seed == {"calendarId": "primary", "timeMin": first.isoformat(), "timeMax": horizon0,
+                    "singleEvents": True, "showDeleted": True, "maxResults": 100}
     cal.lists.clear()
+    second = cal.tick_now(micros=0)
+    pull.run_watch_tick(WatchAccount.parse("googlecalendar/cal@conn_2"), now=second.replace(microsecond=999999))
+    window, beyond, rolled = cal.lists
+    horizon = (second + timedelta(days=14)).isoformat()
+    assert window == {"calendarId": "primary", "updatedMin": first.isoformat(), "timeMin": second.isoformat(),
+                      "timeMax": horizon, "singleEvents": True, "showDeleted": True, "maxResults": 100}
+    assert beyond == {"calendarId": "primary", "updatedMin": first.isoformat(), "timeMin": horizon,
+                      "singleEvents": False, "maxResults": 100}
+    assert rolled == {"calendarId": "primary", "timeMin": horizon0, "timeMax": horizon,
+                      "singleEvents": True, "maxResults": 100}
+
+
+def test_an_event_starting_exactly_at_the_window_end_is_judged_by_the_requested_end(cal):
+    """The window feed's ``timeMax`` excludes a start at the window's end and the listing past it
+    includes it: the filter judges by that same whole second (not the tick's clock with microseconds),
+    so a meeting moved to exactly that instant is still a move out of the window."""
+    cal.set("e1", 0)
     _tick()
-    window, beyond = cal.lists
-    assert window["updatedMin"] and window["timeMax"] == beyond["timeMin"] and window["singleEvents"] is True
-    assert beyond["updatedMin"] == window["updatedMin"] and "timeMax" not in beyond
-    assert beyond["singleEvents"] is False and beyond["orderBy"] == "updated"
+    now = cal.tick_now()
+    edge = cal.events["e1"] = dict(cal.events["e1"], updated=cal.stamp(),
+                                   start={"dateTime": (now + timedelta(days=14)).isoformat()},
+                                   end={"dateTime": (now + timedelta(days=14, hours=1)).isoformat()})
+    cal.clock = now - timedelta(seconds=1)  # the next tick runs at ``now`` (with microseconds)
+    pull.run_watch_tick(WatchAccount.parse("googlecalendar/cal@conn_2"), now=now.replace(microsecond=500000))
+    assert _moved() == {f"e1:{edge['updated']}": cal.at(0)}
 
 
-def test_moves_past_the_window_page_and_the_cursor_waits_for_what_was_not_read(cal, monkeypatch):
-    """More moved-out changes than one tick's pages: the cursor moves only to the last change read in
-    full, the next tick continues from there, and each move is queued once. Distant events never
-    upcoming count as filtered, a postponed upcoming meeting does not."""
-    for i in range(6):
+@pytest.mark.parametrize("trouble", ["equal stamps", "no order"])
+def test_the_listing_past_the_window_resumes_by_page_and_never_skips_or_stalls(cal, monkeypatch, trouble):
+    """More moves past the window than one tick reads, all stamped the same instant (a bulk import) or
+    listed in no particular order: the listing continues from its own saved page with its query
+    frozen, and only its finished read moves its cursor. Each move is queued once, with where it was."""
+    for i in range(7):
         cal.set(f"e{i}", i)
     _tick()
-    first = _tick()
-    assert first.filtered == 0 and first.queued == 0
-    revisions = [cal.set(f"e{i}", FAR + i) for i in range(6)]  # one second apart, oldest first
+    _tick()
+    if trouble == "equal stamps":
+        cal.stamp_frozen = cal.stamp()
+    revisions = [cal.set(f"e{i}", FAR + i) for i in range(7)]
     monkeypatch.setattr(pull, "_MAX_PAGES", 1)
-    cal.page_size = 4  # Google may return fewer than maxResults per page
-    partial = _tick()
-    assert partial.queued == 4 and partial.filtered == 0
-    assert partial.cursor < revisions[4]["updated"].replace(".000Z", "+00:00")
-    rest = _tick()
-    assert rest.queued == 2
+    cal.page_size = 3
+    ticks = [_tick() for _ in range(3)]
+    assert [t.queued for t in ticks] == [3, 3, 1]
+    moved_lists = [args for args in cal.lists if args.get("singleEvents") is False][-3:]
+    assert [a.get("pageToken") for a in moved_lists] == [None, "tok3", "tok6"]
+    assert len({(a["updatedMin"], a["timeMin"]) for a in moved_lists}) == 1  # one frozen query
     assert _moved() == {f"e{i}:{r['updated']}": cal.at(i) for i, r in enumerate(revisions)}
-    cal.set("never", FAR)
-    assert _tick().filtered == 1 and not any(key.startswith("never:") for key in _moved())
+    assert "values" not in _state("moved_out")  # finished: its cursor moved to its query's start
+    started = datetime.fromisoformat(moved_lists[0]["timeMin"]) - timedelta(days=14)
+    assert _state("moved_out")["cursor"] == started.isoformat()
 
 
-def test_an_unfinished_moved_out_listing_out_of_order_keeps_the_cursor(cal, monkeypatch):
-    """A listing cut short whose stamps did not come oldest first may have older changes still unread:
-    the cursor stays where it was, so the next tick reads them; nothing is skipped."""
-    for i in range(3):
-        cal.set(f"e{i}", i)
+def test_a_failed_listing_past_the_window_never_blocks_the_windows_changes(cal, monkeypatch):
+    """The listing past the window fails: the window's own changes are still queued and its cursor moves;
+    a fresh listing is asked again next tick and a resumed one starts its frozen query over."""
+    cal.set("e1", 0)
+    cal.set("e2", 1)
     _tick()
-    before = _tick().cursor
-    revisions = [cal.set(f"e{i}", FAR + i) for i in range(3)]
+    _tick()
+    cal.fail = {"moved_out"}
+    moved, near = cal.set("e1", FAR), cal.set("e2", 2)
+    result = _tick()
+    assert result.queued == 1 and _moved() == {f"e2:{near['updated']}": cal.at(1)}
+    cal.fail = set()
+    _tick()
+    assert _moved()[f"e1:{moved['updated']}"] == cal.at(0)
     monkeypatch.setattr(pull, "_MAX_PAGES", 1)
-    cal.page_size, cal.newest_first = 2, True
-    assert _tick().cursor == before
-    cal.page_size = 0
+    cal.page_size = 1
+    cal.set("e3", FAR + 3)  # never upcoming: filtered
+    moved_e2 = cal.set("e2", FAR + 2)
     _tick()
-    assert _moved() == {f"e{i}:{r['updated']}": cal.at(i) for i, r in enumerate(revisions)}
+    frozen = _state("moved_out")
+    assert frozen.get("page") == "tok1"
+    cal.fail = {"moved_out"}
+    _tick()
+    assert _state("moved_out")["values"] == frozen["values"] and not _state("moved_out").get("page")
+    cal.fail, cal.page_size = set(), 0
+    _tick()
+    assert _moved()[f"e2:{moved_e2['updated']}"] == cal.at(2)
+
+
+def test_a_whole_series_moved_past_the_window_is_one_move_from_its_first_upcoming_occurrence(cal):
+    """A weekly meeting whose saved occurrences were upcoming is moved past the window as a whole: one
+    row for the series, saying where its first upcoming occurrence was (matched by the occurrences' own
+    ``recurringEventId``); none per occurrence. A series with no saved upcoming occurrence (unrelated,
+    or a split's new series under its own id) is not linked to anything and stays filtered."""
+    cal.set_series("weekly", 1)
+    cal.set_series("other", FAR + 24)  # never in the window
+    _tick()
+    assert {k for k, v in _stored().items() if v[3] == "weekly"} == {"weekly_0", "weekly_1"}
+    moved = cal.set_series("weekly", FAR)
+    cal.set_series("other", FAR + 48)
+    split = cal.set_series("weekly-split", FAR + 1)  # a "this and following" split: a new series id
+    result = _tick()
+    assert _moved() == {f"weekly:{moved['updated']}": cal.at(1)}
+    assert result.queued == 1 and result.filtered == 2
+    assert not any(v[3] == "weekly" and v[0] in (cal.at(1), cal.at(1 + 7 * 24)) for v in _stored().values())
+    assert f"weekly-split:{split['updated']}" not in _moved()
+    again = _tick()
+    assert again.queued == 0 and len(_moved()) == 1  # the same move is never told twice
+
+
+def test_an_unedited_event_the_window_rolls_over_is_noted_so_its_later_move_says_where_it_was(cal):
+    """An event 20 days out, never edited: the seed does not read it and no ``updatedMin`` feed ever
+    lists it. When the rolling window reaches it, the slice notes it (no row, nothing told), so its
+    later postponement past the window is queued saying where it was."""
+    cal.set("far", FAR)
+    _tick()
+    assert "far" not in _stored()
+    cal.clock += timedelta(days=7)  # the window now reaches it
+    result = _tick()
+    assert _stored()["far"][0] == cal.at(FAR) and result.queued == 0 and _moved() == {}
+    moved = cal.set("far", FAR + 21 * 24)
+    _tick()
+    assert _moved() == {f"far:{moved['updated']}": cal.at(FAR)}
+
+
+def test_a_moved_occurrence_never_seen_says_where_its_series_had_it(cal):
+    """An occurrence Hermes never saw (its start was not kept) moved past the window: where it was is its
+    own ``originalStartTime``, the series' record of it, so the move is still queued, saying so."""
+    cal.set_series("weekly", 1)
+    _tick()
+    delete_state(event_starts_key(KEY))  # its saved start lost
+    occurrence = cal.events["weekly_1"] = dict(cal.events["weekly_1"], updated=cal.stamp(), _moved=True,
+                                               start={"dateTime": cal.at(FAR)}, end={"dateTime": cal.at(FAR + 1)})
+    _tick()
+    assert _moved() == {f"weekly_1:{occurrence['updated']}": cal.at(1 + 7 * 24)}
+
+
+def test_a_stale_revision_the_commit_drops_counts_as_filtered(cal, portal, monkeypatch):
+    cal.set("e1", 0)
+    _tick()
+    b = cal.set("e1", 1)
+    c = dict(cal.events["e1"], updated=cal.stamp(), start={"dateTime": cal.at(2)})
+    real = pull.commit_tick
+
+    def push_first(*args, **kwargs):
+        assert _push(portal, c) == 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pull, "commit_tick", push_first)
+    result = _tick()  # lists B, which the push's C made stale
+    assert f"e1:{b['updated']}" not in _rows("e1") and result.queued == 0 and result.filtered == 1

@@ -25,16 +25,6 @@ logger = logging.getLogger(__name__)
 # Matches the hygiene inline wait's short poll: a /stop is never stuck behind a long sleep.
 _POLL_SECONDS = 0.25
 _DECISION_TIMEOUT_SECONDS = 1.0
-# ``_HygieneSettings.max_turn_hold_seconds`` default, for runners without the hygiene mixin.
-DEFAULT_HOLD_SECONDS = 10.0
-
-
-def _default_hold_budget(runner: Any) -> float:
-    """The hold limit used until the configured budget read returns."""
-    defaults = getattr(runner, "_hygiene_default_settings", None)
-    if not callable(defaults):
-        return DEFAULT_HOLD_SECONDS
-    return defaults().max_turn_hold_seconds
 
 
 async def compression_active_for_decision(runner: Any, session_key: str) -> bool:
@@ -54,7 +44,6 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     """Wait while another compression holds this session's lock; False when /stop or /new
     displaced the turn during the wait (the caller drops it), True to start the turn."""
     started = time.monotonic()
-    fallback = _default_hold_budget(runner)
     held = False
 
     async def wait_until_clear():
@@ -67,16 +56,16 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
             if not runner._is_session_run_current(session_key, run_generation):
                 return
 
-    # Poll the lock independently: a clear result needs no settings, and a known
-    # lock must not expire on a guessed deadline while settings are still loading.
+    # Poll the lock independently: a clear result needs no settings, and a held
+    # or unanswered lock must not expire on a guessed deadline while settings are still loading.
     probe = asyncio.create_task(wait_until_clear())
     settings = asyncio.create_task(read_hold_budget(runner))
-    timeout = min(_POLL_SECONDS, max(fallback, 0.0))
+    timeout = _POLL_SECONDS
     try:
         while True:
             pending = {probe} if settings.done() else {probe, settings}
             await asyncio.wait(pending, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
-            budget = settings.result() if settings.done() else None
+            limit = settings.result() if settings.done() else None
             if not runner._is_session_run_current(session_key, run_generation):
                 logger.info("Held turn displaced during compression (session=%s)", hash_for_log(session_key))
                 return False
@@ -86,7 +75,6 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
                     logger.info("Compression finished after %.1fs (session=%s)", time.monotonic() - started,
                                 hash_for_log(session_key))
                 break
-            limit = budget if budget is not None else (None if held else fallback)
             timeout = _POLL_SECONDS
             if limit is not None:
                 remaining = limit - (time.monotonic() - started)

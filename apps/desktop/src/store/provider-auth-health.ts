@@ -19,10 +19,7 @@ import {
 } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { activeGateway, gatewayRouteState, requestGatewayForAgent } from '@/store/gateway'
-import { dispatchNativeNotification } from '@/store/native-notifications'
 import { dismissNotification, notify } from '@/store/notifications'
-import { startManualProviderOAuth } from '@/store/onboarding'
 
 export const $providerAuthHealth = atom<ProviderAuthHealthState>(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
 
@@ -47,7 +44,9 @@ function toastId(provider: string, profile?: null | string, connectionId?: null 
   return scope ? `provider-auth:${scope}:${provider}` : `provider-auth:${provider}`
 }
 
-function resolveGatewayFor(connectionId?: null | string, profile?: null | string) {
+async function resolveGatewayFor(connectionId?: null | string, profile?: null | string) {
+  const { activeGateway, gatewayRouteState } = await import('@/store/gateway')
+
   if (connectionId?.trim()) {
     return gatewayRouteState(connectionId, profile?.trim() || 'default').gateway
   }
@@ -85,7 +84,9 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
         programmaticWithdrawals.add(id)
         queueMicrotask(() => programmaticWithdrawals.delete(id))
         const targetScope = connectionId ? { connectionId, profile: profile ?? 'default' } : profile
-        void startManualProviderOAuth(entry.provider, targetScope)
+        void import('@/store/onboarding').then(({ startManualProviderOAuth }) =>
+          startManualProviderOAuth(entry.provider, targetScope)
+        )
       }
     },
     id,
@@ -152,10 +153,12 @@ export function handleProviderAuthChanged(payload: unknown, connectionId?: null 
     showStaleNotification(record, refreshingKeys.has(entryKey))
 
     if (!wasAlreadyStale && record.reason !== 'probe_unreachable') {
-      dispatchNativeNotification({
-        body: record.detail?.trim() || `${record.provider_label || record.provider} OAuth expired. Click to sign in.`,
-        kind: 'credits',
-        title: `${record.provider_label || record.provider} sign-in expired`
+      void import('@/store/native-notifications').then(({ dispatchNativeNotification }) => {
+        dispatchNativeNotification({
+          body: record.detail?.trim() || `${record.provider_label || record.provider} OAuth expired. Click to sign in.`,
+          kind: 'credits',
+          title: `${record.provider_label || record.provider} sign-in expired`
+        })
       })
     }
   } else if (record.status === 'healthy' || record.status === 'absent') {
@@ -176,6 +179,7 @@ export async function refreshProviderAuth(
   }
 
   const hasConnection = Boolean(connectionId?.trim())
+  const { activeGateway, requestGatewayForAgent } = await import('@/store/gateway')
   const gw = hasConnection ? null : activeGateway()
 
   if (!hasConnection && !gw) {
@@ -243,7 +247,7 @@ export async function refreshProviderAuth(
 
 /** Hydrate stale provider health on gateway connect / reconnect. */
 export async function hydrateProviderAuthHealth(profile?: string, connectionId?: null | string): Promise<void> {
-  const gw = resolveGatewayFor(connectionId, profile)
+  const gw = await resolveGatewayFor(connectionId, profile)
 
   if (!gw) {
     return

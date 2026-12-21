@@ -31,8 +31,8 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("declined", "error", "event", "events", "locked", "method", "params", "qids", "recipients", "replay",
-                 "result", "session_id", "target", "value")
+    __slots__ = ("declined", "ended", "error", "event", "events", "locked", "method", "params", "qids", "recipients",
+                 "replay", "result", "session_id", "target", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
         self.event = threading.Event()
@@ -59,6 +59,8 @@ class _Pending:
         # received it, so it is no recipient.
         self.recipients = frozenset()
         self.declined = set()
+        # How the wait ended (:func:`ask_viewer_outcome`): answered, timeout, interrupted, declined, withdrawn.
+        self.ended = ""
 
 
 _lock = threading.Lock()
@@ -163,6 +165,18 @@ def ask_viewer(events, session_id, method, params, *, cancelled=lambda: False, t
     return pending.value if pending is not None else ""
 
 
+def ask_viewer_outcome(events, session_id, method, params, *, cancelled=lambda: False,
+                       timeout=REQUEST_TIMEOUT_S) -> tuple[str, str]:
+    """:func:`ask_viewer` that also says how the wait ended: ``(value, ended)``. ``ended`` is ``answered``
+    (``value`` "" = the viewer skipped), ``timeout``, ``interrupted`` (``cancelled()`` turned true),
+    ``declined`` (every viewer it went to declined or disconnected), ``withdrawn`` (:func:`withdraw`) or
+    ``no_viewer`` (nobody attached: the request was never sent)."""
+    pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout)
+    if pending is None:
+        return "", "no_viewer"
+    return pending.value, pending.ended or "answered"
+
+
 def ask_viewer_result(events, session_id, method, params, *, cancelled=lambda: False, timeout=REQUEST_TIMEOUT_S,
                       qids=None, replay=True):
     """The same round trip for a structured answer (``clarify``: ``ClarifyResult``): the viewer's
@@ -213,6 +227,7 @@ def withdraw(events, session_id, method) -> int:
         settled = [_open.pop(rid) for rid, p in list(_open.items())
                    if p.session_id == session_id and p.events is events and p.method == method]
     for pending in settled:
+        pending.ended = "withdrawn"
         pending.event.set()
     return len(settled)
 
@@ -262,21 +277,23 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
     waited = 0.0
     reason = "timeout"
+    ended = "timeout"
     while not pending.event.wait(_POLL_S):
         waited += _POLL_S
         if cancelled():
-            reason = "interrupted"
+            reason = ended = "interrupted"
             break
         if timeout is not None and waited >= timeout:
+            ended = "timeout"
             break
         if target is not None and getattr(target, "closed", False):
-            reason = "interrupted"  # its one answerer is gone: nothing can settle it now
+            reason = ended = "interrupted"  # its one answerer is gone: nothing can settle it now
             break
         if target is None and pending.recipients:
             with _lock:
                 gone = _all_declined(pending)
             if gone:
-                reason = "interrupted"  # every recipient declined or disconnected: none is left to answer
+                reason, ended = "interrupted", "declined"  # every recipient declined or disconnected
                 break
     with _lock:
         still_open = _open.pop(request_id, None) is pending
@@ -292,7 +309,10 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
             events.publish(session_id, {"id": request_id, "method": method, "reason": reason},
                            event_type="request.cancel")
         session_prompt_hooks.request_settled(hooked, reason)
-        return pending if pending.qids is not None else None
+        # A sudo/secret wait that ended unanswered reads value "" and result None, the same as before.
+        pending.ended = ended
+        return pending
+    pending.ended = pending.ended or "answered"
     # Settled by a viewer (a response frame or the last ``clarify.lock``): every OTHER viewer still
     # shows the card, and a classic CLI is parked inside its modal callback. Withdraw it everywhere
     # with ``reason: resolved`` (``RequestCancelReason``) so each renderer closes the matching card and

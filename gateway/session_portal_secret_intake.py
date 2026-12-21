@@ -42,7 +42,8 @@ surface no unparsed ``create_intent`` result reaches the model unless it is a pl
 or token: any other unparsed result is withheld instead.
 
 The wait is bounded (180 s, Portal's link lifetime), beats the inactivity watchdog every second, and
-ends on ``/stop``. Values are never logged, returned or kept; the token stays inside the link object and
+ends on ``/stop``, when the tool call's own deadline expires, or when the turn's scope ends: the prompt
+is withdrawn and an answer arriving after that is never posted to Portal. Values are never logged, returned or kept; the token stays inside the link object and
 :func:`redact_intake_url` strips ``#intake=`` from anything shown or logged.
 """
 from __future__ import annotations
@@ -81,7 +82,7 @@ _RESIDUAL_TOKEN_RE = re.compile(r"intake(?:=|%3D|\\u003d)", re.IGNORECASE)
 _INTAKE_PATH_RE = re.compile(r"^/secrets/intake/([^/]+)$")
 _TEXT_LIMIT = 200  # Portal caps purpose / hint at 200
 _TOKEN_HEADER = "X-Secret-Intake-Token"
-_UNDELIVERED = frozenset({"send_failed", "not_sent"})  # the surface never showed the request
+_UNDELIVERED = frozenset({"send_failed", "not_sent", "not_shown"})  # the surface never showed the request
 
 
 class PortalIntakeError(ValueError):
@@ -554,9 +555,11 @@ def _adapter_surface(turn, agent, open_waiters, scope_state) -> Optional[IntakeS
             waiter.close()
             return {"status": "failed", "error": "send_failed"}
         poll = (lambda: poll_portal_status(request)) if request.link.surface in _POLLED_SURFACES else None
+        from tools.context import is_interrupted
+        # /stop, or this call's own deadline expiring (the executor raises the worker thread's interrupt bit).
+        stopped = lambda: bool(getattr(agent, "_interrupt_requested", False)) or is_interrupted()
         with human_wait_window(ctx.session_key or None):
-            outcome = waiter.wait(INTAKE_TIMEOUT_S, lambda: bool(getattr(agent, "_interrupt_requested", False)),
-                                  activity_heartbeat("waiting for a secret"), poll=poll)
+            outcome = waiter.wait(INTAKE_TIMEOUT_S, stopped, activity_heartbeat("waiting for a secret"), poll=poll)
         _settle_on_surface(turn, live, request, outcome)
         return outcome
 
@@ -573,9 +576,16 @@ def portal_secret_intake_scope(turn, agent):
 
     open_waiters: list[IntakeWaiter] = []
     scope_state = {"lock": threading.Lock(), "open": True}
+
+    def track(waiter: IntakeWaiter) -> bool:
+        with scope_state["lock"]:
+            if scope_state["open"]:
+                open_waiters.append(waiter)
+            return scope_state["open"]
+
     if local_viewer_turn(turn):
         from gateway.session_secret_prompt import portal_intake_surface
-        surface = portal_intake_surface(turn, agent)
+        surface = portal_intake_surface(turn, agent, track)
     else:
         surface = _adapter_surface(turn, agent, open_waiters, scope_state)
     if surface is None:
@@ -664,7 +674,8 @@ def deliver_portal_secret_intake(intent: Any, *, env_name: str = "", purpose: st
         {"intent_id", "env_name", "surface", "delivered", "status", "stored", "stored_version"[, "error"]}
 
     ``status``: stored | failed | expired | revoked | already_used | timed_out | cancelled | skipped |
-    surface_mismatch | no_private_surface | invalid_intent | untrusted_origin. Only links whose origin
+    no_viewer | surface_mismatch | no_private_surface | invalid_intent | untrusted_origin. ``delivered`` is
+    False when the surface never showed the request (no viewer attached, or every viewer declined it). Only links whose origin
     matches :func:`trusted_portal_origins` are ever delivered."""
     found = _find_intent(intent)
     surface = _BOUND.get()
@@ -714,6 +725,8 @@ _MESSAGES = {
     "timed_out": "The person did not enter the secret before the link expired. Create a new intent to ask again.",
     "cancelled": "The request was cancelled before the secret was entered.",
     "skipped": "The person did not enter the secret. Ask whether they still want to; create a new intent if so.",
+    "no_viewer": "Nobody has this session open to enter the secret privately, so nothing was asked. Create a new "
+                 "intent once the person is here.",
     "surface_mismatch": "This chat cannot open that link. Call create_intent again with surface='{expected}'.",
     "untrusted_origin": "The link does not point at your Portal, so it was withheld and nothing was sent.",
     "invalid_intent": "Hermes could not read the intake link, so it was withheld and nothing was sent.",

@@ -1095,7 +1095,10 @@ can write one value into the team's Secrets Plane. On a turn whose surface can r
 hooks and the logs: `model_tools.handle_function_call` fills `surface` (and Telegram's `surface_subject`)
 before the tool runs and replaces its result with metadata only (intent id, env name, status, stored
 version). `portal_secret_intake_scope` binds the surface per turn; the wait is 180 s, beats the inactivity
-watchdog every second and ends on `/stop`.
+watchdog every second and ends on `/stop`, when the tool call's own deadline expires, or when the turn ends:
+the prompt is withdrawn and an answer sent after that is never posted to Portal. The outcome tells an explicit
+skip (`skipped`), a timeout (`timed_out`), `/stop` (`cancelled`) and nobody viewing the session (`no_viewer`,
+with `delivered: false`) apart.
 
 Only a link on a trusted origin is delivered or posted to: the configured Nous Portal
 (`HERMES_PORTAL_BASE_URL` / `NOUS_PORTAL_BASE_URL`, the signed-in account's Portal, else

@@ -62,25 +62,50 @@ def secret_prompt_scope(turn, agent):
         yield
 
 
-def portal_intake_surface(turn, agent):
+# How the viewer's wait ended (``ask_viewer_outcome``) -> the intake outcome when no value came back.
+_UNANSWERED = {
+    "timeout": {"status": "timed_out"},
+    "no_viewer": {"status": "no_viewer", "error": "not_sent"},
+    "declined": {"status": "no_viewer", "error": "not_shown"},
+}
+
+
+def portal_intake_surface(turn, agent, track):
     """A local viewer's Portal intake surface: the masked ``secret`` request in ``portal_intake`` mode,
-    its answer posted to Portal (never to the local ``.env``)."""
-    from gateway.session_portal_secret_intake import INTAKE_TIMEOUT_S, IntakeSurface
+    its answer posted to Portal (never to the local ``.env``).
+
+    ``track(waiter)`` registers the wait with the turn's intake scope (False once it has ended); the
+    scope's end cancels it. The prompt is withdrawn, and an answer already received is dropped unsent,
+    as soon as the wait is cancelled, ``/stop`` lands, or the tool call's own deadline expired (the
+    executor raises the worker thread's interrupt bit) — even while the turn itself keeps running."""
+    from gateway.session_portal_secret_intake import INTAKE_TIMEOUT_S, IntakeSurface, IntakeWaiter
+    from gateway.session_server_requests import ask_viewer_outcome
+    from tools.context import is_interrupted
     authority, session_id, _generation = turn._approval_owner
 
     def deliver(request) -> dict:
+        waiter = IntakeWaiter()
+        if not track(waiter):
+            return {"status": "cancelled", "error": "not_sent"}
+        stopped = lambda: bool(getattr(agent, "_interrupt_requested", False))
+        abandoned = lambda: stopped() or waiter.settled or is_interrupted()
         prompt = request.purpose or f"Enter {request.env_name or 'the secret'}"
         if request.hint:
             prompt = f"{prompt}\n{request.hint}"
         params = {"env_var": request.env_name, "prompt": prompt, "delivery": "portal_intake",
                   "target_label": f"Portal Secrets Plane ({request.portal_host})"}
-        value = _ask_secret(authority, session_id, agent, params, INTAKE_TIMEOUT_S)
-        if not value:
-            # "" is a skip, a timeout or an interrupt alike: the viewer entered nothing.
-            return {"status": "cancelled" if getattr(agent, "_interrupt_requested", False) else "skipped"}
+        live = authority.sessions.get(session_id)
+        value, ended = ("", "no_viewer") if live is None else ask_viewer_outcome(
+            live.event_stream, session_id, "secret", params, timeout=INTAKE_TIMEOUT_S, cancelled=abandoned)
         try:
-            return request.submit(value)
+            if abandoned():
+                # /stop, the turn's end, or this call's deadline: an answer that raced it is never sent.
+                return {"status": "cancelled"} if stopped() else {"status": "cancelled", "error": "withdrawn"}
+            if value:
+                return request.submit(value)
+            return dict(_UNANSWERED.get(ended, {"status": "skipped"}))  # answered with nothing: a skip
         finally:
             value = ""
+            waiter.close()
 
     return IntakeSurface(name="local", portal_surface="browser", deliver=deliver)

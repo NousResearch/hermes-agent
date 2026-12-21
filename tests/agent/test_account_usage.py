@@ -537,3 +537,154 @@ def test_anthropic_usage_never_disables_a_credential_it_cannot_refresh(tmp_path,
     assert seen == ["sk-ant-oat01-stale", "sk-ant-oat01-explicit"]
     assert posts == []
     assert _stored_anthropic_entry(auth_path) == before
+
+
+_CODEX_USAGE_BASE_URL = "https://chatgpt.com/backend-api/codex"
+
+
+def _write_codex_store(home, *, singleton, rows=(), suppressed=()):
+    home.mkdir(parents=True, exist_ok=True)
+    store = {
+        "version": 1,
+        "providers": {"openai-codex": {
+            "tokens": dict(singleton), "last_refresh": "2026-12-18T00:00:00Z", "auth_mode": "chatgpt"}},
+        "credential_pool": {"openai-codex": [dict(row) if isinstance(row, dict) else row for row in rows]},
+    }
+    if suppressed:
+        store["suppressed_sources"] = {"openai-codex": list(suppressed)}
+    (home / "auth.json").write_text(json.dumps(store), encoding="utf-8")
+
+
+def _codex_singleton(token, *, account_id="acct-singleton"):
+    return {"access_token": token, "refresh_token": f"{token}-rt", "account_id": account_id}
+
+
+def _codex_pool_row(row_id, token, *, priority, source="manual:device_code", request_count=0):
+    return {
+        "id": row_id, "label": row_id, "auth_type": "oauth", "priority": priority,
+        "source": source, "access_token": token, "refresh_token": f"{token}-rt",
+        "last_refresh": "2026-12-18T00:00:00Z", "request_count": request_count,
+    }
+
+
+@pytest.fixture
+def codex_home(tmp_path, monkeypatch):
+    home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    return home
+
+
+def test_codex_usage_falls_back_to_the_singleton_when_the_pool_store_is_malformed(
+        codex_home, monkeypatch, codex_usage_payload):
+    """A malformed legacy pool row must not block the healthy singleton's usage fetch."""
+    _write_codex_store(codex_home, singleton=_codex_singleton("singleton-token"), rows=["legacy-row"])
+    calls = []
+    monkeypatch.setattr(account_usage.httpx, "Client", lambda timeout: _FakeClient(calls, codex_usage_payload))
+
+    snapshot = account_usage.fetch_account_usage("openai-codex")
+
+    assert snapshot is not None
+    assert calls[0]["url"] == "https://chatgpt.com/backend-api/wham/usage"
+    assert calls[0]["headers"]["Authorization"] == "Bearer singleton-token"
+    assert calls[0]["headers"]["ChatGPT-Account-ID"] == "acct-singleton"
+
+
+def test_codex_usage_follows_the_pool_strategy_the_runtime_uses(codex_home):
+    """least_used: usage reads the count-2 row the runtime picks, not the first row in store order."""
+    _write_codex_store(
+        codex_home,
+        singleton=_codex_singleton("singleton-token"),
+        rows=[
+            _codex_pool_row("least-a", "least-a-token", priority=0, request_count=10),
+            _codex_pool_row("least-b", "least-b-token", priority=1, request_count=2),
+        ],
+        suppressed=("device_code",),
+    )
+    (codex_home / "config.yaml").write_text(
+        "credential_pool_strategies:\n  openai-codex: least_used\n", encoding="utf-8")
+
+    from agent.credential_pool import load_pool
+    from hermes_cli.runtime_provider import choose_pool_key
+
+    runtime_pick = choose_pool_key(load_pool("openai-codex"), "openai-codex", mode="choose")
+    assert runtime_pick is not None and runtime_pick.entry.id == "least-b"
+
+    token, base_url, account_id = account_usage._resolve_codex_usage_credentials(None, None)
+
+    assert (token, base_url, account_id) == ("least-b-token", _CODEX_USAGE_BASE_URL, None)
+    rows = json.loads((codex_home / "auth.json").read_text(encoding="utf-8"))["credential_pool"]["openai-codex"]
+    assert {row["id"]: row["request_count"] for row in rows} == {"least-a": 10, "least-b": 2}
+
+
+def test_codex_usage_reads_the_active_pool_entry_not_the_legacy_singleton(codex_home):
+    """Regression for #171649: /usage reset and `hermes usage` target the pool account /usage shows."""
+    _write_codex_store(
+        codex_home,
+        singleton=_codex_singleton("singleton-token"),
+        rows=[
+            _codex_pool_row("pool-a", "pool-a-token", priority=0),
+            _codex_pool_row("seeded", "singleton-token", priority=1, source="device_code"),
+        ],
+    )
+
+    token, base_url, account_id = account_usage._resolve_codex_usage_credentials(None, None)
+
+    assert (token, base_url, account_id) == ("pool-a-token", _CODEX_USAGE_BASE_URL, None)
+
+
+def test_codex_usage_forced_refresh_renews_the_active_pool_entry(codex_home, monkeypatch):
+    """A 401 retry refreshes the pool row usage selects, never a lower-priority singleton."""
+    _write_codex_store(
+        codex_home,
+        singleton=_codex_singleton("singleton-token"),
+        rows=[
+            _codex_pool_row("busy", "busy-token", priority=0, request_count=10),
+            _codex_pool_row("idle", "idle-token", priority=1, request_count=2),
+        ],
+        suppressed=("device_code",),
+    )
+    (codex_home / "config.yaml").write_text(
+        "credential_pool_strategies:\n  openai-codex: least_used\n", encoding="utf-8")
+    import hermes_cli.auth as auth_mod
+
+    refreshed = []
+
+    def fake_refresh(access_token, refresh_token):
+        refreshed.append((access_token, refresh_token))
+        return {"access_token": "idle-token-fresh", "refresh_token": "idle-rt-fresh",
+                "last_refresh": "2026-12-18T01:00:00Z"}
+
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", fake_refresh)
+
+    token, base_url, account_id = account_usage._resolve_codex_usage_credentials(None, None, force_refresh=True)
+
+    assert (token, base_url, account_id) == ("idle-token-fresh", _CODEX_USAGE_BASE_URL, None)
+    assert refreshed == [("idle-token", "idle-token-rt")]
+    store = json.loads((codex_home / "auth.json").read_text(encoding="utf-8"))
+    rows = {row["id"]: row for row in store["credential_pool"]["openai-codex"]}
+    assert (rows["idle"]["access_token"], rows["idle"]["refresh_token"]) == ("idle-token-fresh", "idle-rt-fresh")
+    assert rows["busy"]["access_token"] == "busy-token"
+    assert store["providers"]["openai-codex"]["tokens"]["access_token"] == "singleton-token"
+
+
+def test_codex_usage_keeps_the_singleton_account_id_when_the_pool_holds_the_same_login(codex_home, monkeypatch):
+    """A pool seeded from the singleton is not a different account: keep the singleton path and its header."""
+    _write_codex_store(codex_home, singleton=_codex_singleton("singleton-token"))
+    calls = []
+
+    def fake_get_json(url, headers, *, timeout):
+        calls.append({"url": url, "headers": headers})
+        return {"plan_type": "plus", "rate_limit": {
+            "primary_window": {"used_percent": 10}, "secondary_window": {"used_percent": 2}},
+            "credits": {"has_credits": False}}
+
+    monkeypatch.setattr(account_usage, "_get_json", fake_get_json)
+
+    snapshot = account_usage.fetch_account_usage("openai-codex")
+
+    assert snapshot is not None
+    assert calls[0]["headers"]["Authorization"] == "Bearer singleton-token"
+    assert calls[0]["headers"]["ChatGPT-Account-ID"] == "acct-singleton"
+    store = json.loads((codex_home / "auth.json").read_text(encoding="utf-8"))
+    seeded = next(row for row in store["credential_pool"]["openai-codex"] if row["source"] == "device_code")
+    assert seeded["access_token"] == "singleton-token"

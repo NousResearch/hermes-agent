@@ -363,8 +363,10 @@ class UsageCredentialUnavailable(RuntimeError):
 def _resolve_codex_usage_credentials(
     base_url: Optional[str], api_key: Optional[str], *, force_refresh: bool = False,
 ) -> tuple[str, str, Optional[str]]:
-    """Codex quota credentials: explicit live-agent creds → native runtime resolver (itself pool-aware) → direct
-    pool select. Native OAuth stores device-code logins in the pool, so the singleton store alone is not enough."""
+    """Codex quota credentials: explicit live-agent creds → the active pool entry → native runtime
+    resolver (itself pool-aware) → direct pool select. The chat path picks a pool entry before the
+    singleton store, so /usage and /usage reset must read the same account the session runs on.
+    Native OAuth stores device-code logins in the pool, so the singleton store alone is not enough."""
     explicit_key = str(api_key or "").strip()
     if explicit_key and not force_refresh:
         return explicit_key, str(base_url or "").strip(), None
@@ -381,9 +383,40 @@ def _resolve_codex_usage_credentials(
             if entry is None:
                 raise RuntimeError("Could not refresh the Codex credential this session runs on")
             return entry.runtime_api_key, _codex_pool_route_base_url(entry.runtime_base_url or base_url), None
-    # Only AuthError is caught so tier 3 can run: a broad except would mask a transient refresh/network failure
+    # The singleton credential the runtime resolver below would read. Best effort: a partial
+    # singleton store must not sink a usable pool credential.
+    singleton_key = ""
+    account_id: Optional[str] = None
+    pool = None
+    try:
+        tokens = _read_codex_tokens().get("tokens") or {}
+    except AuthError:
+        # The store is partial: keep the existing resolver path, which may still hold a working
+        # token, rather than swapping it for a header-less pool credential.
+        tokens = None
+    if tokens is not None:
+        singleton_key = str(tokens.get("access_token", "") or "").strip()
+        account_id = str(tokens.get("account_id", "") or "").strip() or None
+        from agent.credential_pool import load_pool
+        try:
+            pool = load_pool("openai-codex")
+            # A pool entry other than the singleton is the account the chat path selects. `choose` applies
+            # the configured pool strategy like the runtime pick, without counting, rotating or saving.
+            entry = pool.choose()
+        except Exception:  # health: allow BLE001 -- broken pool store must fall through to the singleton resolver
+            logger.debug("codex ▸ /usage could not load or choose from the credential pool", exc_info=True)
+            pool = None
+            entry = None
+        if entry is not None and entry.runtime_api_key != singleton_key:
+            if force_refresh:
+                refreshed = pool.try_refresh_matching(api_key_hint=entry.runtime_api_key)
+                if refreshed is None or not refreshed.runtime_api_key:
+                    raise RuntimeError("Could not refresh the Codex credential this session runs on")
+                entry = refreshed
+            # Pool rows keep the canonical URL; a gateway key must go to its route host, not chatgpt.com (#121486).
+            return entry.runtime_api_key, _codex_pool_route_base_url(entry.runtime_base_url or base_url), None
+    # Only AuthError is caught so the pool fallback can run: a broad except would mask a transient refresh/network failure
     # and hand back a DIFFERENT pool account's usage; such errors must propagate to the fail-open outer guard.
-    # account_id is best-effort: a partial singleton store must not sink a usable credential.
     try:
         # Tier 2: the native runtime resolver. It ALREADY falls back to the credential pool when the
         # singleton is empty (see ``resolve_codex_runtime_credentials`` — issue #32992), so in a pool-only
@@ -394,19 +427,13 @@ def _resolve_codex_usage_credentials(
         if force_refresh:
             resolve_kwargs["force_refresh"] = True
         creds = resolve_codex_runtime_credentials(**resolve_kwargs)
-        account_id: Optional[str] = None
-        try:
-            tokens = _read_codex_tokens().get("tokens") or {}
-            account_id = str(tokens.get("account_id", "") or "").strip() or None
-        except AuthError:
-            # Pool-only creds carry no singleton account_id; header is optional.
-            logger.debug("codex ▸ /usage account_id read failed (best-effort)", exc_info=True)
         return creds["api_key"], str(creds.get("base_url", "") or "").strip(), account_id
     except AuthError:
         logger.debug("codex ▸ /usage runtime resolver returned no creds; trying pool", exc_info=True)
-    # Tier 3: pool credentials have no account_id concept → header omitted.
-    from agent.credential_pool import load_pool
-    pool = load_pool("openai-codex")
+    if pool is None:
+        from agent.credential_pool import load_pool
+        pool = load_pool("openai-codex")
+    # Pool credentials have no account_id concept → header omitted.
     entry = pool.select()
     if entry is None:
         if pool.entries():

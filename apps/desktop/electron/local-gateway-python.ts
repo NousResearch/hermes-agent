@@ -269,7 +269,7 @@ export async function ticketRuntimeFor(backend: ResolvedTicketBackend): Promise<
   throw new Error('Gateway ticket bootstrap requires the installed Hermes Python runtime')
 }
 
-export function createGatewayTicketResolver(resolveBackend: () => Promise<ResolvedTicketBackend>, cwd: () => string) {
+export function createGatewayTicketResolver(resolveBackend: () => Promise<ResolvedTicketBackend>, cwd: () => string | Promise<string>) {
   let cached: Promise<{ command: string; env?: NodeJS.ProcessEnv }> | undefined
   let cachedGeneration = -1
 
@@ -288,10 +288,11 @@ export function createGatewayTicketResolver(resolveBackend: () => Promise<Resolv
     }
 
     const backend = await cached
+    const directory = await cwd()
 
     if (generation !== bridgeGeneration) { throw new Error('Gateway ticket runtime changed; retry connection') }
 
-    return mintGatewayTicketWithPython(backend, cwd(), endpoint, purpose)
+    return mintGatewayTicketWithPython(backend, directory, endpoint, purpose)
   }
 }
 

@@ -110,7 +110,7 @@ function failureReason(label: string, result: GatewayServiceRunResult): string {
 /** Bounded CLI runner over the `gateway ensure` spawn helper: stdin closed, no shell parsing of args. */
 export function gatewayServiceRunner(options: {
   resolveBackend: (args: string[]) => Promise<GatewayServiceBackend | null>
-  cwd: () => string
+  cwd: () => string | Promise<string>
   home: string
   parentEnv: () => NodeJS.ProcessEnv
 }): GatewayServiceRunner {
@@ -121,7 +121,7 @@ export function gatewayServiceRunner(options: {
       throw new Error(HERMES_NOT_INSTALLED)
     }
 
-    return runGatewayEnsure(backend, options.cwd(), options.home, options.parentEnv(), { label, timeoutMs })
+    return runGatewayEnsure(backend, await options.cwd(), options.home, options.parentEnv(), { label, timeoutMs })
   }
 }
 
@@ -257,7 +257,7 @@ export function windowTargetsLocalGateway(
 export function registerLocalGatewayService(options: {
   log: (message: string) => void
   resolveBackend: (args: string[]) => Promise<GatewayServiceBackend & { bootstrap?: unknown }>
-  cwd: () => string
+  cwd: () => string | Promise<string>
   home: string
   parentEnv: () => NodeJS.ProcessEnv
   routeFor: (webContentsId: number) => WindowConnectionRoute | null | undefined

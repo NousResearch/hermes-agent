@@ -425,7 +425,7 @@ import {
   tokenNeedsRefresh
 } from './native-oauth'
 import { nativeLoginFailureResult, runNativeLogin } from './native-oauth-login'
-import { isThemeSource, readPersistedThemeSource, writePersistedThemeSource } from './native-theme-source'
+import { isThemeSource, readPersistedThemeSource } from './native-theme-source'
 import { createNativeTokenCoordinatorDeps } from './native-token-coordinator-deps'
 import { createNativeTokenCache, type NativeTokenStoreIo } from './native-token-store'
 import { execGit, killTimedGitChildren, setNoConsoleGitRoots } from './no-console-git'
@@ -612,6 +612,7 @@ import {
   SESSION_WINDOW_MIN_HEIGHT,
   SESSION_WINDOW_MIN_WIDTH
 } from './session-windows'
+import { createSettingsQueue, replaceAtomically } from './settings-io'
 import { ensureLoginShellPath } from './shell-path'
 import { adoptShellPreference, shellMessages } from './shell-wording'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
@@ -1492,12 +1493,7 @@ function readPersistedTranslucency() {
 }
 
 function writePersistedTranslucency(state) {
-  try {
-    fs.mkdirSync(path.dirname(TRANSLUCENCY_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(TRANSLUCENCY_CONFIG_PATH, JSON.stringify(state, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[translucency] write failed: ${errorMessage(error)}`)
-  }
+  void settingsQueue.run(TRANSLUCENCY_CONFIG_PATH, () => saveSetting(TRANSLUCENCY_CONFIG_PATH, state, 'translucency'))
 }
 
 let translucencyState = readPersistedTranslucency()
@@ -4575,7 +4571,15 @@ function isPackagedInstallPath(dir) {
   })
 }
 
-function resolveHermesCwd() {
+async function isDirectory(dir: string): Promise<boolean> {
+  try {
+    return (await fs.promises.stat(dir)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+async function resolveHermesCwd(preferred?: string | null) {
   // In a packaged build, `process.cwd()` resolves to the install root (e.g.
   // `…/win-unpacked` on Windows or `/Applications/Hermes.app/Contents/...`
   // on macOS). Sessions spawned there leave files inside the app bundle
@@ -4584,7 +4588,7 @@ function resolveHermesCwd() {
   // followed by env hints (only honored when packaged if they point at a
   // real directory), then the home dir.
   const candidates = [
-    readDefaultProjectDir(),
+    preferred === undefined ? await readDefaultProjectDir() : preferred,
     process.env.HERMES_DESKTOP_CWD,
     IS_PACKAGED ? null : process.env.INIT_CWD,
     IS_PACKAGED ? null : process.cwd(),
@@ -4603,7 +4607,7 @@ function resolveHermesCwd() {
       continue
     }
 
-    if (directoryExists(resolved)) {
+    if (await isDirectory(resolved)) {
       return resolved
     }
   }
@@ -4611,24 +4615,24 @@ function resolveHermesCwd() {
   return app.getPath('home')
 }
 
-function sanitizeWorkspaceCwd(cwd) {
+async function sanitizeWorkspaceCwd(cwd) {
   const trimmed = typeof cwd === 'string' ? cwd.trim() : ''
 
   if (!trimmed || isPackagedInstallPath(trimmed)) {
-    return { cwd: resolveHermesCwd(), sanitized: Boolean(trimmed) }
+    return { cwd: await resolveHermesCwd(), sanitized: Boolean(trimmed) }
   }
 
   try {
     const resolved = path.resolve(trimmed)
 
-    if (directoryExists(resolved)) {
+    if (await isDirectory(resolved)) {
       return { cwd: resolved, sanitized: false }
     }
   } catch {
     // Fall through to the resolved default.
   }
 
-  return { cwd: resolveHermesCwd(), sanitized: Boolean(trimmed) }
+  return { cwd: await resolveHermesCwd(), sanitized: Boolean(trimmed) }
 }
 
 // Persisted "Default project directory" — surfaced as a setting in the
@@ -4641,15 +4645,30 @@ function defaultProjectDirConfigPath() {
   return path.join(app.getPath('userData'), DEFAULT_PROJECT_DIR_CONFIG_FILENAME)
 }
 
-function readDefaultProjectDir() {
+const settingsQueue = createSettingsQueue()
+
+async function saveSetting(file: string, value: unknown, label: string) {
   try {
-    const raw = fs.readFileSync(defaultProjectDirConfigPath(), 'utf8')
+    await fs.promises.mkdir(path.dirname(file), { recursive: true })
+    await replaceAtomically(file, JSON.stringify(value, null, 2))
+  } catch (error) {
+    rememberLog(`[${label}] write failed: ${errorMessage(error)}`)
+  }
+}
+
+function readDefaultProjectDir() {
+  return settingsQueue.run(defaultProjectDirConfigPath(), loadDefaultProjectDir)
+}
+
+async function loadDefaultProjectDir() {
+  try {
+    const raw = await fs.promises.readFile(defaultProjectDirConfigPath(), 'utf8')
     const parsed = JSON.parse(raw)
 
     if (parsed && typeof parsed.dir === 'string' && parsed.dir.trim()) {
       const resolved = path.resolve(parsed.dir)
 
-      if (directoryExists(resolved)) {
+      if (await isDirectory(resolved)) {
         return resolved
       }
     }
@@ -4659,18 +4678,6 @@ function readDefaultProjectDir() {
   }
 
   return null
-}
-
-function writeDefaultProjectDir(dir) {
-  const target = defaultProjectDirConfigPath()
-  const payload = dir ? JSON.stringify({ dir: path.resolve(dir) }, null, 2) : JSON.stringify({}, null, 2)
-
-  try {
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.writeFileSync(target, payload, 'utf8')
-  } catch (error) {
-    rememberLog(`[settings] write default project dir failed: ${errorMessage(error)}`)
-  }
 }
 
 const installedRuntimeGate = createInstalledRuntimeGate(process.env, rememberLog)
@@ -5451,7 +5458,7 @@ function decodedPathIfMissing(resolvedPath) {
 
 async function previewFileTarget(rawTarget, baseDir) {
   const raw = String(rawTarget || '').trim()
-  const base = baseDir ? path.resolve(expandUserPath(baseDir)) : resolveHermesCwd()
+  const base = baseDir ? path.resolve(expandUserPath(baseDir)) : await resolveHermesCwd()
 
   // A plain backend target is a WSL/POSIX path; bridge it to a Windows-
   // accessible form before resolving so the existence checks below (and the
@@ -5685,7 +5692,7 @@ function requestOptionsWithHeaders(options: any = {}, headers = {}) {
 async function watchDirectory(owner, rawDir) {
   const watchDir = path.resolve(String(rawDir || ''))
 
-  if (!fs.existsSync(watchDir) || !fs.statSync(watchDir).isDirectory()) {
+  if (!(await isDirectory(watchDir))) {
     throw new Error(`Not a directory: ${watchDir}`)
   }
 
@@ -10849,11 +10856,8 @@ async function exitAfterBackendShutdown(code) {
   nvidiaEglRecovery.cleanExit()
   crashRecovery.markCleanExit()
 
-  try {
-    await backendShutdown.run()
-  } catch {
-    // Already logged by backendShutdown; the exit must still happen.
-  }
+  // A failed backend stop must not skip a pending save or prevent exit.
+  await Promise.allSettled([backendShutdown.run(), settingsQueue.drain()])
 
   // app.exit() skips will-quit, and every in-app relaunch lands here.
   killTimedGitChildren()
@@ -12512,22 +12516,8 @@ let quickEntryWindow: BrowserWindow | null = null
 // replayed to a quick window that spawns after the push happened.
 let quickEntryLastState: object | null = null
 
-function readQuickEntrySettings() {
-  try {
-    return sanitizeQuickEntrySettings(JSON.parse(fs.readFileSync(QUICK_ENTRY_CONFIG_PATH, 'utf8')))
-  } catch {
-    // Missing / unreadable / malformed → shipped defaults (enabled, default chord).
-    return sanitizeQuickEntrySettings(undefined)
-  }
-}
-
-function writeQuickEntrySettings(settings) {
-  try {
-    fs.mkdirSync(path.dirname(QUICK_ENTRY_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(QUICK_ENTRY_CONFIG_PATH, JSON.stringify(settings, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[quick-entry] write failed: ${errorMessage(error)}`)
-  }
+async function readQuickEntrySettings() {
+  return sanitizeQuickEntrySettings(await readJson(QUICK_ENTRY_CONFIG_PATH) ?? undefined)
 }
 
 function quickEntryUrl() {
@@ -13401,7 +13391,7 @@ ipcMain.handle('hermes:window:openInTerminal', async (_event, sessionId, opts) =
       return { ok: false, error: 'Hermes is not installed yet' }
     }
 
-    const { cwd } = sanitizeWorkspaceCwd(opts?.cwd)
+    const { cwd } = await sanitizeWorkspaceCwd(opts?.cwd)
     const scriptDir = path.join(app.getPath('userData'), 'open-in-terminal')
     await fs.promises.mkdir(scriptDir, { recursive: true })
 
@@ -14621,7 +14611,7 @@ registerPreviewSignins({
 
     return { profile: route.profile, local: connection.mode !== 'remote' }
   },
-  exportSignins: async profile => runSigninExport(await ensureRuntime(await resolveHermesBackend(['--profile', profile, 'browser', 'export-signins', '--json']), () => undefined), resolveHermesCwd(), HERMES_HOME, profileBackendParentEnv({ hermesHome: HERMES_HOME, profile }))
+  exportSignins: async profile => runSigninExport(await ensureRuntime(await resolveHermesBackend(['--profile', profile, 'browser', 'export-signins', '--json']), () => undefined), await resolveHermesCwd(), HERMES_HOME, profileBackendParentEnv({ hermesHome: HERMES_HOME, profile }))
 })
 
 // Registered after the single-instance gate above (like the F12 bridge beside
@@ -15307,16 +15297,13 @@ function readPersistedDataUrlReadMaxMb() {
 
 let dataUrlReadMaxMb = readPersistedDataUrlReadMaxMb()
 
-function persistDataUrlReadMaxMb(maxMb) {
+async function persistDataUrlReadMaxMb(maxMb) {
   const next = clampDataUrlReadMaxMb(maxMb)
   dataUrlReadMaxMb = next
 
-  try {
-    fs.mkdirSync(path.dirname(DATA_URL_READ_MAX_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(DATA_URL_READ_MAX_CONFIG_PATH, JSON.stringify({ maxMb: next }, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[data-url-read-max] write failed: ${errorMessage(error)}`)
-  }
+  await settingsQueue.run(DATA_URL_READ_MAX_CONFIG_PATH, () =>
+    saveSetting(DATA_URL_READ_MAX_CONFIG_PATH, { maxMb: next }, 'data-url-read-max')
+  )
 
   return next
 }
@@ -15328,8 +15315,8 @@ ipcMain.handle('hermes:data-url-read-max:get', () => ({
   maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb)
 }))
 
-ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => {
-  const next = persistDataUrlReadMaxMb(maxMb)
+ipcMain.handle('hermes:data-url-read-max:set', async (_event, maxMb) => {
+  const next = await persistDataUrlReadMaxMb(maxMb)
 
   return {
     maxMb: next,
@@ -15661,7 +15648,9 @@ ipcMain.on('hermes:titlebar-theme', (_event, payload) => {
 ipcMain.on('hermes:native-theme', (_event, mode) => {
   if (isThemeSource(mode) && nativeTheme.themeSource !== mode) {
     nativeTheme.themeSource = mode
-    writePersistedThemeSource(NATIVE_THEME_CONFIG_PATH, mode, e => rememberLog(`[theme] write failed: ${errorMessage(e)}`))
+    void settingsQueue.run(NATIVE_THEME_CONFIG_PATH, () =>
+      saveSetting(NATIVE_THEME_CONFIG_PATH, { themeSource: mode }, 'theme')
+    )
   }
 })
 
@@ -15671,10 +15660,8 @@ ipcMain.on('hermes:native-theme', (_event, mode) => {
 // The intensity slider is a HOT path: ~100 updates per drag. Two things make
 // that cheap. Native work is diffed, so an intensity-only change under glass
 // touches nothing (it's painted by the renderer). And the disk write is
-// coalesced onto a trailing timer, because writePersistedTranslucency is a
-// synchronous writeFileSync and doing one per tick blocks the main process
-// mid-drag. Only a cold launch reads that file, so it just has to be correct
-// once the hand comes off the slider.
+// coalesced onto a trailing timer, then queued so a slow drive cannot
+// interrupt the next drag. Only a cold launch reads this setting.
 let translucencyWriteTimer: ReturnType<typeof setTimeout> | null = null
 
 function scheduleTranslucencyWrite() {
@@ -15812,7 +15799,7 @@ ipcMain.on('hermes:keep-awake', (_event, value) => keepAwake.setMode(value))
 // including `registered: false` + `error: 'taken'` when another app owns the
 // chord. See electron/quick-entry.ts + store/quick-entry.
 ipcMain.handle('hermes:quick-entry:settings:get', async () => {
-  const settings = readQuickEntrySettings()
+  const settings = await settingsQueue.run(QUICK_ENTRY_CONFIG_PATH, readQuickEntrySettings)
   const state = quickEntryShortcut.current()
 
   // Ground truth is what the last apply produced; the shortcut we report is the
@@ -15826,16 +15813,17 @@ ipcMain.handle('hermes:quick-entry:settings:get', async () => {
 })
 
 ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
-  const current = readQuickEntrySettings()
+  return settingsQueue.run(QUICK_ENTRY_CONFIG_PATH, async () => {
+    const current = await readQuickEntrySettings()
 
-  const next = sanitizeQuickEntrySettings({
-    enabled: patch?.enabled === undefined ? current.enabled : patch.enabled === true,
-    shortcut: typeof patch?.shortcut === 'string' && patch.shortcut.trim() ? patch.shortcut : current.shortcut
+    const next = sanitizeQuickEntrySettings({
+      enabled: patch?.enabled === undefined ? current.enabled : patch.enabled === true,
+      shortcut: typeof patch?.shortcut === 'string' && patch.shortcut.trim() ? patch.shortcut : current.shortcut
+    })
+
+    await saveSetting(QUICK_ENTRY_CONFIG_PATH, next, 'quick-entry')
+    return applyQuickEntrySettings(next)
   })
-
-  writeQuickEntrySettings(next)
-
-  return applyQuickEntrySettings(next)
 })
 
 // Quick window → main → PRIMARY renderer, which owns the one prompt-submit path
@@ -15927,12 +15915,8 @@ function readPersistedDisableF12() {
 ipcMain.on('hermes:devtools:disable-f12', (_event, on) => {
   f12Blocked = Boolean(on)
 
-  try {
-    fs.mkdirSync(path.dirname(DISABLE_F12_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(DISABLE_F12_CONFIG_PATH, JSON.stringify({ on: f12Blocked }, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[disable-f12] write failed: ${errorMessage(error)}`)
-  }
+  const value = { on: f12Blocked }
+  void settingsQueue.run(DISABLE_F12_CONFIG_PATH, () => saveSetting(DISABLE_F12_CONFIG_PATH, value, 'disable-f12'))
 })
 
 // Free-tier browser challenge: a hidden portal window (electron/challenge-window.ts).
@@ -16018,37 +16002,37 @@ ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
 
 // User-configurable default project directory. The renderer reads this on
 // settings mount and seeds the value into the picker; writing back persists
-// it via writeDefaultProjectDir so resolveHermesCwd picks it up on the next
-// session spawn (no app restart needed).
-ipcMain.handle('hermes:setting:defaultProjectDir:get', async () => ({
-  dir: readDefaultProjectDir(),
-  defaultLabel: app.getPath('home'),
-  resolvedCwd: resolveHermesCwd()
-}))
+// it so resolveHermesCwd picks it up on the next session spawn.
+ipcMain.handle('hermes:setting:defaultProjectDir:get', async () => {
+  const dir = await readDefaultProjectDir()
+  return { dir, defaultLabel: app.getPath('home'), resolvedCwd: await resolveHermesCwd(dir) }
+})
 
 ipcMain.handle('hermes:workspace:sanitize', async (_event, cwd) => sanitizeWorkspaceCwd(cwd))
 
 ipcMain.handle('hermes:setting:defaultProjectDir:set', async (_event, dir) => {
   const next = typeof dir === 'string' && dir.trim() ? dir.trim() : null
 
-  if (next) {
-    try {
-      fs.mkdirSync(next, { recursive: true })
-    } catch (error) {
-      throw new Error(`Could not create directory: ${errorMessage(error)}`)
+  const file = defaultProjectDirConfigPath()
+  return settingsQueue.run(file, async () => {
+    if (next) {
+      try {
+        await fs.promises.mkdir(next, { recursive: true })
+      } catch (error) {
+        throw new Error(`Could not create directory: ${errorMessage(error)}`)
+      }
     }
-  }
 
-  writeDefaultProjectDir(next)
-
-  return { dir: next }
+    await saveSetting(file, next ? { dir: path.resolve(next) } : {}, 'settings')
+    return { dir: next }
+  })
 })
 
 ipcMain.handle('hermes:setting:defaultProjectDir:pick', async () => {
   const result = await dialog.showOpenDialog({
     title: 'Choose default project directory',
     properties: ['openDirectory', 'createDirectory'],
-    defaultPath: readDefaultProjectDir() || app.getPath('home')
+    defaultPath: (await readDefaultProjectDir()) || app.getPath('home')
   })
 
   if (result.canceled || result.filePaths.length === 0) {
@@ -16973,7 +16957,7 @@ app.whenReady().then(async () => {
   // Quick Entry's global chord — registered on ready so a cold launch restores
   // it without the renderer visiting Settings. A failed registration is logged
   // here and surfaced in Settings via the IPC state (never silent).
-  applyQuickEntrySettings(readQuickEntrySettings())
+  applyQuickEntrySettings(await readQuickEntrySettings())
   const bootRenderer = DEV_SERVER ? null : resolveRendererIndexWithMissing()
   const bootRendererUrl = DEV_SERVER || pathToFileURL(bootRenderer!.index).toString()
   installCommandScreenshot({ rendererUrl: bootRendererUrl })
@@ -17280,7 +17264,8 @@ app.on('before-quit', event => {
     sshConnections.size > 0 || sshBootstrapCoordinator.promises().length > 0 || sshTeardowns.hasPending()
 
   const teardownTasks: QuitTeardownTask[] = [
-    { run: (): Promise<void> => backendShutdown.run(), waitForCompletion: backendNeedsWait }
+    { run: (): Promise<void> => backendShutdown.run(), waitForCompletion: backendNeedsWait },
+    { run: settingsQueue.drain, waitForCompletion: settingsQueue.hasPending() }
   ]
 
   if (sshNeedsWait) {

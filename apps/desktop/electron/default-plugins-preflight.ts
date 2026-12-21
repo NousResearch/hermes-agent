@@ -519,7 +519,7 @@ export async function runDefaultPluginsPreflight(
 
 export interface PreflightGatewayRunnerDeps<TResult> {
   hermesHome: string
-  resolveCwd: () => string
+  resolveCwd: () => string | Promise<string>
   buildSpawnEnv: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
   buildParentEnv: (profile: string) => NodeJS.ProcessEnv
   runEnsure: (
@@ -579,7 +579,7 @@ export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunn
     options: PreflightGatewayCallOptions = {}
   ): Promise<() => Promise<TResult>> {
     const spawnBackend = { ...backend, env: deps.buildSpawnEnv(backend.env || {}) }
-    const cwd = deps.resolveCwd()
+    const cwd = await deps.resolveCwd()
     const parentEnv = deps.buildParentEnv(profile)
     const signal = deps.getSignal()
 

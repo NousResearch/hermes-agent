@@ -400,3 +400,127 @@ def test_a_cold_schema_lookup_failure_treats_the_card_like_a_send_failure(monkey
     assert out["error"]["code"] == "TRANSPORT_ERROR" and set(out) == {"error"}
     assert wire.executes == [] and wire.schema_outcomes == []
     assert card.account_current() is card_holds
+
+
+
+
+def _client(wire):
+    from tools.connectors.gateway.client import ConnectorClient
+
+    return ConnectorClient(transport=wire, endpoint_resolver=lambda: _GATEWAY, sleep=lambda seconds: None,
+                           header_provider=lambda url: {"Authorization": "Bearer synthetic"})
+
+
+def _plan(args=None):
+    from tools.connectors.gateway.merge import PlannedCall
+
+    return PlannedCall(position=0, name=_OUTLOOK_SEND, connector="outlook", tool="OUTLOOK_SEND_EMAIL",
+                       arguments=args or {"to_email": "ben@example.com"})
+
+
+_SILENT_LEGACY = {"refused-refused": (_refused_connect, _refused_connect),
+                  "connect-timeout-refused": (_connect_timeout, _refused_connect),
+                  "refused-connect-timeout": (_refused_connect, _connect_timeout),
+                  "reset-refused": (lambda: ConnectionError("reset"), _refused_connect),
+                  "refused-reset": (_refused_connect, lambda: ConnectionError("reset")),
+                  "reset-reset": (lambda: ConnectionError("reset"), lambda: ConnectionError("reset"))}
+
+
+@pytest.mark.parametrize("legacy", list(_SILENT_LEGACY))
+def test_a_rejected_single_call_form_then_a_failed_legacy_send_is_still_an_answered_request(monkeypatch, legacy):
+    """The 400 rejecting the single-call form is an answer, and the legacy array request that follows is
+    part of the same request: however its transmissions fail (each proven never to connect, or reset),
+    the request is never proven unanswered, so it never keeps the open card's account."""
+    from tools.connectors.gateway import client as client_mod, errors
+
+    monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", set())
+    first, then = _SILENT_LEGACY[legacy]
+    wire = _Wire(_SINGLE_FORM_REJECTED, first(), then())
+    with pytest.raises(errors.ToolGatewayError) as raised:
+        _client(wire).execute([_plan()])
+    assert len(wire.executes) == 3 and not wire.outcomes and "tools" in wire.executes[1]
+    assert raised.value.status == 400 and not errors.proven_unanswered(raised.value)
+
+    wire = _Wire(_SINGLE_FORM_REJECTED, first(), then())  # the same through the real dispatch
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    assert set(out) == {"error"} and not wire.outcomes
+    assert card.account_current() is False and _recorded() is None
+
+
+@pytest.mark.parametrize("failure", [lambda: RuntimeError("transport bug"), lambda: TypeError("bad argument"),
+                                     lambda: ValueError("bad value"),
+                                     lambda: __import__("requests").exceptions.InvalidHeader("bad header")],
+                         ids=["runtime-error", "type-error", "value-error", "oserror-and-valueerror"])
+def test_an_unexpected_transport_exception_is_never_retried_or_proof_of_silence(monkeypatch, failure):
+    """An exception the transport cannot classify (a bug, a malformed argument, a ``ValueError`` even when
+    it is also an ``OSError``) is not a transient failure to retry under the key, and not proof that
+    nothing answered: the request fails conservatively, as a call that may have run."""
+    from tools.connectors.gateway import errors
+
+    wire = _Wire(failure(), _sent())
+    with pytest.raises(errors.ToolGatewayError) as raised:
+        _client(wire).execute([_plan()])
+    assert len(wire.executes) == 1 and len(wire.outcomes) == 1  # not retried
+    assert not isinstance(raised.value, errors.GatewayNoResponse) and not errors.proven_unanswered(raised.value)
+
+    wire = _Wire(failure(), _sent())  # the same through the real dispatch
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    assert len(wire.executes) == 1 and set(out) == {"error"} and out["error"]["code"] == "OUTCOME_UNKNOWN"
+    assert card.account_current() is False and _recorded() is None
+
+
+_REAL_CLIENT_FACTORY = __import__("tools.connectors.gateway.bridge", fromlist=["_"])._default_client_factory
+
+
+def _unavailable(monkeypatch):
+    from tools.connectors.gateway import bridge
+
+    monkeypatch.setattr(bridge, "connectors_available", lambda: False)
+
+
+def _turned_off_for_this_agent(monkeypatch):
+    from tools.connectors.gateway import files
+
+    monkeypatch.setattr(files, "agent_off", lambda: frozenset({"outlook"}))
+
+
+def _no_nous_identity_yet(monkeypatch):
+    from tools.connectors.gateway import bridge
+
+    monkeypatch.setattr(bridge, "_default_client_factory", _REAL_CLIENT_FACTORY)  # it refuses before building one
+    monkeypatch.setattr(bridge, "guest_identity_pending", lambda: True)
+
+
+def _no_gateway_origin(monkeypatch):
+    from tools.connectors.gateway import bridge
+    from tools.connectors.gateway.client import ConnectorClient
+
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: ConnectorClient(
+        transport=_Wire(_sent()), endpoint_resolver=lambda: None,
+        header_provider=lambda url: {"Authorization": "Bearer synthetic"}))
+
+
+# name -> (what refuses the call on this computer, the code the sibling reports)
+_REFUSED_HERE = {"connectors-unavailable": (_unavailable, "TOOL_NOT_FOUND"),
+                 "turned-off-for-this-agent": (_turned_off_for_this_agent, "CONNECTOR_OFF_FOR_AGENT"),
+                 "no-nous-identity-yet": (_no_nous_identity_yet, "PROVIDER_ERROR"),
+                 "no-gateway-origin": (_no_gateway_origin, "NO_ORIGIN")}
+
+
+@pytest.mark.parametrize("refusal", list(_REFUSED_HERE))
+def test_a_sibling_refused_on_this_computer_before_any_request_keeps_the_open_card(monkeypatch, refusal):
+    """Hermes refuses the sibling call itself before any request leaves (connectors unavailable, the app
+    turned off for this agent, no Nous identity yet, no gateway origin): no answer spoke for the account,
+    so the record and the open card naming it stand."""
+    wire = _Wire(_sent())
+    _real_client(monkeypatch, wire)
+    setup, code = _REFUSED_HERE[refusal]
+    setup(monkeypatch)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    assert set(out) == {"error"} and out["error"]["code"] == code and wire.routes == []
+    assert card.account_current() is True and _recorded() == "a@example.com"

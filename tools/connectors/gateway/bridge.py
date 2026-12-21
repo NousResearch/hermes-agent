@@ -15,7 +15,7 @@ from tools.connectors.gateway.errors import (
     GatewayUnavailable,
     SendRefused,
     ToolGatewayError,
-    proven_unanswered,
+    carries_gateway_answer,
     refuse_fresh_request,
 )
 from tools.connectors.gateway.files import execute_with_files, model_parameters
@@ -166,11 +166,10 @@ def run_remote(
     except Exception:
         available = False
     if not available:
-        return fill_remote_failure(
-            planned,
-            "Unknown tool: connectors are not available in this session.",
-            code="TOOL_NOT_FOUND",
-        )
+        # Refused here before any request: says nothing about the account (no ``observe``, no retry).
+        unavailable = fill_remote_failure(planned, "Unknown tool: connectors are not available in this session.",
+                                          code="TOOL_NOT_FOUND")
+        return [settle(entry, CallTrace(account_unreported=UNANSWERED_SEND)) for entry in unavailable]
 
     # Try the conventional prefix first; only confirmed misses get a literal retry.
     sent = [dataclass_replace(plan, tool=vendor_slug_candidates(plan.connector, plan.tool)[0]) for plan in planned]
@@ -200,9 +199,10 @@ def run_remote(
 
 
 def _after_miss(miss: dict[str, Any], retry: CallTrace) -> CallTrace:
-    """The retry's trace, keeping what its answered *miss* said about the account. An unanswered retry
-    (not a refused one) of a miss that reported no account is an answered request with no account,
-    so it is not account-unreported; a miss that reported one was already observed."""
+    """The retry's trace, keeping what its answered *miss* said about the account. A retry no answer
+    spoke for (unanswered, or refused on this computer; not one the guard refused on a newer record) of
+    a miss that reported no account is an answered request with no account, so it is not
+    account-unreported and drops the record; a miss that reported one was already observed."""
     if retry.account_unreported == UNANSWERED_SEND and not miss.get("account"):
         retry.account_unreported = None
     return retry
@@ -247,9 +247,10 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
         entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
         for entry, trace in zip(entries, traces):
-            # Only a request no attempt of which got an HTTP response says nothing about the account; an
-            # auth refusal or any answered error stays an unknown-account result.
-            trace.account_unreported = UNANSWERED_SEND if proven_unanswered(exc) else None
+            # Only a failure carrying no gateway answer (no attempt got an HTTP response, or Hermes refused it
+            # here first: no origin, no Nous identity yet) says nothing about the account; an auth refusal or
+            # any answered error stays an unknown-account result.
+            trace.account_unreported = None if carries_gateway_answer(exc) else UNANSWERED_SEND
             if trace.may_have_run:  # quote the request's own code, as a returned failure does
                 entry["error"]["code"] = exc.code
         return entries, traces

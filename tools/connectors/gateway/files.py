@@ -16,7 +16,7 @@ from tools.connectors.gateway.client import agent_off, agent_off_result, return_
 from agent.outbound_files import OutboundFileError, UploadScan
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.downloads import Destination, save_outputs
-from tools.connectors.gateway.errors import ToolGatewayError, proven_unanswered
+from tools.connectors.gateway.errors import ToolGatewayError, carries_gateway_answer
 from tools.connectors.gateway.file_paths import Location, location, require_target
 from tools.connectors.gateway.file_schema import FileInput, model_schema, walk_file_inputs
 from tools.connectors.gateway.file_storage import entries, scan, stage, upload_files
@@ -226,9 +226,11 @@ _TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
 
 def _prepare_failure(exc: Exception, trace: CallTrace) -> dict:
     result = _failure(exc, "FILE_UPLOAD_FAILED")
-    if proven_unanswered(exc):
-        # A preparation request (a cold schema lookup, staging) got no response and the call was not
-        # sent: like an unanswered send, it says nothing about the account.
+    if not (isinstance(exc, ToolGatewayError) and carries_gateway_answer(exc)):
+        # The call was not sent, and no gateway answer refused its preparation: a check on this computer
+        # (a missing or refused file, a target, the device) failed, or a preparation request (a cold
+        # schema lookup, staging) got no response. Like an unanswered send, it says nothing about the
+        # account, so it leaves the record a sibling's pending card names alone.
         trace.account_unreported = UNANSWERED_SEND
     if not isinstance(exc, ToolGatewayError):
         return result
@@ -269,7 +271,8 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, 
     with ExitStack() as stack:
         for slot, plan in enumerate(planned):
             if plan.connector.lower() in off:
-                results[slot] = agent_off_result(plan)  # refused before any file is staged or the call is sent
+                # Refused here before any file is staged or the call is sent: it says nothing about the account.
+                results[slot], traces[slot].account_unreported = agent_off_result(plan), UNANSWERED_SEND
                 continue
             try:
                 runnable.append((slot, prepare(client, plan, task, stack)))

@@ -26,6 +26,7 @@ from tests.tools._connector_effect_fixtures import (
     _legacy,
     _real_client,
     _recorded,
+    _refused_connect,
     _remember,
     _sent,
     _sibling_call,
@@ -408,10 +409,42 @@ def test_an_answer_after_the_account_changed_grants_nothing_now_or_later(open_ca
     assert "next" not in open_cards.results
 
 
+@pytest.mark.parametrize("answer", ["once", "session", "always"])
+@pytest.mark.parametrize(("change", "stale"), [
+    (_reset_same_name, True),
+    (lambda: effects.forget_accounts(), True),
+    (lambda: _remember(_SEND, {}, "b@example.com"), True),
+    (lambda: _remember(_SEND, {}, "a@example.com"), False),  # the positive control: the same record stands
+], ids=["same-name", "forget-all", "other-account", "same-account"])
+def test_a_cli_prompt_answered_after_the_account_changed_grants_nothing_now_or_later(
+        monkeypatch, answer, change, stale):
+    """The CLI prompt, the other surface the gate asks on: an answer that returns after the account
+    record its card named changed is refused, and no session or always grant is saved for it."""
+    _remember(_SEND, {}, "a@example.com")
+    key = _grant_key()
+    prompts = []
+
+    def prompt(command, description, **kwargs):
+        prompts.append(command)
+        change()  # the account record changes (or is reported again) while the prompt is open
+        return answer
+
+    monkeypatch.setattr(approval, "_is_interactive_cli", lambda: True)
+    monkeypatch.delenv("HERMES_EXEC_ASK")
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback", lambda: prompt)
+    outcome = _resolve_block_from_details(_MAIL, _SEND, args=_ANA)
+    assert len(prompts) == 1
+    saved = approval.is_approved(SESSION, key) or approval.permanently_covers([key])
+    if stale:
+        assert "changed before the answer arrived" in (outcome or "") and not saved
+    else:
+        assert outcome is None and saved is (answer != "once")
+
+
 @pytest.mark.parametrize("answer", ["session", "always"])
 def test_a_current_answer_keeps_its_grant_keyed_by_account_name_not_record(answer):
     """Durable semantics: a valid session/always grant is stored under the account name, which
-    survives a reconnect to the same account; the in-process record version is never in the key."""
+    survives a reconnect to the same account; the in-process record token is never in the key."""
     cards = []
     _remember(_SEND, {}, "a@example.com")
     before = _effect()
@@ -423,7 +456,7 @@ def test_a_current_answer_keeps_its_grant_keyed_by_account_name_not_record(answe
     assert approval.permanently_covers([key]) is (answer == "always")
     _reset_same_name()
     after = _effect()
-    assert after.account_version != before.account_version and after.fingerprint() == before.fingerprint()
+    assert after.account_token != before.account_token and after.fingerprint() == before.fingerprint()
     assert before.decision_scope() != after.decision_scope()
     assert _ask(_SEND, _ANA, "deny", cards) is None and len(cards) == 1  # the grant still covers it
 
@@ -627,7 +660,7 @@ def test_a_call_nobody_approved_is_not_refused_as_changed_after_approval(monkeyp
 
 
 def test_a_call_started_before_an_account_change_cannot_restore_the_old_account():
-    started = effects.account_generation(_SEND)
+    started = effects.account_report_order()
     effects.forget_accounts(["gmail"])
     effects.remember_account(_SEND, {}, "old@example.com", started)
     assert effects.effect_summary(_SEND, _ANA).account is None
@@ -824,16 +857,69 @@ def test_an_unrelated_invalidation_does_not_hide_the_account_a_miss_reports(monk
     assert _recorded() == "b@example.com"
 
 
-def test_concurrent_reports_on_one_record_keep_the_last_writer():
-    first = effects.account_generation(_OUTLOOK_SEND)
-    second = effects.account_generation(_OUTLOOK_SEND)
-    effects.remember_account(_OUTLOOK_SEND, {}, "b@example.com", second)
-    effects.remember_account(_OUTLOOK_SEND, {}, "a@example.com", first)  # no forget since it started
-    assert _recorded() == "a@example.com"
+# ── Concurrent dispatches: a report never overwrites one from a dispatch that started later ──
+
+_A, _B, _C = "a@example.com", "b@example.com", "c@example.com"
+# name -> the reports in arrival order (who reports, the account or None), the record that stands, and
+# whether the card read after the first report is still current at the end. Both dispatches start
+# (older first) after the record is A.
+_ORDERINGS = {
+    "newer-then-older": ((("newer", _B), ("older", _C)), _B, True),
+    "older-then-newer": ((("older", _C), ("newer", _B)), _B, False),
+    # A newer report of the account already recorded, or of none, still moves the watermark.
+    "newer-same-account-then-older": ((("newer", _A), ("older", _C)), _A, True),
+    "newer-no-account-then-older": ((("newer", None), ("older", _C)), None, True),
+    # An aliased or silent newer call reported nothing about this record, so the older report stands.
+    "newer-aliased-then-older": ((("newer-aliased", _B), ("older", _C)), _C, False),
+    "newer-silent-then-older": ((("older", _C),), _C, True),
+    # One dispatch may report twice (a miss, then its literal retry): the second is not older.
+    "one-dispatch-twice": ((("older", _B), ("older", _C)), _C, False),
+}
+
+
+@pytest.mark.parametrize("ordering", list(_ORDERINGS))
+def test_a_report_from_an_older_dispatch_never_overwrites_a_newer_one(ordering):
+    steps, kept, card_holds = _ORDERINGS[ordering]
+    _remember(_OUTLOOK_SEND, {}, _A)
+    orders = {"older": effects.account_report_order(), "newer": effects.account_report_order()}
+    card = None
+    for who, account in steps:
+        effects.remember_account(_OUTLOOK_SEND, {"connector_alias": "work"} if who.endswith("-aliased") else {},
+                                 account, orders[who.removesuffix("-aliased")])
+        card = card or effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ana@example.com"})
+    assert _recorded() == kept and card.account_current() is card_holds
+
+
+@pytest.mark.parametrize(("newer", "kept", "card_holds"), [
+    ((_sent(_B),), _B, True),                                   # the newer dispatch reported B first
+    ((_sent(None),), None, True),                               # it was answered with no account
+    # It got no answer, so it says nothing: the older report is recorded and the card read as A is void.
+    ((_refused_connect(), _refused_connect()), _C, False),
+], ids=["newer-reports-b", "newer-reports-none", "newer-silent"])
+def test_an_older_dispatch_answering_last_keeps_the_newer_dispatchs_account(monkeypatch, newer, kept, card_holds):
+    """The real dispatch, twice on one connector: the older dispatch's send is answered only after a
+    newer dispatch has run and settled. The older answer (account C) must not overwrite what the newer
+    one recorded, nor void a card read from it; a newer dispatch that got no answer suppresses nothing."""
+    from tools.connectors import dispatch
+
+    seen = {}
+
+    def run_the_newer_dispatch_first():
+        seen["newer"] = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"},
+                                                                    "newer"))
+        seen["card"] = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ana@example.com"})
+        return _sent(_C)
+
+    wire = _Wire(run_the_newer_dispatch_first, *newer)
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, _A)
+    older = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ana@example.com"}, "older"))
+    assert older == {"response": {"id": "m1"}, "account": _C} and not wire.outcomes
+    assert _recorded() == kept and seen["card"].account_current() is card_holds
 
 
 def test_a_forget_of_the_same_record_discards_a_report_from_before_it():
-    started = effects.account_generation(_OUTLOOK_SEND)
+    started = effects.account_report_order()
     effects.forget_accounts(["OUTLOOK"])
     effects.remember_account(_OUTLOOK_SEND, {}, "old@example.com", started)
     assert _recorded() is None

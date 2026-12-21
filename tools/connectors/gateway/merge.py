@@ -28,8 +28,10 @@ __all__ = [
 ]
 
 # Why a call's result says nothing about the account it acts as: the execute guard refused its
-# transmission (REFUSED_SEND), or no attempt of its request (a send or its preparation) was answered
-# (UNANSWERED_SEND). Dispatch keeps the account record either way; a literal-name retry tells them apart.
+# transmission (REFUSED_SEND), or no gateway answer spoke for it (UNANSWERED_SEND: no attempt of its
+# request, a send or its preparation, was answered, or Hermes refused it on this computer before any
+# was: :func:`~tools.connectors.gateway.errors.carries_gateway_answer`). Dispatch keeps the account
+# record either way; a literal-name retry tells them apart.
 REFUSED_SEND = "refused"
 UNANSWERED_SEND = "unanswered"
 # The one key :func:`settle` writes for dispatch (which never renders it): the trace's account axis.

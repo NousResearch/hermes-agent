@@ -24,6 +24,7 @@ __all__ = [
     "IdempotencyConflict",
     "SendRefused",
     "ToolGatewayError",
+    "carries_gateway_answer",
     "parse_gateway_error",
     "proven_unanswered",
     "refuse_fresh_request",
@@ -73,6 +74,21 @@ def proven_unanswered(exc: BaseException) -> bool:
     """True only for a request no attempt of which got an HTTP response, so it says nothing about the
     account a call runs as. The error code alone is no proof: an answered body may carry it."""
     return isinstance(exc, GatewayNoResponse) and exc.status is None and not isinstance(exc, GatewayAuthError)
+
+
+# Codes that report a gateway answer although no status rides on them: a transport failure not proven
+# silent (it may have cut off an answer), and a schema lookup's answer that this account does not list
+# the tool (or did not say).
+_ANSWER_CODES = frozenset({"TRANSPORT_ERROR", "TOOL_NOT_ALLOWED", "POLICY_UNAVAILABLE"})
+
+
+def carries_gateway_answer(exc: ToolGatewayError) -> bool:
+    """Whether a call's failure may carry what the gateway answered, which may speak for the account the
+    call runs as. Not a request proven unanswered (:func:`proven_unanswered`), nor a refusal Hermes made
+    on this computer before any answer (a path, size or type check, no gateway origin, no Nous identity
+    yet): those carry no status. A status, even one Hermes stamped on a refusal it sent nothing for, or
+    an answer code counts, so an unclassified failure is treated as answered."""
+    return not proven_unanswered(exc) and (exc.status is not None or exc.code in _ANSWER_CODES)
 
 
 class SendRefused(Exception):

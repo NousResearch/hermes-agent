@@ -6,7 +6,7 @@ from dataclasses import asdict
 from tools.registry import tool_error
 from tools.connectors.data_use import record_data_use
 from tools.connectors.dispatch_facts import record_untrusted
-from tools.connectors.effects import account_generation, remember_account
+from tools.connectors.effects import account_report_order, remember_account
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.connectors.gateway.merge import ACCOUNT_UNREPORTED, assemble_results, fill_remote_failure, partition_calls
 
@@ -18,19 +18,20 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
     from tools.connectors.gateway.bridge import run_remote
 
     partition = partition_calls([{"name": name, "arguments": arguments}])
-    generation = account_generation(name)
+    order = account_report_order()  # taken before anything is sent: a newer dispatch's report outranks it
     entries = run_remote(partition.remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id,
                          task_id=task_id, before_send=approved.account_refusal if approved is not None else None,
-                         observe=lambda miss: remember_account(name, arguments, miss.get("account"), generation))
+                         observe=lambda miss: remember_account(name, arguments, miss.get("account"), order))
     entry = entries[0]
     record_data_use(entry.get("data_use") or ())
     if entry.get("untrusted"):
         record_untrusted(name)
-    # A request that never got a gateway answer (``ACCOUNT_UNREPORTED``: no HTTP response to the send or
-    # to its preparation, or refused before sending) says nothing about the account, so it neither confirms nor drops the record a pending card names.
+    # A call no gateway answer spoke for (``ACCOUNT_UNREPORTED``: no HTTP response to its send or its
+    # preparation, refused on this computer before any, or refused before sending) says nothing about the
+    # account: it neither confirms nor drops the record a pending card names, nor moves its watermark.
     # Every answered failure, including a refused sign-in, still drops it: no identity is kept on doubt.
     if not entry.get(ACCOUNT_UNREPORTED):
-        remember_account(name, arguments, entry.get("account"), generation)
+        remember_account(name, arguments, entry.get("account"), order)
     return json.dumps({key: value for key, value in entry.items() if key in {"response", "error", "account"}},
                       ensure_ascii=False)
 

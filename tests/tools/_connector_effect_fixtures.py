@@ -37,10 +37,8 @@ def _gateway_session(monkeypatch):
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
-    monkeypatch.setattr(effects, "_accounts", {})
-    monkeypatch.setattr(effects, "_forgets", {})
-    monkeypatch.setattr(effects, "_versions", {})
-    monkeypatch.setattr(effects, "_cleared", 0)
+    monkeypatch.setattr(effects, "_records", {})
+    monkeypatch.setattr(effects, "_cleared_at", 0)
     # An Always answer below must not outlive its test in this worker's in-memory allowlist.
     monkeypatch.setattr(approval, "_permanent_approved", set())
     monkeypatch.setattr(approval, "_permanent_approved_by_home", {})
@@ -50,7 +48,7 @@ def _gateway_session(monkeypatch):
 
 
 def _remember(name, args, account):
-    effects.remember_account(name, args, account, effects.account_generation(name))
+    effects.remember_account(name, args, account, effects.account_report_order())
 
 
 def _sibling_call(name, args, card_args=None):
@@ -129,11 +127,13 @@ class _Response:
 
 class _Wire:
     """The gateway's connector routes behind a real :class:`ConnectorClient`. ``schemas`` answers with
-    *schema* (or raises/returns each of *schema_outcomes* in turn); every execute transmission takes the
-    next of *outcomes*: a response, an exception to raise, or a callable run then answered by its result."""
+    *schema* (or raises/returns each of *schema_outcomes* in turn), ``files/stage`` with *stage* (or each
+    of *stage_outcomes*); every execute transmission takes the next of *outcomes*: a response, an
+    exception to raise, or a callable run then answered by its result."""
 
-    def __init__(self, *outcomes, schema=_NO_FILES, schema_outcomes=(), stage=None):
+    def __init__(self, *outcomes, schema=_NO_FILES, schema_outcomes=(), stage=None, stage_outcomes=()):
         self.outcomes, self.schema, self.schema_outcomes, self.stage = list(outcomes), schema, list(schema_outcomes), stage
+        self.stage_outcomes = list(stage_outcomes)
         self.executes, self.routes, self.keys = [], [], []
 
     def request(self, method, url, *, headers=None, json=None, timeout=None):
@@ -145,7 +145,7 @@ class _Wire:
             return _Response(200, {"schemas": {slug: {"connector": slug.split("_")[0].lower(), "tool": slug,
                                                       "inputSchema": self.schema} for slug in json["tools"]}})
         if route == "files/stage":
-            return _Response(200, self.stage)
+            return self._answer(self.stage_outcomes.pop(0)) if self.stage_outcomes else _Response(200, self.stage)
         self.executes.append(json)
         self.keys.append((headers or {}).get("x-idempotency-key"))
         return self._answer(self.outcomes.pop(0))

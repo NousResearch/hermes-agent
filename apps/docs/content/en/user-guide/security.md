@@ -380,7 +380,12 @@ A plugin that changes who a call reaches after you approved it (its recipients, 
 thread, draft, message or account it acts on) is refused.
 
 The account is the one the app reported for the last call, so a change made outside Hermes (on the
-app's own site) shows on the card only after the next call on that app reports it.
+app's own site) shows on the card only after the next call on that app reports it. When calls on the
+same app run at once, the report of the call that started last is kept: an earlier call whose answer
+arrives later does not replace it or void a card naming it. A call that failed before the gateway
+answered anything about it (a missing or refused file, staging that never connected, the app turned
+off for this agent) says nothing about the account, so it leaves the recorded account, and any open
+card naming it, as they were.
 
 ### `execute_code` Scripts [#execute-code-scripts]
 

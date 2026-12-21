@@ -219,15 +219,13 @@ def writer_read_lock(lock: FairFifoLock):
 _WAL_BEGIN_SLICE_MS = 25
 
 
-def _rollback_writer(conn: sqlite3.Connection) -> bool:
+def _rollback_writer(conn: sqlite3.Connection) -> None:
     """Release the write slot even if guarded retirement keeps the handle open."""
     try:
         if conn.in_transaction:
             conn.rollback()
     except sqlite3.Error:
-        logger.warning("Rollback failed while discarding state.db writer", exc_info=True)
-        return False
-    return True
+        logger.warning("Failed to roll back state.db writer", exc_info=True)
 
 
 class WriteAttempt:
@@ -243,8 +241,10 @@ class WriteAttempt:
             yield
             conn.commit()
         except BaseException:
-            if holder._conn is conn and not _rollback_writer(conn):
-                holder._close_writer_locked()
+            # Leave classification to the caller. Closing here could checkpoint
+            # damaged WAL frames before a structural error quarantines the writer.
+            if holder._conn is conn:
+                _rollback_writer(conn)
             raise
 
     def begin(self, holder, conn: sqlite3.Connection, deadline: float) -> None:

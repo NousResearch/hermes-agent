@@ -134,6 +134,28 @@ def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy
         assert db._conn is not conn
 
 
+def test_failed_rollback_keeps_writer_for_corruption_quarantine(tmp_path):
+    with closing(StoreHolder(tmp_path / "state.db")) as db:
+        conn = db._conn
+        assert conn is not None
+
+        def deny_rollback(action, key, *_):
+            if action == sqlite3.SQLITE_TRANSACTION and key == "ROLLBACK":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        def corrupt(writer):
+            writer.set_authorizer(deny_rollback)
+            raise sqlite3.DatabaseError("database disk image is malformed")
+
+        with pytest.raises(sqlite3.DatabaseError):
+            db._execute_write(corrupt)
+        assert db._db_corrupt
+        assert db._conn is conn
+        conn.set_authorizer(None)
+        conn.rollback()
+
+
 def test_restore_interrupt_wins_over_busy_begin():
     class InterruptedRestore(sqlite3.Connection):
         def execute(self, sql, *args):

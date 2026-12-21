@@ -350,7 +350,11 @@ retry after an earlier request was already sent and its outcome is unknown (the 
 the gateway answered 5xx, or a success reply was cut off), only the retry is stopped: the original
 action may have completed. The result then says so (`OUTCOME_UNKNOWN`), and the agent is told not to
 resubmit it until its outcome has been checked, since a new call would be a new request. In both
-cases the newer account record is kept. A redirect from the gateway is not followed, so it cannot
+cases the newer account record is kept. Hermes never sends an automatic fallback (the older request
+form an earlier gateway needs, or the tool's literal name after the usual one was not found) while
+an earlier request's outcome is unknown, even when the account did not change: the fallback is a new
+request the gateway cannot match to the first, so it could repeat the action. The result is
+`OUTCOME_UNKNOWN` then too. A redirect from the gateway is not followed, so it cannot
 resend the call past that check; a redirect counts as an answer even when its body never arrives.
 Attachments staged before that check may already be in the gateway's file storage.
 This checks Hermes's own record, not the app: a change Hermes has not been told about, or one made

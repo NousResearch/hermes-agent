@@ -5,11 +5,12 @@ Per-tool execute failures are result entries, not exceptions; connection links a
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from tools.connectors.turn import CARD, LINK, SIDE
 
 __all__ = [
+    "FALLBACK_WITHHELD_MESSAGE",
     "REPLAY_STOPPED_CODE",
     "REPLAY_STOPPED_HINT",
     "REPLAY_STOPPED_MESSAGE",
@@ -22,6 +23,7 @@ __all__ = [
     "ToolGatewayError",
     "parse_gateway_error",
     "proven_unanswered",
+    "refuse_fresh_request",
     "render_connection_required",
 ]
 
@@ -70,17 +72,20 @@ def proven_unanswered(exc: BaseException) -> bool:
 
 
 class SendRefused(Exception):
-    """The execute guard refused a transmission (first send, retry, refreshed-bearer resend or legacy
-    fallback): that request never left the client. Files staged for it may already be in storage.
+    """A transmission was refused (first send, retry, refreshed-bearer resend or fallback): it never
+    left the client. Files staged for it may already be in storage.
 
-    ``after_uncertain_send`` is set when an earlier transmission of the same request may have run the
-    call (it failed in transport after it may have connected, or was answered, whole or with its
-    body lost, anything but 4xx): the refusal then stopped a replay, and
-    the call itself may have completed (:data:`REPLAY_STOPPED_MESSAGE`)."""
+    ``after_uncertain_send`` is set when an earlier transmission of the same operation may have run
+    the call (it failed in transport after it may have connected, or was answered, whole or with its
+    body lost, anything but 4xx): the refusal then stopped a replay, and the call itself may have
+    completed. ``account_changed`` says whether the execute guard refused it (the approved account
+    changed: :data:`REPLAY_STOPPED_MESSAGE`) or :func:`refuse_fresh_request` withheld a fallback with
+    the account unchanged (:data:`FALLBACK_WITHHELD_MESSAGE`)."""
 
-    def __init__(self, message: str, *, after_uncertain_send: bool = False) -> None:
+    def __init__(self, message: str, *, after_uncertain_send: bool = False, account_changed: bool = True) -> None:
         super().__init__(message)
         self.after_uncertain_send = after_uncertain_send
+        self.account_changed = account_changed
 
 
 # A refused resend after a transmission whose outcome is unknown: not "never ran".
@@ -92,6 +97,26 @@ REPLAY_STOPPED_MESSAGE = (
 REPLAY_STOPPED_HINT = (
     "Check whether the original action took effect (with a read-only call, or by asking the user) and "
     "tell the user before sending it again; a new call is a new request and could repeat it.")
+# A fallback withheld after a transmission whose outcome is unknown, the account unchanged.
+FALLBACK_WITHHELD_MESSAGE = (
+    "STOPPED: Hermes did not send its automatic fallback request, because an earlier attempt was already "
+    "sent and its outcome is unknown: the action may have completed. Do NOT retry or resubmit it.")
+
+
+def refuse_fresh_request(guard: Optional[Callable[[], Optional[str]]], *, earlier_may_have_run: bool) -> None:
+    """The operation invariant at every automatic fallback (the legacy array form, the literal tool
+    name). A fallback is a different request under a fresh idempotency key, so the gateway cannot match
+    it to an earlier transmission; it starts only when no earlier transmission of the operation may
+    have run the call. The answer inviting it (a miss, a rejected single-call form) refused only its
+    own transmission and is no proof an earlier one ran nothing.
+
+    Otherwise it raises :class:`SendRefused` with ``after_uncertain_send``: the *guard*'s refusal when
+    the approved account changed, else :data:`FALLBACK_WITHHELD_MESSAGE`."""
+    if not earlier_may_have_run:
+        return
+    if guard is not None and (refusal := guard()):
+        raise SendRefused(refusal, after_uncertain_send=True)
+    raise SendRefused(FALLBACK_WITHHELD_MESSAGE, after_uncertain_send=True, account_changed=False)
 
 
 class GatewayUnavailable(ToolGatewayError):

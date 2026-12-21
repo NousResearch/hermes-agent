@@ -880,7 +880,7 @@ class _Wire:
 
     def __init__(self, *outcomes, schema=_NO_FILES, schema_outcomes=(), stage=None):
         self.outcomes, self.schema, self.schema_outcomes, self.stage = list(outcomes), schema, list(schema_outcomes), stage
-        self.executes, self.routes = [], []
+        self.executes, self.routes, self.keys = [], [], []
 
     def request(self, method, url, *, headers=None, json=None, timeout=None):
         route = url.removeprefix(f"{_GATEWAY}/v1/connectors/")
@@ -893,6 +893,7 @@ class _Wire:
         if route == "files/stage":
             return _Response(200, self.stage)
         self.executes.append(json)
+        self.keys.append((headers or {}).get("x-idempotency-key"))
         return self._answer(self.outcomes.pop(0))
 
     @staticmethod
@@ -1080,35 +1081,125 @@ def test_an_account_change_before_a_resend_sends_nothing_more(monkeypatch, path)
     assert _recorded() == "b@example.com"  # the refusal does not overwrite what the change recorded
 
 
-@pytest.mark.parametrize(("outcomes", "stopped_replay"), [
-    # Refused, then the single-call form rejected (4xx), then a connect timeout: nothing ever ran.
-    ((_refused_connect, _SINGLE_FORM_REJECTED, _connect_timeout), False),
-    ((_connect_timeout, _SINGLE_FORM_REJECTED, _refused_connect), False),
-    # The same, but the first attempt connected and was cut off: that uncertainty outlives the later proof.
-    ((lambda: ConnectionError("reset"), _SINGLE_FORM_REJECTED, _connect_timeout), True),
-    ((_read_timeout, _SINGLE_FORM_REJECTED, _refused_connect), True),
-    ((_response_bearing_connection_error, _SINGLE_FORM_REJECTED, _refused_connect), True),
-], ids=["refused-rejected-connect-timeout", "connect-timeout-rejected-refused", "reset-rejected-connect-timeout",
-        "read-timeout-rejected-refused", "lost-200-rejected-refused"])
-def test_a_stopped_legacy_replay_reports_possible_execution_only_after_an_uncertain_send(
-        monkeypatch, outcomes, stopped_replay):
-    """Two single-call sends, the legacy array send, then another call records B before the legacy
-    retry: the guard refuses it. Only an earlier send that may have connected makes it a stopped replay."""
-    from tools.connectors.gateway import errors
-
-    first, rejected, legacy_failure = outcomes
-    wire = _Wire(first(), rejected, _then(_to_b, legacy_failure()), _legacy())
+@pytest.mark.parametrize("first", [_refused_connect, _connect_timeout], ids=["refused", "connect-timeout"])
+@pytest.mark.parametrize("then", [_connect_timeout, _refused_connect], ids=["connect-timeout", "refused"])
+def test_a_legacy_fallback_after_proof_nothing_ran_is_refused_as_changed_before_it_ran(monkeypatch, first, then):
+    """Two single-call sends proven never to run, the legacy array send, then another call records B
+    before the legacy retry: the guard refuses it, and the call never ran."""
+    wire = _Wire(first(), _SINGLE_FORM_REJECTED, _then(_to_b, then()), _legacy())
     _real_client(monkeypatch, wire)
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     out = _approved_send(monkeypatch)
     assert len(wire.executes) == 3 and len(wire.outcomes) == 1  # the legacy retry never left the client
     assert set(out) == {"error"} and _recorded() == "b@example.com"  # the newer record stands
-    if stopped_replay:
-        assert out["error"] == {"code": errors.REPLAY_STOPPED_CODE, "message": errors.REPLAY_STOPPED_MESSAGE,
-                                "hint": errors.REPLAY_STOPPED_HINT}
-    else:
-        assert out["error"]["code"] == "APPROVAL_CHANGED" and "hint" not in out["error"]
-        assert "may have completed" not in json.dumps(out)
+    assert out["error"]["code"] == "APPROVAL_CHANGED" and "hint" not in out["error"]
+    assert "may have completed" not in json.dumps(out)
+
+
+# ── A fallback is a fresh-key request: never sent while an earlier send may have run the call ──
+
+def _tool(body):
+    return (body.get("call") or body["tools"][0])["tool"]
+
+
+_UNCERTAIN_FIRSTS = {"lost-200": _response_bearing_connection_error, "reset": lambda: ConnectionError("reset"),
+                     "read-timeout": _read_timeout,
+                     "answered-503": lambda: _Response(503, {"error": {"code": "UNAVAILABLE", "message": "busy"}})}
+_PROVEN_FIRSTS = {"refused-connect": _refused_connect, "connect-timeout": _connect_timeout}
+# The answer that invites each fallback, whether the origin is already known to want the array form, and
+# what the fallback would get.
+_FALLBACKS = {"legacy-form": (_SINGLE_FORM_REJECTED, False, _legacy()),
+              "literal": (_MISS, False, _sent()),
+              "legacy-literal": (_legacy("TOOL_NOT_FOUND", account=None), True, _legacy())}
+
+
+def _fallback_after(monkeypatch, first, fallback, change):
+    invite, legacy, answer = _FALLBACKS[fallback]
+    wire = _Wire(first(), _then(change, invite), answer)
+    _real_client(monkeypatch, wire, legacy=legacy)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    return wire, _approved_send(monkeypatch)
+
+
+@pytest.mark.parametrize("first", list(_UNCERTAIN_FIRSTS))
+@pytest.mark.parametrize("fallback", list(_FALLBACKS))
+@pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "changed"])
+def test_no_fallback_is_sent_after_a_send_that_may_have_run(monkeypatch, first, fallback, changed):
+    """A lost 200, a reset, a read timeout or an answered 503, then the same-key retry answered with a
+    miss or a rejected single-call form. That answer refused only its own transmission: the fallback
+    (a different body under a fresh key) is never sent, and the outcome is reported unknown. Only an
+    account change is blamed; the newer record stands."""
+    from tools.connectors.gateway import client as client_mod, errors
+
+    wire, out = _fallback_after(monkeypatch, _UNCERTAIN_FIRSTS[first], fallback, _to_b if changed else lambda: None)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1  # the send and its retry; no fallback
+    assert wire.keys[0] and wire.keys == [wire.keys[0]] * 2 and wire.executes[0] == wire.executes[1]
+    message = errors.REPLAY_STOPPED_MESSAGE if changed else errors.FALLBACK_WITHHELD_MESSAGE
+    assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": message, "hint": errors.REPLAY_STOPPED_HINT}}
+    if not changed:  # nothing about the account changed, so nothing blames it
+        assert "account" not in json.dumps(out).lower() and "approved" not in json.dumps(out)
+    assert "earlier_send_uncertain" not in json.dumps(out) and "account_unreported" not in json.dumps(out)
+    assert _recorded() == ("b@example.com" if changed else "a@example.com")
+    # A form rejection after an answer that may have run is no proof the origin is old: not remembered.
+    assert client_mod._LEGACY_EXECUTE_ORIGINS == ({_GATEWAY} if _FALLBACKS[fallback][1] else set())
+
+
+@pytest.mark.parametrize("first", list(_PROVEN_FIRSTS))
+@pytest.mark.parametrize("fallback", list(_FALLBACKS))
+@pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "changed"])
+def test_a_fallback_after_a_send_proven_never_to_run_is_sent_under_a_fresh_key(monkeypatch, first, fallback, changed):
+    """The positive control: the first send never connected and the retry was refused outright, so
+    nothing ran and the fallback goes under its own key. A change before it is refused as before it ran."""
+    from tools.connectors.gateway import client as client_mod
+
+    wire, out = _fallback_after(monkeypatch, _PROVEN_FIRSTS[first], fallback, _to_b if changed else lambda: None)
+    assert wire.keys[0] and wire.keys[:2] == [wire.keys[0]] * 2 and wire.executes[0] == wire.executes[1]
+    assert client_mod._LEGACY_EXECUTE_ORIGINS == ({_GATEWAY} if fallback != "literal" else set())
+    if changed:
+        assert len(wire.executes) == 2 and len(wire.outcomes) == 1  # the guard refused the fallback
+        assert set(out) == {"error"} and out["error"]["code"] == "APPROVAL_CHANGED" and "hint" not in out["error"]
+        assert _recorded() == "b@example.com"
+        return
+    assert len(wire.executes) == 3 and not wire.outcomes and wire.keys[2] not in wire.keys[:2]
+    assert out == {"response": {"id": "m1"}, "account": "a@example.com"} and _recorded() == "a@example.com"
+    if fallback == "legacy-form":
+        assert "call" in wire.executes[0] and "tools" in wire.executes[2]
+        assert _tool(wire.executes[2]) == _tool(wire.executes[0])
+    else:  # the literal name, after the conventional prefix missed
+        assert _tool(wire.executes[2]) == "OUTLOOK_SEND_EMAIL" != _tool(wire.executes[0])
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["single-call-miss", "legacy-miss"])
+def test_an_unapproved_call_gets_no_fallback_after_an_uncertain_send_and_no_private_mark(monkeypatch, legacy):
+    """No approval guard at all: the fallback is still withheld, and the bridge's own entries (before
+    dispatch filters them) carry neither the uncertainty mark nor any fallback state."""
+    from tools.connectors.gateway import bridge, errors, merge
+
+    miss = _legacy("TOOL_NOT_FOUND", account=None) if legacy else _MISS
+    wire = _Wire(_read_timeout(), miss, _legacy() if legacy else _sent())
+    _real_client(monkeypatch, wire, legacy=legacy)
+    planned = merge.partition_calls([{"name": _OUTLOOK_SEND, "arguments": {"to_email": "ana@example.com"}}]).remote
+    entries = bridge.run_remote(planned, "call-1", availability=None, client_factory=None)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
+    assert entries == [{"index": 0, "name": _OUTLOOK_SEND, "account_unreported": merge.REFUSED_SEND, "error": {
+        "code": "OUTCOME_UNKNOWN", "message": errors.FALLBACK_WITHHELD_MESSAGE, "hint": errors.REPLAY_STOPPED_HINT}}]
+
+
+@pytest.mark.parametrize(("reported", "changed"), [("b@example.com", True), ("a@example.com", False)],
+                         ids=["reports-another-account", "reports-the-approved-account"])
+def test_an_account_bearing_miss_after_a_send_that_may_have_run_gets_no_literal_retry(monkeypatch, reported, changed):
+    """A read timeout, then the same-key retry's array-form miss names an account. The miss's account
+    is recorded first, so only a changed one is blamed; the literal retry is never sent either way."""
+    from tools.connectors.gateway import errors
+
+    wire = _Wire(_read_timeout(), _legacy("TOOL_NOT_FOUND", account=reported), _legacy())
+    _real_client(monkeypatch, wire, legacy=True)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
+    message = errors.REPLAY_STOPPED_MESSAGE if changed else errors.FALLBACK_WITHHELD_MESSAGE
+    assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": message, "hint": errors.REPLAY_STOPPED_HINT}}
+    assert _recorded() == reported
 
 
 @pytest.mark.parametrize(("failure", "maybe_ran"), [

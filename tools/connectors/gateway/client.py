@@ -30,9 +30,10 @@ from tools.connectors.gateway.errors import (
     SendRefused,
     ToolGatewayError,
     parse_gateway_error,
+    refuse_fresh_request,
 )
 
-from tools.connectors.gateway.merge import PlannedCall
+from tools.connectors.gateway.merge import EARLIER_SEND_UNCERTAIN, PlannedCall
 from tools.managed_gateway_auth import note_gateway_status
 from tools.managed_gateway_identity import CallRef, connector_headers, log_connector_outcome, response_request_id
 
@@ -91,6 +92,10 @@ class _Attempts:
     # refusing the request itself: a 401 the resend replaces, a 429, a rejected single-call form),
     # whole or with its body lost, and anything but a proven failure to connect (no byte left).
     maybe_ran: bool = False
+    # Whether a transmission before the latest answer may have run the call. That answer (a miss, a
+    # rejected single-call form) refused only its own transmission, so it licenses no fresh-key
+    # fallback (:func:`refuse_fresh_request`).
+    uncertain_before_answer: bool = False
 
     def check_guard(self) -> None:
         """Raise :class:`SendRefused` when the guard refuses the next transmission; the refusal says
@@ -100,6 +105,7 @@ class _Attempts:
 
     def answered(self, status: int) -> None:
         self.statuses.append(status)
+        self.uncertain_before_answer = self.maybe_ran
         self.maybe_ran = self.maybe_ran or not 400 <= status < 500
 
     def failed(self, exc: BaseException) -> bool:
@@ -118,6 +124,15 @@ class _Attempts:
         self.ambiguous = self.ambiguous or not silent
         self.maybe_ran = self.maybe_ran or not silent
         return evidence is None and isinstance(exc, OSError) and not isinstance(exc, ValueError)
+
+    def marked(self, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """*results*, each failed call marked :data:`EARLIER_SEND_UNCERTAIN` when an earlier
+        transmission than the one that answered may have run it."""
+        if self.uncertain_before_answer:
+            for result in results:
+                if result.get("error") is not None:
+                    result[EARLIER_SEND_UNCERTAIN] = True
+        return results
 
     def failure(self, message: str, *, retryable: bool = True) -> ToolGatewayError:
         """The error for a request whose last attempt got no usable response."""
@@ -412,14 +427,18 @@ class ConnectorClient:
 
         Each call is its own single-call request; a failure status with an error body is that call's
         error entry. A gateway that predates the single-call form gets the legacy array once and is
-        remembered for the process; the statuses the single-call attempts got carry into it.
+        remembered for the process; the statuses the single-call attempts got carry into it. The array
+        form is a fresh-key request, so it is never sent after a single-call transmission that may
+        have run the call (:func:`refuse_fresh_request`), and the origin is then not remembered.
 
         ``before_send`` runs before every execute transmission (each retry, the refreshed-bearer
         resend and the legacy fallback); a refusal it returns raises :class:`SendRefused`. Its caller
-        sends one call per request, so no earlier call's result is lost to the raise."""
+        sends one call per request, so no earlier call's result is lost to the raise. A failed call
+        an earlier transmission of whose request may have run is marked :data:`EARLIER_SEND_UNCERTAIN`."""
         origin = self._endpoint_resolver()
         if origin and origin in _LEGACY_EXECUTE_ORIGINS:
-            return self._execute_legacy(planned, return_to=return_to, op=op, attempts=_Attempts(guard=before_send))
+            attempts = _Attempts(guard=before_send)
+            return attempts.marked(self._execute_legacy(planned, return_to=return_to, op=op, attempts=attempts))
         results: list[dict[str, Any]] = []
         for index, plan in enumerate(planned):
             attempts = _Attempts(guard=before_send)
@@ -437,11 +456,13 @@ class ConnectorClient:
                 skipped = {"code": exc.code, "message": f"Not sent: an earlier call in the batch was rejected ({exc})."}
                 return results + [{"data": None, "error": rejected}] + [{"data": None, "error": dict(skipped)} for _ in planned[index + 1:]]
             if result is None:
+                refuse_fresh_request(attempts.guard, earlier_may_have_run=attempts.uncertain_before_answer)
                 if origin:
                     _LEGACY_EXECUTE_ORIGINS.add(origin)
                 logger.info("Connector gateway predates single-call execute; using the array form")
-                return results + self._execute_legacy(planned[index:], return_to=return_to, op=op, attempts=attempts)
-            results.append(result)
+                return results + attempts.marked(
+                    self._execute_legacy(planned[index:], return_to=return_to, op=op, attempts=attempts))
+            results.extend(attempts.marked([result]))
         return results
 
     def _execute_one(

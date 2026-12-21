@@ -39,9 +39,11 @@ from scripts.code_health.ruff_runner import resolve_ruff
 from scripts.code_health.scope import (
     JS_EXTS as _JS_EXTS,
     PATH_ARG_LIMIT as _PATH_ARG_LIMIT,
+    RUFF_SUFFIXES,
     detached_spawn_py_files as _detached_spawn_py_files,
     footgun_py_files as _footgun_py_files,
     full_guard_triggers as _full_guard_triggers,
+    ruff_needs_full,
     select_fast_guards as _select_fast_guards,
 )
 
@@ -292,7 +294,8 @@ def _needs_strict_clean(repo: Path, changed: list[str]) -> bool:
     full_triggers = _full_guard_triggers(changed, py_files, existing_sorted, repo)
     extra_full = [name for name, triggered in full_triggers.items() if triggered and name != "shebangs"]
     guards = _select_fast_guards(changed, full_shebangs=full_triggers["shebangs"], extra_full=extra_full)
-    return bool(_DISK_WALKING_FULL_GUARDS.intersection(guards))
+    # A whole-tree ruff (config, pin or ignore-file edit) would lint untracked scratch .py too.
+    return bool(_DISK_WALKING_FULL_GUARDS.intersection(guards)) or ruff_needs_full(changed)
 
 
 def _scripts_check_names(repo: Path) -> list[str]:
@@ -341,6 +344,7 @@ def _plan_scoped_guard_jobs(
     base: str,
     head: str,
     full_triggers: dict[str, bool],
+    changed: list[str] | None = None,
 ) -> list[CheckJob]:
     jobs: list[CheckJob] = []
 
@@ -405,8 +409,10 @@ def _plan_scoped_guard_jobs(
         for name, script_rel in SCOPED_PY_GUARD_SCRIPTS.items()
         if not full_triggers[name] and (repo / script_rel).is_file()
     ]
-    # shims runs on any diff: its generated files and strays change without a .py (deletions, assets).
-    if scoped_names and (py_files or "shims" in scoped_names) and runner.is_file():
+    # shims also runs when the only .py change is a deletion (a removed shim has no file to pass).
+    # Not on .py-free pushes: its stray scan reads untracked files, which a clean-HEAD push ignores.
+    any_py = py_files or any(p.endswith(".py") for p in changed or ())
+    if scoped_names and (py_files or ("shims" in scoped_names and any_py)) and runner.is_file():
         jobs.append(
             CheckJob(
                 f"py guards ({','.join(scoped_names)})",
@@ -503,11 +509,15 @@ def plan_checks(
     full_triggers = _full_guard_triggers(changed, py_files, existing_sorted, repo)
 
     jobs: list[CheckJob] = []
-    if py_files:
-        ruff = ruff_cmd if ruff_cmd is not None else resolve_ruff(repo)
-        jobs.append(CheckJob("ruff (changed .py)", (*ruff, "check", "--config", str(repo / "ruff.toml"), "--", *py_files), repo))
+    ruff_files = [p for p in existing_sorted if p.endswith(RUFF_SUFFIXES)]
+    if ruff_needs_full(changed) or ruff_files:
+        ruff = [*(ruff_cmd if ruff_cmd is not None else resolve_ruff(repo)), "check", "--config", str(repo / "ruff.toml")]
+        if ruff_needs_full(changed):  # a config, pin or ignore-file edit reaches every file
+            jobs.append(CheckJob("ruff (whole tree)", (*ruff, "."), repo))
+        else:
+            jobs.append(CheckJob("ruff (changed .py)", (*ruff, "--force-exclude", "--", *ruff_files), repo))
 
-    jobs.extend(_plan_scoped_guard_jobs(repo, existing_sorted, py_files, base, head, full_triggers))
+    jobs.extend(_plan_scoped_guard_jobs(repo, existing_sorted, py_files, base, head, full_triggers, changed))
 
     extra_full = [name for name, triggered in full_triggers.items() if triggered and name != "shebangs"]
     guards = _select_fast_guards(changed, full_shebangs=full_triggers["shebangs"], extra_full=extra_full)

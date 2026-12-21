@@ -818,11 +818,10 @@ def _imports_any(path: Path, leaves: set[str]) -> bool:
         text = path.read_text(encoding="utf-8-sig", errors="replace").replace("\\\n", " ")
     except OSError:
         return True  # unreadable: keep it, a needless scan is the safe side
-    # Comments go first: a `)` in one would end a parenthesized name list early. Stripping a `#`
-    # inside a string literal can only add matches, never hide an import.
-    text = _COMMENT.sub("", text)
+    # Matched with and without comments: a `)` in a comment ends a parenthesized name list early,
+    # and stripping from a `#` inside a string would cut an import that follows it on the line.
     return any(leaves.intersection(re.findall(r"\w+", " ".join(filter(None, m.groups()))))
-               for m in _IMPORT_STMT.finditer(text))
+               for source in (text, _COMMENT.sub("", text)) for m in _IMPORT_STMT.finditer(source))
 
 
 def _git_bytes_ok(repo: Path, *args: str) -> bytes:

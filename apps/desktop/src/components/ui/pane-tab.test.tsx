@@ -194,7 +194,10 @@ describe('PaneTabStrip horizontal overflow & scrolling', () => {
     })
   }
 
-  function stubOverflow(el: HTMLElement, { clientWidth, scrollLeft, scrollWidth }: { clientWidth: number; scrollLeft: number; scrollWidth: number }) {
+  function stubOverflow(
+    el: HTMLElement,
+    { clientWidth, scrollLeft, scrollWidth }: { clientWidth: number; scrollLeft: number; scrollWidth: number }
+  ) {
     let currentLeft = scrollLeft
     Object.defineProperty(el, 'clientWidth', { configurable: true, value: clientWidth })
     Object.defineProperty(el, 'scrollWidth', { configurable: true, value: scrollWidth })

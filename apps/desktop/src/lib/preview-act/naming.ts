@@ -83,7 +83,9 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
       return clamp(text, 80)
     }
 
-    for (const attr of secret ? ['placeholder', 'title', 'alt', 'name'] : ['placeholder', 'title', 'alt', 'name', 'value']) {
+    for (const attr of secret
+      ? ['placeholder', 'title', 'alt', 'name']
+      : ['placeholder', 'title', 'alt', 'name', 'value']) {
       const value = el.getAttribute(attr) || ''
 
       if (usable(value)) {

@@ -115,9 +115,7 @@ export function RoutineBanner({ busy, job, onRetry }: RoutineBannerProps) {
         </p>
         {(detail || next) && (
           <p className="routines-banner-detail">
-            {detail && next
-              ? `${detail}${/[.!?。！？]$/.test(detail) ? ' ' : ' · '}${next}`
-              : detail || next}
+            {detail && next ? `${detail}${/[.!?。！？]$/.test(detail) ? ' ' : ' · '}${next}` : detail || next}
           </p>
         )}
         {/* The plain sentence is for reading; the backend's own words stay one click away for a fix. */}

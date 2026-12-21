@@ -13,8 +13,11 @@ import {
   watchTurnStarts
 } from './live-voice-admissions'
 
-const state = (turnAnchorAdmissionId: null | string, turnAnchorId: null | string, turnAdmissionId = turnAnchorAdmissionId) =>
-  ({ messages: [], turnAdmissionId, turnAnchorAdmissionId, turnAnchorId }) as unknown as ClientSessionState
+const state = (
+  turnAnchorAdmissionId: null | string,
+  turnAnchorId: null | string,
+  turnAdmissionId = turnAnchorAdmissionId
+) => ({ messages: [], turnAdmissionId, turnAnchorAdmissionId, turnAnchorId }) as unknown as ClientSessionState
 
 // `message.start` sets `turnAnchorId` and the admission stamped on it in one update
 // (use-message-stream/gateway-event/message-stream.ts). Another stamped frame of the next admission

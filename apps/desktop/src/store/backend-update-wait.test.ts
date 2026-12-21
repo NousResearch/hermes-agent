@@ -48,7 +48,14 @@ vi.mock('@/hermes', async importOriginal => {
 // only the ones behind; here every machine answers that an update is waiting.
 vi.mock('@/api/system', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  checkHermesUpdate: () => Promise.resolve({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
+  checkHermesUpdate: () =>
+    Promise.resolve({
+      behind: 2,
+      can_apply: true,
+      current_version: '1.0.2',
+      install_method: 'git',
+      update_available: true
+    })
 }))
 
 vi.mock('@/store/gateway-reconnect', () => ({
@@ -650,7 +657,9 @@ describe('backend update wait store (HADESK-425)', () => {
 
       expect(res.ok).toBe(true)
       expect(updateHermesMock).toHaveBeenCalledTimes(1)
-      await vi.waitFor(() => expect(updateAll).toHaveBeenCalledWith(expect.objectContaining({ excludeIds: ['local', 'remote-1'] })))
+      await vi.waitFor(() =>
+        expect(updateAll).toHaveBeenCalledWith(expect.objectContaining({ excludeIds: ['local', 'remote-1'] }))
+      )
     } finally {
       window.hermesDesktop = prevDesktop
     }
@@ -1563,7 +1572,7 @@ describe('backend update wait store (HADESK-425)', () => {
     let resolveLateCancel!: (value: { ok: boolean; cancelled: boolean; pending_exit?: boolean }) => void
     cancelHermesUpdateMock.mockImplementationOnce(
       () =>
-        new Promise((resolve) => {
+        new Promise(resolve => {
           resolveLateCancel = resolve
         })
     )
@@ -1695,7 +1704,7 @@ describe('backend update wait store (HADESK-425)', () => {
       let resolveCancel!: (value: { ok: boolean; cancelled: boolean; pending_exit?: boolean }) => void
       cancelHermesUpdateMock.mockImplementationOnce(
         () =>
-          new Promise((resolve) => {
+          new Promise(resolve => {
             resolveCancel = resolve
           })
       )
@@ -1760,7 +1769,7 @@ describe('backend update wait store (HADESK-425)', () => {
       .mockResolvedValueOnce({ action_id: 'act-force-1', name: 'hermes-update', ok: true, pid: 961 })
       .mockImplementationOnce(
         () =>
-          new Promise((resolve) => {
+          new Promise(resolve => {
             resolveLateForce = resolve
           })
       )

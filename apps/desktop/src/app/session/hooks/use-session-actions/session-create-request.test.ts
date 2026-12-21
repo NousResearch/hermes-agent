@@ -91,7 +91,8 @@ describe('createGatewaySession', () => {
     expect(request.mock.calls.map(call => call[1])).toEqual([sticky, { ...pick, reasoning_effort: 'medium' }])
 
     const configured = new JsonRpcGatewayError('invalid_params', {
-      code: 4001, data: { reason: 'invalid_params', field: 'reasoning', model_reasoning_effort: 'low' }
+      code: 4001,
+      data: { reason: 'invalid_params', field: 'reasoning', model_reasoning_effort: 'low' }
     })
     requestGatewayForAgent.mockRejectedValueOnce(configured).mockResolvedValueOnce({ session_id: 's5' })
     await createGatewaySession(route, sticky, vi.fn())
@@ -129,10 +130,7 @@ describe('createGatewaySession', () => {
       code: 4001,
       data: { fields: { project_id: 'unknown create field' }, reason: 'invalid_params' }
     })
-    const gwCanonical = vi
-      .fn()
-      .mockRejectedValueOnce(canonicalUnknown)
-      .mockResolvedValueOnce({ session_id: 's5' })
+    const gwCanonical = vi.fn().mockRejectedValueOnce(canonicalUnknown).mockResolvedValueOnce({ session_id: 's5' })
     await expect(
       createGatewaySession(null, withProject, gwCanonical, { onFieldDropped: f => dropped.push(f) })
     ).resolves.toEqual({ session_id: 's5' })

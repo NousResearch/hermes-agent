@@ -216,10 +216,13 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=No
     unknown must be retried on the SAME chat: the canonical title moved meanwhile would otherwise take
     the retry as a second message. *target* (the chat a previous attempt was bound to) is therefore
     sticky while that chat exists, whatever it is titled now (compression followed to its tip); a
-    deleted one is resolved afresh. A resolved chat is bound through *pin(chat)* immediately before
-    submitting: False (another attempt bound the post elsewhere) or a raise posts nothing. A
-    definitive refusal (nothing was or will be admitted) calls *unpin(chat)*, so the next attempt
-    resolves the Bot Chat as it is then; failures before submitting never bind."""
+    deleted one is resolved afresh. Immediately before submitting, *pin(chat)* binds the post:
+    ``'acquired'`` (this attempt newly bound it, and nobody shares it yet), ``'shared'`` (it already
+    was bound to that chat: inherited, or a concurrent attempt's; this voids any release by its
+    acquirer) or falsy (bound elsewhere: nothing is posted). A raise posts nothing. Only an attempt that
+    acquired the binding releases it, through *unpin(chat)*, on its OWN definitive refusal (nothing was
+    or will be admitted); a binding it inherited or shares is never released, since an earlier
+    attempt's outcome there may still be unknown. Failures before submitting never bind."""
     owner = owner_for_home(home)
     if owner is None:
         return 'no gateway in this process owns the Bot Chat', ''
@@ -246,12 +249,13 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=No
             before_post(chat_id)
         except Exception as exc:  # health: allow BLE001 -- not posted; the caller keeps the text to post again
             return f'the Bot Chat could not be prepared: {exc!r}', chat_id
-    if not sticky and pin is not None:
+    binding = 'shared'
+    if pin is not None:
         try:
-            bound = pin(target)
+            binding = pin(target)
         except Exception as exc:  # health: allow BLE001 -- not posted; the caller keeps the text to post again
             return f'the Bot Chat could not be bound: {exc!r}', chat_id
-        if not bound:
+        if not binding:
             return 'the post is bound to another chat by a concurrent attempt', chat_id
     refusals = []
     try:
@@ -259,7 +263,7 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=No
                                       refused=lambda: refusals.append(True))
     except (sqlite3.Error, OSError, *STORE_FAILURES) as exc:  # not confirmed: retried under the same request id
         return f'the Bot Chat post was not confirmed: {exc!r}', chat_id
-    if error is not None and refusals and unpin is not None:
+    if error is not None and refusals and binding == 'acquired' and unpin is not None:
         try:
             unpin(target)
         except Exception:  # health: allow BLE001 -- still bound: the retry goes to the same chat, which is safe

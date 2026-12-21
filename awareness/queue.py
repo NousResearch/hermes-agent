@@ -261,8 +261,11 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
            )""")
     # The chat a waiting post was bound to just before it was submitted (its logical id): while that chat
     # exists every retry goes there, so an admission that lands late or unconfirmed is replayed, never
-    # doubled in another chat; '' until bound, or again after a definitive refusal.
+    # doubled in another chat; '' until bound, or again after its acquirer's own definitive refusal.
     add_column_if_missing(conn, "awareness_posts", "chat_id", "chat_id TEXT NOT NULL DEFAULT ''")
+    # The attempt that newly bound it, while no other attempt has used the binding: only that attempt
+    # may release it. Any other attempt submitting on it clears this ('' = nobody may release it).
+    add_column_if_missing(conn, "awareness_posts", "bound_by", "bound_by TEXT NOT NULL DEFAULT ''")
 
 
 def post_target(post_id: str) -> str:
@@ -272,22 +275,30 @@ def post_target(post_id: str) -> str:
     return str(row[0] or "") if row is not None else ""
 
 
-def pin_post_target(post_id: str, chat_id: str, *, expected: str = "") -> bool:
-    """Bind waiting post ``post_id`` to ``chat_id`` when it is still bound to ``expected`` (what this
-    attempt read), never over a concurrent attempt's binding. True when the row is bound to ``chat_id``
-    now, or there is no such row (nothing waits to bind)."""
+def bind_post_target(post_id: str, chat_id: str, *, expected: str, attempt: str) -> str:
+    """Bind waiting post ``post_id`` to ``chat_id`` for ``attempt``, just before it submits there.
+    ``'acquired'``: this attempt moved the binding from ``expected`` (what it read) and owns it.
+    ``'shared'``: already bound to ``chat_id`` (inherited, or a concurrent attempt's), so its owner,
+    if any, may no longer release it; also when no such row waits. ``''``: bound elsewhere."""
     with transaction() as conn:
-        conn.execute("UPDATE awareness_posts SET chat_id = ? WHERE post_id = ? AND chat_id = ?",
-                     (chat_id, post_id, expected))
         row = conn.execute("SELECT chat_id FROM awareness_posts WHERE post_id = ?", (post_id,)).fetchone()
-    return row is None or row[0] == chat_id
+        if row is None:
+            return "shared"
+        if row[0] == chat_id:
+            conn.execute("UPDATE awareness_posts SET bound_by = '' WHERE post_id = ?", (post_id,))
+            return "shared"
+        if row[0] != expected:
+            return ""
+        conn.execute("UPDATE awareness_posts SET chat_id = ?, bound_by = ? WHERE post_id = ?", (chat_id, attempt, post_id))
+        return "acquired"
 
 
-def unpin_post_target(post_id: str, chat_id: str) -> None:
-    """Unbind ``post_id`` from ``chat_id`` (its admission there was definitively refused), unless another
-    attempt has bound it elsewhere since."""
+def unbind_post_target(post_id: str, chat_id: str, attempt: str) -> None:
+    """Release ``post_id``'s binding to ``chat_id`` after ``attempt``'s own definitive refusal, only while
+    ``attempt`` still owns it (no other attempt has submitted on it since)."""
     with transaction() as conn:
-        conn.execute("UPDATE awareness_posts SET chat_id = '' WHERE post_id = ? AND chat_id = ?", (post_id, chat_id))
+        conn.execute("UPDATE awareness_posts SET chat_id = '', bound_by = '' "
+                     "WHERE post_id = ? AND chat_id = ? AND bound_by = ?", (post_id, chat_id, attempt))
 
 
 @contextmanager

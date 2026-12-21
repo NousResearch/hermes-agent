@@ -207,12 +207,6 @@ describe('Esc returns focus to the compact drawer opener (HADESK-999)', () => {
     overlay.append(selected)
     globalThis.document.body.append(overlay)
 
-    const closePane = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        $narrowOverlayPaneIds.set(new Set())
-      }
-    }
-
     try {
       render(<Shell />)
       const menu = screen.getByRole('button', { name: 'menu' })
@@ -221,12 +215,40 @@ describe('Esc returns focus to the compact drawer opener (HADESK-999)', () => {
       await flushFrame()
       expect(globalThis.document.activeElement).toBe(selected)
 
-      window.addEventListener('keydown', closePane)
+      // Real browsers flush microtasks between capture and bubble listeners; close after a microtask
+      // checkpoint to verify the Escape marker survives until narrow-overlays.tsx commits the close.
       fireEvent.keyDown(window, { key: 'Escape' })
-      window.removeEventListener('keydown', closePane)
+      await Promise.resolve()
+      act(() => $narrowOverlayPaneIds.set(new Set()))
 
       expect($narrowOverlayPaneIds.get().size).toBe(0)
       expect(globalThis.document.activeElement).toBe(menu)
+    } finally {
+      overlay.remove()
+    }
+  })
+
+  it('clears the pane-overlay Escape marker on pointer input when an inner menu kept the drawer open', async () => {
+    const overlay = globalThis.document.createElement('div')
+    overlay.dataset.narrowOverlay = 'sessions'
+    const selected = globalThis.document.createElement('button')
+    selected.setAttribute('aria-current', 'page')
+    selected.textContent = 'Release checklist'
+    overlay.append(selected)
+    globalThis.document.body.append(overlay)
+
+    try {
+      render(<Shell />)
+      const menu = screen.getByRole('button', { name: 'menu' })
+      menu.focus()
+      act(() => $narrowOverlayPaneIds.set(new Set(['sessions'])))
+      await flushFrame()
+
+      fireEvent.keyDown(window, { key: 'Escape' })
+      fireEvent.pointerDown(window)
+      act(() => $narrowOverlayPaneIds.set(new Set()))
+
+      expect(globalThis.document.activeElement).not.toBe(menu)
     } finally {
       overlay.remove()
     }

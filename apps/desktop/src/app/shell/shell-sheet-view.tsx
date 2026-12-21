@@ -97,25 +97,48 @@ export function ShellSheetController() {
     // The sheet paints in this commit; focus once it has laid out.
     const frame = requestAnimationFrame(() => sheetFocusTarget(sheet)?.focus({ preventScroll: true }))
 
-    // The chat sidebar's pane overlay owns its own Esc; note the key only while a pane overlay
-    // (not a shellSheet, whose own onKeyDown sets escapeDismissed) is active, and clear the flag
-    // on the next microtask if an inner menu/dialog consumed Esc and kept the sheet open.
+    let clearEscapeTimer: ReturnType<typeof setTimeout> | undefined
+
+    const clearEscape = () => {
+      escapeDismissed.current = false
+      clearTimeout(clearEscapeTimer)
+      clearEscapeTimer = undefined
+    }
+
+    // The chat sidebar's pane overlay owns its own Esc (narrow-overlays.tsx, bubble phase with
+    // preventDefault). Mark Escape in capture phase and clear on a macrotask or the next key/pointer
+    // input — never a microtask, which browsers flush between capture and bubble listeners.
     const noteEscape = (event: KeyboardEvent) => {
-      if (shellSheet || event.key !== 'Escape' || event.defaultPrevented) {
+      if (shellSheet) {
+        return
+      }
+
+      if (event.key !== 'Escape') {
+        clearEscape()
+
+        return
+      }
+
+      if (event.defaultPrevented) {
         return
       }
 
       escapeDismissed.current = true
-      queueMicrotask(() => {
+      clearTimeout(clearEscapeTimer)
+      clearEscapeTimer = setTimeout(() => {
+        clearEscapeTimer = undefined
         escapeDismissed.current = false
-      })
+      }, 0)
     }
 
     window.addEventListener('keydown', noteEscape, true)
+    window.addEventListener('pointerdown', clearEscape, true)
 
     return () => {
       cancelAnimationFrame(frame)
+      clearTimeout(clearEscapeTimer)
       window.removeEventListener('keydown', noteEscape, true)
+      window.removeEventListener('pointerdown', clearEscape, true)
 
       // An Esc dismissal always returns keyboard focus to what opened the sheet, even when the
       // browser left activeElement on a node that is now hidden (a folded rail or sessions sheet

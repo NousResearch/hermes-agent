@@ -70,14 +70,23 @@ export function trackTerminalCwd(
   // This terminal's own last report: a retried shell's first one is news to
   // `onChange` even when it matches the cwd remembered from the shell before.
   let reported = ''
-  // Bumped by every OSC report and every read start: a read answer that lands
-  // after a newer report or read is not recorded.
+  // Bumped by every OSC report and every read start. A read's answer is
+  // recorded only if no newer usable answer (a report, or a later read's
+  // answer) is already in: a newer request that fails blocks nothing.
   let generation = 0
+  let answered = 0
   // OSC reports alone, and the last one: prompt-exact on shells that send them.
   let oscReports = 0
   let oscCwd = ''
   // A read has answered at least once in this terminal.
   let readable = false
+
+  const answer = (at: number, next: string | null | undefined) => {
+    if (next?.trim() && at > answered) {
+      answered = at
+      recordCwd(next)
+    }
+  }
 
   const recordCwd = (next: string | null | undefined) => {
     const value = (next ?? '').trim()
@@ -100,7 +109,7 @@ export function trackTerminalCwd(
       const cwd = parseOscCwd(code, payload)
 
       if (cwd) {
-        generation++
+        answered = ++generation
         oscReports++
         oscCwd = cwd.trim()
         recordCwd(cwd)
@@ -126,10 +135,7 @@ export function trackTerminalCwd(
       .cwd(sessionId)
       .then(cwd => {
         readable ||= Boolean(cwd)
-
-        if (at === generation) {
-          recordCwd(cwd)
-        }
+        answer(at, cwd)
       })
       .catch(() => {
         // Best-effort: no cwd probe on this platform (e.g. Windows).
@@ -153,9 +159,7 @@ export function trackTerminalCwd(
       readable = true
     }
 
-    if (at === generation) {
-      recordCwd(value)
-    }
+    answer(at, value)
 
     // A failed read where reads have worked confirms nothing. Only a terminal
     // whose cwd was never readable (no reader on this platform) falls back to

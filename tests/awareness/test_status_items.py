@@ -49,3 +49,57 @@ def test_the_panel_reads_evidence_never_setup():
     assert after["gmail@c1"].last_received_via == "push" and after["gmail@c1"].last_received
     assert after["mcp:mail"].last_received_via == "pull"
     assert after["gmail@c1"].push is None  # the Portal never confirmed a watch: nothing claims push is set up
+
+
+def test_the_model_is_credited_only_with_what_a_model_call_sorted():
+    """Items sorted in code (clear machine mail) count as sorted, but not as the model's work."""
+    queue.record_event(queue.EVENT_SORTED_IN_CODE, account="gmail@c1", items=4)
+    report = status_report()
+    assert (report.triaged_today, report.triaged_by_model_today) == (4, 0)
+
+    queue.record_event("triage", account="gmail@c1", items=3, ref="t1")
+    report = status_report()
+    assert (report.triaged_today, report.triaged_by_model_today) == (7, 3)
+
+
+def test_a_push_from_an_earlier_watch_is_not_proof_after_turning_it_on_again(monkeypatch):
+    """Stop, then watch again: what arrived under the earlier consent is not evidence for the new watch,
+    so push reads registered (never delivering) until a change arrives by push again."""
+    import itertools
+    from datetime import UTC, datetime
+
+    from awareness import push, watch_jobs
+    from awareness.consent import WatchAccount
+    from awareness.overview import awareness_overview
+    from awareness.queue import Change, ChangeSource, commit_tick
+    from awareness.watch_jobs import start_watching, stop_watching
+
+    clock = itertools.count()
+    monkeypatch.setattr(queue, "_hermes_now", lambda: datetime(2026, 12, 21, 10, 0, next(clock), tzinfo=UTC))
+
+    account = WatchAccount.parse("gmail@c1")
+    def mirror(acct, on):  # the Portal accepts the watch: what mirror_watch records on success
+        queue.write_state(push._mirrored_key(acct.key), "webhook")
+        return "webhook"
+
+    def withdraw(acct):  # the Portal drops it: forget the registration, as withdraw_watch does
+        push.forget_mirror(acct.key)
+        return push.WITHDRAWN
+
+    monkeypatch.setattr(watch_jobs, "mirror_watch", mirror)
+    monkeypatch.setattr(watch_jobs, "withdraw_watch", withdraw)
+    start_watching(account)
+    commit_tick("gmail@c1", [Change(app="gmail", item_id="m1", kind="message", summary={})], None,
+                source=ChangeSource.push)
+    assert {a.key: a for a in awareness_overview().accounts}["gmail@c1"].push == "delivering"
+
+    stop_watching(account)
+    start_watching(account)
+
+    row = {a.key: a for a in awareness_overview().accounts}["gmail@c1"]
+    assert row.push == "registered" and row.last_received_via != "push"
+
+    commit_tick("gmail@c1", [Change(app="gmail", item_id="m2", kind="message", summary={})], None,
+                source=ChangeSource.push)
+    assert {a.key: a for a in awareness_overview().accounts}["gmail@c1"].push == "delivering"
+

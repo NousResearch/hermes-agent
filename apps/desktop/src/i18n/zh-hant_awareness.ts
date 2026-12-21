@@ -19,6 +19,10 @@ export const zhHantAwareness: AwarenessCopy = {
     inUseForWatching: '正在用於留意',
     checkedEvery: (minutes: number) => `每 ${minutes} 分鐘`,
     checkedFewTimesADay: '每天幾次，在你通常活躍的時候',
+    lastNeededYou: (reason: string) => `最近需要你處理的：${reason}`,
+    lastForDigest: (reason: string) => `最近存入摘要的：${reason}`,
+    nameFirst: (app: string) =>
+      `請先替這個帳戶命名（在其選單中選擇「重新命名」），這樣 Hermes 才能把它和你的其他 ${app} 帳戶區分開。`,
     pushArrived: (when: string) => `已收到推送更新 ${when}`,
     noLongerConnected: '已不再連線',
     staleSignIn: (name: string) =>

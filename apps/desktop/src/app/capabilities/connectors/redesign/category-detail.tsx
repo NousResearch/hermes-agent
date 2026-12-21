@@ -24,6 +24,8 @@ export interface ConnectionsCategoryDetailProps {
   onFilterChange: (next: ConnectionsFilterState) => void
   onOpenCard: (card: ConnectorCardModel) => void
   onPrefetch?: (card: ConnectorCardModel) => void
+  /** Card keys whose local server Awareness watches. */
+  watched?: ReadonlySet<string>
 }
 
 /**
@@ -41,7 +43,8 @@ export function ConnectionsCategoryDetail({
   onCtaClick,
   onFilterChange,
   onOpenCard,
-  onPrefetch
+  onPrefetch,
+  watched
 }: ConnectionsCategoryDetailProps) {
   const copy = useConnectionsCopy()
   const scopedFilter: ConnectionsFilterState = { ...filter, categories: [] }
@@ -52,10 +55,7 @@ export function ConnectionsCategoryDetail({
     <div className="conn-page" data-conn-mode={mode} data-owns-header="true">
       <div className="conn-page-head">
         <PageBreadcrumb
-          items={[
-            { label: copy.page.title, onClick: onBack },
-            { label: copy.categories[category].name }
-          ]}
+          items={[{ label: copy.page.title, onClick: onBack }, { label: copy.categories[category].name }]}
           label={copy.page.title}
         />
         <header className="conn-header">
@@ -116,6 +116,7 @@ export function ConnectionsCategoryDetail({
                       onCta={onCtaClick}
                       onOpen={onOpenCard}
                       onPrefetch={onPrefetch}
+                      watching={watched?.has(cardKey(card)) ?? false}
                     />
                   ))}
                 </div>

@@ -20,6 +20,10 @@ export const jaAwareness: AwarenessCopy = {
     inUseForWatching: '見守りに使用中',
     checkedEvery: (minutes: number) => `${minutes}分ごと`,
     checkedFewTimesADay: '1日に数回、ふだん使っている時間に',
+    lastNeededYou: (reason: string) => `直近で対応が必要だったもの：${reason}`,
+    lastForDigest: (reason: string) => `直近でダイジェストに回したもの：${reason}`,
+    nameFirst: (app: string) =>
+      `まずこのアカウントに名前を付けてください（メニューの「名前を変更」）。Hermesがほかの${app}アカウントと区別できるようになります。`,
     pushArrived: (when: string) => `プッシュ更新を受信 ${when}`,
     noLongerConnected: '接続されていません',
     staleSignIn: (name: string) =>

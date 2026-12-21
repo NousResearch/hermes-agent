@@ -74,8 +74,8 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
     [
       copy.costToday,
       formatCostToday(status.cost_today_usd, copy.costUnderCent),
-      // Named only once something was sorted today: before that it is a plan, not a fact.
-      status.triage_model && status.triaged_today > 0 ? copy.sortedBy(status.triage_model) : undefined
+      // Named only once a model call really sorted something today: items sorted in code ran no model.
+      status.triage_model && (status.triaged_by_model_today ?? 0) > 0 ? copy.sortedBy(status.triage_model) : undefined
     ],
     [copy.savedForDigest, copy.items(status.in_digest)]
   ]
@@ -243,9 +243,31 @@ interface WatchedAccountRowProps {
   stale: boolean
 }
 
+/**
+ * Triage's own reason for the newest change, when it is worth reading: one that needed the user or
+ * went to the digest. An ignored change, or one with no recorded reason, says nothing.
+ */
+export function lastReasonLine(
+  account: AwarenessAccountStatus,
+  copy: { lastForDigest: (reason: string) => string; lastNeededYou: (reason: string) => string }
+): string {
+  const reason = account.last_reason?.trim()
+
+  if (!reason) {
+    return ''
+  }
+
+  if (account.last_verdict === 'needs_now') {
+    return copy.lastNeededYou(reason)
+  }
+
+  return account.last_verdict === 'digest' ? copy.lastForDigest(reason) : ''
+}
+
 function WatchedAccountRow({ account, name, stale }: WatchedAccountRowProps) {
   const { locale, t } = useI18n()
   const reach = stale ? '' : watchReachLine(account, t.awareness.watch, locale)
+  const reason = lastReasonLine(account, t.awareness.watch)
 
   return (
     <li
@@ -261,6 +283,11 @@ function WatchedAccountRow({ account, name, stale }: WatchedAccountRowProps) {
       {reach ? (
         <span className={`w-full ${META}`} data-slot="awareness-account-reach">
           {reach}
+        </span>
+      ) : null}
+      {reason && !stale ? (
+        <span className={`w-full ${META}`} data-slot="awareness-account-reason">
+          {reason}
         </span>
       ) : null}
       {account.broken && !stale ? (

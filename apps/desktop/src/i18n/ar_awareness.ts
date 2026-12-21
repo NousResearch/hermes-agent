@@ -19,6 +19,9 @@ export const arAwareness: AwarenessCopy = {
     inUseForWatching: 'قيد الاستخدام للمتابعة',
     checkedEvery: (minutes: number) => `كل ${minutes} دقيقة`,
     checkedFewTimesADay: 'بضع مرات في اليوم، حين تكون نشطاً عادةً',
+    lastNeededYou: (reason: string) => `آخر ما احتاجك: ${reason}`,
+    lastForDigest: (reason: string) => `آخر ما حُفظ لملخصك: ${reason}`,
+    nameFirst: (app: string) => `سمِّ هذا الحساب أولاً (إعادة التسمية، من قائمته) كي يميّزه Hermes عن حسابات ${app} الأخرى.`,
     pushArrived: (when: string) => `وصل تحديث مُرسَل ${when}`,
     noLongerConnected: 'لم يعد متصلاً',
     staleSignIn: (name: string) =>

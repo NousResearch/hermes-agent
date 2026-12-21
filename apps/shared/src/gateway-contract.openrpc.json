@@ -6985,6 +6985,11 @@
             "title": "Triage Model",
             "type": "string"
           },
+          "triaged_by_model_today": {
+            "default": 0,
+            "title": "Triaged By Model Today",
+            "type": "integer"
+          },
           "people": {
             "items": {
               "$ref": "#/components/schemas/AwarenessPerson"

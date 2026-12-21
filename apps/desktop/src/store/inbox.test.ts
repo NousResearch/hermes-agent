@@ -16,6 +16,7 @@ vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification }))
 vi.mock('@/store/notifications', () => ({ notify }))
 
 import { $activeConnectionId as activeConnectionId } from '@/store/connections'
+import { $sessionsChangeNotice, $sessionsChangeTick } from '@/store/live-sync'
 import { $activeGatewayProfile, $profiles as profilesAtom } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 
@@ -83,7 +84,11 @@ describe('inbox store', () => {
     expect(notify).toHaveBeenCalledTimes(1)
     expect(notify.mock.calls[0][0].message).toContain('Open the Inbox')
     expect(dispatchNativeNotification).toHaveBeenCalledTimes(1)
-    expect(dispatchNativeNotification.mock.calls[0][0]).toMatchObject({ activate: '/inbox', global: true, kind: 'inbox' })
+    expect(dispatchNativeNotification.mock.calls[0][0]).toMatchObject({
+      activate: '/inbox',
+      global: true,
+      kind: 'inbox'
+    })
 
     // The same list again is not news.
     serveList([item('d'), item('c'), item('a'), item('b')])
@@ -247,7 +252,10 @@ describe('inbox store', () => {
     )
     await refreshInbox()
 
-    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'weatherbot', 'inbox.list', { kinds: ['message'], limit: 50 })
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'weatherbot', 'inbox.list', {
+      kinds: ['message'],
+      limit: 200
+    })
     expect($inboxItems.get().map(entry => [entry.kind ?? 'run', entry.profile, entry.session_id])).toEqual([
       ['message', 'default', 'bot-chat'],
       ['message', 'weatherbot', 'wb-chat'],
@@ -278,5 +286,58 @@ describe('inbox store', () => {
     expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.list', { limit: 200 })
     expect(requestGatewayForAgent).toHaveBeenCalledTimes(2) // never asks the other profiles
     expect($inboxItems.get().map(entry => entry.session_id)).toEqual(['run-1'])
+  })
+
+  it("refreshes on another profile's change notice and when the profile roster changes", async () => {
+    vi.useFakeTimers()
+
+    try {
+      $profiles.set([{ name: 'default' }])
+      requestGatewayForAgent.mockImplementation(async () => ({ items: [], unread_count: 0 }))
+      const stop = watchInbox({ announce: false })
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      const calls = () => requestGatewayForAgent.mock.calls.length
+      const before = calls()
+
+      // A profile appears: its messages are now listed, so the list is read again.
+      $profiles.set([{ name: 'default' }, { name: 'weatherbot' }])
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(calls()).toBeGreaterThan(before)
+      expect(requestGatewayForAgent.mock.calls.some(call => call[1] === 'weatherbot')).toBe(true)
+
+      // A change scoped to weatherbot alone (not the active profile) still refreshes the Inbox.
+      const afterRoster = calls()
+      const tick = $sessionsChangeTick.get() + 1
+
+      $sessionsChangeNotice.set({
+        changes: null,
+        connectionId: 'local',
+        fullRefresh: false,
+        profiles: ['weatherbot'],
+        tick
+      })
+      $sessionsChangeTick.set(tick)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(calls()).toBeGreaterThan(afterRoster)
+
+      // One for a profile this window does not list changes nothing.
+      const afterOther = calls()
+      const unrelated = tick + 1
+
+      $sessionsChangeNotice.set({
+        changes: null,
+        connectionId: 'local',
+        fullRefresh: false,
+        profiles: ['not-listed'],
+        tick: unrelated
+      })
+      $sessionsChangeTick.set(unrelated)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(calls()).toBe(afterOther)
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

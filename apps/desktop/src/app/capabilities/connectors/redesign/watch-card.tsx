@@ -49,15 +49,16 @@ export function watchTargets(
       return []
     }
 
-    return accounts
-      .filter(account => !account.disabled)
-      .map(account => ({
-        alias: account.alias ?? null,
-        app: card.slug,
-        connectionId: account.connection_id,
-        kind: 'hosted',
-        name: accountName(account)
-      }))
+    const live = accounts.filter(account => !account.disabled)
+
+    return live.map(account => ({
+      alias: account.alias ?? null,
+      app: card.slug,
+      connectionId: account.connection_id,
+      kind: 'hosted',
+      name: accountName(account),
+      only: live.length === 1
+    }))
   }
 
   if (card.ways.local !== null) {
@@ -268,10 +269,15 @@ export function watchReachLine(entry: undefined | WatchEntry, copy: WatchCopy, l
   return parts.join(' · ')
 }
 
+/** An unnamed account among several: the backend refuses to watch it until it has a name. */
+export const needsName = (target: WatchTarget): boolean => target.kind === 'hosted' && !target.only && !target.alias
+
 function WatchRow({ appName, entry, onChange, onReconnect, pending, stopping, target }: WatchRowProps) {
   const { locale, t } = useI18n()
   const copy = t.awareness.watch
   const label = copy.switchLabel(target.name)
+  // Turning on needs a name first; a watch already on can always be turned off.
+  const blocked = !entry && needsName(target)
 
   return (
     <li
@@ -296,6 +302,14 @@ function WatchRow({ appName, entry, onChange, onReconnect, pending, stopping, ta
             {watchReachLine(entry, copy, locale)}
           </p>
         ) : null}
+        {blocked ? (
+          <p
+            className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)"
+            data-slot="awareness-watch-name-first"
+          >
+            {copy.nameFirst(appName)}
+          </p>
+        ) : null}
         {stopping && !entry ? (
           <p
             className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)"
@@ -308,7 +322,12 @@ function WatchRow({ appName, entry, onChange, onReconnect, pending, stopping, ta
           <BrokenWatchNotice detail={entry.broken} name={target.name} onReconnect={onReconnect} />
         ) : null}
       </div>
-      <Switch aria-label={label} checked={entry !== undefined} disabled={pending} onCheckedChange={onChange} />
+      <Switch
+        aria-label={label}
+        checked={entry !== undefined}
+        disabled={pending || blocked}
+        onCheckedChange={onChange}
+      />
     </li>
   )
 }

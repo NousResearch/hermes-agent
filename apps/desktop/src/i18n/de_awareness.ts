@@ -20,6 +20,10 @@ export const deAwareness: AwarenessCopy = {
     inUseForWatching: 'Für das Beobachten in Gebrauch',
     checkedEvery: (minutes: number) => `alle ${minutes} Min.`,
     checkedFewTimesADay: 'ein paar Mal am Tag, wenn du meist aktiv bist',
+    lastNeededYou: (reason: string) => `Zuletzt wichtig für dich: ${reason}`,
+    lastForDigest: (reason: string) => `Zuletzt für deine Zusammenfassung aufgehoben: ${reason}`,
+    nameFirst: (app: string) =>
+      `Gib diesem Konto zuerst einen Namen (Umbenennen, in seinem Menü), damit Hermes es von deinen anderen ${app}-Konten unterscheiden kann.`,
     pushArrived: (when: string) => `gesendete Änderung empfangen ${when}`,
     noLongerConnected: 'nicht mehr verbunden',
     staleSignIn: (name: string) =>

@@ -87,6 +87,8 @@ class AwarenessOverview:
     digest_label: str = ""  # "6:30am (shortly after your day usually starts)"
     digest_source: str = ""  # config | activity | default: where digest_at came from
     triage_model: str = ""  # the model the last triage call ran on
+    # Of triaged_today, the items a model call sorted; the rest were sorted in code with no model.
+    triaged_by_model_today: int = 0
     people: tuple[PersonOverview, ...] = ()  # read-only: who Hermes treats as important, and why
     # Stopped hosted watches the Portal has not confirmed removing (``awareness.push.pending_withdrawals``).
     stopping: tuple[StoppingOverview, ...] = ()
@@ -178,6 +180,6 @@ def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
         in_quiet_hours=settings.in_quiet_hours(now), digest_at=f"{settings.digest_at:%H:%M}",
         next_digest_at=_next_digest(digest, settings.digest_schedule()), quiet_label=report.quiet_hours, quiet_source=report.quiet_source,
         digest_label=report.digest_at, digest_source=settings.digest_source.value,
-        triage_model=report.triage_model,
+        triage_model=report.triage_model, triaged_by_model_today=report.triaged_by_model_today,
         people=tuple(PersonOverview(name=p.name, reason=p.reason, reasons=p.reasons, sent=p.sent) for p in report.people),
         stopping=_stopping())

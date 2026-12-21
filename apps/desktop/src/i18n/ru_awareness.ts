@@ -20,6 +20,10 @@ export const ruAwareness: AwarenessCopy = {
     inUseForWatching: 'Используется для слежения',
     checkedEvery: (minutes: number) => `каждые ${minutes} мин`,
     checkedFewTimesADay: 'несколько раз в день, когда вы обычно активны',
+    lastNeededYou: (reason: string) => `Последнее, что требовало вас: ${reason}`,
+    lastForDigest: (reason: string) => `Последнее, отложенное в сводку: ${reason}`,
+    nameFirst: (app: string) =>
+      `Сначала дайте этому аккаунту имя (Переименовать в его меню), чтобы Hermes отличал его от других аккаунтов ${app}.`,
     pushArrived: (when: string) => `получено отправленное обновление ${when}`,
     noLongerConnected: 'больше не подключён',
     staleSignIn: (name: string) =>

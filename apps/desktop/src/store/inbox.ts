@@ -84,8 +84,6 @@ interface InboxReadResponse {
 // runs (`LIST_MAX`, gateway/session_inbox.py) and counts `unread_count` over that same
 // window, so asking for all of it keeps every counted unread run listed.
 const INBOX_LIST_LIMIT = 200
-// Messages per other profile: what is waiting there, not its whole history.
-const OTHER_PROFILE_LIMIT = 50
 // A cron run's finish moves state.db several times in a row; one list read
 // after the burst settles is enough.
 const TICK_COALESCE_MS = 1_500
@@ -255,18 +253,31 @@ async function listActive(connectionId: null | string, profile: string): Promise
   return requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', { limit: INBOX_LIST_LIMIT })
 }
 
-/** Every other profile's messages (its runs stay its own Inbox's). One that fails is skipped. */
-async function listOthers(connectionId: null | string, active: string): Promise<InboxListResponse> {
-  const others = $profiles
+function otherProfiles(active: string): string[] {
+  return $profiles
     .get()
     .map(info => info.name)
     .filter(name => name && name !== active)
+}
+
+function rosterKey(): string {
+  return $profiles
+    .get()
+    .map(info => info.name)
+    .sort()
+    .join('\u0000')
+}
+
+/** Every other profile's messages (its runs stay its own Inbox's). One that fails is skipped. */
+async function listOthers(connectionId: null | string, active: string): Promise<InboxListResponse> {
+  const others = otherProfiles(active)
 
   const lists = await Promise.all(
     others.map(name =>
       requestGatewayForAgent<InboxListResponse>(connectionId, name, 'inbox.list', {
         kinds: ['message'],
-        limit: OTHER_PROFILE_LIMIT
+        // The same window its unread_count is counted over, so every counted unread is listed.
+        limit: INBOX_LIST_LIMIT
       }).then(
         response => ({ ...response, items: (response.items ?? []).map(item => ({ ...item, profile: name })) }),
         () => ({ items: [], unread_count: 0 })
@@ -421,8 +432,10 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
   const onTick = (tick: number) => {
     const scope = currentScope()
     const notice = sessionsChangeNoticeForTick(tick)
+    // The Inbox lists every profile's messages, so a change in any of them is its change too.
+    const listed = state.messages ? [scope.profile, ...otherProfiles(scope.profile)] : [scope.profile]
 
-    if (!sessionsNoticeMatchesOwner(notice, scope.connectionId, scope.profile)) {
+    if (!listed.some(profile => sessionsNoticeMatchesOwner(notice, scope.connectionId, profile))) {
       return
     }
 
@@ -442,8 +455,21 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     refreshIfOpen()
   }
 
+  // A profile added (or removed) changes whose messages are listed: read the list again.
+  let roster = rosterKey()
+
+  const onRoster = () => {
+    const next = rosterKey()
+
+    if (next !== roster) {
+      roster = next
+      refreshIfOpen()
+    }
+  }
+
   const unsubscribers = [
     $gatewayState.listen(onScopeOrState),
+    $profiles.listen(onRoster),
     $activeGatewayProfile.listen(onScopeOrState),
     $activeConnectionId.listen(onScopeOrState),
     $changeEventsAvailable.listen(syncPoll),

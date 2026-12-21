@@ -32,6 +32,12 @@ export interface AwarenessCopy {
     checkedEvery: (minutes: number) => string
     /** An account with no change feed: the check-in looks a few times a day. */
     checkedFewTimesADay: string
+    /** The newest change that needed the user, with triage's own reason. */
+    lastNeededYou: (reason: string) => string
+    /** The newest change saved for the digest, with triage's own reason. */
+    lastForDigest: (reason: string) => string
+    /** An unnamed account among several: the watcher cannot address it until it has a name. */
+    nameFirst: (app: string) => string
     pushArrived: (when: string) => string
     /** A watched sign-in of this app that is no longer among its connected accounts. */
     noLongerConnected: string

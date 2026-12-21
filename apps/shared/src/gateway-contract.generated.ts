@@ -43,6 +43,7 @@ export interface AwarenessStatusResult {
   digest_label?: string
   digest_source?: string
   triage_model?: string
+  triaged_by_model_today?: number
   people?: AwarenessPerson[]
   stopping?: AwarenessStopping[]
 }

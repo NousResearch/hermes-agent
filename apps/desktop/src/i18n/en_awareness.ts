@@ -20,6 +20,10 @@ export const enAwareness: AwarenessCopy = {
     inUseForWatching: 'In use for watching',
     checkedEvery: (minutes: number) => `every ${minutes} min`,
     checkedFewTimesADay: 'a few times a day, when you’re usually active',
+    lastNeededYou: (reason: string) => `Latest that needed you: ${reason}`,
+    lastForDigest: (reason: string) => `Latest saved for your digest: ${reason}`,
+    nameFirst: (app: string) =>
+      `Name this account first (Rename, in its menu) so Hermes can tell it apart from your other ${app} accounts.`,
     pushArrived: (when: string) => `pushed update received ${when}`,
     noLongerConnected: 'no longer connected',
     staleSignIn: (name: string) =>

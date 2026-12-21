@@ -19,6 +19,10 @@ export const frAwareness: AwarenessCopy = {
     inUseForWatching: 'Utilisé pour la surveillance',
     checkedEvery: (minutes: number) => `toutes les ${minutes} min`,
     checkedFewTimesADay: 'quelques fois par jour, quand vous êtes d’habitude actif',
+    lastNeededYou: (reason: string) => `Dernier élément qui vous concernait : ${reason}`,
+    lastForDigest: (reason: string) => `Dernier élément gardé pour votre résumé : ${reason}`,
+    nameFirst: (app: string) =>
+      `Nommez d’abord ce compte (Renommer, dans son menu) pour que Hermes le distingue de vos autres comptes ${app}.`,
     pushArrived: (when: string) => `mise à jour envoyée reçue ${when}`,
     noLongerConnected: 'n’est plus connecté',
     staleSignIn: (name: string) =>

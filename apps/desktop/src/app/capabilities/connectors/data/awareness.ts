@@ -176,7 +176,15 @@ export async function setWatching(scope: ProfileScope, target: string, on: boole
 
 /** One account the switch can watch: a hosted account by its connection, or a local MCP server. */
 export type WatchTarget =
-  | { alias: null | string; app: string; connectionId: string; kind: 'hosted'; name: string }
+  | {
+      alias: null | string
+      app: string
+      connectionId: string
+      kind: 'hosted'
+      name: string
+      /** The app's only live account: a legacy entry keyed by the bare app name addresses it. */
+      only: boolean
+    }
   | { kind: 'mcp'; name: string; server: string }
 
 /** The account spelling `awareness.watch.set` takes to turn this target on. */
@@ -204,7 +212,9 @@ export function watchedEntry(
       entry =>
         !entry.connection_id &&
         entry.app === target.app &&
-        (entry.label === target.app || (target.alias !== null && entry.label === `${target.app}/${target.alias}`))
+        // A bare-app entry names one account only while the app has exactly one; never every account.
+        ((target.only && entry.label === target.app) ||
+          (target.alias !== null && entry.label === `${target.app}/${target.alias}`))
     )
   )
 }

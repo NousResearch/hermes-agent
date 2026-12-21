@@ -22,6 +22,7 @@ import type { ConnectorCardModel } from '../types'
 
 import { AwarenessPanel } from './awareness-panel'
 import { LocalServerCard } from './connection-sheet-parts'
+import { ConnectorAppRow } from './connections-directory'
 import { WatchCard } from './watch-card'
 
 const SCOPE = 'default'
@@ -424,7 +425,14 @@ describe('The daily limit', () => {
 
 describe('watchedEntry', () => {
   it('matches an id-keyed entry by its connection only, a name-keyed one by its name', () => {
-    const target = { alias: 'work', app: 'gmail', connectionId: 'conn_2', kind: 'hosted', name: 'work' } as const
+    const target = {
+      alias: 'work',
+      app: 'gmail',
+      connectionId: 'conn_2',
+      kind: 'hosted',
+      name: 'work',
+      only: false
+    } as const
     const byId = entry({ app: 'gmail', connection_id: 'conn_1', key: 'gmail@conn_1', label: 'gmail/work' })
     const byName = entry({ app: 'gmail', key: 'gmail/work', label: 'gmail/work' })
 
@@ -535,7 +543,8 @@ describe('Awareness panel', () => {
             quiet_end: '07:00',
             quiet_source: 'activity',
             quiet_start: '23:00',
-            triage_model: 'anthropic/claude-haiku-5.5'
+            triage_model: 'anthropic/claude-haiku-5.5',
+            triaged_by_model_today: 5
           }
         : answer(method, params)
     )
@@ -599,6 +608,28 @@ describe('a watched local server', () => {
     cleanup()
 
     renderWith(<LocalServerCard card={MAILFEED} local={local} onAuthenticate={() => undefined} />)
+    expect(screen.getByText('On, unused')).toBeTruthy()
+  })
+
+  it('says the same on its Connections row as on its sheet', () => {
+    const unused = { ...MAILFEED, stateWord: 'serverOnUnused' } as ConnectorCardModel
+    const row = (watching: boolean) =>
+      renderWith(
+        <ConnectorAppRow
+          busy={false}
+          card={unused}
+          onCta={() => undefined}
+          onOpen={() => undefined}
+          watching={watching}
+        />
+      )
+
+    row(true)
+    expect(screen.getByText('In use for watching')).toBeTruthy()
+    expect(screen.queryByText('On, unused')).toBeNull()
+    cleanup()
+
+    row(false)
     expect(screen.getByText('On, unused')).toBeTruthy()
   })
 })
@@ -757,5 +788,101 @@ describe('review round (#165938, BearHuddleston)', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(
       'Not signed in to Nous Portal yet: Hermes watches it once you are.'
     )
+  })
+})
+
+describe('independent re-review (0eeef0cc)', () => {
+  const SECOND: ConnectorAccountRow = { ...ACCOUNT, alias: null, connection_id: 'conn_2', label: 'Gmail 2' }
+  const TWO = {
+    ...GMAIL,
+    ways: { ...GMAIL.ways, hosted: { ...GMAIL.ways.hosted!, accounts: [ACCOUNT, SECOND] } }
+  } as ConnectorCardModel
+
+  it('an unnamed account among several says to name it first and cannot be turned on', async () => {
+    const request = serveAwareness()
+
+    const { container } = renderWith(<Watch accounts={[ACCOUNT, SECOND]} card={TWO} />)
+
+    const unnamed = await screen.findByRole('switch', { name: 'Let Hermes watch Gmail 2' })
+    expect(unnamed.hasAttribute('disabled')).toBe(true)
+    expect(
+      container.querySelector('[data-watch-target="gmail@conn_2"] [data-slot="awareness-watch-name-first"]')
+        ?.textContent
+    ).toBe('Name this account first (Rename, in its menu) so Hermes can tell it apart from your other Gmail accounts.')
+    fireEvent.click(unnamed)
+    expect(calls(request, 'awareness.watch.set')).toEqual([])
+
+    // The named one is offered as before.
+    expect(screen.getByRole('switch', { name: 'Let Hermes watch work' }).hasAttribute('disabled')).toBe(false)
+    expect(
+      container.querySelector('[data-watch-target="gmail@conn_1"] [data-slot="awareness-watch-name-first"]')
+    ).toBeNull()
+  })
+
+  it('a legacy entry keyed by the bare app covers the app only while it has one account', async () => {
+    const legacy = entry({ app: 'gmail', key: 'gmail', label: 'gmail' })
+    const sole = {
+      alias: null,
+      app: 'gmail',
+      connectionId: 'conn_1',
+      kind: 'hosted',
+      name: 'work',
+      only: true
+    } as const
+    const status = { accounts: [legacy] } as unknown as AwarenessStatusResult
+
+    expect(watchedEntry(status, sole)?.key).toBe('gmail')
+    expect(watchedEntry(status, { ...sole, only: false })).toBeUndefined()
+    expect(watchedEntry(status, { ...sole, alias: 'work', connectionId: 'conn_2', only: false })).toBeUndefined()
+
+    serveAwareness([legacy])
+    renderWith(<Watch accounts={[ACCOUNT, SECOND]} card={TWO} />)
+
+    for (const name of ['work', 'Gmail 2']) {
+      expect(
+        (await screen.findByRole('switch', { name: `Let Hermes watch ${name}` })).getAttribute('aria-checked')
+      ).toBe('false')
+    }
+  })
+
+  it("names triage's reason when the newest change needed you or went to the digest, never an ignored one", async () => {
+    const at = (verdict: string, reason: string) =>
+      entry({
+        key: 'mcp:mailfeed',
+        label: 'mcp:mailfeed',
+        last_reason: reason,
+        last_verdict: verdict,
+        mcp_server: 'mailfeed'
+      })
+
+    const cases: [AwarenessAccountStatus, null | string][] = [
+      [at('needs_now', 'Dana asks for a signature by 5pm'), 'Latest that needed you: Dana asks for a signature by 5pm'],
+      [at('digest', 'A weekly newsletter'), 'Latest saved for your digest: A weekly newsletter'],
+      [at('ignore', 'An automated receipt'), null],
+      [at('needs_now', '  '), null]
+    ]
+
+    for (const [row, line] of cases) {
+      $awareness.set({})
+      serveAwareness([row])
+
+      const view = renderWith(<AwarenessPanel cards={[MAILFEED]} profile={SCOPE} />)
+
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-awareness-account="mcp:mailfeed"]')).not.toBeNull()
+      )
+      expect(view.container.querySelector('[data-slot="awareness-account-reason"]')?.textContent ?? null).toBe(line)
+      view.unmount()
+    }
+  })
+
+  it('names the sorting model only when a model call sorted something, not for items sorted in code', async () => {
+    serveAwareness([], { triage_model: 'fake-model', triaged_by_model_today: 0, triaged_today: 12 })
+
+    renderWith(<AwarenessPanel cards={[]} profile={SCOPE} />)
+
+    await screen.findByText(/not watching any account/)
+    expect(screen.getByText('12')).toBeTruthy()
+    expect(screen.queryByText(/sorted by/)).toBeNull()
   })
 })

@@ -63,6 +63,8 @@ class StatusReport:
     waiting: int
     in_digest: int
     triage_model: str = ""  # the model the last triage call ran on; "" before the first
+    # Of ``triaged_today``, the items a model call sorted (the rest were sorted in code, no model).
+    triaged_by_model_today: int = 0
     # Read-only, for "Hermes treats these people as important" and "Quiet hours: 11pm-7am (...)".
     people: tuple[PersonStatus, ...] = ()
     quiet_hours: str = ""  # the label, e.g. "11pm-7am (from when you're usually active)"
@@ -202,6 +204,7 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
         waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),
         in_digest=len(queue.list_in_states(queue.ChangeState.digest)),
         triage_model=_triage_model(),
+        triaged_by_model_today=sum(int(e["items"]) for e in today if e["kind"] == "triage"),
         people=tuple(people_status()), quiet_hours=settings.quiet_label, quiet_start=f"{settings.quiet_start:%H:%M}",
         quiet_end=f"{settings.quiet_end:%H:%M}", quiet_source=settings.quiet_source.value,
         digest_at=settings.digest_label,

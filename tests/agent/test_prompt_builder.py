@@ -265,6 +265,20 @@ class TestBuildSkillsSystemPrompt:
 
 
 
+    @pytest.mark.require_symlinks
+    def test_skill_loop_does_not_disable_snapshot_reuse(self, monkeypatch, tmp_path):
+        from agent import prompt_builder as pb
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        root = tmp_path / "skills"
+        guide = root / "guide"
+        guide.mkdir(parents=True)
+        (guide / "SKILL.md").write_text("---\ndescription: Loop guide\n---\n", encoding="utf-8")
+        (guide / "again").symlink_to(root, target_is_directory=True)
+        assert "Loop guide" in build_skills_system_prompt()
+        assert pb._load_skills_snapshot(root) is not None
+        assert any(key[0] == str(root) for key in pb._SKILLS_PROMPT_CACHE)
+
     def test_skill_edit_during_scan_does_not_persist_old_description(self, monkeypatch, tmp_path):
         from agent import prompt_builder as pb
 

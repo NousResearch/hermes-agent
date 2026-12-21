@@ -439,19 +439,34 @@ def _deactivate_accept_time_row(session: dict, early: dict) -> None:
             logger.debug("queued-prompt row re-placement deactivate failed", exc_info=True)
 
 
+def _ac_origin_key(display_metadata) -> tuple | None:
+    if not isinstance(display_metadata, dict) or display_metadata.get("client_origin") is None:
+        return None
+    from agent.client_origin import normalize_wire_origin
+    try:
+        origin = normalize_wire_origin(display_metadata["client_origin"])
+    except ValueError:
+        return ("invalid", repr(display_metadata["client_origin"]))
+    if origin is None:
+        return None
+    return (origin["client_id"], origin["input_kind"], origin.get("device_label", ""))
+
+
 def _ac_claim_batch(session: dict) -> list[dict]:
     """Pop every waiting envelope from the queue head, FIFO, up to the first one from a different
-    author or carrying a quote target: one drained turn answers the whole backlog, but a turn runs as
-    exactly one sender (``turn_author`` drives bot-chain hops and attribution) and one reply envelope
-    (the batch's display metadata would otherwise land on an unrelated prompt), so either change ends
-    the batch and the rest stays queued for the next pop. Caller holds turn admission."""
+    author, carrying a quote target, or declaring a different client origin: one drained turn
+    answers the whole backlog, but a turn runs as exactly one sender (``turn_author`` drives
+    bot-chain hops and attribution), one reply envelope, and one declared origin, so any change
+    ends the batch and the rest stays queued for the next pop. Caller holds turn admission."""
     entries = [e for e in ([session.get("queued_prompt")] + list(session.get("queued_prompts") or [])) if e]
     if entries and _has_reply_target(entries[0].get("_queued_display_metadata")):
         batch = entries[:1]
     else:
         author = entries[0].get("turn_author") if entries else None
+        origin = _ac_origin_key(entries[0].get("_queued_display_metadata")) if entries else None
         cut = next((i for i, e in enumerate(entries)
                     if e.get("turn_author") != author
+                    or _ac_origin_key(e.get("_queued_display_metadata")) != origin
                     or _has_reply_target(e.get("_queued_display_metadata"))), len(entries))
         batch = entries[:cut]
     _ac_set_queue(session, entries[len(batch):])

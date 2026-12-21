@@ -44,14 +44,23 @@ def without_voice_transcript(message: Any) -> Any:
 
 
 def merged_batch_display_metadata(envelopes: list[Any]) -> Optional[dict[str, Any]]:
-    """The display metadata of one turn that drains several queued envelopes (in submission order): their
-    shared metadata when it agrees (else none, so no prompt inherits another's reply target), with every
-    live-voice envelope's spoken transcript combined in that order into the turn's single record (its
-    voice note reads the same record)."""
+    """The display metadata of one turn that drains several queued envelopes (in submission order): each
+    metadata key their envelopes agree on (so a shared ``client_origin`` survives an unrelated differing
+    key such as one envelope's ``title_preview``, while no prompt inherits another's reply target), with
+    every live-voice envelope's spoken transcript combined in that order into the turn's single record
+    (its voice note reads the same record)."""
     metadata = [m for m in envelopes if isinstance(m, dict) and m]
     spoken = [m[VOICE_TRANSCRIPT_METADATA_KEY] for m in metadata if isinstance(m.get(VOICE_TRANSCRIPT_METADATA_KEY), str)]
     rest = [r for r in (without_voice_transcript({"display_metadata": m})["display_metadata"] for m in metadata) if r]
-    merged = dict(rest[0]) if rest and all(entry == rest[0] for entry in rest) else {}
+    if not rest:
+        merged = {}
+    elif len(rest) == 1:
+        merged = dict(rest[0])
+    else:
+        merged = {
+            key: value for key, value in rest[0].items()
+            if all(key in entry and entry[key] == value for entry in rest[1:])
+        }
     if spoken:
         merged[VOICE_TRANSCRIPT_METADATA_KEY] = _merge_voice_windows(spoken)
     return merged or None

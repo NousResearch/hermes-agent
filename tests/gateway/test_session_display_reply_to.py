@@ -7,12 +7,23 @@ def test_reply_metadata_is_committed_and_scoped_to_its_turn():
 
     from gateway.response_filters import display_metadata_for_event
     from gateway.session_display import admission_display, admit_display, display_turn_scope
+    from persistence.core.errors import AuthorityRefusal
 
     reply = {"author": "assistant", "excerpt": "the earlier answer", "row_id": 12}
     assert admit_display({"reply_to": reply}) == {"display_v1": {"reply_to": reply}}
-    # Malformed client input is refused before admission.
-    with pytest.raises(Exception):
+    # Malformed client input is refused before admission and names the field so clients can
+    # distinguish a reply_to refusal from a client_origin refusal.
+    with pytest.raises(AuthorityRefusal) as refused:
         admit_display({"reply_to": {"author": "system", "excerpt": "x", "row_id": 1}})
+    assert refused.value.reason == "invalid_params"
+    assert refused.value.field == "reply_to"
+    assert refused.value.detail
+
+    with pytest.raises(AuthorityRefusal) as origin_refused:
+        admit_display({"client_origin": {"client_id": "bad\ninject"}})
+    assert origin_refused.value.reason == "invalid_params"
+    assert origin_refused.value.field == "client_origin"
+    assert origin_refused.value.detail
 
     event = SimpleNamespace(message_id="admission-1", internal=False, metadata={})
     with display_turn_scope("admission-1", {"reply_to": reply}):

@@ -90,3 +90,48 @@ def test_batches_split_at_sender_changes_and_stop_restores_the_whole_batch(monke
     session["running"] = False
     assert server._drain_queued_prompt("d2", "sid", session) is True
     assert calls == [("x1\n\nx2", x), ("y1", y)]
+
+
+def test_batches_split_at_client_origin_changes_and_keep_the_origin(monkeypatch):
+    desktop = {"client_id": "desktop", "input_kind": "text"}
+    phone = {"client_id": "kyllene", "input_kind": "voice"}
+    mac = {"text": "mac first", "transport": None, "turn_author": None,
+           "_queued_display_metadata": {"client_origin": desktop}}
+    mac2 = {"text": "mac second", "transport": None, "turn_author": None,
+            "_queued_display_metadata": {"client_origin": desktop}}
+    call = {"text": "phone follow-up", "transport": None, "turn_author": None,
+            "_queued_display_metadata": {"client_origin": phone}}
+    session = {"agent": types.SimpleNamespace(), "session_key": "k", "history": [], "history_lock": threading.Lock(),
+               "history_version": 0, "running": False, "transport": None, "attached_images": [],
+               "queued_prompt": mac, "queued_prompts": [mac2, call]}
+    calls = []
+    monkeypatch.setattr(server, "_run_prompt_submit",
+                        lambda rid, s, sess, text, **kw: calls.append((text, kw.get("display_metadata"))))
+
+    assert server._drain_queued_prompt("d1", "sid", session) is True
+    assert calls == [("mac first\n\nmac second", {"client_origin": desktop})]
+    assert session["queued_prompt"] == call and not session.get("queued_prompts")
+
+    session["running"] = False
+    assert server._drain_queued_prompt("d2", "sid", session) is True
+    assert calls == [
+        ("mac first\n\nmac second", {"client_origin": desktop}),
+        ("phone follow-up", {"client_origin": phone}),
+    ]
+
+
+def test_batches_with_same_client_origin_keep_it_when_other_metadata_differs(monkeypatch):
+    desktop = {"client_id": "desktop", "input_kind": "text"}
+    first = {"text": "first", "transport": None, "turn_author": None,
+             "_queued_display_metadata": {"client_origin": desktop, "title_preview": "first"}}
+    second = {"text": "second", "transport": None, "turn_author": None,
+              "_queued_display_metadata": {"client_origin": desktop}}
+    session = {"agent": types.SimpleNamespace(), "session_key": "k", "history": [], "history_lock": threading.Lock(),
+               "history_version": 0, "running": False, "transport": None, "attached_images": [],
+               "queued_prompt": first, "queued_prompts": [second]}
+    calls = []
+    monkeypatch.setattr(server, "_run_prompt_submit",
+                        lambda rid, s, sess, text, **kw: calls.append((text, kw.get("display_metadata"))))
+
+    assert server._drain_queued_prompt("d1", "sid", session) is True
+    assert calls == [("first\n\nsecond", {"client_origin": desktop})]

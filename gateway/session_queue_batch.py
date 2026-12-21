@@ -15,6 +15,20 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor
 
 
+def _display_origin_key(display):
+    raw = display.get('client_origin') if isinstance(display, dict) else None
+    if raw is None:
+        return None
+    from agent.client_origin import normalize_wire_origin
+    try:
+        origin = normalize_wire_origin(raw)
+    except ValueError:
+        return ('invalid', repr(raw))
+    if origin is None:
+        return None
+    return (origin['client_id'], origin['input_kind'], origin.get('device_label', ''))
+
+
 def _viewer_key(row):
     payload = row['payload']
     display = payload.get('display_v1') or {}
@@ -29,7 +43,7 @@ def _viewer_key(row):
     if 'model_override' in cli or cli.get('observe_computer'):
         return None
     return (row['principal_id'], payload.get('local_operator_v1'), payload.get('surface_v1'),
-            cli.get('turn_author'), cli.get('clarify_batch'))
+            cli.get('turn_author'), cli.get('clarify_batch'), _display_origin_key(display))
 
 
 def _native_key(live, row):
@@ -44,7 +58,7 @@ def _native_key(live, row):
     anchor = _reply_anchor_for_event(SimpleNamespace(source=live.source, **native['event']))
     context = {k: v for k, v in native.items() if k not in ('timestamp', 'event')}
     event = {k: v for k, v in native['event'].items() if k not in ('message_id', 'platform_update_id')}
-    return row['principal_id'], anchor, context, event
+    return row['principal_id'], anchor, context, event, _display_origin_key(row['payload'].get('display_v1') or {})
 
 
 def _kind(live, row):

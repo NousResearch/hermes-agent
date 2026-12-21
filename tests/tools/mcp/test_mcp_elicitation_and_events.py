@@ -243,3 +243,16 @@ def test_elicitation_invalid_answer_retry_and_sampling_handler_config() -> None:
 
     sampling = SamplingHandler("srv", {"enabled": True, "max_rpm": 5, "max_tokens_cap": 256})
     assert sampling.session_kwargs()["sampling_callback"] is sampling
+
+
+def test_mcp_events_callback_base_falls_back_to_dashboard_public_url(monkeypatch, tmp_path) -> None:
+    from tools.mcp.events import _callback_base
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_cli.webhook._get_webhook_config", lambda: {"extra": {"port": 8644}})
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://agent-123--dash.agents.nousresearch.com/")
+    assert _callback_base() == "https://agent-123--dash.agents.nousresearch.com"
+
+    # Non-HTTPS origins must still be rejected by MCP Events callbacks
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "http://localhost:9119")
+    assert _callback_base() is None

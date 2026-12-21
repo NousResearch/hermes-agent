@@ -253,8 +253,13 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
         # "refresh": an expired Nous login the next call refreshes; "ready": a verified one.
         "nous_login": ("refresh" if creds.nous.refresh else "ready") if creds.nous.credential else None,
         "model": live_model(live, first),
-        "voice": _chatgpt_voice(live) if subscription else str(live.get("voice") or DEFAULT_LIVE_VOICE),
+        "voice": _chatgpt_voice(live) if subscription else _api_voice(live),
     }
+
+
+def _api_voice(live: dict[str, Any]) -> str:
+    """The configured API/Nous voice, trimmed: what status reports and the session request sends."""
+    return str(live.get("voice") or "").strip() or DEFAULT_LIVE_VOICE
 
 
 def _voice_param(live: dict[str, Any]) -> Any:
@@ -263,7 +268,7 @@ def _voice_param(live: dict[str, Any]) -> Any:
     OpenAI refuses a custom voice id (``voice_...``) sent as a bare string with 403
     "Voice session access denied"; custom voices must be referenced by object.
     """
-    voice = str(live.get("voice") or DEFAULT_LIVE_VOICE).strip()
+    voice = _api_voice(live)
     return {"id": voice} if voice.startswith("voice_") else voice
 
 

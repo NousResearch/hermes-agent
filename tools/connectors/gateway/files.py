@@ -20,7 +20,7 @@ from tools.connectors.gateway.errors import ToolGatewayError, proven_unanswered
 from tools.connectors.gateway.file_paths import Location, location, require_target
 from tools.connectors.gateway.file_schema import FileInput, model_schema, walk_file_inputs
 from tools.connectors.gateway.file_storage import entries, scan, stage, upload_files
-from tools.connectors.gateway.merge import PlannedCall
+from tools.connectors.gateway.merge import ACCOUNT_UNREPORTED, UNANSWERED_SEND, PlannedCall
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
 from tools.connectors.gateway.wire import CONNECTOR_FILE_MAX_BYTES
 from tools.user_device.routes import DeviceRequestError
@@ -229,7 +229,7 @@ def _prepare_failure(exc: Exception) -> dict:
     if proven_unanswered(exc):
         # A preparation request (a cold schema lookup, staging) got no response and the call was not
         # sent: like an unanswered send, it says nothing about the account. Never shown to the model.
-        result["account_unreported"] = True
+        result[ACCOUNT_UNREPORTED] = UNANSWERED_SEND
     if not isinstance(exc, ToolGatewayError):
         return result
     transient = exc.status in _TRANSIENT_STATUSES or exc.code == "TRANSPORT_ERROR"
@@ -272,8 +272,7 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, 
                 results[slot] = _prepare_failure(exc)
         if not runnable:
             return results
-        guard = {"before_send": before_send} if before_send is not None else {}
-        remote = client.execute([call.plan for _, call in runnable], **guard, **return_to_args())
+        remote = client.execute([call.plan for _, call in runnable], before_send=before_send, **return_to_args())
         for (slot, call), result in zip(runnable, remote or ()):
             try:
                 saved = save_outputs(client, result, call.target, call.device, task)

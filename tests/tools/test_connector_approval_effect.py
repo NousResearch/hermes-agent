@@ -43,6 +43,8 @@ def _gateway_session(monkeypatch):
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
     monkeypatch.setattr(effects, "_accounts", {})
     monkeypatch.setattr(effects, "_forgets", {})
+    monkeypatch.setattr(effects, "_versions", {})
+    monkeypatch.setattr(effects, "_cleared", 0)
     # An Always answer below must not outlive its test in this worker's in-memory allowlist.
     monkeypatch.setattr(approval, "_permanent_approved", set())
     monkeypatch.setattr(approval, "_permanent_approved_by_home", {})
@@ -67,6 +69,16 @@ def _ask(tool, args, answer, cards):
 
 def _remember(name, args, account):
     effects.remember_account(name, args, account, effects.account_generation(name))
+
+
+def _sibling_call(name, args, card_args=None):
+    """The open card for *name* (on *card_args*, else *args*), then another call of it through
+    dispatch with no approval: what that call's outcome does to the card."""
+    from tools.connectors import dispatch
+
+    card = effects.effect_summary(name, card_args or args)
+    assert card is not None
+    return card, json.loads(dispatch.dispatch_connector_call(name, args, "sibling"))
 
 
 def test_card_names_recipients_unread_content_and_a_draft_as_a_draft():
@@ -833,15 +845,13 @@ def _answering(**result):
 ], ids=["transport-silent", "http-502-labelled-transport", "transport-label-only", "same-account", "auth-401", "auth-labelled-transport", "http-502", "unexpected",
         "no-account-success", "connection-expired", "other-account"])
 def test_a_concurrent_dispatch_voids_an_open_card_only_when_it_says_something(monkeypatch, execute, card_holds):
-    from tools.connectors import dispatch
     from tools.connectors.gateway import bridge, errors
 
     monkeypatch.setattr(bridge, "connectors_available", lambda: True)
     monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: object())
     monkeypatch.setattr(bridge, "execute_with_files", execute(errors))
     _remember(_SEND, {}, "a@example.com")
-    card = _effect()
-    out = json.loads(dispatch.dispatch_connector_call(_SEND, {"to": "ben@example.com"}, "sibling"))
+    card, out = _sibling_call(_SEND, {"to": "ben@example.com"}, card_args=_ANA)
     assert set(out) <= {"response", "error", "account"}  # the transport marker never reaches the model
     assert card.account_current() is card_holds and (card.stale_answer() is None) is card_holds
     snapshot = effects.ApprovalSnapshot.capture(_SEND, _ANA, card)
@@ -978,14 +988,6 @@ def _legacy_fallback(monkeypatch, change):
     return wire
 
 
-def _transient_retry(monkeypatch, change):  # a cut-off reply proves nothing either way: retried, guarded
-    import requests
-
-    wire = _Wire(_then(change, requests.exceptions.ChunkedEncodingError("cut off")), _sent())
-    _real_client(monkeypatch, wire)
-    return wire
-
-
 def _literal_retry(monkeypatch, change):  # a miss answered without an account, then the literal-name retry
     wire = _Wire(_then(change, _MISS), _sent())
     _real_client(monkeypatch, wire)
@@ -1001,10 +1003,33 @@ def _failed_then_resent(failure):
     return build
 
 
-def _lost_200():  # a 200 arrived and its body was lost: the call ran, its reply did not arrive
+
+def _chunked():
     import requests
 
-    return requests.ConnectionError("body read timed out", response=_Response(200, {}))
+    return requests.exceptions.ChunkedEncodingError("cut off")
+
+
+def _refused_connect():
+    """What ``requests`` raises for a refused connection: no request byte left, so no answer exists."""
+    import requests
+    from urllib3.exceptions import MaxRetryError, NewConnectionError
+
+    reason = NewConnectionError(None, "Failed to establish a new connection: [Errno 111] Connection refused")
+    return requests.ConnectionError(MaxRetryError(None, "/v1/connectors/execute", reason))
+
+
+def _connect_timeout():
+    import requests
+
+    return requests.ConnectTimeout("connect timed out")
+
+
+def _response_bearing_connection_error(status=200):
+    """A status arrived and its body was lost (a 200 by default: the call ran, its reply did not arrive)."""
+    import requests
+
+    return requests.ConnectionError("broken mid-body", response=_Response(status, {}))
 
 
 def _read_timeout():
@@ -1016,13 +1041,14 @@ def _read_timeout():
 # Each builds a wire whose first execute is answered and whose next transmission is a resend; the
 # account *change* runs while the client waits to resend.
 _RESENDS = {"retry-backoff": _retry_backoff, "retry-503": _retry_503, "bearer-refresh": _bearer_refresh,
-            "legacy-fallback": _legacy_fallback, "transient-retry": _transient_retry, "literal-retry": _literal_retry,
+            "legacy-fallback": _legacy_fallback, "literal-retry": _literal_retry,
+            "transient-retry": _failed_then_resent(_chunked),
             "reset-retry": _failed_then_resent(lambda: ConnectionError("reset")),
             "timeout-retry": _failed_then_resent(_read_timeout),
             "oserror-retry": _failed_then_resent(lambda: OSError("broken pipe")),
-            "lost-200-retry": _failed_then_resent(_lost_200),
-            "refused-connect-retry": _failed_then_resent(lambda: _refused_connect()),
-            "connect-timeout-retry": _failed_then_resent(lambda: _connect_timeout())}
+            "lost-200-retry": _failed_then_resent(_response_bearing_connection_error),
+            "refused-connect-retry": _failed_then_resent(_refused_connect),
+            "connect-timeout-retry": _failed_then_resent(_connect_timeout)}
 _RESEND_PATHS = list(_RESENDS)
 # The resends whose earlier transmission was answered with a refusal of the request itself (a 429,
 # a refused bearer, a rejected single-call form, a miss) or proven never to connect: the call never
@@ -1056,12 +1082,12 @@ def test_an_account_change_before_a_resend_sends_nothing_more(monkeypatch, path)
 
 @pytest.mark.parametrize(("outcomes", "stopped_replay"), [
     # Refused, then the single-call form rejected (4xx), then a connect timeout: nothing ever ran.
-    ((lambda: _refused_connect(), _SINGLE_FORM_REJECTED, lambda: _connect_timeout()), False),
-    ((lambda: _connect_timeout(), _SINGLE_FORM_REJECTED, lambda: _refused_connect()), False),
+    ((_refused_connect, _SINGLE_FORM_REJECTED, _connect_timeout), False),
+    ((_connect_timeout, _SINGLE_FORM_REJECTED, _refused_connect), False),
     # The same, but the first attempt connected and was cut off: that uncertainty outlives the later proof.
-    ((lambda: ConnectionError("reset"), _SINGLE_FORM_REJECTED, lambda: _connect_timeout()), True),
-    ((_read_timeout, _SINGLE_FORM_REJECTED, lambda: _refused_connect()), True),
-    ((_lost_200, _SINGLE_FORM_REJECTED, lambda: _refused_connect()), True),
+    ((lambda: ConnectionError("reset"), _SINGLE_FORM_REJECTED, _connect_timeout), True),
+    ((_read_timeout, _SINGLE_FORM_REJECTED, _refused_connect), True),
+    ((_response_bearing_connection_error, _SINGLE_FORM_REJECTED, _refused_connect), True),
 ], ids=["refused-rejected-connect-timeout", "connect-timeout-rejected-refused", "reset-rejected-connect-timeout",
         "read-timeout-rejected-refused", "lost-200-rejected-refused"])
 def test_a_stopped_legacy_replay_reports_possible_execution_only_after_an_uncertain_send(
@@ -1090,8 +1116,8 @@ def test_a_stopped_legacy_replay_reports_possible_execution_only_after_an_uncert
     (lambda: _response_bearing_connection_error(429), False),
     (lambda: _response_bearing_connection_error(200), True),   # answered as run, body lost
     (lambda: _response_bearing_connection_error(502), True),
-    (lambda: _refused_connect(), False),                      # proven never connected
-    (lambda: _connect_timeout(), False),
+    (_refused_connect, False),                      # proven never connected
+    (_connect_timeout, False),
     (_read_timeout, True),                                     # connected, then cut off
     (lambda: ConnectionError("reset"), True),
 ], ids=["lost-401", "lost-429", "lost-200", "lost-502", "refused-connect", "connect-timeout", "read-timeout", "reset"])
@@ -1106,7 +1132,7 @@ def test_a_failed_transmission_may_have_run_only_without_a_4xx_or_proof_it_never
     client = client_mod.ConnectorClient(transport=wire, endpoint_resolver=lambda: _GATEWAY)
     try:
         client._transmit("POST", f"{_GATEWAY}/v1/connectors/execute", {}, {}, timeout=1.0, retry_transport=True,
-                         attempts=attempts, before_send=None)
+                         attempts=attempts)
     except ToolGatewayError:
         pass
     assert attempts.maybe_ran is (maybe_ran or earlier)  # earlier uncertainty is never cleared
@@ -1159,7 +1185,7 @@ def test_a_stopped_replay_of_the_literal_retry_keeps_the_newer_account(monkeypat
     evidence), and the result must not read as a call that never ran."""
     from tools.connectors.gateway import errors
 
-    failure = _lost_200() if cut_off == "lost-200" else _chunked()
+    failure = _response_bearing_connection_error() if cut_off == "lost-200" else _chunked()
     wire = _Wire(miss, _then(_to_b, failure), _legacy() if legacy else _sent())
     _real_client(monkeypatch, wire, legacy=legacy)
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
@@ -1185,13 +1211,10 @@ def test_a_miss_reporting_the_approved_account_is_retried(monkeypatch):
     (_MISS, False, None),
 ], ids=["miss-reports-account", "miss-without-account"])
 def test_an_answered_miss_then_a_silent_retry_keeps_the_miss_evidence(monkeypatch, miss, legacy, recorded):
-    from tools.connectors import dispatch
-
     wire = _Wire(miss, _refused_connect(), _refused_connect())
     _real_client(monkeypatch, wire, legacy=legacy)
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
-    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
-    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "sibling"))
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
     assert "error" in out and not wire.outcomes
     assert _recorded() == recorded and card.account_current() is False
 
@@ -1204,31 +1227,10 @@ def _http_error(status):
     return requests.HTTPError("answered", response=_Response(status, {}))
 
 
-def _response_bearing_connection_error(status=200):
-    import requests
-
-    return requests.ConnectionError("broken mid-body", response=_Response(status, {}))
 
 
-def _chunked():
-    import requests
-
-    return requests.exceptions.ChunkedEncodingError("cut off")
 
 
-def _refused_connect():
-    """What ``requests`` raises for a refused connection: no request byte left, so no answer exists."""
-    import requests
-    from urllib3.exceptions import MaxRetryError, NewConnectionError
-
-    reason = NewConnectionError(None, "Failed to establish a new connection: [Errno 111] Connection refused")
-    return requests.ConnectionError(MaxRetryError(None, "/v1/connectors/execute", reason))
-
-
-def _connect_timeout():
-    import requests
-
-    return requests.ConnectTimeout("connect timed out")
 
 
 @pytest.mark.parametrize(("outcomes", "card_holds"), [
@@ -1255,7 +1257,6 @@ def _connect_timeout():
         "unexpected", "response-bearing", "response-bearing-connection-error", "response-bearing-401",
         "chunked-then-silent", "oserror-then-silent", "silent-then-chunked"])
 def test_only_a_request_no_attempt_of_which_was_answered_keeps_the_card(monkeypatch, outcomes, card_holds):
-    from tools.connectors import dispatch
     from tools.connectors.gateway import files
 
     # The file-schema lookup is a separate request with its own regression below.
@@ -1264,8 +1265,7 @@ def test_only_a_request_no_attempt_of_which_was_answered_keeps_the_card(monkeypa
     wire = _Wire(*outcomes)
     _real_client(monkeypatch, wire, bearers=lambda url: {"Authorization": next(bearers, "Bearer synthetic-new")})
     _remember(_SEND, {}, "a@example.com")
-    card = _effect()
-    out = json.loads(dispatch.dispatch_connector_call(_SEND, {"to": "ben@example.com"}, "sibling"))
+    card, out = _sibling_call(_SEND, {"to": "ben@example.com"}, card_args=_ANA)
     assert "error" in out and "response" not in out and set(out) <= {"error", "account"}
     assert wire.outcomes == [] and card.account_current() is card_holds
 
@@ -1276,13 +1276,10 @@ def test_only_a_request_no_attempt_of_which_was_answered_keeps_the_card(monkeypa
     ((RuntimeError("transport bug"),), False),                           # no proof of silence
 ], ids=["silent", "answered", "unexpected"])
 def test_a_cold_schema_lookup_failure_treats_the_card_like_a_send_failure(monkeypatch, schema_outcomes, card_holds):
-    from tools.connectors import dispatch
-
     wire = _Wire(_sent(), schema_outcomes=schema_outcomes)
     _real_client(monkeypatch, wire)
     _remember(_SEND, {}, "a@example.com")
-    card = _effect()
-    out = json.loads(dispatch.dispatch_connector_call(_SEND, {"to": "ben@example.com"}, "sibling"))
+    card, out = _sibling_call(_SEND, {"to": "ben@example.com"}, card_args=_ANA)
     assert out["error"]["code"] == "TRANSPORT_ERROR" and set(out) == {"error"}
     assert wire.executes == [] and wire.schema_outcomes == []
     assert card.account_current() is card_holds
@@ -1439,13 +1436,10 @@ _OK = json.dumps(_sent()._body).encode()
     (((200, _JSON, None), (200, _JSON, _OK)), 2, True),        # retried under the same key, replayed
 ], ids=["401-then-body-timeout", "502-then-body-timeout", "200-then-body-timeout-then-replay"])
 def test_a_body_that_fails_after_the_status_arrived_is_not_read_as_silence(monkeypatch, answers, posts, card_holds):
-    from tools.connectors import dispatch
-
     adapter = _Adapter(*answers)
     _production_client(monkeypatch, adapter)
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
-    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
-    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "sibling"))
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
     assert len(adapter.sent) == posts and not adapter.answers
     assert len({request.headers["x-idempotency-key"] for request in adapter.sent}) == 1
     assert ("response" in out) is card_holds and card.account_current() is card_holds
@@ -1472,7 +1466,6 @@ def _stalled_redirect(status):
 def test_an_answered_redirect_whose_body_stalls_is_never_proven_silence(monkeypatch, redirect, then):
     """``requests`` reads a 3xx body while resolving ``Response.next``, even with redirects off: the
     status line arrived, so a stalled body there is an answered request, never resent."""
-    from tools.connectors import dispatch
     from tools.connectors.gateway import errors
     from tools.connectors.gateway.client import ConnectorClient
     from tools.connectors.gateway.merge import PlannedCall
@@ -1491,8 +1484,7 @@ def test_an_answered_redirect_whose_body_stalls_is_never_proven_silence(monkeypa
 
     adapter.answers, adapter.sent = [_stalled_redirect(redirect), then], []  # the same through dispatch
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
-    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
-    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "sibling"))
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
     assert len(adapter.sent) == 1 and set(out) == {"error"}
     assert f"response failed after HTTP {redirect}" in out["error"]["message"]
     assert card.account_current() is False and _recorded() is None  # answered: the card does not hold
@@ -1682,13 +1674,10 @@ def test_a_whole_401_through_the_real_parser_is_an_answer(monkeypatch):
 def test_an_answer_cut_off_in_its_headers_does_not_keep_a_stale_card(monkeypatch, scripts, card_holds):
     """A card names account A; the request's first attempt is answered with a status the parser cannot
     finish, and its guarded same-key retry is silent. Only proven pre-connect failures keep A."""
-    from tools.connectors import dispatch
-
     opened = _scripted_sockets(monkeypatch, *(_PARSER_SCRIPTS[name] for name in scripts))
     _production_client(monkeypatch, None, origin=_HTTP_GATEWAY)
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
-    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
-    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "sibling"))
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
     assert len(opened) == 2 and set(out) == {"error"}
     keys = {sock.request.lower().split(b"x-idempotency-key: ", 1)[1].split(b"\r\n", 1)[0]
             for sock in opened if sock is not None}
@@ -1731,14 +1720,11 @@ _DURING_THE_CALL = {
 
 @pytest.mark.parametrize("during", list(_DURING_THE_CALL))
 def test_only_this_records_invalidation_discards_a_changed_account_report(monkeypatch, tmp_path, during):
-    from tools.connectors import dispatch
-
     change, kept = _DURING_THE_CALL[during]
     wire = _Wire(_then(lambda: change(tmp_path), _sent("b@example.com")))
     _real_client(monkeypatch, wire)
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
-    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
-    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "sibling"))
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
     assert out["account"] == "b@example.com"
     assert _recorded() == ("b@example.com" if kept else None) and card.account_current() is False
 
@@ -1754,7 +1740,7 @@ def test_an_unrelated_invalidation_does_not_hide_the_account_a_miss_reports(monk
     assert _recorded() == "b@example.com"
 
 
-def test_concurrent_reports_on_one_record_keep_the_newest():
+def test_concurrent_reports_on_one_record_keep_the_last_writer():
     first = effects.account_generation(_OUTLOOK_SEND)
     second = effects.account_generation(_OUTLOOK_SEND)
     effects.remember_account(_OUTLOOK_SEND, {}, "b@example.com", second)

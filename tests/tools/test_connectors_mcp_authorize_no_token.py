@@ -8,12 +8,15 @@ gateway start then parked the server: "non-interactive environment and no cached
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
 
 import hermes_yaml as yaml
 import pytest
+
+from mcp.shared.auth import OAuthToken
 
 from tests.waiting import wait_until
 from tools.connectors.contract import TargetState
@@ -74,7 +77,8 @@ def serve(tmp_path):
 
 @pytest.mark.parametrize("auth, required, refusal", [
     ({"headers": {"Authorization": "Bearer ${MCP_NOTES_API_KEY}"}}, "Bearer static-token", "not OAuth"),
-    ({}, "", "tools unavailable"),
+    # The probe starts an OAuth flow, and this server offers no authorization server to run it on.
+    ({}, "", "Registration failed"),
 ], ids=["static-header", "no-auth"])
 def test_authorize_without_a_token_leaves_the_saved_entry_alone(
         tmp_path, monkeypatch, serve, auth, required, refusal):
@@ -92,3 +96,33 @@ def test_authorize_without_a_token_leaves_the_saved_entry_alone(
     assert yaml.safe_load(config.read_text(encoding="utf-8"))["mcp_servers"]["notes"] == entry
     (target,) = out["targets"]
     assert target["state"] == TargetState.failed.value and refusal in target["detail"], out
+
+
+@pytest.mark.parametrize("token_lands", [False, True], ids=["no-token", "token"])
+def test_probe_failure_after_initialize_is_kept_only_with_a_token(tmp_path, monkeypatch, token_lands):
+    """``initialize`` answered, then the probe raised: the attempt is saved only if a token landed."""
+    from hermes_cli import mcp_config
+    from tools.connectors import mcp_oauth
+    from tools.mcp.auth import HermesTokenStorage
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    entry = {"url": "http://127.0.0.1:9/mcp", "enabled": True}
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump({"mcp_servers": {"notes": entry}}), encoding="utf-8")
+
+    def probe(name, cfg, *, connect_timeout, details):
+        details["initialized"] = True
+        if token_lands:
+            asyncio.run(HermesTokenStorage(name).set_tokens(OAuthToken(access_token="t", token_type="Bearer")))
+        raise RuntimeError("tools unavailable")
+
+    monkeypatch.setattr(mcp_config, "_probe_single_server", probe)
+    cfg = {**entry, "auth": "oauth"}
+
+    if token_lands:
+        mcp_oauth.probe_with_rollback("notes", cfg, str(tmp_path), None, reconnect_live=False)
+        assert yaml.safe_load(config.read_text(encoding="utf-8"))["mcp_servers"]["notes"] == cfg
+        return
+    with pytest.raises(RuntimeError, match="tools unavailable"):
+        mcp_oauth.probe_with_rollback("notes", cfg, str(tmp_path), None, reconnect_live=False)
+    assert yaml.safe_load(config.read_text(encoding="utf-8"))["mcp_servers"]["notes"] == entry

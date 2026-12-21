@@ -1,7 +1,7 @@
 import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import type { OwnerScope } from '@/api/client'
+import { $apiRequestScope, type OwnerScope } from '@/api/client'
 import type { VoiceLiveStatus } from '@/lib/voice-live'
 import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
 
@@ -21,10 +21,45 @@ export function voiceLiveOwnerKey(owner?: null | OwnerScope): null | string {
   return profile ? backendScopeKey(owner?.connectionId?.trim() || activeGatewayConnectionId(), profile) : null
 }
 
-/** Whether two owners are the same agent. A deferred voice action (a pending start, a retained
- *  notice) acts only while its composer's CURRENT owner is still the one it was made for. */
-export function sameVoiceLiveOwner(a?: null | OwnerScope, b?: null | OwnerScope): boolean {
-  return voiceLiveOwnerKey(a) === voiceLiveOwnerKey(b)
+/** The agent an owner names right now, never ambient: missing halves are the ones an untagged
+ *  request would carry now (the window's request scope). */
+function resolvedVoiceOwnerKey(owner?: null | OwnerScope): string {
+  const ambient = $apiRequestScope.get()
+
+  return backendScopeKey(
+    owner?.connectionId?.trim() || ambient.connectionId,
+    owner?.profile?.trim() || ambient.profile
+  )
+}
+
+/** What a retained voice action checks when it is invoked. */
+export interface VoiceActionHost {
+  /** Whether the composer that made the action is still mounted. */
+  mounted: () => boolean
+  /** That composer's owner now. */
+  owner: () => null | OwnerScope
+}
+
+/**
+ * A voice action that runs later — "Call again", "Use API key", sign-in, a Keys shortcut, a start
+ * waiting on its agent's status. It snapshots the composer's owner RESOLVED now (connection and
+ * profile, so an ambient or profile-only owner is pinned to the agent it means), and runs only
+ * while that composer is still mounted, still resolves to the same agent, and `eligible` (checked
+ * at invocation) still holds. `act` receives the owner as the composer named it.
+ */
+export function retainVoiceAction<A extends unknown[]>(
+  host: VoiceActionHost,
+  act: (owner: null | OwnerScope, ...args: A) => void,
+  eligible: (owner: null | OwnerScope) => boolean = () => true
+): (...args: A) => void {
+  const owner = host.owner()
+  const snapshot = resolvedVoiceOwnerKey(owner)
+
+  return (...args: A) => {
+    if (host.mounted() && resolvedVoiceOwnerKey(host.owner()) === snapshot && eligible(owner)) {
+      act(owner, ...args)
+    }
+  }
 }
 
 /** The Keys page edits the active route's profile, so a shortcut there only fits that agent
@@ -37,6 +72,18 @@ export function voiceLiveOwnerKeysEditable(owner?: null | OwnerScope): boolean {
 
 // Mounted composers per owner entry: only those entries are kept and re-read.
 const retained = new Map<string, { count: number; owner: OwnerScope }>()
+// Bumped when an entry's last composer releases it: a read issued before that is stranded.
+const releases = new Map<string, number>()
+
+/** Whether a mounted composer shows the owner with entry `key`. */
+export function voiceLiveOwnerRetained(key: string): boolean {
+  return retained.has(key)
+}
+
+/** How many times entry `key` was fully released: a read must publish in the generation it began. */
+export function voiceLiveOwnerGeneration(key: string): number {
+  return releases.get(key) ?? 0
+}
 
 /** A composer showing `owner`'s voice controls mounted. The returned release drops the entry once
  *  no mounted composer shows that agent. */
@@ -67,6 +114,7 @@ export function retainVoiceLiveOwner(owner: OwnerScope): () => void {
     }
 
     retained.delete(key)
+    releases.set(key, voiceLiveOwnerGeneration(key) + 1)
     const rest = { ...$voiceLiveOwnerStatuses.get() }
     delete rest[key]
     $voiceLiveOwnerStatuses.set(rest)

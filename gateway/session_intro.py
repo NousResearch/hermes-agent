@@ -10,6 +10,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 
 BOT_CHAT_INTRO_REQUEST = 'bot-chat-intro:'
+# ``model_config`` key on a Bot Chat minted with an intro, written before its title and removed once the
+# intro is admitted: a refusal or restart in between leaves the intro owed, never silently skipped.
+BOT_CHAT_INTRO_PENDING = 'bot_chat_intro_pending'
 
 _intro_turn: ContextVar[bool] = ContextVar('bot_chat_intro_turn', default=False)
 

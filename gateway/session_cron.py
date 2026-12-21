@@ -90,11 +90,10 @@ async def _canonical_bot_chat_tip(authority):
     chat Desktop or a delivery minted meanwhile is adopted, never doubled), born hidden as Bot Mode
     requires. A chat minted here opens the way New Agent creation opens one: its intro turn is
     admitted first, so the post queued behind it (the FIFO) lands after the bot introduced itself.
-    '' when the door minted nothing and no chat holds the title."""
-    from bots.roster_probe import BOT_INTRO_PROMPT
+    An intro still owed (refused, or a restart between titling and admission) is admitted before the
+    chat is returned, under the same stable id. '' when the door minted nothing and no chat holds the
+    title."""
     from gateway.session_bot import _create_bot_chat, displaceable_bot_chat
-    from gateway.session_contract import Submission
-    from gateway.session_intro import intro_request_id
     store = authority_persistence(authority)
     actor = _actor(authority, None)
     row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
@@ -103,15 +102,49 @@ async def _canonical_bot_chat_tip(authority):
     # otherwise every post would be refused by that row for good.
     displaced = None if row is None else await asyncio.to_thread(displaceable_bot_chat, authority, row, actor.subject)
     if row is None or displaced is not None:
-        ref = await _create_bot_chat(authority, actor, displace=displaced, hidden=True)
+        ref = await _create_bot_chat(authority, actor, displace=displaced, hidden=True, intro=True)
         if ref is not None:
-            await authority.submit(actor, Submission(request_id=intro_request_id(ref.session_id), ref=ref,
-                                                     payload={'text': BOT_INTRO_PROMPT}, intent='queue'))
+            await _admit_owed_intro(authority, actor, ref.session_id, ref)
             return ref.session_id
         row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
         if row is None:
             return ''
+    await _admit_owed_intro(authority, actor, row.session_id)
     return await asyncio.to_thread(store.lineage.tip, row.session_id) or row.session_id
+
+
+def _intro_owed(store, session_id):
+    """Whether *session_id* (a Bot Chat minted for an intro) still owes it: marked, and nothing but its own
+    intro was ever admitted there. Once anything else opened the conversation (the owner wrote in it, a
+    delivery landed) a late intro would no longer open it, so the mark is dropped instead (False)."""
+    from gateway.session_intro import BOT_CHAT_INTRO_PENDING, is_intro_admission
+    row = store.sessions.get(session_id)
+    if row is None or not (row.model_config or {}).get(BOT_CHAT_INTRO_PENDING):
+        return False
+    if any(not is_intro_admission({'request_id': a.request_id})
+           for a in store.admissions.list(session_id=session_id, pending_only=False)):
+        store.sessions.patch_model_config(session_id, {BOT_CHAT_INTRO_PENDING: None})
+        return False
+    return True
+
+
+async def _admit_owed_intro(authority, actor, session_id, ref=None):
+    """Admit *session_id*'s owed intro under its stable request id (an exact replay of one already admitted
+    returns that admission), then drop the mark. A refusal propagates: the caller posts nothing, keeps its
+    text, and the next attempt admits the intro first. A chat that owes nothing (any chat minted before this
+    mark, or by Desktop) is left as it is."""
+    from bots.roster_probe import BOT_INTRO_PROMPT
+    from gateway.session_contract import Submission
+    from gateway.session_intro import BOT_CHAT_INTRO_PENDING, intro_request_id
+    store = authority_persistence(authority)
+    if not await asyncio.to_thread(_intro_owed, store, session_id):
+        return
+    if ref is None:
+        from gateway.session_local_migration import resolve_local_target
+        ref = resolve_local_target(authority, actor, session_id)
+    await authority.submit(actor, Submission(request_id=intro_request_id(session_id), ref=ref,
+                                             payload={'text': BOT_INTRO_PROMPT}, intent='queue'))
+    await asyncio.to_thread(store.sessions.patch_model_config, session_id, {BOT_CHAT_INTRO_PENDING: None})
 
 
 def post_to_bot_chat(home, text, request_id=None, before_post=None):

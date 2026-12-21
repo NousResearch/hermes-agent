@@ -76,3 +76,80 @@ async def test_a_bot_chat_title_held_by_an_unadoptable_api_row_is_moved_aside(au
     assert row_of(db, chat)['title'] == 'Bot Chat' and row_of(db, chat)['hidden']
     assert row_of(db, 'api_legacy_123')['title'] != 'Bot Chat'
     assert await _canonical_bot_chat_tip(authority) == chat
+
+
+def _intro_admissions(authority, chat):
+    from gateway.session_intro import is_intro_admission
+    return [a.request_id for a in authority.persistence.admissions.list(session_id=chat, pending_only=False)
+            if is_intro_admission({'request_id': a.request_id})]
+
+
+@pytest.mark.asyncio
+async def test_an_intro_refused_after_the_chat_is_titled_is_admitted_on_the_next_attempt(authority, monkeypatch):
+    """A draining gateway refuses the intro after the chat is titled: the next lookup finds the chat by its
+    title and still admits the intro first, under the same stable id, and only once."""
+    from gateway.session_cron import _canonical_bot_chat_tip
+    from gateway.session_intro import BOT_CHAT_INTRO_PENDING, intro_request_id
+    from persistence.core.errors import AuthorityRefusal
+
+    real_submit = authority.submit
+    refusals = [AuthorityRefusal('runtime_draining')]
+
+    async def submit(actor, request, **kw):
+        if refusals:
+            raise refusals.pop()
+        return await real_submit(actor, request, **kw)
+
+    monkeypatch.setattr(authority, 'submit', submit)
+    with pytest.raises(AuthorityRefusal):
+        await _canonical_bot_chat_tip(authority)  # the caller posts nothing and keeps its alert
+    chat = authority.persistence.sessions.get_by_title('Bot Chat').session_id
+    assert _intro_admissions(authority, chat) == []
+
+    assert await _canonical_bot_chat_tip(authority) == chat
+    assert _intro_admissions(authority, chat) == [intro_request_id(chat)]
+    assert BOT_CHAT_INTRO_PENDING not in (session_row(authority.persistence, chat)['model_config'] or '')
+    assert await _canonical_bot_chat_tip(authority) == chat
+    assert _intro_admissions(authority, chat) == [intro_request_id(chat)]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_between_titling_and_the_intro_still_admits_it(authority):
+    """The process stopped after the chat was titled and before its intro was admitted: the titled chat
+    still owes it, and the next lookup admits it before any alert."""
+    from gateway.session_bot import _create_bot_chat
+    from gateway.session_cron import _actor, _canonical_bot_chat_tip
+    from gateway.session_intro import intro_request_id
+
+    ref = await _create_bot_chat(authority, _actor(authority, None), hidden=True, intro=True)  # no submit: stopped
+    assert await _canonical_bot_chat_tip(authority) == ref.session_id
+    assert _intro_admissions(authority, ref.session_id) == [intro_request_id(ref.session_id)]
+
+
+@pytest.mark.asyncio
+async def test_an_existing_bot_chat_that_owes_no_intro_gets_none(authority):
+    """A Bot Chat minted before the mark existed, or by Desktop (which admits its own intro), is never
+    given a second introduction."""
+    from gateway.session_bot import _create_bot_chat
+    from gateway.session_cron import _actor, _canonical_bot_chat_tip
+
+    ref = await _create_bot_chat(authority, _actor(authority, None), hidden=True)
+    assert await _canonical_bot_chat_tip(authority) == ref.session_id
+    assert _intro_admissions(authority, ref.session_id) == []
+
+
+@pytest.mark.asyncio
+async def test_an_owed_intro_is_dropped_once_the_conversation_started_without_it(authority):
+    """The owner wrote in the chat before the intro could be admitted: their conversation stands, and
+    no late intro is pushed into it."""
+    from gateway.session_bot import _create_bot_chat
+    from gateway.session_contract import Submission
+    from gateway.session_cron import _actor, _canonical_bot_chat_tip
+    from gateway.session_intro import BOT_CHAT_INTRO_PENDING
+
+    actor = _actor(authority, None)
+    ref = await _create_bot_chat(authority, actor, hidden=True, intro=True)
+    await authority.submit(actor, Submission(request_id='owner-first', ref=ref, payload={'text': 'hi'}, intent='queue'))
+    assert await _canonical_bot_chat_tip(authority) == ref.session_id
+    assert _intro_admissions(authority, ref.session_id) == []
+    assert BOT_CHAT_INTRO_PENDING not in (session_row(authority.persistence, ref.session_id)['model_config'] or '')

@@ -19,6 +19,7 @@ import json
 from typing import Any, Mapping
 
 from tools.connectors.gateway import config as gateway_config
+from tools.connectors.gateway.bridge import gateway_auth_code
 from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
 from tools.connectors.gateway.names import format_connector_name, vendor_slug_candidates
 from tools.connectors.portal import client as portal_client
@@ -49,8 +50,9 @@ def connector_read(request: ReadRequest, *, connect_mcp: bool = False, **identit
 # ---- hosted (Nous Portal) connectors --------------------------------------------------------
 
 # Codes the user fixes by signing in or connecting the account; a watcher reports them as broken.
-_SIGN_IN_CODES = frozenset({"CONNECTION_REQUIRED", "CONNECTION_EXPIRED", "ALIAS_UNKNOWN",
-                            "SIGN_IN_EXPIRED", "NOT_SET_UP"})
+_SIGN_IN_CODES = frozenset({"CONNECTION_REQUIRED", "CONNECTION_EXPIRED", "ALIAS_UNKNOWN"})
+# The profile's Nous Portal sign-in itself failed: fixed by signing in again, not by reconnecting the app.
+_PORTAL_SIGN_IN_CODES = frozenset({"SIGN_IN_EXPIRED", "NOT_SET_UP"})
 # Codes no retry fixes: the call itself is wrong.
 _REFUSED_CODES = frozenset({"TOOL_NOT_FOUND", "ALIAS_REQUIRED", "INVALID_ARGUMENTS", "TOOL_NOT_ALLOWED",
                             "CONNECTOR_OFF_FOR_AGENT"})
@@ -76,6 +78,8 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
     if isinstance(error, Mapping):
         code = str(error.get("code") or "")
         message = str(error.get("message") or code or "The connector call failed.")
+        if code in _PORTAL_SIGN_IN_CODES:
+            raise_failure(Failure.not_signed_in, f"{message} {_SIGN_IN}")
         if code in _SIGN_IN_CODES:
             alias = f" --alias {request.account}" if request.account else ""
             repair = " --reconnect" if code == "CONNECTION_EXPIRED" else ""
@@ -102,15 +106,22 @@ def _hosted_read_slug(app: str, tool: str) -> str:
     """The vendor slug of ``tool`` when it is allow-listed and the Portal listing marks it read."""
 
     try:
-        listing = tools_cache.read_tools(app, client=portal_client.PortalConnectorClient())
+        # Revalidated on every read (a conditional request: 304 when unchanged), so a tool the Portal
+        # stopped marking read is refused now, not after the 24 h listing cache expires.
+        listing = tools_cache.read_tools(app, client=portal_client.PortalConnectorClient(), refresh=True)
     except InvalidConnectorSlug:
         raise_failure(Failure.refused, f"{app!r} is not a connector name.")
-    except GatewayAuthError:
-        raise_failure(Failure.not_signed_in, f"Nous Portal did not accept this profile's sign-in. {_SIGN_IN}")
+    except GatewayAuthError as exc:
+        if gateway_auth_code(exc) in _PORTAL_SIGN_IN_CODES:
+            raise_failure(Failure.not_signed_in, f"Nous Portal did not accept this profile's sign-in. {_SIGN_IN}")
+        raise_failure(Failure.refused, f"Nous Portal refused access to {app}: {exc}")
     except GatewayUnavailable:
         raise_failure(Failure.refused, f"No hosted connector is called {app!r}. List them: hermes connectors list")
     except ToolGatewayError as exc:
         raise_failure(Failure.failed, f"Could not read the {app} tool list: {exc}")
+    if listing.stale:
+        # The refresh failed and only an old copy is left: its read marks are not proof enough.
+        raise_failure(Failure.failed, f"Could not refresh the {app} tool list from Nous Portal; try again later.")
     allowed = READ_ALLOWLIST.get(app, frozenset())
     reads = sorted(t.slug for t in listing.tools if t.facet == "read" and t.slug in allowed)
     shown = ", ".join(reads) or "none yet"

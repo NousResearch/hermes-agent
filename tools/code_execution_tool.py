@@ -236,12 +236,18 @@ class ConnectorCallFailed(ConnectorError):
 _CONNECTOR_ERRORS = {"not_signed_in": ConnectorNotSignedIn, "refused": ConnectorRefused}
 
 
-def connector_call(app: str, tool: str, account: str = None, mcp: bool = False, **args):
+def connector_call(app: str, tool: str, account: str = None, mcp: bool = False, arguments: dict = None, **args):
     """One READ-ONLY call to a connected app tool (mcp=True: a tool of an MCP server in this profile).
-    Only read-only tools run (MCP readOnlyHint, or Hermes' hosted read list). Returns {"response",
-    "account"}; raises
-    ConnectorNotSignedIn / ConnectorRefused / ConnectorCallFailed."""
-    result = _call("connector_call", {"app": app, "tool": tool, "account": account, "mcp": mcp, "arguments": args})
+    Tool inputs go as keywords, or in ``arguments`` (a dict) when one is named app, tool, account, mcp
+    or arguments. Only read-only tools run (MCP readOnlyHint, or Hermes' hosted read list). Returns
+    {"response", "account"}; raises ConnectorNotSignedIn / ConnectorRefused / ConnectorCallFailed."""
+    if arguments is not None and not isinstance(arguments, dict):
+        raise TypeError("connector_call arguments must be a dict")
+    tool_args = dict(arguments or {})
+    if both := sorted(set(tool_args) & set(args)):
+        raise TypeError(f"connector_call got {', '.join(both)} both in arguments and as keywords")
+    tool_args.update(args)
+    result = _call("connector_call", {"app": app, "tool": tool, "account": account, "mcp": mcp, "arguments": tool_args})
     if isinstance(result, dict) and "error" in result:
         kind = result.get("connector_error") or "failed"
         raise _CONNECTOR_ERRORS.get(kind, ConnectorCallFailed)(str(result["error"]), kind)

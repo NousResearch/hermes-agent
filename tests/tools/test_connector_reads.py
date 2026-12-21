@@ -19,10 +19,11 @@ from hermes_cli.subcommands.connectors import build_connectors_parser
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tools.code_execution_rpc import _handle_rpc_request
 from tools import calls as tool_calls
-from tools.code_execution_tool import _sandbox_tools_for
+from tools.code_execution_tool import _sandbox_tools_for, generate_hermes_tools_module
 from tools.connectors import reads
 from tools.connectors.gateway.bridge import run_remote
-from tools.connectors.gateway.errors import GatewayAuthError
+from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
+from tools.connectors.portal.errors import InvalidConnectorSlug
 from tools.connectors.gateway.merge import partition_calls
 from tools.mcp import handlers, manager, policy
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
@@ -45,20 +46,26 @@ def hosted(monkeypatch):
     monkeypatch.setattr(reads.gateway_config, "connectors_available", lambda: True)
     monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
     monkeypatch.setattr(reads.portal_client, "PortalConnectorClient", lambda: object())
-    monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client: SimpleNamespace(tools=tools))
+    listed: list[dict] = []
+    monkeypatch.setattr(reads.tools_cache, "read_tools",
+                        lambda slug, client, **kw: listed.append(kw) or SimpleNamespace(tools=tools, stale=False))
 
     def handle(name, args, **_ids):
         dispatched.append((name, args))
         return json.dumps(reply)
 
     monkeypatch.setattr(tool_calls, "handle_function_call", handle)
-    return SimpleNamespace(dispatched=dispatched, reply=reply)
+    return SimpleNamespace(dispatched=dispatched, reply=reply, listed=listed)
 
 
 def test_cli_call_refuses_a_write_tool_without_calling_it(hosted, capsys):
     assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_SEND_EMAIL", "--args", "{}")) == 2
     assert hosted.dispatched == []
     assert "GMAIL_SEND_EMAIL" in capsys.readouterr().err
+    # An explicit --args must be an object: null or a list is refused, never read as "no arguments".
+    for bad in ("null", "[1]"):
+        assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS", "--args", bad)) == 2
+    assert hosted.dispatched == []
 
 
 def test_cli_call_prints_a_read_and_classes_its_failures(hosted, capsys):
@@ -86,7 +93,7 @@ def test_app_turned_off_for_this_agent_is_refused_without_a_portal_call(hosted, 
     home.mkdir()
     (home / "config.yaml").write_text(json.dumps({"tools": {"connectors": {"disabled_connectors": ["gmail"]}}}))
     listed: list[str] = []
-    monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client: listed.append(slug))
+    monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client, **_kw: listed.append(slug))
     token = set_hermes_home_override(str(home))
     try:
         assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == 2
@@ -159,26 +166,87 @@ def test_importing_a_read_module_first_still_registers_execute_code(module):
     assert "Could not import tool module" not in proc.stderr, proc.stderr
 
 
-@pytest.mark.parametrize(("code", "failure"), [("TOOL_NOT_ALLOWED", Failure.refused),
-                                               ("INVALID_ARGUMENTS", Failure.refused),
-                                               ("SIGN_IN_EXPIRED", Failure.not_signed_in),
-                                               ("PROVIDER_ERROR", Failure.failed)])
-def test_hosted_call_errors_keep_their_class(hosted, code, failure):
+@pytest.mark.parametrize(("code", "failure", "fix"), [
+    ("TOOL_NOT_ALLOWED", Failure.refused, None),
+    ("INVALID_ARGUMENTS", Failure.refused, None),
+    ("CONNECTOR_OFF_FOR_AGENT", Failure.refused, None),
+    # The Portal sign-in itself failed: sign in again, never "reconnect the app".
+    ("SIGN_IN_EXPIRED", Failure.not_signed_in, "hermes auth upgrade"),
+    ("NOT_SET_UP", Failure.not_signed_in, "hermes auth upgrade"),
+    ("CONNECTION_EXPIRED", Failure.not_signed_in, "hermes connectors connect gmail --reconnect"),
+    ("PROVIDER_ERROR", Failure.failed, None)])
+def test_hosted_call_errors_keep_their_class(hosted, code, failure, fix):
     hosted.reply.clear()
     hosted.reply["error"] = {"code": code, "message": code}
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="gmail", tool="GMAIL_FETCH_EMAILS"))
     assert raised.value.failure is failure
+    if fix:
+        assert fix in str(raised.value)
+        assert ("connectors connect" in str(raised.value)) == ("connectors connect" in fix)
 
 
-def test_rejected_sign_in_at_execute_is_not_an_outage():
+@pytest.mark.parametrize(("listing", "failure"), [
+    (InvalidConnectorSlug("bad"), Failure.refused),
+    (GatewayAuthError("rejected", status=401), Failure.not_signed_in),
+    (GatewayAuthError("no entitlement", code="FORBIDDEN", status=403), Failure.refused),
+    (GatewayUnavailable("no such connector", status=404), Failure.refused),
+    (ToolGatewayError("boom", status=500), Failure.failed),
+    ("write", Failure.refused),  # allow-listed, but the Portal listing no longer marks it read
+    ("stale", Failure.failed),  # the refresh failed and only the old cached copy is left
+])
+def test_hosted_listing_failures_and_a_no_longer_read_tool_are_classed_before_dispatch(hosted, monkeypatch,
+                                                                                       listing, failure):
+    def read_tools(slug, client, refresh=False):
+        assert refresh, "a read revalidates the listing; the 24 h cache alone is not proof of read"
+        if isinstance(listing, Exception):
+            raise listing
+        return SimpleNamespace(stale=listing == "stale",
+                               tools=[SimpleNamespace(slug="GMAIL_FETCH_EMAILS", facet="read" if listing == "stale" else listing)])
+
+    monkeypatch.setattr(reads.tools_cache, "read_tools", read_tools)
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="gmail", tool="GMAIL_FETCH_EMAILS"))
+    assert raised.value.failure is failure
+    assert hosted.dispatched == []
+
+
+def test_generated_helper_forwards_every_tool_argument_and_raises_by_class(hosted):
+    """The helper the sandbox imports, run against the host's real rpc_read."""
+    namespace: dict = {"_call": lambda name, payload: json.loads(reads.rpc_read(payload))}
+    source = generate_hermes_tools_module(["connector_call"])
+    exec(source[source.index("class ConnectorError"):], namespace)
+    connector_call = namespace["connector_call"]
+
+    assert connector_call("gmail", "GMAIL_FETCH_EMAILS", max_results=2) == hosted.reply
+    # Tool inputs named like the helper's own parameters ride in arguments=, merged with keywords.
+    connector_call(app="gmail", tool="GMAIL_FETCH_EMAILS", arguments={"app": 1, "tool": 2, "mcp": 3}, q="x")
+    assert hosted.dispatched[-1] == ("connectors__gmail__FETCH_EMAILS", {"app": 1, "tool": 2, "mcp": 3, "q": "x"})
+    with pytest.raises(TypeError):
+        connector_call("gmail", "GMAIL_FETCH_EMAILS", arguments={"q": 1}, q=2)
+
+    for code, raised in (("CONNECTION_EXPIRED", "ConnectorNotSignedIn"), ("INVALID_ARGUMENTS", "ConnectorRefused"),
+                         ("PROVIDER_ERROR", "ConnectorCallFailed")):
+        hosted.reply.clear()
+        hosted.reply["error"] = {"code": code, "message": code}
+        with pytest.raises(namespace[raised]):
+            connector_call("gmail", "GMAIL_FETCH_EMAILS")
+
+
+@pytest.mark.parametrize(("error", "code"), [
+    (GatewayAuthError("token rejected", code="UNAUTHORIZED", status=401), "SIGN_IN_EXPIRED"),
+    (GatewayAuthError("no entitlement", code="FORBIDDEN", status=403), "TOOL_NOT_ALLOWED"),
+    (GatewayAuthError("no entitlement", code="ENTITLEMENT_REQUIRED", status=403), "TOOL_NOT_ALLOWED"),
+    (ToolGatewayError("bad gateway", status=502), "PROVIDER_ERROR"),
+])
+def test_rejected_sign_in_or_access_at_execute_is_not_an_outage(error, code):
     class RejectingClient:
         def execute(self, *_args, **_kwargs):
-            raise GatewayAuthError("token rejected", code="UNAUTHORIZED", status=401)
+            raise error
 
     planned = partition_calls([{"name": "connectors__gmail__FETCH_EMAILS", "arguments": {}}]).remote
     entries = run_remote(planned, "call-1", availability=lambda: True, client_factory=RejectingClient)
-    assert entries[0]["error"]["code"] == "SIGN_IN_EXPIRED"
+    assert entries[0]["error"]["code"] == code
 
 
 def test_mcp_handler_refuses_a_read_only_call_on_the_live_hints(monkeypatch):

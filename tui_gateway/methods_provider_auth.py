@@ -38,7 +38,10 @@ def register_session_authority(authority: Any) -> None:
     if authority is None:
         return
     with _authorities_lock:
-        _registered_authorities.add(authority)
+        try:
+            _registered_authorities.add(authority)
+        except TypeError:
+            return
 
 _PROVIDER_REFRESHER_SPEC: dict[str, tuple[str, dict[str, Any]]] = {
     "openai-codex": ("_try_refresh_codex_client_credentials", {"force": False}),

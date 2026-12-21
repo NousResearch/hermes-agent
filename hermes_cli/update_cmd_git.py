@@ -532,6 +532,43 @@ def _refuse_incompatible_in_place_merge(
         _fail(*refused)
 
 
+def _refuse_incompatible_no_move_head(
+    git_cmd, checked_sha: str | None, plan, gw_input_fn, _windows_gateway_resume,
+) -> None:
+    """Before a no-move completion, verify local HEAD when it differs from *checked_sha*."""
+    from hermes_cli._early_recovery import is_object_id
+    from hermes_cli.update_cmd import (
+        _m, _record_stop as _cmd_record_stop, _resume_paused_gateways_at_exit,
+    )
+    root = _m().PROJECT_ROOT
+    head = _git_stdout(git_cmd, ["rev-parse", "-q", "--verify", "HEAD^{commit}"], root)
+    if head and is_object_id(head) and head == checked_sha:
+        return
+    from hermes_cli.update_state_compat import STATE_COMPAT_UNVERIFIED_STOP, state_compat_refusal_for_git_ref
+    if not head or not is_object_id(head):
+        stop = STATE_COMPAT_UNVERIFIED_STOP
+        reason = "✗ Refusing update: could not resolve current HEAD commit for compatibility check."
+    else:
+        try:
+            refused = state_compat_refusal_for_git_ref(git_cmd, root, head)
+        except (subprocess.SubprocessError, OSError) as exc:
+            refused = (
+                STATE_COMPAT_UNVERIFIED_STOP,
+                f"✗ Refusing update: could not verify saved-state compatibility of {head[:12]}: {exc}",
+            )
+        if not refused:
+            return
+        stop, reason = refused
+    print(reason)
+    try:
+        _restore_or_park_autostash(git_cmd, plan.auto_stash_ref, gw_input_fn, _windows_gateway_resume)
+    finally:
+        # record_stop_reason is last-write-wins: preserve the compatibility stop if stash restore exits/fails.
+        _cmd_record_stop(stop)
+        _resume_paused_gateways_at_exit(_windows_gateway_resume, None)
+    sys.exit(1)
+
+
 def _exit_compat_branch_switch(
     git_cmd, stop: str, detail: str, auto_stash_ref, gw_input_fn, _windows_gateway_resume,
 ) -> NoReturn:

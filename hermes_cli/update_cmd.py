@@ -101,12 +101,11 @@ from hermes_cli.update_cmd_git import (
     _ORPHAN_RESCUE_REF_MAX_AGE_DAYS, _add_upstream_remote, _assess_parked_branch_switch,
     _branch_head_label, _branch_head_suffix, _classify_fetch_failure, _count_commits_between,
     _damaged_checkout_message, _discard_lockfile_churn, _enclosing_repo_of_checkout, _ensure_non_trampoline_git,
-    _exit_compat_branch_switch, _get_origin_url, _git_is_trampoline,
-    _has_upstream_remote, _is_fork, _local_landing_refusal, _locate_real_git, _mark_skip_upstream_prompt,
-    _normalize_managed_eol, _park_detached_head, _portable_git_candidates, _print_fetch_failure,
-    _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
-    _prune_orphan_rescue_refs, _push_synced_fork, _refuse_incompatible_in_place_merge, _should_skip_upstream_prompt,
-    _sync_fork_with_upstream, _sync_with_upstream_if_needed, UpstreamTargetBroken)
+    _exit_compat_branch_switch, _get_origin_url, _git_is_trampoline, _has_upstream_remote, _is_fork,
+    _local_landing_refusal, _locate_real_git, _mark_skip_upstream_prompt, _normalize_managed_eol, _park_detached_head,
+    _portable_git_candidates, _print_fetch_failure, _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
+    _prune_orphan_rescue_refs, _push_synced_fork, _refuse_incompatible_in_place_merge, _refuse_incompatible_no_move_head,
+    _should_skip_upstream_prompt, _sync_fork_with_upstream, _sync_with_upstream_if_needed, UpstreamTargetBroken)
 from hermes_cli.update_cmd_maint import (
     _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
     _checkout_version, _ensure_acp_launcher, _ensure_fhs_path_guard, _finish_dashboard_update_cleanup,
@@ -1964,10 +1963,10 @@ def _cmd_update_impl(args, gateway_mode: bool):
         commit_count = _plan.commit_count
 
         if commit_count == 0:
+            _refuse_incompatible_no_move_head(git_cmd, checked_sha, _plan, gw_input_fn, _windows_gateway_resume)
             _finish_already_up_to_date(
-                git_cmd, branch, current_branch, _plan, gw_input_fn=gw_input_fn,
-                completion_request=completion_request, _windows_gateway_resume=_windows_gateway_resume,
-                held_message=held_message)
+                git_cmd, branch, current_branch, _plan, gw_input_fn=gw_input_fn, completion_request=completion_request,
+                _windows_gateway_resume=_windows_gateway_resume, held_message=held_message)
             return
 
         if release_sha:

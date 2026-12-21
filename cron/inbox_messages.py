@@ -190,7 +190,10 @@ def deliver_routine_result(home: Path, owner: dict, message: str, job: dict, **k
     receipt = deliver_to_live_owner(home, owner, message, **kwargs)
     if "notification_category" not in kwargs:
         try:
-            record_message(home, chat_title="Bot Chat", session_id=str(owner.get("session_id") or ""),
+            # The chat the owner admitted it into (its receipt), not the pin sent: a delivery that found
+            # no chat yet sent none, and the item must still reopen that chat once it is renamed.
+            record_message(home, chat_title="Bot Chat",
+                           session_id=str(receipt.get("session_id") or owner.get("session_id") or ""),
                            anchor_text=message, anchor_role="user", source="Routine",
                            delivery_id=str(kwargs.get("delivery_id") or ""),
                            headline=_redact_cron_payload(job.get("name") or job.get("id") or "Routine", "job name"))

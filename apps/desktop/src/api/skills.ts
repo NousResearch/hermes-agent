@@ -36,6 +36,19 @@ export function setSkillEnabled(
   })
 }
 
+export function setSkillCategoryEnabled(
+  category: string | null,
+  enabled: boolean,
+  profile?: ProfileScope
+): Promise<{ ok: boolean; category: string | null; enabled: boolean; names: string[] }> {
+  return window.hermesDesktop.api<{ ok: boolean; category: string | null; enabled: boolean; names: string[] }>({
+    ...capabilityScoped(profile),
+    path: '/api/skills/toggle-category',
+    method: 'PUT',
+    body: { category, enabled }
+  })
+}
+
 /** Lock/unlock a skill against AGENT edits (`hermes curator lock`); the user's own edits stay allowed. */
 export function setSkillLocked(
   name: string,

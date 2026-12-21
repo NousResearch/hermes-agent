@@ -116,6 +116,11 @@ interface CatalogBrowserProps {
   renderInstalledDetail?: (entry: CatalogEntry, inDialog?: boolean) => ReactNode
   /** Returning `false` suppresses both the action slot and the uninstalled Install fallback. */
   renderInstalledAction?: (entry: CatalogEntry, surface?: 'detail' | 'item') => ReactNode | false
+  /** List and card views: entries with a non-null key render as a section
+   *  under its renderGroupHeader header; null-key rows (e.g. the public feed)
+   *  stay flat, after the sections. Absent → the flat layout, unchanged. */
+  groupInstalledBy?: (entry: CatalogEntry) => string | null
+  renderGroupHeader?: (group: string) => ReactNode
   selectedEntryId?: string | null
   /** List what is installed and nothing else: no library section, and no library fetch. Installing
    *  happens on the page the banner links to. */
@@ -619,20 +624,22 @@ function CatalogFilteredCards({
   entries,
   card,
   grid,
+  groupInstalledBy,
   more,
   onClear,
-  onMore
+  onMore,
+  renderGroupHeader
 }: {
   entries: CatalogEntry[]
   card: React.ComponentProps<typeof CatalogDiscovery>['card']
   /** Portal rows share one height (`.catalog-grid`); Classic keeps its masonry lanes. */
   grid: boolean
+  groupInstalledBy?: (entry: CatalogEntry) => string | null
   more: boolean
   onClear: () => void
   onMore: () => void
+  renderGroupHeader?: (group: string) => ReactNode
 }) {
-  const cards = entries.map((entry, index) => card(entry, index, 'default'))
-
   if (!entries.length) {
     return (
       <div className="catalog-filtered-results pt-(--capabilities-gap-lead) pb-2">
@@ -641,15 +648,65 @@ function CatalogFilteredCards({
     )
   }
 
+  const cardGrid = (items: CatalogEntry[], firstAccent: number) => {
+    let accent = firstAccent
+    const cards = items.map(entry => card(entry, accent++, 'default'))
+
+    return CATALOG_MASONRY && !grid ? (
+      <Masonry data-catalog-hover-group>{cards}</Masonry>
+    ) : (
+      <div className="catalog-grid" data-catalog-hover-group>
+        {cards}
+      </div>
+    )
+  }
+
+  // Opt-in sections (skills): entries with a non-null key group under a header;
+  // null-key rows (the public feed) stay flat, after the sections. Accents keep
+  // running across shelves in page order.
+  let body: React.ReactNode
+
+  if (!groupInstalledBy) {
+    body = cardGrid(entries, 0)
+  } else {
+    const byGroup = new Map<string, CatalogEntry[]>()
+    const flatRows: CatalogEntry[] = []
+
+    for (const entry of entries) {
+      const group = groupInstalledBy(entry)
+
+      if (group === null) {
+        flatRows.push(entry)
+      } else {
+        byGroup.set(group, [...(byGroup.get(group) ?? []), entry])
+      }
+    }
+
+    const sections = Array.from(byGroup.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+    let accent = 0
+
+    body = (
+      <div className="space-y-5">
+        {sections.map(([group, rows]) => {
+          const gridNode = cardGrid(rows, accent)
+
+          accent += rows.length
+
+          return (
+            <section className="space-y-2" data-catalog-section={group} key={group}>
+              {renderGroupHeader?.(group)}
+              {gridNode}
+            </section>
+          )
+        })}
+        {flatRows.length > 0 && cardGrid(flatRows, accent)}
+      </div>
+    )
+  }
+
   return (
     <div className="catalog-filtered-results pt-(--capabilities-gap-lead) pb-2">
-      {CATALOG_MASONRY && !grid ? (
-        <Masonry data-catalog-hover-group>{cards}</Masonry>
-      ) : (
-        <div className="catalog-grid" data-catalog-hover-group>
-          {cards}
-        </div>
-      )}
+      {body}
       {more && <CatalogMoreButton onMore={onMore} />}
     </div>
   )
@@ -664,12 +721,14 @@ const CatalogCards = memo(function CatalogCards({
   drilled,
   entries,
   grid,
+  groupInstalledBy,
   grouping,
   kind,
   limit,
   onCategory,
   onClear,
   onMore,
+  renderGroupHeader,
   scrollKey
 }: {
   actions?: ReactNode
@@ -683,12 +742,14 @@ const CatalogCards = memo(function CatalogCards({
   drilled: boolean
   entries: CatalogEntry[]
   grid: boolean
+  groupInstalledBy?: (entry: CatalogEntry) => string | null
   grouping: SkillCategoryGrouping | null
   kind: CatalogKind
   limit: number
   onCategory: (category: string) => void
   onClear: () => void
   onMore: () => void
+  renderGroupHeader?: (group: string) => ReactNode
   scrollKey: string
 }) {
   const selectedCategories =
@@ -717,9 +778,11 @@ const CatalogCards = memo(function CatalogCards({
             card={card}
             entries={entries.slice(0, limit)}
             grid={grid}
+            groupInstalledBy={groupInstalledBy}
             more={entries.length > limit}
             onClear={onClear}
             onMore={onMore}
+            renderGroupHeader={renderGroupHeader}
           />
         )}
       </div>
@@ -1167,6 +1230,7 @@ interface CatalogClassicListProps {
   detailOpen: boolean
   details: ReactNode
   entries: CatalogEntry[]
+  groupInstalledBy?: (entry: CatalogEntry) => string | null
   isInstalled: (entry: CatalogEntry) => boolean
   kind: CatalogKind
   limit: number
@@ -1177,6 +1241,9 @@ interface CatalogClassicListProps {
   onSearch: (value: string) => void
   onTag: (value: string | null) => void
   pane?: ReactNode
+  renderGroupHeader?: (group: string) => ReactNode
+  /** Only called for section rows (the grouped layout); flat rows stay plain. */
+  renderRowAction?: (entry: CatalogEntry) => ReactNode
   selectedId: string
 }
 
@@ -1187,6 +1254,7 @@ function CatalogClassicList({
   detailOpen,
   details,
   entries,
+  groupInstalledBy,
   isInstalled,
   kind,
   limit,
@@ -1197,9 +1265,63 @@ function CatalogClassicList({
   onSearch,
   onTag,
   pane,
+  renderGroupHeader,
+  renderRowAction,
   selectedId
 }: CatalogClassicListProps) {
   const { t } = useI18n()
+
+  const page = entries.slice(0, limit)
+  const row = (entry: CatalogEntry, inSection = false) => (
+    <CatalogListRow
+      action={inSection ? renderRowAction?.(entry) : undefined}
+      entry={entry}
+      indent={inSection}
+      installed={isInstalled(entry)}
+      key={entry.id}
+      kind={kind}
+      onCategory={onCategory}
+      onOpen={onOpen}
+      onSearch={onSearch}
+      onTag={onTag}
+      selected={entry.id === selectedId}
+    />
+  )
+
+  // Opt-in sections (skills): keyed rows group under a header; null-key rows
+  // (the public feed) stay flat, after the sections.
+  let rows: React.ReactNode
+
+  if (!groupInstalledBy) {
+    rows = page.map(entry => row(entry))
+  } else {
+    const byGroup = new Map<string, CatalogEntry[]>()
+    const flatRows: CatalogEntry[] = []
+
+    for (const entry of page) {
+      const group = groupInstalledBy(entry)
+
+      if (group === null) {
+        flatRows.push(entry)
+      } else {
+        byGroup.set(group, [...(byGroup.get(group) ?? []), entry])
+      }
+    }
+
+    const sections = Array.from(byGroup.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+
+    rows = (
+      <>
+        {sections.map(([group, groupRows]) => (
+          <div className="contents" key={group}>
+            {renderGroupHeader?.(group)}
+            {groupRows.map(entry => row(entry, true))}
+          </div>
+        ))}
+        {flatRows.map(entry => row(entry))}
+      </>
+    )
+  }
 
   return (
     <div
@@ -1211,19 +1333,7 @@ function CatalogClassicList({
     >
       <MasterDetail pane={pane} resizeId="capabilities-split" split="wide">
         <ListColumn key={currentKey}>
-          {entries.slice(0, limit).map(entry => (
-            <CatalogListRow
-              entry={entry}
-              installed={isInstalled(entry)}
-              key={entry.id}
-              kind={kind}
-              onCategory={onCategory}
-              onOpen={onOpen}
-              onSearch={onSearch}
-              onTag={onTag}
-              selected={entry.id === selectedId}
-            />
-          ))}
+          {rows}
           {entries.length > limit && <CatalogMoreButton onMore={onMore} />}
         </ListColumn>
         <DetailColumn footer={t.catalog.snapshotHint}>
@@ -1262,6 +1372,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   onDetailExit,
   renderInstalledDetail,
   renderInstalledAction,
+  groupInstalledBy,
+  renderGroupHeader,
   installedOnly,
   selectedEntryId,
   query,
@@ -1623,11 +1735,13 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                   entries={filtered}
                   grid={twoRow}
                   grouping={grouping}
+                  groupInstalledBy={groupInstalledBy}
                   kind={kind}
                   limit={limit}
                   onCategory={drill}
                   onClear={clearFilters}
                   onMore={loadMore}
+                  renderGroupHeader={renderGroupHeader}
                   scrollKey={scrollKey}
                 />
                 <CatalogDetailOverlay
@@ -1650,6 +1764,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                 detailOpen={detailOpen}
                 details={details}
                 entries={filtered}
+                groupInstalledBy={groupInstalledBy}
                 isInstalled={isInstalled}
                 kind={kind}
                 limit={limit}
@@ -1660,6 +1775,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                 onSearch={searchFor}
                 onTag={filters.toggleTag}
                 pane={renderDetailPane?.(selected)}
+                renderGroupHeader={renderGroupHeader}
+                renderRowAction={groupInstalledBy ? entry => entryAction(entry) : undefined}
                 selectedId={selected.id}
               />
             )}

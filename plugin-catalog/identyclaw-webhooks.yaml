@@ -1,7 +1,7 @@
 name: identyclaw-webhooks
 title: IdentyClaw Webhooks + Passport A2A
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 611d07156ff6ed30e9a167da96172b9cc87d0145
+sha: 73a9432445d19e4b70161fa7743da23a56740fa5
 subdir: packages/webhooks
 version: "0.3.5"
 description: >-
@@ -17,7 +17,7 @@ description: >-
   allowlist; cancel/push-config/subscribe stay trusted-only. Outbound
   identyclaw_a2a_call retries once on read timeout (same A2A messageId) and on
   HTTP 401 (clear JWT cache → remint → same messageId); peer timeout remains
-  config-bound (default 120s). Requires identyclaw-auth (>=0.4.14) with sidecar
+  config-bound (default 120s). Requires identyclaw-auth (>=0.4.23) with sidecar
   on :9910 (bearer token). Since rodit-auth-be
   11.0.0 the login nonce is compulsory: both peers of a Passport
   login need an 11.0.0+ sidecar (GET /api/login/timestamp issues a single-use

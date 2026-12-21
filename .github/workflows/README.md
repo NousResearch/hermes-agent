@@ -454,7 +454,7 @@ Security notes:
   whatever the token request asks for. `auth` runs no PR code and passes the key only to the
   pinned `actions/create-github-app-token`. Adding Members: Read-only to the App also gives that
   read to every other workflow's token from that App (`catalog-core-imports.yml`,
-  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `skills-index.yml`,
+  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `skills-index.yml`,
   `skills-index-freshness.yml`); the org owner should know this before accepting it.
 - Each `auth` and `publish` run records a deployment in `trusted-automation` and
   `container-publish` next to the release deployments; nothing reads them.
@@ -571,6 +571,45 @@ merge:
 ---
 
 ## Scheduled monitors
+
+`language-packs-pin.yml` checks the public `NousResearch/hermes-language-packs` main
+manifest every eight hours. Enable `LANGUAGE_PACKS_PIN=on` in core only after the
+initial catalog entry lands and the packs are public. The main-only `trusted-automation`
+App opens or updates `i18n/pin-language-packs-<current-pin>` for review; it never merges. The job
+reads metadata only, not remote scripts. Preview against the local catalog with
+`python3 scripts/ci/language_packs_pin.py --dry-run` from the repository root; the dry run
+performs every check below and writes nothing.
+
+Before proposing, the job stages the exact candidate pin with core's own native helper
+(`scripts/bundles/language_packs.py`, the step native builds run). It fetches the pinned commit
+into a bare repository with hooks off and copies only allowlisted data, so pack files never
+run. A pin the helper rejects (an undeclared file, a new locale surface, a non-data manifest
+key) is never proposed. Until that helper is on `main` the job refuses to propose at all.
+
+Each run first closes proposals the pin has moved past, whether through a merged proposal or a
+manual bump. It closes a PR only when the PR is open against `main` from this repository's
+`i18n/pin-language-packs-<sha>` branch, `<sha>` is not the current pin, a bot opened it with
+the workflow's title, and its commits are all by that bot. Its diff must change exactly the
+`sha:` and `version:` lines of the catalog entry, starting from `<sha>`. Any PR a person edited
+stays open for a maintainer. Branches are left in place; the next proposal uses a new name.
+
+**Language pack handoff.** What a pin bump ships depends on the pack repository's sync, which
+this repository does not run:
+
+1. A core change adds or edits English strings on `main`.
+2. `language-packs-sync.yml` in `NousResearch/hermes-language-packs` translates what changed
+   since its `tools/language-packs/.source-sha` and pushes to the pack's `main`. Its
+   `LANGUAGE_PACKS_SYNC` variable controls when it runs: `on` runs every eight hours,
+   `manual` runs only on `workflow_dispatch`, and any other value runs nothing.
+3. This workflow proposes the new pack commit. The PR body names the core commit the
+   translations came from and links the English changes that are not yet synced.
+4. A maintainer reviews the upstream compare link and merges. Native builds stage that pin.
+
+Owner: when merging English changes, ask the pack maintainers to include them in the next sync.
+In `manual` mode a pack maintainer reviews the preview and dispatches the sync before a pin
+request (`gh workflow run language-packs-sync.yml -R NousResearch/hermes-language-packs`).
+Until then new strings use the English fallback. Pack repository admins own that variable. Changes to locales or `requires_hermes`
+are never proposed automatically; update `plugin-catalog/hermes-language-packs.yaml` by hand.
 
 | Workflow | Schedule (UTC) | Other triggers | What it does |
 |---|---|---|---|

@@ -749,16 +749,16 @@ function AuxiliaryModelsSection({
                             </SelectContent>
                           </Select>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <Button onClick={() => onSetEditing(null)} size="sm" variant="ghost">
+                            {t.common.cancel}
+                          </Button>
                           <Button
                             disabled={!auxDraft.provider || !auxDraft.model || applying}
                             onClick={() => onApplyDraft(meta.key)}
                             size="sm"
                           >
                             {applying ? m.applying : t.common.apply}
-                          </Button>
-                          <Button onClick={() => onSetEditing(null)} size="sm" variant="ghost">
-                            {t.common.cancel}
                           </Button>
                         </div>
                       </div>

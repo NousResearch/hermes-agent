@@ -26,7 +26,9 @@ class _CancelledPreparation(Exception):
 
 class _TerminalSlot:
     def __init__(self, batch, parsed, index):
+        from agent.tool_dispatch_helpers import _TerminalPostClaim
         self.batch, self.parsed, self.index = batch, parsed, index
+        self.post_claim = _TerminalPostClaim()
         self.ready = threading.Event()
         self.release = threading.Event()
         self.future: Any = None
@@ -74,11 +76,12 @@ class _TerminalSlot:
 
     def run(self):
         from agent import tool_executor as te
+        from agent.tool_dispatch_helpers import _bound_post_claim
         token = _slot.set(self)
         pc, batch = self.parsed, self.batch
         ref = pc.ref(batch.task_id)
         try:
-            with te._registered_tool_worker(batch.agent) as tid:
+            with te._registered_tool_worker(batch.agent) as tid, _bound_post_claim(self.post_claim):
                 self.tids.append(tid)
                 self.check_cancelled()
                 dispatch = te._resolve_sequential_dispatch(batch.agent, ref, batch.messages)
@@ -160,7 +163,8 @@ def bind_prepared_dispatch(dispatch):
     """A middleware-owned thread must not lose the batch's execution barrier."""
     slot = _slot.get()
     if slot is None:
-        return dispatch
+        from agent.tool_dispatch_helpers import _bind_worker_dispatch
+        return _bind_worker_dispatch(dispatch)
     from agent.tool_executor import _registered_tool_worker
 
     owner_tid = threading.get_ident()
@@ -188,6 +192,17 @@ def bind_prepared_dispatch(dispatch):
         return invoke(*args, **kwargs)
 
     return once
+
+
+def claim_skipped_post(tool_call) -> bool:
+    """Preparation can time out before take_prepared_call while a slot's worker is still in a pre-hook that
+    may later block the call. Claim its one terminal report without releasing the slot."""
+    batch = _batch.get()
+    if batch is not None:
+        for slot in batch.slots:
+            if slot.parsed.tool_call is tool_call:
+                return slot.post_claim.claim()
+    return True
 
 
 def take_prepared_call(call_id):

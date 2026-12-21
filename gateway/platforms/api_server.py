@@ -2843,7 +2843,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if store is None:
             return None
         home = store.scope.profile_dir
-        from bots.live_delivery import deliver_to_live_owner, find_canonical_live_owner
+        from bots.live_delivery import bot_chat_target, deliver_to_live_owner, find_canonical_live_owner
 
         def _admit() -> Optional[dict[str, Any]]:
             try:
@@ -2852,7 +2852,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 # No reachable profile authority to hand the chat to: this process runs the turn.
                 return None
             # Only the canonical Bot Chat's own lineage: a peer turn into any other session runs here.
-            if owner is None or store.lineage.tip(session_id) != owner["session_id"]:
+            if owner is None or not bot_chat_target(store, owner["session_id"], member=session_id):
                 return None
             return deliver_to_live_owner(home, owner, message, author=author)
 
@@ -3028,12 +3028,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             if event_type == "reasoning.available":
                 events.enqueue("tool.progress", {"message_id": message_id, "tool_name": tool_name or "_thinking", "delta": preview or ""})
             elif event_type in {"tool.started", "tool.completed", "tool.failed"}:
-                event_name = (
-                    "tool.failed"
-                    if event_type == "tool.completed" and kwargs.get("is_error")
-                    else event_type
-                )
-                events.enqueue(event_name, {"message_id": message_id, "tool_name": tool_name, "preview": preview, "args": args})
+                event_name = "tool.failed" if event_type == "tool.completed" and kwargs.get("is_error") else event_type
+                payload = {"message_id": message_id, "tool_name": tool_name, "preview": preview, "args": args}
+                if call_id := kwargs.get("tool_call_id"):  # parallel same-name calls finish in any order
+                    payload["tool_call_id"] = call_id
+                events.enqueue(event_name, payload)
 
         def _commentary(text: str, *, already_streamed: bool = False) -> None:
             # Mid-turn assistant commentary (Codex ``phase="commentary"``, text beside tool calls)

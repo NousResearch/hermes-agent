@@ -6,6 +6,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
+import { pageStorage } from '@/test/page-storage'
 
 import { useSubmitPrompt } from './submit'
 import type { GatewayRequest } from './utils'
@@ -142,6 +143,7 @@ function existingChat(update: (key: string, value: null | string) => Promise<voi
   const { result } = renderHook(() => useSubmitPrompt(deps as never))
 
   return {
+    requestGateway,
     send: result.current,
     submits: () => requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')
   }
@@ -200,4 +202,33 @@ it('keeps an accepted plain send accepted when the journal write fails after it'
   })
 
   expect(plain.submits()).toHaveLength(1)
+})
+
+it('sends even when browser storage is full and retains the exact payload for an explicit retry', async () => {
+  const chat = existingChat(vi.fn())
+  delete bridge.hermesDesktop
+  vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
+    throw new DOMException('Storage full', 'QuotaExceededError')
+  })
+
+  chat.requestGateway.mockRejectedValueOnce(new Error('connection closed'))
+  const options = { submission_id: 'one', composerScope: 'stored-a', agentNote: 'ctx' }
+  await act(async () => {
+    expect(await chat.send('with a note', options)).toBe(false)
+  })
+  expect(chat.submits()).toHaveLength(1)
+
+  await act(async () => {
+    expect(await chat.send('with a note', { ...options, agentNote: 'changed' })).toBe(true)
+  })
+  expect(chat.submits()).toHaveLength(2)
+  expect(chat.submits()[1]?.[1]).toEqual(chat.submits()[0]?.[1])
+})
+
+it('submits a keyed message even when all browser journal reads are denied', async () => {
+  const chat = existingChat(vi.fn())
+  delete bridge.hermesDesktop
+  vi.spyOn(pageStorage(), 'getItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError') })
+  await act(async () => { await chat.send('message', { submission_id: 'unique', composerScope: 'stored-a' }) })
+  expect(chat.submits()).toHaveLength(1)
 })

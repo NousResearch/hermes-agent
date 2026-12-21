@@ -1,0 +1,17 @@
+name: gemini-live-inline
+title: "Gemini 4 Live (Inline)"
+repo: https://github.com/nicochase/hermes-gemini-live-inline
+sha: 6f05da456cef835177b970fdc98b3bbe0887e7f9
+description: "Inline Gemini 4 Live (v1beta) voice and vision directly inside the Hermes composer, with no sidebar tab or separate call page. Adds a compact trigger beside Talk to Hermes and a live control strip above the composer with screen or window sharing, live webcam preview, Proactive Video, Rant Lock with verbatim transcript buffering, in-chat voice switching with 30 bundled zero-token voice previews, and per-profile Settings. Delegates real work to your open Hermes chat using non-blocking ask_hermes, steer_hermes, and cancel_hermes tools. Bring your own Gemini API key. Disclosure — Calls use your selected profile’s Gemini key through Hermes secret scope, without falling back to another profile. The backend refuses credentialed redirects and issues a single-use token. The client streams microphone audio to generativelanguage.googleapis.com. Google also receives profile identity, voice and plugin instructions (up to 1,500 characters of SOUL.md if no voice persona is set), up to 12 recent chat turns, task results and, when shared, JPEG screen/window or webcam frames. Video defaults off but can start automatically if configured. Free-tier content may be used to improve Google products. Calls and custom voice/text previews can consume quota; 30 bundled previews are local. Doctor contacts Google to list models and mint a token. Gemini can submit, steer and interrupt real chat work, including browser, terminal and file tasks, even without Desktop Control. Hermes records delegated chat turns; the plugin reads turn origin from state.db without directly logging voice-only banter. Settings can be copied between profiles without keys. On macOS screen sharing uses local Swift window enumeration, screencapture and sips with Screen Recording permission; other platforms use browser capture. The default macOS overlay compiles and runs a local Swift helper during calls. Optional Desktop Control lets Gemini launch apps via /usr/bin/open and, with Accessibility permission, click, drag, scroll, type and send hotkeys directly. Only selected high-impact or model-flagged actions prompt. Double Escape pauses control; pause on mouse movement defaults off. The separate manual sync_profiles.py utility copies and enables this plugin on named profiles or all discovered non-test profiles if none are named."
+maintainer: nicochase
+tier: community
+category: voice
+version: "0.2.5"
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/nicochase/hermes-gemini-live-inline#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

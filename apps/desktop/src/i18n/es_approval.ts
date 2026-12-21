@@ -44,6 +44,12 @@ export const esApproval: Partial<ApprovalCopy> = {
   },
   device: {
     badge: 'Tu ordenador',
-    badgeHint: 'Se ejecutó en tu ordenador, no en la máquina del agente.'
+    badgeHint: 'Se ejecutó en tu ordenador, no en la máquina del agente.',
+    askTitle: (agent, machine) => `¿Dejar que ${agent} en ${machine} use este ordenador?`,
+    askBody:
+      'Podrá ejecutar comandos, editar archivos y usar apps aquí, con tus aprobaciones de comandos habituales. «No permitir» lo desactiva para ese agente; puedes volver a activarlo desde su página.',
+    allow: 'Permitir',
+    deny: 'No permitir',
+    askFailed: 'No se pudo guardar tu respuesta'
   }
 }

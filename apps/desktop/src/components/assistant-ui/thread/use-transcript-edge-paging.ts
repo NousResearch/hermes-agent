@@ -9,6 +9,7 @@ import {
   shouldAutoShowNewer,
   TOP_EDGE_PX
 } from './transcript-window'
+import { markReaderInput } from './use-thread-resize-pin'
 
 /** How far a swipe from the bottom edge must drag before it counts as intent. */
 const SWIPE_INTENT_PX = 24
@@ -233,6 +234,8 @@ export function useTranscriptEdgePaging({
 
         cancelRestoreRef.current?.()
         stopScroll()
+        // The reader paged: the scroll this writes is theirs, not layout.
+        markReaderInput(el, direction < 0 ? 'up' : 'down')
 
         // At the clamped top there will be no native scroll event to trigger
         // the existing automatic "Show earlier" path. Treat PageUp there like

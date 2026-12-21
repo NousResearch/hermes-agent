@@ -14,7 +14,7 @@ import {
   wrapUpLine
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
-import { VoiceFloor } from '@/lib/voice-live-floor'
+import { ProgressCadence, VoiceFloor } from '@/lib/voice-live-floor'
 import { replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
@@ -233,7 +233,7 @@ export function useVoiceLiveConversation({
   // Where the boundary stood before the captions last took words as the voice's answer: a hand-off
   // that then arrives with no newer words is for those words (its restating ack read as an answer).
   const captionTakenFromRef = useRef<null | { from: LiveTranscriptFragment | null }>(null)
-  const lastProgressAtRef = useRef(0)
+  const progressCadenceRef = useRef(new ProgressCadence())
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
   const resultFlowingRef = useRef(false)
@@ -755,7 +755,7 @@ export function useVoiceLiveConversation({
           idleSinceRef.current = null
           submittedAtRef.current = Date.now()
           floor.touch(submittedAtRef.current)
-          lastProgressAtRef.current = 0
+          progressCadenceRef.current.reset()
           resultFlowingRef.current = false
           latest.current.consumePendingResponse()
           refreshStatus()
@@ -901,9 +901,11 @@ export function useVoiceLiveConversation({
         session.speak(delegationId, prompts?.speech(prompt) ?? prompt.question)
       }
 
-      if (!hasReply && !prompt && ledger.empty && floorRef.current.progressDue(now, lastProgressAtRef.current)) {
-        lastProgressAtRef.current = now
-        session.progress(delegationId, progressNoteRef.current)
+      const note = progressNoteRef.current
+
+      if (!hasReply && !prompt && ledger.empty && progressCadenceRef.current.due(now, floorRef.current.quietFor(now), note)) {
+        progressCadenceRef.current.said(now, note)
+        session.progress(delegationId, note)
       }
     }
 

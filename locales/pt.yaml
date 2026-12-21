@@ -479,6 +479,8 @@ gateway:
     state_yes: "Sim ⚡"
     state_no: "Não"
     queued: "**Seguimentos em fila:** {count}"
+    network_wait: "**Espera de rede registrada:** {since}; prazo original: {deadline}."
+    network_wait_interrupted: "**Turno não resolvido:** espera de rede registrada em {since}."
     platforms: "**Plataformas ligadas:** {platforms}"
   discard:
     nothing: "Nada para descartar: este chat não tem nenhum turno perdido em uma reinicialização."
@@ -3587,6 +3589,9 @@ explainer:
     compression_closed: "o turno foi encerrado porque esta sessão foi rotacionada pela compressão de contexto e sua continuação ativa não pôde ser adotada. O armazenamento em si está íntegro — atualize o cliente (ou inicie um novo turno) para que ele use o novo id de sessão e então envie sua mensagem novamente."
     turn_lease: "o turno foi encerrado porque outro processo do Hermes assumiu esta sessão. Sua resposta não foi salva — aguarde o outro processo terminar e então envie sua mensagem novamente."
     session_row_missing: "esta sessão foi excluída do armazenamento enquanto o chat ainda estava aberto, e o Hermes não conseguiu recriá-la, então esta mensagem não foi salva. Envie sua mensagem novamente; se continuar falhando, execute `hermes {profile_arg}doctor`."
+    tool_round_busy: "o armazenamento da sessão estava ocupado. Algumas ferramentas podem já ter sido executadas. Confira o que aconteceu antes de repetir qualquer ação."
+    tool_round: "O Hermes não conseguiu salvar esta rodada de chamadas de ferramentas. Algumas ferramentas podem já ter sido executadas. Confira o que aconteceu antes de repetir qualquer ação."
+    tool_round_check: "Algumas ferramentas podem já ter sido executadas. Confira o que aconteceu antes de repetir qualquer ação."
     locked: "o turno foi encerrado porque o armazenamento de sessões estava ocupado (outro processo do Hermes estava gravando no banco de dados de estado). Sua mensagem já deve estar salva — envie-a novamente em instantes."
     replaced: "o arquivo do banco de dados de sessões foi substituído enquanto o Hermes estava em execução, então esta mensagem não foi salva (uma cópia fica guardada em {home}/sessions/). Pare o Hermes (`hermes {profile_arg}gateway stop`), execute `hermes {profile_arg}doctor` — não `hermes {profile_arg}doctor --fix`, que repararia o arquivo errado no lugar — depois inicie-o de novo e envie sua mensagem mais uma vez. Os passos avançados de recuperação estão no log."
     deleted_wal: "outro processo do Hermes ainda mantém uma cópia antiga do write-ahead log do banco de dados de sessões, então o Hermes parou de gravar para manter o arquivo seguro e esta mensagem não foi salva (uma cópia fica guardada em {home}/sessions/). Nada foi perdido. Encerre todos os processos do Hermes neste perfil (app Desktop, `hermes {profile_arg}gateway stop`, painel, cron), execute `hermes {profile_arg}doctor` — ele indica qualquer processo que ainda esteja segurando o log — depois inicie o Hermes de novo e envie sua mensagem mais uma vez. Não execute `doctor --fix` nem exclua arquivos state.db enquanto eles estiverem em execução. Guia: {recovery_docs}"

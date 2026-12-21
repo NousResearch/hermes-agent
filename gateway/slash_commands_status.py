@@ -16,7 +16,8 @@ from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_transcript import TranscriptReadError
-from hermes_cli.status_report import build_status_fields
+from hermes_cli.status_report import STATUS_STAMP, build_status_fields
+from persistence.core.errors import FenceStale
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
@@ -27,6 +28,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger("gateway.run")
 
 _LIST_CAP = 12  # /agents shows at most this many rows per section
+
+
+def _recorded_wait(admissions, session_id: str):
+    """The first recorded network wait among the conversation's started or unknown admissions, else ``None``."""
+    for record in admissions.list(session_id=session_id):
+        if record.status in ("started", "unknown"):
+            wait = admissions.wait(admission_id=record.admission_id)
+            if wait is not None:
+                return wait
+    return None
 
 
 def _clean_str(value: Any) -> str:
@@ -375,6 +386,8 @@ class GatewayStatusCommandsMixin:
                   t("gateway.status.agent_running", state=state)]
         if queue_depth:
             lines.append(t("gateway.status.queued", count=queue_depth))
+        if source.platform == Platform.TELEGRAM:  # the only platform whose turns record a network wait
+            lines += await asyncio.to_thread(self._status_wait_lines, session_entry.session_id)
         if source.platform == Platform.MATRIX:
             scope = getattr(self.adapters.get(Platform.MATRIX), "_matrix_session_scope",
                             os.getenv("MATRIX_SESSION_SCOPE", "auto"))
@@ -392,6 +405,31 @@ class GatewayStatusCommandsMixin:
         lines += await asyncio.to_thread(self._status_account_usage_lines, source, fields["provider"])
         lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)
+
+    def _status_wait_lines(self, session_id) -> list[str]:
+        """A recorded wait is historical evidence, not a live connectivity check."""
+        from gateway.session_authorities import active_authority
+        from gateway.session_persistence import authority_persistence
+        authority = active_authority(self)
+        if authority is None or not session_id:
+            return []
+        try:
+            wait = _recorded_wait(authority_persistence(authority).admissions, authority.logical_owner(session_id))
+        except Exception as exc:  # health: allow BLE001 -- /status is fail-open; the log is the only sign the read failed
+            level = logging.DEBUG if isinstance(exc, FenceStale) else logging.WARNING
+            logger.log(level, "status: network wait evidence unreadable", exc_info=True)
+            return []
+        if wait is None:
+            return []
+        def stamp(value):
+            try:
+                return time.strftime(STATUS_STAMP, time.localtime(value))
+            except (OSError, OverflowError, ValueError):  # a finite deadline can still be past localtime's range
+                return "?"
+        since = stamp(wait.first_observed_at)
+        if wait.claim_status == "started":
+            return [t("gateway.status.network_wait", since=since, deadline=stamp(wait.deadline_at))]
+        return [t("gateway.status.network_wait_interrupted", since=since)]
 
     def _declares_usage_policy(self, source, provider: str) -> bool:
         """Whether *provider*'s profile, as the owning profile resolves it, declares an

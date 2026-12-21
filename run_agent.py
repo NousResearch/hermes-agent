@@ -102,7 +102,7 @@ if not _loaded_env_paths:
 
 
 from tools.schemas import get_toolset_for_tool
-from terminal_backends.lifecycle import cleanup_vm, get_active_env
+from terminal_backends.lifecycle import cleanup_vm
 from tools.context import set_interrupt as _set_interrupt
 from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
@@ -881,8 +881,11 @@ class AIAgent(
         forever.
         """
         try:
-            # Not cancelled == ran to completion (or was never admitted).
-            if not review_run.cancel_requested.is_set() or kwargs.get("focus") is not None or kwargs.get("explicit"):
+            # Not cancelled == ran to completion (or was never admitted). A cancel that landed after the
+            # fork's loop completed (a live turn during teardown) found the snapshot already examined:
+            # replaying it would consolidate the same conversation again.
+            if (not review_run.cancel_requested.is_set() or getattr(review_run, "examined", False)
+                    or kwargs.get("focus") is not None or kwargs.get("explicit")):
                 return
             if kwargs.get("_requeue_attempts", 0) > self._REVIEW_REQUEUE_MAX_ATTEMPTS:
                 logger.info("Preempted background review dropped after %d requeues", self._REVIEW_REQUEUE_MAX_ATTEMPTS)
@@ -986,6 +989,14 @@ class AIAgent(
             _quietly(self._memory_manager.release_soft)
         from agent.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
+        _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
+
+    def _release_token_memo(self, messages) -> None:
+        # History and prompt pieces can be estimated before a turn is bound. The
+        # owner also covers request-only strings no longer reachable from history.
+        from agent.model_metadata_token_memo import forget_message_token_memo
+        forget_message_token_memo((messages, getattr(self, "_cached_system_prompt", None),
+                                   getattr(self, "_cached_system_prompt_static", None)), owner=self)
 
     def close(self) -> None:
         """Release every resource this agent holds (idempotent); each phase is guarded so one failure never
@@ -1007,14 +1018,7 @@ class AIAgent(
         self._session_messages = []
         self._db_flush_scan_prefix = None
         self._streamed_assistant_text_parts = []
-        if isinstance(session_messages, list):
-            # The token-estimate memo pins message strings; a closed conversation's can never hit again. The
-            # system prompt reaches the memo only through api_messages, never through the history, and a
-            # prompt-caching request splits it into the static prefix + a per-request suffix slice: the
-            # prefix's pin evicts that split entry.
-            from agent.model_metadata_token_memo import forget_message_token_memo
-            _quietly(forget_message_token_memo, (session_messages, getattr(self, "_cached_system_prompt", None),
-                                                 getattr(self, "_cached_system_prompt_static", None)))
+        _quietly(self._release_token_memo, session_messages)
         _quietly(self._trim_process_memory)
         from agent.conversation_compression import close_context_engine_session_db
         _quietly(close_context_engine_session_db, self)
@@ -1205,7 +1209,7 @@ class AIAgent(
         # place; the codex_responses adapter also surfaces commentary text via msg["reasoning"], so the
         # string branch below would otherwise drop a carrier before the sidecar is ever inspected. See
         # #82108.
-        from agent.native_compaction import has_compaction_checkpoint
+        from session_rules.checkpoints import has_compaction_checkpoint
 
         if has_compaction_checkpoint(msg.get("codex_reasoning_items")):
             return False
@@ -1382,10 +1386,8 @@ class AIAgent(
                 if len(tool_calls) <= 1:
                     self._execute_tool_calls_sequential(*args)
                 else:
-                    from agent.tool_dispatch_helpers import _plan_tool_batch_segments
-                    active_env = get_active_env(effective_task_id)
-                    exec_cwd = Path(active_env.cwd) if active_env is not None and active_env.cwd else None
-                    segments = _plan_tool_batch_segments(tool_calls, execution_cwd=exec_cwd)
+                    from agent.tool_executor import plan_tool_execution
+                    segments = plan_tool_execution(self, tool_calls, effective_task_id)
                     if len(segments) == 1:
                         run = self._execute_tool_calls_concurrent if segments[0][0] == "parallel" else self._execute_tool_calls_sequential
                         run(*args)

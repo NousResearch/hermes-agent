@@ -438,6 +438,21 @@ def _append_file_mutation_footer(agent, final_response, logger):
     return final_response
 
 
+def render_exit_explanation(agent, turn_exit_reason) -> str:
+    """The turn-completion explainer text for ``turn_exit_reason`` from the agent's turn state."""
+    from agent.agent_init_session import agent_interface
+    from agent.turn_tool_tally import unsaved_after_run
+    from persistence_assembly import store_location
+    store = agent_interface(agent)
+    return agent._format_turn_completion_explanation(
+        turn_exit_reason, getattr(agent, "_last_persistence_error_cause", None),
+        db_path=(store_location(store.scope) if store is not None
+                 else getattr(getattr(agent, "_session_db", None), "db_path", None)),
+        model=str(getattr(agent, "model", "") or ""),
+        tools_may_have_run=unsaved_after_run(agent),
+    )
+
+
 def _explain_abnormal_exit(agent, final_response, _turn_exit_reason, preserved_verification_fallback, logger):
     """Turn-completion explainer: on abnormal exits, surface one explanation from
     ``_turn_exit_reason``. Only acts when no usable reply exists (empty, "(empty)",
@@ -458,15 +473,7 @@ def _explain_abnormal_exit(agent, final_response, _turn_exit_reason, preserved_v
             and _stripped[-1:] not in _SENTENCE_END
         )
         if _is_empty_terminal or _is_partial_fragment or str(_turn_exit_reason) == "partial_stream_recovery":
-            from agent.agent_init_session import agent_interface
-            from persistence_assembly import store_location
-            _store = agent_interface(agent)
-            _explanation = agent._format_turn_completion_explanation(
-                _turn_exit_reason, getattr(agent, "_last_persistence_error_cause", None),
-                db_path=(store_location(_store.scope) if _store is not None
-                         else getattr(getattr(agent, "_session_db", None), "db_path", None)),
-                model=str(getattr(agent, "model", "") or ""),
-            )
+            _explanation = render_exit_explanation(agent, _turn_exit_reason)
             if _explanation:
                 # Replace the bare sentinel; keep a partial fragment and append why.
                 final_response = _explanation if _is_empty_terminal else _stripped + "\n\n" + _explanation
@@ -676,11 +683,11 @@ def _settle_leftover_steer(agent, result) -> bool:
     stays buffered: the claim's settlement returns it to its own queue place. The user's own Stop
     is the exception: handing a steer back would start the turn they just stopped, so it is
     dropped (a ticketed transfer unread, so its owner's withdraw still reclaims it). Read live,
-    not from the loop's ``interrupted`` snapshot: a Stop during finalizer cleanup counts too. Returns whether
-    the user's Stop was pending, read in the same step that clears it."""
-    from agent.interrupt_control import settle_turn_end_steer
+    not from the loop's ``interrupted`` snapshot: a Stop during finalizer cleanup counts too. A Stop also ends the
+    route's open provider outage. Returns whether the user's Stop was pending, read in the same step that clears it."""
+    from agent.turn_interrupt_exit import settle_turn_end
 
-    leftover, user_stop = settle_turn_end_steer(agent)
+    leftover, user_stop = settle_turn_end(agent)
     if leftover:
         result["pending_steer"] = leftover
         from agent.voice_turn_route import note_leftover_aside
@@ -722,6 +729,8 @@ def finalize_turn(
     if (
         not final_response
         and not interrupted
+        # A known storage failure keeps its cause and warning; a synthetic tail result must not relabel it.
+        and _turn_exit_reason != "session_persistence_failed"
         and messages
         and isinstance(messages[-1], dict)
         and messages[-1].get("role") == "tool"
@@ -806,7 +815,14 @@ def finalize_turn(
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
         if not interrupted and not failed and not vetoed:
             _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
+        # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.
+        explained = _turn_exit_reason == "session_persistence_failed" and bool(final_response)
+        cause = agent._last_persistence_error_cause if explained else None
         saved = agent._persist_session(messages, conversation_history)
+        if explained and saved is False and agent._last_persistence_error_cause != cause:
+            # The tail close already stored the old cause's text; a reopened chat must match the reply.
+            stale, final_response = final_response, render_exit_explanation(agent, _turn_exit_reason)
+            _store_rewrite_on_tail(agent, messages, stale, final_response)
 
     _guarded_cleanup("persist_session", _persist_step, _cleanup_errors, logger)
 
@@ -906,11 +922,16 @@ def finalize_turn(
     # surfaces status="error" (desktop can toast) instead of a quiet complete frame, plus
     # the machine-readable cause 'session_persistence_failed:<locked|compression|...>'.
     if failed and str(_turn_exit_reason) == "session_persistence_failed":
+        from agent.turn_tool_tally import unsaved_after_run
         from hermes_constants import profile_cli_selector
 
         # Never rebind final_response here: the memory sync and the background-review gate
-        # below must still see an empty response on a persistence-failed turn.
+        # below must still see an empty response on a persistence-failed turn. With explanations
+        # off the reply is empty, and once a tool may have run the generic resend advice could repeat it;
+        # ``tools_may_have_run`` lets the gateway say so without echoing ``error``.
+        result["tools_may_have_run"] = unsaved_after_run(agent)
         result["error"] = final_response or (
+            render_exit_explanation(agent, _turn_exit_reason) if result["tools_may_have_run"] else
             "session storage could not be written — check the state database "
             f"health (`hermes {profile_cli_selector()}doctor`), then send your message again"
         )

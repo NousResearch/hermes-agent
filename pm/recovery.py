@@ -58,16 +58,31 @@ def validate_environment(python: Path | list[str], *, env: dict, cwd: Path) -> N
         raise InstallError("venv", f"startup validation failed: {result.stderr.strip()[-1000:]}")
 
 
-def repair_dependencies(project_root: Path) -> None:
-    """Restore this installation's recorded set; never repair a foreign tree."""
+def repair_dependencies(project_root: Path, *, explicit: bool = False) -> None:
+    """Restore this installation's recorded set; never repair a foreign tree.
+
+    ``explicit`` is the user's own repair command: only it may bypass the lazy-install policy."""
     from hermes_cli.venv_sync import collect_superseded_generations
     from pm.client import sync_venv
     from pm.paths import repo_root
 
     if Path(project_root).resolve() != repo_root().resolve():
         raise InstallError("venv", "recovery root does not match this PM installation")
+    from pm.client import venv_is_current
+    from pm.environments import payload_root, runtime_facts_path
+
     with contextlib.redirect_stdout(sys.stderr):
-        sync_venv(repair=True)
+        if (payload_root(project_root) is not None and not runtime_facts_path(project_root).is_file()
+                and not venv_is_current(project_root=project_root)):
+            # A sealed bundle's fresh install key records nothing to restore (#168385), and its baked
+            # stamp no longer matches (a plugin declares python_dependencies): a repair would build
+            # the member-less selection. Sync the discovered plugin members' first generation under
+            # the caller's install policy instead.
+            sync_venv(explicit=explicit)
+        else:
+            # Recorded state, or a baked stamp that still matches while files are damaged: only a
+            # forced rebuild restores deleted files (a sync would be a no-op).
+            sync_venv(repair=True)
     collect_superseded_generations(project_root)
 
 

@@ -118,6 +118,15 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
     spoken = "User: under 2000 dollars\nUser: " + "z" * 4500 + "\nUser: go"
     block = _build_verbatim_user_section([{"role": "user", "content": "ok", "display_metadata": {_KEY: spoken}}])
     assert "User: under 2000 dollars\n> User: go" in block
+    # A single matching line is genuine repetition, not rolling overlap; an empty window resets matching.
+    assert merged_batch_display_metadata([{_KEY: "User: first\nUser: yes"}, {_KEY: "User: yes\nUser: second"}])[_KEY] == (
+        "User: first\nUser: yes\nUser: yes\nUser: second")
+    assert merged_batch_display_metadata([{_KEY: "User: a\nUser: b"}, {_KEY: ""}, {_KEY: "User: a\nUser: b\nUser: c"}])[_KEY] == (
+        "User: a\nUser: b\nUser: a\nUser: b\nUser: c")
+    # The budget is exact: a quote that fits to the last character keeps every spoken line.
+    from session_rules.turns import user_row_content
+    exact = {"role": "user", "content": "ok", "display_metadata": {_KEY: "User: one\nUser: two"}}
+    assert user_row_content(exact, budget=len(user_row_content(exact)), quoted_lines=set()) == user_row_content(exact)
     full = merged_batch_display_metadata([{_KEY: "a" * 6000}, {_KEY: "b" * 6000}])[_KEY]
     assert len(full) <= 6000 and full.endswith("b")
     assert "User: aisle seat" in server._hud_surface_note(session, queued[0]["_queued_display_metadata"][_KEY])

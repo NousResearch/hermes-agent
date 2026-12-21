@@ -823,13 +823,19 @@ VOICE_CONTEXT_LIMIT = 6000
 
 def _merge_voice_windows(windows: list[str]) -> str:
     """Consecutive rolling windows in submission order as one transcript: where a window's opening lines
-    repeat the previous window's closing lines, they are kept once (repetitions elsewhere stay), then the
-    newest VOICE_CONTEXT_LIMIT characters, as for a single turn."""
+    repeat the previous window's closing lines (at least two, so one coincidentally repeated line such as
+    a second "yes" stays), they are kept once; an empty window resets matching. Then the newest
+    VOICE_CONTEXT_LIMIT characters, as for a single turn."""
     lines: list[str] = []
+    matchable = False
     for window in windows:
         new = window.strip().splitlines()
-        overlap = next((k for k in range(min(len(lines), len(new)), 0, -1) if lines[-k:] == new[:k]), 0)
+        if not new:
+            matchable = False
+            continue
+        overlap = next((k for k in range(min(len(lines), len(new)), 1, -1) if lines[-k:] == new[:k]), 0) if matchable else 0
         lines += new[overlap:]
+        matchable = True
     return "\n".join(lines)[-VOICE_CONTEXT_LIMIT:].strip()
 
 
@@ -875,7 +881,7 @@ def user_row_content(msg: Mapping[str, Any], text: Any = None, *, quoted_lines: 
         spoken = [line for line in spoken if line.startswith("User:") and line not in quoted_lines]
     head = "[Spoken in the live voice call before this message (transcript, newest last):\n"
     if budget is not None:
-        room, kept = budget - len(text) - len(head) - 3, []
+        room, kept = budget - len(text) - len(head) - 2, []  # "\n" before head, "\n]" after; 1 per line
         for line in reversed(spoken):  # a line too long for what is left is skipped, older ones still fill
             if len(line) + 1 <= room:
                 room -= len(line) + 1

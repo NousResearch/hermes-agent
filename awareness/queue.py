@@ -462,12 +462,13 @@ def _load_titles(series_raw: Optional[str]) -> _Titles:
 def _series_names(titles: _Titles, accepted: Sequence[EventRevision]) -> None:
     """Update each series' name from this run's accepted revisions (``titles.series``, in place). Its
     evidence: its own item, or a revision of its regular occurrences (at their original slots, not
-    cancelled) that at least two of them share and agree on; a lone occurrence (a custom exception, or
-    one whose siblings were not listed) and a moved one never name their siblings. The newest evidence
+    cancelled) that at least two distinct of them (by event id: copies of one, as repeated pushes
+    deliver, are one) share and agree on; a lone occurrence (a custom exception, or one whose siblings
+    were not listed) and a moved one never name their siblings. The newest evidence
     wins (its own item on a tie); evidence that disagrees clears the name rather than guess, and an
     older revision never takes it back."""
     groups: dict[tuple[str, str], set[str]] = {}
-    sizes: dict[tuple[str, str], int] = {}
+    members: dict[tuple[str, str], set[str]] = {}  # the distinct occurrences that said it
     found: dict[str, list[SeriesName]] = {}
     for revision in accepted:
         title = revision.title.strip()[:TITLE_CHARS]
@@ -478,9 +479,9 @@ def _series_names(titles: _Titles, accepted: Sequence[EventRevision]) -> None:
             if start is not None and start == slot:
                 key = (revision.series, revision.updated)
                 groups.setdefault(key, set()).add(title)
-                sizes[key] = sizes.get(key, 0) + 1
+                members.setdefault(key, set()).add(revision.event_id)
     for (series, updated), said in groups.items():
-        if sizes[(series, updated)] >= 2:
+        if len(members[(series, updated)]) >= 2:
             found.setdefault(series, []).append((next(iter(said)) if len(said) == 1 else "", updated, False))
     for series, candidates in found.items():
         for candidate in candidates:

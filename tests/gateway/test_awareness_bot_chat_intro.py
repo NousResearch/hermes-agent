@@ -296,10 +296,11 @@ def _waiting_post(text):
         return conn.execute('SELECT post_id FROM awareness_posts WHERE text = ?', (text,)).fetchone()[0]
 
 
-def _admitting(authority, monkeypatch, gate=None, refuse=()):
+def _admitting(authority, monkeypatch, gate=None, refuse=(), held=None, landed=None):
     """The owner's admission (``route_wake_identity`` replay dedupe) on the fixture runner, which has no
-    delivery route: ``created`` gets ``(chat, created)`` per commit. The first one waits for *gate*;
-    the calls numbered in *refuse* (from 1) are refused, admitting nothing."""
+    delivery route: ``created`` gets ``(chat, created)`` per commit. The first one sets *held* and waits
+    for *gate*, then sets *landed* once it committed; the calls numbered in *refuse* (from 1) are
+    refused, admitting nothing."""
     import json
 
     from gateway import session_automation
@@ -311,11 +312,15 @@ def _admitting(authority, monkeypatch, gate=None, refuse=()):
         calls.append(source.chat_id)
         if len(calls) in refuse:
             raise AuthorityRefusal('admission_conflict')
-        if len(calls) == 1 and gate is not None:
+        first = len(calls) == 1 and gate is not None
+        if first:
+            held.set()
             await gate.wait()
         _row, fresh = store.admissions.admit(epoch=authority.epoch, principal_id='cron', session_id=source.chat_id,
                                              request_id=json.dumps([kind, 'route', request_id]), payload={'text': text})
         created.append((source.chat_id, fresh))
+        if first:
+            landed.set()
         return True
 
     monkeypatch.setattr(session_automation, 'admit_route_wake', admit_route_wake)
@@ -341,9 +346,9 @@ async def test_a_late_admission_and_its_retry_stay_on_one_chat_when_the_title_mo
     from awareness import queue
     from awareness.session import post_to_main_chat
 
-    gate = asyncio.Event()
-    created = _admitting(authority, monkeypatch, gate, refuse={2} if refused_between else ())
-    monkeypatch.setattr(session_cron, 'DELIVERY_ANSWER_SECONDS', 0.5, raising=False)
+    gate, held, landed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    created = _admitting(authority, monkeypatch, gate, refuse={2} if refused_between else (), held=held, landed=landed)
+    normal = session_cron.DELIVERY_ANSWER_SECONDS
     store = authority.persistence
     home = authority_persistence(authority).scope.profile_dir
     pid = _waiting_post('alert')
@@ -353,8 +358,13 @@ async def test_a_late_admission_and_its_retry_stay_on_one_chat_when_the_title_mo
 
     bind_owner(authority)
     try:
+        # Only the first attempt runs out of time (2 s, while its admission is held at the gate); every
+        # other attempt has the normal deadline and is answered at once.
+        monkeypatch.setattr(session_cron, 'DELIVERY_ANSWER_SECONDS', 2.0)
         error = await asyncio.to_thread(post)
+        monkeypatch.setattr(session_cron, 'DELIVERY_ANSWER_SECONDS', normal)
         chat = queue.post_target(pid)
+        assert held.is_set() and not landed.is_set()  # the answer timed out while the admission was pending
         assert error and 'not confirmed' in error and chat and created == []  # pending, not visible
         if refused_between:
             assert 'not confirmed' in await asyncio.to_thread(post)
@@ -362,10 +372,7 @@ async def test_a_late_admission_and_its_retry_stay_on_one_chat_when_the_title_mo
         assert store.sessions.retitle_canonical_bot_chat(chat, f'Bot Chat (telegram {chat})')
         assert await asyncio.to_thread(post) is None
         gate.set()
-        for _ in range(40):
-            if len(created) == 2:
-                break
-            await asyncio.sleep(0.1)
+        await asyncio.wait_for(landed.wait(), timeout=10)
         assert created == [(chat, True), (chat, False)]  # the late commit replays the retry's admission
         assert store.sessions.get_by_title('Bot Chat') is None  # no new title holder took a copy
         assert [r.session_id for r in list_messages(home)] == [chat]

@@ -76,6 +76,8 @@ export function trackTerminalCwd(
   // OSC reports alone, and the last one: prompt-exact on shells that send them.
   let oscReports = 0
   let oscCwd = ''
+  // A read has answered at least once in this terminal.
+  let readable = false
 
   const recordCwd = (next: string | null | undefined) => {
     const value = (next ?? '').trim()
@@ -122,7 +124,13 @@ export function trackTerminalCwd(
 
     void terminalApi
       .cwd(sessionId)
-      .then(cwd => at === generation && recordCwd(cwd))
+      .then(cwd => {
+        readable ||= Boolean(cwd)
+
+        if (at === generation) {
+          recordCwd(cwd)
+        }
+      })
       .catch(() => {
         // Best-effort: no cwd probe on this platform (e.g. Windows).
       })
@@ -141,12 +149,18 @@ export function trackTerminalCwd(
       return oscCwd || null
     }
 
+    if (value) {
+      readable = true
+    }
+
     if (at === generation) {
       recordCwd(value)
     }
 
-    // No read on this platform: a shell that reports its cwd by OSC still confirms it.
-    return value || oscCwd || null
+    // A failed read where reads have worked confirms nothing. Only a terminal
+    // whose cwd was never readable (no reader on this platform) falls back to
+    // the shell's OSC report.
+    return value || (readable ? null : oscCwd || null)
   }
 
   return { current, dispose: () => cwdOscHandlers.forEach(handler => handler.dispose()), probe: probeCwd }

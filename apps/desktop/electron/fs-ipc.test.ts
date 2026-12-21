@@ -100,7 +100,7 @@ describe('hermes:fs:pathKind', () => {
     await expect(pathKind('package.json')).resolves.toBeNull()
   })
 
-  it('walks `..` after a symlink the way the shell does', async () => {
+  it.skipIf(process.platform === 'win32')('walks `..` after a symlink the way the shell does', async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(scratch, 'dots-')))
     fs.mkdirSync(path.join(root, 'cwd'))
     fs.mkdirSync(path.join(root, 'far', 'target'), { recursive: true })

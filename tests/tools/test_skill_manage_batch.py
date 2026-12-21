@@ -201,6 +201,25 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(note.read_bytes(), original)
 
+    def test_snapshot_refuses_an_unreadable_known_skill(self):
+        from pathlib import Path
+        from tools.skill_manager_batch import _snapshot_skills
+
+        root = Path(self.home) / "skills" / "alpha"
+        root.mkdir()
+        (root / "SKILL.md").write_text(SK.format(n="alpha"))
+        original = os.stat
+
+        def denied(path, *args, **kwargs):
+            if path == root:
+                raise PermissionError("cannot inspect known skill")
+            return original(path, *args, **kwargs)
+
+        with patch.object(os, "stat", denied):
+            snapshots, error = _snapshot_skills(["alpha"], Path(self.home) / "backup", lambda _: {"path": root})
+        self.assertIsNone(snapshots)
+        self.assertIn("Could not snapshot", error)
+
     def test_create_plus_files_atomic(self):
         r = self._call("probe", [
             {"action": "create", "content": SK.format(n="probe")},

@@ -144,7 +144,9 @@ def _snapshot_skills(names, snap_root, find_skill):
     for nm in dict.fromkeys(names):  # ordered unique
         pre = find_skill(nm)
         pre_dir = Path(pre["path"]) if pre else None
-        snap = snap_root / str(len(snapshots)) if pre_dir is not None and pre_dir.is_dir() else None
+        # A known package must be copied or the batch refused. is_dir()
+        # can hide a failed stat and misclassify it as a new package.
+        snap = snap_root / str(len(snapshots)) if pre_dir is not None else None
         external = None
         if snap is not None and pre_dir is not None:
             try:

@@ -7,6 +7,12 @@ import { promptHistoryEntries, rememberPrompt, resetPromptHistoryCache, suggestF
 afterEach(() => resetPromptHistoryCache())
 
 describe('suggestFromHistory', () => {
+  it('skips the whole prompt when a different line contains a credential', () => {
+    const entries = ['deploy private\nuse sk-made-up-key-0000', 'deploy staging']
+
+    expect(suggestFromHistory('deploy ', entries)).toBe('staging')
+  })
+
   it("completes the draft's last line from the newest matching history line, as the CLI does", () => {
     const entries = ['fix the lint errors', 'deploy staging\nfix the tests in gateway/', 'fix the tests']
 

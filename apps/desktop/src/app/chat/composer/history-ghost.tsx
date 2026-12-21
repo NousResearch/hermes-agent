@@ -1,7 +1,6 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { HermesGateway } from '@/hermes'
-import { hasCredentialShape } from '@/lib/browser-client-log-redaction'
 import { chatMessageText } from '@/lib/chat-messages'
 import { deriveUserHistory } from '@/store/composer-input-history'
 import { $gatewaySocketStates } from '@/store/gateway-socket-states'
@@ -62,13 +61,13 @@ function caretAtEnd(editor: HTMLElement): boolean {
 
 /** The suggestion for the editor as it is right now, or null. Plain-text drafts only: a chip's
  *  rendered width differs from its text, so the ghost could not line up behind it. */
-function ghostFor(editor: HTMLElement, entries: readonly string[]): Ghost | null {
+function ghostFor(editor: HTMLElement, candidates: () => readonly string[]): Ghost | null {
   if (document.activeElement !== editor || editor.querySelector('[data-ref-text]') || !caretAtEnd(editor)) {
     return null
   }
 
   const text = composerPlainText(editor)
-  const suffix = suggestFromHistory(text, entries)
+  const suffix = text && suggestFromHistory(text, candidates())
 
   return suffix ? { suffix, text } : null
 }
@@ -110,9 +109,8 @@ export function useHistorySuggestion({
       loadPromptHistory(gateway, owner, profile)
     }
 
-    // The owner keeps a credential shape out of the shared history; this chat's own copy follows the same rule.
     return [
-      ...deriveUserHistory(scope.$messages.get(), chatMessageText).filter(text => !hasCredentialShape(text)),
+      ...deriveUserHistory(scope.$messages.get(), chatMessageText),
       ...promptHistoryEntries(owner, profile, gateway)
     ]
   }, [gateway, profile, scope, sessionId])
@@ -174,7 +172,7 @@ export function HistoryGhost({
 
     const compute = () => {
       frame = undefined
-      const next = ghostFor(editor, candidates())
+      const next = ghostFor(editor, candidates)
 
       setGhost(prev => (prev?.text === next?.text && prev?.suffix === next?.suffix ? prev : next))
     }
@@ -198,7 +196,7 @@ export function HistoryGhost({
     // key handling, which then never sees an accepted key. The suggestion is
     // re-derived from the live editor, and taken only while that is what shows.
     const accept = (event: KeyboardEvent) => {
-      const current = isAcceptKey(event) ? ghostFor(editor, candidates()) : null
+      const current = isAcceptKey(event) ? ghostFor(editor, candidates) : null
 
       if (!current || current.suffix !== paintedRef.current) {
         return

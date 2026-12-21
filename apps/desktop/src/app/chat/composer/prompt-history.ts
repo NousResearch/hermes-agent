@@ -263,12 +263,21 @@ export function suggestFromHistory(draft: string, entries: readonly string[]): n
   }
 
   for (const entry of entries) {
+    if (!entry.startsWith(line) && !entry.includes('\n' + line)) {
+      continue
+    }
+
     const lines = entry.split('\n')
 
     for (let i = lines.length - 1; i >= 0; i--) {
       const candidate = lines[i]!
 
       if (candidate.length > line.length && candidate.startsWith(line)) {
+        // Only matching prompts need a scan, but a credential on ANY line rules out the whole entry.
+        if (hasCredentialShape(entry)) {
+          break
+        }
+
         return candidate.slice(line.length)
       }
     }

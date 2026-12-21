@@ -94,6 +94,8 @@ No preamble, no closing remarks, no code fences. Output only the JSON object.
 """
 
 _DECOMPOSE_POLICIES = frozenset({"parallel", "owner_first"})
+_MAX_INVALID_POLICY_SIZE = 256
+_MAX_INVALID_POLICY_LOG_LENGTH = 256
 _OWNER_FIRST_COMMON = """You are the Kanban decomposer for the Hermes Agent board.
 
 You will be given:
@@ -157,11 +159,29 @@ make internal work parallel.
 """
 
 
+def _normalize_decompose_policy(policy: object) -> str:
+    """Validate the closed policy enum without reflecting its value in logs."""
+    if isinstance(policy, str) and policy in _DECOMPOSE_POLICIES:
+        return policy
+
+    type_name = type(policy).__name__.encode("ascii", "backslashreplace").decode("ascii")[:64]
+    try:
+        size = len(policy)  # type: ignore[arg-type]
+    except TypeError:
+        size = 0
+    size = min(size, _MAX_INVALID_POLICY_SIZE)
+    logger.warning(
+        "invalid kanban.decompose_policy type=%s size=%d/%d; falling back to parallel",
+        type_name,
+        size,
+        _MAX_INVALID_POLICY_SIZE,
+    )
+    return "parallel"
+
+
 def build_decompose_system_prompt(policy: str) -> str:
     """Return the closed system prompt selected by ``kanban.decompose_policy``."""
-    if not isinstance(policy, str) or policy not in _DECOMPOSE_POLICIES:
-        logger.warning("invalid kanban.decompose_policy %r; falling back to parallel", policy)
-        policy = "parallel"
+    policy = _normalize_decompose_policy(policy)
     if policy == "owner_first":
         return f"{_OWNER_FIRST_COMMON}\n{_OWNER_FIRST_POLICY_BLOCK}"
     return _SYSTEM_PROMPT
@@ -283,9 +303,7 @@ def _load_routing(*, root_assignee: Optional[str] = None) -> _Routing:
         cfg = {}
     kanban_cfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
     policy = kanban_cfg.get("decompose_policy", "parallel") if isinstance(kanban_cfg, dict) else "parallel"
-    if not isinstance(policy, str) or policy not in _DECOMPOSE_POLICIES:
-        logger.warning("invalid kanban.decompose_policy %r; falling back to parallel", policy)
-        policy = "parallel"
+    policy = _normalize_decompose_policy(policy)
     roster, valid_names = _build_roster()
     return _Routing(
         orchestrator=_resolve_profile_from_cfg(cfg, "orchestrator_profile", fallback=root_assignee),

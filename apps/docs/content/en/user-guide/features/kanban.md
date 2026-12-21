@@ -785,7 +785,7 @@ The orchestrator guidance ships in the worker's system prompt automatically — 
 `kanban.decompose_policy` is a closed configuration enum with two values:
 
 - `parallel` (default): preserves the historical decomposer prompt and fan-out behavior byte for byte.
-- `owner_first`: asks the decomposer to identify the minimum accountable owner set first. One owner produces a single specified card; two or more distinct owners, or explicitly requested durable items, produce a graph. Phases, artifacts, and checks belonging to the same owner are not split into separate cards.
+- `owner_first`: asks the decomposer to identify the minimum accountable owner set first. One owner produces a single specified card; two or more distinct owners produce a graph. Phases, artifacts, and checks belonging to the same owner are not split into separate cards. The decomposer is not a security or QA gate; required security and QA gates must be stated in the card's acceptance criteria.
 
 The value is read from `config.yaml` for every decomposition, so changing it affects the next call without a process-global prompt cache. Invalid values are logged and treated as `parallel`; configuration never accepts arbitrary prompt text. To roll back an opt-in rollout, set `kanban.decompose_policy: parallel`. Existing cards and already-created children are not merged or rewritten by rollback.
 

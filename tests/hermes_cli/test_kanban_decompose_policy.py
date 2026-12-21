@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 
+import pytest
+
 from hermes_cli import kanban_decompose
 from hermes_cli.config import load_config_readonly
 
@@ -61,6 +63,35 @@ def test_invalid_policy_logs_and_falls_back_to_parallel(tmp_path, monkeypatch, c
         routing = kanban_decompose._load_routing()
     assert routing.decompose_policy == "parallel"
     assert "invalid kanban.decompose_policy" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "invalid_policy",
+    [
+        7,
+        {"kind": "dict", "secret": "SENTINEL_SECRET"},
+        ["list", "SENTINEL_SECRET"],
+        "owner\u202e_first\nSENTINEL_SECRET",
+        "SENTINEL_SECRET" + ("x" * 100_000),
+    ],
+    ids=["int", "dict", "list", "bidi-newline", "long-secret-like"],
+)
+def test_invalid_policy_falls_back_without_logging_value_or_bidi(
+    invalid_policy, caplog
+):
+    caplog.set_level(logging.WARNING)
+
+    prompt = kanban_decompose.build_decompose_system_prompt(invalid_policy)
+
+    assert prompt == kanban_decompose._SYSTEM_PROMPT
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert "invalid kanban.decompose_policy" in record.message
+    assert "SENTINEL_SECRET" not in record.message
+    assert "\\u202e" not in record.message
+    assert "\\n" not in record.message
+    assert len(record.message) <= kanban_decompose._MAX_INVALID_POLICY_LOG_LENGTH
+    assert f"/{kanban_decompose._MAX_INVALID_POLICY_SIZE}" in record.message
 
 
 def test_policy_round_trips_through_the_runtime_read_only_loader(tmp_path, monkeypatch):

@@ -49,7 +49,7 @@ export function onSessionRebound(listener: (ids: readonly string[]) => void): ()
  *  means the session is gone (`permission_denied`, `session_busy`, ... do not).
  *  Read off any object, not only a `JsonRpcGatewayError`: a frame bridged over
  *  IPC arrives as a plain object with the same fields. */
-function notFoundRefusalVerdict(error: unknown): boolean | undefined {
+export function notFoundRefusalVerdict(error: unknown): boolean | undefined {
   const data = error && typeof error === 'object' ? (error as { data?: unknown }).data : undefined
   const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
 

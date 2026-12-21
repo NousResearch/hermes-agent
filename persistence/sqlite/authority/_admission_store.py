@@ -22,6 +22,7 @@ from persistence.authority.admissions import (
 from persistence.core.errors import AuthorityRefusal
 
 from .._schema import _delete_meta, _meta_row
+from ..conversation._store.terminal import reference_transcript_rows
 from ._admission_owner import authorize_admission, close_discarded_turn
 from ._queue_hold import add_held, held_requests, inherit_hold, release_hold, resume_hold
 from ._runtime import (
@@ -345,7 +346,8 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
 def _store_result(conn, row, result) -> None:
     """``result`` stored for ``row``: compacted against the row's own text, encoded, under its result key."""
     from ._runtime import RESULT_PREFIX
-    encoded = _json(encode_result(compact_result(result, user_message=json.loads(row['payload_json']).get('text'))))
+    compacted = compact_result(result, user_message=json.loads(row['payload_json']).get('text'))
+    encoded = _json(encode_result(reference_transcript_rows(conn, compacted)))
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                  (RESULT_PREFIX + row['admission_id'], _sqlite_text(encoded)))
 

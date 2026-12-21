@@ -155,6 +155,13 @@ class StoreAdmin(Protocol):
         """Rewrite the file to reclaim free pages; returns the number of search indexes optimized first."""
         ...
 
+    def reclaim_free_pages_incrementally(self, batch_pages: int = 256, budget_s: float = 20.0,
+                                         pause_s: float = 0.05) -> dict[str, Any]:
+        """Return freed pages in separate short transactions, never resetting the journal. Reports
+        ``incremental``, ``reclaimed_pages``, ``batches`` and an optional ``error``. A legacy store
+        stays untouched until its next manual vacuum converts it."""
+        ...
+
     def freelist_ratio(self) -> Optional[float]:
         """Fraction of pages a vacuum would give back; None when it cannot be read."""
         ...

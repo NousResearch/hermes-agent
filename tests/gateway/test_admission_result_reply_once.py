@@ -130,9 +130,9 @@ def test_every_raw_result_row_read_goes_through_the_decoder(owner, monkeypatch):
     decode = result_decoder()
     seen = []
 
-    def spy(text):
+    def spy(text, **kwargs):
         seen.append(text)
-        return decode(text)
+        return decode(text, **kwargs)
     monkeypatch.setattr('persistence.sqlite.conversation._store.terminal.load_result', spy)
     monkeypatch.setattr('persistence.sqlite.authority._admission_owner.load_result', spy)
     seed_session(owner.persistence, 'gone', 'api_server')

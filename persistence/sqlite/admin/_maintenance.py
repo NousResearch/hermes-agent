@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Callable, Optional
 
+from persistence.core.errors import PersistenceError
 from persistence.sqlite._state.holders import foreign_state_db_holders, in_process_state_db_holders
 from persistence.sqlite._state.repair import _release_auto_maintenance_lock, _try_acquire_auto_maintenance_lock
 
@@ -515,6 +516,8 @@ class _FtsStorageOptimizer:
                 conn = holder._conn
                 if conn is None:
                     raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
+                if conn.execute("PRAGMA auto_vacuum").fetchone()[0] != _AUTO_VACUUM_INCREMENTAL:
+                    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
                 conn.execute("VACUUM")
             vacuum_ok = True
         except sqlite3.OperationalError as exc:
@@ -632,6 +635,10 @@ class _FtsStorageOptimizer:
         return {"ok": True, "vacuumed": vacuum_ok, **({"vacuum_skipped": "in_use"} if vacuum_skipped else {})}
 
 
+_AUTO_VACUUM_INCREMENTAL = 2
+_INCREMENTAL_HINTED: set[str] = set()
+
+
 class MaintenanceAdmin(AdminFile):
     """VACUUM, page statistics, the auto-maintenance lock, the FTS storage rewrite and layout probe, and declarative
     schema drift on the handle's file."""
@@ -657,6 +664,8 @@ class MaintenanceAdmin(AdminFile):
                 # PASSIVE, not TRUNCATE: a manual `hermes sessions vacuum` runs in a transient CLI
                 # process; a TRUNCATE reset here would race a live gateway writer.
                 _try_checkpoint(holder, "PASSIVE", "WAL checkpoint (PASSIVE) before VACUUM failed: %s")
+                if conn.execute("PRAGMA auto_vacuum").fetchone()[0] != _AUTO_VACUUM_INCREMENTAL:
+                    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
                 conn.execute("VACUUM")
                 # VACUUM rewrites every page THROUGH the WAL; without this TRUNCATE a 3 GB DB leaves a 3 GB -wal.
                 _try_checkpoint(holder, "TRUNCATE", "WAL checkpoint (TRUNCATE) after VACUUM failed: %s")
@@ -665,16 +674,83 @@ class MaintenanceAdmin(AdminFile):
                 holder._record_db_file_identity()
             return optimized
 
+    def reclaim_free_pages_incrementally(
+        self, batch_pages: int = 256, budget_s: float = 20.0, pause_s: float = 0.05,
+    ) -> dict[str, Any]:
+        """Give free pages back to the disk without a full VACUUM; safe beside live writers.
+
+        Each batch is one ``PRAGMA incremental_vacuum(batch_pages)`` inside its own short
+        ``_execute_write`` transaction, so the write lock is held for one batch at a time and
+        any other writer (this process or another) gets it between batches. The pass stops at
+        *budget_s* or when the freelist is drained; a batch that cannot get the lock within the
+        ordinary write patience ends the pass, and the next housekeeping tick resumes. No
+        checkpoint reset and no rewrite, so the WAL generation other holders use is untouched.
+
+        Needs ``auto_vacuum=INCREMENTAL``, which only a full VACUUM can switch an existing store
+        to (:meth:`vacuum` does). A store still on NONE is left alone, with one INFO line naming
+        the one-time ``hermes sessions optimize``. Never raises; returns ``{"incremental",
+        "reclaimed_pages", "batches"}``, plus ``"error"`` when the page read or a batch failed.
+        """
+        result: dict[str, Any] = {"incremental": False, "reclaimed_pages": 0, "batches": 0}
+        try:
+            values = self._read_page_pragmas(("auto_vacuum", "freelist_count", "page_size"))
+        except Exception as exc:  # health: allow BLE001 -- an unreadable store ends the pass with the cause reported
+            logger.debug("Could not read auto_vacuum state: %s", exc)
+            result["error"] = str(exc)
+            return result
+        if values is None:
+            return result
+        mode, free_pages, page_size = values
+        result["incremental"] = mode == _AUTO_VACUUM_INCREMENTAL
+        if free_pages < batch_pages:
+            return result
+        if mode != _AUTO_VACUUM_INCREMENTAL:
+            if str(self.db_path) not in _INCREMENTAL_HINTED:  # once per store per process
+                _INCREMENTAL_HINTED.add(str(self.db_path))
+                logger.info(
+                    "state.db holds %d MB of free pages it cannot give back to the disk while in "
+                    "use: the store predates incremental auto-vacuum. Run `hermes sessions optimize` "
+                    "once with Hermes stopped; after that freed space is reclaimed in the background.",
+                    free_pages * page_size >> 20)
+            return result
+
+        def _batch(conn) -> int:
+            before = conn.execute("PRAGMA freelist_count").fetchone()[0]
+            conn.execute(f"PRAGMA incremental_vacuum({int(batch_pages)})").fetchall()
+            return before - conn.execute("PRAGMA freelist_count").fetchone()[0]
+
+        deadline = time.monotonic() + budget_s
+        try:
+            with self._writer("incremental vacuum") as holder:
+                while time.monotonic() < deadline:
+                    reclaimed = holder._execute_write(_batch)
+                    result["batches"] += 1
+                    result["reclaimed_pages"] += reclaimed
+                    if reclaimed < batch_pages:
+                        break
+                    time.sleep(pause_s)  # let a queued writer take the lock between batches
+        except (PersistenceError, sqlite3.Error, RuntimeError) as exc:  # translated write failure or closed/fenced handle
+            logger.debug("state.db incremental vacuum stopped: %s", exc)
+            result["error"] = str(exc)
+        if result["reclaimed_pages"]:
+            logger.info("state.db incremental vacuum: returned %d MB to the disk",
+                        result["reclaimed_pages"] * page_size >> 20)
+        return result
+
     def _page_pragmas(self, names: tuple[str, ...], fail_msg: str) -> Optional[list]:
         """Integer PRAGMAs over the store's connection (never a byte probe); None + debug log on failure."""
         try:
-            with self._reader() as holder, holder._read_ctx() as conn:
-                if holder._conn is None:
-                    return None
-                return [int(conn.execute(f"PRAGMA {name}").fetchone()[0]) for name in names]
+            return self._read_page_pragmas(names)
         except Exception as exc:  # health: allow BLE001 -- an unreadable store reports no page counts
             logger.debug(fail_msg, exc)
             return None
+
+    def _read_page_pragmas(self, names: tuple[str, ...]) -> Optional[list]:
+        """The read behind :meth:`_page_pragmas`, for a caller that reports the failure itself; None = closed handle."""
+        with self._reader() as holder, holder._read_ctx() as conn:
+            if holder._conn is None:
+                return None
+            return [int(conn.execute(f"PRAGMA {name}").fetchone()[0]) for name in names]
 
     def logical_size_bytes(self) -> Optional[int]:
         """``page_count * page_size``: main-file size once the WAL is checkpointed in. Prefer

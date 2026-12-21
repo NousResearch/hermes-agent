@@ -16,6 +16,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple, cast
 
+from hermes_cli.goals.rotation import claimed_write, live_session
 from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
 from session_rules.automation import LoopState as _StoredLoopState
 
@@ -377,7 +378,6 @@ class LoopManager:
     def refresh(self) -> None:
         """Re-read state from the DB (cross-process safety for the gateway); a loop a compression moved
         on is re-read where it now lives, never as the archived parent's ``cleared`` copy."""
-        from hermes_cli.goals.rotation import live_session
         self.session_id = live_session(_get_session_db(), self.session_id, _meta_key)
         self._state, self._raw = _load_raw(self.session_id)
 
@@ -405,7 +405,6 @@ class LoopManager:
         # A manual compress may rotate the conversation while this tick is judged, even between the lookup and
         # the write: the identical claimed row is followed to the continuation, so the decision lands there
         # exactly once (or not at all if the row changed).
-        from hermes_cli.goals.rotation import claimed_write
         expected = self._raw
         landed = claimed_write(db, self.session_id, _meta_key, lambda raw: raw == expected, lambda sid, raw: _db_op(
             "replace_meta", lambda: db.state_meta.replace(_meta_key(sid), raw, new), False))

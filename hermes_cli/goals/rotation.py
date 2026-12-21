@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import asdict
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -84,34 +85,11 @@ def live_session(db: Any, session_id: str, key: Callable[[str], str]) -> str:
     return moved if moved and db.state_meta.get(key(moved)) is not None else session_id
 
 
-# --- the goal family (hermes_cli.goals.manager imports this module; its names load lazily) ---------------
-
-def _goal_matches(judged: dict[str, Any]) -> Callable[[str], bool]:
-    from hermes_cli.goals.manager import GoalState, _identity
-
+def matches_snapshot(decode: Callable[[str], Any], judged: dict[str, Any]) -> Callable[[str], bool]:
+    """Compare a stored row with the judged snapshot using the caller's full state model."""
     def matches(raw: str) -> bool:
         try:
-            return _identity(GoalState.from_json(raw)) == judged
+            return asdict(decode(raw)) == judged
         except (ValueError, TypeError, AttributeError):
             return False
     return matches
-
-
-def locate_goal(db: Any, session_id: str, judged: dict[str, Any]) -> Optional[str]:
-    """The session holding the goal exactly as judged (*judged* is its ``_identity``), else None."""
-    from hermes_cli.goals.manager import _meta_key
-    found = locate(db, session_id, _meta_key, _goal_matches(judged))
-    return found[0] if found else None
-
-
-def save_judged_goal(db: Any, session_id: str, state: Any, judged: dict[str, Any], new_blocker: bool) -> Optional[str]:
-    """Compare-and-set *state* over the goal row still exactly as judged, wherever a compression moved it;
-    the session it landed on, or None (superseded)."""
-    from hermes_cli.goals.manager import _meta_key, _write_goal
-    return claimed_write(db, session_id, _meta_key, _goal_matches(judged),
-                         lambda sid, raw: _write_goal(db, _meta_key(sid), state, new_blocker, expected=raw))
-
-
-def live_goal_session(db: Any, session_id: str) -> str:
-    from hermes_cli.goals.manager import _meta_key
-    return live_session(db, session_id, _meta_key)

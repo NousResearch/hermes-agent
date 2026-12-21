@@ -35,7 +35,7 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
                  'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message',
-                 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id')
+                 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id', 'preapproved_skipped')
 # Person-authored text kept whole (``MAX_FRAME`` bounds the frame): a cut leftover /steer is a lost one.
 _WHOLE_TEXT = ('final_response', 'pending_steer')
 # The structured fields and their allowed keys: ``billing_block`` (``agent/billing_links.BillingBlock``
@@ -170,6 +170,11 @@ class WorkerChannel:
 # wedged turn. The owner picks the interval from that timeout (``activity_interval``).
 ACTIVITY_FRAME_SECONDS = 30
 ACTIVITY_FRAME = {'type': 'activity'}
+# The approval card fields a worker forwards and its owner admits (gateway/session_managed_worker.py):
+# one set, so a field the gate adds (``runs_on``, ``boundary``, ``why``, the connector ``effect``) is never
+# stripped on one side and refused on the other.
+APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
+                                   'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect'})
 
 
 def activity_interval(wedge_timeout):
@@ -337,9 +342,8 @@ class WorkerControls:
 
     def approval(self, data):
         from approval.gate import observe_gateway_settle
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
         prompt_id = data['request_id']
-        self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
+        self.channel.send('approval', data={k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS})
 
         def settled(_reason):
             self.channel.send('prompt_settled', prompt_id=prompt_id)
@@ -509,7 +513,9 @@ def execute(frame, channel, controls_in=None):
     from run_agent import AIAgent
     from approval.gate import register_gateway_notify, unregister_gateway_notify
     from approval.context import set_current_session_key
-    set_current_session_key(frame['route'])
+    # Bound before the attachment rebinding below widens ``frame``'s inferred value type.
+    route: str = frame['route']
+    set_current_session_key(route)
     os.environ['HERMES_GATEWAY_SESSION'] = '1'
     from gateway.session_worker_construct import checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
@@ -549,7 +555,7 @@ def execute(frame, channel, controls_in=None):
                 from agent.interrupt_compat import request_hard_interrupt
                 request_hard_interrupt(agent)
             channel.send('ready', pid=os.getpid())
-            history = store.get_messages_as_conversation(scope['session_id'])
+            history = store.get_messages_as_conversation(scope['session_id'], repair_alternation=True)
             from gateway.session_kanban import run_worker_turns
             if 'attachments_v1' in frame:
                 from gateway.session_ingress_media import restore_attachments
@@ -564,6 +570,10 @@ def execute(frame, channel, controls_in=None):
             # Most failed results name no provider or model; the owner's error card needs the agent's.
             result = {'provider': getattr(agent, 'provider', None), 'model': getattr(agent, 'model', None),
                       **run_worker_turns(agent, frame, history)}
+            # A preapproved-only chat's skips happened in this process; the owner keeps the chat's report.
+            from approval.preapproved import export as export_preapproved_skipped
+            if (skipped_report := export_preapproved_skipped(route)) is not None:
+                result['preapproved_skipped'] = skipped_report
             turn_done.set()
             result['_turn_input_tokens'] = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])
             result['_turn_output_tokens'] = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])

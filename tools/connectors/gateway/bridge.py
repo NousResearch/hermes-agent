@@ -7,6 +7,7 @@ from typing import Any, Callable, Optional, Sequence
 
 from tools.connectors.gateway.config import connectors_available, guest_identity_pending
 from tools.connectors.gateway.errors import (
+    FALLBACK_WITHHELD_MESSAGE,
     REPLAY_STOPPED_CODE,
     REPLAY_STOPPED_HINT,
     REPLAY_STOPPED_MESSAGE,
@@ -15,10 +16,12 @@ from tools.connectors.gateway.errors import (
     SendRefused,
     ToolGatewayError,
     proven_unanswered,
+    refuse_fresh_request,
 )
 from tools.connectors.gateway.files import execute_with_files, model_parameters
 from tools.connectors.gateway.merge import (
     ACCOUNT_UNREPORTED,
+    EARLIER_SEND_UNCERTAIN,
     REFUSED_SEND,
     UNANSWERED_SEND,
     fill_remote_failure,
@@ -150,7 +153,11 @@ def run_remote(
 
     ``observe`` gets each answered miss that reported an account before its literal retry is staged,
     so the caller records it first: the retry's ``before_send`` then sees an account the miss revealed,
-    and a retry that is refused or unanswered leaves that record (or a newer one) in place."""
+    and a retry that is refused or unanswered leaves that record (or a newer one) in place.
+
+    The literal retry is a fresh-key request, so a miss whose request may already have run the call
+    (an earlier transmission was cut off or answered 5xx) gets none (:func:`refuse_fresh_request`); it
+    reports the outcome as unknown instead. Only a retry a plain miss licensed starts fresh evidence."""
     try:
         available = (availability or connectors_available)()
     except Exception:
@@ -173,9 +180,20 @@ def run_remote(
             for slot in misses:
                 if entries[slot].get("account"):
                     observe(entries[slot])
-        retry = [planned[slot] for slot in misses]
-        for slot, entry in zip(misses, _execute(connect, retry, task_id, dispatch_id, before_send)):
-            entries[slot] = _after_miss(entries[slot], entry)
+        retried = []
+        for slot in misses:
+            try:
+                refuse_fresh_request(before_send, earlier_may_have_run=bool(entries[slot].get(EARLIER_SEND_UNCERTAIN)))
+            except SendRefused as exc:
+                entries[slot] = _refused(planned[slot:slot + 1], exc)[0]
+                continue
+            retried.append(slot)
+        if retried:
+            retry = [planned[slot] for slot in retried]
+            for slot, entry in zip(retried, _execute(connect, retry, task_id, dispatch_id, before_send)):
+                entries[slot] = _after_miss(entries[slot], entry)
+    for entry in entries:
+        entry.pop(EARLIER_SEND_UNCERTAIN, None)
     return entries
 
 
@@ -188,23 +206,29 @@ def _after_miss(miss: dict[str, Any], retry: dict[str, Any]) -> dict[str, Any]:
     return retry
 
 
+def _refused(planned: list, exc: SendRefused) -> list[dict[str, Any]]:
+    """The refused transmission never left the client and nothing this request received names an
+    account, so the record the guard checked (or the newer one it refused on) stands (REFUSED_SEND).
+    A refused first send never ran. After a transmission with an unknown outcome only the replay or
+    fallback was stopped, so it must not read as "never ran", nor blame an account that is unchanged."""
+    if exc.after_uncertain_send:
+        message = REPLAY_STOPPED_MESSAGE if exc.account_changed else FALLBACK_WITHHELD_MESSAGE
+        entries = fill_remote_failure(planned, message, code=REPLAY_STOPPED_CODE)
+    else:
+        entries = fill_remote_failure(planned, str(exc), code="APPROVAL_CHANGED")
+    for entry in entries:
+        if exc.after_uncertain_send:
+            entry["error"]["hint"] = REPLAY_STOPPED_HINT
+        entry[ACCOUNT_UNREPORTED] = REFUSED_SEND
+    return entries
+
+
 def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], dispatch_id: Optional[str],
              before_send: Optional[Callable[[], Optional[str]]] = None) -> list[dict[str, Any]]:
     try:
         return splice_remote_results(planned, execute_with_files(connect(), planned, task_id, before_send=before_send))
     except SendRefused as exc:
-        # The refused transmission never left the client and nothing this request received names an
-        # account, so the newer record the guard refused on stands (REFUSED_SEND). A refused
-        # first send never ran; a refused resend after a transmission with an unknown outcome stopped
-        # only the replay, so it must not read as "never ran".
-        replay = exc.after_uncertain_send
-        entries = fill_remote_failure(planned, REPLAY_STOPPED_MESSAGE if replay else str(exc),
-                                      code=REPLAY_STOPPED_CODE if replay else "APPROVAL_CHANGED")
-        for entry in entries:
-            if replay:
-                entry["error"]["hint"] = REPLAY_STOPPED_HINT
-            entry[ACCOUNT_UNREPORTED] = REFUSED_SEND
-        return entries
+        return _refused(planned, exc)
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
         entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")

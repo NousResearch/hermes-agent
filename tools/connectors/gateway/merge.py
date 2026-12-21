@@ -14,6 +14,7 @@ from tools.connectors.turn import connection_surface
 
 __all__ = [
     "ACCOUNT_UNREPORTED",
+    "EARLIER_SEND_UNCERTAIN",
     "REFUSED_SEND",
     "UNANSWERED_SEND",
     "Partition",
@@ -32,6 +33,9 @@ __all__ = [
 ACCOUNT_UNREPORTED = "account_unreported"
 REFUSED_SEND = "refused"
 UNANSWERED_SEND = "unanswered"
+# Internal entry metadata the bridge lifts off before returning: a failed call an earlier transmission of
+# whose request may have run, so its answer (a miss) licenses no fresh-key fallback (``refuse_fresh_request``).
+EARLIER_SEND_UNCERTAIN = "earlier_send_uncertain"
 
 # Codes the user resolves by connecting the app; both carry the card or link.
 _CONNECTION_CODES = frozenset({"CONNECTION_REQUIRED", "CONNECTION_EXPIRED"})
@@ -142,6 +146,8 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
     entry = _with_account({"index": planned.position, "name": planned.name, "error": payload}, account)
     if disposition := remote.get(ACCOUNT_UNREPORTED):  # metadata for dispatch, which never renders it
         entry[ACCOUNT_UNREPORTED] = disposition
+    if remote.get(EARLIER_SEND_UNCERTAIN):  # metadata for the bridge, which lifts it off
+        entry[EARLIER_SEND_UNCERTAIN] = True
     return entry
 
 

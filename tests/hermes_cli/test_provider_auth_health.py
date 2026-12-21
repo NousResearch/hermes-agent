@@ -191,11 +191,20 @@ def test_property_cli_notice_freshness_and_profile_isolation(events):
 def test_codex_manual_refresh_uses_real_signature_and_classifies_outcomes(
     probe_result, resolve_error, expected_status, expected_reason
 ):
-    kw = {"side_effect": resolve_error} if resolve_error else {"return_value": {"api_key": "tok-1", "base_url": "https://chatgpt.com/backend-api/codex"}}
-    with patch("hermes_cli.auth_codex.resolve_codex_runtime_credentials", autospec=True, **kw) as resolve, \
+    def _fake_resolve(*, force_refresh=False, refresh_if_expiring=True, refresh_skew_seconds=0, read_only=False, expected_access_token=None):
+        if resolve_error is not None and not read_only:
+            raise resolve_error
+        return {"api_key": "tok-1", "base_url": "https://chatgpt.com/backend-api/codex"}
+
+    with patch("hermes_cli.auth.get_provider_auth_state", return_value={"tokens": {"access_token": "tok-1"}}), \
+         patch("hermes_cli.auth_codex.resolve_codex_runtime_credentials", autospec=True, side_effect=_fake_resolve) as resolve, \
          patch("hermes_cli.provider_auth_health._probe_codex_active", return_value=probe_result or ("accepted", "")):
         health = verify_and_restore_provider_auth("openai-codex")
-    assert health.status is expected_status and health.reason is expected_reason and resolve.call_count == 1
+    assert health.status is expected_status and health.reason is expected_reason
+    assert any(call.kwargs.get("refresh_if_expiring") is True for call in resolve.call_args_list)
+    with patch("hermes_cli.auth.get_provider_auth_state", return_value=None), \
+         patch("hermes_cli.auth.read_credential_pool", return_value=[]):
+        assert verify_and_restore_provider_auth("openai-codex").status is AuthHealthStatus.ABSENT
 
 
 def test_anthropic_spec_dead_row_transient_none_and_post_commit_rotation(tmp_path):
@@ -256,10 +265,15 @@ def test_late_rejection_and_inconclusive_retry_preserve_verified_and_401_state(t
                 return "rejected", "HTTP 401"
             return "accepted", ""
 
-        grants = [{"api_key": key, "base_url": "https://example.test"} for key in ("old", "new")]
+        grants = iter([{"api_key": key, "base_url": "https://example.test"} for key in ("old", "new")])
+
+        def _fake_resolve(*, read_only=False, **_kw):
+            return {"api_key": "old", "base_url": "https://example.test"} if read_only else next(grants)
+
         with (
             patch.object(mon, "_current_home_path", return_value=tmp_path),
-            patch("hermes_cli.auth_codex.resolve_codex_runtime_credentials", side_effect=grants),
+            patch("hermes_cli.auth.get_provider_auth_state", return_value={"tokens": {"access_token": "old"}}),
+            patch("hermes_cli.auth_codex.resolve_codex_runtime_credentials", side_effect=_fake_resolve),
             patch("hermes_cli.provider_auth_health._probe_codex_active", side_effect=probe),
         ):
             report_provider_auth_failure(provider)

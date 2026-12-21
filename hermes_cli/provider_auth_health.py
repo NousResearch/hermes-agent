@@ -392,7 +392,7 @@ def verify_and_restore_provider_auth(provider: str, *, profile: Optional[str] = 
         grant = spec.inspect()
     except TransientAuthEvalError as exc:
         return mk(AuthHealthStatus.STALE, reason=StaleReason.PROBE_UNREACHABLE, detail=str(exc))
-    if grant.state == "absent" and spec.slug != "openai-codex":
+    if grant.state == "absent":
         return mk(AuthHealthStatus.ABSENT)
     try:
         token, base_url = spec.refresh(grant.context, True)

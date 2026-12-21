@@ -106,6 +106,17 @@ def _sorted_windows(out: dict[str, Any]) -> list[dict[str, Any]]:
     """Normalised list_windows rows, ``z_index`` DESCENDING (frontmost first = default capture/focus target)."""
     return sorted(_ingest_windows(_windows_from_tool_result(out)), key=lambda w: w["z_index"], reverse=True)
 
+
+def _list_windows_payload(out: dict[str, Any]) -> bool:
+    """True when a list_windows reply carries a real ``windows`` array (possibly empty): a live answer, not a
+    dropped/degenerate transport reply. ``_windows_from_tool_result`` maps both to ``[]``, so without this an
+    honest "nothing is on-screen" was answered with a CLI re-fetch (~0.7 s, a second daemon) for the same list."""
+    for container in (out.get("structuredContent"), out.get("data"), out):
+        if isinstance(container, dict) and any(isinstance(container.get(k), list)
+                                               for k in ("windows", "_legacy_windows")):
+            return True
+    return False
+
 def _tree_and_title(out: dict[str, Any]) -> tuple[str, str]:
     """``(tree_markdown, window_title)`` from a get_window_state result."""
     tree = _split_tree_text(data if isinstance((data := out.get("data")), str) else "")[1]
@@ -217,11 +228,26 @@ class _CaptureMixin:
         return cli_out if cli_out is not None and not empty(cli_out) else out
 
     def list_windows(self) -> list[dict[str, Any]]:
-        """Visible windows frontmost-first, re-fetching over the CLI transport when MCP returns nothing."""
-        return _sorted_windows(self._fetch_or_refetch(
-            "list_windows", {"on_screen_only": True, "session": self._session_id}, 20.0, "list_windows",
-            lambda out: not _sorted_windows(out),
-            "cua-driver list_windows returned no windows over MCP; re-fetching via CLI transport"))
+        """Visible windows frontmost-first. A well-formed ``windows`` payload — even an empty one — is trusted as
+        the answer and never re-fetched over the CLI; only a reply with no ``windows`` array at all gets one CLI
+        re-fetch. On macOS an empty on-screen list falls back to the driver's off-screen-inclusive list (a remote/
+        virtual display showing only the desktop flags every app window off-screen; refusing to discover them
+        left capture() reporting "no windows" while the windows were listed and capturable by pid/window_id)."""
+        args = {"on_screen_only": True, "session": self._session_id}
+        out = self._call_capture_tool("list_windows", args)
+        windows = _sorted_windows(out)
+        if not windows and not _list_windows_payload(out):
+            cli_out = self._cli_refetch("list_windows", args, 20.0, "list_windows",
+                                        "cua-driver list_windows returned no parseable payload over MCP; "
+                                        "re-fetching via CLI transport")
+            windows = _sorted_windows(cli_out) if cli_out is not None else []
+        if not windows and sys.platform == "darwin":
+            off = self._call_capture_tool("list_windows", {**args, "on_screen_only": False})
+            windows = _sorted_windows(off)
+            if windows:
+                logger.info("cua-driver list_windows: no window is flagged on-screen; using %d window(s) from the "
+                            "off-screen-inclusive list", len(windows))
+        return windows
 
     def _match_windows_for_app(self, windows: list[dict[str, Any]], app: str) -> list[dict[str, Any]]:
         """Resolve ``app=``: exact window names, then exact list_apps aliases (Linux ``list_windows`` can

@@ -271,3 +271,28 @@ def test_what_the_portal_answers_an_unwatch_is_what_the_user_is_told(portal, ans
     portal.fake.request = lambda method, url, **kw: answer
     assert stop_watching(WatchAccount.parse("gmail/work"), report=True) == (True, outcome)
     assert push.pending_withdrawals() == pending
+
+
+def test_status_reports_what_happened_never_what_was_only_set_up(portal):
+    """A watch the Portal accepted is "registered", not realtime, until a change actually arrives by
+    push; the last change, how it came and what triage made of it come from the queue itself."""
+    from awareness.queue import StateChange, Verdict, set_states
+    from awareness.status import status_report
+
+    _watch()
+    push.mirror_watch(WatchAccount.parse("gmail/work@conn_1"), True)
+    row = next(r for r in status_report().accounts if r.account == "gmail@conn_1")
+    assert (row.coverage, row.push, row.last_received, row.last_checked) == ("feed", "registered", "", "")
+
+    commit_tick("gmail@conn_1", [pull.Change(app="gmail", item_id="m0", kind="message", summary={})], "5")
+    row = next(r for r in status_report().accounts if r.account == "gmail@conn_1")
+    assert row.push == "registered" and row.last_received_via == "pull"
+
+    auth = [{"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=acme.example"}]
+    portal.fake.add("gmail", "conn_1", {"id": "m1", "label_ids": ["INBOX", "UNREAD"], "sender": "Dana <dana@acme.example>",
+                                        "subject": "Prod is down", "payload": {"headers": auth}})
+    assert push._commit([dict(e) for e in portal.fake.events], frozenset({"gmail@conn_1"})) == 1
+    set_states([StateChange("gmail@conn_1", "m1", ChangeState.digest, Verdict.digest, "a routine update")], triaged=True)
+    row = next(r for r in status_report().accounts if r.account == "gmail@conn_1")
+    assert row.push == "delivering" and row.last_received_via == "push" and row.last_received
+    assert (row.last_verdict, row.last_reason) == ("digest", "a routine update")

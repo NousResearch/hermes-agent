@@ -34,6 +34,16 @@ class AccountStatus:
     dropped: int = 0
     notices: int = 0
     cost_usd: float = 0.0
+    # Evidence, never setup: only what actually happened is reported (status panels; all optional).
+    coverage: str = ""  # feed (pulled on its own schedule) | checkin (read a few times a day) | "" not watched
+    last_checked: str = ""  # ISO: the newest tick (feed) or check-in (checkin) that read it
+    last_received: str = ""  # ISO: the newest change queued from it
+    last_received_via: str = ""  # push | pull: how that change arrived
+    last_verdict: str = ""  # what triage made of it: needs_now | digest | ignore ("" not triaged yet)
+    last_reason: str = ""  # triage's reason, in its words
+    # push: "" none; "registered" the Portal accepted the watch but no change has arrived by push since;
+    # "delivering" a change arrived by push after it was registered. Registration alone is not realtime.
+    push: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,6 +122,32 @@ def _triage_model() -> str:
     return str((main.get("default") or main.get("model") or "") if isinstance(main, dict) else (main or ""))
 
 
+def _evidence(rows: dict[str, AccountStatus], watched: dict) -> None:
+    from awareness.checkin import checkin_accounts
+    from awareness.push import mirrored_since
+
+    checkin = {a.key for a in checkin_accounts()}
+    last = queue.read_state("checkin_last") if checkin else None
+    last_checkin = last[0] if last is not None else ""
+    evidence = queue.latest_evidence()
+    for key, row in rows.items():
+        seen = evidence.get(key, {})
+        if key in watched:
+            row.coverage = "checkin" if key in checkin else "feed"
+        row.last_checked = last_checkin if key in checkin else seen.get("checked_at", "")
+        row.last_received = seen.get("received_at", "")
+        row.last_received_via = seen.get("source", "")
+        row.last_verdict, row.last_reason = seen.get("verdict", ""), seen.get("reason", "")
+        since = mirrored_since(watched[key]) if key in watched else None
+        if since is not None:
+            pushed = seen.get("pushed_at", "")
+            row.push = "delivering" if pushed and _after(pushed, since) else "registered"
+
+
+def _after(a: str, b: str) -> bool:
+    return datetime.fromisoformat(a) >= datetime.fromisoformat(b)
+
+
 def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     from awareness.consent import watched_accounts
     from awareness.settings import local_day_start
@@ -138,6 +174,7 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
         rows.setdefault(account, AccountStatus(account)).queued = n
     for row in rows.values():
         row.queued += row.dropped  # queued counts what arrived; dropped says how much was not kept
+    _evidence(rows, {a.key: a for a in watched_accounts()})
     day = local_day_start(now).isoformat()
     today = queue.events_since(day)
     wakes_today = len({e["ref"] for e in today if e["kind"] == "wake"})

@@ -168,6 +168,12 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
     return mode
 
 
+def mirrored_since(account: WatchAccount) -> Optional[str]:
+    """When the Portal confirmed it watches the account (ISO), or None: not registered, or not confirmed."""
+    held = read_state(_mirrored_key(account.key))
+    return None if held is None or held[0] == _MAYBE else held[1]
+
+
 _WITHDRAW = "portal_unwatch:"
 _MAYBE = "unconfirmed"  # a watch request that may have reached the gateway
 

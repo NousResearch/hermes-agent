@@ -8,6 +8,8 @@ failed insert leaves the old cursor in place and the next tick reads the same ch
 
 from __future__ import annotations
 
+from collections import defaultdict
+
 import json
 import sqlite3
 import threading
@@ -21,11 +23,40 @@ from typing import Iterator, Mapping, Optional, Sequence
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
-__all__ = ["Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
-    "change_of", "commit_tick", "count_changes_since", "delete_state", "drain_changes", "events_since",
-    "has_rows_in_flight", "hold_untriaged", "known_item_ids", "latest_of_app", "list_changes",
-    "list_in_states", "prune", "read_cursor", "read_state", "recent_changes", "record_event", "rekey_account", "resume_key",
-    "retire_account", "set_states", "take_for_triage", "transaction", "write_state"]
+__all__ = [
+    "Change",
+    "ChangeSource",
+    "ChangeState",
+    "Held",
+    "QueuedChange",
+    "StateChange",
+    "Verdict",
+    "change_of",
+    "commit_tick",
+    "count_changes_since",
+    "delete_state",
+    "drain_changes",
+    "events_since",
+    "has_rows_in_flight",
+    "hold_untriaged",
+    "known_item_ids",
+    "latest_evidence",
+    "latest_of_app",
+    "list_changes",
+    "list_in_states",
+    "prune",
+    "read_cursor",
+    "read_state",
+    "recent_changes",
+    "record_event",
+    "rekey_account",
+    "resume_key",
+    "retire_account",
+    "set_states",
+    "take_for_triage",
+    "transaction",
+    "write_state",
+]
 
 _lock = threading.RLock()
 
@@ -448,6 +479,29 @@ def events_since(since_iso: str) -> list[dict]:
         rows = conn.execute("SELECT * FROM awareness_events WHERE julianday(at) >= julianday(?) ORDER BY at",
                             (since_iso,)).fetchall()
     return [dict(row) for row in rows]
+
+
+def latest_evidence() -> dict[str, dict]:
+    """Per account, what actually happened last (never what was only set up): the newest change
+    received (``received_at``, ``source`` push/pull, triage ``verdict``/``reason``), and the newest
+    tick that read it (``checked_at``). For status panels."""
+    with _transaction() as conn:
+        changes = conn.execute(
+            "SELECT account, received_at, source, verdict, reason FROM awareness_changes c WHERE received_at = "
+            "(SELECT MAX(received_at) FROM awareness_changes WHERE account = c.account)").fetchall()
+        ticks = conn.execute("SELECT account, MAX(at) AS at FROM awareness_events WHERE kind = 'tick' AND account != '' "
+                             "GROUP BY account").fetchall()
+        pushed = conn.execute("SELECT account, MAX(received_at) AS at FROM awareness_changes WHERE source = 'push' "
+                              "GROUP BY account").fetchall()
+    out: dict[str, dict] = defaultdict(dict)
+    for row in changes:
+        out[row["account"]].update(received_at=row["received_at"], source=row["source"],
+                                   verdict=row["verdict"] or "", reason=row["reason"] or "")
+    for row in ticks:
+        out[row["account"]]["checked_at"] = row["at"]
+    for row in pushed:
+        out[row["account"]]["pushed_at"] = row["at"]
+    return dict(out)
 
 
 def count_changes_since(since_iso: str) -> dict[str, int]:

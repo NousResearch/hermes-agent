@@ -84,12 +84,28 @@ def _status(args) -> int:
     widths = [max(len(row[i]) for row in table) for i in range(len(header))]
     for row in table:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
+    for r in report.accounts:
+        print(f"{labels.get(r.account, r.account)}: {_evidence_line(r)}.")
     print(f"Triage calls: {report.triage_calls}. Wakes: {report.wakes}. Digest cost: ${report.digest_cost_usd:.4f}. "
           f"Come-back notes: ${report.comeback_cost_usd:.4f}. Total model cost: ${report.total_cost_usd:.4f}.")
     print(f"Waiting: {report.waiting}. In the next digest: {report.in_digest}.")
     if report.triage_model:
         print(f"Sorted by {report.triage_model} (auxiliary.awareness).")
     return 0
+
+
+def _evidence_line(row) -> str:
+    """What actually happened for one account; push is claimed only once a change arrived by it."""
+    how = {"feed": "checked every few minutes", "checkin": "looked at a few times a day"}.get(row.coverage, "not watched")
+    parts = [how, f"last checked {row.last_checked[:16].replace('T', ' ')}" if row.last_checked else "not checked yet"]
+    if row.last_received:
+        got = f"last change {row.last_received[:16].replace('T', ' ')} by {row.last_received_via}"
+        parts.append(got + (f", sorted {row.last_verdict}: {row.last_reason}" if row.last_verdict else ""))
+    if row.push == "registered":
+        parts.append("Nous Portal notifications set up, none received yet")
+    elif row.push == "delivering":
+        parts.append("Nous Portal notifications arriving")
+    return "; ".join(parts)
 
 
 _ACTIONS = {"queue": _queue, "status": _status}

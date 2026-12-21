@@ -47,6 +47,12 @@ before signing in) gets one on the watcher's next check, which moves its queued 
 job along. If the connection is removed, the watcher reports itself broken instead of reading
 another account.
 
+Reconnecting an account (`hermes connectors connect gmail --reconnect`) creates a new connection and
+ends the old one's watch, also at Nous Portal. Watching never moves to the new connection by itself,
+even under the same name, since it could be a different mailbox: the old watcher reports "reconnected
+as a new connection", and `hermes connectors watch gmail/work on` (or yes after connecting) watches the
+new one from a fresh start.
+
 ## What runs
 
 Each watched account gets one scheduled job, `Watch <account>`, that runs every 5 minutes. It is an
@@ -56,12 +62,20 @@ ordinary job: `hermes cron list` and the Scheduled Jobs page show it, and `herme
 call and no tokens. Like a script it is bounded by `cron.script_timeout_seconds` and stops when the
 run is cancelled; a stopped tick commits nothing, so its changes are read again next time.
 
-**Pushed changes.** When the connector gateway has event push, `hermes connectors watch` also
-asks it to watch the account, and each check first reads what the gateway collected (one
-long-poll of up to 25 seconds per profile a minute). Pushed changes go into the same queue, filter
-and triage as pulled ones; a message pushed and later pulled is queued once. A gateway without event
-push answers 404 and Hermes keeps pulling, with nothing to set up. A pushed change never starts a
-turn by itself: it waits for triage and the wake limits like any other.
+**Pushed changes.** When the connector gateway has event push (Gmail, Google Calendar, Slack direct
+messages), `hermes connectors watch` also asks it to watch the account, and each check first reads
+what the gateway collected (one long-poll of up to 25 seconds per profile a minute). Pushed changes go
+into the same queue, filter and triage as pulled ones; a message pushed and later pulled is queued
+once. A pushed Calendar change names only the event, so Hermes reads that event and queues the same
+revision the pull would; if the read fails, the pull picks it up. A gateway without event push answers
+404 and Hermes keeps pulling, with nothing to set up; once push becomes available, the next check
+offers it the account (at most hourly). Pulling continues either way, so push only makes changes
+arrive sooner. A pushed change never starts a turn by itself: it waits for triage and the wake limits
+like any other.
+
+Turning watching off asks the gateway to stop too. If it does not confirm, Hermes keeps asking on
+every later Awareness run until it does; if it answers that it stopped and is still removing the app's
+notifications, it finishes that on its own.
 
 A tick reads at most 5 pages and 50 message details. A bigger backlog arrives over the next ticks
 without skipping anything: Gmail moves its cursor to the last change it fully queued, Calendar
@@ -78,9 +92,16 @@ A tick reads the app's change feed with the same read-only gate as
 | Google Calendar | `GOOGLECALENDAR_EVENTS_LIST` for the next 14 days, updated since the last tick. |
 | Slack | `SLACK_SEARCH_MESSAGES` for `to:me` (direct messages and mentions), newer than the last seen message. |
 
-Outlook is not watched yet. An MCP server is watched with the definition whose feed tool it exposes
-under the same name (for example a server with a read-only `GMAIL_LIST_HISTORY` tool is read like
-Gmail).
+An MCP server is watched with the definition whose feed tool it exposes under the same name (for
+example a server with a read-only `GMAIL_LIST_HISTORY` tool is read like Gmail).
+
+**Apps without a change feed.** Any other app Hermes can read (Notion and Linear among hosted apps, or
+an MCP server with read-only tools but none of the feed tools) can be watched too. It gets the
+**check-in** instead of a 5-minute feed: a few times a day, outside quiet hours, the Awareness session
+gets one read-only turn listing those accounts, their read-only tools and when Hermes last looked. It
+reads what changed and tells you only what needs you, or stays silent. Check-ins are at least 3 hours
+apart and at most 4 a day, and count toward the costs below. Nothing is written per app, and
+nothing beyond reading is possible in that turn.
 
 ## The filter
 
@@ -299,6 +320,10 @@ the triage limits, wakes, items the cap held back, items dropped by the queue bo
 waiting rows per account, or waiting over 30 days), broken-watcher notices and model cost. Cost is what each call recorded for itself: triage
 and digest calls in the Awareness session's usage, a wake's turn cost from its own run. A call that
 covered several accounts is split by each account's share of its items.
+
+`hermes awareness status` also prints, per account, what actually happened: how it is covered, when it
+was last checked, the last change (and whether it came by push or pull, and how triage sorted it), and
+for push only "set up, none received yet" until a change has really arrived that way.
 
 ## When a watcher breaks
 

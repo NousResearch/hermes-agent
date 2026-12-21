@@ -92,7 +92,7 @@ async def test_setup_fence_does_not_orphan_the_compression_check():
     from gateway.run_compression_hold import hold_for_inflight_compression
 
     runner = _make_runner()
-    runner._get_turn_setup_executor()
+    runner._get_or_create_pool("_turn_setup_executor")
     runner._shutdown_executor()
     check = asyncio.create_task(asyncio.Event().wait())
     runner._session_has_compression_in_flight = lambda _: check
@@ -112,7 +112,7 @@ async def test_stop_during_stalled_budget_read_drops_turn():
     check = asyncio.create_task(asyncio.Event().wait())
     runner._session_has_compression_in_flight = lambda _: check
     try:
-        _park_pool(runner._get_hold_budget_executor(), release)
+        _park_pool(runner._get_or_create_pool("_hold_budget_executor"), release)
         assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", 1), 2) is False
         assert check.cancelled()
     finally:
@@ -163,7 +163,7 @@ async def test_stuck_config_read_does_not_delay_clear():
     release = threading.Event()
     generation = runner._begin_session_run_generation("k")
     try:
-        _park_pool(runner._get_hold_budget_executor(), release, timeout=10)
+        _park_pool(runner._get_or_create_pool("_hold_budget_executor"), release, timeout=10)
         assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", generation), 2)
     finally:
         release.set()
@@ -214,7 +214,7 @@ async def test_two_abandoned_fresh_reads_do_not_queue_an_unrelated_turn():
     runner = _make_runner()
     runner._hygiene_turn_hold_budget = lambda: 8.0
     release = threading.Event()
-    pool = runner._get_compression_probe_executor()
+    pool = runner._get_or_create_pool("_compression_probe_executor")
     try:
         _park_pool(pool, release, count=2, timeout=10)
         generation = runner._begin_session_run_generation("k")
@@ -241,9 +241,9 @@ async def test_stalled_reads_cannot_shorten_configured_hold(stall):
     runner._hygiene_turn_hold_budget = budget
     generation = runner._begin_session_run_generation("k")
     if stall == "fresh":
-        _park_pool(runner._get_compression_probe_executor(), release, timeout=30)
+        _park_pool(runner._get_or_create_pool("_compression_probe_executor"), release, timeout=30)
     else:
-        _park_pool(runner._get_hold_budget_executor(), release, count=1, timeout=30)
+        _park_pool(runner._get_or_create_pool("_hold_budget_executor"), release, count=1, timeout=30)
     turn = asyncio.create_task(hold_for_inflight_compression(runner, "k", generation))
     try:
         assert await asyncio.to_thread(configured.wait, 5), "budget read queued behind stalled work"
@@ -265,7 +265,7 @@ async def test_decision_check_times_out_as_active_on_stalled_probe_pool(caplog):
     runner = _make_runner()
     release = threading.Event()
     try:
-        _park_pool(runner._get_compression_probe_executor(decision=True), release)
+        _park_pool(runner._get_or_create_pool("_compression_decision_executor"), release)
         assert await asyncio.wait_for(compression_active_for_decision(runner, "private-chat-key"), 3) is None
         assert "session=" in caplog.text and "private-chat-key" not in caplog.text
     finally:
@@ -282,7 +282,7 @@ async def test_hold_reads_are_not_queued_behind_a_saturated_setup_pool():
     runner._is_session_run_current = lambda *_: True
     release = threading.Event()
     try:
-        _park_pool(runner._get_turn_setup_executor(), release)
+        _park_pool(runner._get_or_create_pool("_turn_setup_executor"), release)
         assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", 1), 2) is True
         assert await asyncio.wait_for(runner._session_has_compression_in_flight("k"), 2) is False
     finally:
@@ -320,7 +320,7 @@ async def test_shutdown_fence_is_not_misread_as_active_compression():
     from gateway.turn_setup_io import ExecutorShutdownError
 
     runner = _make_runner(holder_value=None)
-    runner._get_compression_probe_executor()
+    runner._get_or_create_pool("_compression_probe_executor")
     runner._shutdown_executor()
     with pytest.raises(ExecutorShutdownError, match="shutting down"):
         await runner._session_has_compression_in_flight("k")
@@ -410,13 +410,13 @@ async def test_timed_out_compression_checks_do_not_starve_foreground_setup():
         release.wait(10)
 
     runner.session_store._ensure_loaded = stalled_load
-    checks = runner._get_turn_setup_executor()._max_workers
+    checks = runner._get_or_create_pool("_turn_setup_executor")._max_workers
     try:
         decisions = await asyncio.wait_for(
             asyncio.gather(*(compression_active_for_decision(runner, "k") for _ in range(checks))), 3
         )
         assert decisions == [None] * checks
-        assert len(blocked) == runner._get_compression_probe_executor(decision=True)._max_workers
+        assert len(blocked) == runner._get_or_create_pool("_compression_decision_executor")._max_workers
         # Only the already-running calls stay stuck. A new session can read its own state.
         from gateway.run_compression_hold import hold_for_inflight_compression
 

@@ -249,7 +249,7 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
                 key = f"{args.get('workdir') or ''}\0{' '.join(raw.split())}"
                 runs.pop(key, None)  # keep the latest run of a repeated command, in order
                 runs[key] = (record["at"], row)
-    if not runs and not files and last_edit < 0:
+    if not runs and not files:
         return None
     every = [{**row, "current": at > last_edit and at >= since} for at, row in runs.values()]
     # Runs from before the last edit judged a tree that no longer exists: only the newest one is kept, and only when
@@ -262,31 +262,22 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
             out.update(root=root[-_MAX_PATH:], files_changed=[os.path.relpath(f, root)[-_MAX_PATH:] for f in files[:_MAX_FILES]])
     if len(files) > _MAX_FILES:
         out["files_changed_total"] = len(files)
-    if last_edit >= 0:
-        out["edited"] = True  # may have changed files, including through calls whose writes are not listed
     if kept:
         out["note"] = NOTE
     return out
 
 
 def mark_shared_workspace(results: Any) -> None:
-    """Children of one unit share the parent's workspace unless each got its own worktree. When another child of
-    the unit may have changed files there (it edited, or it did not finish cleanly, so nobody knows), no child's
-    check is known to have judged the combined files: none stays current. Never raises."""
-    entries = [e for e in results if isinstance(e, dict)] if isinstance(results, list) else []
-
-    def may_have_edited(entry: dict[str, Any]) -> bool:
+    """Subagents reported together share the parent's workspace unless each got its own worktree. With two or
+    more in one workspace, no check is known to have judged the files as all of them left them, so none stays
+    current. Deliberately not "did a sibling edit?": a transcript cannot answer that (compaction, execute_code,
+    a child that timed out). Never raises."""
+    shared = [e for e in results if isinstance(e, dict) and not e.get("worktree")] if isinstance(results, list) else []
+    if len(shared) < 2:
+        return
+    for entry in shared:
         checks = entry.get("checks")
-        if entry.get("worktree"):
-            return False
-        if isinstance(checks, dict):
-            return bool(checks.get("edited") or checks.get("files_changed"))
-        return entry.get("status") not in ("completed", "success")
-
-    editors = [id(entry) for entry in entries if may_have_edited(entry)]
-    for entry in entries:
-        checks = entry.get("checks")
-        if not isinstance(checks, dict) or entry.get("worktree") or not any(e != id(entry) for e in editors):
+        if not isinstance(checks, dict):
             continue
         checks["sibling_edits"] = True
         for run in checks.get("runs") if isinstance(checks.get("runs"), list) else []:
@@ -305,7 +296,7 @@ def receipt_lines(entry: dict[str, Any]) -> list[str]:
         lines.append("Checks it ran — " + NOTE)
         for run in runs:
             verdict = {True: "passed", False: "FAILED"}.get(run.get("passed"), "UNVERIFIED (its own exit status was not captured)")
-            stale = "another subagent in this batch changed files in the same workspace" if receipts.get("sibling_edits") else "files changed after it"
+            stale = "other subagents worked in the same workspace" if receipts.get("sibling_edits") else "files changed after it"
             state = verdict + (", current" if run.get("current") else f", STALE ({stale})")
             where = f" (in {run['cwd']})" if run.get("cwd") else ""
             lines.append(f"  [{state}] exit {run.get('exit_code')}: `{run.get('command')}`{where}" + (f" -> {run['result']}" if run.get("result") else ""))

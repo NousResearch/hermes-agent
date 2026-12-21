@@ -47,21 +47,19 @@ def test_the_parent_receives_the_childs_own_check_results_through_the_result_ent
                                        "results": [{**entry, "task_index": 0}]})
     assert "[passed, current] exit 0: `python -m pytest tests/a -q` (in /w/repo) -> 3 passed in 0.3s" in notice
 
-    # A sibling of the same batch edited the shared workspace: nobody's check judged the combined files.
-    sibling = {"task_index": 1, "status": "completed", "summary": "done", "checks": build_receipts(_transcript(EDIT))}
+    # Two subagents in one workspace: neither check judged the files as both left them, whatever the transcripts
+    # show (a read-only sibling, one that timed out, one whose edits were compacted away all look the same).
     isolated = {**entry, "task_index": 2, "worktree": {"path": "/wt"}, "checks": build_receipts(_transcript(EDIT, GREEN))}
-    batch = [{**entry, "task_index": 0}, sibling, isolated]
-    mark_shared_workspace(batch)
-    assert [r["current"] for r in batch[0]["checks"]["runs"]] == [False]
-    # So did one that only wrote through execute_code, and one that timed out (nobody knows what it changed).
-    for other in ({"task_index": 1, "status": "completed", "checks": build_receipts(_transcript(("execute_code", {}, {"status": "success"})))},
-                  {"task_index": 1, "status": "timeout", "summary": None}):
-        pair = [{"task_index": 0, "status": "completed", "checks": build_receipts(_transcript(GREEN))}, other]
-        mark_shared_workspace(pair)
-        assert [r["current"] for r in pair[0]["checks"]["runs"]] == [False], other
-    assert [r["current"] for r in isolated["checks"]["runs"]] == [True]  # its own worktree: untouched by siblings
-    assert "STALE (another subagent in this batch changed files in the same workspace)" in _format_async_delegation(
+    for sibling in ({"task_index": 1, "status": "completed", "summary": "read only"}, {"task_index": 1, "status": "timeout"}):
+        batch = [{**entry, "task_index": 0, "checks": build_receipts(_transcript(EDIT, GREEN))}, sibling, isolated]
+        mark_shared_workspace(batch)
+        assert [r["current"] for r in batch[0]["checks"]["runs"]] == [False]
+        assert [r["current"] for r in isolated["checks"]["runs"]] == [True]  # its own worktree
+    assert "STALE (other subagents worked in the same workspace)" in _format_async_delegation(
         {"delegation_id": "d1", "is_batch": True, "goals": ["a", "b", "c"], "results": batch})
+    alone = [{**entry, "checks": build_receipts(_transcript(EDIT, GREEN))}, isolated]
+    mark_shared_workspace(alone)
+    assert [r["current"] for r in alone[0]["checks"]["runs"]] == [True]  # the only one in the shared workspace
 
 
 @pytest.mark.parametrize("steps, verdict", [

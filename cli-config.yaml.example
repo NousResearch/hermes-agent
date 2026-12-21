@@ -1424,6 +1424,21 @@ agent:
   #     style: "terse"
 
 # =============================================================================
+# Todo list reminders
+# =============================================================================
+# Keep the model's todo_list in play during long work. When the model ends a
+# turn with items still pending or in progress, and the list was part of this
+# turn's work, its reply is shown as an interim message and it gets one
+# follow-up listing the open items. Skipped when the reply asks the user
+# something, for [SILENT] replies, and while a background process will wake
+# the agent.
+# todo:
+#   reminders: true          # false turns off reminders and mid-run nudges
+#   reminders_max: 3         # most reminders per user turn
+#   mid_run_nudges: capped   # off | capped (2 until the list is written) | backoff
+#   eager: off               # suggest: plan-first note on a session's first task
+
+# =============================================================================
 # Gateway Lifecycle
 # =============================================================================
 gateway:

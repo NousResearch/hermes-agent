@@ -1,12 +1,19 @@
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useEffect, useRef, useState } from 'react'
 
+import { useMachineState } from '@/store/machine-status'
 import { dismissNotification } from '@/store/notifications'
-import { $resumeReattachSessionId, setResumeExhaustedSessionId } from '@/store/session'
+import {
+  $resumeExhaustedSessionId,
+  $resumeReattachSessionId,
+  setResumeExhaustedSessionId,
+  setResumeReattachSessionId
+} from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
 import {
+  $manualResumeRetry,
   MAX_RESUME_RETRIES,
   type ResumeAttemptOptions,
   resumeFailedToastId,
@@ -52,10 +59,13 @@ export function useResumeReattach({
   selectedStoredSessionIdRef
 }: ResumeReattachOptions): void {
   const reattachSessionId = useStore($resumeReattachSessionId)
+  const manualRetry = useStore($manualResumeRetry)
+  const handledManualRetryRef = useRef(manualRetry.sequence)
   const attemptsRef = useRef<{ count: number; sessionId: null | string }>({ count: 0, sessionId: null })
   const routeOwnerRef = useRef<SessionProfileRoute | null>(routeOwner ?? null)
   routeOwnerRef.current = routeOwner ?? null
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- edge-detects a manual Retry, not a mirror
   useEffect(() => {
     const attempts = attemptsRef.current
 
@@ -65,19 +75,26 @@ export function useResumeReattach({
       dismissNotification(resumeFailedToastId(routedSessionId))
     }
 
-    // A bound runtime (or another chat) starts the next detach on a fresh cycle.
-    if (activeSessionId || attempts.sessionId !== routedSessionId) {
+    // A bound runtime, another chat, or a manual Retry starts a fresh cycle.
+    const clicked = manualRetry.sequence !== handledManualRetryRef.current && manualRetry.sessionId === routedSessionId
+    handledManualRetryRef.current = manualRetry.sequence
+
+    if (activeSessionId || attempts.sessionId !== routedSessionId || clicked) {
       attempts.sessionId = routedSessionId
       attempts.count = 0
     }
 
-    if (
-      currentView !== 'chat' ||
-      gatewayState !== 'open' ||
-      !routedSessionId ||
-      reattachSessionId !== routedSessionId ||
-      attempts.count >= MAX_RESUME_RETRIES
-    ) {
+    if (currentView !== 'chat' || gatewayState !== 'open' || !routedSessionId || reattachSessionId !== routedSessionId) {
+      return
+    }
+
+    // Every quiet re-attach failed (each one a full request timeout): say so,
+    // with Retry, instead of leaving the chat "reconnecting" with no end. The
+    // detached latch hands over to the exhausted one; a manual Retry clears it.
+    if (attempts.count >= MAX_RESUME_RETRIES) {
+      setResumeReattachSessionId(current => (current === routedSessionId ? null : current))
+      setResumeExhaustedSessionId(routedSessionId)
+
       return
     }
 
@@ -105,6 +122,7 @@ export function useResumeReattach({
     creatingSessionRef,
     currentView,
     gatewayState,
+    manualRetry,
     reattachSessionId,
     resumeSession,
     routedSessionId,
@@ -114,9 +132,9 @@ export function useResumeReattach({
 
 // A resume that neither binds nor fails is the one state no latch above
 // covers: the socket is healthy (other chats work), the history is painted,
-// and `session.resume` / its history read simply has not answered. Without
-// this the chat sat on "Updates and sending paused" until the 120 s request
-// timeout, and a Retry joined that same hung request.
+// and `session.resume` simply has not answered. Without this the chat waited
+// out the 30 s request timeout (then the quiet re-attach loop above, one
+// timeout per attempt) with no progress, and a Retry joined the same request.
 export const RESUME_STALL_BASE_MS = 15_000
 const RESUME_STALL_MAX_MS = 60_000
 export const MAX_RESUME_STALL_ATTEMPTS = 3
@@ -139,32 +157,50 @@ export function useResumeStallReattach({
   activeSessionIdRef,
   creatingSessionRef,
   currentView,
-  gatewayState,
   resumeSession,
   routeOwner,
   resumeExhaustedSessionId: exhaustedSessionId,
   resumeFailedSessionId: failedSessionId,
   routedSessionId,
   selectedStoredSessionIdRef
-}: ResumeReattachOptions & { resumeExhaustedSessionId: null | string; resumeFailedSessionId: null | string }): void {
+}: Omit<ResumeReattachOptions, 'gatewayState'> & { resumeExhaustedSessionId: null | string; resumeFailedSessionId: null | string }): void {
   const reattachSessionId = useStore($resumeReattachSessionId)
+  const manualRetry = useStore($manualResumeRetry)
+  const handledManualRetryRef = useRef(manualRetry.sequence)
   const [tick, setTick] = useState(0)
   const attemptsRef = useRef<{ count: number; sessionId: null | string }>({ count: 0, sessionId: null })
   const routeOwnerRef = useRef<SessionProfileRoute | null>(routeOwner ?? null)
   routeOwnerRef.current = routeOwner ?? null
+  // Gate on the machine that OWNS this chat, never the window's own socket: a
+  // chat on a secondary machine stalls or recovers with that machine, and a
+  // dead secondary is the reconnect path's job, not a stalled resume.
+  const owner = secondaryWindowOwnerRoute() ?? routeOwner ?? relayedWindowOwnerRoute()
+  const ownerConnectionId = owner?.connectionId && owner.connectionId !== 'local' ? owner.connectionId : null
+  const ownerState = useMachineState(ownerConnectionId)
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- edge-detects a manual Retry, not a mirror
   useEffect(() => {
     const attempts = attemptsRef.current
 
-    if (activeSessionId || attempts.sessionId !== routedSessionId) {
+    const clicked = manualRetry.sequence !== handledManualRetryRef.current && manualRetry.sessionId === routedSessionId
+    handledManualRetryRef.current = manualRetry.sequence
+
+    if (activeSessionId || attempts.sessionId !== routedSessionId || clicked) {
       attempts.sessionId = routedSessionId
       attempts.count = 0
+    }
+
+    // A late answer that bound this chat after it was reported as unable to
+    // reconnect: the chat works again, so the report (and the send hold it
+    // implies) goes with it. Only the current resume can bind the view.
+    if (activeSessionId && routedSessionId && $resumeExhaustedSessionId.get() === routedSessionId) {
+      setResumeExhaustedSessionId(null)
     }
 
     // Another self-heal (failed / detached / exhausted) already owns this chat.
     const latched = [failedSessionId, reattachSessionId, exhaustedSessionId].includes(routedSessionId)
 
-    if (currentView !== 'chat' || gatewayState !== 'open' || !routedSessionId || activeSessionId || latched) {
+    if (currentView !== 'chat' || ownerState !== 'open' || !routedSessionId || activeSessionId || latched) {
       return
     }
 
@@ -176,6 +212,9 @@ export function useResumeStallReattach({
       }
 
       if (attempts.count >= MAX_RESUME_STALL_ATTEMPTS) {
+        // A manual Retry clears the exhausted latch; if that one stalls too it
+        // gets the full 15/30/60 s cycle again, not one 60 s wait.
+        attempts.count = 0
         setResumeExhaustedSessionId(sessionId)
 
         return
@@ -195,7 +234,8 @@ export function useResumeStallReattach({
     currentView,
     exhaustedSessionId,
     failedSessionId,
-    gatewayState,
+    manualRetry,
+    ownerState,
     reattachSessionId,
     resumeSession,
     routedSessionId,

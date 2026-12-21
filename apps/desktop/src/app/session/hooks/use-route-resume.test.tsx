@@ -17,7 +17,10 @@ import { retryManualRouteResume, useRouteResume } from './use-route-resume'
 // The hook only arms the boot-restore one-shot; the listener consuming it lives
 // in the real store (covered by session-states.test.ts). Mock the module so the
 // store's side effects (persistence listeners) stay out of this harness.
-vi.mock('@/store/session-states', () => ({ markSelectionRestore: vi.fn() }))
+vi.mock('@/store/session-states', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  markSelectionRestore: vi.fn()
+}))
 
 interface HarnessProps {
   activeSessionId: null | string

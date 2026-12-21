@@ -511,6 +511,7 @@ export const zhHantChat = {
     readOnlyTranscriptSendBlocked: '此對話目前以唯讀逐字稿方式開啟——傳送已停用。',
     machineUnreachable: machine => (machine ? `無法連線至 ${machine}` : '無法連線至機器'),
     chatUpdatesPaused: '更新與傳送已暫停',
+    chatReconnecting: '正在重新連線此對話…',
     sessionReconnectFailed: '無法重新連線至此工作階段',
     resumeStrandedTitle: '無法載入此工作階段',
     resumeStrandedBody: '與此工作階段的連線失敗，自動重試已停止。請確認閘道正在執行，然後重試。',

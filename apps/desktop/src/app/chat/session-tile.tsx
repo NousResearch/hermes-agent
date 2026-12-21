@@ -17,11 +17,12 @@
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { atom, computed, type ReadableAtom } from 'nanostores'
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
+import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from '@/app/session/hooks/use-resume-reattach'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
 import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
@@ -207,6 +208,16 @@ export type SessionTileContent = { kind: 'chat'; runtimeId: string } | { error: 
  *  falls back to the cold loader and the typed draft in the composer survives.
  *  Only a tile that has never painted (a first open, or a first open that
  *  failed) uses the spinner / full-pane error wall. */
+// Retry requests for tiles whose resume stopped answering, keyed by stored id.
+// A bump makes the pane start a FRESH resume (never joining the hung request)
+// and drop whatever the superseded attempt answers later.
+const $tileResumeRetries = atom<Record<string, number>>({})
+
+export function requestTileResumeRetry(storedSessionId: string): void {
+  const current = $tileResumeRetries.get()
+  $tileResumeRetries.set({ ...current, [storedSessionId]: (current[storedSessionId] ?? 0) + 1 })
+}
+
 export function sessionTileContent(
   boundRuntimeId: null | string | undefined,
   paintedRuntimeId: null | string | undefined,
@@ -414,6 +425,10 @@ function TileChat({
     if (bound) {
       unbindTileRuntime(bound)
     }
+
+    // A stalled tile has no binding and no error to clear: replace its pending
+    // resume on the same open connection.
+    requestTileResumeRetry(storedSessionId)
   }, [storedSessionId])
 
   // Pin toggle for the tile's title/header menu — shares the implementation
@@ -508,6 +523,55 @@ function TileChat({
   )
 }
 
+/** The tile twin of useResumeStallReattach: a tile whose resume neither binds
+ *  nor fails while its own machine is open re-attaches on a fresh request
+ *  after 15 s, 30 s and 60 s, then reports that it could not reconnect (the
+ *  pane's Retry card) instead of staying "reconnecting" with no end. It never
+ *  redials the machine and never sends. */
+function useTileResumeStallRecovery(
+  storedSessionId: string,
+  machineOpen: boolean,
+  runtimeId: null | string,
+  error: string | undefined
+): void {
+  const { t } = useI18n()
+  const [tick, setTick] = useState(0)
+  const attemptsRef = useRef(0)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- attempt counter, not an atom mirror
+  useEffect(() => {
+    if (runtimeId || error) {
+      // Bound, or a reported failure whose Retry starts a fresh cycle.
+      attemptsRef.current = 0
+
+      return
+    }
+
+    if (!machineOpen) {
+      return
+    }
+
+    const timer = setTimeout(() => {
+      if ($sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId) {
+        return
+      }
+
+      if (attemptsRef.current >= MAX_RESUME_STALL_ATTEMPTS) {
+        attemptsRef.current = 0
+        patchSessionTile(storedSessionId, { error: t.desktop.sessionReconnectFailed })
+
+        return
+      }
+
+      attemptsRef.current += 1
+      requestTileResumeRetry(storedSessionId)
+      setTick(value => value + 1)
+    }, resumeStallDelayMs(attemptsRef.current))
+
+    return () => clearTimeout(timer)
+  }, [error, machineOpen, runtimeId, storedSessionId, t, tick])
+}
+
 export function SessionTilePane({ storedSessionId }: { storedSessionId: string }) {
   const { t } = useI18n()
   const portal = usePortalShell()
@@ -521,6 +585,10 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const canResume = machineOpen || (machine === 'idle' && Boolean(ownerRoute?.connectionId))
   const delegateRevision = useStore($sessionTileDelegateRevision)
   const resumingRef = useRef(false)
+  const retryRequest = useStore($tileResumeRetries)[storedSessionId] ?? 0
+  const handledRetryRef = useRef(retryRequest)
+  // Each resume attempt's identity: only the newest may bind or report.
+  const resumeGenerationRef = useRef(0)
   // The last runtime this pane painted. `resetTileRuntimeBindings` clears the
   // tile's binding on a reconnect and the resume effect re-binds a fresh id;
   // until that lands the pane keeps reading the old runtime's slice so the
@@ -633,6 +701,14 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   // Gating lives in shouldResumeSessionTile (unit-tested there).
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
+    // Retry (manual or the stall timer below) supersedes the attempt in flight.
+    const fresh = retryRequest !== handledRetryRef.current
+
+    if (fresh) {
+      handledRetryRef.current = retryRequest
+      resumingRef.current = false
+    }
+
     if (
       !shouldResumeSessionTile({
         gatewayOpen: canResume,
@@ -652,14 +728,25 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     }
 
     resumingRef.current = true
+    const generation = ++resumeGenerationRef.current
+    const isCurrentAttempt = () => generation === resumeGenerationRef.current
 
-    const resume = hasMessages
-      ? delegate.resumeTile(storedSessionId, { requireTranscript: true })
+    const options = { ...(fresh ? { fresh: true } : {}), ...(hasMessages ? { requireTranscript: true } : {}) }
+    const resume = Object.keys(options).length
+      ? delegate.resumeTile(storedSessionId, options)
       : delegate.resumeTile(storedSessionId)
 
     resume
-      .then(id => patchSessionTile(storedSessionId, { error: undefined, runtimeId: id }))
+      .then(id => {
+        if (isCurrentAttempt()) {
+          patchSessionTile(storedSessionId, { error: undefined, runtimeId: id })
+        }
+      })
       .catch(async (err: unknown) => {
+        if (!isCurrentAttempt()) {
+          return
+        }
+
         const message = err instanceof Error ? err.message : String(err)
 
         if (!/session not found|\b404\b/i.test(message)) {
@@ -684,14 +771,18 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
           identityChanged
         )
 
-        if (error) {
+        if (error && isCurrentAttempt()) {
           patchSessionTile(storedSessionId, { error })
         }
       })
       .finally(() => {
-        resumingRef.current = false
+        if (isCurrentAttempt()) {
+          resumingRef.current = false
+        }
       })
-  }, [canResume, delegateRevision, hasMessages, ownerRoute, runtimeId, storedSessionId, tile?.error])
+  }, [canResume, delegateRevision, hasMessages, ownerRoute, retryRequest, runtimeId, storedSessionId, tile?.error])
+
+  useTileResumeStallRecovery(storedSessionId, machineOpen, runtimeId, tile?.error)
 
   // The gateway (re)opening invalidates any latched error — it likely came
   // from a not-yet-open gateway or the previous connection. Clearing it

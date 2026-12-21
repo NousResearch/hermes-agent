@@ -124,11 +124,11 @@ export function DeveloperViewOffer({ sessionId }: DeveloperViewOfferProps) {
         <Codicon aria-hidden className="discovery-check-in-chevron" name="chevron-right" />
       </button>
       <div className="discovery-check-in-answers">
-        <Button className="discovery-landing-action" onClick={acceptDeveloperView}>
-          {copy.turnOn}
-        </Button>
         <Button className="discovery-landing-action" onClick={declineDeveloperView} variant="secondary">
           {copy.notNow}
+        </Button>
+        <Button className="discovery-landing-action" onClick={acceptDeveloperView}>
+          {copy.turnOn}
         </Button>
       </div>
       <p className="discovery-developer-note">{copy.settingsNote}</p>

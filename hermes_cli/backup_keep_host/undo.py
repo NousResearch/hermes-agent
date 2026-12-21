@@ -23,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 _UNDO_PREFIX = "pre-transfer-"
 _UNDO_KEEP = 3
-_UNFINISHED_MARKER = ".transfer-unfinished"
 # In an undo point: the profiles the agent had and those introduced by this transfer.
 _PROFILES_MANIFEST = ".keep-host-profiles.json"
 

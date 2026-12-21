@@ -57,3 +57,22 @@ async def test_a_minted_bot_chat_is_born_hidden_and_opens_with_the_intro(authori
     # The next post finds the chat by its name: no second chat, no second intro.
     assert await _canonical_bot_chat_tip(authority) == chat
     assert len(submitted) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_bot_chat_title_held_by_an_unadoptable_api_row_is_moved_aside(authority):
+    """An ``api_`` row an older gateway minted holds the title: like the Bot Chat door
+    (``session_bot._target``), the awareness path moves it aside and mints a fresh hidden chat
+    instead of returning that row, which every delivery would be refused by for good."""
+    from gateway.session_cron import _canonical_bot_chat_tip
+    from tests.fixtures.storage_read import session_row as row_of
+    from tests.fixtures.storage_seed import seed_session
+
+    db = authority.persistence
+    seed_session(db, 'api_legacy_123', 'api_server')
+    db.sessions.set_title('api_legacy_123', 'Bot Chat')
+    chat = await _canonical_bot_chat_tip(authority)
+    assert chat and chat != 'api_legacy_123'
+    assert row_of(db, chat)['title'] == 'Bot Chat' and row_of(db, chat)['hidden']
+    assert row_of(db, 'api_legacy_123')['title'] != 'Bot Chat'
+    assert await _canonical_bot_chat_tip(authority) == chat

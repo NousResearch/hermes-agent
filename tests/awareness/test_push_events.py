@@ -342,3 +342,30 @@ def test_watching_again_starts_from_a_fresh_baseline(portal):
     assert read_cursor(account.key) is None and last_read(account.key) == ""
     start_watching(account)
     assert read_cursor(account.key) is None
+
+
+def test_concurrent_watcher_ticks_poll_the_portal_once_and_never_move_the_cursor_back(portal):
+    """Watcher jobs run in parallel: the due check and its claim are one transaction (one poll a minute
+    per profile), and the events cursor only moves forward from where its reader started."""
+    import threading
+
+    from awareness.queue import advance_cursor, commit_tick as commit
+
+    _watch()
+    barrier = threading.Barrier(2)
+
+    def tick():
+        barrier.wait()
+        push.ingest_events(frozenset({"gmail@conn_1"}), wait=0)
+
+    threads = [threading.Thread(target=tick) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert len([c for c in portal.fake.calls if c[0] == "GET" and "events" in c[1]]) == 1
+
+    commit(push.EVENTS_CURSOR, [], "7")
+    assert not advance_cursor(push.EVENTS_CURSOR, "5", "6")  # a slower reader that started at 5
+    assert read_cursor(push.EVENTS_CURSOR) == "7"
+    assert advance_cursor(push.EVENTS_CURSOR, "7", "8") and read_cursor(push.EVENTS_CURSOR) == "8"

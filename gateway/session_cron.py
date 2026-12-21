@@ -92,13 +92,17 @@ async def _canonical_bot_chat_tip(authority):
     admitted first, so the post queued behind it (the FIFO) lands after the bot introduced itself.
     '' when the door minted nothing and no chat holds the title."""
     from bots.roster_probe import BOT_INTRO_PROMPT
-    from gateway.session_bot import _create_bot_chat
+    from gateway.session_bot import _create_bot_chat, displaceable_bot_chat
     from gateway.session_contract import Submission
     store = authority_persistence(authority)
+    actor = _actor(authority, None)
     row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
-    if row is None:
-        actor = _actor(authority, None)
-        ref = await _create_bot_chat(authority, actor, hidden=True)
+    # A title held by a conversation no delivery can adopt (an API row, a messaging row, unkept local
+    # history) is moved aside and a fresh hidden Bot Chat minted, as ``session_bot._target`` does:
+    # otherwise every post would be refused by that row for good.
+    displaced = None if row is None else await asyncio.to_thread(displaceable_bot_chat, authority, row, actor.subject)
+    if row is None or displaced is not None:
+        ref = await _create_bot_chat(authority, actor, displace=displaced, hidden=True)
         if ref is not None:
             await authority.submit(actor, Submission(request_id=f'bot-chat-intro:{ref.session_id}', ref=ref,
                                                      payload={'text': BOT_INTRO_PROMPT}, intent='queue'))

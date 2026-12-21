@@ -200,6 +200,10 @@ def _main_chat_of_a_watcher(store: Any, session_id: Optional[str]) -> bool:
     return any(row is not None and row.title == BOT_CHAT_TITLE for row in rows) and bool(watched_accounts())
 
 
+# Toolsets an explicit list opts into that the implicit (None) selection does not.
+_IMPLICIT_ONLY_OPT_INS = frozenset({"kanban"})
+
+
 def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[list[str]],
                     disabled: Optional[list[str]]) -> tuple[Optional[list[str]], Optional[list[str]], bool]:
     """``(enabled, disabled, direct)`` for an agent about to run ``session_id``, the one seam every
@@ -219,10 +223,13 @@ def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[lis
     if enabled is not None and sorted(enabled) == sorted(WAKE_TOOLSETS):
         return list(WAKE_TOOLSETS), None, True
     if enabled is None:
-        # None selects every toolset outside the session-only ones, which the reads are: spelled out.
+        # None selects every toolset outside the session-only ones, which the reads are: spelled out,
+        # minus ``kanban``, whose explicit listing is an opt-in (tools.kanban_toolset_context) that the
+        # implicit selection never makes. The reads are the only tools this adds.
         from tools.toolsets import TOOLSET_SESSION_PLATFORMS, get_all_toolsets
 
-        enabled = [name for name in get_all_toolsets() if name not in TOOLSET_SESSION_PLATFORMS]
+        enabled = [name for name in get_all_toolsets()
+                   if name not in TOOLSET_SESSION_PLATFORMS and name not in _IMPLICIT_ONLY_OPT_INS]
     if READS_TOOLSET not in enabled:
         enabled = [*enabled, READS_TOOLSET]
     return enabled, disabled, False

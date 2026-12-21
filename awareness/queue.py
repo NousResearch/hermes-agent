@@ -32,7 +32,9 @@ __all__ = [
     "QueuedChange",
     "StateChange",
     "Verdict",
+    "advance_cursor",
     "change_of",
+    "claim_interval",
     "commit_tick",
     "count_changes_since",
     "delete_state",
@@ -349,6 +351,36 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
                    ON CONFLICT(account) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at""",
                 (account, cursor, now))
     return added
+
+
+def advance_cursor(account: str, expected: Optional[str], cursor: str) -> bool:
+    """Store ``cursor`` only if the stored one is still ``expected`` (None: none stored), in one
+    transaction: two readers of the same feed can never move it back. False when another moved it."""
+    now = _hermes_now().isoformat()
+    with _transaction() as conn:
+        row = conn.execute("SELECT cursor FROM awareness_cursors WHERE account=?", (account,)).fetchone()
+        if (row["cursor"] if row is not None else None) != expected:
+            return False
+        conn.execute("""INSERT INTO awareness_cursors (account, cursor, updated_at) VALUES (?, ?, ?)
+                        ON CONFLICT(account) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at""",
+                     (account, cursor, now))
+    return True
+
+
+def claim_interval(key: str, now_iso: str, every_seconds: float) -> bool:
+    """Whether the work keyed ``key`` is due (``every_seconds`` since the last claim) and, if so, claim
+    it now, in one transaction: of several concurrent callers exactly one gets True."""
+    from datetime import datetime
+
+    with _transaction() as conn:
+        row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
+        if row is not None and (datetime.fromisoformat(now_iso) - datetime.fromisoformat(row["value"])
+                                ).total_seconds() < every_seconds:
+            return False
+        conn.execute("""INSERT INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+                     (key, now_iso, now_iso))
+    return True
 
 
 def list_changes(state: Optional[ChangeState] = ChangeState.new, *, limit: int = 100) -> list[QueuedChange]:

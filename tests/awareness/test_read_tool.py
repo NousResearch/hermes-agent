@@ -140,3 +140,18 @@ def test_the_user_reopening_awareness_keeps_its_reads(platform):
         enabled, session_disabled_toolsets(None, platform), quiet_mode=True)}
     assert "connector_read" in names(list(WAKE_TOOLSETS))
     assert "connector_read" not in names(None)
+
+
+@pytest.mark.parametrize("platform", ["cli", "desktop"])
+def test_an_awareness_chat_adds_only_the_reads_to_an_unconfigured_profile(platform, monkeypatch):
+    """Spelling out the implicit selection must not opt into anything it does not select (an explicit
+    ``kanban`` turns the kanban tools on): connector_read is the only tool the awareness chat adds."""
+    from awareness import session
+    from tools.toolsets import session_disabled_toolsets
+
+    discover_builtin_tools()
+    monkeypatch.setattr(session, "carries_awareness_data", lambda store, sid: True)
+    enabled, _disabled, _direct = session.scoped_toolsets(None, "chat", None, None)
+    names = lambda toolsets: {t["function"]["name"] for t in get_tool_definitions(
+        toolsets, session_disabled_toolsets(None, platform), quiet_mode=True)}
+    assert names(enabled) - names(None) == {"connector_read"}

@@ -21,7 +21,8 @@ from typing import Any, Callable, Mapping, Optional
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.filters import FILTERS, TickContext
 from awareness.pull import WatcherBroken, account_reader, item_key, summarize
-from awareness.queue import Change, ChangeSource, commit_tick, delete_state, read_cursor, read_state, write_state
+from awareness.queue import (Change, ChangeSource, advance_cursor, claim_interval, commit_tick, delete_state, read_cursor,
+                             read_state, write_state)
 from awareness.watchers import DEFINITIONS, path_get
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
@@ -292,13 +293,6 @@ def forget_mirror(key: str) -> None:
         delete_state(state)
 
 
-def _due(now_iso: str) -> bool:
-    from datetime import datetime
-
-    last = read_state(_LAST_READ)
-    return last is None or datetime.fromisoformat(now_iso) - datetime.fromisoformat(last[0]) >= _READ_EVERY
-
-
 def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
     """Queue the events' items under their watched accounts whose watcher is running (a paused or
     removed watcher's account takes nothing, as its own pull would not); returns how many rows were new."""
@@ -340,11 +334,11 @@ def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
 
     if not any(a.app and a.connection_id for a in watched_accounts()):
         return 0
-    now_iso = _hermes_now().isoformat()
-    if not _due(now_iso):
+    # The due check and its claim are one transaction: of concurrent watcher ticks exactly one reads.
+    if not claim_interval(_LAST_READ, _hermes_now().isoformat(), _READ_EVERY.total_seconds()):
         return 0
-    write_state(_LAST_READ, now_iso)
-    cursor = read_cursor(EVENTS_CURSOR) or "0"
+    stored = read_cursor(EVENTS_CURSOR)
+    cursor = stored or "0"
     queued = 0
     client = _client()
     for page in range(_MAX_PAGES):
@@ -362,8 +356,11 @@ def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
         queued += _commit(list(response["events"]), running)
         if response["cursor"] == cursor:
             break
-        cursor = str(response["cursor"])
-        commit_tick(EVENTS_CURSOR, [], cursor)  # after the rows: a crash re-reads, never skips
+        # After the rows (a crash re-reads, never skips), and only from where this read started: a
+        # slower reader can never move the cursor back over one a newer read stored.
+        if not advance_cursor(EVENTS_CURSOR, stored, str(response["cursor"])):
+            break
+        stored = cursor = str(response["cursor"])
         if not response["events"]:
             break
     return queued

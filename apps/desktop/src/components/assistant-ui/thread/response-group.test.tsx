@@ -23,7 +23,7 @@ it('keeps background continuations in one response with one action bar and the o
   const branch = vi.fn()
 
   for (const display of [
-    { display_kind: 'internal_notification' },
+    {},
     { display_kind: 'process_complete', display_metadata: { display_text: 'Background Process Finished: verify' } },
     { display_kind: 'async_delegation_complete', display_metadata: { display_text: 'Background agent finished' } }
   ]) {

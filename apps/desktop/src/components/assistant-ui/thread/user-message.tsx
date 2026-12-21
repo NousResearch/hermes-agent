@@ -11,6 +11,7 @@ import { messageAttachmentRefs, messageContentText } from '@/components/assistan
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { ReactionBadge, ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
 import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
+import { BackgroundResult } from '@/components/assistant-ui/thread/system-message'
 import { threadUserOrdinal } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
@@ -259,6 +260,15 @@ const AgentMessageNote: FC<{ text: string }> = ({ text }) => {
       )}
     </div>
   )
+}
+
+const ProcessNotificationNote: FC<{ text: string }> = ({ text }) => {
+  const body = text.replace(/^\[IMPORTANT:\s*/, '').replace(/\]$/, '')
+  const newline = body.indexOf('\n')
+  const headline = (newline === -1 ? body : body.slice(0, newline)).trim()
+  const detail = newline === -1 ? '' : body.slice(newline + 1).trim()
+
+  return <BackgroundResult process report={detail} text={headline} />
 }
 
 function isChipOnlyTurn(hasBody: boolean, attachmentRefs: readonly string[]): boolean {
@@ -580,7 +590,26 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
 }
 
 /** Machine-authored user-role notices retain their stored role and raw edit source. */
-function userDeliveryNotice(messageText: string, readOnly: boolean, attachmentRefs: readonly string[]) {
+function userDeliveryNotice(
+  messageText: string,
+  readOnly: boolean,
+  attachmentRefs: readonly string[],
+  legacyProcessNotice: boolean
+) {
+  // A background-process notice stored before producers declared their presentation (hydration
+  // flags only such a row): rendered as it always was, after all hooks above have run.
+  if (legacyProcessNotice) {
+    return (
+      <MessagePrimitive.Root
+        className="flex w-full min-w-0 flex-col items-stretch"
+        data-role="user"
+        data-slot="aui_user-message-root"
+      >
+        <ProcessNotificationNote text={messageText.trim()} />
+      </MessagePrimitive.Root>
+    )
+  }
+
   // Agent-to-agent delivery, not a human prompt — attributed inter-agent card.
   if (AGENT_MESSAGE_RE.test(messageText.trim())) {
     return (
@@ -663,7 +692,8 @@ export const UserMessage: FC<{
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)
 
-  const notice = userDeliveryNotice(messageText, readOnly, attachmentRefs)
+  const legacyProcessNotice = useAuiState(s => s.message.metadata?.custom?.legacyProcessNotice === true)
+  const notice = userDeliveryNotice(messageText, readOnly, attachmentRefs, legacyProcessNotice)
 
   if (notice) {
     return notice

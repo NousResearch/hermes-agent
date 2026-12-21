@@ -49,13 +49,15 @@ describe('deriveTimelineEntries', () => {
   })
 
   it('drops blanks and background-process notifications', () => {
-    // A notice the gateway marked hydrates as a system row; a typed look-alike stays a prompt.
+    // A declared notice hydrates as a system row; an older process notice stored as a user row is flagged
+    // by hydration; a typed look-alike stays a prompt.
     expect(
       deriveTimelineEntries([
         { id: 'u1', role: 'user', text: '   ' },
         { id: 'u2', role: 'system', text: 'Background process 123 finished' },
         { id: 'u3', role: 'user', text: 'real prompt' },
-        { id: 'u4', role: 'user', text: '[IMPORTANT: Background process docs need revision.]' }
+        { id: 'u4', role: 'user', text: '[IMPORTANT: Background process docs need revision.]' },
+        { id: 'u5', role: 'user', text: '[IMPORTANT: Background process 9 finished]', legacyProcessNotice: true }
       ]).map(e => e.id)
     ).toEqual(['u3', 'u4'])
   })

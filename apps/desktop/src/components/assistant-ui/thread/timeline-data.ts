@@ -5,6 +5,8 @@ export interface TimelineSourceMessage {
   rowId?: number
   role: string
   text: string
+  /** A process notice stored as a user row before producers declared presentation: not a prompt. */
+  legacyProcessNotice?: boolean
 }
 
 export interface TimelineEntry {
@@ -52,7 +54,7 @@ export function deriveTimelineEntries(messages: readonly TimelineSourceMessage[]
 
     const text = message.text.trim()
 
-    if (!text) {
+    if (!text || message.legacyProcessNotice) {
       continue
     }
 

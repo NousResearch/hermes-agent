@@ -15,6 +15,9 @@ afterEach(cleanup)
 
 const FOOTER = WRAPPERS.footer
 
+// What every producer of a delivered result now stores (session_rules/display_kinds.py::PRESENTATION_KEY).
+const NOTICE = { display_kind: 'internal_notification', display_metadata: { presentation: 'notice' } } as const
+
 function renderThread(rows: SessionMessage[]) {
   return render(
     <ThreadRuntime messages={toChatMessages(rows).map(toRuntimeMessage)}>
@@ -35,7 +38,7 @@ describe('internal_notification rows', () => {
     const messages = toChatMessages([
       { role: 'user', content: 'start the watcher', timestamp: 1 },
       { role: 'assistant', content: 'Watching for ready.', timestamp: 2 },
-      { role: 'user', content: wake, display_kind: 'internal_notification', timestamp: 3 },
+      { role: 'user', content: wake, ...NOTICE, timestamp: 3 },
       { role: 'assistant', content: 'The pattern matched, moving on.', timestamp: 4 }
     ])
 
@@ -55,7 +58,7 @@ describe('internal_notification rows', () => {
         content:
           '[IMPORTANT: 2 background process results arrived while this session was busy. Treat them as one batch.]\n\n' +
           '[IMPORTANT: Background process proc_a finished.\nOutput: A]\n\n[IMPORTANT: Background process proc_b failed.\nOutput: B]',
-        display_kind: 'internal_notification'
+        ...NOTICE
       }
     ])
 
@@ -80,10 +83,10 @@ describe('internal_notification rows', () => {
         role: 'user',
         content: wake,
         display_kind: 'internal_notification',
-        display_metadata: { display_text: '[kanban] Task t_63626d1c completed.' },
+        display_metadata: { display_text: '[kanban] Task t_63626d1c completed.', presentation: 'notice' },
         timestamp: 1
       },
-      { role: 'user', content: wake, display_kind: 'internal_notification', timestamp: 2 }
+      { role: 'user', content: wake, ...NOTICE, timestamp: 2 }
     ])
 
     for (const message of messages) {
@@ -104,12 +107,12 @@ describe('internal_notification rows', () => {
       {
         role: 'user',
         content: `[kanban] المهمة t_1 مكتملة.\nالعنوان: تقرير\n\nراجع النتيجة أو قرّر الخطوة التالية.\nResult: OK_1\n\n${guidance}`,
-        display_kind: 'internal_notification'
+        ...NOTICE
       },
       {
         role: 'user',
         content: `[kanban] Task t_2 changes requested.\nTitle: Fix\n\nCheck the result or decide the next step.\n${review}\n\n${guidance}`,
-        display_kind: 'internal_notification'
+        ...NOTICE
       }
     ])
 
@@ -123,7 +126,7 @@ describe('internal_notification rows', () => {
     // A real terminal watch match (format_process_notification + the gateway footer).
     const output = 'READY: <!-- build_id=1742; failed=3 -->\n# not a heading [link](https://example.com) **x**'
     const content = `[IMPORTANT: Background process proc_1 matched watch pattern "READY".\nCommand: build\nMatched output:\n${output}]\n\n${FOOTER}`
-    const { container, getByRole } = renderThread([{ role: 'user', content, display_kind: 'internal_notification', timestamp: 1 }])
+    const { container, getByRole } = renderThread([{ role: 'user', content, ...NOTICE, timestamp: 1 }])
 
     fireEvent.click(getByRole('button', { name: 'Background process proc_1 matched watch pattern "READY".' }))
     const report = container.querySelector('[data-slot="aui_background-report"]')
@@ -133,10 +136,10 @@ describe('internal_notification rows', () => {
   })
 
   it('keeps a typed message that starts like a process notice an ordinary editable user bubble', () => {
-    // No gateway marker (display_kind NULL): the text's shape alone never makes a notice.
+    // A new row declares who wrote it; the text's shape never makes a notice.
     const typed = '[IMPORTANT: Background process docs need revision before Friday.]'
     const { container } = renderThread([
-      { role: 'user', content: typed, timestamp: 1 },
+      { role: 'user', content: typed, display_metadata: { presentation: 'user' }, timestamp: 1 },
       { role: 'assistant', content: 'Noted.', timestamp: 2 }
     ])
 
@@ -158,8 +161,8 @@ describe('internal_notification rows', () => {
     const [processRow, delegationRow, internalDelegation, hookRow] = toChatMessages([
       { role: 'user', content: exit, display_kind: 'process_complete', display_metadata: { display_text: 'Failed' } },
       { role: 'user', content: delegation, display_kind: 'async_delegation_complete', display_metadata: { display_text: 'Failed' } },
-      { role: 'user', content: delegation, display_kind: 'internal_notification' },
-      { role: 'user', content: hook, display_kind: 'internal_notification' }
+      { role: 'user', content: delegation, ...NOTICE },
+      { role: 'user', content: hook, ...NOTICE }
     ])
 
     expect(processRow.asyncResult).toBe('Background process proc_2 exited (exit code 2).\nCommand: release\nOutput:\nERROR: RELEASE_BLOCKED')
@@ -174,12 +177,12 @@ describe('internal_notification rows', () => {
         content:
           '[ASYNC DELEGATION TASK FAILED — d_2, task 2/3]\nOne subagent in a background fan-out you dispatched has failed.\n' +
           `Task: lint\nStatus: failed   Duration: 4s\nError: LINT_BAD\n\n${FOOTER}`,
-        display_kind: 'internal_notification'
+        ...NOTICE
       },
       {
         role: 'user',
         content: `[ASYNC DELEGATION BATCH COMPLETE — d_3]\nA background fan-out unit finished.\n--- ERROR ---\nThe batch did not complete successfully: OOM\n\n${FOOTER}`,
-        display_kind: 'internal_notification'
+        ...NOTICE
       }
     ])
 
@@ -194,11 +197,50 @@ describe('internal_notification rows', () => {
         {
           role: 'user',
           content: `[kanban] t_1 changes.\nTitle: Fix\n\nASK\nFEEDBACK: CHECK_1\n${ask}\n\nGUIDANCE\n\n${FOOTER}`,
-          display_kind: 'internal_notification'
+          ...NOTICE
         }
       ])
 
       expect(row.asyncResult).toBe('Title: Fix\n\nFEEDBACK: CHECK_1')
     }
+  })
+
+  it('paints an API caller\'s prompt as their own bubble with every word, though it ran as a trusted internal turn', () => {
+    // Real rows from POST /v1/chat/completions (gateway/session_ingress.py): role=user, internal_notification.
+    const prompt = '[ASYNC DELEGATION COMPLETE — example]\nPlease explain the line above. Include the ticket reference TICKET_324.'
+    const owner = { gateway_input_owner: 'e8de30e7-6bdb-5ada-99ea-deaef073f44c', submission_id: '2c604a797cbc42138eefe8aed4e7d6fc' }
+
+    for (const display_metadata of [{ ...owner, presentation: 'user' }, owner]) {
+      const messages = toChatMessages([
+        { role: 'user', content: prompt, display_kind: 'internal_notification', display_metadata, timestamp: 1 }
+      ])
+
+      expect([messages[0].role, chatMessageText(messages[0]), messages[0].asyncResult]).toEqual(['user', prompt, undefined])
+    }
+  })
+})
+
+describe('rows stored before producers declared presentation', () => {
+  it('renders a released TUI\'s single watch match as main did: a process notice, not an editable prompt', () => {
+    // v1.0.8 standalone TUI row (tui_gateway/session_notifications.py single dispatch): no kind, no metadata.
+    const watch =
+      '[IMPORTANT: Background process proc_90e9d157aaf3 matched watch pattern "READY".\nCommand: sleep 4; ' +
+      "printf 'READY: <!-- build_id=%s; failed=3 -->\\n' 1742; sleep 4\nMatched output:\nREADY: <!-- build_id=1742; failed=3 -->]"
+
+    const { container } = renderThread([
+      { role: 'user', content: 'start the watch', timestamp: 1 },
+      { role: 'assistant', content: 'Watching.', timestamp: 2 },
+      { role: 'user', content: watch, timestamp: 3 }
+    ])
+
+    const watchRow = container.querySelectorAll('[data-role="user"]')[1]
+
+    expect(watchRow?.querySelector('[data-slot="aui_background-result"]')).toBeTruthy()
+    expect(watchRow?.querySelector('[data-slot="aui_user-bubble-actions"]')).toBeNull()
+    // An undeclared generic row stays the user row it always was.
+    expect(toChatMessages([{ role: 'user', content: watch, display_kind: 'internal_notification' }])[0]).toMatchObject({
+      role: 'user',
+      legacyProcessNotice: true
+    })
   })
 })

@@ -29,7 +29,6 @@ const stored: SessionMessage[] = [
   {
     role: 'user',
     content: '[IMPORTANT: Background process proc_example completed normally (exit code 0).\nOutput:\nVerified.]',
-    display_kind: 'process_complete',
     timestamp: 3
   },
   { role: 'assistant', content: 'The deployment is verified.', timestamp: 4 }

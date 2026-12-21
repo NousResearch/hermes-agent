@@ -259,11 +259,6 @@ const NOTICE_DISPLAY_KINDS = [
   'model_switch',
   'async_delegation_complete',
   'process_complete',
-  // A process/watch wake the gateway re-enters as a role=user turn
-  // (gateway/run_notifications.py::_mark_internal_notification appends the
-  // machine-provenance footer for exactly this reason). No view sent it, so it
-  // must never paint as the user's own bubble.
-  'internal_notification',
   'auto_continue',
   'personality_switch',
   // Hermes closing a failed turn, not the model speaking.
@@ -282,6 +277,41 @@ const CONTENT_REFUSED_DISPLAY_KIND = 'content_refused'
 
 function isMachineNotice(displayKind: SessionMessage['display_kind']): boolean {
   return displayKind !== undefined && (NOTICE_DISPLAY_KINDS as readonly string[]).includes(displayKind)
+}
+
+// main's check for a process notice stored as a plain user row, kept for rows written before producers
+// declared their presentation (a released standalone TUI stored a single watch match this way).
+const LEGACY_PROCESS_NOTICE_RE = /^\[IMPORTANT: Background process [\s\S]*\]$/
+
+/** The presentation a generic or untyped prompt row's producer declared
+ *  (`session_rules/display_kinds.py::PRESENTATION_KEY`): `notice` for a delivered background result,
+ *  `user` for words a person wrote. A row stored before the declaration existed has none. */
+function declaredPresentation(message: SessionMessage): 'notice' | 'user' | undefined {
+  if (message.display_kind && message.display_kind !== 'internal_notification') {
+    return undefined
+  }
+
+  const declared = parseDisplayMetadata(message.display_metadata)?.presentation
+
+  return declared === 'notice' || declared === 'user' ? declared : undefined
+}
+
+/** A row renders as a notice by its producer's declaration alone; an undeclared (older) row by its kind,
+ *  exactly as before the declaration existed (a generic `internal_notification` stayed a user row). */
+function isNoticeRow(message: SessionMessage | undefined): boolean {
+  const declared = message && declaredPresentation(message)
+
+  return declared ? declared === 'notice' : isMachineNotice(message?.display_kind)
+}
+
+/** An undeclared user row in main's process-notice shape: rendered as main rendered it. */
+function legacyNoticeField(message: SessionMessage, content: unknown): Pick<ChatMessage, 'legacyProcessNotice'> {
+  return message.role === 'user' &&
+    declaredPresentation(message) === undefined &&
+    !isMachineNotice(message.display_kind) &&
+    LEGACY_PROCESS_NOTICE_RE.test(displayContentForMessage(message.role, content).trim())
+    ? { legacyProcessNotice: true }
+    : {}
 }
 
 // A remote backend older than this app serves display_metadata as raw JSON text,
@@ -347,8 +377,7 @@ function failedTurnRetryField(
   const sourceUser = messages.slice(0, index).findLast(candidate => candidate.role === 'user')
 
   // A notice-started turn (a delivered result) has no prompt of the user's to resend.
-  const noticePrompt =
-    sourceUser?.display_kind !== CONTENT_REFUSED_DISPLAY_KIND && isMachineNotice(sourceUser?.display_kind)
+  const noticePrompt = sourceUser?.display_kind !== CONTENT_REFUSED_DISPLAY_KIND && isNoticeRow(sourceUser)
 
   if (!sourceUser || sourceUser.display_kind === 'hidden' || noticePrompt) {
     return {}
@@ -545,7 +574,7 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
     return timelineDisplayText(message.display_metadata) ?? content
   }
 
-  if (message.display_kind === 'internal_notification') {
+  if (declaredPresentation(message) === 'notice') {
     return internalNotificationNotice(content, timelineDisplayText(message.display_metadata)).title
   }
 
@@ -556,7 +585,7 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
 // or an internal notification's result without the text addressed to the model.
 // An internal notification's result is tool output: it renders verbatim (`log`), never as Markdown.
 function asyncResultField(message: SessionMessage, content: unknown): Pick<ChatMessage, 'asyncResult' | 'asyncResultKind'> {
-  if (message.display_kind === 'internal_notification') {
+  if (declaredPresentation(message) === 'notice') {
     // The same text the title is parsed from; an empty body still marks the turn a notice started.
     return {
       asyncResult: internalNotificationNotice(displayContentForMessage(message.role, content)).body,
@@ -826,7 +855,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       timelineDisplayContent(message, displayContentForMessage(message.role, content))
     )
 
-    const displayRole = isMachineNotice(message.display_kind) ? 'system' : message.role
+    const displayRole = isNoticeRow(message) ? 'system' : message.role
 
     // Persisted user turns carry `@image:<path>` directive lines inline in
     // the text (see tui_gateway/server.py's persist-time rewrite). The
@@ -976,6 +1005,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),
       ...asyncResultField(message, content),
+      ...legacyNoticeField(message, content),
       ...scheduledReportField(message),
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),

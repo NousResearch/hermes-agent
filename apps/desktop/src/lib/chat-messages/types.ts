@@ -82,6 +82,8 @@ export type ChatMessage = {
   asyncResult?: string
   /** How the result renders: verbatim, as a process (`process`, with the terminal glyph) or not (`log`). */
   asyncResultKind?: 'log' | 'process'
+  /** A process notice stored as a plain user row before producers declared presentation. */
+  legacyProcessNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
   timestamp?: number

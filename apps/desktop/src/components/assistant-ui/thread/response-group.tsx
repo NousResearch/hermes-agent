@@ -34,9 +34,12 @@ interface GroupMessage {
 export function responseMessageRole(message: GroupMessage): string {
   const custom = message.metadata?.custom
 
-  // Only a row the gateway marked (hydrated to a system notice) is a delivery; a user row's
-  // text never makes one, whatever it starts with.
-  const background = message.role === 'system' && Boolean(custom?.asyncResult || custom?.asyncResultKind)
+  // A row its producer declared a notice (hydrated to a system row) is a delivery; a user row only when
+  // hydration flagged it as a process notice stored before that declaration existed.
+  const background =
+    message.role === 'system'
+      ? Boolean(custom?.asyncResult || custom?.asyncResultKind)
+      : message.role === 'user' && custom?.legacyProcessNotice === true
 
   return background ? 'background' : message.role
 }

@@ -1455,7 +1455,7 @@ export function useVoiceLiveConversation({
       const mayRelease = resultFlowingRef.current ? !floorRef.current.userTalking(now) : floorRef.current.free(now)
 
       if (unsaid.length > 0 && mayRelease) {
-        handOffs.handed(session.speak(delegationId, unsaid.join(' ')), unsaid.join(' '), unsaid)
+        handOffs.handOver(unsaid, content => session.speak(delegationId, content))
         ledger.mark(unsaid)
         handOffs.userSpoke = false
         resultFlowingRef.current = true

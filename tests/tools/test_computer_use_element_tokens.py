@@ -271,3 +271,12 @@ class TestForegroundElementMovedSinceCapture:
         assert backend.click(element=0, delivery_mode="foreground").ok
         capture, reread = self.reads
         assert capture["query"] == "Save" and capture["timeout_ms"] == 4000 and reread == capture
+
+    def test_unpositioned_control_keeps_the_driver_element_action(self):
+        """A row with no on-screen bounds (scrolled out) is acted on by the driver itself, never at a point: it goes
+        with the capture token and no re-read, as before (live on cua-driver 0.76.3: ax_fg path)."""
+        backend = self._backend([("Button", "Row6", (0, 0, 0, 0))])
+        backend.capture(mode="ax")
+        assert backend.click(element=0, delivery_mode="foreground").ok
+        [(_, sent)] = self._inputs(backend)
+        assert sent["element_token"] == "s1:0" and len(self.reads) == 1

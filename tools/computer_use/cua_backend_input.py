@@ -148,8 +148,13 @@ class _InputMixin:
         captured: dict[int, UIElement] = {}
         for i in indices:
             e = self._snapshot_elements.get(i)
-            if e is None or e.bounds[2] <= 0 or e.bounds[3] <= 0 or not e.element_token:
-                return stale(f"Element {i} has no verifiable position and token from the capture.")
+            if e is None:
+                return stale(f"Element {i} is not in the capture.")
+            if e.bounds[2] <= 0 or e.bounds[3] <= 0:
+                # A scrolled-out button uses the driver's object action, not a screen point.
+                if action == "click" and e.element_token and self._snapshot_tokens.get(i) == e.element_token:
+                    return None
+                return stale(f"Element {i} has no verifiable position from the capture.")
             captured[i] = e
         # The capture's own request, unchanged: same walk bound, query and timeout budget on every OS, and a
         # screenshot iff the capture took one, so the driver's pixel grounding for a later x/y click still has a
@@ -174,6 +179,9 @@ class _InputMixin:
         fresh = {e.index: e for e in _parse_elements_from_structured(rows if isinstance(rows, list) else [])}
         verified = _matching_tokens(self._snapshot_elements, fresh, sc.get("snapshot_id"))
         for i, old in captured.items():
+            if old.element_token is None and (new := fresh.get(i)) is not None and (
+                    new.role, new.label, new.bounds) == (old.role, old.label, old.bounds):
+                continue  # legacy drivers resolve the bare index against the checked read
             if i not in verified:
                 return stale(f"Element {i} ({_short(old.label)}) moved or changed since the capture.")
         self._snapshot_tokens = verified

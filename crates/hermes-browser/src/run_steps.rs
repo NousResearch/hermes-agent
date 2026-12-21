@@ -1,5 +1,7 @@
 //! Strictly validated, ordered batches of existing computer-use input actions.
 
+#![forbid(unsafe_code)]
+
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 

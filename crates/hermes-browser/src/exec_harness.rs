@@ -99,8 +99,9 @@ pub fn derive_sidecar_name(name: &str) -> HermesResult<String> {
         return Ok(name.to_owned());
     }
 
-    let digest = hex::encode(Sha256::digest(name.as_bytes()));
-    Ok(format!("h{}", &digest[..63]))
+    let mut digest = hex::encode(Sha256::digest(name.as_bytes()));
+    digest.truncate(63);
+    Ok(format!("h{digest}"))
 }
 
 /// A script opened and hashed beneath the pinned workspace root.
@@ -1320,7 +1321,7 @@ impl OutputCapture {
         }
     }
 
-    fn push(&mut self, kind: PipeKind, bytes: &[u8]) {
+    fn push(&mut self, kind: PipeKind, bytes: &[u8]) -> bool {
         let retained = self.stdout.len().saturating_add(self.stderr.len());
         let remaining = self.limit.saturating_sub(retained);
         let count = remaining.min(bytes.len());
@@ -1331,6 +1332,7 @@ impl OutputCapture {
         if count != bytes.len() {
             self.truncated = true;
         }
+        retained.saturating_add(count) < self.limit
     }
 
     fn finish(&mut self, status: Option<ExitStatus>, timed_out: bool) -> ScriptOutput {
@@ -1353,12 +1355,21 @@ where
     R: AsyncRead + Unpin,
 {
     let mut chunk = [0_u8; PIPE_CHUNK_BYTES];
+    let mut saturated = false;
+    let mut skipped = false;
     loop {
         let count = pipe.read(&mut chunk).await?;
         if count == 0 {
+            if skipped {
+                capture.lock().await.truncated = true;
+            }
             return Ok(());
         }
-        capture.lock().await.push(kind, &chunk[..count]);
+        if saturated {
+            skipped = true;
+        } else {
+            saturated = !capture.lock().await.push(kind, &chunk[..count]);
+        }
     }
 }
 
@@ -1946,6 +1957,24 @@ mod tests {
         assert_eq!(output.stderr, [] as [u8; 0]);
         assert!(output.truncated);
         assert_eq!(runner.calls(), 1);
+    }
+
+    #[test]
+    fn output_capture_push_reports_saturation_and_preserves_truncation() {
+        let mut capture = OutputCapture::new(8);
+        assert!(capture.push(PipeKind::Stdout, b"12345"));
+        assert!(!capture.truncated);
+        assert!(!capture.push(PipeKind::Stdout, b"678"));
+        assert!(!capture.truncated);
+        assert_eq!(capture.stdout, b"12345678".to_vec());
+        assert!(!capture.push(PipeKind::Stderr, b"9"));
+        assert!(capture.truncated);
+        assert_eq!(capture.stderr, Vec::<u8>::new());
+
+        let mut capture = OutputCapture::new(4);
+        assert!(!capture.push(PipeKind::Stdout, b"abcdef"));
+        assert!(capture.truncated);
+        assert_eq!(capture.stdout, b"abcd".to_vec());
     }
 
     #[test]

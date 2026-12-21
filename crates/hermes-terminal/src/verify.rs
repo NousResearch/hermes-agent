@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -308,6 +308,10 @@ pub enum VerifyError {
     /// The child environment was rejected without exposing any value.
     #[error("project command environment rejected: {0}")]
     Environment(String),
+    /// The working directory was missing, a symbolic link, not a directory, or
+    /// could not be canonicalized.
+    #[error("invalid verify working directory: {0}")]
+    WorkingDirectory(String),
     /// The child process could not be spawned.
     #[error("failed to start project command: {0}")]
     Spawn(#[source] std::io::Error),
@@ -354,10 +358,12 @@ impl fmt::Debug for VerifyError {
 /// cleanup paths fall back to `kill_on_drop` and
 /// [`tokio::process::Child::start_kill`], which target only the direct child.
 ///
-/// A process-group guard stays armed until both output readers drain and
-/// `wait_and_cleanup_group` succeeds. Dropping the guard aborts its reader tasks
-/// and, on Unix, kills any remaining group members; on non-Unix platforms
-/// grandchildren may still survive cancellation.
+/// The process-group guard stays armed until `wait_and_cleanup_group` succeeds
+/// or a timed-out child is reaped within its grace period; disarming at reaping
+/// prevents any later cleanup from signaling a recycled PID or PGID. Dropping
+/// an armed guard aborts its reader tasks and, on Unix, kills any remaining
+/// group members; on non-Unix platforms grandchildren may still survive
+/// cancellation.
 pub async fn run_verify_phase(
     recipe: &VerifyRecipe,
     cwd: &Path,
@@ -372,10 +378,11 @@ pub async fn run_verify_phase(
     let clean_environment = try_build_clean_env(&environment)
         .map_err(|error| VerifyError::Environment(bounded_message(&error.to_string())))?;
 
+    let canonical_cwd = canonical_verify_cwd(cwd)?;
     let mut command = Command::new(&recipe.program);
     command
         .args(&recipe.args)
-        .current_dir(cwd)
+        .current_dir(&canonical_cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -421,7 +428,7 @@ pub async fn run_verify_phase(
             }
             if child.id().is_some() {
                 match tokio::time::timeout(REAP_GRACE, child.wait()).await {
-                    Ok(Ok(_)) => {}
+                    Ok(Ok(_)) => process_guard.disarm(),
                     Ok(Err(error)) => {
                         tracing::debug!(%error, "failed to reap timed-out verify command");
                     }
@@ -429,6 +436,8 @@ pub async fn run_verify_phase(
                         tracing::debug!("timed-out verify command was not reaped within grace");
                     }
                 }
+            } else {
+                process_guard.disarm();
             }
             (None, false)
         }
@@ -451,8 +460,6 @@ pub async fn run_verify_phase(
 
     if wait_cleanup_succeeded {
         process_guard.disarm();
-    } else {
-        process_guard.kill_group();
     }
 
     let exit_code = exit_status
@@ -473,6 +480,29 @@ pub async fn run_verify_phase(
         truncated: stdout_truncated || stderr_truncated,
         timed_out,
         duration_ms,
+    })
+}
+
+/// Reject symbolic-link and non-directory working directories and return the
+/// canonical path used for process creation.
+fn canonical_verify_cwd(cwd: &Path) -> Result<PathBuf, VerifyError> {
+    let metadata = std::fs::symlink_metadata(cwd).map_err(|error| {
+        VerifyError::WorkingDirectory(format!("working directory is unavailable: {error}"))
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(VerifyError::WorkingDirectory(
+            "working directory must not be a symbolic link".to_owned(),
+        ));
+    }
+    if !metadata.is_dir() {
+        return Err(VerifyError::WorkingDirectory(
+            "working directory must be a directory".to_owned(),
+        ));
+    }
+    std::fs::canonicalize(cwd).map_err(|error| {
+        VerifyError::WorkingDirectory(format!(
+            "working directory cannot be canonicalized: {error}"
+        ))
     })
 }
 
@@ -571,12 +601,26 @@ impl<E: fmt::Display> ReadinessProbe for Result<bool, E> {
     }
 }
 
+/// Deterministic upper bound for one complete readiness poll.
+fn readiness_wall_clock_budget(config: &ReadinessConfig) -> Duration {
+    config
+        .request_timeout
+        .saturating_mul(config.max_attempts)
+        .saturating_add(
+            config
+                .interval
+                .saturating_mul(config.max_attempts.saturating_sub(1)),
+        )
+}
+
 /// Poll a readiness probe until it succeeds or the configured attempts are exhausted.
 ///
 /// Each invocation of `probe_fn` is bounded by [`ReadinessConfig::request_timeout`]
-/// and dropped on expiry. The helper returns immediately on the first successful
-/// [`ReadinessProbe`] outcome and never spawns a detached task, so dropping the
-/// returned future cancels the loop cleanly.
+/// and dropped on expiry. The complete poll is also bounded by
+/// `readiness_wall_clock_budget`, so probe latency and scheduling delays cannot
+/// extend it past that budget. The helper returns immediately on the first
+/// successful [`ReadinessProbe`] outcome and never spawns a detached task, so
+/// dropping the returned future cancels the loop cleanly.
 pub async fn poll_readiness_with<F, Fut, R>(
     config: &ReadinessConfig,
     mut probe_fn: F,
@@ -587,10 +631,16 @@ where
     R: ReadinessProbe,
 {
     config.validate()?;
+    let deadline = tokio::time::Instant::now() + readiness_wall_clock_budget(config);
     let mut last_error = "probe was not ready".to_owned();
 
     for attempt in 0..config.max_attempts {
-        match tokio::time::timeout(config.request_timeout, probe_fn()).await {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let request_timeout = config.request_timeout.min(remaining);
+        match tokio::time::timeout(request_timeout, probe_fn()).await {
             Ok(outcome) => {
                 if let Some(failure) = outcome.readiness_failure() {
                     last_error = bounded_message(&failure);
@@ -604,7 +654,13 @@ where
         }
 
         if attempt + 1 < config.max_attempts {
-            tokio::time::sleep(config.interval).await;
+            let sleep_for = config
+                .interval
+                .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+            if sleep_for.is_zero() {
+                break;
+            }
+            tokio::time::sleep(sleep_for).await;
         }
     }
 
@@ -757,6 +813,12 @@ fn validate_recipe_program(program: &str) -> Result<(), VerifyError> {
             "shell programs are not allowed; pass an explicit executable and argv array".to_owned(),
         ));
     }
+    if is_command_wrapper_program(program) {
+        return Err(VerifyError::InvalidRecipe(
+            "command-execution wrappers are not allowed; pass the target executable directly"
+                .to_owned(),
+        ));
+    }
     Ok(())
 }
 
@@ -769,12 +831,17 @@ const SHELL_PROGRAMS: &[&str] = &[
     "cscript",
     "csh",
     "dash",
+    "elvish",
     "fish",
     "ksh",
     "ksh93",
+    "loksh",
     "mksh",
     "nu",
     "nushell",
+    "osh",
+    "pdksh",
+    "posh",
     "powershell",
     "pwsh",
     "rbash",
@@ -787,19 +854,32 @@ const SHELL_PROGRAMS: &[&str] = &[
     "zsh",
 ];
 
-const WINDOWS_EXECUTABLE_EXTENSIONS: &[&str] = &[".exe", ".com", ".bat", ".cmd"];
+const COMMAND_WRAPPER_PROGRAMS: &[&str] = &[
+    "chrt", "ionice", "nice", "nohup", "setsid", "stdbuf", "taskset", "timeout", "xargs",
+];
+
+const WINDOWS_EXECUTABLE_EXTENSIONS: &[&str] = &[
+    ".bat", ".cmd", ".com", ".exe", ".js", ".jse", ".pif", ".ps1", ".scr", ".vbe", ".vbs", ".wsf",
+    ".wsh",
+];
 
 /// Normalize an executable path the way command lookup does on Windows and Unix.
 ///
-/// The basename is taken from either separator, trailing Windows dots are
-/// removed, ASCII case is folded, and recognized executable extensions are
-/// stripped repeatedly so `C:\Windows\System32\CMD.EXE.` still identifies `cmd`.
+/// The basename is taken from either separator, any NTFS alternate data stream
+/// suffix is removed, trailing Windows dots and recognized executable or script
+/// extensions are stripped repeatedly, and ASCII case is folded so
+/// `C:\Windows\System32\CMD.EXE.` and `cmd.exe:$DATA` both identify `cmd`.
 fn normalized_executable_name(program: &str) -> String {
     let basename = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let trimmed = basename.trim_end_matches('.');
-    let lowercase = trimmed.to_ascii_lowercase();
+    let stream_name = basename.split(':').next().unwrap_or(basename);
+    let lowercase = stream_name.to_ascii_lowercase();
     let mut executable = lowercase.as_str();
-    while let Some(stripped) = strip_windows_executable_extension(executable) {
+    loop {
+        let trimmed = executable.trim_end_matches('.');
+        let Some(stripped) = strip_windows_executable_extension(trimmed) else {
+            executable = trimmed;
+            break;
+        };
         executable = stripped;
     }
     executable.to_owned()
@@ -814,6 +894,11 @@ fn strip_windows_executable_extension(name: &str) -> Option<&str> {
 fn is_shell_program(program: &str) -> bool {
     let executable = normalized_executable_name(program);
     SHELL_PROGRAMS.contains(&executable.as_str())
+}
+
+fn is_command_wrapper_program(program: &str) -> bool {
+    let executable = normalized_executable_name(program);
+    COMMAND_WRAPPER_PROGRAMS.contains(&executable.as_str())
 }
 
 /// Fail closed on `env` invocations with any arguments. Callers must invoke
@@ -1245,6 +1330,68 @@ mod tests {
     }
 
     #[test]
+    fn recipe_validation_rejects_command_wrappers_and_additional_shells() {
+        for program in [
+            "timeout",
+            "/usr/bin/timeout",
+            "nice",
+            "ionice",
+            "nohup",
+            "setsid",
+            "stdbuf",
+            "chrt",
+            "taskset",
+            "xargs",
+            "elvish",
+            "/bin/pdksh",
+            "loksh",
+            "posh",
+            "osh",
+        ] {
+            assert!(
+                VerifyRecipe::new(
+                    VerifyPhase::Test,
+                    "wrapper-probe",
+                    program,
+                    Vec::new(),
+                    Duration::from_secs(1),
+                )
+                .is_err(),
+                "accepted denied program {program:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn executable_normalization_rejects_windows_aliases_and_streams() {
+        for (program, expected) in [
+            ("cmd.exe:$DATA", "cmd"),
+            ("powershell.exe::$DATA", "powershell"),
+            ("cmd..exe", "cmd"),
+            ("bash.ps1", "bash"),
+            ("wscript.vbs", "wscript"),
+            ("C:\\Windows\\System32\\cmd.exe.", "cmd"),
+        ] {
+            assert_eq!(
+                normalized_executable_name(program),
+                expected,
+                "unexpected normalization for {program:?}"
+            );
+            assert!(
+                VerifyRecipe::new(
+                    VerifyPhase::Test,
+                    "shell-alias-probe",
+                    program,
+                    Vec::new(),
+                    Duration::from_secs(1),
+                )
+                .is_err(),
+                "accepted normalized shell alias {program:?}"
+            );
+        }
+    }
+
+    #[test]
     fn recipe_validation_rejects_control_characters_in_arguments() {
         for argument in [
             "before\0after",
@@ -1555,6 +1702,39 @@ mod tests {
         assert_eq!(attempts.get(), 3);
     }
 
+    #[tokio::test]
+    async fn readiness_polling_enforces_the_wall_clock_budget() {
+        let config = ReadinessConfig::new(2, MIN_READINESS_INTERVAL, MIN_READINESS_REQUEST_TIMEOUT)
+            .expect("valid readiness config");
+        let budget = readiness_wall_clock_budget(&config);
+        assert_eq!(
+            budget,
+            MIN_READINESS_REQUEST_TIMEOUT
+                .saturating_mul(2)
+                .saturating_add(MIN_READINESS_INTERVAL)
+        );
+        let started = std::time::Instant::now();
+
+        let result = tokio::time::timeout(
+            budget.saturating_add(Duration::from_millis(500)),
+            poll_readiness_with(&config, || async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                false
+            }),
+        )
+        .await;
+
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(result, Ok(Err(VerifyError::Readiness(_)))),
+            "readiness polling must fail closed within its budget"
+        );
+        assert!(
+            elapsed <= budget.saturating_add(Duration::from_millis(500)),
+            "readiness polling exceeded its wall-clock budget: {elapsed:?}"
+        );
+    }
+
     #[test]
     fn compose_ps_parses_ndjson_and_json_array() {
         let ndjson = concat!(
@@ -1714,5 +1894,33 @@ mod tests {
         .expect("timeout should still return a result");
         assert!(result.timed_out);
         assert_eq!(result.exit_code, -1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verify_phase_rejects_symlinked_and_non_directory_working_directories() {
+        let directory = tempdir().expect("temp directory");
+        let target = directory.path().join("target");
+        std::fs::create_dir(&target).expect("create target directory");
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("create directory symlink");
+        let file = directory.path().join("file");
+        std::fs::write(&file, b"not a directory").expect("create regular file");
+        let recipe = VerifyRecipe::new(
+            VerifyPhase::Test,
+            "cwd-probe",
+            "env",
+            Vec::new(),
+            Duration::from_secs(5),
+        )
+        .expect("valid cwd recipe");
+
+        for cwd in [&link, &file] {
+            let result = run_verify_phase(&recipe, cwd, &[]).await;
+            assert!(
+                matches!(result, Err(VerifyError::WorkingDirectory(_))),
+                "unsafe working directory {cwd:?} must be rejected before spawn"
+            );
+        }
     }
 }

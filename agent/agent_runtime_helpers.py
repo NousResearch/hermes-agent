@@ -712,15 +712,11 @@ def _build_anthropic_client_from_runtime(agent, rt: dict[str, Any]) -> None:
 
 def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
     """Rebuild the primary client from a ``_primary_runtime`` snapshot (MoA facade / native Anthropic / OpenAI wire)."""
+    old_client = getattr(agent, "client", None)
     if (agent.provider or "").strip().lower() == "moa":
-        # MoA has empty client_kwargs; rebuild via the shared facade factory so the
-        # reference_callback relay survives recovery.
         from agent.moa_loop import build_moa_facade
         agent.client = build_moa_facade(agent, agent.model)
-        # MoA is a virtual chat-completions provider. It never has real OpenAI client kwargs; restoring it
-        # after a fallback must recreate the facade, not call OpenAI() with an empty api_key. Use the shared
-        # factory so the restored facade keeps the reference_callback relay wired at init — a bare
-        # MoAClient() would silently stop emitting moa.reference/moa.aggregating display events (#53802).
+        # MoA is virtual (empty client_kwargs): recreate via build_moa_facade so the reference_callback relay survives (#53802).
         agent._anthropic_client = None
     elif agent.provider == "bedrock" and agent.api_mode in ("anthropic_messages", "bedrock_converse"):
         from agent.bedrock_adapter import bind_bedrock_runtime
@@ -729,6 +725,8 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
         _build_anthropic_client_from_runtime(agent, rt)
     else:
         agent.client = agent._create_openai_client(dict(rt["client_kwargs"]), reason=reason, shared=True)
+    from agent.turn_usage import retire_moa_facade
+    retire_moa_facade(agent, old_client, getattr(agent, "client", None))
 
 
 def try_recover_primary_transport(
@@ -1684,7 +1682,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
         # MoA speaks only chat.completions via the MoAClient facade; the aggregator's real transport
         # is applied inside the fan-out. The binder pins api_mode so the loop never dispatches
         # client.responses.create against the facade (same pins as agent_init / fallback).
-        bind_moa_runtime(agent, agent.model, api_key)
+        bind_moa_runtime(agent, agent.model, api_key, retire_previous=False)
         return
     if new_provider == "bedrock" and api_mode in ("anthropic_messages", "bedrock_converse"):
         # Non-Mantle Bedrock wires authenticate through boto3, never through the generic
@@ -1729,11 +1727,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
             apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers,
             load_config_readonly,
         )
-        # Read live config, not agent._custom_providers, so mid-session ssl_ca_cert / ssl_verify
-        # edits are honored.
-        # Read custom_providers from live config (not the init-time snapshot on ``agent._custom_providers``)
-        # so ssl_ca_cert / ssl_verify edits are honored when switching mid-session, matching the
-        # context-length reload below (#15779).
+        # Read custom_providers from live config so mid-session ssl_ca_cert / ssl_verify edits are honored (#15779).
         apply_custom_provider_tls_to_client_kwargs(
             agent._client_kwargs, str(effective_base or ""),
             get_compatible_custom_providers(load_config_readonly()),
@@ -1939,6 +1933,9 @@ def switch_model(
     )
     if hasattr(agent, "context_compressor") and agent.context_compressor:
         _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot)
+    # Switch is now committed (past all rollback points): retire any outgoing MoA facade once.
+    from agent.turn_usage import retire_moa_facade
+    retire_moa_facade(agent, snapshot.get("client"), getattr(agent, "client", None), model=old_model)
     # Re-read the per-model reasoning_effort override so it applies immediately (per-model > global;
     # YAML False = disabled).
     try:

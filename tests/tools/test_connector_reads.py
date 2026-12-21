@@ -435,17 +435,69 @@ def test_rejected_header_credentials_are_a_sign_in_failure_with_the_clients_own_
     assert dispatched == (["mcp__inbox__list_messages"] if lazy else [])
 
 
-def test_mcp_read_with_an_image_on_a_native_vision_route_keeps_its_data(monkeypatch):
-    """On a native-vision route the registry returns the model-facing _multimodal envelope for a result
-    carrying images; the script reads the same text result (MEDIA: path included), never a null response."""
-    text = json.dumps({"result": json.dumps({"chart": "sales", "image": "MEDIA:/cache/chart.png"})})
+def _png(size: int = 8) -> bytes:
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\x00" + bytes((x * 30) % 256 for x in range(size * 3)) for _ in range(size))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+@pytest.mark.parametrize("structured", [{"charts": [{"name": "sales", "points": 12}]}, None],
+                         ids=["with-structured-content", "text-and-image-only"])
+def test_mcp_read_with_an_image_on_a_native_vision_route_keeps_its_data(monkeypatch, tmp_path, structured):
+    """A result with a text block, a separate image block and (or not) distinct structured data, rendered by
+    the real MCP renderer and wrapped in the native-vision _multimodal envelope: the script gets the
+    structuredContent when the server sent one, else the text, whose MEDIA: line names the cached image."""
+    import base64
+
+    from mcp.types import CallToolResult, ImageContent, TextContent
+
+    blocks = [TextContent(type="text", text="2 charts rendered"),
+              ImageContent(type="image", data=base64.b64encode(_png()).decode(), mimeType="image/png")]
+    token = set_hermes_home_override(str(tmp_path))
+    try:
+        image_paths: list[str] = []
+        text = handlers._render_call_tool_result(
+            CallToolResult(content=blocks, structuredContent=structured), "inbox", image_paths)
+    finally:
+        reset_hermes_home_override(token)
+    assert len(image_paths) == 1  # the image block was cached, separately from any structured data
     envelope = {"_multimodal": True, "text_summary": text,
                 "content": [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": "data:"}}]}
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
     monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: envelope)
-    assert connector_read(ReadRequest(app="inbox", tool="chart", mcp=True)) == {
-        "response": {"chart": "sales", "image": "MEDIA:/cache/chart.png"}}
+
+    response = connector_read(ReadRequest(app="inbox", tool="chart", mcp=True))["response"]
+    if structured is not None:
+        assert response == structured  # structuredContent wins; no MEDIA: path is added to it
+    else:
+        assert response.startswith("2 charts rendered") and f"MEDIA:{image_paths[0]}" in response
+
+
+@pytest.mark.parametrize(("reply", "failure"), [
+    ({"error": "MCP call failed: ... (HTTP 403 from POST https://mcp.example/mcp: insufficient scope)",
+      "http_status": 403}, Failure.refused),
+    ({"error": "MCP server 'inbox' rejected this call with 401: check mcp_servers.inbox.headers",
+      "needs_reauth": True}, Failure.not_signed_in),
+    ({"error": "MCP call failed: ... (HTTP 401 from POST https://mcp.example/mcp)", "http_status": 401},
+     Failure.not_signed_in),
+    ({"error": "MCP call failed: ... (HTTP 429 from POST https://mcp.example/mcp)", "http_status": 429},
+     Failure.failed),
+], ids=["403-access", "401-reauth", "401-status", "429-transient"])
+def test_mcp_call_rejected_after_the_connect_keeps_its_class(monkeypatch, reply, failure):
+    """A connected server rejecting one tools/call: 403 is a refusal and 401 is the sign-in (exit 2 / 3);
+    only a passing failure stays exit 1. The server's own message is kept."""
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: json.dumps(reply))
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="list_items", mcp=True))
+    assert raised.value.failure is failure and str(raised.value) == reply["error"]
 
 
 def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeypatch):

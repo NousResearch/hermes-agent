@@ -1,6 +1,6 @@
 # Hermes upstream parity matrix
 
-**Baseline:** `NousResearch/hermes-agent@7911d1967194` (`7911d1967194b2fa9bfb659c8576000d875231b2`); the `d1cde52d3c10..7911d1967194` Electron desktop (`apps/desktop/`), upstream Python-repo `AGENTS.md`, and Python test-harness edits are outside the pure-Rust scope.
+**Baseline:** `NousResearch/hermes-agent@997291122501` (`997291122501b5e6040065ddfd8f00417b9abc46`); the `d1cde52d3c10..7911d1967194` Electron desktop (`apps/desktop/`), upstream Python-repo `AGENTS.md`, and Python test-harness edits are outside the pure-Rust scope, and the `7911d1967194..997291122501` Python replay-cleanup store-read `UNKNOWN` projection and composite `call_id` wire-reconciliation changes are tracked as an explicit Rust replay parity follow-up.
 
 The table below tracks subsystems, not upstream items; item-level coverage is in the inventory section at the end of this file. It is a bootstrap inventory, not a claim of complete behavioral equivalence. `verified` means the implementation and in-tree regression coverage are backed by the recorded gate run described under **Recorded Rust evidence**; `ported` means the implementation or shared assets exist without a specific passing record cited for that row; `diverged` marks an intentional contract difference; `todo` marks remaining work.
 

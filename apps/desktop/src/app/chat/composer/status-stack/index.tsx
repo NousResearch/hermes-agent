@@ -259,6 +259,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       key: 'session-control',
       node: (
         <SessionControlSections
+          displaySessionId={displaySessionId}
           entry={controlEntry}
           onSubmit={onSubmit}
           sessionBusy={busy}

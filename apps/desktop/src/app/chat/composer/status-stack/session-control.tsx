@@ -11,6 +11,9 @@ import { SessionControlHeartbeatSection } from './session-control-heartbeat'
 import { SessionControlLoopSection } from './session-control-loop'
 
 export interface SessionControlSectionsProps {
+  /** Shown session id; preserves local card state across preview-to-bound
+   *  for the same session while resetting it when switching sessions. */
+  displaySessionId: string | null
   entry: SessionControlEntry
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   /** A turn is running: a goal is never stale while it is being worked. */
@@ -20,6 +23,7 @@ export interface SessionControlSectionsProps {
 }
 
 export const SessionControlSections = memo(function SessionControlSections({
+  displaySessionId,
   entry,
   onSubmit,
   sessionBusy = false,
@@ -88,7 +92,7 @@ export const SessionControlSections = memo(function SessionControlSections({
         <SessionControlGoalSection
           disabled={!sessionId || Boolean(entry.pendingAction)}
           goal={snapshot.goal}
-          key={sessionId}
+          key={displaySessionId}
           onFeedback={handleFeedback}
           onSubmit={onSubmit}
           // A snapshot that is still hydrating or failed to refresh may not be the goal the backend

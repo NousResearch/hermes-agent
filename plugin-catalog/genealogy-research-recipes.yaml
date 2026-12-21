@@ -1,7 +1,7 @@
 name: genealogy-research-recipes
 title: Kinprove Genealogy Research Recipes
 repo: https://github.com/Kinprove/genealogy-research-recipes
-sha: d42f91a8b4cae3a2b126f37976e0749a1f3c1c08
+sha: bfe063c61fa8b7b0170e956a63b06645a8c342c4
 description: >-
   Fact-checked genealogy instructions for DNA evidence, record searches and proof
   judgment. Native read-only skill bundle with recipe sources and an offline
@@ -13,7 +13,7 @@ tier: community
 category: general
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/Kinprove/genealogy-research-recipes#readme
-version: "4.4.0"
+version: "4.5.0"
 readme: true
 platforms: []
 capabilities:

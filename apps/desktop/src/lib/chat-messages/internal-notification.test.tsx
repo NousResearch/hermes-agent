@@ -240,6 +240,37 @@ describe('internal_notification rows', () => {
     }
   })
 
+  it("keeps the final subagent's transcript path visible once the footer is hidden", () => {
+    // agent/completion_notices/rendering.py batch shape: each child ends with its transcript line.
+    const batch =
+      '[ASYNC DELEGATION BATCH COMPLETE — d_i4]\nA background fan-out unit finished.\n\n' +
+      '--- ✓ TASK 1/2: check A  (status=completed) ---\nSUMMARY_0\n' +
+      'Full live transcript (complete tool/assistant trace): /example/trace0.jsonl\n\n' +
+      '--- ✓ TASK 2/2: check B  (status=completed) ---\nSUMMARY_1\n' +
+      `Full live transcript (complete tool/assistant trace): /example/trace1.jsonl\n\n${FOOTER}`
+
+    const rows = toChatMessages([
+      { role: 'user', content: batch, display_kind: 'async_delegation_complete', display_metadata: {} },
+      { role: 'user', content: batch, ...NOTICE }
+    ])
+
+    for (const row of rows) {
+      expect(row.asyncResult).toBe(
+        'SUMMARY_0\n\nSUMMARY_1\nFull live transcript (complete tool/assistant trace): /example/trace1.jsonl'
+      )
+    }
+  })
+
+  it('keeps the first line of a body it cannot place when a stored title replaces it', () => {
+    for (const content of ['UNKNOWN_FIRST_LINE\nUNKNOWN_SECOND_LINE', '[ASYNC DELEGATION COMPLETE — example]\nBODY']) {
+      const [row] = toChatMessages([
+        { role: 'user', content, ...NOTICE, display_metadata: { presentation: 'notice', display_text: 'STORED_TITLE' } }
+      ])
+
+      expect([chatMessageText(row), row.asyncResult]).toEqual(['STORED_TITLE', content])
+    }
+  })
+
   it('renders every word of a notice whose body the parser does not recognise', () => {
     const text =
       '[ASYNC DELEGATION COMPLETE — example]\nPlease explain the line above. Include the ticket reference TICKET_324.'

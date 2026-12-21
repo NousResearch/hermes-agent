@@ -27,6 +27,8 @@ const DELEGATION_ENVELOPE = '[ASYNC DELEGATION'
 // cron/scheduler_delivery.py::bot_chat_message: a one-line bracket addressed to the model.
 const CRON_BRIEF_RE = /^\[Cronjob "(.+)" output — [^\]\n]*\]$/
 
+const TRANSCRIPT_LINE_RE = /\nFull live transcript \(complete tool\/assistant trace\): [^\n]*\n*$/
+
 export interface InternalNotice {
   title: string
   body: string
@@ -72,11 +74,13 @@ export function asyncResultBody(raw: string): string | undefined {
 
   return (
     bodies
-      .map(body => {
+      .map((body, index) => {
         const output = body.startsWith('Cron job ') ? body.match(/^--- JOB OUTPUT ---\r?\n/m) : null
         const result = output ? body.slice(output.index! + output[0].length) : body
 
-        return result.replace(/\nFull live transcript \(complete tool\/assistant trace\): [^\n]*\n*$/, '').trim()
+        // A child's transcript line between two task results is plumbing, as on main; the final child's
+        // path stays visible (main showed it, the footer still followed it): it is the user's way into the trace.
+        return (index < bodies.length - 1 ? result.replace(TRANSCRIPT_LINE_RE, '') : result).trim()
       })
       .filter(Boolean)
       .join('\n\n') || undefined
@@ -125,7 +129,8 @@ function processNotice(text: string): InternalNotice {
   return { title: `${batch[1]} background process results`, body: blocks.join('\n\n').trim() }
 }
 
-function noticeOf(text: string): InternalNotice {
+/** The notice of a producer shape this file knows, or null for a body it cannot place. */
+function noticeOf(text: string): InternalNotice | null {
   if (text.startsWith(WRAPPERS.hookWakePrefix) && HOOK_END_RE.test(text)) {
     // The opening frame (the first line) addresses the model; the hook's own output follows it.
     return { title: WRAPPERS.hookWakeTitle, body: headAndBody(text.replace(HOOK_END_RE, '')).body }
@@ -135,7 +140,7 @@ function noticeOf(text: string): InternalNotice {
     const body = asyncResultBody(text)
 
     // A shape the parser does not know renders whole: words it cannot place are never dropped.
-    return body === undefined ? headAndBody(text) : { title: headAndBody(text).title.replace(/^\[|\]$/g, ''), body }
+    return body === undefined ? null : { title: headAndBody(text).title.replace(/^\[|\]$/g, ''), body }
   }
 
   if (text.startsWith(PROCESS_ENVELOPE)) {
@@ -148,14 +153,22 @@ function noticeOf(text: string): InternalNotice {
     return kanban
   }
 
-  const notice = headAndBody(text)
-  const cron = notice.title.match(CRON_BRIEF_RE)
+  const cron = headAndBody(text).title.match(CRON_BRIEF_RE)
 
-  return cron ? { ...notice, title: `Cronjob "${cron[1]}" output` } : notice
+  return cron ? { ...headAndBody(text), title: `Cronjob "${cron[1]}" output` } : null
 }
 
 export function internalNotificationNotice(content: string, displayText?: string): InternalNotice {
-  const notice = noticeOf(withoutProvenanceFooter(content))
+  const text = withoutProvenanceFooter(content)
+  const notice = noticeOf(text)
 
-  return displayText ? { ...notice, title: displayText } : notice
+  if (notice) {
+    return displayText ? { ...notice, title: displayText } : notice
+  }
+
+  // A body no producer shape matches: its first line is the title unless a stored title replaces it,
+  // and then that line is content and stays in the body.
+  const unfamiliar = headAndBody(text)
+
+  return displayText && displayText !== unfamiliar.title ? { title: displayText, body: text } : unfamiliar
 }

@@ -272,7 +272,7 @@ _UNCERTAIN_REPAIR_NOTE = "Reconnecting does not show whether the earlier attempt
 _QUOTABLE_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 
-def _text(value: Any) -> Optional[str]:
+def _opt_str(value: Any) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
@@ -289,14 +289,14 @@ def uncertain_outcome(error: Mapping[str, Any], *, surface: str = LINK, final: b
     code = str(error.get("code") or "")
     failed = f" ({code})" if _QUOTABLE_CODE.fullmatch(code) else ""
     message = (FINAL_SEND_UNCERTAIN_MESSAGE if final else EARLIER_SEND_UNCERTAIN_MESSAGE).format(failed=failed)
-    connector = _text(error.get("connector"))
+    connector = _opt_str(error.get("connector"))
     if code in _HINTS:
-        connect_url = _text(error.get("connect_url"))
+        connect_url = _opt_str(error.get("connect_url"))
         payload = render_connection_required(
             connector=connector, message=message, connect_url=connect_url, surface=surface, code=code,
             hint=_UNCERTAIN_LINK_HINTS[code] if connect_url else None)
         payload["code"] = REPLAY_STOPPED_CODE
-        if connection_id := _text(error.get("connection_id")):
+        if connection_id := _opt_str(error.get("connection_id")):
             payload["connection_id"] = connection_id
     else:
         payload = {"code": REPLAY_STOPPED_CODE, "message": message}

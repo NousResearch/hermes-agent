@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
-from tools.connectors.gateway.errors import render_connection_required, uncertain_outcome
+from tools.connectors.gateway.errors import _opt_str, render_connection_required, uncertain_outcome
 from tools.connectors.gateway.names import parse_connector_name
 from tools.connectors.turn import connection_surface
 
@@ -277,9 +277,3 @@ def _as_sequence(value: Any) -> Sequence[Any]:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return value
     return ()
-
-
-def _opt_str(value: Any) -> Optional[str]:
-    if isinstance(value, str) and value:
-        return value
-    return None

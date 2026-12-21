@@ -8,6 +8,7 @@ import logging
 import os
 import posixpath
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -163,9 +164,16 @@ def _external_skill_md_bytes(skill_dir):
     Only SKILL.md (patch/edit) is written through such a link; supporting-file writes reject
     links that leave the skill, so no other linked asset is read, snapshotted or restored."""
     link = Path(skill_dir, "SKILL.md")
-    real = Path(os.path.realpath(link))
-    if link.is_symlink() and real.is_file() and not real.is_relative_to(Path(os.path.realpath(skill_dir))):
-        return real, real.read_bytes()
+    try:
+        mode = link.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(mode):
+        real = link.resolve(strict=True)
+        if not real.is_relative_to(Path(skill_dir).resolve(strict=True)):
+            if not stat.S_ISREG(real.stat().st_mode):
+                raise OSError(f"expected a regular file at {real}")
+            return real, real.read_bytes()
     return None
 
 

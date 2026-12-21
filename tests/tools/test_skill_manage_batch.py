@@ -220,6 +220,30 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertIsNone(snapshots)
         self.assertIn("Could not snapshot", error)
 
+    def test_snapshot_refuses_unreadable_external_marker(self):
+        from pathlib import Path
+        from tools.skill_manager_batch import _snapshot_skills
+
+        root = Path(self.home) / "skills" / "alpha"
+        root.mkdir()
+        outside = Path(self.home) / "outside.md"
+        outside.write_text(SK.format(n="alpha"))
+        try:
+            (root / "SKILL.md").symlink_to(outside)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        original = os.stat
+
+        def denied(path, *args, **kwargs):
+            if path == outside:
+                raise OSError("cannot inspect external marker")
+            return original(path, *args, **kwargs)
+
+        with patch.object(os, "stat", denied):
+            snapshots, error = _snapshot_skills(["alpha"], Path(self.home) / "backup", lambda _: {"path": root})
+        self.assertIsNone(snapshots)
+        self.assertIn("Could not snapshot", error)
+
     def test_create_plus_files_atomic(self):
         r = self._call("probe", [
             {"action": "create", "content": SK.format(n="probe")},

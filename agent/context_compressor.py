@@ -824,7 +824,7 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
         if remaining <= 0:
             break
-        text = user_row_content(msg, content, quoted_lines=quoted).strip()
+        text = user_row_content(msg, content, quoted_lines=quoted, budget=min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining)).strip()
         if len(text) > remaining and remaining <= ELISION_MARKER_MAX_LEN:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
         text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))

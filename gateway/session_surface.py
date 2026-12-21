@@ -16,9 +16,9 @@ from contextvars import ContextVar
 from gateway.session_client import client_problem, normalized_client
 from persistence.authority.vocabulary import REPLY_SURFACES
 from persistence.core.errors import AuthorityRefusal
+from session_rules.turns import VOICE_CONTEXT_LIMIT as _VOICE_CONTEXT_LIMIT
 
 SURFACES = REPLY_SURFACES | {'hud', 'voice-live'}
-_VOICE_CONTEXT_LIMIT = 6000
 _SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside')
 _surface_turn = ContextVar('surface_turn', default=None)
 

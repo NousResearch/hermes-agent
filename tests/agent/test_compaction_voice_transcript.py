@@ -108,6 +108,14 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
     assert note.index("User: aisle seat") < note.index("User: near the beach")
     session["inflight_turn"] = {"user": "book it", "streaming": True, "display_metadata": merged}
     assert _KEY not in server._inflight_snapshot(session)["display_metadata"]
+    # Rolling windows overlap: the merge keeps each spoken line once, then the newest 6,000-char tail.
+    from session_rules.turns import merged_batch_display_metadata
+    line = [f"User: line {i:02d} " + "x" * 130 for i in range(36)]
+    merged = merged_batch_display_metadata([{_KEY: "\n".join(line[:30])}, {_KEY: "\n".join(line[6:])}])[_KEY]
+    assert merged == "\n".join(line)[-6000:].strip()
+    assert "User: line 35" in _build_verbatim_user_section([{"role": "user", "content": "go", "display_metadata": {_KEY: merged}}])
+    full = merged_batch_display_metadata([{_KEY: "a" * 6000}, {_KEY: "b" * 6000}])[_KEY]
+    assert len(full) <= 6000 and full.endswith("b")
     assert "User: aisle seat" in server._hud_surface_note(session, queued[0]["_queued_display_metadata"][_KEY])
     session["client_surface"], session["voice_live_context"] = "voice-live", "User: stale words"
     assert server._hud_surface_note(session, None) == ""  # an internal turn inherits nothing

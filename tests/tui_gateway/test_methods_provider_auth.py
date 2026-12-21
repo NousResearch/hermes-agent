@@ -57,7 +57,7 @@ def test_provider_auth_refresh_handler_returns_health():
         resp = handler("req-1", {"provider": "anthropic"})
 
     assert resp["result"]["health"]["status"] == "healthy"
-    restore.assert_called_once_with("anthropic", newly_minted=False)
+    restore.assert_called_once_with("anthropic")
 
 
 def test_provider_auth_rpc_error_paths():

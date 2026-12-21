@@ -212,7 +212,7 @@ def _(rid, params: dict) -> dict:
     if not provider:
         return _err(rid, 4002, "provider is required")
     try:
-        health = report_provider_auth_restored(provider, newly_minted=False)
+        health = report_provider_auth_restored(provider)
         return _ok(rid, {"health": health.to_payload()})
     except Exception as exc:
         logger.warning("provider.auth.refresh failed for %s", provider, exc_info=True)

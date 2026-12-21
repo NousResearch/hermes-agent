@@ -1,14 +1,14 @@
 name: vibe-cli
 repo: https://github.com/KlementXV/hermes-vibe-cli
-sha: 25edb4a9426fd1a909e061922eee6b8f830d1e86
+sha: adc9a653f6b7e8da03351c06b1b90762cc097864
 title: Mistral Vibe (CLI)
-description: "Model provider that runs the locally installed Mistral Vibe 3.2.1 CLI for one model call per request: a warm vibe-app-server per profile streams the reasoning and the answer, and Hermes owns the agent loop, tools and approvals (Vibe's own tools are blocked, fail closed). Linux. Disclosure — unofficial, not affiliated with Mistral. Requires a separately installed Mistral Vibe 3.2.1 (vibe and vibe-app-server); the plugin patches neither Vibe nor Hermes and ships no binaries. Reads one secret, MISTRAL_VIBE_API_KEY, through get_secret and passes it only to the Vibe process (as MISTRAL_API_KEY in its environment); it reads no credential files. Vibe sends the conversation, the declared tool schemas and tool results to the Mistral API (api.mistral.ai, or api.eu.mistral.ai with MISTRAL_VIBE_API_BASE). When enabled per profile, vibe-app-server processes stay running in the background (at most 3 by default across profiles, stopped after 10 minutes idle). Writes only under <profile>/vibe-cli/ (Vibe homes, per-request run folders and session logs deleted after each request) and lock files under $HERMES_HOME/vibe-cli/. Vibe subscription coverage of this use is not guaranteed and may bill as pay-as-you-go."
+description: "Model provider that runs the locally installed Mistral Vibe CLI for one model call per request: a warm vibe-app-server per profile streams the reasoning and the answer, and Hermes owns the agent loop, tools and approvals (Vibe's own tools are blocked, fail closed). Linux. Disclosure — unofficial, not affiliated with Mistral. Requires a separately installed Mistral Vibe, 3.2.1 or a later 3.x (vibe and vibe-app-server); the plugin patches neither Vibe nor Hermes and ships no binaries. Reads one secret, MISTRAL_VIBE_API_KEY, through get_secret and passes it to the Vibe process (as MISTRAL_API_KEY in its environment) and, for /usage, to the Mistral API; it reads no credential files. Vibe sends the conversation, the declared tool schemas and tool results to the Mistral API (api.mistral.ai, or api.eu.mistral.ai with MISTRAL_VIBE_API_BASE). The plugin itself makes one kind of network call: for /usage, two GET requests to that same API to read the plan usage. When enabled per profile, vibe-app-server processes stay running in the background (at most 3 by default across profiles, stopped after 10 minutes idle). Writes only under <profile>/vibe-cli/ (Vibe homes, per-request run folders and session logs deleted after each request) and lock files under $HERMES_HOME/vibe-cli/. Vibe subscription coverage of this use is not guaranteed and may bill as pay-as-you-go. /usage sends your configured Vibe key to the Mistral billing API to read the organization’s budget and subscription, not just this profile’s usage. The default is api.mistral.ai; a configured HTTPS mistral.ai subdomain can be used instead."
 maintainer: KlementXV
 tier: community
 category: models
 requires_hermes: ">=0.23.6"
 docs_url: https://github.com/KlementXV/hermes-vibe-cli#readme
-version: "0.5.2"
+version: "0.5.3"
 platforms: [linux]
 capabilities:
   provides_tools: []

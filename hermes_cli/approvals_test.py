@@ -14,6 +14,7 @@ the hardline scan could not read to the end: only a human may approve that), 6. 
 
 from __future__ import annotations
 
+import importlib
 import json
 
 EXIT_ALLOW = 0
@@ -179,12 +180,62 @@ def _render_text(verdict: dict) -> None:
         print(f"  - {v}")
 
 
+_TOOL_VERDICT_EXIT = {"allow": EXIT_ALLOW, "ask": EXIT_ASK, "deny": EXIT_DENY}
+
+
+def _coerced_like_runtime(tool_name: str, call_args: dict) -> dict:
+    """The runtime judges schema-coerced arguments (``tools.calls``), so the preview must too: a
+    JSON-encoded array string becomes a list before any ``approvals.tools`` rule sees it."""
+    from tools.arg_coercion import coerce_tool_args
+    from tools.registry import registry
+
+    if registry.get_schema(tool_name) is None:
+        importlib.import_module("tools.schemas")  # loads built-in and plugin tools, as the agent does
+    return coerce_tool_args(tool_name, call_args)
+
+
+def _tool_test_command(args) -> int:
+    """``hermes approvals test --tool NAME [--args JSON]``: preview the ``approvals.tools`` decision."""
+    from approval.tool_policy import explain_tool_call
+
+    try:
+        raw_args = getattr(args, "tool_args", None)
+        call_args = {} if raw_args is None else json.loads(raw_args)
+    except json.JSONDecodeError as exc:
+        print(f"--args must be a JSON object: {exc}")
+        return EXIT_USAGE
+    if not isinstance(call_args, dict):
+        print("--args must be a JSON object, e.g. '{\"target\": \"telegram:123\"}'")
+        return EXIT_USAGE
+    verdict = explain_tool_call(args.tool, _coerced_like_runtime(args.tool, call_args))
+    if getattr(args, "json", False):
+        print(json.dumps(verdict, indent=2))
+    else:
+        print(f"tool    : {verdict['invocation']}")
+        print(f"verdict : {verdict['verdict']}  (exit {_TOOL_VERDICT_EXIT[verdict['verdict']]})")
+        if verdict["deciding_rules"]:
+            print(f"rule    : {', '.join(verdict['deciding_rules'])}")
+        print(f"detail  : {verdict['detail']}")
+        print("matching approvals.tools rules (strictest wins: deny, then ask, then allow):")
+        for row in verdict["matched"] or [{"rule": "(none)", "verb": "-"}]:
+            print(f"  - {row['rule']}: {row['verb']}")
+    return _TOOL_VERDICT_EXIT[verdict["verdict"]]
+
+
 def approvals_test_command(args) -> int:
     """Handle ``hermes approvals test <command...>``. Returns the exit code."""
     words = list(getattr(args, "command_words", None) or [])
     # argparse REMAINDER keeps a leading "--" separator; it is not part of the command.
     if words and words[0] == "--":
         words = words[1:]
+    if getattr(args, "tool", None):
+        if words:
+            print("usage: pass either --tool NAME [--args JSON] or a command, not both")
+            return EXIT_USAGE
+        return _tool_test_command(args)
+    if getattr(args, "tool_args", None) is not None:
+        print("usage: --args needs --tool NAME (hermes approvals test --tool NAME --args JSON)")
+        return EXIT_USAGE
     if not words:
         print("usage: hermes approvals test [--env-type TYPE] [--json] -- <command...>")
         return EXIT_USAGE

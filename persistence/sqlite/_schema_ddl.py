@@ -294,6 +294,13 @@ CREATE TABLE IF NOT EXISTS messages (
     tool_call_uid TEXT
 );
 
+CREATE TABLE IF NOT EXISTS tool_attempts (
+    request_row INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    call_uid TEXT NOT NULL,
+    attempt_uid TEXT NOT NULL,
+    PRIMARY KEY (request_row, call_uid, attempt_uid)
+);
+
 CREATE TABLE IF NOT EXISTS session_model_usage (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     model TEXT NOT NULL,
@@ -335,6 +342,9 @@ CREATE TABLE IF NOT EXISTS session_admissions (
     outcome TEXT,
     owner_epoch INTEGER,
     generation INTEGER,
+    -- The transcript high-water mark the claim snapshotted: ``messages.id`` at the instant the turn
+    -- became ``started``, so every row this turn writes is above it (``branch``'s active-turn boundary).
+    transcript_mark INTEGER,
     UNIQUE (principal_id, target_session_id, request_id),
     CHECK (status != 'started' OR (owner_epoch IS NOT NULL AND generation IS NOT NULL))
 );
@@ -556,6 +566,9 @@ def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
     """Create the state_meta indexes that read ``value``; both writable schema paths call this after _reconcile_columns."""
     for sql in (LOCAL_LINEAGE_INDEX_SQL, LOCAL_POLICY_TARGET_INDEX_SQL, LOCAL_RECEIPT_TARGET_INDEX_SQL):
         cursor.execute(sql)
+    # Existing history is indexed on the post-readiness housekeeping tick, never at launch.
+    from persistence.sqlite.conversation._store.uid_projection import create_uid_index_if_empty
+    create_uid_index_if_empty(cursor)
 
 _LIST_REVISION_NOW = f"(SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSIONS_LIST_REVISION_KEY}')"
 
@@ -694,8 +707,9 @@ WHEN new.role IS NOT old.role
   OR new.tool_call_id IS NOT old.tool_call_id
   OR new.tool_calls IS NOT old.tool_calls
   OR new.tool_name IS NOT old.tool_name
-  OR new.display_kind IS NOT old.display_kind
+  OR (new.display_kind IS NOT old.display_kind AND new.role = 'user')
 BEGIN
+    -- display_kind keys only a user row (steer / handoff): settling a held reply keeps its slot.
     UPDATE messages SET display_identity = NULL, display_order = NULL
     WHERE id = new.id OR (
         session_id = old.session_id AND display_identity = old.display_identity

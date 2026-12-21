@@ -61,10 +61,29 @@ def _current_route(authority, live, old):
                           runtime.get('api_mode') or block.get('api_mode') or '')
 
 
+def resolve_model_pick(**kwargs):
+    """Off-loop for both session types. Even a same-provider switch can reuse an expired route.
+
+    Judged by the resolved route's own credential: an ``anthropic`` route on Azure Foundry that
+    resolved ``model.api_key``/``key_env`` works beside a dead Anthropic OAuth row."""
+    from hermes_cli.model_switch import switch_model
+    from hermes_cli.model_switch_providers import expired_oauth_pools
+    from hermes_cli.providers import normalize_provider, overlay_profile_id
+
+    result = switch_model(**kwargs)
+    slug = result.target_provider or overlay_profile_id(normalize_provider(kwargs['explicit_provider']))
+    if slug and (expiry := expired_oauth_pools(slug).get(slug)) and expiry.blocks(
+            result.api_key if result.success else ''):
+        raise AuthorityRefusal('provider_reauth_required', field=slug, detail=expiry.message())
+    if not result.success:
+        raise AuthorityRefusal('model_resolution_failed', detail=result.error_message)
+    return result
+
+
 async def prepare_model(authority, live, payload, prepared):
     from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
-    from hermes_cli.model_switch import apply_model_selection, switch_model
+    from hermes_cli.model_switch import apply_model_selection
     from hermes_cli.config import get_compatible_custom_providers
     old = restore_policy(prepared['snapshot']['receipt']['policy'])
     config, current = _current_route(authority, live, old)
@@ -80,15 +99,13 @@ async def prepare_model(authority, live, payload, prepared):
         _provider_resolution_config, authority, config, old.ignore_user_config)
 
     def switch(**kwargs):
-        result = switch_model(**kwargs)
+        result = resolve_model_pick(**kwargs)
         return result, _alias_credential(authority, result)
     result, alias_credential = await asyncio.to_thread(switch, raw_input=payload['model'],
         current_provider=current.provider, current_model=current.model, current_base_url=current.base_url,
         current_api_key=current.api_key, explicit_provider=payload.get('provider', ''),
         is_global=False, user_providers=resolution.get('providers'),
         custom_providers=get_compatible_custom_providers(resolution))
-    if not result.success:
-        raise AuthorityRefusal('model_resolution_failed')
     if 'reasoning' in payload:
         # Measured on the resolved TARGET route (typed, picked or deferred), before any commit.
         refuse_persistent(payload['reasoning'], result.target_provider, result.new_model,

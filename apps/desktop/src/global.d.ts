@@ -87,12 +87,17 @@ declare global {
       }) => Promise<string>
       // Union agent roster across every registered connection.
       getAgentRoster?: () => Promise<DesktopAgentRoster>
+      // A source the last roster enumeration deferred became enumerable (a cold-start Hermes
+      // Cloud listing confirmed its machine awake after the wait timed out). Consumers re-pull
+      // `getAgentRoster` now; absent on hosts that never defer.
+      onAgentRosterChanged?: (callback: () => void) => () => void
       // Credential-free routes across the union connection registry. The
       // optional profile list is used only by the single-local v1 fallback;
       // endpoint and auth material never crosses the IPC boundary.
       getProfileRoutes: (profiles: string[], connectionId?: string) => Promise<DesktopPluginProfileRoute[]>
       // Loopback origin serving the YouTube player wrapper (packaged file:// renderer).
       getEmbedHostOrigin?: () => Promise<string>
+      relayOwnerId?: () => Promise<string>
       // Reconnect-after-wake recovery: liveness-probe the cached PRIMARY backend
       // and drop it if a remote one has gone unreachable, so the next
       // getConnection() rebuilds a reachable descriptor instead of the renderer
@@ -514,6 +519,10 @@ declare global {
       gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
+      /** Tell main whether this window's archive undo should claim ⌘Z. */
+      setArchiveUndoShortcutActive?: (active: boolean) => void
+      /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
+      onUndoShortcut?: (callback: (source?: 'menu') => void) => () => void
       onF12Shortcut?: (
         callback: (input: {
           alt?: boolean

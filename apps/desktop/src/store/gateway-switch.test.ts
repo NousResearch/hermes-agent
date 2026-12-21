@@ -4,7 +4,9 @@ import { $apiRequestScope, setApiRequestConnection } from '@/api/client'
 import { completionOwner } from '@/app/chat/composer/hooks/completion-route'
 import { loadPromptHistory, promptHistoryEntries } from '@/app/chat/composer/prompt-history'
 import type { HermesGateway } from '@/hermes'
+import { rememberArchivedSession, resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
 import { $sessionsLimit, resetSessionsLimit, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
+import { $notifications, clearNotifications, notify } from '@/store/notifications'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import {
   $activeSessionId,
@@ -514,5 +516,22 @@ describe('beginGatewaySwitch / endGatewaySwitch — the shared switch commit poi
       '[gateway-switch] cannot repaint the active source because no switch lifecycle is registered'
     )
     debug.mockRestore()
+  })
+})
+
+describe('archive undo across a gateway switch', () => {
+  afterEach(() => {
+    resetArchiveUndoHistory()
+    clearNotifications()
+  })
+
+  it('drops the outgoing backend’s pending restore and its toast', () => {
+    rememberArchivedSession({ sessionId: 'old-archived' })
+    notify({ durationMs: 5_000, message: 'Archived' })
+
+    wipeSessionListsForGatewaySwitch()
+
+    expect(takeLastArchivedSession()).toBeUndefined()
+    expect($notifications.get()).toEqual([])
   })
 })

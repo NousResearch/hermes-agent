@@ -42,6 +42,13 @@ describe('requestModelOptions', () => {
     expect(getGlobalModelOptions).not.toHaveBeenCalled()
   })
 
+  it('keeps a gateway catalog with only an expired provider instead of falling back to REST', async () => {
+    const payload = { providers: [{ models: [], name: 'Example', reauth_required: true, slug: 'example' }] }
+    const gateway = { request: vi.fn().mockResolvedValue(payload) }
+    await expect(requestModelOptions({ gateway: gateway as never })).resolves.toBe(payload)
+    expect(getGlobalModelOptions).not.toHaveBeenCalled()
+  })
+
   it('recovers an empty gateway catalog through profile-scoped REST without replacing the session selection', async () => {
     const gatewayPayload = { model: 'hermes-local', provider: 'hermes-local' }
 

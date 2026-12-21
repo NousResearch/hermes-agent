@@ -30,6 +30,9 @@ export interface ModelMenuTranslations {
   poolLimited: (limited: number, total: number) => string
   poolAccount: (number: number) => string
   poolUnknown: string
+  sessionExpired: string
+  sessionExpiredDetail: string
+  signInExpired: (provider: string) => string
   poolUnavailable: string
   usageTip: (provider: string) => string
   usageWindow: (label: string, percent: number, time: null | string) => string

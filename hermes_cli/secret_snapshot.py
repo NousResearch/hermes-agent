@@ -24,7 +24,7 @@ import enum
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import AbstractSet, Callable, Collection, Mapping, Optional
+from typing import Callable, Collection, Mapping, Optional
 
 from hermes_cli import profile_env, profiles_run_elsewhere
 
@@ -100,7 +100,7 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
         for name, value in layers[layer].items():
             values[name] = value
             provenance[name] = layer
-    _expand_winning_templates(home, values, provenance, managed_applied=layers[Layer.MANAGED_DOTENV].keys(),
+    _expand_winning_templates(home, values, provenance, layers=layers,
                               process_home=process_home, template_env=template_env)
     from hermes_cli.env_loader import cleaned_credential
 
@@ -196,14 +196,14 @@ _DOTENV_LAYERS = (Layer.PROFILE_DOTENV, Layer.MANAGED_DOTENV)
 
 
 def _expand_winning_templates(home: Path, values: dict[str, str], provenance: Mapping[str, Layer], *,
-                              managed_applied: AbstractSet[str], process_home: Optional[bool],
+                              layers: Mapping[Layer, Mapping[str, str]], process_home: Optional[bool],
                               template_env: Optional[dict[str, str]]) -> None:
     """Resolve ``${VAR}`` / ``${VAR:-default}`` in each value a dotenv layer won, in place, with
     ``load_hermes_dotenv``'s own resolver, so the scope and ``os.environ`` agree on what a file says:
     ``TELEGRAM_HOME_CHANNEL=${TELEGRAM_USER_ID}`` otherwise reached cron delivery as the literal template
     (#137080). A value another layer won (a secret source's) is used as given.
 
-    Another profile's references resolve against process-global vars only: the launch process's shell exports
+    Another profile's fallback is limited to process-global vars: the launch process's shell exports
     and external secrets are the launch profile's, and ``${OPENAI_API_KEY:-default}`` in a satellite must take its
     default, never the gateway's key."""
     templated = [k for k, v in values.items() if provenance[k] in _DOTENV_LAYERS and "${" in v]
@@ -214,12 +214,16 @@ def _expand_winning_templates(home: Path, values: dict[str, str], provenance: Ma
     # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
     # a template env it keeps that expansion, and a later line naming it sees it.
     live_names = profile_env.is_global_env if owned and template_env is not None else None
-    own, managed = resolve_home_dotenv_layers(home, process_home=owned,
-                                              lookup_env=template_env if owned else None, live_names=live_names)
+    # The launch environment already reflects its sources. A satellite has only its private source record.
+    own, managed = resolve_home_dotenv_layers(
+        home, process_home=owned, lookup_env=template_env if owned else None, live_names=live_names,
+        source_fill=None if owned else layers[Layer.SOURCE_FILL],
+        source_overrides=None if owned else layers[Layer.SECRET_SOURCES],
+    )
     # A name the managed file sets but the managed layer left out (a process-global one, or every name when the
     # layer could not read the file) resolves through the managed file's value, as the load publishes it. Every
     # other profile winner keeps its own file's resolution; references inside that file resolve within it.
-    managed_dropped = {k: v for k, v in managed.items() if k not in managed_applied}
+    managed_dropped = {k: v for k, v in managed.items() if k not in layers[Layer.MANAGED_DOTENV]}
     resolved = {Layer.PROFILE_DOTENV: {**own, **managed_dropped}, Layer.MANAGED_DOTENV: managed}
     for name in templated:
         if name in resolved[provenance[name]]:

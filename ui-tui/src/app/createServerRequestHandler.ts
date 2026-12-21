@@ -64,6 +64,20 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
     return PROMPT_METHODS.has(request.method) && typeof owner === 'string' && Boolean(focused) && owner !== focused
   }
 
+  const parseSecretOverlay = (requestId: string, p: Record<string, unknown>) => {
+    const delivery =
+      p.delivery === 'portal_intake' ? 'portal_intake' : p.delivery === 'local_env' ? 'local_env' : undefined
+    const targetLabel = str(p.target_label).trim()
+
+    return {
+      envVar: str(p.env_var),
+      prompt: str(p.prompt),
+      requestId,
+      ...(delivery ? { delivery } : {}),
+      ...(targetLabel ? { targetLabel } : {})
+    }
+  }
+
   return request => {
     const p = request.params
 
@@ -113,7 +127,8 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
             command: str(p.command),
             description: str(p.description) || t('session.request.dangerousCommand'),
             requestId: request.id,
-            smartDenied: p.smart_denied === true
+            smartDenied: p.smart_denied === true,
+            why: str(p.why) || undefined
           }
         })
         open(request, t('session.status.approvalNeeded'))
@@ -127,24 +142,11 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
 
         return true
 
-      case 'secret': {
-        const delivery =
-          p.delivery === 'portal_intake' ? 'portal_intake' : p.delivery === 'local_env' ? 'local_env' : undefined
-        const targetLabel = str(p.target_label).trim()
-
-        patchOverlayState({
-          secret: {
-            envVar: str(p.env_var),
-            prompt: str(p.prompt),
-            requestId: request.id,
-            ...(delivery ? { delivery } : {}),
-            ...(targetLabel ? { targetLabel } : {})
-          }
-        })
+      case 'secret':
+        patchOverlayState({ secret: parseSecretOverlay(request.id, p) })
         open(request, t('session.status.secretInputNeeded'))
 
         return true
-      }
 
       case 'vault.unlock_prompt':
         patchOverlayState({

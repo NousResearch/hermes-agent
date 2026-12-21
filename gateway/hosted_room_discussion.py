@@ -126,6 +126,9 @@ class DiscussionMember:
     handle: str
     display_name: str = ""
     target: Mapping[str, Any] | None = None
+    #: Additional profile-level tag aliases (the canonical profile id, and `hermes` for an
+    #: unnamed default). The machine-facing `handle` is what members see and tag.
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -328,7 +331,13 @@ def validate_roster(value: Any, *, local_profiles: Iterable[str]) -> tuple[Discu
             if key in seen:
                 raise DiscussionValidationError(message)
             seen.add(key)
-        members.append(member)
+        aliases: set[str] = set()
+        if isinstance(member.target, Mapping) and member.target.get("kind") == "local":
+            aliases.add(member.profile.casefold())
+            if member.profile.casefold() == "default" and "hermes" not in {p.casefold() for p in known_profiles}:
+                aliases.add("hermes")
+        members.append(DiscussionMember(member.member_id, member.profile, member.handle,
+                                        member.display_name, member.target, tuple(sorted(aliases))))
     return tuple(members)
 
 
@@ -360,18 +369,30 @@ def resolve_mentions(
 ) -> tuple[DiscussionMember, ...]:
     """Resolve member handles deterministically against the frozen roster."""
     by_handle = {member.handle.casefold(): member for member in members}
+    by_alias: dict[str, DiscussionMember | None] = {}
+    for member in members:
+        for alias in member.aliases:
+            key = alias.casefold()
+            if key in by_handle and by_handle[key] is not member:
+                by_alias[key] = None  # a handle always wins; an alias never steals it
+            elif key not in by_alias:
+                by_alias[key] = member
+            elif by_alias[key] is not member:
+                by_alias[key] = None
     mentioned: set[str] = set()
     everyone = False
     for text in texts:
-        for match in _MENTION_RE.finditer(str(text or "")):
+        for match in _MENTION_RE.finditer(str(text or '')):
             handle = match.group(1).casefold()
             if handle in {"all", "everyone"}:
                 everyone = True
             elif handle in by_handle:
-                mentioned.add(handle)
+                mentioned.add(by_handle[handle].member_id)
+            elif (alias_target := by_alias.get(handle)) is not None:
+                mentioned.add(alias_target.member_id)
     if everyone or (default_all and not mentioned):
         return tuple(members)
-    return tuple(member for member in members if member.handle.casefold() in mentioned)
+    return tuple(member for member in members if member.member_id in mentioned)
 
 
 def _unaddressed_member_mentions(

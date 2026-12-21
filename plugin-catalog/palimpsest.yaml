@@ -1,20 +1,22 @@
 name: palimpsest
 repo: https://github.com/starhound/palimpsest-memory
-sha: "487e3cd8b13f5dd25a4913a04c4d570370efe8e5"
+sha: "f5cd46f60208def8cf497d86649e249b78d938f9"
 subdir: integrations/hermes/plugin
-version: "0.17.2"
+version: "0.20.0"
 description: "Durable memory for a Palimpsest authority you host: vector, lexical, BSC and entity recall with per-revision retention, provenance and conflict review. Talks only to a loopback MCP endpoint configured through Hermes' secret scope; no hosted service, no telemetry, no credential files outside the profile home. Disclosure — sends memory searches and, when the authority's explicit capture consent is active, facts from turns that start with \"remember that\" to the Palimpsest authority you run on a loopback address; owning Hermes' built-in memory store needs an optional core patch from the plugin repo that the catalog install does not apply."
 maintainer: starhound
 tier: community
 category: memory
 requires_hermes: ">=1.0.0"
-docs_url: https://github.com/starhound/palimpsest-memory/tree/487e3cd8b13f5dd25a4913a04c4d570370efe8e5/integrations/hermes
+docs_url: https://github.com/starhound/palimpsest-memory/tree/f5cd46f60208def8cf497d86649e249b78d938f9/integrations/hermes
+image: "https://raw.githubusercontent.com/starhound/palimpsest-memory/f5cd46f60208def8cf497d86649e249b78d938f9/docs/site/assets/hermes-catalog.png"
 capabilities:
   provides_tools:
     - memory_health
     - memory_inspect
     - memory_search_hybrid
     - palimpsest_recall
+    - palimpsest_cognition_status
   provides_hooks: []
   provides_middleware: []
   requires_env:

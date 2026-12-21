@@ -1,4 +1,5 @@
 import {
+  agentUserDeviceMode,
   DEVICE_NOT_THIS,
   DEVICE_REFUSED,
   requestUserDeviceAgent,
@@ -8,9 +9,9 @@ import {
 
 import type { ScopedServerRequest } from '@/store/gateway'
 import { forgetServerRequest, hasOpenServerRequest, rememberServerRequest } from '@/store/server-requests'
-import { isThisDevice, loadUserDevice, userDeviceBridge } from '@/store/user-device'
+import { isThisDevice, loadUserDevice, parkDeviceConsent, userDeviceBridge } from '@/store/user-device'
 
-import { declineIfSessionStopped, type Handler } from './server-request-context'
+import { declineIfSessionStopped, type Handler, markNeedsInput, str } from './server-request-context'
 
 /**
  * The `device.*` server requests: a remote agent acting on this computer. Electron main judges
@@ -73,8 +74,9 @@ const relayed =
   }
 
 /**
- * Main answers at once (Off: denied, On: a grant). A chat stopped, or a request withdrawn, while the bridge
- * round trips were out never receives the grant: its tool must not start after Stop.
+ * Main answers at once (Off: denied, On: a grant). An agent the user has not answered for yet parks the
+ * first-use card in its chat instead (store/user-device.ts answers it). A chat stopped, or a request
+ * withdrawn, while the bridge round trips were out never receives the grant: its tool must not start after Stop.
  */
 const deviceAuthorize: Handler = ctx => {
   const { request } = ctx
@@ -108,6 +110,31 @@ const deviceAuthorize: Handler = ctx => {
     }
 
     if (gone()) {
+      return
+    }
+
+    const state = await loadUserDevice()
+
+    if (gone()) {
+      return
+    }
+
+    if (state && agentUserDeviceMode(state, agentOf(request)) === 'unset') {
+      parkDeviceConsent({
+        agent: agentOf(request),
+        gone,
+        params: params(request),
+        requestId: request.id,
+        sessionId: ctx.sessionId,
+        settled: () => {
+          if (ctx.sessionId) {
+            ctx.deps.updateSessionState(ctx.sessionId, session => ({ ...session, needsInput: false }))
+          }
+        },
+        summary: str(request.params.summary)
+      })
+      markNeedsInput(ctx)
+
       return
     }
 

@@ -12,6 +12,7 @@ import { dedupeGeneratedImageEchoesInParts } from '@/lib/generated-images'
 import { splitFencedCode } from '@/lib/markdown-preprocess'
 import { liftMediaHints } from '@/lib/media-attachments'
 import { isTodoToolName } from '@/lib/todos'
+import { parseReplyTo } from '@/store/reply-target'
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
 import { startsHiddenTurn } from './hidden-turn'
@@ -25,7 +26,9 @@ import {
   textPart
 } from './parts'
 import { parsePluginCard } from './plugin-card'
+import { legacyCronReport, scheduledReportField } from './scheduled-report'
 import { storedRendererId, storedRowId } from './stored-ids'
+import { storedSubmissionIds } from './submission-ids'
 import { textFromUnknown } from './text-coerce'
 import {
   applyStoredToolResult,
@@ -110,15 +113,15 @@ function persistedMediaRefs(text: string) {
     .join('')
     .trim()
 
-  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path)}`) }
+  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path, 'file')}`) }
 }
 
 /** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
  *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs. */
-function userTurnAttachmentRefs(text: string) {
+function userTurnAttachmentRefs(text: string, { keepMediaLines = false } = {}) {
   const clips = liftMediaHints(text, formatRefValue)
   const images = persistedImageRefs(clips.text)
-  const media = persistedMediaRefs(images.cleanedText)
+  const media = keepMediaLines ? null : persistedMediaRefs(images.cleanedText)
   const files = splitLeadingAttachmentRefs(media?.cleanedText ?? images.cleanedText)
   const refs = [...files.refs, ...(media?.refs ?? []), ...images.refs, ...clips.refs]
 
@@ -436,13 +439,21 @@ function timelineDisplayText(metadata: SessionMessage['display_metadata']): stri
   return typeof text === 'string' && text.trim() ? text : undefined
 }
 
-function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissionId'> {
-  const id = message.role === 'user' ? parseDisplayMetadata(message.display_metadata)?.submission_id : undefined
+function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissionId' | 'submissionIds'> {
+  const [first, ...rest] = message.role === 'user' ? storedSubmissionIds(message.display_metadata) : []
 
-  return typeof id === 'string' && id ? { submissionId: id } : {}
+  return first ? { submissionId: first, ...(rest.length > 0 ? { submissionIds: [first, ...rest] } : {}) } : {}
 }
 
 // `session_rules/turns.py::VOICE_ASIDE_DISPLAY_METADATA_KEY`.
+// `display_metadata.reply_to` (HADESK-838): the quote a user turn replied to, stored so the
+// header renders after reload and compaction even though the original may be gone.
+function replyToField(message: SessionMessage): Pick<ChatMessage, 'replyTo'> {
+  const replyTo = message.role === 'user' ? parseReplyTo(parseDisplayMetadata(message.display_metadata)?.reply_to) : undefined
+
+  return replyTo ? { replyTo } : {}
+}
+
 function voiceAsideField(message: SessionMessage): Pick<ChatMessage, 'voiceAside'> {
   return message.role === 'user' && parseDisplayMetadata(message.display_metadata)?.voice_aside === true
     ? { voiceAside: true }
@@ -825,7 +836,12 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     // optimistic composer already uses) and render them via the dedicated
     // attachments row below the bubble instead. The leading `@file:` block
     // (attached files, large pastes) moves there too, for the same parity.
-    const userRefs = displayRole === 'user' && rawDisplayContent ? userTurnAttachmentRefs(rawDisplayContent) : null
+    const userRefs =
+      displayRole === 'user' && rawDisplayContent
+        ? userTurnAttachmentRefs(rawDisplayContent, {
+            keepMediaLines: Boolean(legacyCronReport(rawDisplayContent, true))
+          })
+        : null
     const displayContent = userRefs ? userRefs.text : rawDisplayContent
     const extractedAttachmentRefs = userRefs?.refs
 
@@ -963,10 +979,12 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         ? { asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)) }
         : {}),
       ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {}),
+      ...scheduledReportField(message),
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
       ...promptSubmission(message),
+      ...replyToField(message),
       ...voiceAsideField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),

@@ -316,18 +316,9 @@ export function RelayLinkSetup({
             <code className="w-fit rounded bg-(--ui-surface-tertiary,transparent) px-2 py-1 font-mono">
               {link.command}
             </code>
-            <div className="flex flex-wrap gap-2">
-              {openUrl && (
-                <Button onClick={() => openExternalLink(openUrl)} size="sm">
-                  <ExternalLink />
-                  {r.open(platform.name)}
-                </Button>
-              )}
-              <Button onClick={() => void copyCommand()} size="sm" variant="secondary">
-                <Copy />
-                {r.copy}
-              </Button>
+            <div className="flex flex-wrap justify-end gap-2">
               <Button
+                className="me-auto"
                 onClick={() => {
                   setLink(null)
                   setQrDataUrl('')
@@ -337,6 +328,16 @@ export function RelayLinkSetup({
               >
                 {t.common.cancel}
               </Button>
+              <Button onClick={() => void copyCommand()} size="sm" variant="secondary">
+                <Copy />
+                {r.copy}
+              </Button>
+              {openUrl && (
+                <Button onClick={() => openExternalLink(openUrl)} size="sm">
+                  <ExternalLink />
+                  {r.open(platform.name)}
+                </Button>
+              )}
             </div>
             <span className="text-xs text-muted-foreground">{r.waiting}</span>
           </div>

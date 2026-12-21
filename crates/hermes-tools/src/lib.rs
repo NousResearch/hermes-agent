@@ -5,6 +5,7 @@
 // `McpToolAdapter` can borrow owned strings while static built-ins return literals.
 #![allow(clippy::unnecessary_literal_bound)]
 
+pub mod connector_targets;
 pub mod deferred;
 pub mod exec_tools;
 pub mod fs_tools;
@@ -15,6 +16,7 @@ pub mod trait_def;
 pub mod vision;
 pub mod web_tools;
 
+pub use connector_targets::*;
 pub use deferred::*;
 pub use exec_tools::*;
 pub use fs_tools::*;

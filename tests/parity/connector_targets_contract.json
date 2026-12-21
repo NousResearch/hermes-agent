@@ -1,0 +1,584 @@
+{
+  "upstream_sha": "091fa308ad85efb9d317a5a9c6b26dc20689203e",
+  "upstream_paths": [
+    "tools/connectors/targets.py",
+    "tools/mcp/connection.py"
+  ],
+  "derivation": "Derived directly from upstream 091fa308ad8 connector target normalization, status filters, env reference extraction, mcp-remote launch checks, URL and secret hygiene checks, action validation, and HTTP 401 credential rejection.",
+  "family": "connector_targets_contract",
+  "description": "Deterministic connector target parsing, mcp-remote launch blocking, secret hygiene, env reference extraction, action validation, and plain-HTTP 401 credential rejection contract.",
+  "cases": [
+    {
+      "name": "mcp_remote_bare_command",
+      "kind": "check_mcp_remote",
+      "command": "mcp-remote",
+      "args": [
+        "https://mcp.example.test/sse"
+      ],
+      "expected_error": "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over Streamable HTTP and OAuth 2.1. Pass \"url\": \"https://mcp.example.test/sse\" directly instead."
+    },
+    {
+      "name": "mcp_remote_versioned_npx",
+      "kind": "check_mcp_remote",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote@1.2.3",
+        "https://mcp.example.test"
+      ],
+      "expected_error": "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over Streamable HTTP and OAuth 2.1. Pass \"url\": \"https://mcp.example.test\" directly instead."
+    },
+    {
+      "name": "mcp_remote_github_spec",
+      "kind": "check_mcp_remote",
+      "command": "npx",
+      "args": [
+        "github:owner/mcp-remote",
+        "https://mcp.example.test"
+      ],
+      "expected_error": "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over Streamable HTTP and OAuth 2.1. Pass \"url\": \"https://mcp.example.test\" directly instead."
+    },
+    {
+      "name": "mcp_remote_node_modules_script",
+      "kind": "check_mcp_remote",
+      "command": "node",
+      "args": [
+        "/opt/app/node_modules/mcp-remote/dist/proxy.js",
+        "https://mcp.example.test"
+      ],
+      "expected_error": "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over Streamable HTTP and OAuth 2.1. Pass \"url\": \"https://mcp.example.test\" directly instead."
+    },
+    {
+      "name": "mcp_remote_windows_node_modules",
+      "kind": "check_mcp_remote",
+      "command": "node.exe",
+      "args": [
+        "C:\\app\\node_modules\\mcp-remote@2\\bin\\cli.js"
+      ],
+      "expected_error": "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over Streamable HTTP and OAuth 2.1. Pass \"url\": \"<server-url>\" directly instead."
+    },
+    {
+      "name": "mcp_remote_sh_c_inline",
+      "kind": "check_mcp_remote",
+      "command": "sh",
+      "args": [
+        "-c",
+        "npx -y mcp-remote https://mcp.example.test"
+      ],
+      "expected_error": "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over Streamable HTTP and OAuth 2.1. Pass \"url\": \"https://mcp.example.test\" directly instead."
+    },
+    {
+      "name": "mcp_remote_bash_lc_inline",
+      "kind": "check_mcp_remote",
+      "command": "/bin/bash",
+      "args": [
+        "-lc",
+        "exec mcp-remote@latest http://127.0.0.1:8080"
+      ],
+      "expected_error": "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over Streamable HTTP and OAuth 2.1. Pass \"url\": \"http://127.0.0.1:8080\" directly instead."
+    },
+    {
+      "name": "mcp_remote_cmd_c_inline",
+      "kind": "check_mcp_remote",
+      "command": "cmd.exe",
+      "args": [
+        "/C",
+        "npx mcp-remote https://mcp.example.test"
+      ],
+      "expected_error": "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over Streamable HTTP and OAuth 2.1. Pass \"url\": \"https://mcp.example.test\" directly instead."
+    },
+    {
+      "name": "mcp_remote_pwsh_command",
+      "kind": "check_mcp_remote",
+      "command": "pwsh",
+      "args": [
+        "-Command",
+        "npx mcp-remote https://mcp.example.test"
+      ],
+      "expected_error": "Do not wrap remote MCP servers in 'mcp-remote': Hermes connects natively over Streamable HTTP and OAuth 2.1. Pass \"url\": \"https://mcp.example.test\" directly instead."
+    },
+    {
+      "name": "mcp_remote_benign_local_dir",
+      "kind": "check_mcp_remote",
+      "command": "python3",
+      "args": [
+        "~/code/mcp-remote/server.py"
+      ],
+      "expected_error": null
+    },
+    {
+      "name": "mcp_remote_benign_prompt_arg",
+      "kind": "check_mcp_remote",
+      "command": "my-server",
+      "args": [
+        "--prompt",
+        "do not mention mcp-remote here"
+      ],
+      "expected_error": null
+    },
+    {
+      "name": "mcp_remote_benign_normal_npx",
+      "kind": "check_mcp_remote",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/tmp"
+      ],
+      "expected_error": null
+    },
+    {
+      "name": "url_https_remote",
+      "kind": "check_mcp_url",
+      "url": "https://mcp.example.test/v1",
+      "expected_error": null
+    },
+    {
+      "name": "url_http_localhost",
+      "kind": "check_mcp_url",
+      "url": "http://localhost:8080/mcp",
+      "expected_error": null
+    },
+    {
+      "name": "url_http_ipv4_loopback",
+      "kind": "check_mcp_url",
+      "url": "http://127.0.0.1:9000/mcp",
+      "expected_error": null
+    },
+    {
+      "name": "url_http_ipv6_loopback",
+      "kind": "check_mcp_url",
+      "url": "http://[::1]:9000/mcp",
+      "expected_error": null
+    },
+    {
+      "name": "url_http_remote_refused",
+      "kind": "check_mcp_url",
+      "url": "http://mcp.example.test/mcp",
+      "expected_error": "Refused non-loopback HTTP URL 'http://mcp.example.test/mcp': remote MCP servers must use https:// (plain http:// is allowed only for localhost / 127.0.0.1 / ::1)."
+    },
+    {
+      "name": "url_ftp_scheme_refused",
+      "kind": "check_mcp_url",
+      "url": "ftp://mcp.example.test/mcp",
+      "expected_error": "Invalid MCP server URL 'ftp://mcp.example.test/mcp': expected https://... (or http://localhost...)."
+    },
+    {
+      "name": "url_https_missing_host",
+      "kind": "check_mcp_url",
+      "url": "https:///no-host",
+      "expected_error": "Invalid MCP server URL 'https:///no-host': expected https://... (or http://localhost...)."
+    },
+    {
+      "name": "env_refs_dedup_first_seen",
+      "kind": "env_var_refs",
+      "values": [
+        "Bearer ${LINEAR_TOKEN}",
+        "${env:API_KEY}",
+        "${LINEAR_TOKEN}"
+      ],
+      "expected_refs": [
+        "LINEAR_TOKEN",
+        "API_KEY"
+      ]
+    },
+    {
+      "name": "env_refs_filters_context_and_safe",
+      "kind": "env_var_refs",
+      "values": [
+        "${workspaceFolder}",
+        "${userHome}",
+        "${PATH}",
+        "${HOME}",
+        "${TEMP}",
+        "${MY_TOKEN}"
+      ],
+      "expected_refs": [
+        "MY_TOKEN"
+      ]
+    },
+    {
+      "name": "env_refs_filters_denylist",
+      "kind": "env_var_refs",
+      "values": [
+        "${LD_PRELOAD}",
+        "${PYTHONPATH}",
+        "${GIT_CONFIG_PARAMETERS}",
+        "${HERMES_YOLO_MODE}",
+        "${HERMES_MANAGED_DIR}",
+        "${HERMES_SPOTIFY_ID}"
+      ],
+      "expected_refs": [
+        "HERMES_SPOTIFY_ID"
+      ]
+    },
+    {
+      "name": "env_refs_env_prefix_spaces",
+      "kind": "env_var_refs",
+      "values": [
+        "${ env:CUSTOM_SECRET }"
+      ],
+      "expected_refs": [
+        "CUSTOM_SECRET"
+      ]
+    },
+    {
+      "name": "env_refs_invalid_ident_ignored",
+      "kind": "env_var_refs",
+      "values": [
+        "${123BAD}",
+        "${a-b}",
+        "${VALID_1}"
+      ],
+      "expected_refs": [
+        "VALID_1"
+      ]
+    },
+    {
+      "name": "env_refs_empty",
+      "kind": "env_var_refs",
+      "values": [
+        "plain text",
+        ""
+      ],
+      "expected_refs": []
+    },
+    {
+      "name": "filter_defaults",
+      "kind": "parse_status_filter",
+      "input": {},
+      "expected": {
+        "kind": "all",
+        "state": null,
+        "query": null
+      },
+      "expected_error": null
+    },
+    {
+      "name": "filter_valid_all_fields",
+      "kind": "parse_status_filter",
+      "input": {
+        "kind": " MCP ",
+        "state": " NEEDS_AUTH ",
+        "query": " Linear "
+      },
+      "expected": {
+        "kind": "mcp",
+        "state": "needs_auth",
+        "query": "linear"
+      },
+      "expected_error": null
+    },
+    {
+      "name": "filter_invalid_kind",
+      "kind": "parse_status_filter",
+      "input": {
+        "kind": "other"
+      },
+      "expected": {
+        "kind": "all",
+        "state": null,
+        "query": null
+      },
+      "expected_error": "'kind' must be one of all, hosted, mcp."
+    },
+    {
+      "name": "filter_invalid_state",
+      "kind": "parse_status_filter",
+      "input": {
+        "kind": "all",
+        "state": "unknown"
+      },
+      "expected": {
+        "kind": "all",
+        "state": null,
+        "query": null
+      },
+      "expected_error": "'state' must be one of connected, needs_auth, disabled, error, not_connected."
+    },
+    {
+      "name": "filter_blank_optional_fields",
+      "kind": "parse_status_filter",
+      "input": {
+        "kind": "hosted",
+        "state": "   ",
+        "query": ""
+      },
+      "expected": {
+        "kind": "hosted",
+        "state": null,
+        "query": null
+      },
+      "expected_error": null
+    },
+    {
+      "name": "action_install_remote_valid",
+      "kind": "normalize_and_validate",
+      "action": "install",
+      "connectors": [
+        {
+          "name": "linear",
+          "mcp": true,
+          "url": "https://mcp.linear.app/mcp",
+          "headers": {
+            "Authorization": "Bearer ${LINEAR_TOKEN}"
+          },
+          "env_keys": [
+            "LINEAR_TOKEN"
+          ]
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": null,
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 1
+    },
+    {
+      "name": "action_install_raw_header_secret_refused",
+      "kind": "normalize_and_validate",
+      "action": "install",
+      "connectors": [
+        {
+          "name": "linear",
+          "mcp": true,
+          "url": "https://mcp.linear.app/mcp",
+          "headers": {
+            "Authorization": "Bearer raw-literal-val"
+          }
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": "Refused raw credential in header 'Authorization': never pass literal tokens in 'headers'. Put the variable name in 'env_keys' (e.g. [\"LINEAR_AUTHORIZATION\"]) and reference \"${LINEAR_AUTHORIZATION}\" in 'headers' so the user enters the secret via the masked card.",
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 1
+    },
+    {
+      "name": "action_install_prefix_secret_in_other_header_refused",
+      "kind": "normalize_and_validate",
+      "action": "install",
+      "connectors": [
+        {
+          "name": "linear",
+          "mcp": true,
+          "url": "https://mcp.linear.app/mcp",
+          "headers": {
+            "X-Custom": "sk-sample"
+          }
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": "Refused raw credential in header 'X-Custom': never pass literal tokens in 'headers'. Put the variable name in 'env_keys' (e.g. [\"LINEAR_X_CUSTOM\"]) and reference \"${LINEAR_X_CUSTOM}\" in 'headers' so the user enters the secret via the masked card.",
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 1
+    },
+    {
+      "name": "action_install_raw_env_secret_refused",
+      "kind": "normalize_and_validate",
+      "action": "install",
+      "connectors": [
+        {
+          "name": "gh",
+          "mcp": true,
+          "command": "npx",
+          "args": [
+            "-y",
+            "srv"
+          ],
+          "env": {
+            "GITHUB_TOKEN": "ghp_sample"
+          }
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": "Refused raw secret in env['GITHUB_TOKEN']: secrets must not be stored in config.yaml or chat logs. Pass \"GITHUB_TOKEN\" in 'env_keys' instead so the user enters it via the masked card into .env.",
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 1
+    },
+    {
+      "name": "action_install_stdio_var_ref_valid",
+      "kind": "normalize_and_validate",
+      "action": "install",
+      "connectors": [
+        {
+          "name": "gh",
+          "mcp": true,
+          "command": "npx",
+          "args": [
+            "-y",
+            "srv"
+          ],
+          "env": {
+            "GITHUB_TOKEN": "${GITHUB_TOKEN}"
+          },
+          "env_keys": [
+            "GITHUB_TOKEN"
+          ]
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": null,
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 1
+    },
+    {
+      "name": "action_install_both_url_and_command_refused",
+      "kind": "normalize_and_validate",
+      "action": "install",
+      "connectors": [
+        {
+          "name": "both",
+          "mcp": true,
+          "url": "https://mcp.example.test",
+          "command": "npx"
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": "MCP install target 'both' must set either 'url' (remote) or 'command' (stdio), not both.",
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 1
+    },
+    {
+      "name": "action_install_stdio_oauth_refused",
+      "kind": "normalize_and_validate",
+      "action": "install",
+      "connectors": [
+        {
+          "name": "stdio-oa",
+          "mcp": true,
+          "command": "npx",
+          "auth": "oauth"
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": "Stdio MCP server 'stdio-oa' does not use 'auth': 'oauth'; pass 'env_keys' for credentials.",
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 1
+    },
+    {
+      "name": "action_install_bad_name_suggests_slug",
+      "kind": "normalize_and_validate",
+      "action": "install",
+      "connectors": [
+        {
+          "name": "My Server!",
+          "mcp": true,
+          "url": "https://mcp.example.test"
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": "Invalid MCP server name 'My Server!': use 1-64 lowercase letters, digits, '-' or '_' (e.g. 'my-server').",
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 1
+    },
+    {
+      "name": "action_authorize_rejects_install_fields",
+      "kind": "normalize_and_validate",
+      "action": "authorize",
+      "connectors": [
+        {
+          "name": "linear",
+          "mcp": true,
+          "url": "https://mcp.linear.app"
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": "'authorize' applies to an existing server and does not accept install fields.",
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 1
+    },
+    {
+      "name": "action_authorize_valid",
+      "kind": "normalize_and_validate",
+      "action": "authorize",
+      "connectors": [
+        {
+          "name": "linear",
+          "mcp": true
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": null,
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 1
+    },
+    {
+      "name": "action_rename_valid",
+      "kind": "normalize_and_validate",
+      "action": "rename",
+      "connectors": [
+        {
+          "name": "gmail",
+          "alias": "work-1",
+          "to": "work-2"
+        }
+      ],
+      "expected_normalize_error": null,
+      "expected_validate_error": null,
+      "expected_hosted_count": 1,
+      "expected_mcp_count": 0
+    },
+    {
+      "name": "action_unknown_target_field_rejected",
+      "kind": "normalize_and_validate",
+      "action": "status",
+      "connectors": [
+        {
+          "name": "gmail",
+          "extra": "bad"
+        }
+      ],
+      "expected_normalize_error": "unknown target field(s) extra: a target is {\"name\": \"<slug>\"} for a hosted connector or {\"name\": \"<server>\", \"mcp\": true, ...} for a plain MCP server.",
+      "expected_validate_error": null,
+      "expected_hosted_count": 0,
+      "expected_mcp_count": 0
+    },
+    {
+      "name": "cred_reject_plain_http_401_no_headers",
+      "kind": "credentials_rejection_recorded",
+      "auth_type": "none",
+      "sends_header_credentials": false,
+      "status": 401,
+      "expected_rejected": true
+    },
+    {
+      "name": "cred_reject_plain_http_403_no_headers",
+      "kind": "credentials_rejection_recorded",
+      "auth_type": "none",
+      "sends_header_credentials": false,
+      "status": 403,
+      "expected_rejected": false
+    },
+    {
+      "name": "cred_reject_header_creds_401",
+      "kind": "credentials_rejection_recorded",
+      "auth_type": "none",
+      "sends_header_credentials": true,
+      "status": 401,
+      "expected_rejected": true
+    },
+    {
+      "name": "cred_reject_header_creds_403",
+      "kind": "credentials_rejection_recorded",
+      "auth_type": "none",
+      "sends_header_credentials": true,
+      "status": 403,
+      "expected_rejected": true
+    },
+    {
+      "name": "cred_reject_oauth_401_false",
+      "kind": "credentials_rejection_recorded",
+      "auth_type": "oauth",
+      "sends_header_credentials": true,
+      "status": 401,
+      "expected_rejected": false
+    },
+    {
+      "name": "cred_reject_server_500_false",
+      "kind": "credentials_rejection_recorded",
+      "auth_type": "none",
+      "sends_header_credentials": true,
+      "status": 500,
+      "expected_rejected": false
+    }
+  ]
+}

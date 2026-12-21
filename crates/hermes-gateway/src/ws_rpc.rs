@@ -29,7 +29,9 @@ const MAX_CLIENT_CAPABILITY_BYTES: usize = 64;
 const MAX_EVENT_LIMIT: usize = 200;
 const MAX_STATS_MESSAGES: usize = 1_000;
 const MAX_EVENT_BYTES: usize = 256 * 1024;
+const AGGREGATE_PAGE_SIZE: usize = 250;
 const MAX_AGGREGATE_SESSIONS: usize = 1_000;
+const MAX_AGGREGATE_SCAN_ROWS: usize = MAX_AGGREGATE_SESSIONS * 4;
 const MAX_JOB_ID_BYTES: usize = 256;
 const MAX_I18N_ENTRIES: usize = 500;
 
@@ -728,15 +730,27 @@ fn complete_slash(state: &RuntimeState, params: &Map<String, Value>) -> RpcResul
     Ok(json!({"items": items, "replace_from": replace_from}))
 }
 
-fn i18n_catalog(state: &RuntimeState, params: &Map<String, Value>) -> RpcResult {
-    let requested = bounded_string(params, "locale", 32)?.unwrap_or("en");
+fn normalized_locale(requested: &str) -> Result<String, (i64, String)> {
     if !requested
         .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
         return Err(invalid("locale contains invalid characters"));
     }
+    let primary = requested.split(['-', '_']).next().unwrap_or(requested);
     let normalized = normalize_language(requested);
+    if !(2..=8).contains(&primary.len())
+        || !primary.bytes().all(|byte| byte.is_ascii_alphabetic())
+        || !SUPPORTED_LOCALES.contains(&normalized.as_str())
+    {
+        return Err(invalid("locale is not supported"));
+    }
+    Ok(normalized)
+}
+
+fn i18n_catalog(state: &RuntimeState, params: &Map<String, Value>) -> RpcResult {
+    let requested = bounded_string(params, "locale", 32)?.unwrap_or("en");
+    let normalized = normalized_locale(requested)?;
     let namespace = bounded_string(params, "namespace", 64)?;
     let limit = bounded_limit(params, 100, MAX_I18N_ENTRIES)?;
     let Some((base, active)) = profile_home(state) else {
@@ -1087,8 +1101,7 @@ fn session_context_breakdown(state: &RuntimeState, session_id: &SessionId) -> Rp
     let content_bytes: usize = page
         .messages
         .iter()
-        .map(|message| message.content.len())
-        .sum();
+        .fold(0_usize, |acc, m| acc.saturating_add(m.content.len()));
     Ok(json!({
         "session_id": session_id,
         "stored_message_count": metadata.message_count,
@@ -1205,18 +1218,47 @@ impl UsageTotals {
     }
 }
 
+fn collect_visible_sessions<T, E>(
+    mut list_page: impl FnMut(usize, usize) -> Result<Vec<T>, E>,
+    mut visible: impl FnMut(&T) -> bool,
+) -> Result<(Vec<T>, bool), E> {
+    let mut sessions = Vec::new();
+    let mut offset = 0_usize;
+    while offset < MAX_AGGREGATE_SCAN_ROWS {
+        let limit = AGGREGATE_PAGE_SIZE.min(MAX_AGGREGATE_SCAN_ROWS - offset);
+        let page = list_page(limit, offset)?;
+        let page_len = page.len();
+        for session in page {
+            if !visible(&session) {
+                continue;
+            }
+            if sessions.len() == MAX_AGGREGATE_SESSIONS {
+                return Ok((sessions, true));
+            }
+            sessions.push(session);
+        }
+        offset = offset.saturating_add(page_len);
+        if page_len < limit {
+            return Ok((sessions, false));
+        }
+    }
+    let truncated = !list_page(1, offset)?.is_empty();
+    Ok((sessions, truncated))
+}
+
 fn aggregate_sessions(
     state: &RuntimeState,
     conn_id: u64,
-) -> Result<Vec<SessionMetadata>, (i64, String)> {
-    let sessions = state
-        .store
-        .list_sessions(MAX_AGGREGATE_SESSIONS, 0)
-        .map_err(|error| internal_error(&error))?;
-    Ok(sessions
-        .into_iter()
-        .filter(|session| visible_session(state, conn_id, session.id.as_str()))
-        .collect())
+) -> Result<(Vec<SessionMetadata>, bool), (i64, String)> {
+    collect_visible_sessions(
+        |limit, offset| {
+            state
+                .store
+                .list_sessions(limit, offset)
+                .map_err(|error| internal_error(&error))
+        },
+        |session| visible_session(state, conn_id, session.id.as_str()),
+    )
 }
 
 fn usage_bars(state: &RuntimeState, conn_id: u64, params: &Map<String, Value>) -> RpcResult {
@@ -1224,7 +1266,7 @@ fn usage_bars(state: &RuntimeState, conn_id: u64, params: &Map<String, Value>) -
     if !matches!(group, "platform" | "model") {
         return Err(invalid("group must be platform or model"));
     }
-    let sessions = aggregate_sessions(state, conn_id)?;
+    let (sessions, truncated) = aggregate_sessions(state, conn_id)?;
     let scanned = sessions.len();
     let mut groups: BTreeMap<String, UsageTotals> = BTreeMap::new();
     for session in &sessions {
@@ -1256,7 +1298,7 @@ fn usage_bars(state: &RuntimeState, conn_id: u64, params: &Map<String, Value>) -
         "group": group,
         "bars": bars,
         "scanned_sessions": scanned,
-        "truncated": scanned == MAX_AGGREGATE_SESSIONS,
+        "truncated": truncated,
         "scope": "visible root sessions",
     }))
 }
@@ -1271,7 +1313,7 @@ fn ratio(num: u64, denom: usize) -> f64 {
 }
 
 fn insights(state: &RuntimeState, conn_id: u64) -> RpcResult {
-    let sessions = aggregate_sessions(state, conn_id)?;
+    let (sessions, truncated) = aggregate_sessions(state, conn_id)?;
     let scanned = sessions.len();
     let mut totals = UsageTotals::default();
     let mut platforms = BTreeSet::new();
@@ -1293,7 +1335,7 @@ fn insights(state: &RuntimeState, conn_id: u64) -> RpcResult {
         "active_delegations": active_delegations,
         "most_recent_session": sessions.first(),
         "scanned_sessions": scanned,
-        "truncated": scanned == MAX_AGGREGATE_SESSIONS,
+        "truncated": truncated,
         "scope": "visible root sessions",
     }))
 }
@@ -1377,6 +1419,13 @@ async fn resume_session(
     }))
 }
 
+fn catalog_page<T>(values: Vec<T>, offset: usize, limit: usize) -> (Vec<T>, usize, bool) {
+    let total_count = values.len();
+    let page: Vec<_> = values.into_iter().skip(offset).take(limit).collect();
+    let truncated = offset.saturating_add(page.len()) < total_count;
+    (page, total_count, truncated)
+}
+
 async fn cron_manage(state: &Arc<RuntimeState>, params: &Map<String, Value>) -> RpcResult {
     let action = bounded_string(params, "action", 16)?.unwrap_or("list");
     if !matches!(action, "list" | "pause" | "resume" | "delete") {
@@ -1385,12 +1434,21 @@ async fn cron_manage(state: &Arc<RuntimeState>, params: &Map<String, Value>) -> 
         ));
     }
     if action == "list" {
+        let limit = bounded_limit(params, MAX_CATALOG_ENTRIES, MAX_CATALOG_ENTRIES)?;
+        let offset = bounded_offset(params)?;
         let cron = Arc::clone(&state.cron);
         let jobs = run_blocking_storage(&state.storage_permits, move || cron.list_jobs())
             .await
             .map_err(|error| internal_error(&error))?;
-        let count = jobs.len();
-        return Ok(json!({"action": "list", "jobs": jobs, "count": count}));
+        let (page, total_count, truncated) = catalog_page(jobs, offset, limit);
+        let count = page.len();
+        return Ok(json!({
+            "action": "list",
+            "jobs": page,
+            "count": count,
+            "total_count": total_count,
+            "truncated": truncated,
+        }));
     }
     let job_id = bounded_string(params, "job_id", MAX_JOB_ID_BYTES)?
         .or(bounded_string(params, "id", MAX_JOB_ID_BYTES)?)
@@ -1657,10 +1715,11 @@ pub(crate) fn handle_ws_rpc_read(
         return None;
     }
     let id = response_id(value);
-    let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
+    let empty_params = json!({});
+    let params = value.get("params").unwrap_or(&empty_params);
     let result = (|| {
-        ensure_ws_request_ownership(method, &params, state, conn_id)?;
-        let object = params_object(&params)?;
+        ensure_ws_request_ownership(method, params, state, conn_id)?;
+        let object = params_object(params)?;
         dispatch_ws_rpc_read_core(method, object, state, conn_id)
     })();
     Some(finish_response(state, id, result))
@@ -1676,10 +1735,11 @@ pub(crate) async fn handle_ws_rpc_write(
         return None;
     }
     let id = response_id(value);
-    let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
+    let empty_params = json!({});
+    let params = value.get("params").unwrap_or(&empty_params);
     let result = async {
-        ensure_ws_request_ownership(method, &params, state, connection.conn_id)?;
-        let object = params_object(&params)?;
+        ensure_ws_request_ownership(method, params, state, connection.conn_id)?;
+        let object = params_object(params)?;
         match method {
             "skills.manage" => skills_manage(state, object, false).await,
             "skills.reload" => skills_manage(state, object, true).await,
@@ -1690,4 +1750,134 @@ pub(crate) async fn handle_ws_rpc_write(
     }
     .await;
     Some(finish_response(state, id, result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult<T> = Result<T, (i64, String)>;
+
+    fn collect_test_sessions(
+        rows: &[usize],
+        visible: impl FnMut(&usize) -> bool,
+    ) -> TestResult<(Vec<usize>, bool)> {
+        collect_visible_sessions(
+            |limit, offset| {
+                Ok::<Vec<usize>, (i64, String)>(
+                    rows.iter().skip(offset).take(limit).copied().collect(),
+                )
+            },
+            visible,
+        )
+    }
+
+    #[test]
+    fn cron_catalog_pages_are_bounded_and_report_total_count() -> TestResult<()> {
+        let jobs: Vec<usize> = (0..10).collect();
+        let (page, total_count, truncated) = catalog_page(jobs.clone(), 3, 4);
+        assert_eq!(page, vec![3, 4, 5, 6]);
+        assert_eq!(page.len(), 4);
+        assert_eq!(total_count, 10);
+        assert!(truncated);
+
+        let (last_page, _, truncated) = catalog_page(jobs.clone(), 8, MAX_CATALOG_ENTRIES);
+        assert_eq!(last_page, vec![8, 9]);
+        assert!(!truncated);
+
+        let (empty_page, _, truncated) = catalog_page(jobs, 100_000, MAX_CATALOG_ENTRIES);
+        assert_eq!(empty_page, Vec::<usize>::new());
+        assert!(!truncated);
+
+        let mut params = Map::new();
+        params.insert("limit".to_owned(), json!(MAX_CATALOG_ENTRIES * 2));
+        params.insert("offset".to_owned(), json!(7));
+        assert_eq!(
+            bounded_limit(&params, MAX_CATALOG_ENTRIES, MAX_CATALOG_ENTRIES)?,
+            MAX_CATALOG_ENTRIES
+        );
+        assert_eq!(bounded_offset(&params)?, 7);
+        params.insert("limit".to_owned(), json!(0));
+        assert!(matches!(
+            bounded_limit(&params, MAX_CATALOG_ENTRIES, MAX_CATALOG_ENTRIES),
+            Err((INVALID_PARAMS, _))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn aggregate_scans_beyond_hidden_newer_rows() -> TestResult<()> {
+        let rows: Vec<usize> = (0..MAX_AGGREGATE_SESSIONS + 2).collect();
+        let (sessions, truncated) =
+            collect_test_sessions(&rows, |row| *row == MAX_AGGREGATE_SESSIONS + 1)?;
+        assert_eq!(sessions, vec![MAX_AGGREGATE_SESSIONS + 1]);
+        assert!(!truncated);
+        Ok(())
+    }
+
+    #[test]
+    fn aggregate_distinguishes_exact_visible_limit_from_overflow() -> TestResult<()> {
+        let rows: Vec<usize> = (0..MAX_AGGREGATE_SESSIONS).collect();
+        let (sessions, truncated) = collect_test_sessions(&rows, |_| true)?;
+        assert_eq!(sessions.len(), MAX_AGGREGATE_SESSIONS);
+        assert!(!truncated);
+
+        let rows: Vec<usize> = (0..=MAX_AGGREGATE_SESSIONS).collect();
+        let (sessions, truncated) =
+            collect_test_sessions(&rows, |row| *row < MAX_AGGREGATE_SESSIONS)?;
+        assert_eq!(sessions.len(), MAX_AGGREGATE_SESSIONS);
+        assert!(!truncated);
+
+        let (sessions, truncated) = collect_test_sessions(&rows, |_| true)?;
+        assert_eq!(sessions.len(), MAX_AGGREGATE_SESSIONS);
+        assert!(truncated);
+        Ok(())
+    }
+
+    #[test]
+    fn aggregate_reports_only_unscanned_rows_at_the_scan_ceiling() -> TestResult<()> {
+        let rows = vec![0; MAX_AGGREGATE_SCAN_ROWS];
+        let (sessions, truncated) = collect_test_sessions(&rows, |_| false)?;
+        assert_eq!(sessions, Vec::<usize>::new());
+        assert!(!truncated);
+
+        let rows = vec![0; MAX_AGGREGATE_SCAN_ROWS + 1];
+        let (sessions, truncated) = collect_test_sessions(&rows, |_| false)?;
+        assert_eq!(sessions, Vec::<usize>::new());
+        assert!(truncated);
+        Ok(())
+    }
+
+    #[test]
+    fn locale_validation_preserves_regional_forms_and_rejects_unsafe_or_unknown_values() {
+        for (requested, normalized) in [
+            ("en", "en"),
+            ("en-US", "en"),
+            ("fr", "fr"),
+            ("fr_FR", "fr"),
+            ("zh-Hans", "zh"),
+            ("zh-Hant-TW", "zh-hant"),
+        ] {
+            assert_eq!(
+                normalized_locale(requested).as_deref(),
+                Ok(normalized),
+                "locale {requested}"
+            );
+        }
+        for requested in [
+            "../../etc/passwd",
+            "en.yaml",
+            "en/US",
+            "日本語",
+            "unknown",
+            "123",
+            "-",
+            "_",
+        ] {
+            assert!(
+                matches!(normalized_locale(requested), Err((INVALID_PARAMS, _))),
+                "locale {requested}"
+            );
+        }
+    }
 }

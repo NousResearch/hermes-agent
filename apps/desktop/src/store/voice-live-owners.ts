@@ -1,7 +1,7 @@
 import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { $apiRequestScope, type OwnerScope } from '@/api/client'
+import { type OwnerScope, resolveOwnerNow } from '@/api/client'
 import type { VoiceLiveStatus } from '@/lib/voice-live'
 import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
 
@@ -22,14 +22,11 @@ export function voiceLiveOwnerKey(owner?: null | OwnerScope): null | string {
 }
 
 /** The agent an owner names right now, never ambient: missing halves are the ones an untagged
- *  request would carry now (the window's request scope). */
+ *  request would carry now (`resolveOwnerNow`). */
 function resolvedVoiceOwnerKey(owner?: null | OwnerScope): string {
-  const ambient = $apiRequestScope.get()
+  const { connectionId, profile } = resolveOwnerNow(owner ?? undefined)
 
-  return backendScopeKey(
-    owner?.connectionId?.trim() || ambient.connectionId,
-    owner?.profile?.trim() || ambient.profile
-  )
+  return backendScopeKey(connectionId, profile)
 }
 
 /** What a retained voice action checks when it is invoked. */

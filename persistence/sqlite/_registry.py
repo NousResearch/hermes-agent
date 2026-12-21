@@ -193,7 +193,7 @@ def _finish_opening(path: Path, opening: threading.Event) -> None:
     opening.set()
 
 
-def acquire(db_path: Path) -> StoreHolder:
+def acquire(db_path: Path, *, fts_repair_identity: Optional[tuple[int, int]] = None) -> StoreHolder:
     """Return the shared StoreHolder for *db_path*, incrementing its refcount. If the file was
     replaced (different inode) since the generation opened, that generation is RETIRED
     but stays alive for its holders, and a fresh one is opened in its place. Raises
@@ -245,7 +245,12 @@ def acquire(db_path: Path) -> StoreHolder:
         # serialising other files, the lifecycle mutex keeps the open off a same-path close.
         try:
             with lifecycle_lock:
-                db = _open_holder(path)
+                if fts_repair_identity is None:
+                    db = _open_holder(path)
+                else:
+                    from persistence.sqlite._holder import StoreHolder
+
+                    db = StoreHolder(path, fts_repair_identity=fts_repair_identity, record_init_error=False)
                 db._shared_registry_owned = True
                 identity = _stat_db_file_identity(path)
         except BaseException:

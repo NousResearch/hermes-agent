@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
+from persistence.core.errors import StoreContention
 from utils import safe_json_loads
 from persistence.sqlite._state.common import (
     TITLE_SOURCE_DERIVED as _TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM as _TITLE_SOURCE_LLM,
@@ -1059,16 +1060,12 @@ def _index_healed_rows_for_trigram(holder: StoreHolder, cursor: sqlite3.Cursor, 
 
 # ── _init_schema ───────────────────────────────────────────────────────
 
-def _init_schema(holder: StoreHolder):
+def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
     """Create tables and FTS if missing, reconcile columns, run data migrations. Column
     additions are declarative via _reconcile_columns(), so reordered migrations can
     never skip a column; schema_version remains for data migrations only."""
-    # Startup-watchdog lease: on multi-GB files this is I/O-bound (near-zero CPU), which
-    # the watchdog's CPU fallback would misread as a parked deadlock.
-    # Declare a startup-watchdog progress lease before potentially long synchronous work: on multi-GB
-    # state.db files the reconciliation + version-gated data migrations below are legitimately slow and
-    # can be I/O-bound (near-zero CPU), which the watchdog's CPU fallback would misread as a parked
-    # deadlock (OOF-298 / PR #89750). Single lease is deliberate: this is the one pre-loop phase that
+    # I/O-bound migrations can look like a deadlock to the watchdog (OOF-298 / PR #89750).
+    # A single lease is deliberate: this is the one pre-loop phase that
     # can legitimately exceed the 300s default deadline (multi-GB DBs), and the lease is clamped to
     # _MAX_LEASE_S=900. Honest worst case: a genuinely wedged DB init delays supervisor respawn by up to
     # the lease duration. Per-chunk renewal would shrink that, but adds complexity to the migration
@@ -1134,8 +1131,10 @@ def _init_schema(holder: StoreHolder):
             cursor.execute("UPDATE messages SET active = 1 WHERE active IS NULL")
 
     fts5_available = _sqlite_supports_fts5(holder, cursor)
-    stale_row = cursor.execute("SELECT 1 FROM state_meta WHERE key = ? LIMIT 1", (FTS_STALE_KEY,)).fetchone()
-    holder._fts_stale = stale_row is not None
+    holder._fts_stale = _meta_row(cursor, FTS_STALE_KEY) is not None
+    if for_fts_repair and holder._fts_stale:
+        # A different writer detached the indexes since the repair opened this connection.
+        raise StoreContention("the store's own search index recovery is pending")
     if holder._fts_stale:
         # A prior process detached FTS after corruption; stay detached until a full rebuild.
         _drop_all_fts_triggers(holder, cursor)

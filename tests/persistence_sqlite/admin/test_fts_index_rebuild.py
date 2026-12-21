@@ -295,14 +295,71 @@ def test_only_the_search_indexes_own_tables_are_moved_aside(tmp_path):
     assert quick_check(path) == ["ok"]
 
 
-def test_a_file_other_than_the_checked_one_is_refused(tmp_path):
+def _stale_store(path):
+    legacy_store(path)
+    damage_legacy_trigram(path)
+    with connect(path) as conn:
+        conn.execute("INSERT INTO state_meta (key, value) VALUES ('fts_stale', '1')")
+    return path
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_cold_repair_refuses_a_pending_recovery_or_a_replacement_before_init(tmp_path, replaced):
+    path = _stale_store(tmp_path / "state.db")
+    checked = path.stat()
+    if replaced:
+        _stale_store(tmp_path / "replacement.db").replace(path)
+    before = path.read_bytes()
+
+    with pytest.raises(StoreReplaced if replaced else StoreContention):
+        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(expected_identity=(checked.st_dev, checked.st_ino))
+
+    assert path.read_bytes() == before
+    assert hits(path, "zebra") == (30, 29)
+    assert quick_check(path) == [LEGACY_FINDING]
+    with connect(path) as conn:
+        assert conn.execute("SELECT value FROM state_meta WHERE key = 'fts_stale'").fetchone() == ("1",)
+
+
+def test_a_missing_store_is_never_created_by_a_repair(tmp_path):
+    path = tmp_path / "state.db"
+    with pytest.raises(StoreReplaced):
+        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(expected_identity=(1, 1))
+    assert not path.exists()
+
+
+def test_replacement_during_cold_open_is_untouched(tmp_path, monkeypatch):
+    path = legacy_store(tmp_path / "state.db")
+    checked = path.stat()
+    replacement = _stale_store(tmp_path / "new.db")
+    before = replacement.read_bytes()
+    open_db = holder_module._connect_tracked_db
+
+    def swap_and_open(*args, **kwargs):
+        replacement.replace(path)
+        return open_db(*args, **kwargs)
+
+    monkeypatch.setattr(holder_module, "_connect_tracked_db", swap_and_open)
+    with pytest.raises(StoreReplaced):
+        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(expected_identity=(checked.st_dev, checked.st_ino))
+    assert path.read_bytes() == before
+
+
+def test_pending_recovery_after_cold_admission_is_not_consumed(tmp_path, monkeypatch):
     path = legacy_store(tmp_path / "state.db")
     damage_legacy_trigram(path)
+    init = holder_module._init_schema
 
-    with pytest.raises(StoreReplaced):
-        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(expected_identity=(0, 0))
+    def detach_and_init(holder, **kwargs):
+        with connect(path) as conn:
+            conn.execute("INSERT INTO state_meta (key, value) VALUES ('fts_stale', '1')")
+        return init(holder, **kwargs)
 
+    monkeypatch.setattr(holder_module, "_init_schema", detach_and_init)
+    with pytest.raises(StoreContention):
+        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes()
     assert quick_check(path) == [LEGACY_FINDING]
+    assert hits(path, "zebra") == (30, 29)
 
 
 def test_an_old_optimizer_cannot_finish_a_new_rebuild(tmp_path, monkeypatch):

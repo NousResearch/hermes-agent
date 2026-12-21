@@ -7,7 +7,6 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
-import os
 import sqlite3
 import threading
 import time
@@ -16,7 +15,7 @@ from functools import partial
 from typing import Any, Callable, Optional
 
 from persistence import StoreContention, StoreReplaced
-from persistence.sqlite._state.common import fts_rebuild_admission
+from persistence.sqlite._state.common import fts_rebuild_admission, stat_db_file_identity
 from persistence.sqlite._state.holders import foreign_state_db_holders, in_process_state_db_holders, read_only_db_uri
 from persistence.sqlite._state.repair import _release_auto_maintenance_lock, _try_acquire_auto_maintenance_lock
 
@@ -46,10 +45,13 @@ logger = logging.getLogger("hermes_state")
 FTS_SELF_REPAIR_KEY = "fts_self_repair"
 
 
-def _stage_fts_rebuild(holder: StoreHolder, optimizer: _FtsStorageOptimizer, restart: bool, conn) -> str:
+def _stage_fts_rebuild(holder: StoreHolder, optimizer: _FtsStorageOptimizer, restart: bool,
+                       identity: tuple[int, int], conn) -> str:
     """One write transaction, schema only: ``"resume"`` an unfinished rebuild, ``"done"`` when there is nothing left,
     else ``"start"`` after demoting the search indexes (either layout) to trash under exact shadow names, creating
     empty current ones with their triggers in the same transaction, and claiming a full backfill."""
+    if holder._db_file_identity != identity or stat_db_file_identity(holder.db_path) != identity:
+        raise StoreReplaced(f"{holder.db_path} is not the file that was checked")
     if not holder._fts_enabled or _meta_row(conn, FTS_STALE_KEY) is not None:
         raise StoreContention("the store's own search index recovery is pending or full-text search is off")
     pending = _meta_row(conn, "fts_rebuild_high_water") is not None or _has_fts_trash(holder, conn)
@@ -809,17 +811,19 @@ class MaintenanceAdmin(AdminFile):
         ``restart=False`` resumes an unfinished run from its saved progress. Holds the rebuild authority throughout,
         refuses a file whose (device, inode) is not ``expected_identity``, and stops between chunks once the store
         closes. Returns :meth:`optimize_fts_storage`'s answer; an unfinished run stays marked for the next call."""
-        with self._writer("rebuild_fts_indexes") as holder:
+        identity = stat_db_file_identity(self.db_path)
+        if identity is None or (expected_identity is not None and identity != expected_identity):
+            raise StoreReplaced(f"{self.db_path} is not the file that was checked")
+        with self._writer("rebuild_fts_indexes", fts_repair_identity=identity) as holder:
             holder._raise_if_db_corrupt(storage=True)
-            stat = os.stat(holder.db_path)
-            if expected_identity is not None and (stat.st_dev, stat.st_ino) != tuple(expected_identity):
+            if holder._db_file_identity != identity:
                 raise StoreReplaced(f"{holder.db_path} is not the file that was checked")
             with fts_rebuild_admission(holder.db_path, timeout_seconds=0) as admitted:
                 if not admitted:
                     raise StoreContention(
                         f"another process holds the search index rebuild authority for {self.db_path}")
                 optimizer = _SelfRepairOptimizer(holder)
-                if holder._execute_write(partial(_stage_fts_rebuild, holder, optimizer, restart)) == "done":
+                if holder._execute_write(partial(_stage_fts_rebuild, holder, optimizer, restart, identity)) == "done":
                     return {"ok": True, "vacuumed": None}
                 result = optimizer.optimize_fts_storage(progress_cb=progress_cb, vacuum=False)
                 if result.get("ok"):

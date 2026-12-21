@@ -255,7 +255,9 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[Pos
     _record_split("wake", plan.wake, 0.0, wake_id)
     try:
         result = run_wake(store, session_id, plan.wake)
-    except Exception:
+    except BaseException:  # a stopped run (BuiltinStopped) too
+        # Back to the digest keeping triage's needs_now verdict and no held reason: the digest reads
+        # that as "its alert failed" and lists it under Needs you (awareness.digest.alert_failed).
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digest) for i in plan.wake])
         raise
     _record_split("wake_cost", plan.wake, result.cost_usd, wake_id)
@@ -490,13 +492,14 @@ def _within(seconds: float, work: Callable[[threading.Event], str]) -> Optional[
 
 def run_tick_job(job: dict, _argument: str) -> tuple[bool, str]:
     from awareness.consent import watched_accounts
-    from awareness.push import outstanding, retry_withdrawals
+    from awareness.push import _retire_if_settled, outstanding, retry_withdrawals
 
     if outstanding():
         retry_withdrawals()
         if not watched_accounts():
-            if not outstanding():  # kept only to settle a watch request or an unwatch: done now
-                remove_pipeline_jobs()
+            # Kept only to settle a watch request or an unwatch: retired once both settled, the check
+            # and the removal one step under the consent lock (a watch turned on meanwhile keeps them).
+            _retire_if_settled()
             return True, ""
     sync_digest_schedule()
     return True, run_awareness_tick(job=job)

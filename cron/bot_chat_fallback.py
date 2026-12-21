@@ -41,7 +41,11 @@ def fallback_deliver(job: dict, resolve: Callable[..., Optional[dict]]) -> str:
     from cron.inbox import INBOX_PLATFORM
     from persistence_assembly import open_persistence, profile_scope
 
-    platform = resolve_target(open_persistence(profile_scope())).platform
+    store = open_persistence(profile_scope())
+    try:
+        platform = resolve_target(store).platform
+    finally:
+        store.close()
     return platform if platform and resolve(job, platform) else INBOX_PLATFORM
 
 

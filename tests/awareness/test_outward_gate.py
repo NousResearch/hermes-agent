@@ -203,3 +203,48 @@ def test_removing_a_standing_subscription_in_the_awareness_chat_asks_first(cards
     finally:
         reset_current_observability_context(tokens)
     assert "did not approve" in out and len(cards) == 1 and sent == []
+
+
+def test_a_chat_that_holds_mail_keeps_asking_after_the_last_watch_is_removed(mail_server, cards, monkeypatch):
+    """Unwatching every account stops new mail, but the chat's history still holds what was posted:
+    its outward actions keep asking, in the chat itself and in a managed worker serving it, and a
+    subagent it delegates is still marked. A chat no wake reached stays free."""
+    from agent import runtime_session_store
+    from agent.subagents import worker_ledger
+    from awareness import outward
+    from awareness.consent import WatchAccount, set_watching, watched_accounts
+    from awareness.session import mark_awareness_chat
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    account = WatchAccount.parse("gmail/work@conn_1")
+    set_watching(account, True)
+    handle = open_store()
+    for sid in ("bot-chat", "plain-chat"):
+        handle.sessions.create(NewSession(session_id=SessionId(sid), source="local"))
+    mark_awareness_chat(handle, "bot-chat")
+    handle.close()
+    set_watching(account, False)
+    assert watched_accounts() == []
+
+    for sid, asks in (("bot-chat", True), ("plain-chat", False)):
+        tokens = _in_session(sid)
+        try:
+            before = len(cards)
+            assert (_trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is not None) == asks
+            assert len(cards) == before + int(asks)
+            config: dict = {}
+            outward.mark_delegate(config)
+            assert config == ({"awareness_data": True} if asks else {})
+        finally:
+            reset_current_observability_context(tokens)
+
+    class WorkerStore:  # the worker's own store for the chat it serves (reads go to the owner)
+        scope = {"session_id": "bot-chat", "pid": __import__("os").getpid()}
+
+        def get_session_model_config_value(self, session_id, key, default=None):
+            return True if key == "awareness_data" else default
+
+    monkeypatch.setattr(runtime_session_store, "_worker_process", True)
+    monkeypatch.setattr(worker_ledger, "_store", WorkerStore())
+    assert outward.in_awareness_chat() is True

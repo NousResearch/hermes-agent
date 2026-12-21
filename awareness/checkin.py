@@ -158,13 +158,14 @@ def run_checkin(store: Any, session_id: str, *, now: datetime) -> Optional[Any]:
     queue.write_state(_LAST, now.isoformat())
     ref = uuid.uuid4().hex[:12]
     queue.record_event(_EVENT, items=len(accounts), ref=ref)
-    with collecting_reads() as covered:  # this turn's own successful reads, its parallel tool calls too
+    with collecting_reads() as reads:  # this turn's own reads, its parallel tool calls too
         result = staged_turn(store, payload, "checkin_accounts", _PROMPT)
     queue.record_event("checkin_cost", items=len(accounts), cost_usd=result.cost_usd, ref=ref)
-    # Covered through this check-in's start: only the accounts this turn itself read successfully (one
-    # shown with no tools, never read, or whose reads all failed is looked at again from where it was).
+    # Covered through this check-in's start: only the accounts this turn itself read with every read
+    # working (one shown with no tools, never read, or with any failed read, a later page say, is looked
+    # at again from where it was).
     for account in accounts:
-        if account.key in covered:
+        if reads.get(account.key):
             queue.write_state(CHECKED_THROUGH + account.key, now.isoformat())
     if result.silent:
         return None

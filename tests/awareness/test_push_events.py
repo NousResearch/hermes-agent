@@ -335,6 +335,43 @@ def test_an_unwatch_the_portal_did_not_confirm_is_retried_until_it_is(portal):
     assert push.pending_withdrawals() == [] and portal.fake.watched == set() and _job(TICK_RUNNER) is None
 
 
+def test_a_tick_settling_the_last_unwatch_never_removes_the_jobs_of_a_watch_turned_on_meanwhile(portal, monkeypatch):
+    """The Awareness tick kept for an unconfirmed unwatch settles it and finds nothing watched; a new
+    opt-in lands right then (another process). The tick's check and its removal of the shared jobs are
+    one step under the consent lock, so the new watch keeps its tick, digest and check-in jobs."""
+    import threading
+
+    from awareness.pipeline import TICK_RUNNER, _job, run_tick_job
+    from hermes_scope import carry
+
+    _watch()
+    real = portal.fake.request
+    portal.fake.request = lambda method, url, **kw: (_Response(503, {"error": "busy"}) if method == "DELETE"
+                                                     else real(method, url, **kw))
+    stop_watching(WatchAccount.parse("gmail/work"))
+    assert push.pending_withdrawals() == ["conn_1"]
+    portal.fake.request = real
+    calls, opted_in = [], threading.Event()
+    outstanding = push.outstanding
+
+    def opt_in():
+        start_watching(WatchAccount.parse("slack/team@conn_3"))
+        opted_in.set()
+
+    def racing_outstanding():
+        calls.append(1)
+        if len(calls) == 2:  # after the retry settled the unwatch, while the tick decides to retire
+            racer = threading.Thread(target=carry(opt_in))
+            racer.start()
+            opted_in.wait(timeout=2.0)  # unlocked, the opt-in finishes before the jobs are removed
+        return outstanding()
+
+    monkeypatch.setattr(push, "outstanding", racing_outstanding)
+    assert run_tick_job(_job(TICK_RUNNER), "") == (True, "")
+    assert opted_in.wait(timeout=30)
+    assert [a.key for a in watched_accounts()] == ["slack@conn_3"] and _job(TICK_RUNNER) is not None
+
+
 def test_a_watch_saved_before_event_push_existed_is_offered_once_it_does(portal, monkeypatch):
     """The user watched while the Portal had no event push (404): once it has, the next watcher tick
     offers the same account's id (at most once per retry period), and pulling went on meanwhile."""

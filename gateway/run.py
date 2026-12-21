@@ -4058,8 +4058,8 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
         return  # only the reap runs by default; an unused profile has no store, and opening one creates it
     store = open_persistence(scope, eager=True)
     try:
-        run_suppressed_cron_reap(store, store_home=scope.profile_dir, media_root=str(native_inputs_root()),
-                                 sessions_dir=_profile_sessions_dir(launch))  # not gated by auto_prune
+        reaped = run_suppressed_cron_reap(store, store_home=scope.profile_dir, media_root=str(native_inputs_root()),
+                                          sessions_dir=_profile_sessions_dir(launch))  # not gated by auto_prune
         if _sess_cfg.get("auto_archive", False):
             run_auto_archive(
                 store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),
@@ -4072,7 +4072,7 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
                 min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)),
                 min_vacuum_interval_days=int(_sess_cfg.get("min_vacuum_interval_days", 30)),
                 vacuum=bool(_sess_cfg.get("vacuum_after_prune", True)),
-                sessions_dir=_profile_sessions_dir(launch))
+                sessions_dir=_profile_sessions_dir(launch), extra_freed=len(reaped))
     finally:
         store.close()
 

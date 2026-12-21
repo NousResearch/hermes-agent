@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import type { KeyboardEvent } from 'react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { setUrlChipsForTest } from '@/store/url-chips'
 
 import { composerPlainText, refChipElement, RICH_INPUT_SLOT } from './rich-editor'
 import {
   chipTypedUrlOnSpace,
   linkifyUrls,
+  linkifyUrlsIfChips,
   markdownLinkFor,
   resolveExactLinkPaste,
   selectionLinkLabel
@@ -357,5 +360,35 @@ describe('chipTypedUrlOnSpace', () => {
     expect(composerPlainText(editor)).toBe(text)
 
     editor.remove()
+  })
+})
+
+describe('display.url_chips off', () => {
+  afterEach(() => setUrlChipsForTest(true))
+
+  it('leaves a pasted link exactly as pasted', () => {
+    setUrlChipsForTest(false)
+
+    expect(linkifyUrlsIfChips('see https://example.dev/a/b?x=1#top')).toBe(
+      'see https://example.dev/a/b?x=1#top'
+    )
+  })
+
+  it('does not chip a typed link on the space after it', () => {
+    setUrlChipsForTest(false)
+
+    const text = 'see https://example.dev/a'
+    const { editor, event } = spaceOn(text, text.length)
+
+    expect(chipTypedUrlOnSpace(event)).toBe(false)
+    expect(composerPlainText(editor)).toBe(text)
+
+    editor.remove()
+  })
+
+  it('leaves a whole-payload link as text, so the paste is not swallowed', () => {
+    setUrlChipsForTest(false)
+
+    expect(linkifyUrlsIfChips('https://example.dev/a')).toBe('https://example.dev/a')
   })
 })

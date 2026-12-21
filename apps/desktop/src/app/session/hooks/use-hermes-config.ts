@@ -24,6 +24,7 @@ import {
   setIntroPersonality
 } from '@/store/session'
 import { setShowToolActivityFromConfig } from '@/store/tool-activity'
+import { setUrlChipsFromConfig } from '@/store/url-chips'
 import { refreshVoiceLiveStatus } from '@/store/voice-live'
 import {
   applyAutoSpeakFromConfig,
@@ -160,6 +161,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         }
 
         setDisplayTimestampsFromConfig(config.display?.timestamps)
+        setUrlChipsFromConfig(config.display?.url_chips)
         setShowReasoningFromConfig(localShowReasoning(config.display))
         setShowToolActivityFromConfig(config.display?.tool_progress)
         setTerminalFontFamilyFromConfig(config.terminal?.font_family)

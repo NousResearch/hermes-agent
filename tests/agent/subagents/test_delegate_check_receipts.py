@@ -60,6 +60,11 @@ def test_the_parent_receives_the_childs_own_check_results_through_the_result_ent
     ([GREEN, ("patch", {"path": "/w/repo/a.py"}, {"success": False, "error": "no match"})], (True, True)),
     # A newer run whose result was compacted away replaces the older pass instead of hiding behind it.
     ([_term("pytest -q", 0, "3 passed"), ("terminal", {"command": "pytest -q"}, "[tool] pytest -q (9,412 chars)")], (None, True)),
+    # Guard notes ride after the JSON; a failed or no-change patch is not an edit, an unanswered one may be.
+    ([GREEN, ("patch", {"path": "/w/repo/a.py"}, '{"success": false, "error": "no match"}\n\n[Tool loop warning: 3 failures]')], (True, True)),
+    ([GREEN, ("patch", {"path": "/w/repo/a.py"}, {"success": True, "no_change": True, "files_modified": []})], (True, True)),
+    ([_term("uv run pytest -q", 0, "3 passed")], (True, True)),
+    ([_term("uv run --with pytest python scripts/gen.py", 0, "generated 3 files")], None),
     # A command that only mentions a runner is not a check at all.
     *(([_term(c, 0, "ok")], None) for c in ("pip install pytest", "grep -rn pytest pyproject.toml", "cat scripts/run_tests.sh",
                                             "git log --grep jest", "pytest --version", "pytest --collect-only -q")),
@@ -67,3 +72,21 @@ def test_the_parent_receives_the_childs_own_check_results_through_the_result_ent
 def test_only_a_check_whose_own_status_the_shell_proves_on_the_final_files_is_passed_and_current(steps, verdict):
     runs = (build_receipts(_transcript(*steps)) or {"runs": []})["runs"]
     assert [(r["passed"], r["current"]) for r in runs] == ([verdict] if verdict else [])
+
+
+def test_no_way_of_joining_a_red_check_to_a_harmless_command_reads_as_a_pass():
+    """Generated corpus, both directions: only ``&&`` carries a check's status to the command's exit code. Every other
+    joiner (and a newline is one) exits 0 on a red check, so none of them may yield passed; ``&&`` on exit 0 must."""
+    checks = ("pytest -q", "go test ./...", "npx tsc --noEmit", "cargo build", "python -m unittest", "npm run test:unit")
+    trailers = ("true", "echo done", "tail -3", "tee log", "echo exit: $?")
+    for check in checks:
+        for trailer in trailers:
+            for joiner in (";", " ; ", "\n", " | ", " || ", " |& ", " & "):
+                for command in (f"{check}{joiner}{trailer}", f"cd /w/repo && {check}{joiner}{trailer}"):
+                    runs = (build_receipts(_transcript(_term(command, 0, "done"))) or {"runs": []})["runs"]
+                    assert all(r["passed"] is not True for r in runs), command
+            proven = build_receipts(_transcript(_term(f"{check} && {trailer}", 0, "done")))["runs"]
+            assert [r["passed"] for r in proven] == [True], check
+    # An earlier run replayed by action='continue' judged files someone else may have changed since.
+    replayed = _transcript(GREEN) + [{"role": "user", "content": "one more thing"}]
+    assert [r["current"] for r in build_receipts(replayed, since=len(replayed) - 1)["runs"]] == [False]

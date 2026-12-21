@@ -528,7 +528,8 @@ def _run_post_turn_followups(
         return
     if goal_followup:
         with _session_turn_admission(session) as admitted:
-            if not admitted or session.get("running"):
+            if not admitted or session.get("running") or session.get("_closing") or session.get("_finalized") \
+                    or session.get("_rollback_active"):
                 return  # user already sent something — their turn wins
             if session.get("_turn_cancel_requested"):
                 return  # the user pressed Stop; the goal resumes after their next prompt

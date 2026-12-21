@@ -177,7 +177,8 @@ def _notif_claim_turn(session: dict) -> bool:
     After the user's Stop no automatic turn starts: the cancel latch holds notifications
     (requeued by the callers) until the next user prompt clears it."""
     with _session_turn_admission(session) as admitted:
-        if not admitted or session.get("running") or session.get("_turn_cancel_requested"):
+        if not admitted or session.get("running") or session.get("_turn_cancel_requested") \
+                or session.get("_rollback_active"):
             return False
         session["running"] = True
         session["_notif_turn_claim"] = object()  # this claim's identity; every release of it pops the token

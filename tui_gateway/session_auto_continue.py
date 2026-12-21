@@ -607,7 +607,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     at a sender change). True when dispatched: the caller skips lower-priority follow-ups this cycle (the user's
     message wins)."""
     with _session_turn_admission(session) as admitted:
-        if not admitted or session.get("_closing") or not session.get("queued_prompt") or session.get("running"):
+        if not admitted or session.get("_closing") or session.get("_finalized") or session.get("_rollback_active") \
+                or not session.get("queued_prompt") or session.get("running"):
             return False
         queue_generation = int(session.get("_queued_prompt_generation", 0))
         batch = _ac_claim_batch(session)

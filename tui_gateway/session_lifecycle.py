@@ -18,7 +18,9 @@ def _session_turn_admission(session: dict):
     from hermes_cli.backend_retirement import retirement
 
     with retirement.work() as admitted, session["history_lock"]:
-        yield admitted and not (session.get("_rollback_active") or session.get("_closing") or session.get("_finalized"))
+        # The fence admission only: closing/finalized/rollback state is each caller's own gate (the
+        # notification claim must still claim a closing session so its prompt admission can refuse).
+        yield admitted
 
 
 def _start_session_work(target, *, name: str, session: dict | None = None):

@@ -1874,7 +1874,7 @@ export function useSessionActions({
               'session.resume',
               primaryResumeParams(storedSessionId, watchWindow, options?.authoritativeSnapshot, sessionProfile)
             ),
-          { requiresMessages: options?.authoritativeSnapshot, scope: sessionOwner }
+          { fresh: options?.fresh, requiresMessages: options?.authoritativeSnapshot, scope: sessionOwner }
         ).then(resumed => {
           resumeRuntimeBaselineMessages =
             sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.messages ?? resumeRuntimeBaselineMessages

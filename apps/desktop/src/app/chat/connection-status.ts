@@ -159,6 +159,12 @@ export function useChatConnectionStatus({
       onRetryResume(resumeId)
     }
 
+    // An open machine is healthy transport: only this chat re-attaches. Tearing
+    // the socket down would stall every other chat on it for one stuck resume.
+    if (state === 'open') {
+      return
+    }
+
     if (isWindowMachine(resolvedConnectionId, activeConnectionId, connections?.primary ?? null)) {
       void reconnectGateway().catch(() => undefined)
 
@@ -168,7 +174,7 @@ export function useChatConnectionStatus({
     // A secondary/remote machine is re-dialed on its own; reconnecting the
     // primary here would tear down a healthy window socket.
     void ensureGatewayForAgent(resolvedConnectionId, effectiveProfile, { wake: true }).catch(() => undefined)
-  }, [activeConnectionId, connections?.primary, effectiveProfile, onRetryResume, resumeId, resolvedConnectionId])
+  }, [activeConnectionId, connections?.primary, effectiveProfile, onRetryResume, resumeId, resolvedConnectionId, state])
 
   return { banner, blocksFullPane, connectionLost, connectionName, connectionUnusable, notice, resumeExhausted, retry }
 }

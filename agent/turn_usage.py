@@ -146,17 +146,25 @@ def _response_route_task(agent: Any) -> str:
     return getattr(agent, "_turn_route_task", "") or ""
 
 
-def _record_usage_less_response(agent: Any, compressor: Any, api_duration: float, *, accepted: bool) -> None:
-    """A response without ``usage``: consume a pending compaction verdict (accepted output only), log
-    the call and count it in state.db like the in-memory counter."""
-    if accepted and getattr(compressor, "awaiting_real_usage_after_compression", False):
+def unlatch_compressor_on_usage_less_response(compressor: Any, *, accepted: bool = True) -> None:
+    """A response without ``usage`` cannot adjudicate a pending compaction verdict; unlatch
+    preflight deferral and notify the compressor (accepted output only)."""
+    if not accepted or compressor is None:
+        return
+    if getattr(compressor, "awaiting_real_usage_after_compression", False):
         # No usage -> cannot adjudicate the prior compaction; consume the
         # pending verdict so later readings aren't charged to it and
         # preflight deferral isn't latched indefinitely.
         compressor.update_from_response({})
-    _note_usage_less = getattr(compressor, "note_usage_less_response", None) if accepted else None
+    _note_usage_less = getattr(compressor, "note_usage_less_response", None)
     if callable(_note_usage_less):
         _note_usage_less()
+
+
+def _record_usage_less_response(agent: Any, compressor: Any, api_duration: float, *, accepted: bool) -> None:
+    """A response without ``usage``: consume a pending compaction verdict (accepted output only), log
+    the call and count it in state.db like the in-memory counter."""
+    unlatch_compressor_on_usage_less_response(compressor, accepted=accepted)
     logger.info(
         "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable%s",
         agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,

@@ -48,8 +48,10 @@ import {
   deleteBotSection,
   groupRowsBySection,
   loadBotSections,
+  moveBotSection,
   moveBotsToSection,
   renameBotSection,
+  reorderBotSection,
   resetBotSectionDeletes,
   UNASSIGNED_SECTION_KEY
 } from './user-sections'
@@ -83,6 +85,36 @@ beforeEach(() => {
 })
 
 describe('user sections', () => {
+  it('reorders sections by drop and by one slot, persisting the order and ignoring no-ops', () => {
+    const names = () => $botSections.get().map(s => s.name)
+    const a = createBotSection('A')!
+    const b = createBotSection('B')!
+    const c = createBotSection('C')!
+
+    // A dropped on C takes C's slot; a drop on itself or an unknown id changes nothing.
+    reorderBotSection(a.id, c.id)
+    expect(names()).toEqual(['B', 'C', 'A'])
+    reorderBotSection(a.id, a.id)
+    reorderBotSection('sec-gone', b.id)
+    expect(names()).toEqual(['B', 'C', 'A'])
+
+    // Dropped upward, onto the first section, it lands first.
+    reorderBotSection(c.id, b.id)
+    expect(names()).toEqual(['C', 'B', 'A'])
+
+    // The order persists like every other section edit.
+    $botSections.set([])
+    loadBotSections()
+    expect(names()).toEqual(['C', 'B', 'A'])
+
+    // Move up/down stops at either edge.
+    moveBotSection(c.id, -1)
+    moveBotSection(a.id, 1)
+    expect(names()).toEqual(['C', 'B', 'A'])
+    moveBotSection(a.id, -1)
+    expect(names()).toEqual(['C', 'A', 'B'])
+  })
+
   it('filing writes one sectionId per bot through saveBotMeta and survives a reload', async () => {
     const section = createBotSection('Clients', [bot('nanox'), bot('scout')])!
 

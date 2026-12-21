@@ -275,6 +275,28 @@ export function moveBotSection(id: string, delta: number): void {
   persistBotSections(next)
 }
 
+/** Drag type a section heading carries, so only another section takes the drop (never a bot row,
+ *  an agent card, the composer or a tab). */
+export const BOT_SECTION_DRAG_MIME = 'application/x-hermes-bot-section'
+
+/** Drop one section on another: `fromId` takes `toId`'s slot (the classic splice reorder, so a
+ *  downward drag lands after the target). A no-op for an unknown id or a drop on itself. */
+export function reorderBotSection(fromId: string, toId: string): void {
+  const list = $botSections.get()
+  const from = list.findIndex(s => s.id === fromId)
+  const to = list.findIndex(s => s.id === toId)
+
+  if (from < 0 || to < 0 || from === to) {
+    return
+  }
+
+  const next = list.slice()
+  const [moved] = next.splice(from, 1)
+
+  next.splice(to, 0, moved!)
+  persistBotSections(next)
+}
+
 /**
  * `null` clears the assignment (back to Unassigned). One `saveBotMeta` per
  * bot — membership is a field on each bot's own profile, so that IS one write

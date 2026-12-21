@@ -92,13 +92,16 @@ def config_options(models: SessionModelState | None, info: dict, mode_id: str) -
                               [(m.model_id, m.name) for m in models.available_models]))
     # ``session.info`` reports the level in force, never ``default`` (a reset session reads the profile's), so
     # ``default`` is offered only while no level is set: a pick never shows as another value than the one chosen.
-    from agent.reasoning_effort import offered_effort_levels
-    levels = offered_effort_levels(
-        info.get("provider"), info.get("model"), info.get("base_url"), info.get("api_mode"),
-    )
+    # Labels match the gateway and CLI pickers: a level the route clamps reads "ultra (sends max on this
+    # route)", never a distinct wire level the route lacks (#61634).
+    from agent.reasoning_effort import effort_display_label, offered_effort_levels
+    provider, model, base_url, api_mode = (info.get("provider"), info.get("model"), info.get("base_url"),
+                                           info.get("api_mode"))
+    levels = offered_effort_levels(provider, model, base_url, api_mode)
     effort = info.get("reasoning_effort") if info.get("reasoning_effort") in levels else "default"
     options.append(select(REASONING_CONFIG_ID, "Reasoning effort", "thought_level", effort,
-                          [(v, v) for v in (levels if effort in levels else ("default", *levels))]))
+                          [("default", "default")] * (effort not in levels)
+                          + [(v, effort_display_label(v, provider, model, api_mode, base_url)) for v in levels]))
     return options
 
 

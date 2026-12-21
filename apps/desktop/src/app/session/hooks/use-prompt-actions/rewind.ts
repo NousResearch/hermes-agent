@@ -12,6 +12,7 @@
 import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
 import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
+import { desktopClientOrigin, isUnsupportedClientOriginError } from '@/api/canonical-protocol'
 import { agentOnlyNoteFor } from '@/app/chat/composer/contrib'
 import type { ClientSessionState, ImageAttachResponse } from '@/app/types'
 import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
@@ -396,9 +397,13 @@ async function stageLegacyImage(requestGateway: RequestGateway, sessionId: strin
 function rejectedPreAdmissionField(
   error: unknown,
   params: Record<string, unknown>
-): 'attachments' | 'confirm_deep_truncate' | 'submission_id' | null {
+): 'attachments' | 'client_origin' | 'confirm_deep_truncate' | 'submission_id' | null {
   if (!(error instanceof JsonRpcGatewayError) || error.code !== 4000) {
     return null
+  }
+
+  if ('client_origin' in params && isUnsupportedClientOriginError(error)) {
+    return 'client_origin'
   }
 
   if ('submission_id' in params && error.message.startsWith('invalid params for prompt.submit: submission_id:')) {
@@ -558,6 +563,8 @@ export async function runRewindSubmit(
   // resolved again, as the composer did on the first send.
   const agentNote = await agentOnlyNoteFor(text)
 
+  let clientOriginUnsupported = false
+
   const submitTo = async (targetId: string) => {
     for (;;) {
       // Staging precedes admission, so a stale runtime id fails here first and
@@ -571,6 +578,7 @@ export async function runRewindSubmit(
         text: retryWireText(text, textRefs, hasImages),
         ...agentOnlyTextParam(retryWireText(text, textRefs, hasImages), { agentNote }),
         ...(imageAttachments.length && !legacyWire ? { attachments: imageAttachments } : {}),
+        ...(clientOriginUnsupported ? {} : { client_origin: desktopClientOrigin() }),
         ...truncateSubmitParams(
           resolvedOrdinal,
           resolvedMessageId,
@@ -612,6 +620,11 @@ export async function runRewindSubmit(
 
         if (rejected === 'confirm_deep_truncate') {
           deepConfirmUnsupported = true
+          continue
+        }
+
+        if (rejected === 'client_origin') {
+          clientOriginUnsupported = true
           continue
         }
 

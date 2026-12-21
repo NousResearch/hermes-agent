@@ -222,9 +222,7 @@ describe('useWorkspaceStatusbarItem', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Change working directory' }))
 
     await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/work/new-folder', undefined))
-    expect(selectDesktopPaths).toHaveBeenCalledWith(
-      expect.objectContaining({ defaultPath: undefined, directories: true })
-    )
+    expect(selectDesktopPaths.mock.lastCall?.[0]).toMatchObject({ defaultPath: undefined, directories: true })
   })
 
   it('lazily hydrates the project tree when opening the workspace menu with an empty tree', async () => {

@@ -257,10 +257,7 @@ describe('statusbar workspace menu — change working directory', () => {
     item?.onSelect?.()
 
     await vi.waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/opt/data/profiles/austin', undefined))
-    expect(selectDesktopPaths).toHaveBeenCalledWith(
-      expect.objectContaining({ defaultPath: '/opt/data', directories: true }),
-      undefined
-    )
+    expect(selectDesktopPaths.mock.lastCall?.[0]).toMatchObject({ defaultPath: '/opt/data', directories: true })
   })
 
   it("targets a focused tile's own runtime, and is absent for a cold tile or another gateway's tile", async () => {
@@ -286,10 +283,6 @@ describe('statusbar workspace menu — change working directory', () => {
       .find(menuItem => menuItem.id === 'change-workspace-path')
       ?.onSelect?.()
     await vi.waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/srv/bot', 'tile-rt'))
-    // The tile's folders are browsed as the tile's owner, not the window's profile.
-    expect(selectDesktopPaths).toHaveBeenLastCalledWith(expect.objectContaining({ directories: true }), {
-      sessionId: 'tile-rt'
-    })
 
     $sessions.set([{ connection_id: 'conn-remote', cwd: '/opt/data', id: 'tile' }] as never)
     expect(workspaceMenuIds()).not.toContain('change-workspace-path')

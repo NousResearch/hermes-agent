@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react'
+import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { TreeSkeleton } from '@/components/chat/skeletons'
 import { ErrorBoundary } from '@/components/error-boundary'
@@ -9,15 +9,28 @@ import { Tip } from '@/components/ui/tooltip'
 import { useDelayedTrue } from '@/hooks/use-delayed-true'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
+import type { DesktopFsSessionScope } from '@/lib/desktop-fs'
 import { displayPath } from '@/lib/display-path'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { middleEllipsis } from '@/lib/middle-ellipsis'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { refreshRepoStatus, registerRepoStatusCwd } from '@/store/coding-status'
+import { $focusedAgentOwner } from '@/store/focused-agent'
 import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
 import { openFolderAsProject } from '@/store/projects'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  getSessionOwnerHints,
+  ownerLookupSessionRows,
+  sessionMatchesStoredId
+} from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $focusedWorkspaceCwd } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
@@ -32,15 +45,47 @@ interface RightSidebarPaneProps {
   onActivateFolder: (path: string) => void
 }
 
+/** Whose filesystem the pane shows: the focused chat's owner, as one frozen scope for the tree,
+ *  the preview and the row menu. A chat its window's backend lists without a connection tag (the
+ *  primary pool) has no connection-qualified owner: it is that backend's, so its scope names only
+ *  the session. Anything else unresolved (an owner hint still on its way, an ambiguous id) is null,
+ *  and the pane waits instead of reading this window's disk in the owner's place. */
+function useFilesPaneScope(): DesktopFsSessionScope | null {
+  const owner = useStore($focusedAgentOwner)
+  const sessionId = useStore($focusedStoredSessionId)
+
+  const primaryPool = useStoresSelector(
+    [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows, $sessionOwnerHintsVersion],
+    () => !owner && Boolean(sessionId) && listedOnlyByPrimaryPool(sessionId ?? '')
+  )
+
+  const connectionId = owner?.connectionId
+  const profile = owner?.profile
+
+  return useMemo(() => {
+    if (connectionId !== undefined && profile !== undefined) {
+      return Object.freeze({ owner: { connectionId, profile }, sessionId })
+    }
+
+    return primaryPool ? Object.freeze({ sessionId }) : null
+  }, [connectionId, primaryPool, profile, sessionId])
+}
+
+function listedOnlyByPrimaryPool(sessionId: string): boolean {
+  const rows = ownerLookupSessionRows().filter(row => sessionMatchesStoredId(row, sessionId))
+
+  return (
+    getSessionOwnerHints(sessionId).length === 0 && rows.length > 0 && rows.every(row => !row.connection_id?.trim())
+  )
+}
+
 export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSidebarPaneProps) {
   const { t } = useI18n()
   const r = t.rightSidebar
   const panesFlipped = useStore($panesFlipped)
   const targetCwd = useStore($focusedWorkspaceCwd)
-  // The session $focusedWorkspaceCwd reads its cwd from: a Bot chat's workspace is
-  // browsed as that Bot's profile, not the window's.
-  const targetSessionId = useStore($focusedStoredSessionId)
   const hasWorkspace = Boolean(targetCwd)
+  const scope = useFilesPaneScope()
 
   const {
     collapseAll,
@@ -55,7 +100,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
     setNodeOpen,
     setShowIgnored,
     showIgnored
-  } = useProjectTree(hasWorkspace ? targetCwd : '', targetSessionId)
+  } = useProjectTree(hasWorkspace ? targetCwd : '', scope)
 
   useEffect(() => {
     const activeCwd = effectiveCwd || (hasWorkspace ? targetCwd : '')
@@ -86,7 +131,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
 
   const previewFile = async (path: string) => {
     try {
-      const preview = await normalizeOrLocalPreviewTarget(path, effectiveCwd || undefined)
+      const preview = scope && (await normalizeOrLocalPreviewTarget(path, effectiveCwd || undefined, scope))
 
       if (!preview) {
         throw new Error(r.couldNotPreview(path))
@@ -127,6 +172,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
         onRefresh={handleRefresh}
         onToggleShowIgnored={() => setShowIgnored(!showIgnored)}
         openState={openState}
+        scope={scope}
         showIgnored={showIgnored}
       />
     </aside>
@@ -168,6 +214,7 @@ function FilesystemTab({
   onRefresh,
   onToggleShowIgnored,
   openState,
+  scope,
   showIgnored
 }: FilesystemTabProps) {
   const { t } = useI18n()
@@ -255,6 +302,7 @@ function FilesystemTab({
         onPreviewFile={onPreviewFile}
         onRetry={onRefresh}
         openState={openState}
+        scope={scope}
       />
     </div>
   )
@@ -325,6 +373,8 @@ interface FileTreeBodyProps {
    *  is the impatient-user path. */
   onRetry?: () => void
   openState: ReturnType<typeof useProjectTree>['openState']
+  /** Whose filesystem the rows are on; null while unresolved. */
+  scope: DesktopFsSessionScope | null
 }
 
 function FileTreeBody({
@@ -339,7 +389,8 @@ function FileTreeBody({
   onNodeOpenChange,
   onPreviewFile,
   onRetry,
-  openState
+  openState,
+  scope
 }: FileTreeBodyProps) {
   const { t } = useI18n()
   const r = t.rightSidebar
@@ -368,7 +419,7 @@ function FileTreeBody({
     )
   }
 
-  if (loading && data.length === 0) {
+  if ((loading && data.length === 0) || !scope) {
     return showSkeleton ? <FileTreeLoadingState /> : <div className="min-h-0 flex-1" />
   }
 
@@ -403,6 +454,7 @@ function FileTreeBody({
         onNodeOpenChange={onNodeOpenChange}
         onPreviewFile={onPreviewFile}
         openState={openState}
+        scope={scope}
       />
     </ErrorBoundary>
   )

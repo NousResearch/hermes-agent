@@ -2,7 +2,8 @@ import ignore from 'ignore'
 
 import type { HermesReadDirEntry, HermesReadDirResult } from '@/global'
 import {
-  desktopFsCacheKey,
+  desktopFsReadsThisMachine,
+  desktopFsRequestRouteKey,
   type DesktopFsSessionScope,
   desktopGitRoot,
   readDesktopDir,
@@ -18,6 +19,26 @@ export type ProjectTreeEntry = HermesReadDirEntry
 interface GitignoreRule {
   base: string
   ig: ReturnType<typeof ignore>
+}
+
+/** The filesystem one listing pass reads: its calls, and the route its cache entries are keyed by. */
+interface ProjectFs {
+  gitRoot: (path: string) => Promise<string | null>
+  listDir: (path: string) => Promise<HermesReadDirResult>
+  readDataUrl: (path: string) => Promise<string>
+  route: string
+}
+
+/** A project tree's reads, bound once to the filesystem of one session scope. */
+export interface ProjectDirReader {
+  /** Forgets the git and .gitignore probes cached at or under `rootPath` on this filesystem. */
+  clearCache: (rootPath: string) => void
+  /** Whether the files are on this computer's disk. */
+  onThisMachine: boolean
+  /** One directory of the project at `rootPath`, minus excluded and gitignored entries. */
+  read: (dirPath: string, rootPath?: string) => Promise<HermesReadDirResult>
+  /** The request route the reads go to: the same path on another route is another tree. */
+  route: string
 }
 
 const gitRootCache = new Map<string, Promise<string | null>>()
@@ -72,12 +93,12 @@ function ancestorDirs(root: string, dir: string) {
   return dirs
 }
 
-async function gitRootFor(start: string, scope?: DesktopFsSessionScope) {
-  const key = `${desktopFsCacheKey(undefined, scope)}:${cleanPath(start)}`
+async function gitRootFor(fs: ProjectFs, start: string) {
+  const key = `${fs.route}:${cleanPath(start)}`
   let cached = gitRootCache.get(key)
 
   if (!cached) {
-    cached = desktopGitRoot(cleanPath(start), scope)
+    cached = fs.gitRoot(cleanPath(start))
     gitRootCache.set(key, cached)
   }
 
@@ -85,15 +106,15 @@ async function gitRootFor(start: string, scope?: DesktopFsSessionScope) {
 }
 
 /** Read .gitignore at `dir` if it actually exists — never probe missing files. */
-async function readGitignore(dir: string, scope?: DesktopFsSessionScope): Promise<GitignoreRule | null> {
+async function readGitignore(fs: ProjectFs, dir: string): Promise<GitignoreRule | null> {
   try {
-    const listing = await readDesktopDir(dir, scope)
+    const listing = await fs.listDir(dir)
 
     if (!listing.entries.some(e => e.name === '.gitignore' && !e.isDirectory)) {
       return null
     }
 
-    const text = decodeDataUrl(await readDesktopFileDataUrl(`${dir}/.gitignore`, scope))
+    const text = decodeDataUrl(await fs.readDataUrl(`${dir}/.gitignore`))
 
     return { base: dir, ig: ignore().add(text) }
   } catch {
@@ -101,12 +122,12 @@ async function readGitignore(dir: string, scope?: DesktopFsSessionScope): Promis
   }
 }
 
-async function gitignoreFor(dir: string, scope?: DesktopFsSessionScope) {
-  const key = `${desktopFsCacheKey(undefined, scope)}:${cleanPath(dir)}`
+async function gitignoreFor(fs: ProjectFs, dir: string) {
+  const key = `${fs.route}:${cleanPath(dir)}`
   let cached = gitignoreCache.get(key)
 
   if (!cached) {
-    cached = readGitignore(cleanPath(dir), scope)
+    cached = readGitignore(fs, cleanPath(dir))
     gitignoreCache.set(key, cached)
   }
 
@@ -125,18 +146,18 @@ async function gitignoreFor(dir: string, scope?: DesktopFsSessionScope) {
  * any directory, ignored or not: a nested repo resolves to itself, an ordinary ignored
  * directory resolves to the parent's root.
  */
-async function isNestedRepoRoot(entry: HermesReadDirEntry, scope?: DesktopFsSessionScope): Promise<boolean> {
+async function isNestedRepoRoot(fs: ProjectFs, entry: HermesReadDirEntry): Promise<boolean> {
   if (!entry.isDirectory) {
     return false
   }
 
-  const key = `${desktopFsCacheKey(undefined, scope)}:${cleanPath(entry.path)}`
+  const key = `${fs.route}:${cleanPath(entry.path)}`
   let cached = nestedRepoCache.get(key)
 
   if (!cached) {
     cached = (async () => {
       try {
-        const root = await desktopGitRoot(cleanPath(entry.path), scope)
+        const root = await fs.gitRoot(cleanPath(entry.path))
 
         return root !== null && comparisonPath(root) === comparisonPath(entry.path)
       } catch {
@@ -161,12 +182,7 @@ function ignoredBy(rules: GitignoreRule[], entry: HermesReadDirEntry) {
   })
 }
 
-async function filterIgnored(
-  entries: HermesReadDirEntry[],
-  rootPath: string,
-  dirPath: string,
-  scope?: DesktopFsSessionScope
-) {
+async function filterIgnored(fs: ProjectFs, entries: HermesReadDirEntry[], rootPath: string, dirPath: string) {
   // Opting a project into its ignored files skips the gitignore pass entirely —
   // no git-root probe, no .gitignore reads. ALWAYS_EXCLUDED still applies: `.git`
   // internals and dependency/build dirs are never worth browsing, in any repo.
@@ -180,14 +196,14 @@ async function filterIgnored(
   // inside dev/<repo> only <repo>'s own .gitignore chain governs. Without this,
   // the parent's `dev/*` pattern matches every entry inside the nested repo and
   // the tree shows an empty folder one level down.
-  const root = (await gitRootFor(dirPath, scope)) ?? (await gitRootFor(rootPath, scope))
+  const root = (await gitRootFor(fs, dirPath)) ?? (await gitRootFor(fs, rootPath))
 
   if (!root) {
     return entries
   }
 
-  const rules = (await Promise.all(ancestorDirs(root, dirPath).map(dir => gitignoreFor(dir, scope)))).filter((r): r is GitignoreRule =>
-    Boolean(r)
+  const rules = (await Promise.all(ancestorDirs(root, dirPath).map(dir => gitignoreFor(fs, dir)))).filter(
+    (r): r is GitignoreRule => Boolean(r)
   )
 
   if (rules.length === 0) {
@@ -202,19 +218,14 @@ async function filterIgnored(
         return entry
       }
 
-      return (await isNestedRepoRoot(entry, scope)) ? entry : null
+      return (await isNestedRepoRoot(fs, entry)) ? entry : null
     })
   )
 
   return visible.filter((entry): entry is HermesReadDirEntry => entry !== null)
 }
 
-/** `scope` is the session whose workspace this is: every read below goes to its owner. */
-export async function readProjectDir(
-  dirPath: string,
-  rootPath = dirPath,
-  scope?: DesktopFsSessionScope
-): Promise<HermesReadDirResult> {
+async function listProjectDir(fs: ProjectFs, dirPath: string, rootPath: string): Promise<HermesReadDirResult> {
   if (!window.hermesDesktop) {
     return { entries: [], error: 'no-bridge' }
   }
@@ -225,13 +236,52 @@ export async function readProjectDir(
   // stay browsable in a project that opted into showing ignored files (#55169).
   const showIgnored = showsIgnoredFiles(rootPath)
   const filterSet = showIgnored ? SHOW_IGNORED_EXCLUDED : ALWAYS_EXCLUDED
-  const result = await readDesktopDir(dirPath, scope)
+  const result = await fs.listDir(dirPath)
   const entries = (result?.entries ?? []).filter(entry => !filterSet.has(entry.name))
 
-  return { ...result, entries: showIgnored ? entries : await filterIgnored(entries, rootPath, dirPath, scope) }
+  return { ...result, entries: showIgnored ? entries : await filterIgnored(fs, entries, rootPath, dirPath) }
 }
 
-export function clearProjectDirCache(rootPath?: string, scope?: DesktopFsSessionScope) {
+const scopedReaders = new WeakMap<DesktopFsSessionScope, ProjectDirReader>()
+
+/** Binds a tree's reads to `scope`'s filesystem (absent = the window's). A frozen scope keeps one
+ *  reader for as long as its route holds, so the reader's identity can key the tree's effects. */
+export function projectDirReader(scope?: DesktopFsSessionScope): ProjectDirReader {
+  const route = desktopFsRequestRouteKey({ sessionScope: scope })
+  const known = scope && scopedReaders.get(scope)
+
+  if (known?.route === route) {
+    return known
+  }
+
+  const fs: ProjectFs = {
+    gitRoot: path => desktopGitRoot(path, scope),
+    listDir: path => readDesktopDir(path, scope),
+    readDataUrl: path => readDesktopFileDataUrl(path, scope),
+    route
+  }
+
+  const reader: ProjectDirReader = {
+    clearCache: rootPath => evictCachedUnder(route, rootPath),
+    onThisMachine: desktopFsReadsThisMachine(scope),
+    read: (dirPath, rootPath = dirPath) => listProjectDir(fs, dirPath, rootPath),
+    route
+  }
+
+  if (scope) {
+    scopedReaders.set(scope, reader)
+  }
+
+  return reader
+}
+
+/** One directory of the window's filesystem; a session's tree reads through its projectDirReader. */
+export function readProjectDir(dirPath: string, rootPath = dirPath): Promise<HermesReadDirResult> {
+  return projectDirReader().read(dirPath, rootPath)
+}
+
+/** Everything cached (no `rootPath`), or what the window's filesystem cached at or under `rootPath`. */
+export function clearProjectDirCache(rootPath?: string) {
   if (!rootPath) {
     gitRootCache.clear()
     gitignoreCache.clear()
@@ -240,15 +290,19 @@ export function clearProjectDirCache(rootPath?: string, scope?: DesktopFsSession
     return
   }
 
-  // The caches are keyed `<connection>:<path>` on every path a listing pass
+  projectDirReader().clearCache(rootPath)
+}
+
+function evictCachedUnder(route: string, rootPath: string) {
+  // The caches are keyed `<route>:<path>` on every path a listing pass
   // touched — the listed directory (gitRootFor(dirPath)), its .gitignore chain
   // (gitignoreFor over ancestorDirs), and the entries the ignore rules probe
   // (isNestedRepoRoot) — all strict descendants of the root, never the root's
   // own key alone. A refresh (use-project-tree) clears so the re-read probes
   // underneath what is on screen, so evict every key at or under the root.
   // Match on a path boundary via isUnderPath — `/repo` must not evict `/repo2`
-  // — and only within the current owner's cache keys.
-  const cachePrefix = `${desktopFsCacheKey(undefined, scope)}:`
+  // — and only within that route's cache keys.
+  const cachePrefix = `${route}:`
   const inScope = (key: string) => key.startsWith(cachePrefix) && isUnderPath(rootPath, key.slice(cachePrefix.length))
 
   for (const key of gitRootCache.keys()) {

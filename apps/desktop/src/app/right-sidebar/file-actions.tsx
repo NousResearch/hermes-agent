@@ -10,7 +10,7 @@ import {
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import { translateNow, useI18n } from '@/i18n'
-import { canRenameDesktopFiles, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
+import { canRenameDesktopFiles, desktopFsReadsThisMachine, type DesktopFsSessionScope } from '@/lib/desktop-fs'
 import { isSubmitEnter } from '@/lib/ime'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { $remoteFsRenameByKey } from '@/lib/remote-fs-rename'
@@ -57,21 +57,32 @@ interface FileEntryContextMenuProps {
   path: string
   /** Base dir for "Copy Relative Path" (the cwd / repo root). Omit to hide it. */
   relativeTo?: null | string
+  /** Whose filesystem `path` is on (absent = the window's). Every action goes to that machine. */
+  scope?: DesktopFsSessionScope
 }
 
 /** Right-click menu shared by both file trees (browser + review/git). */
-export function FileEntryContextMenu({ children, isDirectory, name, path, relativeTo }: FileEntryContextMenuProps) {
+export function FileEntryContextMenu({
+  children,
+  isDirectory,
+  name,
+  path,
+  relativeTo,
+  scope
+}: FileEntryContextMenuProps) {
   const { t } = useI18n()
   const m = t.fileMenu
   // Subscribe reactively so menu items update when switching connections/profiles
   // or when `/api/status` confirms remote `fs_rename` support.
   useStore($connection)
   const remoteRenameMap = useStore($remoteFsRenameByKey)
-  // Reveal and Delete (OS Trash) stay local-only; Rename is enabled locally and
-  // in remote/browser mode once the active gateway advertises `fs_rename: true`.
-  const localFs = !isDesktopFsRemoteMode()
-  const canRename = canRenameDesktopFiles(remoteRenameMap)
-  const remoteDownload = shouldOfferRemoteFileDownload(isDirectory)
+  // Reveal and Delete (OS Trash) act on this computer, so they are offered only
+  // for files on it: the same path on the owner's machine is another file.
+  // Rename is enabled there, or on the owner's gateway once it advertises
+  // `fs_rename: true`.
+  const localFs = desktopFsReadsThisMachine(scope)
+  const canRename = canRenameDesktopFiles(remoteRenameMap, scope)
+  const remoteDownload = shouldOfferRemoteFileDownload(isDirectory, !localFs)
   const target: FileActionTarget = { isDirectory, name, path }
   const revealLabel = pickRevealLabel(m.revealFinder, m.revealExplorer, m.revealFileManager)
 
@@ -96,13 +107,13 @@ export function FileEntryContextMenu({ children, isDirectory, name, path, relati
         {remoteDownload && (
           <>
             <ContextMenuSeparator />
-            <ContextMenuItem onSelect={() => void downloadRemoteFile(path)}>{m.download}</ContextMenuItem>
+            <ContextMenuItem onSelect={() => void downloadRemoteFile(path, scope)}>{m.download}</ContextMenuItem>
           </>
         )}
         {(canRename || localFs) && (
           <>
             <ContextMenuSeparator />
-            {canRename && <ContextMenuItem onSelect={() => beginInlineRename(path)}>{m.rename}</ContextMenuItem>}
+            {canRename && <ContextMenuItem onSelect={() => beginInlineRename(path, scope)}>{m.rename}</ContextMenuItem>}
             {localFs && (
               <ContextMenuItem onSelect={() => requestFileDelete(target)} variant="destructive">
                 {m.delete}

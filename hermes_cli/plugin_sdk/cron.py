@@ -1,4 +1,4 @@
-"""Host side of `Services.cron`, served as the `ctx.cron` facade.
+"""`Services.cron`: its host side, served as the `ctx.cron` facade, and its SDK adapter.
 
 Every call binds the plugin's owning profile and its cron store, then runs the `cronjob` tool's own
 action, so prompt checks, delivery resolution and scheduler registration match `hermes cron`. A job
@@ -11,8 +11,12 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .adapters import _rebuilt
+
 if TYPE_CHECKING:
     from hermes_cli.plugins_context import PluginContext
+    from hermes_sdk.services import CronJob
+    from .activation import Registrar
 
 JsonRecord = dict[str, object]
 
@@ -135,3 +139,64 @@ class HostCron:
         with self._bound():
             self._owned(job_id)
             _check(json.loads(cronjob("remove", job_id=job_id)))
+
+
+def _cron_job(row: Mapping[str, object]) -> "CronJob":
+    from hermes_sdk.services import CronJob
+
+    skills = row.get("skills")
+    return _rebuilt(CronJob, {**row, "skills": tuple(str(s) for s in skills) if isinstance(skills, (list, tuple)) else ()})
+
+
+class _Cron:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
+
+    def list(self) -> "tuple[CronJob, ...]":
+        self._check()
+        return tuple(_cron_job(row) for row in self._ctx.cron.list_jobs())
+
+    def create(
+        self,
+        schedule: str,
+        prompt: str,
+        *,
+        name: str | None = None,
+        deliver: str | None = None,
+        skills: Sequence[str] = (),
+        repeat: int | None = None,
+    ) -> "CronJob":
+        self._check()
+        return _cron_job(self._ctx.cron.create(
+            schedule, prompt, name=name, deliver=deliver, skills=tuple(skills), repeat=repeat,
+        ))
+
+    def update(
+        self,
+        job_id: str,
+        *,
+        name: str | None = None,
+        schedule: str | None = None,
+        prompt: str | None = None,
+        deliver: str | None = None,
+        skills: Sequence[str] | None = None,
+        repeat: int | None = None,
+    ) -> "CronJob":
+        self._check()
+        return _cron_job(self._ctx.cron.update(
+            job_id, name=name, schedule=schedule, prompt=prompt, deliver=deliver,
+            skills=None if skills is None else tuple(skills), repeat=repeat,
+        ))
+
+    def pause(self, job_id: str, *, reason: str | None = None) -> "CronJob":
+        self._check()
+        return _cron_job(self._ctx.cron.pause(job_id, reason=reason))
+
+    def resume(self, job_id: str) -> "CronJob":
+        self._check()
+        return _cron_job(self._ctx.cron.resume(job_id))
+
+    def remove(self, job_id: str) -> None:
+        self._check()
+        self._ctx.cron.remove(job_id)

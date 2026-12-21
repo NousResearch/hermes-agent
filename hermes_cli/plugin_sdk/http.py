@@ -4,10 +4,13 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .adapters import _rebuilt
+
 if TYPE_CHECKING:
     from hermes_cli.plugin_oauth import PluginOAuth
     from hermes_sdk.services import HttpResponse
-    from .services import HostPolicy
+    from .activation import Registrar
+    from .policy import HostPolicy
 
 
 def _read_bounded_body(response: Any, limit: int, *, method: str = "") -> bytes:
@@ -170,3 +173,34 @@ class PluginHttp:
             except (AuthError, OSError, httpx.HTTPError) as exc:
                 failure = HttpError(str(exc), "failed")
         raise failure
+
+
+class _Http:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json: object = None,
+        content: bytes | None = None,
+        auth: str | None = None,
+        timeout: float = 30.0,
+    ) -> "HttpResponse":
+        from hermes_sdk.services import HttpResponse
+
+        self._check()
+        answer = self._ctx.http.request(
+            method,
+            url,
+            headers=None if headers is None else dict(headers),
+            json=json,
+            content=content,
+            auth=auth,
+            timeout=timeout,
+        )
+        return _rebuilt(HttpResponse, answer)

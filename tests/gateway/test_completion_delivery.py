@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import queue
+import time
 from collections import OrderedDict
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -112,6 +113,30 @@ def _stop_after_sleeps(monkeypatch, runner, count, *, minutes_apart=False):
             runner._running = False
 
     monkeypatch.setattr(asyncio, "sleep", _bounded_sleep)
+
+
+def _stop_when_delivered(monkeypatch, runner, *, attempts, deadline_s=30.0):
+    """Run minute-apart watcher ticks until ``attempts`` injections settled, not a fixed tick count.
+
+    Each tick waits only ``WATCHER_WAIT_S`` of real time for the orphan sweep and the delivery task,
+    so under host load a fixed count of ticks can end before the retry ever runs. Stop once the
+    adapter saw ``attempts`` injections and the batch task that made the last one (settles and acks
+    included) is done, or at a real-time deadline so a broken retry still fails the assertions.
+    """
+    clock = install_module_clock(monkeypatch, run_notifications)
+    real_sleep = asyncio.sleep
+    deadline = time.monotonic() + deadline_s
+
+    async def _tick_sleep(_delay):
+        clock.now += 60
+        delivery = getattr(runner, "_async_delivery_task", None)
+        settled = delivery is None or delivery.done()
+        attempted = runner.adapters[Platform.TELEGRAM].handle_message.await_count >= attempts
+        if (attempted and settled) or time.monotonic() >= deadline:
+            runner._running = False
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", _tick_sleep)
 
 
 def test_restart_counts_completion_during_watcher_handoff(monkeypatch, isolated_registry):
@@ -574,7 +599,7 @@ def test_failed_async_injection_is_retried_and_only_success_is_acked(
         handle_message=AdmittingHandler(side_effect=[RuntimeError("temporary"), None])
     )
     runner = _runner(adapter)
-    _stop_after_sleeps(monkeypatch, runner, count=3, minutes_apart=True)
+    _stop_when_delivered(monkeypatch, runner, attempts=2)
 
     from agent.subagents import background as async_delegation
 
@@ -1249,7 +1274,7 @@ def test_failed_coalesced_async_batch_releases_claims_and_retries(
         handle_message=AdmittingHandler(side_effect=[RuntimeError("temporary"), None])
     )
     runner = _runner(adapter)
-    _stop_after_sleeps(monkeypatch, runner, count=3, minutes_apart=True)
+    _stop_when_delivered(monkeypatch, runner, attempts=2)
 
     asyncio.run(runner._async_delegation_watcher(interval=0))
 

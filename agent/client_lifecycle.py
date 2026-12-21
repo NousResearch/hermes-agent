@@ -678,19 +678,19 @@ class ClientLifecycleMixin:
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
-            if self.provider == "openai-codex":
+            provider_name = str(getattr(self, "provider", "") or "")
+            if provider_name == "openai-codex":
                 from agent.credential_pool.entries import _codex_principal_identity
                 id_singleton = _codex_principal_identity(singleton_key)
                 id_old = _codex_principal_identity(old_key)
                 same_account = id_singleton is not None and id_singleton == id_old
             else:
-                same_account = self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key)
+                same_account = provider_name == "xai-oauth" and _same_jwt_subject(singleton_key, old_key)
             if same_account:
                 # Same account/workspace, newer token: a sibling process or re-login rotated the shared grant
                 # while this cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.
                 # An already-expired singleton falls through to the forced refresh below.
                 if not _jwt_expired(singleton_key):
-                    provider_name = str(getattr(self, "provider", "") or "codex")
                     return self._adopt_openai_credentials(
                         singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
                         reason=f"{provider_name}_same_account_adoption",

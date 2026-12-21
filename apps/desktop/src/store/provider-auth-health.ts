@@ -9,6 +9,7 @@
 
 import {
   applyProviderAuthEvent,
+  clearProviderAuthConnection,
   dismissProviderAuthBanner,
   EMPTY_PROVIDER_AUTH_HEALTH_STATE,
   hydrateProviderAuthState,
@@ -314,14 +315,11 @@ export function resetProviderAuthHealthForGatewaySwitch(outgoingConnectionId?: n
   generationByConn.set(targetConn, generationFor(targetConn) + 1)
 
   const current = $providerAuthHealth.get()
-  const remainingEntries: Record<string, ProviderAuthHealthEntry> = {}
 
   for (const [key, entry] of Object.entries(current.entries)) {
     if (connKeyFor(entry.connectionId) === targetConn) {
       withdrawToast(toastId(entry.provider, entry.profile, entry.connectionId))
       refreshingKeys.delete(key)
-    } else {
-      remainingEntries[key] = entry
     }
   }
 
@@ -337,14 +335,7 @@ export function resetProviderAuthHealthForGatewaySwitch(outgoingConnectionId?: n
     }
   }
 
-  const dismissedKeys = new Set<string>()
-  for (const dk of current.dismissedKeys) {
-    if (targetConn ? !dk.startsWith(`conn:${targetConn}:`) : dk.startsWith('conn:')) {
-      dismissedKeys.add(dk)
-    }
-  }
-
-  $providerAuthHealth.set({ dismissedKeys, entries: remainingEntries })
+  $providerAuthHealth.set(clearProviderAuthConnection(current, targetConn))
 }
 
 export function resetProviderAuthHealthForTests(): void {

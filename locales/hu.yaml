@@ -2521,6 +2521,7 @@ cli:
     failed: "Az irányítás nem sikerült: {error}"
     queued: "⏩ Irányítás sorba állítva — a következő eszközhívás után érkezik: {preview}"
     rejected_empty: "Irányítás elutasítva (üres tartalom)."
+    unconfirmed: "A módosítás kézbesítése nem erősíthető meg; a duplikáció elkerülése érdekében nem küldtük újra. Nyomd meg a Felfelé nyilat a szöveg visszahívásához, ha szükséges."
     no_agent_queued: "Nem fut ügynök; sorba állítva következő körként: {preview}"
   title:
     session_id: "Munkamenet-azonosító: {session_id}"

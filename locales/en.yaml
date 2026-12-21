@@ -2600,6 +2600,7 @@ cli:
     failed: "Steer failed: {error}"
     queued: "⏩ Steer queued — arrives after the next tool call: {preview}"
     rejected_empty: "Steer rejected (empty payload)."
+    unconfirmed: "Correction delivery could not be confirmed; not resent to avoid duplicates. Press Up to recall your text if needed."
     no_agent_queued: "No agent running; queued as next turn: {preview}"
   title:
     session_id: "Session ID: {session_id}"

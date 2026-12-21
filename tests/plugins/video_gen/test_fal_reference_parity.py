@@ -124,3 +124,9 @@ def test_seedance_25_object_swap_runs_managed_with_seed_every_resolution_and_mix
     held = references.refusal("seedance-2.0", {"image": ["https://e/i"]}, managed=True, image_url=None, end_image_url=None,
                               camera_motion=None)
     assert held[1] == "reference_unsupported" and "no price" in held[0] and "FAL_KEY" in held[0]
+
+
+def test_reference_duration_must_not_round_up_to_a_more_expensive_clip():
+    for seconds in (None, 5, 10):
+        assert references.control_error("wan-2.6", None, None, "720p", seconds) is None
+    assert "[5, 10]" in references.control_error("wan-2.6", None, None, "720p", 8)

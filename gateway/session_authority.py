@@ -1606,7 +1606,7 @@ class SessionAuthority:
                 # unfinished, and its Inbox item no longer continuable. Decided on the owner loop (only
                 # reads owner-owned maps, and skips the off-loop write entirely when refused).
                 if not noted_completion(prepared) and not refuses_input(self, ref, prepared):
-                    await tracked_write(self, partial(reopen_local_session, self, ref), runner=store.aio.call)
+                    await tracked_write(self, partial(reopen_local_session, self, ref), runner=store.aio.call, foreground=True)
             if first is not None and 'native_text_v1' in first['payload']:
                 from gateway.session_envelope import check_native_route
                 await check_native_route(self.runner, first['payload'], self.physical_target(ref), live.source,
@@ -1620,7 +1620,7 @@ class SessionAuthority:
                 from gateway.session_api import reopen_api_session
                 from gateway.session_api_turn import check_api_turn
                 check_api_turn(self, ref, first['payload'])
-                await tracked_write(self, partial(reopen_api_session, self, ref), runner=store.aio.call)
+                await tracked_write(self, partial(reopen_api_session, self, ref), runner=store.aio.call, foreground=True)
             elif first is not None and live.detached:
                 # The chat's /new ended its row; the app's turn makes it live again, as an API row's
                 # does. A note leaves it closed, as a local one's does (session_completion_notes).

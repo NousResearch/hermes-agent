@@ -72,13 +72,18 @@ class FairFifoLock:
             ticket, queue = object(), self._waiters[0 if foreground else 1]
             queue.append(ticket)
             deadline = None if timeout is None or timeout < 0 else time.monotonic() + timeout
-            while self._owner is not None or self._first_waiter() is not ticket:
-                remaining = None if deadline is None else deadline - time.monotonic()
-                if remaining is not None and remaining <= 0:
+            granted = False
+            try:
+                while self._owner is not None or self._first_waiter() is not ticket:
+                    remaining = None if deadline is None else deadline - time.monotonic()
+                    if remaining is not None and remaining <= 0:
+                        return False
+                    self._cond.wait(remaining)
+                granted = True
+            finally:
+                if not granted:  # timed out or interrupted (KeyboardInterrupt): leave, wake the next waiter
                     queue.remove(ticket)
-                    self._cond.notify_all()  # the next waiter may be first now
-                    return False
-                self._cond.wait(remaining)
+                    self._cond.notify_all()
             queue.popleft()
             self._owner = me
             return True

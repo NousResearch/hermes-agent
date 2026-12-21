@@ -38,10 +38,13 @@ def test_holder_writes_are_served_in_arrival_order_without_newcomer_barging(tmp_
     with closing(StoreHolder(tmp_path / "state.db")) as db:
         create_session(db, "owned", "test")
         order = []
+        probed = threading.Event()  # the first writer holds the mutex until the barging probe ran
 
         def write(index):
             def update(conn):
                 order.append(index)
+                if index == 0:
+                    probed.wait(5.0)
                 conn.execute(
                     "UPDATE sessions SET title = ? WHERE id = ?", (str(index), "owned")
                 )
@@ -58,6 +61,7 @@ def test_holder_writes_are_served_in_arrival_order_without_newcomer_barging(tmp_
             assert order == [], "a write ran while the holder held the writer mutex"
             db._lock.release()
             barged = db._lock.acquire(blocking=False)
+            probed.set()
             try:
                 assert not barged, (
                     "a new arrival took the writer mutex ahead of queued writers"

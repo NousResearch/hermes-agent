@@ -243,4 +243,4 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
     return await tracked_write(authority, lambda: store.admissions.claim(
         epoch=authority.epoch, session_id=ref.session_id, gate=authority.gate_refusal(), head=head,
         **({'batch': followers} if followers else {})),
-        then=stamp, runner=store.aio.call, foreground=True)  # it starts the turn the head's sender waits on
+        then=stamp, runner=store.aio.call, foreground=head is not None)  # it starts the turn the head's sender waits on

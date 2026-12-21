@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Generator, Optional
 
+from agent.image_replay import shorten_attachment_text
 from tools.registry import tool_error
 
 # 256 KB keeps a 1568px screenshot cheap enough to ride the session (#92699); the clamp keeps one
@@ -152,7 +153,10 @@ def _native_turn_keys(user_message: Any) -> frozenset[str]:
     ):
         return frozenset()
     text = "\n".join(p.get("text", "") for p in user_message if isinstance(p, dict) and p.get("type") == "text")
-    return frozenset(_image_key(m.strip()) for m in _NATIVE_HANDLE_RE.findall(text) if m.strip())
+    handles = _NATIVE_HANDLE_RE.findall(text)
+    if handles and "native-inputs" in text:
+        handles.extend(_NATIVE_HANDLE_RE.findall(shorten_attachment_text(text, native_images=True)))
+    return frozenset(_image_key(m.strip()) for m in handles if m.strip())
 
 
 @contextlib.contextmanager

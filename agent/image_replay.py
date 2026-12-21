@@ -59,13 +59,18 @@ _ATTACHMENT_LOCATION = re.compile(
     r"vision_analyze using image_url: )(?P=location)(?= instead of asking ))?")
 
 
-def _shorten_note(text: str) -> str:
+_FENCE_LINE = re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})([^\n]*)$")
+
+
+def shorten_attachment_text(text: str, *, native_images: bool) -> str:
     if 'native-inputs' not in text:
         return text
     from gateway.session_ingress_media import native_inputs_root, short_media_path
     from terminal_backends.credential_files import to_agent_visible_cache_path
 
     def replace(match: re.Match) -> str:
+        if match['label'] == '[Image attached at: ' and not native_images:
+            return match[0]
         try:
             root = native_inputs_root()
             visible = to_agent_visible_cache_path(str(root))
@@ -81,7 +86,34 @@ def _shorten_note(text: str) -> str:
             pass
         return match[0]
 
-    return _ATTACHMENT_LOCATION.sub(replace, text)
+    # Markdown examples are authored text, not attachment handles. Leave even unclosed
+    # blocks alone; only a matching fence at least as long as the opener ends the block.
+    pieces = []
+    fence = ''
+    start = 0
+    for marker in _FENCE_LINE.finditer(text):
+        if not fence:
+            pieces.append(_ATTACHMENT_LOCATION.sub(replace, text[start:marker.start()]))
+            start, fence = marker.start(), marker[1]
+        elif marker[1].startswith(fence) and not marker[2].strip():
+            pieces.append(text[start:marker.end()])
+            start, fence = marker.end(), ''
+    pieces.append(text[start:] if fence else _ATTACHMENT_LOCATION.sub(replace, text[start:]))
+    return ''.join(pieces)
+
+
+def _paired_native_images(content: list) -> bool:
+    images = hints = 0
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        if part.get('type') in _IMAGE_PART_TYPES:
+            images += 1
+        elif isinstance(part.get('text'), str):
+            for line in part['text'].split('\n'):
+                images += bool(_MARKER_RE.match(line))
+                hints += bool(_HINT_RE.match(line))
+    return images >= hints > 0
 
 
 def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
@@ -90,13 +122,15 @@ def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
         if row.get('role') != 'user':
             continue
         content = row.get('content')
-        if isinstance(content, str):
-            row['content'] = _shorten_note(content)
+        if isinstance(content, str) and 'native-inputs' in content:
+            row['content'] = shorten_attachment_text(content, native_images=_split_rebuilt_row(content) is not None)
         elif isinstance(content, list) and any(
             isinstance(p, dict) and isinstance(p.get('text'), str) and 'native-inputs' in p['text'] for p in content
         ):
+            # As in replay, don't treat a pasted handle as an attachment without its media part.
+            paired = _paired_native_images(content)
             row['content'] = [
-                {**part, 'text': _shorten_note(part['text'])}
+                {**part, 'text': shorten_attachment_text(part['text'], native_images=paired)}
                 if isinstance(part, dict) and isinstance(part.get('text'), str) else part for part in content
             ]
 

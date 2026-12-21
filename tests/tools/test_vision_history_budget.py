@@ -146,6 +146,12 @@ class TestNativeTurnDedupe:
         same, other = _png(tmp_path / "same.png"), _png(tmp_path / "other.png", noisy=True)
         parts, skipped = build_native_content_parts("look", [same])
         assert not skipped
+        from gateway.session_ingress_media import capture_native_media, short_media_path
+        from pathlib import Path
+        retained = Path(capture_native_media([Path(same)])[0]["path"])
+        native, _ = build_native_content_parts("look", [str(retained)])
+        with budget.native_turn_images(native):
+            assert not _embedded(_load(str(short_media_path(retained) or retained)))
         with budget.native_turn_images(parts):
             result = _load(same)
             assert not _embedded(result)

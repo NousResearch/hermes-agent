@@ -20,7 +20,7 @@ from agent.video_gen_provider import (
     success_response,
 )
 
-from . import media_ops, references
+from . import controls, media_ops, references
 
 logger = logging.getLogger(__name__)
 
@@ -74,10 +74,10 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                       duration_suffix="s", audio=True, negative=True, seed=True),  # wants "4s" not "4"
     "seedance-2.0": _family("Seedance 2.0", "~60-120s", "premium", "ByteDance. Cinematic, synchronized audio + lip-sync, 4-15s.",  # no "auto" aspect, no `seed`
                             "bytedance/seedance-2.0/text-to-video", "bytedance/seedance-2.0/image-to-video", aspect_ratios=_SIX_ASPECTS,
-                            resolutions=("480p", "720p", "1080p"), durations=(4, 15), audio=True, end_image=True),
+                            resolutions=("480p", "720p", "1080p", "4k"), durations=(4, 15), audio=True, end_image=True),
     "seedance-2.5": _family("Seedance 2.5", "~60-180s", "premium", "ByteDance flagship. Native 30s single-pass, audio in the same latent space, lip-sync.",
                             "bytedance/seedance-2.5/text-to-video", "bytedance/seedance-2.5/image-to-video", aspect_ratios=_SIX_ASPECTS,
-                            image_drop_keys=("aspect_ratio",), resolutions=("480p", "720p"), durations=(4, 30), audio=True, end_image=True),  # i2v aspect is "auto" only
+                            image_drop_keys=("aspect_ratio",), resolutions=("480p", "720p", "1080p", "4k"), durations=(4, 30), audio=True, end_image=True),  # i2v aspect is "auto" only
     "minimax-h3": _family("MiniMax H3", "~60-180s", "premium", "MiniMax frontier. Native 2K (up to 4K), 5-15s, seven aspect ratios.",
                           "minimax/h3/text-to-video", "minimax/h3/image-to-video", duration_int=True, image_drop_keys=("aspect_ratio",),  # i2v follows image
                           aspect_ratios=_SIX_ASPECTS, resolutions=("768P", "2K", "4K"), resolution_aliases=_H3_ALIASES, durations=(5, 15), audio_native=True,
@@ -104,7 +104,7 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
                                      seed=True, camera_param_key="free_camera_preset", camera_motions=_H3_MAX_CAMERA_PRESETS),
     "flux-3": _family("FLUX 3 (via FAL)", "~60-120s", "premium", "Black Forest Labs frontier video. Native audio, 5-20s, 8 aspect ratios.",
                       "blackforestlabs/flux-3/text-to-video", "blackforestlabs/flux-3/image-to-video", duration_int=True,  # enum "auto" | 5..20 ints
-                      aspect_ratios=("21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"), resolutions=("720p", "1080p"), durations=(5, 20), audio=True),
+                      aspect_ratios=("21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"), resolutions=("720p", "1080p", "1440p", "2160p"), durations=(5, 20), audio=True),
     "grok-imagine-1.5": _family("Grok Imagine 1.5 (via FAL)", "~30-90s", "premium", "xAI. Fast stylized video with audio, 1-15s, cheap per second.",
                                 "xai/grok-imagine-video/v1.5/text-to-video", "xai/grok-imagine-video/v1.5/image-to-video", duration_int=True,
                                 image_drop_keys=("aspect_ratio",), aspect_ratios=("16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"),  # aspect is t2v-only
@@ -669,7 +669,7 @@ class FALVideoGenProvider(VideoGenProvider):
                     "supports_upscale": family.get("upscale", True),  # SeedVR chains for any family unless it opts out
                     "supports_end_image": _takes_end_image(family, managed=(managed := _managed_route())),
                     "camera_motions": list(family["camera_motions"] or []), **_reference_capabilities(family_id, family, managed=managed),
-                    "accepts_local_image_paths": True, **media}  # generate() uploads (managed) or inlines (direct) local files itself
+                    "accepts_local_image_paths": True, **media, **controls.capabilities(family_id)}  # generate() uploads (managed) or inlines (direct) local files itself
         spans = [m["durations"] for m in FAL_FAMILIES.values() if m["durations"]]
         motions = sorted({m for meta in FAL_FAMILIES.values() for m in meta["camera_motions"] or ()})
         return {"modalities": ["text", "image"], "aspect_ratios": ["16:9", "9:16", "1:1"], "resolutions": ["360p", "540p", "720p", "1080p"],
@@ -704,6 +704,8 @@ class FALVideoGenProvider(VideoGenProvider):
             return _fal_error("fal_client Python package not installed (pip install fal-client)", "missing_dependency", prompt)
         image_url_norm = (image_url or "").strip() or None
         if video_url is not None or audio_url is not None or source_request_id is not None:
+            if kwargs.get("model_options") is not None:
+                return _fal_error("model_options cannot accompany video_url or audio_url.", "invalid_model_options", prompt, model=family_id)
             # The same validator video_generate runs, so a direct provider call refuses exactly what the tool refuses
             # (references, end frames and camera moves included).
             raw = {"video_url": video_url, "audio_url": audio_url, "source_request_id": source_request_id, "image_url": image_url,
@@ -726,6 +728,10 @@ class FALVideoGenProvider(VideoGenProvider):
             return _avatar_input_error(family_id, family, prompt, image_url_norm, end_image_norm, camera_norm, managed)
         resolution = resolution or "720p"
         aspect_ratio = aspect_ratio or "16:9"
+        try:
+            options = controls.validate(family_id, kwargs.get("model_options"), refs, duration)
+        except ValueError as exc:
+            return _fal_error(str(exc), "invalid_model_options", prompt, model=family_id)
         # References route to the family's reference-to-video endpoint; anything it cannot honour is refused, never dropped.
         refusal = references.refusal(family_id, refs, managed=managed, image_url=image_url_norm, end_image_url=end_image_norm,
                                      camera_motion=camera_norm, duration=duration, catalog=FAL_FAMILIES)
@@ -758,11 +764,15 @@ class FALVideoGenProvider(VideoGenProvider):
         payload = _build_payload(references.reference_family(family_id, family) if refs else family, prompt=prompt, image_url=image_url_norm,
                                  duration=duration, aspect_ratio=aspect_ratio, resolution=resolution, negative_prompt=negative_prompt,
                                  audio=audio, seed=seed, end_image_url=end_image_norm, camera_motion=camera_norm, managed=managed)
-        payload.update(references.payload_fields(family_id, refs, managed=managed) if refs else {})
+        if refs:
+            payload.update(controls.keyframes(refs, options) if family_id == "flux-3" else
+                           references.payload_fields(family_id, refs, managed=managed))
+        controls.apply(payload, options)
         try:
             handle = _submit_fal_video_request(endpoint, payload)
             request_id = str(getattr(handle, "request_id", "") or "")
-            video, url = _video_url_from_result(_wait_for_result(handle))
+            result = _wait_for_result(handle)
+            video, url = _video_url_from_result(result)
         except Exception as exc:
             logger.warning("FAL video gen failed (family=%s, endpoint=%s): %s", family_id, endpoint, exc, exc_info=True)
             return _fal_error(f"FAL video generation failed: {exc}", "api_error", prompt, model=family_id, aspect_ratio=aspect_ratio)
@@ -778,11 +788,12 @@ class FALVideoGenProvider(VideoGenProvider):
         request_id = getattr(upscaled_url, "request_id", "") if upscaled else request_id
         extra: dict[str, Any] = {"endpoint": endpoint, "upscaled": upscaled, **({"upscale_factor": UPSCALER_FACTOR} if upscaled else {}),
                                  **({"request_id": request_id} if request_id else {})}
+        extra.update(controls.result_fields(result))
         if isinstance(video, dict):  # native-resolution file_size no longer applies after an upscale
             extra.update({k: video[k] for k in (("content_type",) if upscaled else ("file_size", "content_type")) if video.get(k)})
         return success_response(
             video=url, model=family_id, prompt=prompt, modality=modality_used, provider="fal", extra=extra,
-            aspect_ratio=aspect_ratio if "aspect_ratio" in payload else "",
+            aspect_ratio=payload.get("aspect_ratio", ""),
             duration=int("".join(c for c in str(payload["duration"]) if c.isdigit()) or "0") if "duration" in payload else 0,
         )
 

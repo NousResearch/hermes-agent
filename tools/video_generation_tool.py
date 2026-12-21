@@ -254,6 +254,11 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     task_id = _kw.get("task_id")
     provider = _resolve_active_provider()
     caps = _provider_call(provider, "capabilities", {}) if provider is not None else {}
+    if "model_options" in args:
+        options = args["model_options"]
+        schema = caps.get("model_options") or {}
+        if not isinstance(options, dict) or not schema or options.keys() - schema.keys():
+            return tool_error(f"Invalid model_options. Available for this model: {', '.join(schema) or 'none'}.")
     # Config, then provider default; a ``model`` in args is ignored (models do not choose models).
     model = (_read_configured_video_model() or provider.default_model()) if provider is not None else None
     # Every input is judged before any file is read, inlined or uploaded. A clip edit / avatar (``source_media``) refuses
@@ -299,6 +304,7 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
 
     kwargs: dict[str, Any] = {
         "model": model, "image_url": image_url, **media, "camera_motion": camera_motion, **optional, **source_media,
+        **({"model_options": args["model_options"]} if "model_options" in args else {}),
         **({"task_id": task_id} if source_media and task_id else {})}
     # Drop None entries so providers see clean defaults.
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
@@ -496,6 +502,8 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
                 "type": "string",
                 "description": "Last frame of an image-to-video job (needs image_url): HTTPS URL or local file path."}
     properties.update(_reference_properties(caps))
+    if caps.get("model_options"):
+        properties["model_options"] = {"type": "object", "properties": caps["model_options"], "additionalProperties": False}
     if caps.get("camera_motions"):
         properties["camera_motion"] = {
             "type": "string", "enum": list(caps["camera_motions"]), "description": "Camera move preset."}
@@ -543,6 +551,6 @@ registry.register(
     dynamic_schema_overrides=_build_dynamic_video_schema,
     # ``operation`` is always refused; the rest are advertised only for backends that support
     # them (``video_url``/``audio_url``/``source_request_id`` via a media-input spec).
-    compat_args=("operation", "video_url", "audio_url", "source_request_id", "image_url", "reference_image_urls",
+    compat_args=("model_options", "operation", "video_url", "audio_url", "source_request_id", "image_url", "reference_image_urls",
                  "reference_video_urls", "reference_audio_urls", "end_image_url", "camera_motion", "negative_prompt",
                  "audio", "seed", "upscale"))

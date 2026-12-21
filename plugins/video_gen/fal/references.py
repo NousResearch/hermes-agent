@@ -87,6 +87,7 @@ def _happy_wan(endpoint: str) -> RefSpec:
 
 
 REFERENCE_SPECS: dict[str, RefSpec] = {
+    "flux-3": RefSpec("blackforestlabs/flux-3/keyframes-to-video", {"image": "keyframes"}, {"image": 10}, {"image": 10}, min_images=1),
     # Kling O3: fal's schema publishes no maxItems; 7 is the bound the gateway rule enforces for every Kling O3 tier.
     "kling-o3": RefSpec("fal-ai/kling-video/o3/standard/reference-to-video", _IMAGE_URLS, {"image": 7}, {"image": 7}),
     "wan-3.0": RefSpec("alibaba/wan-3.0/reference-to-video", _WAN_KEYS, {"image": 10, "video": 5, "audio": 5}, {"image": 10}),

@@ -292,6 +292,31 @@ def test_reconnect_429_on_tools_list_or_after_sse_fallback_waits_out_retry_after
         assert reqs[retried][2] - reqs[throttled][2] >= 1.5
 
 
+def test_http_429_park_decision_counts_a_slow_preflight(monkeypatch) -> None:
+    """The connect timeout runs from before the preflight: a Retry-After that no longer fits what is
+    left of it parks the server for automatic recovery instead of letting the timeout shut it down."""
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp.manager import _server_key
+
+    prepare = MCPServerTask._prepare_run
+
+    async def slow_prepare(self, config):
+        import asyncio
+
+        await asyncio.sleep(1.5)  # health: allow HX013 -- a slow preflight is the behaviour under test
+        return await prepare(self, config)
+
+    monkeypatch.setattr(MCPServerTask, "_prepare_run", slow_prepare)
+    with RunningFakeHttpMcpServer() as srv:
+        srv.faults.rate_limit_connects, srv.faults.rate_limit_retry_after = 5, "2"
+        assert not register_mcp_servers({"throttled": {"url": srv.url, "trust": "full", "connect_timeout": 3}})
+        store = get_runtime_store()
+        with store.lock:
+            adopted = _server_key("throttled") in store.servers
+        assert adopted
+        assert srv.faults.methods_seen.count("server/discover") == 1
+
+
 def test_connect_phase_scopes_the_rate_limit_to_the_failing_request() -> None:
     """A 429 an earlier request recovered from (the handshake then succeeded) does not label a later
     discovery failure, and a latched rate limit clears once a connect fails for another reason."""

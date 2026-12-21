@@ -702,10 +702,10 @@ class MCPServerTask:
 
     async def run(self, config: dict):
         from tools.mcp import manager as _manager  # health: allow PLC0415 -- avoid connection<->manager cycle
+        budget = _RetryBudget()  # before the preflight: the caller's connect timeout is already running
         if not await self._prepare_run(config):
             return
         self._reconnect_retries = 0
-        budget = _RetryBudget()
         rebuild = False
         while True:
             try:

@@ -1348,17 +1348,18 @@ class GoalManager:
         state = self._require_goal(expected_title)
         if not text.strip():
             raise ValueError("goal text is empty")
-        return self._mutate(edited_round_key=goal_round_key(state), goal=text.strip())
+        return self._mutate(state, edited_round_key=goal_round_key(state), goal=text.strip())
 
-    def _mutate(self, *, guarded: bool = True, **fields) -> GoalState:
+    def _mutate(self, state: GoalState, *, guarded: bool = True, **fields) -> GoalState:
         """Set fields and save; guarded, a goal another writer replaced meanwhile is refused, never overwritten."""
+        self.superseded = False  # this write's own verdict, not an earlier refusal's
         with self.unless_replaced() if guarded else contextlib.nullcontext():
-            self._state.__dict__.update(fields)
+            state.__dict__.update(fields)
             self._save()
         if self.superseded:
             self.refresh()
             raise RuntimeError("Goal changed while saving. Try again.")
-        return self._state
+        return state
 
     def continue_after_edit(self, decision: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Discard a late verdict about the old objective, but still account for the turn."""
@@ -1440,7 +1441,7 @@ class GoalManager:
         text = (text or "").strip()
         if not text:
             raise ValueError("subgoal text is empty")
-        self._mutate(subgoals=[*state.subgoals, text], guarded=expected_title is not None)
+        self._mutate(state, subgoals=[*state.subgoals, text], guarded=expected_title is not None)
         return text
 
     def _pop_item(self, attr: str, index_1based: int):

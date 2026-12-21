@@ -7,7 +7,7 @@ of checking out a full ``git worktree`` and re-running both linters on the base 
 On a cache miss, ``diff`` checks out the base commit in a temporary worktree. The blocking
 gate checks unchanged callers too. Local ``ty-gate`` keeps a full isolated base report per base
 commit in the shared Git directory, including advisory test diagnostics; with ``--changed`` it
-scans only the changed files and the files that import them on the head side.
+checks only the changed files on the head side and leaves their importers to CI's whole-tree gate.
 """
 
 from __future__ import annotations
@@ -767,74 +767,29 @@ def _local_base_ty(
     return report
 
 
-def _changed_ty_targets(repo: Path, changes: list[gitio.Change], head: str | None) -> list[str] | None:
-    """Head files a narrowed ty scan must check, or None when only the whole-tree scan is sound.
+# Printed by every `ty-gate --changed` verdict: a narrowed local run is not CI's whole-tree gate.
+CHANGED_TY_NOTE = "ty: changed files only; importers are judged by CI's full ty"
 
-    A new error in the head lands in a changed file or in a file that imports a changed module
-    (its callers see the changed signatures). An import statement always spells the module's last
-    component (``import a.b``, ``from a import b``, ``from .b import x``), so every importer is
-    among the files whose import statements name it. Lint config, ``.pyi`` stubs and ignore files
-    reach every file and keep the whole scan, as does a diff too large for one argv. ``tests/`` is advisory in
-    the gate and never needs a scan. A type inferred through an importer and used a further hop
-    away is past this scope: CI's gate (``diff --ty-gate``) scans the whole tree.
+
+def _changed_ty_targets(repo: Path, changes: list[gitio.Change]) -> list[str] | None:
+    """Head files ``ty-gate --changed`` checks: the changed ``.py`` files, or None for the whole tree.
+
+    ty resolves a checked file's imports wherever they live, so every new error *in* a changed file
+    is found. Errors a change causes in other files (its importers) are not looked for here: CI's
+    whole-tree gate (``diff --ty-gate``) judges those. Lint config, ``.pyi`` stubs and ignore files
+    reach every file and keep the whole scan, as does a diff too large for one argv. ``tests/`` is
+    advisory in the gate and never needs a scan.
     """
     paths = {p for c in changes for p in (c.old, c.new) if p}
     if any(_is_lint_config(p) or p.endswith(".pyi") or Path(p).name in (".gitignore", ".ignore") for p in paths):
         return None
-    py = {p for p in paths if p.endswith(".py")}
-    if not py:
-        return []
-    # A package's own modules reach its __init__ as `from . import X` / `from .. import X`, which
-    # never spell the package name the grep below keys on: judge the whole tree instead.
-    if any(Path(p).name == "__init__.py" and not p.startswith("tests/") for p in py):
-        return None
-    users: set[str] = set()
-    modules = py
-    # A package's __init__ that imports a changed module usually re-exports from it, so its own
-    # importers are reached too (a few rounds: packages nest).
-    for _ in range(4):
-        leaves = {Path(p).parent.name if Path(p).name == "__init__.py" else Path(p).stem for p in modules} - {""}
-        if not leaves:
-            break
-        grep = ["grep", "-l", "-z", "-I", "-w", "-E", "|".join(re.escape(leaf) for leaf in sorted(leaves))]
-        if head is None:
-            grep.insert(1, "--untracked")
-        found = {os.fsdecode(raw) for raw in _git_bytes_ok(repo, *grep, "--", "*.py").split(b"\0") if raw}
-        found = {rel for rel in found - users if not rel.startswith("tests/") and _imports_any(repo / rel, leaves)}
-        users |= found
-        modules = {rel for rel in found if Path(rel).name == "__init__.py"} - py
-        if len(users) > _CHANGED_SCAN_LIMIT:
-            return None
-    targets = sorted(rel for rel in py | users if not rel.startswith("tests/") and (repo / rel).is_file())
+    targets = sorted(p for p in paths if p.endswith(".py") and not p.startswith("tests/") and (repo / p).is_file())
     return None if len(targets) > _CHANGED_SCAN_LIMIT else targets
 
 
-# An import statement, at a line start or after `:`/`;` (`if TYPE_CHECKING: from .b import X`):
-# `from MOD import NAMES` (NAMES parenthesized over lines or not) or `import MODS`.
-_IMPORT_STMT = re.compile(
-    r"(?:^|[:;])[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import[ \t]*(\([^)]*\)|[^\n]*)|import[ \t]+([^\n]*))", re.MULTILINE
-)
-_COMMENT = re.compile(r"#[^\n]*")
-
-
-def _imports_any(path: Path, leaves: set[str]) -> bool:
-    try:
-        text = path.read_text(encoding="utf-8-sig", errors="replace").replace("\\\n", " ")
-    except OSError:
-        return True  # unreadable: keep it, a needless scan is the safe side
-    # Matched with and without comments: a `)` in a comment ends a parenthesized name list early,
-    # and stripping from a `#` inside a string would cut an import that follows it on the line.
-    return any(leaves.intersection(re.findall(r"\w+", " ".join(filter(None, m.groups()))))
-               for source in (text, _COMMENT.sub("", text)) for m in _IMPORT_STMT.finditer(source))
-
-
-def _git_bytes_ok(repo: Path, *args: str) -> bytes:
-    """``git`` stdout; exit 1 with no output (``git grep`` found nothing) is an empty result."""
-    proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, stdin=subprocess.DEVNULL,
-                          timeout=120, check=False)
-    if proc.returncode not in (0, 1) or (proc.returncode == 1 and proc.stderr.strip()):
-        raise RuntimeError(f"git {args[0]} failed: {os.fsdecode(proc.stderr).strip()[:400]}")
-    return proc.stdout
+def _removes_python(changes: list[gitio.Change]) -> bool:
+    """A deleted or renamed module breaks only its importers, which a changed-files run never reads."""
+    return any(c.status in ("D", "R") and (c.old or "").endswith((".py", ".pyi")) for c in changes)
 
 
 def _only_paths(report: str, keep: set[str]) -> str:
@@ -860,9 +815,12 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
         pin = pinned_ty_version(repo) if args.ty_bin == "ty" else None
         ty_cmd: str | list[str] = resolve_ty(pin) if pin is not None else args.ty_bin
         # Overlap tokenization with ty, but never hold two full type graphs in memory.
-        targets = _changed_ty_targets(repo, changes, args.head) if args.changed else None
+        if args.changed and _removes_python(changes):
+            print(f"ty gate: skipped vs {base_sha[:12]}: a module was deleted or renamed ({CHANGED_TY_NOTE})")
+            return 0
+        targets = _changed_ty_targets(repo, changes) if args.changed else None
         if targets == []:  # nothing ty judges changed: no base scan to compare against either
-            print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} (0 changed files and their importers) (ok)")
+            print(f"ty gate: no changed files to check vs {base_sha[:12]} ({CHANGED_TY_NOTE}) (ok)")
             return 0
         with _ty_analysis_python(args.ty_python) as ty_python, ThreadPoolExecutor(max_workers=1) as pool:
             context = pool.submit(_build_diff_context, repo, base_sha, args.head, changes, renames)
@@ -902,7 +860,7 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
                 else "first-party/stdlib only; third-party SDK imports not typechecked"
             )
             if targets is not None:
-                scope += f"; {len(targets)} changed files and their importers"
+                scope += f"; {len(targets)} files. {CHANGED_TY_NOTE}"
             print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} ({scope}) (ok)")
         return rc
 
@@ -948,7 +906,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gate.add_argument("--base", default=None)
     p_gate.add_argument("--head", default=None)
     p_gate.add_argument("--changed", action="store_true",
-                        help="check only the changed files and the files that import them (scripts/check)")
+                        help="check only the changed files; importers are judged by CI's full ty (scripts/check)")
     p_gate.set_defaults(func=cmd_ty_gate)
 
     args = parser.parse_args(argv)

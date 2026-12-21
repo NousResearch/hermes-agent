@@ -293,19 +293,16 @@ def test_fail_on_new_ty_real_ty_blocks_planted_and_cross_module_errors(tmp_path)
     ]) == 1
 
 
-def test_changed_ty_gate_scans_changed_files_and_importers_and_still_blocks_their_errors(tmp_path, monkeypatch):
-    """scripts/check's `ty-gate --changed` narrows the head scan, never the verdict on callers."""
+def test_changed_ty_gate_checks_changed_files_only_and_says_ci_judges_importers(tmp_path, monkeypatch, capsys):
+    """`ty-gate --changed` blocks errors in changed files; importers, deletions and renames are CI's."""
     from ty import find_ty_bin
 
     repo, _ = _init_repo(tmp_path)
-    (repo / "pkg/__init__.py").write_text("from pkg.provider import get\n", encoding="utf-8")
+    (repo / "pkg/__init__.py").write_text("from .provider import get\n", encoding="utf-8")
     (repo / "pkg/provider.py").write_text("def get() -> int:\n    return 1\n", encoding="utf-8")
-    (repo / "pkg/consumer.py").write_text("from pkg.provider import get\n\nVALUE: int = get()\n", encoding="utf-8")
-    # Reaches the provider only through the package's re-export.
     (repo / "app.py").write_text("from pkg import get\n\nX: int = get()\n", encoding="utf-8")
-    (repo / "unrelated.py").write_text("Y: int = 1\n", encoding="utf-8")
     _git(repo, "add", "--all")
-    _git(repo, "commit", "-q", "-m", "provider and its callers")
+    _git(repo, "commit", "-q", "-m", "provider and a caller")
     base = _git(repo, "rev-parse", "HEAD")
     scanned = []
     run_ty = lint_baseline._run_ty
@@ -316,15 +313,22 @@ def test_changed_ty_gate_scans_changed_files_and_importers_and_still_blocks_thei
         return run_ty(cwd, files, *args, **kwargs)
 
     monkeypatch.setattr(lint_baseline, "_run_ty", record)
-    (repo / "pkg/provider.py").write_text("def get() -> str:\n    return 'x'\n", encoding="utf-8")
     gate = ["--repo", str(repo), "--ty-bin", find_ty_bin(), "ty-gate", "--base", base]
+    provider = repo / "pkg/provider.py"
+    provider.write_text("def get() -> str:\n    return 'x'\n", encoding="utf-8")
+    # The caller's new error is CI's to find; the local verdict says so instead of claiming parity.
+    assert lint_baseline.main([*gate, "--changed"]) == 0 and scanned[-1] == ["pkg/provider.py"]
+    assert lint_baseline.CHANGED_TY_NOTE in capsys.readouterr().out
+    assert lint_baseline.main(gate) == 1 and scanned[-1] is None
+    provider.write_text("def get() -> int:\n    return 'x'\n", encoding="utf-8")  # an error in the changed file
     assert lint_baseline.main([*gate, "--changed"]) == 1
-    assert scanned[-1] == ["app.py", "pkg/__init__.py", "pkg/consumer.py", "pkg/provider.py"]
-    assert lint_baseline.main(gate) == 1 and scanned[-1] is None  # same verdict, whole tree
-    # Edits that reach every file keep the whole scan.
-    for path in ("pyproject.toml", ".gitignore", "pkg/provider.pyi"):
-        change = gitio.Change("M", path, path)
-        assert lint_baseline._changed_ty_targets(repo, [change], None) is None, path
+    _git(repo, "checkout", "-q", "--", ".")
+    provider.unlink()  # a deletion-only diff skips locally rather than reading as checked
+    capsys.readouterr()
+    assert lint_baseline.main([*gate, "--changed"]) == 0
+    assert "skipped" in (out := capsys.readouterr().out) and lint_baseline.CHANGED_TY_NOTE in out
+    for path in ("pyproject.toml", ".gitignore", "pkg/provider.pyi"):  # edits that reach every file
+        assert lint_baseline._changed_ty_targets(repo, [gitio.Change("M", path, path)]) is None, path
 
 
 def test_ty_gate_catches_pyi_only_and_gitignore_changes_across_warm_cold_and_local(tmp_path):

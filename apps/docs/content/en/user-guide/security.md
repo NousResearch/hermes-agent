@@ -888,7 +888,9 @@ Two mechanisms allow specific variables through the sandbox filters:
 
 **1. Skill-scoped passthrough (automatic)**
 
-When a skill is loaded (via `skill_view` or the `/skill` command) and declares `required_environment_variables`, any of those vars that are actually set in the environment are automatically registered as passthrough. Missing vars (still in setup-needed state) are **not** registered.
+Loading a skill via `skill_view` or `/skill` automatically registers available `required_environment_variables` only for bundled skills that match their `.bundled_manifest` hash and Skills Hub installs that match the path and content hash in `.hub/lock.json`. Missing required variables still trigger setup.
+
+Agent-created, manually copied, edited, and unverified skills still report their requirements but do not register variables. To allow specific names for these skills, use `terminal.env_passthrough` below. This setting applies beyond the individual skill.
 
 ```yaml
 # In a skill's SKILL.md frontmatter
@@ -898,15 +900,15 @@ required_environment_variables:
     help: Get a key from https://developers.google.com/tenor
 ```
 
-After loading this skill, `TENOR_API_KEY` passes through to `execute_code`, `terminal` (local), **and remote backends (Docker, Modal)** — no manual configuration needed.
+After loading a matching install with this declaration, `TENOR_API_KEY` passes through to `execute_code`, `terminal` (local), **and remote backends (Docker, Modal)** — no manual configuration needed.
 
 :::info[Docker & Modal]
-Prior to v0.5.1, Docker's `forward_env` was a separate system from the skill passthrough. They are now merged — skill-declared env vars are automatically forwarded into Docker containers and Modal sandboxes without needing to add them to `docker_forward_env` manually.
+Prior to v0.5.1, Docker's `forward_env` was a separate system from the skill passthrough. They are now merged — registered env vars are automatically forwarded into Docker containers and Modal sandboxes without needing to add them to `docker_forward_env` manually.
 :::
 
 **2. Config-based passthrough (manual)**
 
-For env vars not declared by any skill, add them to `terminal.env_passthrough` in `config.yaml`:
+To allow variables independently of skill registration, add their names to `terminal.env_passthrough` in `config.yaml`:
 
 ```yaml
 terminal:
@@ -978,7 +980,7 @@ A provider plugin that drives Claude Code itself (for example the Claude Code su
 
 ### Security Considerations
 
-- The passthrough only affects vars you or your skills explicitly declare — the default security posture is unchanged for arbitrary LLM-generated code
+- The passthrough only affects vars you explicitly allow or a matching installation registers; once registered, those names are available to subsequent code in the same scope
 - Credential files are mounted **read-only** into Docker containers
 - Skills Guard scans skill content for suspicious env access patterns before installation
 - Missing/unset vars are never registered (you can't leak what doesn't exist)

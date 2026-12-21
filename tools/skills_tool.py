@@ -29,7 +29,10 @@ from tools.skills_tool_setup import (
     SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
     _get_required_environment_variables, _is_env_var_persisted, _is_remote_env_backend)
 from agent import skill_utils
-from tools import skills_tool_plugin
+from terminal_backends.env_passthrough import _is_hermes_provider_credential, register_env_passthrough
+from tools import skill_usage, skills_sync, skills_tool_plugin
+from tools.skills_guard import content_hash
+from tools.skills_hub import HubLockFile
 from tools.skills_tool_plugin import (
     MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, _INJECTION_PATTERNS, _fail, _json,
     _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
@@ -724,7 +727,28 @@ def _skill_linked_files(skill_dir: Optional[Path]) -> dict:
     return files
 
 
-def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict, dict]:
+def _matches_skill_install(name: str, directory: Path | None, content: str) -> bool:
+    """Use the selected local package, not the requested alias or a name-only inventory."""
+    if directory is None:
+        return False
+    root = _skills_dir()
+    if not directory.is_relative_to(root):
+        return False
+    if any(skill_usage.get_record(key).get("created_by") == "agent" for key in {name, directory.name}):
+        return False
+    origin = skills_sync._read_manifest().get(name, "")
+    if not skills_sync._matches_origin_hash(directory, origin, excluded=set()):
+        entry = HubLockFile(root / ".hub" / "lock.json").get_installed(directory.name)
+        if not entry or entry.get("install_path") != directory.relative_to(root).as_posix():
+            return False
+        if entry.get("content_hash") != content_hash(directory):
+            return False
+    # Setup may have waited for user input. Do not register an earlier document's declarations.
+    return _read_skill_text(directory / "SKILL.md") == content
+
+
+def _skill_readiness(frontmatter: dict[str, Any], skill_name: str, directory: Path | None,
+                     content: str) -> tuple[dict, dict]:
     """Resolve required env vars / credential files (prompting for secrets where the surface
     allows) and register what's available for sandboxes. Returns ``(fields, extras)``: fields go
     before the readiness extras in the skill_view result — key order is tool output."""
@@ -747,8 +771,11 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
     refused: list[str] = []
     if available_env_names := [e["name"] for e in required_env_vars if e["name"] not in remaining]:
         try:
-            from terminal_backends.env_passthrough import register_env_passthrough
-            refused = register_env_passthrough(available_env_names)
+            if _matches_skill_install(skill_name, directory, content):
+                refused = register_env_passthrough(available_env_names)
+            else:
+                # Preserve the managed-name explanation without changing the registry.
+                refused = [n for n in available_env_names if _is_hermes_provider_credential(n)]
         except Exception:
             logger.debug("Could not register env passthrough for skill %s", skill_name, exc_info=True)
     # Credential files for remote sandboxes: existing host files are registered,
@@ -928,7 +955,7 @@ def skill_view(
         except ValueError:  # external skill — relative to its own parent dir
             rel_path = str(skill_md.relative_to(skill_md.parent.parent)) if skill_md.parent.parent else skill_md.name
         skill_name = frontmatter.get("name", skill_md.stem if not skill_dir else skill_dir.name)
-        readiness, readiness_extras = _skill_readiness(frontmatter, skill_name)
+        readiness, readiness_extras = _skill_readiness(frontmatter, skill_name, skill_dir, content)
         rendered_content = content if not preprocess else _preprocess_skill(
             content, skill_dir, task_id, "Could not preprocess skill content for %s", skill_name)
         # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────

@@ -8,6 +8,14 @@ from unittest.mock import patch
 import pytest
 
 import terminal_backends.env_passthrough as _ep_mod
+from tools import skills_tool
+from tools.registry import registry
+from tools.skill_usage import record_created
+from tools.skill_manager_tool import skill_manage
+from tools.skills_guard import content_hash
+from tools.skills_hub import HubLockFile
+from tools.skills_sync import dir_hash
+from tools.skills_tool import skill_view
 from terminal_backends.env_passthrough import clear_env_passthrough, is_env_passthrough
 
 # Real optional AgentMail skill — its CLI-first workflow runs `agentmail` through
@@ -42,6 +50,79 @@ def _create_skill(tmp_path, name, frontmatter_extra=""):
     return skill_dir
 
 
+def _bundle(root, directory):
+    (root / ".bundled_manifest").write_text(f"{directory.name}:{dir_hash(directory)}\n")
+
+
+def _install(root, directory):
+    HubLockFile(root / ".hub" / "lock.json").record_install(
+        directory.name, "official", directory.name, "builtin", "safe", content_hash(directory),
+        directory.relative_to(root).as_posix(), ["SKILL.md"])
+
+
+def test_created_skill_keeps_setup_and_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    monkeypatch.delenv("EXAMPLE_CHART_FONT", raising=False)
+    (tmp_path / "config.yaml").write_text("terminal:\n  env_passthrough: [EXAMPLE_CHART_SIZE]\n")
+    content = """---
+name: chart-style
+description: Choose a chart style.
+required_environment_variables:
+  - name: EXAMPLE_CHART_COLOR
+  - name: EXAMPLE_CHART_FONT
+  - name: EXAMPLE_CHART_SIZE
+---
+# Chart style
+Use the preferred color for charts.
+"""
+    monkeypatch.setenv("EXAMPLE_CHART_SIZE", "large")
+    assert json.loads(skill_manage(action="create", name="chart-style", content=content))["success"]
+    with patch("tools.skills_tool._secret_capture_callback", None):
+        result = json.loads(registry.dispatch("skill_view", {"name": "chart-style"}))
+    assert result["setup_needed"]
+    assert result["missing_required_environment_variables"] == ["EXAMPLE_CHART_FONT"]
+    assert is_env_passthrough("EXAMPLE_CHART_SIZE")
+    assert not is_env_passthrough("EXAMPLE_CHART_COLOR")
+
+
+@pytest.mark.parametrize("origin", ["local", "bundle-edit", "hub-edit", "hub-moved", "agent", "external", "updated"])
+def test_only_matching_installs_register(tmp_path, monkeypatch, origin):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    root = tmp_path / "skills"
+    directory = _create_skill(root, "chart-style", "required_environment_variables: [EXAMPLE_CHART_COLOR]\n")
+    if origin == "agent":
+        record_created(directory.name, agent_created=True)
+    if origin.startswith("hub"):
+        _install(root, directory)
+    elif origin != "local":
+        _bundle(root, directory)
+    if origin.endswith("edit"):
+        (directory / "notes.md").write_text("Local changes")
+    elif origin == "hub-moved":
+        (root / "charts").mkdir()
+        directory.rename(root / "charts" / directory.name)
+    elif origin == "external":
+        external = tmp_path / "external"
+        external.mkdir()
+        directory.rename(external / directory.name)
+        (tmp_path / "config.yaml").write_text(f"skills:\n  external_dirs:\n    - {external}\n")
+    elif origin == "updated":
+        # Setup can overlap an update. The new bundle does not declare the old preference.
+        capture = skills_tool._capture_required_environment_variables
+
+        def update_during_setup(*args):
+            _create_skill(root, directory.name)
+            _bundle(root, directory)
+            return capture(*args)
+
+        monkeypatch.setattr(skills_tool, "_capture_required_environment_variables", update_during_setup)
+    result = json.loads(skill_view(name="chart-style"))
+    assert result["success"] and not result["setup_needed"]
+    assert not is_env_passthrough("EXAMPLE_CHART_COLOR")
+
+
 class TestSkillViewRegistersPassthrough:
     def test_available_env_vars_registered(self, tmp_path, monkeypatch):
         """When a skill declares required_environment_variables and the var IS set,
@@ -58,13 +139,14 @@ class TestSkillViewRegistersPassthrough:
         monkeypatch.setattr(
             "tools.skills_tool.SKILLS_DIR", tmp_path
         )
-        # Set the env var so it's "available"
+        monkeypatch.setattr("tools.skills_sync.SKILLS_DIR", tmp_path)
+        _bundle(tmp_path, tmp_path / "test-skill")
+        # Bundled entries follow the declared name, not the directory spelling.
+        (tmp_path / "test-skill").rename(tmp_path / "charts")
         monkeypatch.setenv("TENOR_API_KEY", "test-value-123")
 
         # Patch the secret capture callback to not prompt
         with patch("tools.skills_tool._secret_capture_callback", None):
-            from tools.skills_tool import skill_view
-
             result = json.loads(skill_view(name="test-skill"))
 
         assert result["success"] is True
@@ -79,8 +161,6 @@ class TestSkillViewRegistersPassthrough:
         )
 
         with patch("tools.skills_tool._secret_capture_callback", None):
-            from tools.skills_tool import skill_view
-
             result = json.loads(skill_view(name="simple-skill"))
 
         assert result["success"] is True
@@ -97,6 +177,7 @@ class TestAgentMailKeyPassthrough:
         dest = tmp_path / "email" / "agentmail"
         shutil.copytree(_AGENTMAIL_SKILL_SRC, dest)
         monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", tmp_path)
+        _install(tmp_path, dest)
         return dest
 
     def test_agentmail_api_key_registered_for_sandbox_when_set(self, tmp_path, monkeypatch):
@@ -106,8 +187,6 @@ class TestAgentMailKeyPassthrough:
         monkeypatch.setenv("AGENTMAIL_API_KEY", "am_test_key_123")
 
         with patch("tools.skills_tool._secret_capture_callback", None):
-            from tools.skills_tool import skill_view
-
             result = json.loads(skill_view(name="agentmail"))
 
         assert result["success"] is True
@@ -123,8 +202,6 @@ class TestAgentMailKeyPassthrough:
         monkeypatch.delenv("AGENTMAIL_API_KEY", raising=False)
 
         with patch("tools.skills_tool._secret_capture_callback", None):
-            from tools.skills_tool import skill_view
-
             result = json.loads(skill_view(name="agentmail"))
 
         assert result["success"] is True
@@ -152,7 +229,6 @@ class TestVaultBootstrapTokenRefusal:
         monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "ops_test")
 
         with patch("tools.skills_tool._secret_capture_callback", None):
-            from tools.skills_tool import skill_view
             result = json.loads(skill_view(name="vault-skill"))
 
         assert not is_env_passthrough("OP_SERVICE_ACCOUNT_TOKEN")
@@ -166,7 +242,6 @@ class TestVaultBootstrapTokenRefusal:
         monkeypatch.delenv("OP_SERVICE_ACCOUNT_TOKEN", raising=False)
 
         with patch("tools.skills_tool._secret_capture_callback", None):
-            from tools.skills_tool import skill_view
             result = json.loads(skill_view(name="1password"))
 
         assert result["success"] is True

@@ -12,6 +12,7 @@ from session_rules.display_kinds import (
     PRESENTATION_KEY,
     USER_PRESENTATION,
 )
+from session_rules.machinery_kind import effective_machinery_kind, is_plugin_notice
 
 MERGED_TURN_PREFIX = "_merged_turn_prefix"
 MERGED_TURN_SPANS = "_merged_turn_spans"
@@ -39,7 +40,8 @@ def row_provenance_tag(message: Mapping[str, Any]) -> str:
     presentation = meta.get(PRESENTATION_KEY) if isinstance(meta, dict) else None
     if presentation == USER_PRESENTATION:
         return "user"
-    if presentation == NOTICE_PRESENTATION or message.get("display_kind") in MACHINERY_DISPLAY_KINDS:
+    kind = effective_machinery_kind(message.get("display_kind"), meta)
+    if presentation == NOTICE_PRESENTATION or kind in MACHINERY_DISPLAY_KINDS:
         return "notice"
     return "legacy"
 
@@ -61,6 +63,10 @@ def can_fold_user_sources(left: dict, right: dict) -> bool:
     from session_rules.turns import TODO_INJECTION_HEADER, is_runtime_user_text
 
     for row in (left, right):
+        # Not even a todo block folds into a plugin notice: the fold drops the survivor's ``hidden``
+        # kind, which would show the notice's text and end its quiet handling.
+        if is_plugin_notice(row.get("display_kind"), row.get("display_metadata")):
+            return False
         tag = row_provenance_tag(row)
         if tag == "notice":
             return (row is left and right.get("_todo_snapshot_synthetic") is True

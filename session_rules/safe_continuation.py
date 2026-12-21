@@ -22,6 +22,7 @@ from enum import StrEnum
 from typing import Any
 
 from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
+from session_rules.machinery_kind import effective_machinery_kind
 from session_rules.tool_outcomes import is_unfinished_tool_result
 from session_rules.turns import coalesce_tool_call_id
 
@@ -97,7 +98,7 @@ def _scan_turn(rows: Sequence[Any]) -> tuple[ContinuationReason, tuple[str, ...]
             return ContinuationReason.MALFORMED_ROW, tuple(completed)
         role = msg.get("role")
         if role == "user":
-            if msg.get("display_kind") in MACHINERY_DISPLAY_KINDS:
+            if effective_machinery_kind(msg.get("display_kind"), msg.get("display_metadata")) in MACHINERY_DISPLAY_KINDS:
                 continue
             return ContinuationReason.UNEXPECTED_USER_ROW, tuple(completed)
         if role == "assistant":

@@ -19,6 +19,7 @@ import pytest
 from gateway.config import GatewayConfig, Platform
 from gateway.run import GatewayRunner
 from gateway.session import SessionEntry, SessionSource, SessionStore
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 
 
 ACTIVE_TURN_MAX_AGE_SECONDS = 60 * 60
@@ -485,6 +486,10 @@ async def test_unclean_restart_delivers_a_persisted_unledgered_reply_instead_of_
 
 
 _WAKE = {"display_kind": "internal_notification"}
+# A plugin's notice persists ``hidden`` plus the marker; ``hidden`` alone is also a person's widget send.
+_PLUGIN_NOTICE = {"display_kind": "hidden", "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}
+_UNEXPECTED_SILENCE_NOTICE = ("⚠️ The model returned only a silence marker for a message that needed a reply. "
+                              "Try again or rephrase.")
 
 
 @pytest.mark.asyncio
@@ -492,9 +497,12 @@ _WAKE = {"display_kind": "internal_notification"}
     ("[SILENT]", _WAKE, []),
     ("NO_REPLY", _WAKE, []),
     ("disk is 91% full", {**_WAKE, "display_metadata": {"notification_category": "diagnostic"}}, []),
-    ("NO_REPLY", {}, ["⚠️ The model returned only a silence marker for a message that needed a reply. "
-                      "Try again or rephrase."]),
+    ("NO_REPLY", {}, [_UNEXPECTED_SILENCE_NOTICE]),
     ("NO_REPLY", {"display_metadata": {"reply_expected": False}}, []),
+    ("NO_REPLY", _PLUGIN_NOTICE, []),
+    ("disk is 91% full", {**_PLUGIN_NOTICE, "display_metadata": {
+        **_PLUGIN_NOTICE["display_metadata"], "notification_category": "diagnostic"}}, []),
+    ("NO_REPLY", {"display_kind": "hidden"}, [_UNEXPECTED_SILENCE_NOTICE]),
 ])
 async def test_unclean_restart_never_redelivers_a_reply_live_delivery_suppressed(tmp_path, reply, prompt, owed):
     """A crash-left reply is owed exactly what live delivery would have sent: nothing for a silence

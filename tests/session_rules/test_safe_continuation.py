@@ -12,6 +12,7 @@ from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.replay_cleanup import strip_dangling_tool_call_tail
 from agent.stream_delivery import withhold_held_row
 from agent.tool_dispatch_helpers import make_tool_result_message
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 from session_rules.safe_continuation import ContinuationReason, evaluate_safe_continuation
 from tools import results
 from tools.clarify_tool import _result as clarify_result
@@ -120,6 +121,14 @@ def test_a_hidden_post_tool_row_means_the_follow_up_started():
 def test_a_user_steer_after_the_tool_result_refuses():
     rows = [_user(), _asst_call("c1"), _tool_result("c1"), _user("stop, do something else", display_kind="steer")]
     assert _evaluate(rows).reason is ContinuationReason.UNEXPECTED_USER_ROW
+
+
+def test_a_plugin_notice_is_bookkeeping_but_a_persons_hidden_send_is_not():
+    rows = [_user(), _asst_call("c1"), _tool_result("c1")]
+    notice = _user("watcher stopped", display_kind="hidden", display_metadata={PLUGIN_NOTICE_METADATA_KEY: True})
+    assert _evaluate([*rows, notice]).eligible is True
+    assert _evaluate([*rows, _user("goal: continue", display_kind="hidden")]).reason is (
+        ContinuationReason.UNEXPECTED_USER_ROW)
 
 
 @pytest.mark.parametrize(

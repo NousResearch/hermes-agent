@@ -8,12 +8,14 @@ Ordinary turns and machinery turns where the model already ran a tool keep the
 full ladder.
 """
 
+from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from agent import turn_empty_response as ter
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 
 
 def _agent():
@@ -89,6 +91,11 @@ def loop_agent(monkeypatch):
     return agent
 
 
+def _assert_alternates(wire):
+    roles = [m["role"] for m in wire if m["role"] != "system"]
+    assert all(a != b for a, b in pairwise(roles)), roles
+
+
 def _recover(agent, messages, **kwargs):
     return ter.recover_empty_response(
         agent,
@@ -150,6 +157,33 @@ class TestNotificationTurnLoop:
             for message in provider_messages
         )
 
+    def test_marked_hidden_plugin_notice_exits_like_internal_notification(self, loop_agent):
+        result = loop_agent.run_conversation(
+            "[plugin] your run stopped",
+            conversation_history=_completed_tool_round(),
+            persist_user_display_kind="hidden",
+            persist_user_display_metadata={PLUGIN_NOTICE_METADATA_KEY: True},
+        )
+
+        assert loop_agent.client.chat.completions.create.call_count == 1
+        assert result["final_response"] == ""
+        assert result["turn_exit_reason"] == "notification_no_reply"
+        notice = next(m for m in result["messages"] if m.get("content") == "[plugin] your run stopped")
+        assert notice["display_kind"] == "hidden"  # the stored kind is untouched
+        assert result["messages"][-1]["content"] == ter.MACHINERY_NO_REPLY_ROW
+
+    @pytest.mark.parametrize("metadata", [None, {}, {PLUGIN_NOTICE_METADATA_KEY: "yes"}])
+    def test_unmarked_hidden_turn_keeps_the_empty_response_ladder(self, loop_agent, metadata):
+        """``hidden`` alone also types a person's widget send: its empty reply must not end in silence."""
+        kwargs = {"persist_user_display_metadata": metadata} if metadata is not None else {}
+        result = loop_agent.run_conversation(
+            "widget intent", conversation_history=_completed_tool_round(), persist_user_display_kind="hidden",
+            **kwargs,
+        )
+
+        assert loop_agent.client.chat.completions.create.call_count > 1
+        assert result.get("turn_exit_reason") != "notification_no_reply"
+
     def test_announced_tool_call_without_payload_is_recovered_not_silenced(self, loop_agent):
         """finish_reason="tool_calls" with no tool calls is a dropped action, not "nothing to add":
         the turn keeps the recovery ladder and the model's follow-up is delivered."""
@@ -205,8 +239,70 @@ class TestNotificationTurnLoop:
         assert rows[-2]["content"] == notice
         assert rows[-2].get("display_kind") == "process_complete"
 
+    def test_notice_after_an_unanswered_human_row_keeps_its_quiet_exit(self, loop_agent):
+        """A restart left a human row unanswered; the notice that follows must stay its own row, so the
+        empty reply is classified by the notice (quiet exit), while the provider still gets one user turn."""
+        history = [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "unanswered before the restart"},
+        ]
+        result = loop_agent.run_conversation(
+            "[plugin] your run stopped",
+            conversation_history=history,
+            persist_user_display_kind="hidden",
+            persist_user_display_metadata={PLUGIN_NOTICE_METADATA_KEY: True},
+        )
+
+        assert loop_agent.client.chat.completions.create.call_count == 1
+        assert result["turn_exit_reason"] == "notification_no_reply"
+        wire = loop_agent.client.chat.completions.create.call_args.kwargs["messages"]
+        _assert_alternates(wire)
+        assert wire[-1]["role"] == "user"
+        assert "unanswered before the restart" in wire[-1]["content"]
+        assert "[plugin] your run stopped" in wire[-1]["content"]
+        human = next(m for m in result["messages"] if m["role"] == "user"
+                     and "unanswered before the restart" in m["content"])
+        assert "[plugin]" not in human["content"]
+        assert not human.get("display_kind")
+
+    def test_human_turn_after_an_unanswered_notice_leaves_the_notice_hidden(self, loop_agent):
+        """The mirror order: the human prompt is answered by the human path, and the earlier notice row
+        keeps its hidden kind and marker instead of being absorbed into the prompt's row."""
+        marker = {PLUGIN_NOTICE_METADATA_KEY: True}
+        history = [
+            {"role": "user", "content": "earlier"},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "[plugin] your run stopped", "display_kind": "hidden",
+             "display_metadata": dict(marker)},
+        ]
+        result = loop_agent.run_conversation("What happened?", conversation_history=history)
+
+        assert loop_agent.client.chat.completions.create.call_count > 1
+        assert result.get("turn_exit_reason") != "notification_no_reply"
+        _assert_alternates(loop_agent.client.chat.completions.create.call_args.kwargs["messages"])
+        notice = next(m for m in result["messages"] if m.get("content") == "[plugin] your run stopped")
+        assert notice["display_kind"] == "hidden"
+        assert notice["display_metadata"] == marker
+        assert any(m["role"] == "user" and "What happened?" in m["content"] for m in result["messages"]
+                   if m is not notice)
+
 
 class TestNotificationTurnDetection:
+    def test_marked_hidden_row_is_a_notification_turn_and_an_unmarked_one_is_not(self):
+        notice = {"role": "user", "content": "[plugin]", "display_kind": "hidden",
+                  "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}
+        widget = {"role": "user", "content": "widget", "display_kind": "hidden"}
+        assert ter._notification_turn_without_tool_round([notice]) is True
+        assert ter._notification_turn_without_tool_round([widget]) is False
+
+    def test_the_latest_user_row_is_classified_by_its_own_marker(self):
+        """A steer after the notice is the row the model answers: the notice's marker does not carry over."""
+        notice = {"role": "user", "content": "[plugin]", "display_kind": "hidden",
+                  "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}
+        steer = {"role": "user", "content": "now do X", "display_kind": "hidden"}
+        assert ter._notification_turn_without_tool_round([notice, {"role": "assistant", "content": "ok"}, steer]) is False
+
     def test_notification_with_nudge_row_as_user_injection_is_not_detected(self):
         """The model replied with text, then the user sent a follow-up message:
         that follow-up is the message the next turn answers, not a notification."""

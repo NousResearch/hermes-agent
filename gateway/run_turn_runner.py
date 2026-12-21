@@ -34,6 +34,7 @@ from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
 from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
+from session_rules.machinery_kind import effective_machinery_kind
 from session_rules.recovery import trailing_tool_run_has_receipt
 from terminal_backends.terminal_scope import bind_terminal_task
 from utils import is_truthy_value
@@ -1352,7 +1353,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # Where a bare marker would become the "needed a reply" warning, the agent ends a
                 # marker that follows a written reply on that reply, before transform/persistence.
                 agent._silence_marker_needs_reply = not silence_allowed(
-                    ctx.persist_user_display_kind, ctx.reply_expected)
+                    effective_machinery_kind(ctx.persist_user_display_kind, ctx.persist_user_display_metadata),
+                    ctx.reply_expected)
                 if (not agent._silence_marker_needs_reply and not ctx.mute_notification_reply
                         and ctx.source.platform == Platform.LOCAL and _accepts_keyword(agent.run_conversation, "hold_silence_reply")):
                     kwargs["hold_silence_reply"] = True

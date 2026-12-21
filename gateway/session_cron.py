@@ -7,6 +7,7 @@ import asyncio
 from contextvars import ContextVar
 from dataclasses import asdict, replace
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -18,6 +19,7 @@ from persistence.authority.bindings import cron_request_id
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
 
+logger = logging.getLogger(__name__)
 _execution: ContextVar[tuple | None] = ContextVar('cron_owner_execution', default=None)
 _owners = {}
 
@@ -63,26 +65,44 @@ async def _admit_local_delivery(authority, chat_id, text, metadata, request_id=N
         return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata, request_id=request_id)
 
 
-def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, as_bot=False, request_id=None):
+# How long a delivery waits for the owner's answer. Running out does NOT cancel the admission: it may
+# still commit afterwards, so the outcome is unknown (never a refusal).
+DELIVERY_ANSWER_SECONDS = 60
+
+
+def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, as_bot=False, request_id=None, refused=None):
     """Admit a cron result into local chat *chat_id*'s FIFO; at the head it is written into the chat's
     history as a note, never a turn (``session_completion_notes``); *as_bot* writes it as the profile's
     own (``assistant``) message, never a turn even when the note would otherwise wake one. A local chat
     has no push transport (``LocalSessionAdapter.send`` only acknowledges a turn's own output), so only
     the owner in this process can deliver. Called off the owner loop; None once admitted, else the error.
     *request_id*: the producer's own stable id (``route_wake_identity``), so a retry of an admission that
-    landed but was not confirmed replays it rather than queueing the text twice."""
+    landed but was not confirmed replays it rather than queueing the text twice. *refused()* is called
+    when the error is definitive (nothing was or will be admitted: no owner, an unknown chat, a
+    refusal, no committed route); an error without that call (the owner's answer timed out) may still
+    be followed by the admission landing."""
     owner = owner_for_home(home)
     if owner is None:
+        if refused is not None:
+            refused()
         return f"local chat {chat_id}: no gateway in this process owns its session"
     authority, loop = owner
     metadata = {**({'notification_category': 'diagnostic'} if diagnostic else {}),
                 **({'completion_posts_as_bot': True} if as_bot else {})}
     try:
-        admitted = asyncio.run_coroutine_threadsafe(
-            _admit_local_delivery(authority, chat_id, text, metadata, request_id), loop).result(timeout=60)
-    except (AuthorityRefusal, KeyError, TimeoutError) as exc:  # unknown chat, refused admission, stalled owner
+        admitted = asyncio.run_coroutine_threadsafe(_admit_local_delivery(authority, chat_id, text, metadata, request_id),
+                                                    loop).result(timeout=DELIVERY_ANSWER_SECONDS)
+    except (AuthorityRefusal, KeyError) as exc:  # unknown chat, refused admission
+        if refused is not None:
+            refused()
         return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
-    return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
+    except TimeoutError as exc:  # a stalled owner: the admission may still land
+        return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
+    if not admitted:
+        if refused is not None:
+            refused()
+        return f"local chat {chat_id}: delivery refused: the chat has no committed route"
+    return None
 
 
 async def _canonical_bot_chat_tip(authority):
@@ -183,22 +203,7 @@ async def _owed_intro_target(authority, actor, session_id):
     return ref
 
 
-def _pinned_target(store, target, request_id):
-    """``(logical chat, live tip)`` of the chat a post was pinned to, when this post's admission is
-    there (``route_wake_identity`` ``['cron', route, request_id]``): its retry must replay it there,
-    whatever that chat is titled now. None when nothing of it was admitted there (or the chat is gone):
-    the post resolves the Bot Chat afresh, as a first attempt does."""
-    for row in store.admissions.list(session_id=target, pending_only=False):
-        try:
-            identity = json.loads(row.request_id)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(identity, list) and identity[:1] == ['cron'] and identity[-1:] == [request_id]:
-            return target, str(store.lineage.tip(target) or target)
-    return None
-
-
-def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=None, pin=None):
+def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=None, pin=None, unpin=None):
     """Post *text* as the profile's own message into its canonical Bot Chat, created on first need:
     ``(error, chat_id)``, error None once admitted; *chat_id* is the chat's live tip (what the producer
     marks and indexes), while the text is queued on the logical chat its receipt binds. A note at the FIFO head, never a turn
@@ -206,22 +211,24 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=No
     *before_post(chat_id)* runs once the chat is known and before the text is admitted; when it
     raises nothing is posted (the producer's own mark on the chat precedes the message).
 
-    *target* / *pin*: the post's durable logical chat. The admission's identity is its route's, so a
-    retry of a post whose admission landed but was not confirmed must name the SAME chat to replay it:
-    the Bot Chat renamed (or another chat titled ``Bot Chat``) meanwhile would otherwise take the
-    retry as a second message. A post that resolved its chat hands it to *pin* before anything is
-    marked or admitted (when *pin* raises nothing is posted). A *target* holding this post's admission
-    takes the retry whatever it is titled now (compression followed to its tip); one holding none
-    (never admitted there, or gone) is resolved afresh and pinned again."""
+    *target* / *pin* / *unpin*: the post's durable logical chat. The admission's identity is its route's,
+    and an unanswered admission is not cancelled (it may still commit later), so a post whose outcome is
+    unknown must be retried on the SAME chat: the canonical title moved meanwhile would otherwise take
+    the retry as a second message. *target* (the chat a previous attempt was bound to) is therefore
+    sticky while that chat exists, whatever it is titled now (compression followed to its tip); a
+    deleted one is resolved afresh. A resolved chat is bound through *pin(chat)* immediately before
+    submitting: False (another attempt bound the post elsewhere) or a raise posts nothing. A
+    definitive refusal (nothing was or will be admitted) calls *unpin(chat)*, so the next attempt
+    resolves the Bot Chat as it is then; failures before submitting never bind."""
     owner = owner_for_home(home)
     if owner is None:
         return 'no gateway in this process owns the Bot Chat', ''
     authority, loop = owner
     store = authority_persistence(authority)
     try:
-        pinned = _pinned_target(store, target, request_id) if target and request_id else None
-        if pinned is not None:
-            target, chat_id = pinned
+        sticky = bool(target) and store.sessions.get(target) is not None
+        if sticky:
+            chat_id = str(store.lineage.tip(target) or target)
         else:
             chat_id = asyncio.run_coroutine_threadsafe(_canonical_bot_chat_tip(authority), loop).result(timeout=60)
             # The tip is the physical transcript: once the chat compressed, a continuation with no creation
@@ -234,20 +241,30 @@ def post_to_bot_chat(home, text, request_id=None, before_post=None, *, target=No
         return f'the Bot Chat could not be opened: {exc!r}', ''
     if not chat_id:
         return 'the Bot Chat could not be created', ''
-    if pinned is None and pin is not None:
-        try:
-            pin(target)
-        except Exception as exc:  # health: allow BLE001 -- not posted; the caller keeps the text to post again
-            return f'the Bot Chat could not be pinned: {exc!r}', chat_id
     if before_post is not None:
         try:
             before_post(chat_id)
         except Exception as exc:  # health: allow BLE001 -- not posted; the caller keeps the text to post again
             return f'the Bot Chat could not be prepared: {exc!r}', chat_id
+    if not sticky and pin is not None:
+        try:
+            bound = pin(target)
+        except Exception as exc:  # health: allow BLE001 -- not posted; the caller keeps the text to post again
+            return f'the Bot Chat could not be bound: {exc!r}', chat_id
+        if not bound:
+            return 'the post is bound to another chat by a concurrent attempt', chat_id
+    refusals = []
     try:
-        return deliver_to_local_chat(home, target, text, as_bot=True, request_id=request_id), chat_id
+        error = deliver_to_local_chat(home, target, text, as_bot=True, request_id=request_id,
+                                      refused=lambda: refusals.append(True))
     except (sqlite3.Error, OSError, *STORE_FAILURES) as exc:  # not confirmed: retried under the same request id
         return f'the Bot Chat post was not confirmed: {exc!r}', chat_id
+    if error is not None and refusals and unpin is not None:
+        try:
+            unpin(target)
+        except Exception:  # health: allow BLE001 -- still bound: the retry goes to the same chat, which is safe
+            logger.debug('awareness post: unbinding a refused chat failed', exc_info=True)
+    return error, chat_id
 
 
 def current_execution():

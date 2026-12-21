@@ -4,7 +4,7 @@
 same contract on the profile's real store: the chat found by its title ``Bot Chat`` (minted hidden
 when missing), the text appended as the profile's own ``assistant`` message, ``(None, chat_id)``; a
 ``request_id`` admitted before on the same chat is replayed, never appended twice (``admit_route_wake``'s
-dedupe is per route); a post pinned to a chat (``target``) holding its admission is retried there.
+dedupe is per route); a post bound to a chat (``target``) is retried there while it exists.
 ``MainChat.down`` makes it refuse the way a profile whose gateway runs elsewhere does.
 """
 
@@ -24,7 +24,7 @@ class MainChat:
         self.chats: set[str] = set()  # every Bot Chat a post resolved by its title
         self.lose_reply = False  # admit, then report a timeout (the owner never confirmed)
 
-    def post(self, home, text, request_id=None, before_post=None, *, target=None, pin=None):
+    def post(self, home, text, request_id=None, before_post=None, *, target=None, pin=None, unpin=None):
         from awareness.session import carries_awareness_data, open_store
         from persistence.conversation.messages import NewMessage
         from persistence.conversation.sessions import NewSession
@@ -34,10 +34,11 @@ class MainChat:
             return "no gateway in this process owns the Bot Chat", ""
         store = open_store()
         try:
-            # A pinned chat holding this post's admission takes its retry, whatever its title now; else
-            # the chat titled ``Bot Chat`` (``gateway.session_cron._pinned_target``).
-            row = store.sessions.get(target) if (target, request_id) in self.identities else None
-            if row is None:
+            # The chat a previous attempt was bound to takes the retry while it exists, whatever its
+            # title now; else the chat titled ``Bot Chat`` (``gateway.session_cron.post_to_bot_chat``).
+            row = store.sessions.get(target) if target else None
+            sticky = row is not None
+            if not sticky:
                 row = store.sessions.get_by_title("Bot Chat")
                 if row is None:
                     fresh = f"bot-chat-{len(self.chats) or 'main'}"
@@ -46,15 +47,15 @@ class MainChat:
                     store.sessions.set_hidden(fresh, True)
                     row = store.sessions.get(fresh)
                 self.chats.add(row.session_id)
-                if pin is not None:
-                    pin(row.session_id)
             chat_id = str(store.lineage.tip(row.session_id) or row.session_id)
+            if before_post is not None:
+                before_post(chat_id)
+            if not sticky and pin is not None and not pin(row.session_id):
+                return "the post is bound to another chat by a concurrent attempt", chat_id
             # The admission identity is the chat's route plus the id: only the same chat replays it.
             identity = (row.session_id, request_id)
             if request_id is not None and identity in self.identities:
                 return None, chat_id  # an exact replay: the row already admitted
-            if before_post is not None:
-                before_post(chat_id)
             self.marked_when_admitted = carries_awareness_data(store, chat_id)
             store.messages.append(chat_id, NewMessage.from_live({"role": "assistant", "content": text}))
         finally:

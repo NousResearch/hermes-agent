@@ -463,6 +463,45 @@ def test_fallback_read_back_is_not_a_verified_write(gateway_session, monkeypatch
     assert expired_rules._expired[SESSION_KEY]["fallback"]["state"] == "expired"  # retryable
 
 
+@pytest.mark.parametrize("read_back_fails", [True, False], ids=["read-back-fails", "verified"])
+def test_unverified_write_does_not_govern_a_concurrent_check(gateway_session, monkeypatch, read_back_fails):
+    """A command checked while the rule is on disk but not yet re-read still asks: the grant
+    governs only once the read-back holds it, and never after a failed one."""
+    from hermes_cli import config
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    _record(SESSION_KEY, "window")
+    real_load, real_save, calls, during = config.load_config, config.save_config, [], []
+
+    def load_config(*args, **kwargs):
+        if threading.current_thread() is threading.main_thread():
+            calls.append(1)
+            if read_back_fails and len(calls) > 1:  # the save's read-back
+                raise OSError("config unreadable")
+        return real_load(*args, **kwargs)
+
+    def save_config(cfg, *args, **kwargs):
+        real_save(cfg, *args, **kwargs)
+        if not during and "recursive delete" in (cfg.get("command_allowlist") or []):
+            # Written, not yet verified: an approval check in another thread runs now.
+            check = threading.Thread(target=lambda: during.append(
+                (gate._is_permanently_approved("recursive delete"), gate.is_approved("other-chat", "recursive delete"))))
+            check.start()
+            check.join(5)
+    monkeypatch.setattr(config, "load_config", load_config)
+    monkeypatch.setattr(config, "save_config", save_config)
+    status = expired_rules.save_rule(SESSION_KEY, "window")["status"]
+    monkeypatch.setattr(config, "load_config", real_load)
+    assert during == [(False, False)]
+    assert not any(gate._unverified_by_home.values())  # nothing stays hidden once the save settles
+    assert status == ("not_saved" if read_back_fails else "saved")
+    with gate._lock:  # the verified save publishes the grant itself, before any later check syncs
+        governing, key = gate._governing_set()
+        assert ("recursive delete" in governing) is (not read_back_fails)
+        assert ("recursive delete" in gate._permanent_baseline_by_home.get(key, set())) is (not read_back_fails)
+    assert _keys_active(["recursive delete"]) is (not read_back_fails)
+    assert ("recursive delete" in _saved_rules()) is (not read_back_fails)
+
+
 @pytest.mark.parametrize("managed", [False, True], ids=["write-failed", "managed"])
 def test_memory_only_always_is_not_reported_as_a_saved_rule(gateway_session, monkeypatch, managed):
     """A live Always whose save failed (or a managed install refused) governs this process only. An

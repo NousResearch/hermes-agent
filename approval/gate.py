@@ -492,15 +492,15 @@ def _governing_set() -> tuple[set, str]:
 
 
 def _sync_permanent_from_disk(approved: set, key: str, on_disk: Optional[set] = None) -> None:
-    """Apply hand edits to ``command_allowlist`` made since the last sync. The gateway daemon
-    outlives any one session, so an entry the operator removed must stop being honoured now, not
-    at restart. Only the on-disk delta is applied: approvals this process made but could not save
-    survive. The config read is cached on the file signature; *on_disk* is a list the caller
-    already read. Callers hold ``_lock``."""
-    if on_disk is None:
-        on_disk = _read_permanent_allowlist_logged(key)
+    """Apply hand edits to ``command_allowlist`` made since the last sync. The gateway daemon outlives any
+    one session, so an entry the operator removed must stop being honoured now, not at restart. Only the
+    on-disk delta is applied: approvals this process made but could not save survive, and keys a save has
+    not verified yet are not taken from the file. The config read is cached on the file signature;
+    *on_disk* is a list the caller already read. Callers hold ``_lock``."""
+    on_disk = _read_permanent_allowlist_logged(key) if on_disk is None else on_disk
     if on_disk is None:
         return
+    on_disk = on_disk - _unverified_by_home.get(key, set())
     baseline = _permanent_baseline_by_home.get(key, set())
     if on_disk == baseline:
         return
@@ -692,14 +692,13 @@ def _read_permanent_allowlist() -> set:
     return allowlist_of(config)
 
 
-# What ``command_allowlist`` held the last time this process synchronised with the
-# file, per profile home ("" = the unscoped launch profile). Everything in the
-# governing permanent set beyond it is an approval THIS process made, and is the
-# only thing a save is entitled to add: the difference separates "the operator
-# granted this here" from "this was on disk when we started, and may since have
-# been revoked".
+# What ``command_allowlist`` held the last time this process synchronised with the file, per profile
+# home ("" = the unscoped launch profile). Everything in the governing permanent set beyond it is an
+# approval THIS process made, and is the only thing a save is entitled to add: the difference separates
+# "the operator granted this here" from "this was on disk when we started, and may since have been revoked".
 _permanent_baseline_by_home: dict[str, set] = {}
 _unsaved_permanent_by_home: dict[str, set] = {}
+_unverified_by_home: dict[str, set] = {}  # written by a require_written save, not yet re-read: never honoured
 
 
 def _baseline_key() -> str:
@@ -714,6 +713,7 @@ def load_permanent_allowlist() -> set:
         patterns = _read_permanent_allowlist()
         with _lock:
             approved, key = _governing_set()
+            patterns = patterns - _unverified_by_home.get(key, set())
             unsaved = _unsaved_permanent_by_home.get(key, set()) & approved
             load_permanent(patterns | unsaved)
             _permanent_baseline_by_home[key] = set(patterns)
@@ -726,35 +726,29 @@ def load_permanent_allowlist() -> set:
 def save_permanent_allowlist(patterns: set, *, require_written: bool = False) -> bool:
     """Save permanently allowed command patterns to config, reconciling with the file.
 
-    ``command_allowlist`` is a file an operator edits by hand; removing an entry
-    there is the documented way to withdraw a standing approval. Returns whether the
-    write landed; on failure the governing set is left as it was. This process read
-    it once at import and ``load_permanent`` only ever unions, so writing the
-    in-memory set straight back deleted entries added on disk since import and
-    resurrected the ones removed. The result written is ``what is on disk now``
-    plus ``what this process approved since its own baseline``; revoked entries are
-    also dropped from the governing permanent set so ``is_approved()`` stops
-    honouring them (``_sync_permanent_from_disk`` does the same on every check).
+    ``command_allowlist`` is a file an operator edits by hand; removing an entry there is the documented
+    way to withdraw a standing approval. Returns whether the write landed; on failure the governing set is
+    left as it was. This process read it once at import and ``load_permanent`` only ever unions, so writing
+    the in-memory set straight back deleted entries added on disk since import and resurrected the ones
+    removed. The result written is ``what is on disk now`` plus ``what this process approved since its own
+    baseline``; revoked entries are also dropped from the governing permanent set so ``is_approved()``
+    stops honouring them (``_sync_permanent_from_disk`` does the same on every check). ``patterns`` may
+    only ADD: an entry left out of it is not removed, because the on-disk list wins for anything this
+    process did not approve itself. Remove entries by editing ``command_allowlist``. After a write, the
+    file is re-read and is authoritative: an entry removed between the write and that read stops being
+    honoured. A grant whose write failed or was refused (a managed install's ``save_config`` prints an
+    error and returns) stays in memory only, outside the baseline, so the next check keeps honouring it
+    instead of reading it as a removal.
 
-    ``patterns`` may only ADD: an entry left out of it is not removed, because the
-    on-disk list wins for anything this process did not approve itself. Remove
-    entries by editing ``command_allowlist`` in config.yaml.
-
-    After a write, the file is re-read and is authoritative: an entry removed between the write
-    and that read stops being honoured. A grant whose write failed or was refused (a managed
-    install's ``save_config`` prints an error and returns) stays in memory only, outside the
-    baseline, so the next check keeps honouring it instead of reading it as a removal.
-
-    ``require_written`` is for a rule saved on purpose outside a live answer (an expired prompt's
-    rule): every key in *patterns* is written even if an earlier sync had it, none governs before
-    the re-read file holds every one of them, and the result is True only then. A write whose
-    re-read raises is rolled back (best-effort) to the prior list, so False never leaves on disk a
-    grant the next check would honour.
+    ``require_written`` is for a rule saved on purpose outside a live answer (an expired prompt's rule):
+    every key in *patterns* is written even if an earlier sync had it, none governs before the re-read
+    file holds every one of them (a concurrent check reading the written file first still asks), and the
+    result is True only then. A write whose re-read raises is rolled back (best-effort) to the prior list,
+    so False never leaves on disk a grant the next check would honour.
     The whole read-merge-write-reread runs under ``_allowlist_write_lock``, so a live **Always**
     and such a save cannot drop each other's entry; ``_lock`` is never held across that disk I/O.
     """
-    saved = False
-    grants = set(patterns)
+    saved, grants, hidden = False, set(patterns), set()
     try:
         # Disk reads and writes run under ``_allowlist_write_lock`` alone; ``_lock`` is taken only around the
         # in-memory sets, so a stalled config write never blocks an approval check or a pending-request lookup.
@@ -783,6 +777,9 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
             raw_prior = (live if live is not None else config).get("command_allowlist", _ABSENT)
             prior = deepcopy(raw_prior) if raw_prior is not _ABSENT else _ABSENT  # a copied sentinel reads as a value
             config["command_allowlist"] = sorted(merged)
+            hidden = grants - on_disk if require_written else set()  # written, unverified: no check honours them
+            with _lock:
+                _unverified_by_home.setdefault(key, set()).update(hidden)
             # Tell a frozen worker's save that this edit was made against the LIVE list, so a grant the
             # operator withdrew after the snapshot was taken can be granted (and written) again.
             if live is None:
@@ -814,11 +811,11 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
                 return False
             written = allowlist_of(loaded)
             with _lock:
-                # A require_written grant governs only once the re-read holds every key; until then (and when
-                # the re-read raises) memory is left as it was.
+                # A require_written grant governs only once the re-read holds every key (else memory is unchanged).
                 if require_written:
                     if not grants <= written:
                         return False
+                    _unverified_by_home.get(key, set()).difference_update(hidden)
                     _unsaved_permanent_by_home.get(key, set()).difference_update(merged)
                     _permanent_baseline_by_home[key] = merged
                     governing.update(grants)
@@ -832,6 +829,9 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
                 _unsaved_permanent_by_home.setdefault(_baseline_key(), set()).update(grants)
         logger.warning("Could not save allowlist: %s", e)
         return False
+    finally:
+        with _lock:  # verified (already published), refused or rolled back: stop hiding them
+            _unverified_by_home.get(_baseline_key(), set()).difference_update(hidden)
     return True
 
 

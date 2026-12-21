@@ -309,11 +309,11 @@ def test_late_rejection_and_inconclusive_retry_preserve_verified_and_401_state(t
                 release_first.wait(timeout=5.0)
             return res
 
-        results: list[AuthHealthStatus] = []
+        results: list[AuthHealthStatus | None] = [None, None]
         with patch.object(mon, "_current_home_path", return_value=tmp_path), \
              patch("hermes_cli.provider_auth_monitor.verify_and_restore_provider_auth", side_effect=_serialized_verify):
-            t1 = threading.Thread(target=lambda: results.append(report_provider_auth_restored(provider).status))
-            t2 = threading.Thread(target=lambda: results.append(report_provider_auth_restored(provider).status))
+            t1 = threading.Thread(target=lambda: results.__setitem__(0, report_provider_auth_restored(provider).status))
+            t2 = threading.Thread(target=lambda: results.__setitem__(1, report_provider_auth_restored(provider).status))
             t1.start()
             assert first_entered.wait(timeout=5.0)
             t2.start()

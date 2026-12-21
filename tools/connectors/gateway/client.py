@@ -85,6 +85,10 @@ class _Attempts:
 
     statuses: list[int] = field(default_factory=list)
     ambiguous: bool = False
+    # Whether a transmission so far may have run the call: anything but a 4xx answer (the gateway
+    # refusing the request itself: a 401 the resend replaces, a 429, a rejected single-call form).
+    # A transport failure counts even when it proves no response: the request may still have arrived.
+    maybe_ran: bool = False
 
     def failure(self, message: str) -> ToolGatewayError:
         """The error for a request whose last attempt got no usable response."""
@@ -118,23 +122,30 @@ def _is_execute(url: str) -> bool:
 
 class _RequestsTransport:
     """The production transport. Each request is exactly one transmission: an execute redirect is
-    returned as its 3xx, never followed (a 307/308 would resend the POST past the account check),
-    and the body is read here, so a body that fails after the status arrived raises
-    ``requests.ConnectionError`` carrying that response instead of one that reads as silence."""
+    returned as its 3xx, never followed (a 307/308 would resend the POST past the account check).
+    A failure after a status line arrived raises ``requests.ConnectionError`` carrying that response
+    instead of one that reads as silence: the body is read here, and a ``response`` hook records each
+    answer as ``requests`` receives it, before its redirect handling reads a 3xx body (even with
+    redirects off, ``Session.send`` resolves ``Response.next``, which consumes that body first)."""
 
     def request(
         self, method: str, url: str, *, headers: Optional[dict] = None, json: Optional[dict] = None,
         timeout: Optional[float] = None,
     ) -> Any:
+        answered: list[Any] = []
         with requests.Session() as session:
-            response = session.request(method, url, headers=headers, json=json, timeout=timeout,
-                                        allow_redirects=not _is_execute(url), stream=True)
             try:
+                response = session.request(method, url, headers=headers, json=json, timeout=timeout,
+                                           allow_redirects=not _is_execute(url), stream=True,
+                                           hooks={"response": lambda answer, **_: answered.append(answer)})
                 response.content  # noqa: B018 -- reads the body while the status is in hand
             except Exception as exc:
+                if not answered:
+                    raise
+                response = answered[-1]
                 response.close()
                 raise requests.ConnectionError(
-                    f"response body failed after HTTP {response.status_code}: {type(exc).__name__}: {exc}",
+                    f"response failed after HTTP {response.status_code}: {type(exc).__name__}: {exc}",
                     response=response) from exc
             return response
 
@@ -508,6 +519,8 @@ class ConnectorClient:
     ) -> Any:
         """The only place a request leaves the client. *before_send* runs first (a refusal raises
         :class:`SendRefused`), so a retry is guarded like the first send and reuses its idempotency key.
+        The refusal says whether an earlier transmission may already have run the call
+        (``after_uncertain_send``): a refused resend then stops a replay, not the call.
 
         Retry eligibility and proof of silence are separate. A failure is retried (``None`` when
         *retry_transport*) when it is a connection or timeout error carrying no response (proven
@@ -517,10 +530,11 @@ class ConnectorClient:
         once. Every status received goes into *attempts*; anything but proven silence marks it
         ambiguous, so the request is never read as unanswered."""
         if before_send is not None and (refusal := before_send()):
-            raise SendRefused(refusal)
+            raise SendRefused(refusal, after_uncertain_send=attempts.maybe_ran)
         try:
             response = self._transport.request(method, url, headers=headers, json=body, timeout=timeout)
         except Exception as exc:
+            attempts.maybe_ran = True
             log_connector_outcome(_route_key(url.split("/", 3)[-1]), None, code="TRANSPORT_ERROR", call=self._call)
             evidence = getattr(exc, "response", None)
             status = getattr(evidence, "status_code", None)
@@ -540,7 +554,9 @@ class ConnectorClient:
             if retry_transport:
                 return None
             raise attempts.failure(f"transport failure: {type(exc).__name__}: {exc}") from exc
-        attempts.statuses.append(int(getattr(response, "status_code", 0)))
+        status = int(getattr(response, "status_code", 0))
+        attempts.statuses.append(status)
+        attempts.maybe_ran = attempts.maybe_ran or not 400 <= status < 500
         return response
 
     def _request(

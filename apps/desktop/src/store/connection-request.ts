@@ -13,6 +13,7 @@ import type {
   ConnectionTargetAction,
   ConnectionTargetEnvField,
   ConnectionTargetKind,
+  ConnectionTargetLaunch,
   ConnectionTargetState,
   ConnectionUpdatePayload,
   InstallPhase
@@ -95,8 +96,12 @@ export interface ConnectionTarget {
   alias?: null | string
   /** Toolkit metadata on connector targets; empty on an MCP target. */
   tools: string[]
+  /** True when an MCP install updates an existing plain `mcp_servers` entry. */
+  update?: boolean
   /** Credentials an MCP install is still waiting for; empty on every other target. */
   requiredEnv: SetupField[]
+  /** What an MCP row runs or contacts, already scrubbed by the backend; absent on other kinds and older backends. */
+  launch?: ConnectionTargetLaunch | null
   instructions: string | null
   discoveryError: string | null
   /** Present on `plugin` and `skill` rows only. */
@@ -188,7 +193,15 @@ const TARGET_STATES: readonly ConnectionTargetState[] = [
 ]
 
 const KINDS: readonly ConnectionTargetKind[] = ['connector', 'mcp', 'plugin', 'skill']
-const ACTIONS: readonly ConnectionTargetAction[] = ['authorize', 'connect', 'enable', 'install', 'reconnect']
+const ACTIONS: readonly ConnectionTargetAction[] = [
+  'authorize',
+  'connect',
+  'disable',
+  'enable',
+  'install',
+  'reconnect',
+  'remove'
+]
 const SETTLE_REASONS: readonly ConnectionSettleReason[] = ['all_resolved', 'continue', 'deadline', 'interrupt']
 
 // The wire carries these as typed literals already; the lookups defend against a backend a version ahead.
@@ -263,9 +276,11 @@ export function parseConnectionTarget(entry: ConnectionOperationTarget): Connect
     name,
     state: targetState(entry.state) ?? 'pending',
     tools: entry.tools ?? [],
+    update: Boolean(entry.update),
     connectionId: entry.connection_id ?? '',
     alias: entry.alias ?? null,
     requiredEnv: envFields(entry.required_env),
+    launch: entry.launch ?? null,
     instructions: entry.instructions ?? null,
     discoveryError: entry.discovery_error ?? null
   }
@@ -346,9 +361,11 @@ function mergeLiveTarget(target: ConnectionTarget, live: ConnectionOperationTarg
     detail: live.detail ?? target.detail,
     state: live.state,
     tools: live.tools ?? target.tools,
+    update: live.update ?? target.update,
     connectionId: live.connection_id ?? target.connectionId,
     alias: live.alias === undefined ? target.alias : live.alias,
     requiredEnv: live.required_env ? envFields(live.required_env) : target.requiredEnv,
+    launch: live.launch ? (sameLaunch(live.launch, target.launch) ? target.launch : live.launch) : target.launch,
     instructions: live.instructions === undefined ? target.instructions : live.instructions,
     discoveryError: live.discovery_error === undefined ? target.discoveryError : live.discovery_error
   }
@@ -356,14 +373,23 @@ function mergeLiveTarget(target: ConnectionTarget, live: ConnectionOperationTarg
   return sameTarget(next, target) ? target : next
 }
 
+const sameLaunch = (a: ConnectionTargetLaunch | null | undefined, b: ConnectionTargetLaunch | null | undefined) =>
+  a?.kind === b?.kind &&
+  a?.target === b?.target &&
+  a?.previous_target === b?.previous_target &&
+  a?.cwd === b?.cwd &&
+  (a?.env ?? []).join('\n') === (b?.env ?? []).join('\n')
+
 const sameTarget = (next: ConnectionTarget, target: ConnectionTarget): boolean =>
   next.catalog === target.catalog &&
+  next.launch === target.launch &&
   next.connectUrl === target.connectUrl &&
   next.connectionId === target.connectionId &&
   next.alias === target.alias &&
   next.detail === target.detail &&
   next.instructions === target.instructions &&
   next.discoveryError === target.discoveryError &&
+  next.update === target.update &&
   next.state === target.state &&
   next.tools.length === target.tools.length &&
   next.tools.every((tool, index) => tool === target.tools[index]) &&

@@ -57,7 +57,7 @@ import { deferred } from '../../../test/deferred'
 import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
-import { primaryRuntimeConnectionId, useGatewayBoot } from './use-gateway-boot'
+import { useGatewayBoot } from './use-gateway-boot'
 
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
@@ -82,20 +82,6 @@ vi.mock(import('@/store/terminal-backend-warning'), () => ({
 let connectionApplied: null | (() => void) = null
 let powerResume: null | (() => void) = null
 let backendExit: null | ((payload?: unknown) => void) = null
-
-describe('primaryRuntimeConnectionId', () => {
-  it('uses the registry identity when the primary connection has one', () => {
-    expect(primaryRuntimeConnectionId({ connectionId: ' tower ', mode: 'remote' })).toBe('tower')
-  })
-
-  it('uses the stable local identity for an app-managed backend', () => {
-    expect(primaryRuntimeConnectionId({ mode: 'local' })).toBe('local')
-  })
-
-  it('returns null for an unknown remote identity so the caller falls back to live-connection scoping', () => {
-    expect(primaryRuntimeConnectionId({ mode: 'remote' })).toBeNull()
-  })
-})
 
 const primaryConn = {
   authMode: 'token' as 'oauth' | 'token',
@@ -576,7 +562,6 @@ describe('primary failure foreground isolation', () => {
     expect($desktopBoot.get().error).toBeNull()
     const toasts = $notifications.get().filter(entry => entry.kind === 'error')
     expect(toasts).toHaveLength(1)
-    expect(toasts[0].action?.label).toBe('Open Gateways')
   })
 
   it.each(['progress', 'reconnect'] as const)(
@@ -1021,11 +1006,10 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
   it("#93937: the Sessions switcher never publishes the new source while the previous backend's runtime id is still bound", async () => {
     // Real stores end to end: real useGatewayBoot, real gateway registry, real
     // selectConnection, fake sockets. Boot on the primary VPS with a transcript
-    // open (its runtime id was minted by THAT backend), then switch sources
-    // through the sidebar door. Before the fix that door activated the new
-    // socket first and wiped the bindings after an IPC round-trip, so the
-    // renderer sat on "gateway B + runtime id from A" and B answered every
-    // session RPC with "session not found".
+    // open (its runtime id was minted by THAT backend), then pick another
+    // gateway in the sidebar. Before #93937 that door activated the new socket
+    // and unbound the old runtime after an IPC round-trip, so the renderer sat
+    // on "gateway B + runtime id from A" and B answered "session not found".
     const registryConnections: DesktopConnectionsRegistry = {
       connections: [
         { id: 'primary-vps', kind: 'remote', label: 'VPS', tokenPreview: '...t', tokenSet: true },
@@ -1038,7 +1022,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
 
     const desktop = fakeDesktop() as ReturnType<typeof fakeDesktop> & Record<string, unknown>
     const setLastUsed = vi.fn(async (id: string) => ({ ok: true, registry: { ...registryConnections, lastUsed: id } }))
-    let bindingAtDial: null | string = null
+    let dials = 0
 
     desktop.api = vi.fn(async ({ path }: { path: string }) =>
       path === '/api/profiles/active' ? { active: 'default', current: 'default' } : { profiles: [] }
@@ -1050,8 +1034,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
       registryScoped: true
     }))
     desktop.getGatewayWsUrlFor = vi.fn(async () => {
-      // Phase 1 (the dial) runs with the previous source still fully bound.
-      bindingAtDial = $activeSessionId.get()
+      dials += 1
 
       return coderConn.wsUrl
     })
@@ -1078,6 +1061,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
       }
     })
 
+    await vi.waitFor(() => expect(dials).toBeGreaterThan(0)) // connected before any pick
+    const dialsBeforePick = dials
     const switching = selectConnection('coder-remote')
     await flushAsync()
     await flushAsync()
@@ -1085,13 +1070,13 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     await switching
     off()
 
-    // The previous backend's runtime id was already gone — and the barrier up —
-    // at every publication of the new source. (Pre-fix: the first publication
-    // carried activeSessionId 'a93bb39d' with the barrier down.)
+    // The previous backend's runtime id was already gone at every publication
+    // of the new source (pre-fix the first one carried 'a93bb39d'). A gateway
+    // pick is a live activation: no switch barrier, no machine-context reset.
     expect(published.length).toBeGreaterThan(0)
-    expect(published).toEqual(published.map(() => ({ activeSessionId: null, switching: true })))
-    expect(bindingAtDial).toBe('a93bb39d')
-    expect(beforeConnectionSwitch).toHaveBeenCalledTimes(1)
+    expect(published).toEqual(published.map(() => ({ activeSessionId: null, switching: false })))
+    expect(dials).toBe(dialsBeforePick) // the pick dials nothing
+    expect(beforeConnectionSwitch).not.toHaveBeenCalled()
     expect($connection.get()?.connectionId).toBe('coder-remote')
     expect(isActivePrimary()).toBe(false)
     expect($activeSessionId.get()).toBeNull()
@@ -1197,8 +1182,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     let switchRefresh = 0
 
     const refreshSessions = vi.fn(async (shouldPublish?: () => boolean) => {
-      // Initial boot remains a compatible zero-argument caller.
-      if (!shouldPublish) {
+      // Boot passes its own attempt guard; only a Settings switch counts here.
+      if (!shouldPublish || !$gatewaySwitching.get()) {
         return
       }
 
@@ -1288,7 +1273,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
 
     const refreshHermesConfig = async (_force = false, shouldPublish?: () => boolean) => {
-      if (!shouldPublish) {
+      if (!shouldPublish || !$gatewaySwitching.get()) {
         return
       }
 
@@ -1382,6 +1367,19 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     // socket remains reusable and cannot arm ws_orphan_reap on the old backend.
     expect(registeredGateway?.connectionState).toBe('open')
     expect(isActivePrimary()).toBe(true)
+  })
+
+  it.each(['default', 'writer'])('checks the resolved %s profile before restoring the chat', async profile => {
+    const desktop = fakeDesktop()
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+    setSelectedStoredSessionId('old-chat')
+    desktop.getConnection.mockResolvedValue({ ...primaryConn, profile: undefined } as unknown as typeof primaryConn)
+    desktop.profile.get.mockResolvedValue({ profile })
+    act(() => connectionApplied?.())
+    await flushAsync().then(flushAsync)
+    expect([$activeGatewayProfile.get(), $selectedStoredSessionId.get()]).toEqual([profile, profile === 'default' ? 'old-chat' : null])
   })
 
   it('re-fetches the profile rail from the NEW backend after a connection apply (#85731)', async () => {

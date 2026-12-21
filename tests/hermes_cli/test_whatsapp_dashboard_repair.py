@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from subprocess import Popen
@@ -37,7 +38,7 @@ def pairing(tmp_path, monkeypatch):
     starts = []
     workers = []
     timers = []
-    real_thread = messaging.threading.Thread
+    from agent import memory_provider
 
     class Timer:
         def __init__(self, interval, function, args):
@@ -55,16 +56,26 @@ def pairing(tmp_path, monkeypatch):
                 self.function(*self.args)
 
     class Thread:
-        def __init__(self, *, target, args, daemon, kwargs=None, name=None):
+        def __init__(self, target, *, name, daemon=True, args=(), kwargs=None):
             self.args = args
-            self.target = target
+            self.target = memory_provider.ctx_bound(target)
 
         def start(self):
             starts.append(self.args)
             workers.append(self)
 
-    monkeypatch.setattr(messaging.threading, "Thread", Thread)
-    monkeypatch.setattr(messaging.threading, "Timer", Timer)
+    class Threading:
+        """messaging's own view of ``threading``: patching the shared module would hand the fake
+        Timer to every other caller in the process (the owner-death supervisor's idle release)."""
+
+        def __init__(self):
+            self.Timer = Timer
+
+        def __getattr__(self, name):
+            return getattr(threading, name)
+
+    monkeypatch.setattr(memory_provider, "spawn_context_thread", Thread)
+    monkeypatch.setattr(messaging, "threading", Threading())
 
     def start(**kwargs):
         return asyncio.run(messaging.start_whatsapp_onboarding(web_models.WhatsAppOnboardingStart(**kwargs)))
@@ -80,7 +91,7 @@ def pairing(tmp_path, monkeypatch):
         return output.read_text(encoding="utf-8").strip() == "True"
 
     yield SimpleNamespace(home=home, session=session, creds=creds, starts=starts, workers=workers, timers=timers,
-                          start=start, gateway_can_acquire=gateway_can_acquire, real_thread=real_thread)
+                          start=start, gateway_can_acquire=gateway_can_acquire)
     from gateway.status_scoped_locks import release_scoped_lock
 
     for record in messaging._whatsapp_onboarding_sessions.values():
@@ -234,7 +245,9 @@ def test_thread_start_failure_releases_reservation(pairing, monkeypatch):
     def fail_thread(*args, **kwargs):
         raise RuntimeError("cannot start thread")
 
-    monkeypatch.setattr(messaging.threading, "Thread", fail_thread)
+    from agent import memory_provider
+
+    monkeypatch.setattr(memory_provider, "spawn_context_thread", fail_thread)
     with pytest.raises(RuntimeError, match="cannot start thread"):
         pairing.start(reset_session=True)
     assert pairing.gateway_can_acquire() is True
@@ -249,7 +262,6 @@ def test_apply_waits_for_flush_before_restarting_gateway(pairing, monkeypatch):
     record.status = "connected"
     proc = _Bridge()
     record.proc = cast(Popen, proc)
-    monkeypatch.setattr(messaging.threading, "Thread", pairing.real_thread)
     monkeypatch.setattr(config, "save_env_value", lambda *args: None)
     monkeypatch.setattr(web_server_messaging, "_write_platform_enabled", lambda *args: None)
 
@@ -374,7 +386,7 @@ def test_cancel_during_process_start_cannot_race_session_backup(pairing, monkeyp
     result = pairing.start(reset_session=True)
     record = messaging._whatsapp_onboarding_sessions[result["pairing_id"]]
 
-    def spawn(session_path, mode):
+    def spawn(session_path, mode, web_version=""):
         asyncio.run(messaging.cancel_whatsapp_onboarding(result["pairing_id"]))
         with pytest.raises(HTTPException) as refused:
             pairing.start(reset_session=True)

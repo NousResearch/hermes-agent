@@ -78,6 +78,23 @@ def test_empty_provider_login_page_is_safe_through_real_route(
     assert next_value not in response.text
 
 
+@pytest.mark.parametrize("path, expected", [
+    # A public page matches itself; the query string is not part of the path.
+    ("/api/auth/providers?lang=en", 200),
+    # Anything longer than a public page goes through the sign-in check.
+    ("/api/auth/providers-extra", 401),
+    ("/login/", 302),
+    ("/favicon.icox", 302),
+    # A ``/``-terminated entry still covers its children (404: no flow with that state).
+    ("/api/mcp/oauth/callback/example?state=expired", 404),
+])
+def test_public_pages_match_exactly_but_mounts_allow_children(gated_app, path, expected):
+    response = gated_app.get(path, follow_redirects=False)
+    assert response.status_code == expected
+    if expected == 302:  # Sent to sign in (one provider: straight to its login).
+        assert response.headers["location"].startswith("/auth/login")
+
+
 def test_gated_status_is_public(gated_app):
     """``/api/status`` MUST be public under the OAuth gate.
 
@@ -301,6 +318,32 @@ def test_dashboard_page_writes_behind_a_host_rewriting_http_proxy_are_admitted_a
     assert out.status_code == 302, out.text
 
 
+@pytest.mark.parametrize(("origin", "fetch_site"), [
+    ("http://127.0.0.1:8080", "same-site"),
+    ("http://localhost:5173", "same-site"),
+    ("https://evil.example", "cross-site"),
+])
+def test_dashboard_refuses_cookie_writes_the_browser_marks_as_another_pages(
+        proxied_gated_dashboard, origin, fetch_site):
+    """``SameSite=Lax`` still sends the session cookies from a same-site sibling (another local
+    port or a sibling subdomain). The browser's own ``Sec-Fetch-Site`` verdict, which a page
+    cannot set, names such a write: the dashboard refuses it, sign-out included, and keeps the
+    session."""
+    _complete_stub_login(proxied_gated_dashboard)
+    headers = {"Origin": origin, "Sec-Fetch-Site": fetch_site}
+
+    write = proxied_gated_dashboard.post("/api/auth/ws-ticket", headers=headers)
+    assert write.status_code == 403, write.text
+
+    out = proxied_gated_dashboard.post("/auth/logout", headers=headers, follow_redirects=False)
+    assert out.status_code == 403, out.text
+    assert proxied_gated_dashboard.cookies.get(SESSION_AT_COOKIE)
+
+    own_page = proxied_gated_dashboard.post("/api/auth/ws-ticket", headers={
+        "Origin": "https://dash.example.com", "Sec-Fetch-Site": "same-origin"})
+    assert own_page.status_code == 200, own_page.text
+
+
 # A representative spread of the OTHER ``_require_token`` endpoints (there are
 # 14 in total). The install popup was just the reported symptom; the same bug
 # made API-key reveal, provider validation, the OAuth-provider connect flow,
@@ -360,7 +403,7 @@ def test_callback_invalid_code_returns_400(gated_app):
 
 
 def test_invalid_cookie_returns_401_on_api(gated_app):
-    gated_app.cookies.set(SESSION_AT_COOKIE, "garbage-not-a-real-token")
+    gated_app.cookies.set(f"__Host-{SESSION_AT_COOKIE}", "garbage-not-a-real-token")
     r = gated_app.get("/api/sessions")
     assert r.status_code == 401
 
@@ -575,7 +618,7 @@ def test_all_providers_unreachable_returns_503(_gated_state):
     register_provider(_UnreachableProvider())
     client = _gated_state()
     # Any non-empty cookie — the unreachable provider raises before parsing.
-    client.cookies.set(SESSION_AT_COOKIE, "some-opaque-token")
+    client.cookies.set(f"__Host-{SESSION_AT_COOKIE}", "some-opaque-token")
     r = client.get("/api/auth/me")
     assert r.status_code == 503
     assert "unreachable" in r.text.lower()

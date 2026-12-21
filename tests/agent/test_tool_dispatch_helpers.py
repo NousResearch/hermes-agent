@@ -186,18 +186,10 @@ class TestMakeToolResultMessage:
 
 
 class TestFileMutationTargets:
-    def test_v4a_move_file_includes_source_and_destination(self):
-        targets = _extract_file_mutation_targets(
-            "patch",
-            {
-                "mode": "patch",
-                "patch": (
-                    "*** Begin Patch\n"
-                    "*** Move File: old/name.py -> new/name.py\n"
-                    "*** End Patch\n"
-                ),
-            },
-        )
+    @pytest.mark.parametrize("mode", [{"mode": "patch"}, {}], ids=["legacy-mode", "no-mode"])
+    def test_v4a_move_file_includes_source_and_destination(self, mode):
+        body = "*** Begin Patch\n*** Move File: old/name.py -> new/name.py\n*** End Patch\n"
+        targets = _extract_file_mutation_targets("patch", {**mode, "patch": body})
         assert targets == ["old/name.py", "new/name.py"]
 
 
@@ -264,18 +256,17 @@ class TestElisionNoticeWiring:
             _UPSTREAM_ELISION_NOTICE,
             _maybe_append_elision_notice,
         )
-        out = _maybe_append_elision_notice("mcp_composio_search", self._elided())
+        out = _maybe_append_elision_notice(self._elided())
         assert out.endswith(_UPSTREAM_ELISION_NOTICE)
 
     def test_trusted_tool_never_annotated(self):
-        from agent.tool_dispatch_helpers import _maybe_append_elision_notice
         content = self._elided()
-        assert _maybe_append_elision_notice("terminal", content) is content
+        assert make_tool_result_message("terminal", content, "call_1")["content"] == content
 
     def test_untrusted_without_markers_unchanged(self):
         from agent.tool_dispatch_helpers import _maybe_append_elision_notice
         content = "y" * 2_000
-        assert _maybe_append_elision_notice("mcp_x", content) is content
+        assert _maybe_append_elision_notice(content) is content
 
     def test_notice_inside_untrusted_wrapper(self):
         """Order: detect on raw -> append notice -> wrap. The notice must sit

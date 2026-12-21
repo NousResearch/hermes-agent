@@ -11,6 +11,7 @@ import threading
 import pytest
 
 from gateway.platforms import api_server_runs as api_runs
+from tests.waiting import wait_until
 
 
 def _default_pool_size() -> int:
@@ -69,3 +70,42 @@ async def test_adapter_disconnect_leaves_no_api_turn_thread_behind():
     ran_on[0].join(5)
     assert not ran_on[0].is_alive(), "an idle API turn thread outlived the adapter's disconnect"
     assert await api_runs._submit_api_worker(loop, lambda: "ran") == "ran", "no API turn ran after it"
+
+
+class _StartedThenPausedExecutor(api_runs._UnboundedThreadExecutor):
+    """Its worker marks the item RUNNING, then waits on ``gate`` before calling it: a worker that has
+    taken the item but not yet entered it, the window a handler cancellation can land in."""
+
+    def __init__(self) -> None:
+        super().__init__(thread_name_prefix="probe-paused")
+        self.started, self.gate = threading.Event(), threading.Event()
+
+    def submit(self, fn, /, *args, **kwargs):
+        def _paused():
+            self.started.set()
+            self.gate.wait(10)
+            return fn(*args, **kwargs)
+
+        return super().submit(_paused)
+
+
+@pytest.mark.asyncio
+async def test_cancel_as_the_worker_starts_keeps_its_live_count(monkeypatch):
+    executor = _StartedThenPausedExecutor()
+    monkeypatch.setattr(api_runs, "_API_TURN_EXECUTOR", executor)
+    before = api_runs.api_worker_live_count()
+    ran = threading.Event()
+    turn = api_runs._submit_api_worker(asyncio.get_running_loop(), ran.set)
+    try:
+        assert await asyncio.to_thread(executor.started.wait, 5)
+        turn.cancel()  # the handler goes away while the worker is about to run the turn
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+        for _ in range(3):  # a settled future raises without yielding: let its done callbacks run
+            await asyncio.sleep(0)
+        assert api_runs.api_worker_live_count() == before + 1, "a starting worker read as gone: shutdown would close its SessionDB"
+    finally:
+        executor.gate.set()
+    assert await asyncio.to_thread(ran.wait, 5)
+    wait_until(lambda: api_runs.api_worker_live_count() == before, timeout=5, what="the worker released its count")
+    executor.shutdown(wait=True)

@@ -1,0 +1,29 @@
+name: lunomi
+title: Lunomi
+repo: https://github.com/slatesys/hermes-lunomi-provider
+sha: 7a15ca444e4b7211b475bc7a73cdd9658b6ffe4a
+version: "1.0.0"
+description: >-
+  Lunomi as a Hermes model provider (--provider lunomi or Lunomi in hermes model):
+  1M-context uncensored open-weight FP8 models (DeepSeek V4.1 Flash, Qwen4 35B-A3B)
+  with structured tool calling, automatic prefix caching, and zero data retention
+  over an OpenAI-compatible API at https://api.lunomi.io/v1, prepaid per token.
+  Disclosure — registers one declarative ProviderProfile at import and nothing else
+  (no tools, hooks, middleware, commands, shell execution, local file reads, or
+  background threads). Prompts, conversation history, tool schemas, tool results,
+  and LUNOMI_API_KEY are sent directly by Hermes's own HTTP client to
+  https://api.lunomi.io/v1 (or LUNOMI_BASE_URL if set). Lunomi operates with zero
+  data retention (privacy policy: https://lunomi.io/privacy). The plugin collects
+  no telemetry, performs no self-updates, and uses no external dependencies.
+maintainer: slatesys
+tier: community
+category: models
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/slatesys/hermes-lunomi-provider#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - LUNOMI_API_KEY

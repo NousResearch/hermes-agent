@@ -10,9 +10,10 @@ import logging
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 from typing import Optional
+
+from hermes_platform.host.facts import os_family
 
 logger = logging.getLogger("hermes.security_audit")
 
@@ -62,7 +63,7 @@ def _macos_sshd_service_active() -> Optional[bool]:
     exposure warning.  ``None`` preserves the conservative warning when the
     service state cannot be inspected or on non-macOS platforms.
     """
-    if sys.platform != "darwin":
+    if os_family() != "darwin":
         return None
     try:
         result = subprocess.run(

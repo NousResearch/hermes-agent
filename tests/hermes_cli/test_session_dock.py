@@ -12,8 +12,7 @@ from agent.i18n import t
 def hermes_home(tmp_path, monkeypatch):
     from pathlib import Path
 
-    from hermes_cli import goals
-
+    from hermes_cli.goals import manager as goals
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -27,7 +26,7 @@ def test_dock_paints_goal_on_top_and_queue_last_and_follows_their_lifecycle(herm
     from cli import _VoiceInputMessage
     from hermes_cli.cli_subagent_monitor import SubagentMonitor
     from hermes_cli.goals import GoalManager
-    from tools.process_registry_notifications import TimelineNotification
+    from agent.completion_notices.rendering import TimelineNotification
 
     mgr = GoalManager(session_id="sid-a", default_max_turns=20)
     mgr.set("ship the dock feature")
@@ -97,7 +96,7 @@ def test_dock_drops_the_prompt_a_turn_takes_from_the_queue_before_the_turn_runs(
     seen = []
     for attr, value in {"_pending_resume_sessions": [], "_typed_voice_stop": lambda t: False,
                         "handle_bang_shell": lambda t: False, "_turn_summary_begin": lambda: None,
-                        "_tui_after_turn": lambda: None, "_app": SimpleNamespace(invalidate=lambda: None),
+                        "_tui_after_turn": lambda **kwargs: None, "_app": SimpleNamespace(invalidate=lambda: None),
                         "chat": Mock(side_effect=lambda *a, **k: seen.append(list(monitor.queued)))}.items():
         setattr(cli, attr, value)
     cli._tui_process_one_input(cli._pending_input.get_nowait())

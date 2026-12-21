@@ -1,3 +1,7 @@
+import { externalUrlTarget } from '@hermes/shared'
+
+import { providerDisplayName } from './model-status-label'
+
 // Structured turn-error descriptor forwarded by the gateway (see
 // agent/error_surface.py). Names WHICH layer of the stack failed and the
 // classifier's failure code so the error card can say what happened in plain
@@ -42,6 +46,7 @@ export const ERROR_CODE_KEYS = [
   'payload_too_large',
   'model_not_found',
   'provider_policy_blocked',
+  'data_policy_denied',
   'content_policy_blocked',
   'format_error',
   'truncated',
@@ -62,6 +67,9 @@ export const ERROR_CODE_KEYS = [
   // The API key this chat started with changed or was removed (gateway: a chat never switches keys
   // on its own): Retry repeats it; a new chat runs on the current key.
   'launch_credentials_unavailable',
+  // The managed local model server is down (starting, or switched off): named as itself, not as
+  // the custom-server endpoint copy, and with no Desktop-only pane (the Webapp shares this card).
+  'local_runtime_unavailable',
   // The owner did not confirm a forwarded send in time; it may already be queued: no Retry.
   'SESSION_OWNER_UNCONFIRMED',
   'agent_init_failed',
@@ -113,6 +121,10 @@ export interface ErrorSurface {
    *  `resets_at` body field on a 429). Rendered as "Limit resets at HH:mm" next
    *  to Retry. Absent when the provider named no reset or on older backends. */
   resetsAt?: number
+  /** free_plan_limit: the affected subscription's org and its external Manage Subscription page. */
+  orgId?: string
+  billingUrl?: string
+  freeModel?: boolean
   /** usage_window only: the plan's recommended models that still work past the
    *  limit (best first) and the credits option — the card's one-click buttons
    *  (agent/plan_limits.py). Absent on older backends. */
@@ -164,9 +176,88 @@ function parseUsageLimit(value: unknown): UsageLimitSurface | undefined {
   return suggestions.length || credits ? { suggestions, ...(credits ? { credits } : {}) } : undefined
 }
 
+function freePlanFields(raw: { billing_url?: unknown; code?: unknown; org_id?: unknown }): Partial<ErrorSurface> {
+  if (raw.code !== 'free_plan_limit') {
+    return {}
+  }
+
+  const target = typeof raw.billing_url === 'string' ? externalUrlTarget(raw.billing_url) : null
+
+  return {
+    ...(typeof raw.org_id === 'string' && raw.org_id ? { orgId: raw.org_id } : {}),
+    ...(target?.kind === 'web' && /^https?:/i.test(target.url) ? { billingUrl: target.url } : {})
+  }
+}
+
+function freeModelField(raw: { free_model?: unknown }): Partial<ErrorSurface> {
+  return raw.free_model === true ? { freeModel: true } : {}
+}
+
+// OAuth-only providers never take a pasted API key; an older backend that
+// omitted `auth_kind` (or dropped `provider` on a pre-agent resolution
+// failure) must still route to sign-in instead of Settings → API keys.
+const OAUTH_ONLY_PROVIDERS: ReadonlySet<string> = new Set([
+  'minimax-oauth',
+  'nous',
+  'openai-codex',
+  'xai-oauth'
+])
+
+const OAUTH_AUTH_ERROR_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bnot logged into nous portal\b|\bno (?:access|refresh) token found for nous portal\b/i, 'nous'],
+  [/\bno codex credentials\b|\bhermes auth add openai-codex\b/i, 'openai-codex'],
+  [/\bno xai oauth credentials\b|\bnot logged into xai oauth\b/i, 'xai-oauth'],
+  [/\bnot logged into minimax oauth\b|\bno minimax oauth credentials\b/i, 'minimax-oauth']
+]
+
+/** Fill missing OAuth identity on an auth-layer surface from known OAuth-only
+ *  provider slugs or signed-out error text (backwards-compat with older
+ *  gateways that omit `auth_kind` / `provider`). Never overrides an explicit
+ *  backend `authKind`. */
+export function resolveAuthErrorSurface(
+  surface: ErrorSurface | null | undefined,
+  errorText?: string
+): ErrorSurface | undefined {
+  if (!surface) {
+    return undefined
+  }
+
+  if (surface.layer !== 'auth' || surface.authKind) {
+    return surface
+  }
+
+  const normalizedProvider = surface.provider?.trim().toLowerCase()
+
+  if (normalizedProvider && OAUTH_ONLY_PROVIDERS.has(normalizedProvider)) {
+    return {
+      ...surface,
+      authKind: 'oauth',
+      provider: normalizedProvider,
+      providerLabel: surface.providerLabel || providerDisplayName(normalizedProvider)
+    }
+  }
+
+  if (!normalizedProvider && errorText) {
+    const matched = OAUTH_AUTH_ERROR_PATTERNS.find(([pattern]) => pattern.test(errorText))
+
+    if (matched) {
+      const slug = matched[1]
+
+      return {
+        ...surface,
+        authKind: 'oauth',
+        provider: slug,
+        providerLabel: surface.providerLabel || providerDisplayName(slug)
+      }
+    }
+  }
+
+  return surface
+}
+
 /** Validate a wire payload into an ErrorSurface, or null when absent/garbled. */
 // health: allow CC -- usage-window: one branch for the optional usageLimit payload (parsed in parseUsageLimit); over target on main
-export function parseErrorSurface(value: unknown): ErrorSurface | null {
+export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurface | null {
   if (!value || typeof value !== 'object') {
     return null
   }
@@ -174,10 +265,13 @@ export function parseErrorSurface(value: unknown): ErrorSurface | null {
   const raw = value as {
     api_key_env?: unknown
     auth_kind?: unknown
+    billing_url?: unknown
     code?: unknown
+    free_model?: unknown
     layer?: unknown
     message?: unknown
     model?: unknown
+    org_id?: unknown
     provider?: unknown
     provider_label?: unknown
     resets_at?: unknown
@@ -193,10 +287,11 @@ export function parseErrorSurface(value: unknown): ErrorSurface | null {
 
   const usageLimit = parseUsageLimit(raw.usage_limit)
 
-  return {
+  const parsed: ErrorSurface = {
     layer,
     code: typeof raw.code === 'string' && raw.code ? raw.code : 'unknown',
     retryable: raw.retryable !== false,
+    ...freePlanFields(raw),
     ...(typeof raw.provider === 'string' && raw.provider ? { provider: raw.provider } : {}),
     ...(typeof raw.model === 'string' && raw.model ? { model: raw.model } : {}),
     ...(raw.auth_kind === 'oauth' || raw.auth_kind === 'api_key' ? { authKind: raw.auth_kind } : {}),
@@ -206,8 +301,11 @@ export function parseErrorSurface(value: unknown): ErrorSurface | null {
     ...(typeof raw.resets_at === 'number' && Number.isFinite(raw.resets_at) && raw.resets_at > 0
       ? { resetsAt: raw.resets_at }
       : {}),
-    ...(usageLimit ? { usageLimit } : {})
+    ...(usageLimit ? { usageLimit } : {}),
+    ...freeModelField(raw)
   }
+
+  return resolveAuthErrorSurface(parsed, errorText) ?? parsed
 }
 
 /** "HH:mm" for a provider reset moment, in the user's local clock. */
@@ -290,111 +388,53 @@ export function errorCardKey(surface: ErrorSurface | null | undefined): ErrorCar
     : { layer: surface.layer }
 }
 
-/** Which recovery buttons the error card offers for a failure. Every flag
- *  maps to an EXISTING handler in the app; the card only decides visibility. */
-export interface ErrorRecoveryPlan {
-  /** assistant-ui reload of the failed turn. */
-  retry: boolean
-  /** Open the model picker (model_not_found). */
-  chooseModel: boolean
-  /** Run /compress on this session (context too long). */
-  compress: boolean
-  /** requestFreshSession — when this session cannot continue as-is. */
-  startNewSession: boolean
-  /** Open the preceding user message in the edit composer (safety refusal). */
-  editMessage: boolean
-  /** Reveal the Hermes data folder so the user can free space (disk_full). */
-  openHermesFolder: boolean
-  /** Settings → Keys deep link (auth, api_key). */
-  updateApiKey: boolean
-  /** Re-run the provider's OAuth sign-in (auth, oauth). */
-  signInAgain: boolean
-  /** Open the free-tier sign-in dialog (free_tier_* codes): signing in is free and lifts the refusal. */
-  signInFreeTier: boolean
-  /** Open the live session model menu (switches THIS session via
-   *  model.switch); Settings → Models deep link fallback when no chat surface
-   *  is on screen. */
-  switchProvider: boolean
-  /** Settings → Billing (usage_window: turn on Keep going, add credits). */
-  openBilling: boolean
-  /** usage_window: one-click "Switch to <recommended model>" (this session),
-   *  then re-run the turn. Shown only when the backend named a model. */
-  switchToModel: boolean
-  /** usage_window: "Use credits" — turns on Keep going, then re-runs the turn. */
-  useCredits: boolean
-  /** Open logs / Send diagnostics / Copy details. Off for a plan limit: it is
-   *  not a fault, and those buttons would bury the two that fix it. */
-  diagnostics: boolean
-}
-
-// Layers where the fix is provider/endpoint/auth config, not a retry.
+// Layers where another provider can be the fix (the provider side failed, not the gateway or disk).
 const SWITCH_PROVIDER_LAYERS: readonly ErrorSurfaceLayer[] = ['auth', 'billing', 'endpoint', 'provider']
 
-// Per-code overrides on top of the layer defaults. `retry: false` here means
-// the classifier may call the failure retryable at the transport level, but
-// an unchanged retry is known to reproduce it for the user (too long a
-// conversation, a blocked prompt, a chat another surface owns).
-const CODE_PLANS: Partial<Record<ErrorCodeKey, Partial<ErrorRecoveryPlan>>> = {
-  SESSION_NOT_OWNED: { retry: false, startNewSession: true },
-  SESSION_OWNER_BUSY: { retry: true, startNewSession: false },
-  SESSION_OWNER_UNCONFIRMED: { retry: false, startNewSession: false },
-  cron_session_read_only: { retry: false, startNewSession: true },
-  session_read_only: { retry: false, startNewSession: true },
-  // Retry is the next click once the folder is back or the chat was moved (Move to project).
-  workspace_unavailable: { retry: true, startNewSession: true },
-  launch_credentials_unavailable: { retry: false, startNewSession: true },
-  content_policy_blocked: { editMessage: true, retry: false },
-  context_overflow: { compress: true, retry: false, startNewSession: true },
-  disk_full: { openHermesFolder: true, retry: true },
-  loop_error: { startNewSession: true },
-  model_not_found: { chooseModel: true, retry: false },
-  payload_too_large: { compress: true, retry: false, startNewSession: true },
-  // A window plan's limit: the two ways on, one click each — switch to the
-  // plan's recommended model, or spend credits (Use credits when Keep going is
-  // off and there is a balance, else Add credits via Billing). Retry at the
-  // reset stays. Switch provider is not the fix (the provider is fine).
-  usage_window: { diagnostics: false, openBilling: true, retry: true, switchProvider: false }
+/** The provider/model a session currently runs on, as its session state reports them. */
+export interface SessionRoute {
+  model: string
+  provider: string
 }
 
-export function errorRecoveryPlan(surface: ErrorSurface | null | undefined): ErrorRecoveryPlan {
-  const oauthReauth = isOAuthReauthSurface(surface)
-  const apiKeyRejected = isApiKeyRejectedSurface(surface)
+// Bare `custom` is the transport class every named endpoint shares, not a route
+// (hermes_cli/runtime_provider_custom.py::is_routable_provider), so it names no
+// provider to compare: the session reports the named endpoint instead.
+const comparableProvider = (provider: string | undefined): string => {
+  const value = provider?.trim().toLowerCase() ?? ''
 
-  const base: ErrorRecoveryPlan = {
-    chooseModel: false,
-    compress: false,
-    editMessage: false,
-    openHermesFolder: false,
-    // Retry re-runs the failed prompt in place. Suppressed when the classifier
-    // says the failure is deterministic — except for a credential rejection,
-    // where fixing the credential changes the outcome and Retry is the
-    // natural second click.
-    retry: !surface || surface.retryable || oauthReauth || apiKeyRejected,
-    signInAgain: oauthReauth,
-    signInFreeTier: isFreeTierSurface(surface),
-    startNewSession: false,
-    switchProvider: surface != null && SWITCH_PROVIDER_LAYERS.includes(surface.layer),
-    openBilling: false,
-    switchToModel: false,
-    useCredits: false,
-    diagnostics: true,
-    updateApiKey: apiKeyRejected
+  return value === 'custom' ? '' : value
+}
+
+/**
+ * True when a provider-side failure was about a route the session has since left: the
+ * user switched model or provider, so the card's diagnosis and its fixes (update this
+ * provider's key, retry on it) describe a route nothing will send to again.
+ * A failure with no captured route (older backends) or a non-provider layer never
+ * retires this way.
+ */
+export function errorSurfaceRouteLeft(surface: ErrorSurface | null | undefined, route: SessionRoute): boolean {
+  if (!surface || !SWITCH_PROVIDER_LAYERS.includes(surface.layer)) {
+    return false
   }
 
-  const key = errorCardKey(surface)
-  const plan = { ...base, ...('code' in key ? CODE_PLANS[key.code] : undefined) }
+  const failedModel = surface.model?.trim() ?? ''
+  const currentModel = route.model.trim()
 
-  if (surface?.code === 'usage_window') {
-    const limit = surface.usageLimit
-    plan.switchToModel = Boolean(limit?.suggestions.length)
-    plan.useCredits = limit?.credits === 'use_credits'
-    // Use credits replaces Open billing; Add credits is Open billing.
-    plan.openBilling = !plan.useCredits
-    // An older backend (no structured limit): keep the menu so there is still a way on.
-    plan.switchProvider = !limit
+  if (failedModel && currentModel && failedModel !== currentModel) {
+    return true
   }
 
-  return plan
+  const failedProvider = comparableProvider(surface.provider)
+  const currentProvider = comparableProvider(route.provider)
+
+  return Boolean(failedProvider && currentProvider && failedProvider !== currentProvider)
+}
+
+/** Open logs / Send diagnostics / Copy details. Off for a plan limit: it is not a fault,
+ *  and those links would bury the actions that fix it. */
+export function errorCardShowsDiagnostics(surface: ErrorSurface | null | undefined): boolean {
+  return surface?.code !== 'usage_window'
 }
 
 /** Plain-text error-details blob for the error card's "Copy error details". */
@@ -441,6 +481,7 @@ export type ErrorActionId =
   | 'update_api_key'
   | 'sign_in_again'
   | 'sign_in_free_tier'
+  | 'connect_provider'
   | 'switch_provider'
   | 'choose_model'
   | 'compress'
@@ -455,6 +496,7 @@ export type ErrorActionId =
   | 'switch_to_model'
   | 'use_credits'
   | 'open_billing'
+  | 'upgrade_plan'
 
 export interface ErrorCardActions {
   primary: ErrorActionId | null
@@ -479,12 +521,14 @@ export function providerSettingsUrl(surface?: ErrorSurface | null): string | und
 
 // One main action + at most one second option per code (Error System Overhaul).
 const CODE_ACTIONS: Partial<Record<ErrorCodeKey, ErrorCardActions>> = {
-  // Shown only when the out-of-credits banner is not already on screen for this chat.
   billing: { primary: 'open_billing', secondary: 'switch_provider' },
   content_policy_blocked: { primary: 'edit_message' },
   context_overflow: { primary: 'compress', secondary: 'start_new_session' },
+  data_policy_denied: { primary: 'choose_model', secondary: 'start_new_session' },
   disk_full: { primary: 'open_hermes_folder', secondary: 'retry' },
   free_tier_at_capacity: { primary: 'sign_in_free_tier', secondary: 'retry' },
+  // The allowance is several limits at once, so neither the card nor Retry promises a refresh.
+  free_tier_rate_limited: { primary: 'sign_in_free_tier', secondary: 'connect_provider' },
   format_error: { primary: 'switch_provider', secondary: 'start_new_session' },
   free_tier_outage: { primary: 'retry' },
   model_not_found: { primary: 'choose_model' },
@@ -508,21 +552,49 @@ const CODE_ACTIONS: Partial<Record<ErrorCodeKey, ErrorCardActions>> = {
 // A window plan's limit: switch to the plan's recommended model, else spend credits
 // (Use credits when Keep going is off with a balance, else Add credits via Billing).
 // An older backend sends no structured limit: Billing, or another model.
+// Once the reset has passed the allowance is back, so a plain Retry replaces the scheduled one.
 function usageWindowActions(surface: ErrorSurface): ErrorCardActions {
-  const plan = errorRecoveryPlan(surface)
-  const credits: ErrorActionId = plan.useCredits ? 'use_credits' : 'open_billing'
+  const limit = surface.usageLimit
+  const credits: ErrorActionId = limit?.credits === 'use_credits' ? 'use_credits' : 'open_billing'
 
-  if (plan.switchToModel) {
+  if (limit?.suggestions.length) {
     return { primary: 'switch_to_model', secondary: credits }
   }
 
-  if (!surface.usageLimit) {
+  if (!limit) {
     return { primary: credits, secondary: 'choose_model' }
   }
 
+  if (surface.resetsAt === undefined) {
+    return { primary: credits }
+  }
+
+  if (surface.resetsAt * 1000 <= Date.now()) {
+    return { primary: credits, secondary: 'retry' }
+  }
+
+  // Still ahead: Retry at the reset, unless it is too far off for a browser timer (a monthly window).
   return scheduledRetryDelayMs(surface.resetsAt) === null
     ? { primary: credits }
     : { primary: credits, secondary: 'retry_at_reset' }
+}
+
+/** Actions for a model server the user runs (custom endpoint or the managed local runtime). */
+function endpointActions(surface: ErrorSurface, key: ErrorCardKey): ErrorCardActions | null {
+  // The managed local model server is down: another model is the fix the card can offer, and a
+  // server that is still starting (retryable) is worth one more try.
+  if (surface.code === 'local_runtime_unavailable') {
+    return surface.retryable ? { primary: 'retry', secondary: 'switch_provider' } : { primary: 'switch_provider' }
+  }
+
+  // errorCardKey routes a custom/local server's timeout or TLS failure to the endpoint copy.
+  if ('layer' in key && key.layer === 'endpoint') {
+    return surface.code === 'timeout'
+      ? { primary: 'retry', secondary: 'open_setup_guide_local' }
+      : { primary: 'open_setup_guide_local' }
+  }
+
+  return null
 }
 
 export function errorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
@@ -539,12 +611,10 @@ export function errorCardActions(surface: ErrorSurface | null | undefined): Erro
   }
 
   const key = errorCardKey(surface)
+  const endpoint = endpointActions(surface, key)
 
-  // errorCardKey routes a custom/local server's timeout or TLS failure to the endpoint copy.
-  if ('layer' in key && key.layer === 'endpoint') {
-    return surface.code === 'timeout'
-      ? { primary: 'retry', secondary: 'open_setup_guide_local' }
-      : { primary: 'open_setup_guide_local' }
+  if (endpoint) {
+    return endpoint
   }
 
   if (surface.code === 'usage_window') {
@@ -558,12 +628,17 @@ export function errorCardActions(surface: ErrorSurface | null | undefined): Erro
     return { primary: 'choose_model' }
   }
 
+  if (surface.code === 'data_policy_denied' && surface.freeModel) {
+    return { primary: 'upgrade_plan', secondary: 'start_new_session' }
+  }
+
   if (byCode) {
     return byCode
   }
 
+  // Signing in is free and lifts the refusal; a transient one (rate limit) can also just be retried.
   if (isFreeTierSurface(surface)) {
-    return { primary: 'sign_in_free_tier' }
+    return surface.retryable ? { primary: 'sign_in_free_tier', secondary: 'retry' } : { primary: 'sign_in_free_tier' }
   }
 
   if (
@@ -578,7 +653,14 @@ export function errorCardActions(surface: ErrorSurface | null | undefined): Erro
   }
 
   // Another provider only helps when the provider side failed (not the gateway or the disk).
-  return { primary: errorRecoveryPlan(surface).switchProvider ? 'switch_provider' : null }
+  return { primary: SWITCH_PROVIDER_LAYERS.includes(surface.layer) ? 'switch_provider' : null }
+}
+
+/** Whether the card for this failure offers `action` (as its main action or second option). */
+export function errorCardOffers(surface: ErrorSurface | null | undefined, action: ErrorActionId): boolean {
+  const { primary, secondary } = errorCardActions(surface)
+
+  return primary === action || secondary === action
 }
 
 /**

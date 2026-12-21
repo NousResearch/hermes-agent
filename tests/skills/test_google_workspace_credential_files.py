@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 SKILL_MD = (
     Path(__file__).resolve().parents[2]
-    / "skills/productivity/google-workspace/SKILL.md"
+    / "optional-skills/productivity/google-workspace/SKILL.md"
 )
 
 _EXPECTED_PATHS = {"google_token.json", "google_client_secret.json"}
@@ -35,7 +35,7 @@ class TestGoogleWorkspaceCredentialFiles:
         (hermes_home / "google_token.json").write_text("{}")
         (hermes_home / "google_client_secret.json").write_text("{}")
 
-        from tools.credential_files import (
+        from terminal_backends.credential_files import (
             clear_credential_files,
             get_credential_file_mounts,
             register_credential_files,

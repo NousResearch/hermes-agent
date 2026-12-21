@@ -5,17 +5,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as GoalsModule from '@/store/goals'
 import type * as SessionControlModule from '@/store/session-control'
 
-const { mockRefreshSessionControl, mockRunSessionControlAction, mockRefreshSessionGoal } = vi.hoisted(() => ({
-  mockRefreshSessionControl: vi.fn(),
-  mockRunSessionControlAction: vi.fn(),
-  mockRefreshSessionGoal: vi.fn()
-}))
+const { mockReadFresh, mockRefreshSessionControl, mockRunSessionControlAction, mockRefreshSessionGoal } = vi.hoisted(
+  () => ({
+    mockReadFresh: vi.fn(),
+    mockRefreshSessionControl: vi.fn(),
+    mockRunSessionControlAction: vi.fn(),
+    mockRefreshSessionGoal: vi.fn()
+  })
+)
 
 vi.mock('@/store/session-control', async importOriginal => {
   const actual = await importOriginal<typeof SessionControlModule>()
 
   return {
     ...actual,
+    readFreshSessionControl: mockReadFresh,
     refreshSessionControl: mockRefreshSessionControl,
     runSessionControlAction: mockRunSessionControlAction
   }
@@ -170,6 +174,16 @@ describe('ComposerStatusStack session-control UI', () => {
     $todosBySession.set({})
     mockRefreshSessionControl.mockResolvedValue(undefined)
     mockRefreshSessionGoal.mockResolvedValue(undefined)
+    // The owner, read fresh, holds what the store shows unless a test says otherwise.
+    mockReadFresh.mockImplementation(async (id: string) => {
+      const snapshot = $sessionControlBySession.get()[id]?.snapshot
+
+      if (!snapshot) {
+        throw new Error('owner unreachable')
+      }
+
+      return snapshot
+    })
   })
 
   afterEach(() => {
@@ -665,9 +679,12 @@ describe('ComposerStatusStack session-control UI', () => {
       expect(screen.getByText(/goal changed since you opened this/i)).toBeTruthy()
       // The backend stays the authority: a race it refuses keeps the dialog and the text.
       act(() => show(title))
+      await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(false))
       mockRunSessionControlAction.mockRejectedValueOnce(new Error('Goal changed'))
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-      expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.edit', { expected_title: title, text })
+      await waitFor(() =>
+        expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.edit', { expected_title: title, text })
+      )
       expect(await screen.findByText(/Goal changed/i, { selector: '[role="alert"]' })).toBeTruthy()
       expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(text)
     }
@@ -869,9 +886,14 @@ describe('ComposerStatusStack session-control UI', () => {
     </MemoryRouter>
   )
 
+  const goalEntry = (title: string, createdAt = 100) =>
+    mockEntry({ snapshot: sampleSnapshot({ goal: sampleGoal({ created_at: createdAt, title }) }) })
+
+  const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+
   it('keeps the same focused goal editor open and editable while the runtime is gone, then saves on demand', async () => {
     const title = 'Ship the release'
-    const entry = mockEntry({ snapshot: sampleSnapshot({ goal: sampleGoal({ title }) }) })
+    const entry = goalEntry(title)
     $selectedStoredSessionId.set('stored-goal')
     $sessionControlBySession.set({ 'rt-1': entry })
     const view = render(stackAt('rt-1'))
@@ -884,7 +906,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     // The machine drops: Save waits, the editor stays the editor.
     act(() => $gatewayState.set('closed'))
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+    expect(saveButton().disabled).toBe(true)
     expect(screen.getByText('Updates and sending paused')).toBeTruthy()
 
     // Recovery unbinds the runtime: the goal card is gone, the dialog is not.
@@ -905,10 +927,11 @@ describe('ComposerStatusStack session-control UI', () => {
     view.rerender(stackAt('rt-2'))
     expect(screen.getByRole('textbox')).toBe(editor)
     expect(editor.value).toBe(typed)
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
     expect(mockRunSessionControlAction).not.toHaveBeenCalled()
 
     mockRunSessionControlAction.mockResolvedValueOnce({ type: 'exec' })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(saveButton())
     await waitFor(() =>
       expect(mockRunSessionControlAction).toHaveBeenCalledWith('rt-2', 'goal.edit', {
         expected_title: title,
@@ -919,9 +942,46 @@ describe('ComposerStatusStack session-control UI', () => {
     expect($goalDialogDrafts.get()).toEqual({})
   })
 
+  it('re-reads the owner on a warm reconnect of the same runtime and refuses a same-title replacement', async () => {
+    const title = 'Ship the release'
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': goalEntry(title, 100) })
+    render(stackAt('rt-1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ship it better' } })
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+    const reads = mockReadFresh.mock.calls.length
+
+    // While the link is down the goal is replaced with the very same text; the cached entry still
+    // shows the old round (a failed read keeps it). The runtime id never changes.
+    act(() => $gatewayState.set('closed'))
+    mockReadFresh.mockResolvedValue(sampleSnapshot({ goal: sampleGoal({ created_at: 200, title }) }))
+    act(() => $gatewayState.set('open'))
+
+    await waitFor(() => expect(mockReadFresh.mock.calls.length).toBeGreaterThan(reads))
+    await waitFor(() => expect(screen.getByText(/goal changed since you opened this/i)).toBeTruthy())
+    expect(saveButton().disabled).toBe(true)
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Ship it better')
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+  })
+
+  it('never saves on cached state: a failed fresh read at Save sends nothing and keeps the text', async () => {
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': goalEntry('Ship the release') })
+    render(stackAt('rt-1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ship it better' } })
+    await waitFor(() => expect(saveButton().disabled).toBe(false))
+
+    mockReadFresh.mockRejectedValueOnce(new Error('owner unreachable'))
+    fireEvent.click(saveButton())
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Ship it better')
+  })
+
   it('keeps Add criterion per owner and never adds it to a replaced goal or while offline', async () => {
-    const show = (title: string) =>
-      $sessionControlBySession.set({ 'rt-1': mockEntry({ snapshot: sampleSnapshot({ goal: sampleGoal({ title }) }) }) })
+    const show = (title: string) => $sessionControlBySession.set({ 'rt-1': goalEntry(title) })
     $selectedStoredSessionId.set('stored-goal')
     $activeGatewayProfile.set('default')
     show('Execute complete work order')
@@ -931,6 +991,7 @@ describe('ComposerStatusStack session-control UI', () => {
     const field = await screen.findByRole<HTMLTextAreaElement>('textbox')
     fireEvent.change(field, { target: { value: 'Docs updated' } })
     const add = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add' })
+    await waitFor(() => expect(add().disabled).toBe(false))
 
     act(() => $gatewayState.set('closed'))
     expect(add().disabled).toBe(true)
@@ -945,22 +1006,100 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Docs updated')
 
     act(() => show('A different goal'))
-    expect(add().disabled).toBe(true)
+    await waitFor(() => expect(add().disabled).toBe(true))
     act(() => show('Execute complete work order'))
-    // A gateway from before this guard refuses the unknown key itself: the add still lands, once, without it.
+    await waitFor(() => expect(add().disabled).toBe(false))
+    mockRunSessionControlAction.mockResolvedValueOnce({ type: 'exec' })
+    fireEvent.click(add())
+    await waitFor(() =>
+      expect(mockRunSessionControlAction).toHaveBeenCalledWith('rt-1', 'subgoal.add', {
+        expected_title: 'Execute complete work order',
+        text: 'Docs updated'
+      })
+    )
+  })
+
+  it('falls back for an older gateway only on its bare parameter refusal, after re-checking the owner', async () => {
+    const title = 'Execute complete work order'
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': goalEntry(title) })
+    render(stackAt('rt-1'))
+    fireEvent.click(screen.getByRole('button', { name: /goal active/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add criterion' }))
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Docs updated' } })
+    const add = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add' })
+    await waitFor(() => expect(add().disabled).toBe(false))
+
+    // Any other refusal (a replaced goal carries a detail) is never retried.
+    mockRunSessionControlAction.mockRejectedValueOnce(new Error('Goal changed', { cause: new Error('refused') }))
+    fireEvent.click(add())
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(mockRunSessionControlAction).toHaveBeenCalledTimes(1)
+
+    // The bare refusal of the new key: the owner is read again (same round) and the add goes once without it.
+    const reads = mockReadFresh.mock.calls.length
+    mockRunSessionControlAction.mockReset()
     mockRunSessionControlAction
       .mockRejectedValueOnce(new Error('invalid_params'))
       .mockResolvedValueOnce({ type: 'exec' })
     fireEvent.click(add())
     await waitFor(() =>
       expect(mockRunSessionControlAction.mock.calls).toEqual([
-        ['rt-1', 'subgoal.add', { expected_title: 'Execute complete work order', text: 'Docs updated' }],
+        ['rt-1', 'subgoal.add', { expected_title: title, text: 'Docs updated' }],
         ['rt-1', 'subgoal.add', { text: 'Docs updated' }]
       ])
     )
+    expect(mockReadFresh.mock.calls.length).toBe(reads + 2)
+
+    // A goal replaced between the two tries is caught by the re-check: no untitled add lands on it.
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Add criterion' }))
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Tests updated' } })
+    await waitFor(() => expect(add().disabled).toBe(false))
+    mockRunSessionControlAction.mockReset()
+    mockRunSessionControlAction.mockRejectedValueOnce(new Error('invalid_params'))
+    mockReadFresh
+      .mockResolvedValueOnce(sampleSnapshot({ goal: sampleGoal({ created_at: 100, title }) }))
+      .mockResolvedValueOnce(sampleSnapshot({ goal: sampleGoal({ created_at: 300, title }) }))
+    fireEvent.click(add())
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(mockRunSessionControlAction).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the open editor through compression and drops it once the owner reports the goal cleared', () => {
+  it('does not let Escape close Add criterion while it is saving', async () => {
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': goalEntry('Execute complete work order') })
+    render(stackAt('rt-1'))
+    fireEvent.click(screen.getByRole('button', { name: /goal active/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add criterion' }))
+    const field = await screen.findByRole('textbox')
+    fireEvent.change(field, { target: { value: 'Docs updated' } })
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add' }).disabled).toBe(false))
+    mockRunSessionControlAction.mockReturnValueOnce(new Promise(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalled())
+    fireEvent.keyDown(field, { key: 'Escape' })
+    expect(screen.getByRole('textbox')).toBe(field)
+  })
+
+  it('presents one owner once when two panes show the same chat, and hands it over without losing text', async () => {
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': goalEntry('Ship the release') })
+    const second = render(stackAt('rt-1'))
+    const first = render(stackAt('rt-1'))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit goal' })[0])
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'One draft' } })
+    // Count portals in the DOM, not the accessibility tree (a modal hides a second one from it).
+    const editors = () => first.baseElement.querySelectorAll('[data-slot="goal-editor"]')
+    expect(editors()).toHaveLength(1)
+
+    second.unmount()
+    await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('One draft'))
+    expect(editors()).toHaveLength(1)
+    first.unmount()
+  })
+
+  it('keeps the open editor through compression and drops it once a fresh read shows the goal cleared', async () => {
     $selectedStoredSessionId.set('tip-1')
     $sessionControlBySession.set({ 'rt-1': mockEntry() })
     render(stackAt('rt-1'))
@@ -972,9 +1111,16 @@ describe('ComposerStatusStack session-control UI', () => {
     act(() => $sessions.set([{ _lineage_root_id: 'root-1', id: 'tip-1' } as never]))
     expect(screen.getByRole('textbox')).toBe(editor)
     expect(editor.value).toBe('Unsaved wording')
+    // The row leaving the list (paging, eviction) moves nothing either.
+    act(() => $sessions.set([]))
+    expect(screen.getByRole('textbox')).toBe(editor)
 
+    // A cached snapshot saying "no goal" is not enough; a fresh read after reconnect is.
     act(() => $sessionControlBySession.set({ 'rt-1': mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) }))
-    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByRole('textbox')).toBe(editor)
+    act(() => $gatewayState.set('closed'))
+    act(() => $gatewayState.set('open'))
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
     expect($goalDialogDrafts.get()).toEqual({})
   })
 })

@@ -8,36 +8,55 @@ import { atom } from 'nanostores'
  * no session-control entry, the goal card unmounts, and it comes back under a new runtime id. The
  * dialogs render from this store in a host that stays mounted while the chat is selected, so they
  * stay open and editable through that gap. Entries are keyed by the chat's OWNER key
- * (`sessionOwnerKey`: machine, profile, stored id), so two machines or profiles holding chats with
+ * (`sessionOwnerKey`: machine, profile, durable id), so two machines or profiles holding chats with
  * the same stored id and the same goal title never share a dialog.
  *
- * Nothing here is ever sent on its own: saving stays an explicit click, and each dialog carries the
- * goal title it was opened against so a replaced goal is refused instead of edited.
+ * Each draft carries its own id and the goal ROUND it was opened against (title + created_at):
+ * saving re-reads the owner and refuses a different round, and finishing a save or a cancel removes
+ * exactly that draft, never a newer one. Nothing here is ever sent on its own.
  */
-export interface GoalEditDraft {
-  /** The goal title this edit started from; sent as `expected_title`. */
-  originalTitle: string
+export interface GoalRound {
+  title: string
+  /** The goal's `created_at`: a goal replaced with the very same text is another round. */
+  createdAt: null | number
+}
+
+interface DraftBase {
+  /** Identity of this open dialog: a save or cancel finishes only the draft it started from. */
+  id: string
+  round: GoalRound
   text: string
+}
+
+export interface GoalEditDraft extends DraftBase {
   selectionStart: number
   selectionEnd: number
 }
 
-export interface GoalCriterionDraft {
-  /** The goal title the criterion was written for; sent as `expected_title`. */
-  goalTitle: string
-  text: string
-}
+export type GoalCriterionDraft = DraftBase
 
 export interface GoalDialogDrafts {
   edit?: GoalEditDraft
   criterion?: GoalCriterionDraft
 }
 
+export type GoalDialogSlot = keyof GoalDialogDrafts
+
 export const $goalDialogDrafts = atom<Readonly<Record<string, GoalDialogDrafts>>>({})
 
-const NO_DRAFTS: GoalDialogDrafts = Object.freeze({})
+/** Which mounted host presents each owner's dialogs: two panes of one chat must not portal it twice. */
+export const $goalDialogPresenters = atom<Readonly<Record<string, string>>>({})
 
-function update(key: null | string | undefined, slot: keyof GoalDialogDrafts, value: GoalDialogDrafts[typeof slot]) {
+const NO_DRAFTS: GoalDialogDrafts = Object.freeze({})
+let draftSerial = 0
+
+export function newGoalDraftId(): string {
+  draftSerial += 1
+
+  return `goal-draft-${Date.now().toString(36)}-${draftSerial}`
+}
+
+function update(key: null | string | undefined, slot: GoalDialogSlot, value: GoalDialogDrafts[GoalDialogSlot]) {
   if (!key) {
     return
   }
@@ -52,12 +71,35 @@ function update(key: null | string | undefined, slot: keyof GoalDialogDrafts, va
   $goalDialogDrafts.set(next.edit || next.criterion ? { ...rest, [key]: next } : rest)
 }
 
-export function setGoalEditDraft(key: null | string | undefined, draft: GoalEditDraft | null): void {
-  update(key, 'edit', draft ?? undefined)
+export function setGoalEditDraft(key: null | string | undefined, draft: GoalEditDraft): void {
+  update(key, 'edit', draft)
 }
 
-export function setGoalCriterionDraft(key: null | string | undefined, draft: GoalCriterionDraft | null): void {
-  update(key, 'criterion', draft ?? undefined)
+export function setGoalCriterionDraft(key: null | string | undefined, draft: GoalCriterionDraft): void {
+  update(key, 'criterion', draft)
+}
+
+/** Ends one open dialog wherever its owner key moved to. A newer draft (another id, or text typed
+ *  after the save was sent) is left alone. */
+export function finishGoalDialogDraft(slot: GoalDialogSlot, id: string, text?: string): void {
+  for (const [key, drafts] of Object.entries($goalDialogDrafts.get())) {
+    const draft = drafts[slot]
+
+    if (draft?.id === id && (text === undefined || draft.text === text)) {
+      update(key, slot, undefined)
+    }
+  }
+}
+
+/** The current draft with this id, wherever its owner key moved to. */
+export function goalDialogDraftById(slot: GoalDialogSlot, id: string): DraftBase | undefined {
+  for (const drafts of Object.values($goalDialogDrafts.get())) {
+    if (drafts[slot]?.id === id) {
+      return drafts[slot]
+    }
+  }
+
+  return undefined
 }
 
 /** Moves one chat's open dialogs to the key its conversation now answers to (compression tip → lineage root). */
@@ -69,19 +111,19 @@ export function moveGoalDialogDrafts(from: string, to: string): void {
   }
 }
 
-/** Drops one chat's open dialogs: its goal was cleared or finished, so there is nothing left to edit. */
-export function clearGoalDialogDrafts(key: null | string | undefined): void {
-  const drafts = $goalDialogDrafts.get()
+/** *host* presents *key*'s dialogs unless another mounted host already does. */
+export function claimGoalDialogPresenter(key: string, host: string): void {
+  const presenters = $goalDialogPresenters.get()
 
-  if (key && key in drafts) {
-    const { [key]: _gone, ...rest } = drafts
-    $goalDialogDrafts.set(rest)
+  if (!presenters[key]) {
+    $goalDialogPresenters.set({ ...presenters, [key]: host })
   }
 }
 
-/** Every open dialog belongs to the outgoing backend on a gateway switch. */
-export function clearAllGoalDialogDrafts(): void {
-  if (Object.keys($goalDialogDrafts.get()).length > 0) {
-    $goalDialogDrafts.set({})
+export function releaseGoalDialogPresenter(key: string, host: string): void {
+  const { [key]: holder, ...rest } = $goalDialogPresenters.get()
+
+  if (holder === host) {
+    $goalDialogPresenters.set(rest)
   }
 }

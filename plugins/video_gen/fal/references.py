@@ -257,6 +257,8 @@ def control_error(family_id, seed, negative_prompt, resolution, duration):
         return f"{family_id} references do not take negative_prompt."
     if (choices := overrides.get("resolutions")) and resolution not in choices:
         return f"{family_id} references require resolution in {', '.join(choices)}."
+    if (allowed := overrides.get("duration_enum")) and duration is not None and duration not in allowed:
+        return f"{family_id} references require one of {list(allowed)} seconds, not {duration}."
     if (span := overrides.get("durations")) and duration is not None and not min(span) <= duration <= max(span):
         return f"{family_id} references require duration between {min(span)} and {max(span)} seconds."
     return None

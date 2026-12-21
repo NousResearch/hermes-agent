@@ -688,7 +688,7 @@ List all scheduled jobs.
 
 ### POST /api/jobs
 
-Create a new scheduled job. Body fields: `name`, `schedule`, `prompt` (required), plus optional `deliver`, `skills`, `repeat`, `paused`, `paused_reason` and `timezone`. Any other field is rejected with HTTP 400 naming it (`unknown_fields`), so a misspelled option never creates a job without it.
+Create a new scheduled job. Required: `name` and `schedule`, plus a nonblank `prompt` or a nonempty `skills` list (a skills-only job needs no prompt). Optional: `deliver`, `repeat`, `paused`, `paused_reason` and `timezone`. Any other field is rejected with HTTP 400 naming it (`unknown_fields`), so a misspelled option never creates a job without it.
 
 ### GET /api/jobs/\{job_id\}
 

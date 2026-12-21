@@ -150,8 +150,28 @@ class TestCreateJob:
                 resp = await cli.post("/api/jobs", json={
                     "name": "j", "schedule": "*/5 * * * *", "prompt": "p", "delivr": "telegram"})
                 assert resp.status == 400
-                assert (await resp.json())["unknown_fields"] == ["delivr"]
+                data = await resp.json()
+                assert data["unknown_fields"] == ["delivr"]
+                assert data["allowed_fields"] == [
+                    "deliver", "name", "paused", "paused_reason", "prompt", "repeat", "schedule", "skills",
+                    "timezone"]
                 mock_create.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["post", "patch"])
+    async def test_a_non_object_body_is_a_400_and_writes_nothing(self, adapter, method):
+        """A JSON array body is a 400 on both routes (POST used to 500 on ``body.get``)."""
+        app = _create_app(adapter)
+        mock_create, mock_update = MagicMock(return_value=SAMPLE_JOB), MagicMock(return_value=SAMPLE_JOB)
+        url = "/api/jobs" if method == "post" else f"/api/jobs/{VALID_JOB_ID}"
+        async with TestClient(TestServer(app)) as cli:
+            with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(f"{_MOD}._cron_create", mock_create), \
+                    patch(f"{_MOD}._cron_update", mock_update):
+                resp = await getattr(cli, method)(url, json=["name", "j"])
+                assert resp.status == 400
+                assert (await resp.json())["error"] == "Request body must be a JSON object"
+                mock_create.assert_not_called()
+                mock_update.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_job_created_through_the_dashboard_peer_route_names_its_creator(self, adapter):
@@ -285,6 +305,8 @@ class TestUpdateJob:
                 assert resp.status == 400
                 data = await resp.json()
                 assert data["unknown_fields"] == ["__proto__", "promt"]
+                assert data["allowed_fields"] == [
+                    "deliver", "enabled", "name", "prompt", "repeat", "schedule", "skill", "skills", "timezone"]
                 assert "promt" in data["error"]
                 mock_update.assert_not_called()
 

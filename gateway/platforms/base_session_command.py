@@ -5,6 +5,9 @@ The adapter cancels the session's task only on the runner's verdict: its stop/re
 past admission and slash access and mark the event (``MessageEvent.accept_interrupt``). A refused
 sender in a shared session must not abort another user's turn or drop their held input (#136759).
 An adapter with no authorization check registered has no verdict to wait for and always cancels.
+
+Also guards the shared text batch: a slash command must not be newline-joined behind earlier
+text, which would hide it from ``get_command()`` and silently discard it (#162716).
 """
 import asyncio
 import logging
@@ -74,3 +77,50 @@ async def _restore_after_refused_command(adapter, session_key, command_guard, cu
         await adapter._flush_text_debounce_now(session_key)
         return
     await adapter._drain_pending_after_session_command(session_key, command_guard)
+
+
+def dispatch_command_without_batching(adapter, event) -> bool:
+    """Return True when *event* is a slash command taken out of the text batch.
+
+    ``_enqueue_text_event`` newline-joins rapid chunks; a command merged behind
+    earlier text loses its leading slash, so ``get_command()`` returns None and
+    the active-session bypass never fires — the command is silently discarded
+    (#162716). Flush the pending batch first so text-then-command order survives,
+    then dispatch the command as its own event.
+    """
+    if not event.is_command():
+        return False
+    key = adapter._text_batch_key(event)
+    prior_task = adapter._pending_text_batch_tasks.pop(key, None)
+    if prior_task is not None and not prior_task.done():
+        prior_task.cancel()
+    pending = adapter._pop_text_batch(key)
+
+    async def _dispatch() -> None:
+        try:
+            if prior_task is not None:
+                try:
+                    await asyncio.shield(prior_task)  # let an in-flight batch settle first
+                except asyncio.CancelledError:
+                    pass
+            if pending is not None:
+                await asyncio.shield(adapter._dispatch_text_batch(pending))
+            await asyncio.shield(adapter._dispatch_text_batch(event))
+        except asyncio.CancelledError:
+            pass
+
+    task = asyncio.create_task(_dispatch())
+    background = getattr(adapter, "_background_tasks", None)
+    if background is None:
+        background = adapter._background_tasks = set()
+    background.add(task)
+
+    def _settle(done: asyncio.Task) -> None:
+        background.discard(done)
+        if not done.cancelled():
+            exc = done.exception()
+            if exc is not None:
+                logger.warning("[%s] Command dispatch failed: %s", getattr(adapter, "name", "?"), exc, exc_info=exc)
+
+    task.add_done_callback(_settle)
+    return True

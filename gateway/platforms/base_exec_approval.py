@@ -134,6 +134,13 @@ def render_exec_approval(adapter: Any, command: str, description: str, smart_den
     """``(card text, truncated)`` for ``adapter``'s markup. A preview that cannot hold the whole command
     says so in the card: where the full command was sent just before it (``full_command_shown``), or
     that only Deny is offered because it could not be (#62359). *audience* names who may answer."""
+    text, truncated, _ = _render_card(adapter, command, description, smart_denied, full_command_shown, audience)
+    return text, truncated
+
+
+def _render_card(adapter: Any, command: str, description: str, smart_denied: bool,
+                 full_command_shown: bool, audience: str = "") -> tuple[str, bool, str]:
+    """Return the fitted reason separately: the command may itself contain the reason."""
     if adapter._EA_REASON_BUDGET:
         description = adapter._ea_fit(str(description or ""), adapter._EA_REASON_BUDGET)
     key = "truncated_full_above" if full_command_shown else "truncated_deny_only"
@@ -166,7 +173,25 @@ def render_exec_approval(adapter: Any, command: str, description: str, smart_den
             f"{code_open}{adapter._ea_escape(preview)}{code_close}"
             f"{adapter._EA_REASON_LABEL}{adapter._ea_escape(description)}{notice}"
             f"{adapter._ea_deadline_line()}{who}")
-    return (text + adapter._EA_SMART_DENY_LINE if smart_denied else text), truncated
+    return (text + adapter._EA_SMART_DENY_LINE if smart_denied else text), truncated, description
+
+
+def with_why(description: str, why: str) -> str:
+    """The flagged reason with the optional ``why`` line (which policy asked) as its tail."""
+    return f"{description}\n{why}" if why else description
+
+
+def card_reason_with_why(adapter: Any, command: str, description: str, why: str, smart_denied: bool,
+                         audience: str = "") -> str:
+    """The card's reason, carrying ``why`` only when the card still shows the whole command and the
+    whole line. The explanation is budgeted last: it never costs command preview (a cut preview can
+    leave the card Deny-only), the flagged reason or the *audience* line. Adapters that render their
+    own card (no shared ``_EA_HEADER`` on the class) get the line as the reason's tail."""
+    full = with_why(description, why)
+    if not why or getattr(type(adapter), "_EA_HEADER", None) is None:
+        return full
+    _, truncated, fitted = _render_card(adapter, command, full, smart_denied, True, audience)
+    return full if not truncated and fitted == full else description
 
 
 async def card_shows_whole_command(adapter: Any, chat_id: str, session_key: str, request_id: Optional[str],

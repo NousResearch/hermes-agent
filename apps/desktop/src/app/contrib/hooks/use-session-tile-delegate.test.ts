@@ -229,6 +229,29 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(ambientRequest).not.toHaveBeenCalled()
   })
 
+  it('does not paint a previous owner’s warm same-id chat into a new sidebar tile', async () => {
+    const ownerRoute = { connectionId: 'second', profile: 'default' }
+    const cached = {
+      busy: false,
+      messages: [{ id: 'private' }],
+      owner: { connectionId: 'first', profile: 'default' },
+      storedSessionId: 'twin'
+    }
+    $sessionTiles.set([{ ownerRoute, storedSessionId: 'twin' }])
+    vi.mocked(requestGatewayForAgent).mockResolvedValueOnce({ session_id: 'second-runtime' } as never)
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['twin', 'first-runtime']]) },
+      sessionStateByRuntimeIdRef: { current: new Map([['first-runtime', cached]]) }
+    })
+
+    try {
+      expect(await sessionTileDelegate()!.resumeTile('twin')).toBe('second-runtime')
+      expect(getLatestSessionMessages).toHaveBeenCalledWith('twin', ownerRoute)
+    } finally {
+      $sessionTiles.set([])
+    }
+  })
+
   it('routes a Bot tile prefetch and resume through its exact connection owner', async () => {
     const route = {
       connectionId: 'barry',

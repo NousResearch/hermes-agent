@@ -79,6 +79,24 @@
       }
     },
     {
+      "name": "approval.save_rule",
+      "summary": "Save an expired approval's proposed rule for next time; never runs the expired action.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ApprovalSaveRuleParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ApprovalSaveRuleResult"
+        }
+      }
+    },
+    {
       "name": "billing.auto_reload",
       "summary": "Enable/disable auto top-up with its threshold and reload amount (billing:manage).",
       "params": [
@@ -5695,6 +5713,67 @@
         "title": "ApprovalChoice",
         "type": "string"
       },
+      "ApprovalEffect": {
+        "additionalProperties": false,
+        "description": "What a connector call will do, read from its own arguments (``tools/connectors/effects.py``):\nwho receives it, the signed-in account that acts (null until a call on that connector has\nreported one), whether it can be undone (null when unknown), and what the card did not read.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ApprovalEffectAction"
+          },
+          "recipients": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Recipients",
+            "type": "array"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account"
+          },
+          "reversible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reversible"
+          },
+          "unreadable": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unreadable",
+            "type": "array"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "ApprovalEffect",
+        "type": "object"
+      },
+      "ApprovalEffectAction": {
+        "enum": [
+          "send",
+          "draft",
+          "delete"
+        ],
+        "title": "ApprovalEffectAction",
+        "type": "string"
+      },
       "ApprovalKind": {
         "enum": [
           "command",
@@ -5973,6 +6052,40 @@
               }
             ],
             "default": null
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "rule_proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleProposal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalEffect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -6108,6 +6221,79 @@
         ],
         "title": "ApprovalResult",
         "type": "object"
+      },
+      "ApprovalSaveRuleParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "request_id"
+        ],
+        "title": "ApprovalSaveRuleParams",
+        "type": "object"
+      },
+      "ApprovalSaveRuleResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ApprovalSaveRuleStatus"
+          },
+          "pattern_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pattern Keys"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ApprovalSaveRuleResult",
+        "type": "object"
+      },
+      "ApprovalSaveRuleStatus": {
+        "enum": [
+          "saved",
+          "already_covered",
+          "already_saved",
+          "pending",
+          "unknown",
+          "not_allowed",
+          "profile_gone",
+          "not_saved"
+        ],
+        "title": "ApprovalSaveRuleStatus",
+        "type": "string"
       },
       "ArgumentMode": {
         "enum": [
@@ -10545,6 +10731,31 @@
             ],
             "default": null,
             "title": "Restored"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effect"
           }
         },
         "required": [
@@ -29625,6 +29836,29 @@
               }
             ],
             "default": null
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "rule_proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleProposal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "PendingApproval",
@@ -40569,6 +40803,36 @@
           "idempotent"
         ],
         "title": "RoomTombstone",
+        "type": "object"
+      },
+      "RuleProposal": {
+        "additionalProperties": false,
+        "description": "The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``):\nthis profile's ``command_allowlist`` entries for these detector keys. Present only when saving\none is safe, so a client offers \"save a rule for next time\" on an expired card only then.",
+        "properties": {
+          "kind": {
+            "const": "command_patterns",
+            "title": "Kind",
+            "type": "string"
+          },
+          "scope": {
+            "const": "profile",
+            "title": "Scope",
+            "type": "string"
+          },
+          "pattern_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pattern Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "scope",
+          "pattern_keys"
+        ],
+        "title": "RuleProposal",
         "type": "object"
       },
       "RuntimeDescribeParams": {

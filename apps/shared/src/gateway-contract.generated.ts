@@ -3348,6 +3348,8 @@ export interface PendingApproval {
   tool_name?: string | null
   runs_on?: string | null
   boundary?: ApprovalBoundary | null
+  why?: string | null
+  rule_proposal?: RuleProposal | null
   [key: string]: unknown
 }
 /** ``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it. */
@@ -3371,6 +3373,12 @@ export interface ApprovalBoundaryNetwork {
   source: 'verified' | 'configured' | 'unknown'
   [key: string]: unknown
 }
+/** The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``): this profile's ``command_allowlist`` entries for these detector keys. Present only when saving one is safe, so a client offers "save a rule for next time" on an expired card only then. */
+export interface RuleProposal {
+  kind: 'command_patterns'
+  scope: 'profile'
+  pattern_keys: string[]
+}
 export interface ApprovalReceivedParams {
   session_id: string
   profile?: string | null
@@ -3391,6 +3399,16 @@ export interface ApprovalRespondParams {
 export interface ApprovalRespondResult {
   resolved: number
 }
+export interface ApprovalSaveRuleParams {
+  session_id: string
+  profile?: string | null
+  request_id: string
+}
+export interface ApprovalSaveRuleResult {
+  status: ApprovalSaveRuleStatus
+  pattern_keys?: string[] | null
+}
+export type ApprovalSaveRuleStatus = 'saved' | 'already_covered' | 'already_saved' | 'pending' | 'unknown' | 'not_allowed' | 'profile_gone' | 'not_saved'
 export interface VoiceToggleParams {
   action?: VoiceToggleAction
   profile?: string | null
@@ -5751,6 +5769,8 @@ export interface CanonicalPendingPrompt {
   deadline_at?: number | null
   remaining_s?: number | null
   restored?: boolean | null
+  why?: string | null
+  effect?: Record<string, unknown> | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null
@@ -6282,10 +6302,22 @@ export interface ApprovalRequestParams {
   risk?: string | null
   runs_on?: string | null
   boundary?: ApprovalBoundary | null
+  why?: string | null
+  rule_proposal?: RuleProposal | null
+  effect?: ApprovalEffect | null
   [key: string]: unknown
 }
 export type ApprovalKind = 'command' | 'access' | 'network'
 export type ApprovalAccessLevel = 'read' | 'read_write'
+/** What a connector call will do, read from its own arguments (``tools/connectors/effects.py``): who receives it, the signed-in account that acts (null until a call on that connector has reported one), whether it can be undone (null when unknown), and what the card did not read. */
+export interface ApprovalEffect {
+  action: ApprovalEffectAction
+  recipients?: string[]
+  account?: string | null
+  reversible?: boolean | null
+  unreadable?: string[]
+}
+export type ApprovalEffectAction = 'send' | 'draft' | 'delete'
 /** ``reason``: why the user denied an ``access`` or ``network`` card; command approvals ignore it. */
 export interface ApprovalResult {
   choice: ApprovalChoice
@@ -7040,6 +7072,8 @@ export interface RpcMethods {
   'approval.received': { params: ApprovalReceivedParams; result: ApprovalReceivedResult }
   /** Deliver the user's decision on a dangerous command (falls back to durable identity on a stale sid). */
   'approval.respond': { params: ApprovalRespondParams; result: ApprovalRespondResult }
+  /** Save an expired approval's proposed rule for next time; never runs the expired action. */
+  'approval.save_rule': { params: ApprovalSaveRuleParams; result: ApprovalSaveRuleResult }
   /** Enable/disable auto top-up with its threshold and reload amount (billing:manage). */
   'billing.auto_reload': { params: BillingAutoReloadParams; result: BillingMutationResult }
   /** Start a one-off top-up charge (billing:manage, idempotent). */
@@ -7583,6 +7617,7 @@ export const RPC_METHODS = [
   'approval.pending',
   'approval.received',
   'approval.respond',
+  'approval.save_rule',
   'billing.auto_reload',
   'billing.charge',
   'billing.charge_status',

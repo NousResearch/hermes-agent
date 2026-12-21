@@ -57,7 +57,8 @@ from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_sum
 from terminal_backends.lifecycle import get_active_env
 from tools.arg_coercion import coerce_tool_args
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
-from tools.context import propagate_context_to_thread
+from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
+from tools.context import bound_tool_progress, hosted_tool_refusal, propagate_context_to_thread
 from tools.results import (
     result_environment,
     maybe_persist_tool_result,
@@ -681,15 +682,17 @@ def _dispatch_authorized_once(
     # Deny-by-default for a hosted scope, before plugin hooks, guardrails or any executor: every
     # sequential, concurrent and batched call reaches its executor (inline, memory provider, context
     # engine, registry) only through here.
-    from tools.context import hosted_tool_refusal
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
-    if block_message is None:
-        block_error_type = "plugin_block"
-        resolve = lambda: _pre_tool_block(agent, ref)
-        block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
-        state.args = ref.args
+    with approvals_checked() as approved_effects:
+        if block_message is None:
+            block_error_type = "plugin_block"
+            resolve = lambda: _pre_tool_block(agent, ref)
+            block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
+            state.args = ref.args
+    # Frozen now: on_tool_start hooks and guardrails below see the same dict and could edit it in place.
+    approved = ApprovalSnapshot.of(ref.name, ref.args, approved_effects)
     block_body = None if block_message is None else {"error": block_message}
     if block_body is None:
         # The user's approvals.tools rule, on the FINAL args (after plugin modify hooks), under the
@@ -729,10 +732,10 @@ def _dispatch_authorized_once(
     _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
     if emit_tool_start and ref.name != "tool_call":
         emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
-    from tools.context import bound_tool_progress
     from tools.mcp.elicitation import bound_form_asker
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_dispatch_facts() as facts, \
-            bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
+            bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent), \
+            enforcing(approved):
         try:
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:
@@ -764,7 +767,6 @@ def _run_agent_tool_execution_middleware(
 
     trace = middleware_trace if middleware_trace is not None else []
     state = _ManagedToolResult(result=None, args=function_args, middleware_trace=trace, blocked=False, dispatched=False)
-    from tools.context import hosted_tool_refusal
     if hosted_tool_refusal(function_name) is not None:
         # Refused in a hosted scope before Relay and every request/execution middleware: no
         # host-side callback sees, rewrites or acts on a call that will not run.

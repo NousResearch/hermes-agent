@@ -176,7 +176,7 @@ def deliver(session_key: str, text: str) -> bool:
     worth blocking the gate, and a surface that cannot show one just loses it.
     """
     try:
-        from approval.gate import _gateway_notice_cb
+        from approval.notices import _gateway_notice_cb
         callback = _gateway_notice_cb(session_key)
     except Exception as exc:
         logger.debug("decision gate: notice transport lookup failed (%s: %s)", type(exc).__name__, exc, exc_info=True)

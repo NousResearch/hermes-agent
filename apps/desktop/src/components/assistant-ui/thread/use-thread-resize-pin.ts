@@ -5,6 +5,7 @@ import {
   readThreadScrollResizeMetrics,
   shouldReapplyFrozenThreadScrollOffset,
   THREAD_SCROLL_BOTTOM,
+  threadScrollEndTolerance,
   type ThreadScrollRestoreResizeMetrics,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
@@ -357,7 +358,7 @@ export function useThreadResizePin({
       }
 
       const metrics = resizeMetrics()
-      const atEnd = metrics.scrollHeight - metrics.clientHeight - el.scrollTop <= 1
+      const atEnd = metrics.scrollHeight - metrics.clientHeight - el.scrollTop <= threadScrollEndTolerance()
 
       if (atEnd && hold.active) {
         hold.set(false)
@@ -413,7 +414,7 @@ export function useThreadResizePin({
       const metrics = resizeMetrics()
       const bottom = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, metrics)
 
-      if (bottom - el.scrollTop > 1) {
+      if (bottom - el.scrollTop > threadScrollEndTolerance()) {
         el.scrollTop = bottom
         ownPinnedScrollTop = bottom
         lastTop = bottom
@@ -433,7 +434,7 @@ export function useThreadResizePin({
     // holds it; reader input reaching the end again lets go. Any other movement
     // is layout and only schedules the re-pin.
     const trackReader = (next: ThreadScrollRestoreResizeMetrics, top: number): void => {
-      const atEnd = next.scrollHeight - next.clientHeight - top <= 1
+      const atEnd = next.scrollHeight - next.clientHeight - top <= threadScrollEndTolerance()
 
       const navigating = activePress || isTimelineJumping(el)
 
@@ -456,7 +457,7 @@ export function useThreadResizePin({
     }
     const stationaryReader = (top: number, metrics: ThreadScrollRestoreResizeMetrics) =>
       hold.active &&
-      (top === lastTop || (top < lastTop && Math.abs(metrics.scrollHeight - metrics.clientHeight - top) <= 1)) &&
+      (top === lastTop || (top < lastTop && Math.abs(metrics.scrollHeight - metrics.clientHeight - top) <= threadScrollEndTolerance())) &&
       !pendingInput() &&
       !activePress &&
       !isEditing(el) &&
@@ -515,7 +516,7 @@ export function useThreadResizePin({
       // settled, record fresh intent (including the absence of an anchor).
       const state = threadScrollStateFromMetrics(
         { ...nextResizeMetrics, scrollTop: top },
-        hold.active ? 1 : undefined,
+        hold.active ? threadScrollEndTolerance() : undefined,
         loadSettledRef.current ? undefined : liveScrollStateRef.current
       )
       if (state.kind === 'offset' && hold.active && !isHistorical && loadSettledRef.current) {
@@ -597,7 +598,7 @@ export function useThreadResizePin({
 
       const state = threadScrollStateFromMetrics(
         { ...nextResizeMetrics, scrollTop: resolvedTop },
-        hold.active ? 1 : undefined,
+        hold.active ? threadScrollEndTolerance() : undefined,
         liveScrollStateRef.current
       )
       // Layout can replace the visible reply without a scroll. Capture before

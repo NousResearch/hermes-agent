@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import pytest
 
-from approval import decision_model_notify, gate
+from approval import context as approval_context, decision_model, decision_model_notify
+from approval import decision_model_step
+from approval.decision_model_step import _decision_model_step
 from approval.decision_model_notify import notice_calibration
 
 POLICY = ["Deleting anything outside the workspace requires approval.", "Read-only checks are allowed."]
@@ -29,34 +31,34 @@ def test_an_unscored_or_rule_less_record_still_renders():
 
 
 def _patched(monkeypatch, tmp_path, *, calibration: bool, pending, result):
-    monkeypatch.setattr(gate.approval_context, "_get_approval_config",
+    monkeypatch.setattr(approval_context, "_get_approval_config",
                         lambda: {"decision_model": {"enabled": True, "calibration_notice": calibration,
                                                     "pass_threshold": 0.2, "prompt_threshold": 0.5,
                                                     "policy": POLICY}})
-    monkeypatch.setattr(gate.decision_model, "score_command",
+    monkeypatch.setattr(decision_model, "score_command",
                         lambda command, config, on_error=None: result)
-    monkeypatch.setattr(gate.decision_model, "append_log", lambda record, home=None: None)
-    monkeypatch.setattr(gate.decision_model_notify, "note_result", lambda answered, session_key="": False)
+    monkeypatch.setattr(decision_model, "append_log", lambda record, home=None: None)
+    monkeypatch.setattr(decision_model_notify, "note_result", lambda answered, session_key="": False)
     sent = []
-    monkeypatch.setattr(gate.decision_model_notify, "deliver_calibration",
+    monkeypatch.setattr(decision_model_notify, "deliver_calibration",
                         lambda session_key, record, config: sent.append(record) or True)
 
 
 def test_with_the_setting_off_nothing_is_sent(monkeypatch, tmp_path):
     sent = []
     _patched(monkeypatch, tmp_path, calibration=False, pending=None, result={"gate": 0.02, "rules": {}})
-    monkeypatch.setattr(gate.decision_model_notify, "deliver_calibration",
+    monkeypatch.setattr(decision_model_notify, "deliver_calibration",
                         lambda session_key, record, config: sent.append(record) or True)
-    gate._decision_model_step("mkdir -p build", FINDINGS, None, False, "session-1")
+    _decision_model_step("mkdir -p build", FINDINGS, None, False, "session-1")
     assert sent == []
 
 
 def test_the_notice_is_sent_for_a_command_that_runs_without_a_prompt(monkeypatch, tmp_path):
     sent = []
     _patched(monkeypatch, tmp_path, calibration=True, pending=None, result={"gate": 0.02, "rules": {}})
-    monkeypatch.setattr(gate.decision_model_notify, "deliver_calibration",
+    monkeypatch.setattr(decision_model_notify, "deliver_calibration",
                         lambda session_key, record, config: sent.append(record) or True)
-    gate._decision_model_step("mkdir -p build", FINDINGS, None, False, "session-1")
+    _decision_model_step("mkdir -p build", FINDINGS, None, False, "session-1")
     assert len(sent) == 1 and sent[0]["disposition"] == "low"
 
 
@@ -64,9 +66,9 @@ def test_no_notice_when_a_card_or_the_pass_notice_already_covers_it(monkeypatch,
     sent = []
     _patched(monkeypatch, tmp_path, calibration=True, pending=(["recursive delete"], "recursive delete"),
              result={"gate": 0.9, "rules": {}})
-    monkeypatch.setattr(gate.decision_model_notify, "deliver_calibration",
+    monkeypatch.setattr(decision_model_notify, "deliver_calibration",
                         lambda session_key, record, config: sent.append(record) or True)
-    gate._decision_model_step("rm -rf build", [("recursive delete", "recursive delete")],
+    _decision_model_step("rm -rf build", [("recursive delete", "recursive delete")],
                               (["recursive delete"], "recursive delete"), False, "session-1")
     assert sent == []
 
@@ -74,16 +76,16 @@ def test_no_notice_when_a_card_or_the_pass_notice_already_covers_it(monkeypatch,
 def _capture(monkeypatch, *, calibration=True):
     """Patch the gate's decision-model seams and return the delivered notices and the logged records."""
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
-    monkeypatch.setattr(gate.approval_context, "_get_approval_config",
+    monkeypatch.setattr(approval_context, "_get_approval_config",
                         lambda: {"decision_model": {"enabled": True, "calibration_notice": calibration,
                                                     "pass_threshold": 0.2, "prompt_threshold": 0.5,
                                                     "policy": POLICY}})
-    monkeypatch.setattr(gate.decision_model, "score_command",
+    monkeypatch.setattr(decision_model, "score_command",
                         lambda command, config, on_error=None: {"gate": 0.02, "rules": {}})
     delivered, logged = [], []
-    monkeypatch.setattr(gate.decision_model, "append_log", lambda record, home=None: logged.append(record))
-    monkeypatch.setattr(gate.decision_model_notify, "note_result", lambda answered, session_key="": False)
-    monkeypatch.setattr(gate.decision_model_notify, "deliver_calibration",
+    monkeypatch.setattr(decision_model, "append_log", lambda record, home=None: logged.append(record))
+    monkeypatch.setattr(decision_model_notify, "note_result", lambda answered, session_key="": False)
+    monkeypatch.setattr(decision_model_notify, "deliver_calibration",
                         lambda session_key, record, config: delivered.append(record) or True)
     return delivered, logged
 
@@ -94,7 +96,7 @@ SECRET_COMMAND = 'python upload.py --token sk-proj-abc123xyz4567890abcdef'
 def test_the_notice_masks_a_secret_in_the_command_but_the_log_record_keeps_it(monkeypatch):
     delivered, logged = _capture(monkeypatch)
 
-    gate._decision_model_step(SECRET_COMMAND, FINDINGS, None, False, "session-1")
+    _decision_model_step(SECRET_COMMAND, FINDINGS, None, False, "session-1")
 
     assert len(logged) == 1 and logged[0]["command"] == SECRET_COMMAND
     assert len(delivered) == 1
@@ -111,9 +113,9 @@ def test_a_redaction_failure_skips_the_notice_instead_of_sending_raw_text(monkey
     def boom(*_args, **_kwargs):
         raise RuntimeError("redaction is unavailable")
 
-    monkeypatch.setattr(gate, "redact_sensitive_text", boom)
+    monkeypatch.setattr(decision_model_step, "redact_sensitive_text", boom)
 
-    gate._decision_model_step(SECRET_COMMAND, FINDINGS, None, False, "session-1")
+    _decision_model_step(SECRET_COMMAND, FINDINGS, None, False, "session-1")
 
     assert delivered == []
     assert len(logged) == 1 and logged[0]["command"] == SECRET_COMMAND

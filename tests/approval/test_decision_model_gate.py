@@ -15,7 +15,7 @@ import pytest
 
 from approval import gate
 from approval import context as approval_context
-from approval import decision_model
+from approval import decision_model, decision_model_notify
 
 SESSION = "test-decision-model-gate"
 LOW = "decision model gate score 0.05 is below the pass threshold 0.20"
@@ -187,8 +187,8 @@ def test_a_command_with_no_findings_is_not_scored(monkeypatch, tmp_path, command
     calls = _score(monkeypatch, 0.05)
     records, log_path = _log(monkeypatch, tmp_path)
     notices: list[dict] = []
-    monkeypatch.setattr(gate.decision_model_notify, "note_result", lambda *_a, **_k: False)
-    monkeypatch.setattr(gate.decision_model_notify, "deliver_calibration",
+    monkeypatch.setattr(decision_model_notify, "note_result", lambda *_a, **_k: False)
+    monkeypatch.setattr(decision_model_notify, "deliver_calibration",
                         lambda session_key, record, config: notices.append(record) or True)
     asks = _ask(monkeypatch)
 

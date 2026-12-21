@@ -230,6 +230,16 @@ class ApprovalBoundary(OpenModel):
     network: ApprovalBoundaryNetwork
 
 
+class RuleProposal(Params):
+    """The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``):
+    this profile's ``command_allowlist`` entries for these detector keys. Present only when saving
+    one is safe, so a client offers "save a rule for next time" on an expired card only then."""
+
+    kind: Literal["command_patterns"]
+    scope: Literal["profile"]
+    pattern_keys: list[str]
+
+
 class PendingApproval(OpenModel):
     """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
@@ -246,6 +256,8 @@ class PendingApproval(OpenModel):
     tool_name: str | None = None
     runs_on: str | None = None  # the terminal backend it runs under; ``device`` = the user's own computer
     boundary: ApprovalBoundary | None = None  # approval/boundary.py facts for that backend
+    why: str | None = None
+    rule_proposal: RuleProposal | None = None
 
 
 class MessageReaction(OpenModel):

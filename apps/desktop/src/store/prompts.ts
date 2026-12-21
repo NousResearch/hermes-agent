@@ -106,6 +106,23 @@ export interface ApprovalRequest extends KeyedPrompt {
   smartDenied?: boolean
   /** The folder (`access`) or site (`network`) the card names. */
   target?: ApprovalTarget
+  /** Command cards: which policy asked and what saved choices already cover (`approval.why.*`). */
+  why?: string
+  /** What a connector call will do, read from its arguments by the backend (`tools/connectors/effects.py`). */
+  effect?: ApprovalEffect
+}
+
+export type ApprovalEffectAction = 'send' | 'draft' | 'delete'
+
+export interface ApprovalEffect {
+  action: ApprovalEffectAction
+  recipients: string[]
+  /** The signed-in account that acts; absent until a call on that connector has reported one. */
+  account?: string
+  /** Absent when the backend cannot tell. */
+  reversible?: boolean
+  /** What the card did not read (an attachment's contents). */
+  unreadable: string[]
 }
 
 // A sandbox asks for a folder (`access`) or a site (`network`) through the same
@@ -127,7 +144,7 @@ export interface ApprovalNetworkTarget {
 
 export type ApprovalTarget = ApprovalAccessTarget | ApprovalNetworkTarget
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'kind' | 'risk' | 'runsOn' | 'target'>
+type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'kind' | 'risk' | 'runsOn' | 'target'>
 
 /** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
 export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
@@ -189,6 +206,36 @@ const nameText = (value: unknown): string | undefined =>
 export const withSpaceRuns = (name: string): string =>
   name.replace(/ {2,}/g, spaces => ` ${'\u00a0'.repeat(spaces.length - 1)}`)
 
+const EFFECT_ACTIONS: readonly ApprovalEffectAction[] = ['send', 'draft', 'delete']
+
+const nameList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map(nameText).filter((name): name is string => Boolean(name)) : []
+
+/** A connector call's effect as the card reads it. An unknown action is no effect: the card
+ *  never words a consequence the backend did not name. */
+export function approvalEffect(raw: unknown): ApprovalEffect | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined
+  }
+
+  const value = raw as Record<string, unknown>
+  const action = EFFECT_ACTIONS.find(known => known === value.action)
+
+  if (!action) {
+    return undefined
+  }
+
+  const account = nameText(value.account)
+
+  return {
+    action,
+    recipients: nameList(value.recipients),
+    unreadable: nameList(value.unreadable),
+    ...(account ? { account } : {}),
+    ...(typeof value.reversible === 'boolean' ? { reversible: value.reversible } : {})
+  }
+}
+
 const BACKEND_NAME = /^[A-Za-z0-9_.-]{1,64}$/
 
 const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | undefined =>
@@ -238,17 +285,19 @@ function approvalBoundary(raw: unknown): ApprovalBoundary | undefined {
   }
 }
 
-/** The kind, target and risk an approval payload carries, and for a command the machine it
- *  runs on (live request params, `approval.pending` entries, resume snapshots). Missing or
+/** The kind, target, risk and effect an approval payload carries, and for a command the machine
+ *  it runs on (live request params, `approval.pending` entries, resume snapshots). Missing or
  *  unknown kinds read as a command, so an older or newer backend never gets a blank card. */
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
+  const effect = approvalEffect(raw?.effect)
+
   if (!raw || (raw.kind !== 'access' && raw.kind !== 'network')) {
     // A backend's name, never free text: anything else is dropped rather than drawn on the card.
     const runsOn = typeof raw?.runs_on === 'string' && BACKEND_NAME.test(raw.runs_on) ? raw.runs_on : undefined
 
     const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
 
-    return runsOn ? { runsOn, ...(boundary ? { boundary } : {}) } : {}
+    return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}), ...(effect ? { effect } : {}) }
   }
 
   const risk = wireText(raw.risk)
@@ -305,6 +354,7 @@ interface PendingApprovalPayload {
   request_id?: unknown
   risk?: unknown
   smart_denied?: boolean
+  why?: unknown
 }
 
 export interface SudoRequest extends KeyedPrompt {
@@ -559,6 +609,7 @@ export async function replayPendingApproval(gateway: ApprovalGateway | null, ses
         requestId: pending.request_id,
         sessionId,
         smartDenied: pending.smart_denied === true,
+        why: typeof pending.why === 'string' && pending.why ? pending.why : undefined,
         ...approvalKindFields(pending as Record<string, unknown>)
       })
     })

@@ -349,35 +349,9 @@ def to_markdown_v2(content: str) -> str:
         content = map_outside_code(content, normalize_latex_macros)
     text = _wrap_markdown_tables(content)
 
-    # 1) Protect fenced code blocks (``` ... ```)
-    #    Per MarkdownV2 spec, \ and ` inside pre/code must be escaped.
-    #    A fence still opens on its own line — the opening ``` must be the
-    #    first triple-backtick run on that line and must end it — but the
-    #    line may carry arbitrary leading whitespace (list/blockquote-
-    #    nested code indents fences by 4+ spaces) or lead-in prose
-    #    ("Here is the code: ```"), both of which the line-start-only
-    #    anchor silently downgraded from <pre> to escaped literal text.
-    #    Requiring the rest of the opening line to be backtick-free is
-    #    what keeps *inline* triple backticks (e.g. "the syntax is
-    #    ```x``` inline") out of the match: a closing run can never sit
-    #    on the same line as the opener, and the tempered prefix cannot
-    #    skip past an earlier run to a later one.  The closing fence must
-    #    sit on its own line (any indent), with optional trailing
-    #    whitespace and an optional ``\r`` so CRLF-terminated fences
-    #    (Windows-authored content) match too.
-    def _protect_fenced(m):
-        prefix = m.group(1)   # lead-in text / indent before the opening fence
-        opening = m.group(2)  # opening ``` (with optional language) and newline
-        body = m.group(3)     # code body (may be empty)
-        closing = m.group(4)   # closing fence (with its indent)
-        body = body.replace('\\', '\\\\').replace('`', '\\`')
-        return prefix + _ph(opening + body + closing)
-
-    text = re.sub(
-        r'(?m)^((?:(?!```)[^\n])*)(```[^`\n]*\n)([\s\S]*?)(^[ \t]*```)[ \t]*\r?$',
-        _protect_fenced,
-        text,
-    )
+    # 1) Protect fenced code blocks (``` ... ```) in ordered passes so a mid-line quoted ```
+    #    cannot steal the closing fence of a real block below it.
+    text = _stash_fenced_code(text, _ph)
 
     # 2) Protect inline code (`...` and GFM's backtick-free ``...``) in one pass.
     text = _stash_inline_code(text, _ph)
@@ -677,6 +651,36 @@ def _stash_bare_urls(text: str, stash) -> str:
         out += [text[pos:m.start()], stash(_escape_mdv2(text[m.start():stop]))]
         pos = stop
     return ''.join(out) + text[pos:]
+
+
+_FENCE_TAG_TAIL = r'```[A-Za-z0-9_+.#/:=,-]*[ \t]*\r?'
+_FENCE_PASSES = tuple(
+    re.compile(rf'(?m)^{prefix}({tail}\n)([\s\S]*?)(^[ \t]*```)[ \t]*\r?$')
+    for prefix, tail in (
+        (r'([ \t]*)', _FENCE_TAG_TAIL),                   # fence on its own line
+        (r'((?:(?!```)[^\n])*)', _FENCE_TAG_TAIL),        # after lead-in prose, tag-shaped tail
+        (r'((?:(?!```)[^\n])*)', r'```[^`\n]*'),          # backwards-compatible catch-all
+    )
+)
+
+
+def _stash_fenced_code(text: str, stash) -> str:
+    """Stash fenced ```...``` blocks behind placeholders, escaping \\ and ` in their bodies.
+
+    A fence may carry leading indent (list/blockquote-nested code) or lead-in prose
+    ("Here is the code: ```"), and its closing fence sits on its own line (optional trailing
+    whitespace and ``\\r`` for CRLF). Three ordered passes run most-unambiguous opener first —
+    own-line fence, then lead-in prose with an empty or tag-shaped tail (``python``,
+    ``text/plain``, ``rust,ignore``), then the permissive backtick-free catch-all — so a ``` run
+    quoted inside a line of prose cannot steal the closing fence of a real code block below it.
+    """
+    def _protect_fenced(m):
+        body = m.group(3).replace('\\', '\\\\').replace('`', '\\`')
+        return m.group(1) + stash(m.group(2) + body + m.group(4))
+
+    for pattern in _FENCE_PASSES:
+        text = pattern.sub(_protect_fenced, text)
+    return text
 
 
 def _stash_inline_code(text: str, stash) -> str:

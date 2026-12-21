@@ -53,9 +53,8 @@ export function awarenessKey(scope: ProfileScope): string {
  */
 export function useAwarenessOwner(scope: ProfileScope): { connectionId: null | string; profile: string } {
   const requestConnection = useStore($apiRequestScope).connectionId
-  const connectionId =
-    scope instanceof Object ? (scope.connectionId ?? '').trim() || null : requestConnection
-  const profile = (scope instanceof Object ? scope.profile : scope ?? '').trim()
+  const connectionId = scope instanceof Object ? (scope.connectionId ?? '').trim() || null : requestConnection
+  const profile = ((scope instanceof Object ? scope.profile : scope) ?? '').trim()
 
   return useMemo(() => ({ connectionId, profile }), [connectionId, profile])
 }

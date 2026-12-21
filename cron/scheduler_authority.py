@@ -36,9 +36,14 @@ def journal_path(job_id, request_id):
     return get_hermes_home() / 'cron' / 'admissions' / (key + '.json')
 
 
-def _pause_identity(paused):
-    """The exact pause this recovery uncertainty caused, so only that pause is ever lifted."""
-    return {'paused_at': paused.get('paused_at'), 'reason': paused.get('paused_reason')} if paused else True
+def _pause_identity(paused, restore_bulk=False):
+    """The exact pause this recovery uncertainty caused, so only that pause is ever lifted.
+    ``restore``: the pause-all marker it replaced, put back (not resumed) once the run is terminal."""
+    if not paused:
+        return True
+    from cron.pause_all import PAUSE_ALL_REASON
+    identity = {'paused_at': paused.get('paused_at'), 'reason': paused.get('paused_reason')}
+    return dict(identity, restore=PAUSE_ALL_REASON) if restore_bulk else identity
 
 
 def replayable_completions(job_id, completions):
@@ -50,23 +55,31 @@ def replayable_completions(job_id, completions):
 def pause_for_unknown(job_id, execution_id, reason):
     """The firer pauses the job for this fire's unverified admission and records that exact pause
     on the fire's journal, so the receipt that later proves the run terminal can lift it."""
-    from cron.pause_all import pause_unless_paused
+    from cron.pause_all import pause_for_uncertainty
     from utils import atomic_json_write
-    paused = pause_unless_paused(job_id, reason)
+    paused, replaced_bulk = pause_for_uncertainty(job_id, reason)
     journal = journal_path(job_id, execution_id)
     if paused and journal.exists():
         record = json.loads(journal.read_text(encoding='utf-8-sig'))
-        record['pause_recorded'] = _pause_identity(paused)
+        record['pause_recorded'] = _pause_identity(paused, replaced_bulk)
         atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
 
 
 def _lift_pause(job_id, pause):
     """A verified terminal receipt resolved the uncertainty that paused the schedule: resume it iff
-    the job is still held by exactly that pause (an operator's own pause/resume is never touched)."""
-    from cron.jobs import get_job, resume_job
-    job = get_job(job_id) if isinstance(pause, dict) else None
-    if (job is not None and job.get('state') == 'paused'
-            and (job.get('paused_at'), job.get('paused_reason')) == (pause['paused_at'], pause['reason'])):
+    the job is still held by exactly that pause (an operator's own pause/resume is never touched).
+    A pause that replaced ``pause all``'s marker puts the marker back, so ``resume all`` owns it again."""
+    from cron.jobs import _jobs_lock, get_job, pause_job, resume_job
+    if not isinstance(pause, dict):
+        return
+    with _jobs_lock():
+        job = get_job(job_id)
+        if (job is None or job.get('state') != 'paused'
+                or (job.get('paused_at'), job.get('paused_reason')) != (pause['paused_at'], pause['reason'])):
+            return
+        if pause.get('restore'):
+            pause_job(job_id, reason=pause['restore'])
+            return
         try:
             resume_job(job_id)
         except ValueError:  # a one-shot whose instant has passed stays paused for the operator
@@ -248,7 +261,7 @@ def reconcile_pending(*, allow_connect=True):
     from hermes_cli.gateway_client import connect_gateway
     from cron.executions import FIRER_FINISHED_STATES, execution_owner_live, get_execution
     from cron.jobs import get_job
-    from cron.pause_all import pause_unless_paused
+    from cron.pause_all import pause_for_uncertainty
     from cron.scheduler import (_RunDelivery, _FireOwnership, _apply_agent_failure_marker,
                                 _fire_secret_scope, _save_compose_deliver)
     from cron.scheduler_bookkeeping import fail_empty_response, finish_completed_run
@@ -299,8 +312,9 @@ def reconcile_pending(*, allow_connect=True):
             if state['status'] != 'terminal':
                 if state['status'] == 'unknown' and not record.get('pause_recorded'):
                     reason = 'Canonical cron unknown; no automatic re-execution'
-                    if (paused := pause_unless_paused(params['job_id'], reason)) is not None:
-                        record['pause_recorded'] = _pause_identity(paused)
+                    paused, replaced_bulk = pause_for_uncertainty(params['job_id'], reason)
+                    if paused is not None:
+                        record['pause_recorded'] = _pause_identity(paused, replaced_bulk)
                         atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
                 continue
             success, output, answer, error = state['result']

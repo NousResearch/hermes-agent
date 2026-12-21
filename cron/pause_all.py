@@ -70,6 +70,23 @@ def pause_unless_paused(job_id: str, reason: str, *, permanent: bool = False) ->
         return pause_job(job["id"], reason=reason)
 
 
+def pause_for_uncertainty(job_id: str, reason: str) -> tuple[dict[str, Any] | None, bool]:
+    """Pause for an unverified admission; return ``(pause made, replaced pause all's)``.
+
+    A pause the user made stays (:func:`pause_unless_paused`). ``pause all``'s marker is replaced,
+    since ``resume all`` re-enables anything carrying it and this run may already have executed; the
+    second value tells the receipt to restore that marker, not resume, once the run proves terminal.
+    """
+    with _jobs_lock():
+        job = resolve_job_ref(job_id)
+        if job is None:
+            return None, False
+        bulk = _has_pause_marker(job) and job.get("paused_reason") == PAUSE_ALL_REASON
+        if _has_pause_marker(job) and not bulk:
+            return None, False
+        return pause_job(job["id"], reason=reason), bulk
+
+
 def pause_all() -> PauseAllResult:
     """Pause every job that would fire, tagging each with :data:`PAUSE_ALL_REASON`."""
     paused = []

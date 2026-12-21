@@ -254,7 +254,9 @@ def cron_command_lines(arg: str) -> list[str]:
     if not tokens:
         return cron_overview_lines()
     subcommand = tokens[0].lower()
-    if subcommand in {"pause", "resume"} and len(tokens) != 2:
+    # A bulk target mixed with anything else is refused before any write; a one-job pause/resume
+    # keeps main's parsing (first positional, extra tokens ignored).
+    if subcommand in {"pause", "resume"} and len(tokens) != 2 and {"all", "--all"} & set(tokens[1:]):
         return [_t("cron.usage_action", subcommand=subcommand)]
     opts = _parse_cron_flags(tokens[1:])
     if opts is None:

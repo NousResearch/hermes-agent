@@ -106,22 +106,38 @@ def test_permanent_block_survives_bulk_resume(three_jobs):
 
 def test_a_fire_in_flight_during_pause_all_cannot_lift_it(tmp_path, monkeypatch):
     """A fire whose admission went unknown after pause all must not restamp the pause: its receipt
-    lifts only the pause it recorded, so a restamp let the run resume the job pause all stopped."""
+    lifts only the pause it recorded, so a restamp let the run resume the job pause all stopped.
+    Until that receipt proves the run terminal, resume all must not re-arm a job that may have run."""
     import json
 
-    from cron.pause_all import pause_all
+    from cron.pause_all import pause_all, resume_all
     from cron.scheduler_authority import _lift_pause, journal_path, pause_for_unknown
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    unknown = "Canonical cron unknown; no automatic re-execution"
     with jobs.use_cron_store(tmp_path):
         job = jobs.create_job("ping", "every 1h", name="digest")
         journal = journal_path(job["id"], "exec-1")
         journal.parent.mkdir(parents=True, exist_ok=True)
         journal.write_text(json.dumps({"params": {}, "receipt": None}), encoding="utf-8")
         pause_all()
-        pause_for_unknown(job["id"], "exec-1", "Canonical cron unknown; no automatic re-execution")
+        pause_for_unknown(job["id"], "exec-1", unknown)
+        assert not resume_all().resumed
+        assert _states(tmp_path) == {"digest": (False, unknown)}
         _lift_pause(job["id"], json.loads(journal.read_text(encoding="utf-8")).get("pause_recorded"))
-    assert _states(tmp_path) == {"digest": (False, PAUSE_ALL_REASON)}
+        assert _states(tmp_path) == {"digest": (False, PAUSE_ALL_REASON)}
+        assert [j["name"] for j in resume_all().resumed] == ["digest"]
+
+
+def test_one_job_pause_and_resume_keep_extra_tokens(three_jobs):
+    """Only a bulk target is strict; ``/cron pause <id> <extra>`` keeps main's first-positional parse."""
+    from hermes_cli.cli_cron_lines import cron_command_lines
+
+    with jobs.use_cron_store(three_jobs):
+        cron_command_lines("pause digest brief")
+        assert _states(three_jobs)["digest"] == (False, "paused from /cron")
+        cron_command_lines("resume digest --name x")
+    assert _states(three_jobs)["digest"] == (True, None)
 
 
 def test_a_job_named_all_is_paused_by_name(tmp_path):

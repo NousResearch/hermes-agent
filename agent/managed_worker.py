@@ -343,7 +343,10 @@ class WorkerControls:
                 if include is not None and (not isinstance(include, list)
                                             or any(type(i) is not int for i in include)):
                     raise ValueError('invalid_managed_control')
-                resolve_gateway_approval(self.route, frame['value'], request_id=frame['prompt_id'], include=include)
+                try:  # the owner checked the selection; a stale one settles nothing and keeps the reader alive
+                    resolve_gateway_approval(self.route, frame['value'], request_id=frame['prompt_id'], include=include)
+                except ValueError:
+                    logger.warning('managed worker: job selection for %s does not fit its card', frame['prompt_id'])
             else:
                 with self.lock:
                     state = self.clarifications.get(frame['prompt_id'])

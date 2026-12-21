@@ -200,6 +200,36 @@ class TestCliApprovalUi:
         assert t("cli.tui.approval_schedule_truncated") not in rendered
         assert t("cli.approval.schedule_truncated_enlarge") in rendered
 
+    def test_nine_long_jobs_keep_every_checkbox_on_a_24_row_terminal(self):
+        """greptile on e1e6ee1f: each row was the job's full summary, so a 24-row panel cut the later
+        checkboxes and the user toggled them blind. Rows are short names; the full text follows them."""
+        import shutil as _shutil
+
+        jobs = [{"index": i, "name": f"job {i}", "summary": f'"job {i}" (daily 0{i}:00): ' + "long text " * 20}
+                for i in range(1, 10)]
+        description = "\n".join(["Schedule these 9 jobs:", *(f"{j['index']}. {j['summary']}" for j in jobs)])
+        cli = _make_cli_stub()
+        thread = threading.Thread(target=cli._approval_callback, args=("<cronjob_manage>", description),
+                                  kwargs={"kind": "schedule", "jobs": jobs}, daemon=True)
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((100, 24))), \
+                patch("cli._cprint"):
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert all(f"[x] {i}. job {i}" in rendered for i in range(1, 10)), rendered
+
+    def test_the_card_kinds_import_on_every_supported_python(self):
+        """greptile P1 on e1e6ee1f: a MappingProxyType dataclass default is unhashable, and Python 3.11's
+        dataclass refuses it at import, so the classic CLI failed to start."""
+        import dataclasses
+        from types import MappingProxyType
+        from hermes_cli.cli_approval_kinds import _CARDS
+        for card in _CARDS.values():  # 3.11 refuses a dict or mappingproxy default ("use default_factory")
+            for f in dataclasses.fields(card):
+                assert not isinstance(f.default, (dict, list, set, MappingProxyType)), f.name
+
     def test_batched_schedule_card_toggles_jobs_and_returns_the_kept_ones(self):
         """Number keys toggle jobs ([x]/[ ]); the approve answer carries ``include``; none kept = deny."""
         import shutil as _shutil
@@ -229,7 +259,7 @@ class TestCliApprovalUi:
 
         value, rendered = _answer([1])  # key "2" drops the walk
         assert value == "once" and value.include == [1, 3]
-        assert '[x] 1. "water"' in rendered and '[ ] 2. "walk"' in rendered and '[x] 3. "read"' in rendered
+        assert "[x] 1. water" in rendered and "[ ] 2. walk" in rendered and "[x] 3. read" in rendered
         assert rendered.count('"walk" (daily 18:00)') == 1  # the description's own list is not repeated
         # A card listing several jobs is titled for several, not "Schedule this job?" over "Schedule these 3 jobs".
         assert t("cli.tui.approval_title_schedule_batch") in rendered

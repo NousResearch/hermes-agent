@@ -6,6 +6,7 @@ where no card would be shown keeps creating jobs as before, and is never told to
 through the real registry handler.
 """
 
+
 import contextlib
 import json
 from datetime import datetime, timedelta
@@ -16,43 +17,24 @@ import pytest
 import model_tools  # discovery registers cronjob_manage
 from tools import terminal_tool
 from tools.registry import registry
-
-_CREATE = {"action": "create", "schedule": "every day at 8am", "repeat": 3, "name": "Water",
-           "prompt": "Remind the user to drink a glass of water."}
+from tests.tools.cronjob_approval_support import (
+    _CREATE,
+    cron_store_env,
+    _asking,
+    _local,
+    _mode_off,
+    _no_card_context,
+    _existing_job,
+    _Kept,
+    _asking_batch,
+    _user_said,
+    _in_turn,
+)
 
 
 @pytest.fixture
 def cron_store(tmp_path, monkeypatch):
-    from cron import jobs
-    for name in ("HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_CRON_SESSION", "HERMES_SESSION_PLATFORM",
-                 "HERMES_SINGLE_QUERY_SESSION", "HERMES_YOLO_MODE"):
-        monkeypatch.delenv(name, raising=False)
-    with jobs.use_cron_store(tmp_path):
-        yield jobs
-    terminal_tool.set_approval_callback(None)
-    from approval.gate import clear_session
-    from approval.context import get_current_session_key
-    clear_session(get_current_session_key())  # an "allow new jobs" grant must not outlive its test
-
-
-def _asking(monkeypatch, answer, late=False):
-    asked = []
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-
-    def callback(command, description, *, kind="command", **_):
-        asked.append((kind, description))
-        if late:  # the user answers an hour after the card appeared
-            from cron import jobs
-            real_now = jobs._hermes_now
-            monkeypatch.setattr(jobs, "_hermes_now", lambda: real_now() + timedelta(hours=1))
-        return answer
-    terminal_tool.set_approval_callback(callback)
-    return asked
-
-
-def _local(iso):
-    from hermes_time import now as hermes_now
-    return datetime.fromisoformat(iso).astimezone(hermes_now().tzinfo).strftime("%a %b %d %H:%M %Z")
+    yield from cron_store_env(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("answer, saved, extra", [
@@ -156,35 +138,6 @@ def test_a_declined_job_is_an_answer_not_a_tool_failure(cron_store, monkeypatch)
     assert "dangerous" not in json.loads(raw)["error"]
 
 
-def _mode_off(monkeypatch):
-    from approval import context as approval_context
-    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
-
-
-def _api_server_stream(monkeypatch):
-    """A streaming /v1/chat/completions turn: the gateway's ask flag plus a registered notifier."""
-    from approval import gate as approval
-    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
-    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
-    monkeypatch.setattr(approval, "_gateway_notify_cb", lambda _k: (lambda *_a: None))
-
-
-def _kanban_worker(monkeypatch):
-    from gateway import session_policy
-    monkeypatch.setattr(session_policy, "active_policy", lambda: SimpleNamespace(source="kanban"))
-
-
-_NO_CARD_CONTEXTS = {
-    "no_ui": lambda mp: mp.delenv("HERMES_INTERACTIVE"),
-    "api_server": _api_server_stream, "kanban": _kanban_worker,
-}
-
-
-def _no_card_context(monkeypatch, how):
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-    _NO_CARD_CONTEXTS[how](monkeypatch)
-
-
 @pytest.mark.parametrize("how", ["no_ui", "api_server", "kanban"])
 def test_where_no_card_is_shown_the_job_saves_and_no_line_urges_one(cron_store, monkeypatch, how, caplog):
     """The gate and the proactive prompt line read one predicate (GottZ 3.1/3.2, salch-cred 3): wherever
@@ -214,57 +167,6 @@ def test_an_interactive_session_gets_the_line_and_the_card(cron_store, monkeypat
     assert len(asked) == 1
 
 
-# --- A model-initiated update asks on a "Change this job?" card -------------------------------------
-
-def _existing_job(cron_store):
-    return cron_store.create_job(prompt="Remind the user to drink a glass of water.", schedule="every day at 8am",
-                                 name="Water", repeat=3)
-
-
-def test_a_declined_edit_leaves_the_job_byte_identical(cron_store, monkeypatch):
-    job = _existing_job(cron_store)
-    before = cron_store.load_jobs()
-    asked = _asking(monkeypatch, "deny")
-    result = json.loads(registry.dispatch("cronjob_manage", {
-        "action": "update", "job_id": job["id"], "schedule": "every day at 9am", "prompt": "Drink tea instead."}))
-    assert result["success"] is False and result["declined"] is True
-    assert cron_store.load_jobs() == before
-    kind, card = asked[0]
-    assert kind == "schedule_edit" and card.startswith('Change "Water": ')
-    assert "prompt: Remind the user to drink a glass of water. -> Drink tea instead." in card
-    assert "schedule: " in card and " -> " in card
-    from agent.display import _detect_tool_failure
-    assert _detect_tool_failure("cronjob_manage", json.dumps(result))[0] is False
-
-
-def test_an_approved_edit_is_applied_and_offers_no_standing_grant(cron_store, monkeypatch):
-    job = _existing_job(cron_store)
-    seen = {}
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-
-    def callback(command, description, *, kind="command", **kw):
-        seen.update(kind=kind, **kw)
-        return "once"
-    terminal_tool.set_approval_callback(callback)
-    result = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "repeat": 5}))
-    assert result["success"] is True
-    assert cron_store.get_job(job["id"])["repeat"]["times"] == 5
-    # Each change is its own consent: no "allow new jobs" scope on an edit card.
-    assert seen["kind"] == "schedule_edit" and seen.get("allow_session") is False and seen["allow_permanent"] is False
-
-
-def test_allowing_new_jobs_does_not_allow_edits(cron_store, monkeypatch):
-    from approval.gate import approve_session
-    from approval.context import get_current_session_key
-    job = _existing_job(cron_store)
-    asked = _asking(monkeypatch, "deny")
-    approve_session(get_current_session_key(), "cron_create")
-    assert json.loads(registry.dispatch("cronjob_manage", dict(_CREATE)))["success"] is True  # new job: granted
-    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "repeat": 9})
-    assert [k for k, _ in asked] == ["schedule_edit"]
-    assert cron_store.get_job(job["id"])["repeat"]["times"] == 3
-
-
 @pytest.mark.parametrize("args", [
     {"action": "pause"}, {"action": "resume"},
     # Fields the card does not list are not asked about.
@@ -275,54 +177,6 @@ def test_lifecycle_actions_and_unlisted_fields_stay_unasked(cron_store, monkeypa
     terminal_tool.set_approval_callback(lambda *a, **k: pytest.fail("asked for a lifecycle action"))
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     assert json.loads(registry.dispatch("cronjob_manage", {**args, "job_id": job["id"]}))["success"] is True
-
-
-def test_with_nobody_to_answer_an_edit_applies_as_before(cron_store, monkeypatch):
-    job = _existing_job(cron_store)
-    monkeypatch.delenv("HERMES_INTERACTIVE", raising=False)
-    terminal_tool.set_approval_callback(lambda *a, **k: pytest.fail("asked with nobody present"))
-    result = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "repeat": 5}))
-    assert result["success"] is True and cron_store.get_job(job["id"])["repeat"]["times"] == 5
-
-
-def test_an_invalid_edit_fails_before_asking(cron_store, monkeypatch):
-    job = _existing_job(cron_store)
-    asked = _asking(monkeypatch, "once")
-    result = json.loads(registry.dispatch("cronjob_manage", {
-        "action": "update", "job_id": job["id"], "workdir": "relative/dir"}))
-    assert result["success"] is False and asked == []
-
-
-@pytest.mark.parametrize("change, shown", [
-    # Changes WHEN it runs without touching the schedule wording.
-    ({"timezone": "Asia/Tokyo"}, "timezone: profile default -> Asia/Tokyo"),
-    # Changes WHAT runs: an agent task becomes a bare script.
-    ({"no_agent": True, "script": "check.py"}, "what runs: agent task -> script only"),
-    ({"failure_deliver": "telegram"}, "failure notices to: (none) -> telegram"),
-])
-def test_an_edit_that_changes_when_what_or_where_asks(cron_store, monkeypatch, change, shown):
-    from hermes_constants import get_hermes_home
-    (get_hermes_home() / "scripts").mkdir(parents=True, exist_ok=True)
-    (get_hermes_home() / "scripts" / "check.py").write_text("print('ok')\n")
-    job = _existing_job(cron_store)
-    asked = _asking(monkeypatch, "deny")
-    result = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], **change}))
-    assert result.get("declined") is True, result
-    assert [k for k, _ in asked] == ["schedule_edit"] and shown in asked[0][1]
-
-
-def test_a_run_finished_while_the_edit_card_waits_is_kept(cron_store, monkeypatch):
-    """The card waits; a run completing meanwhile must survive the save, or the job gains extra runs."""
-    job = _existing_job(cron_store)
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-
-    def callback(*_a, **_k):
-        cron_store.update_job(job["id"], {"repeat": {"times": 3, "completed": 2}})  # the scheduler ran twice
-        return "once"
-    terminal_tool.set_approval_callback(callback)
-    assert json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "repeat": 5}))[
-        "success"] is True
-    assert cron_store.get_job(job["id"])["repeat"] == {"times": 5, "completed": 2}
 
 
 @pytest.mark.parametrize("home, shown", [
@@ -340,47 +194,6 @@ def test_a_job_with_no_chat_to_return_to_names_where_its_results_go(cron_store, 
     assert shown in asked[0][1] and "this chat" not in asked[0][1]
 
 
-# --- The card and the save agree, however long the card waits -------------------------------------
-
-def test_a_job_removed_while_its_edit_card_waits_saves_nothing(cron_store, monkeypatch):
-    job = _existing_job(cron_store)
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-
-    def callback(*_a, **_k):
-        cron_store.remove_job(job["id"])  # deleted from another surface while the card is open
-        return "once"
-    terminal_tool.set_approval_callback(callback)
-    result = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "repeat": 5}))
-    assert result["success"] is False and "removed" in result["error"], result
-    assert cron_store.get_job(job["id"]) is None
-
-
-def test_a_pause_made_while_the_edit_card_waits_is_not_undone(cron_store, monkeypatch):
-    job = _existing_job(cron_store)
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-
-    def callback(*_a, **_k):
-        cron_store.pause_job(job["id"])  # the user pauses it from Scheduled Jobs while the card is open
-        return "once"
-    terminal_tool.set_approval_callback(callback)
-    result = json.loads(registry.dispatch("cronjob_manage", {
-        "action": "update", "job_id": job["id"], "schedule": "every day at 9am"}))
-    assert result["success"] is False, result
-    after = cron_store.get_job(job["id"])
-    assert after["enabled"] is False and after["state"] == "paused" and after["schedule_display"] == "every day at 8am"
-
-
-def test_moving_a_one_shot_to_another_zone_asks(cron_store, monkeypatch):
-    """Same wall-clock text, different instant: the card lists the move instead of saving it unasked."""
-    job = cron_store.create_job(prompt="Call the dentist.", schedule="2099-12-01T09:00:00+00:00", name="Dentist")
-    asked = _asking(monkeypatch, "deny")
-    result = json.loads(registry.dispatch("cronjob_manage", {
-        "action": "update", "job_id": job["id"], "schedule": "2099-12-01T09:00:00+09:00"}))
-    assert result.get("declined") is True, result
-    assert len(asked) == 1 and "schedule: once, " in asked[0][1]
-    assert cron_store.get_job(job["id"])["schedule"]["run_at"] == "2099-12-01T09:00:00+00:00"
-
-
 def test_a_one_shot_due_now_saves_where_no_card_is_shown(cron_store, monkeypatch):
     """Create's grace window keeps a just-past one-shot; with no card shown nothing can be stale."""
     monkeypatch.delenv("HERMES_INTERACTIVE", raising=False)
@@ -389,31 +202,6 @@ def test_a_one_shot_due_now_saves_where_no_card_is_shown(cron_store, monkeypatch
         "action": "create", "name": "Now", "prompt": "Ping the user.",
         "schedule": (now - timedelta(seconds=30)).isoformat()}))
     assert result["success"] is True, result
-
-
-# --- Review round 2 (GottZ) and the independent review on the rebased head ------------------------
-
-def test_resending_the_schedule_a_job_has_neither_asks_nor_moves_its_next_run(cron_store, monkeypatch):
-    """"every 1d" for an "every 24h" job due in 2h: nothing changes, so no card and no silent re-anchor."""
-    job = cron_store.create_job(prompt="Report", schedule="every 24h", name="Daily")
-    due = (cron_store._hermes_now() + timedelta(hours=2)).isoformat()
-    cron_store.update_job(job["id"], {"next_run_at": due})
-    asked = _asking(monkeypatch, "deny")
-    for schedule in ("every 24h", "every 1d"):
-        result = json.loads(registry.dispatch("cronjob_manage", {
-            "action": "update", "job_id": job["id"], "schedule": schedule}))
-        assert result["success"] is True, result
-    assert asked == [] and cron_store.get_job(job["id"])["next_run_at"] == due
-
-
-def test_moving_a_one_shot_by_seconds_asks(cron_store, monkeypatch):
-    run_at = (cron_store._hermes_now() + timedelta(days=2)).replace(second=10, microsecond=0)
-    job = cron_store.create_job(prompt="Call the dentist.", schedule=run_at.isoformat(), name="Dentist")
-    asked = _asking(monkeypatch, "deny")
-    result = json.loads(registry.dispatch("cronjob_manage", {
-        "action": "update", "job_id": job["id"], "schedule": run_at.replace(second=50).isoformat()}))
-    assert result.get("declined") is True, result
-    assert len(asked) == 1 and cron_store.get_job(job["id"])["next_run_at"] == run_at.isoformat()
 
 
 def test_an_ask_context_with_no_notifier_saves_as_before_and_gets_no_line(cron_store, monkeypatch):
@@ -449,57 +237,11 @@ def test_the_users_deny_reason_reaches_the_model(cron_store, monkeypatch):
     assert cron_store.load_jobs() == []
 
 
-def test_an_edit_card_says_who_a_new_target_reaches(cron_store, monkeypatch):
-    job = _existing_job(cron_store)
-    asked = _asking(monkeypatch, "deny")
-    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "deliver": "telegram"})
-    assert "delivers to: " in asked[0][1]
-    assert "telegram (nowhere (telegram has no destination configured" in asked[0][1]
-
-
-def test_an_edit_answered_after_its_new_one_shot_time_saves_nothing(cron_store, monkeypatch):
-    job = _existing_job(cron_store)
-    asked = _asking(monkeypatch, "once", late=True)
-    result = json.loads(registry.dispatch("cronjob_manage", {
-        "action": "update", "job_id": job["id"], "schedule": "in 1m"}))
-    assert len(asked) == 1 and result.get("declined") is True, result
-    assert cron_store.get_job(job["id"])["schedule_display"] == "every day at 8am"
-
-
 def test_a_batch_run_is_never_urged_to_create_jobs(cron_store, monkeypatch):
     from agent.system_prompt import _cron_guidance
     _asking(monkeypatch, "deny")
     agent = SimpleNamespace(platform="batch", valid_tool_names={"cronjob_manage"}, _oneshot_session=False)
     assert _cron_guidance(agent) is None
-
-
-# --- Capability tiers (tools/cronjob_consent.py) ----------------------------------------------------
-
-class _Kept(str):
-    """A batched card's answer that keeps only some jobs (``include``, 1-based)."""
-
-    def __new__(cls, value, include):
-        obj = super().__new__(cls, value)
-        obj.include = include
-        return obj
-
-
-def _asking_batch(monkeypatch, answer):
-    asked = []
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-
-    def callback(command, description, *, kind="command", jobs=None, allow_permanent=True, **_):
-        asked.append((kind, description, jobs, allow_permanent))
-        return answer
-    terminal_tool.set_approval_callback(callback)
-    return asked
-
-
-@contextlib.contextmanager
-def _user_said(text):
-    from agent.subagent_lifecycle import bind_subagent_parent
-    with bind_subagent_parent(SimpleNamespace(_turn_user_request=text)):
-        yield
 
 
 @pytest.mark.parametrize("approvals", ["off", "yolo"])
@@ -554,15 +296,6 @@ def test_a_job_that_posts_elsewhere_gets_its_own_card_a_grant_never_covers(cron_
     assert len(asked) == 1 and asked[0][3] is False  # once only: nothing to persist
     assert "Asks every time: " in asked[0][1] and "posts to slack:#eng" in asked[0][1]
     assert cron_store.load_jobs()[0]["enabled_toolsets"] is None  # unchanged: the card showed every toolset
-
-
-def _in_turn(*creates, session="sess-turn"):
-    """Dispatch *creates* inside one turn (``turn_job_proposals``): proposals wait for its one end card."""
-    from tools.cronjob_turn_proposals import turn_job_proposals
-    with turn_job_proposals(SimpleNamespace(session_id=session)) as turn:
-        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in creates]
-        turn.result = {"completed": True}
-    return results
 
 
 def test_jobs_proposed_in_one_turn_share_one_card_and_keep_only_what_the_user_kept(cron_store, monkeypatch):
@@ -623,15 +356,6 @@ def test_another_topic_in_the_same_group_is_not_this_chat():
         == "this chat"
 
 
-def test_resuming_a_job_the_user_paused_asks_first(cron_store, monkeypatch):
-    job = _existing_job(cron_store)
-    cron_store.pause_job(job["id"])
-    asked = _asking(monkeypatch, "deny")
-    result = json.loads(registry.dispatch("cronjob_manage", {"action": "resume", "job_id": job["id"]}))
-    assert result["declined"] is True and asked[0][0] == "schedule_edit" and "state: paused -> active" in asked[0][1]
-    assert cron_store.effective_job_state(cron_store.load_jobs()[0]) == "paused"
-
-
 def test_a_target_with_no_destination_here_is_still_outward(cron_store, monkeypatch):
     """``slack:#eng`` on a profile with no Slack resolves to no target; that is a post meant for
     somewhere else, never "only the user", so it keeps its own card."""
@@ -639,111 +363,6 @@ def test_a_target_with_no_destination_here_is_still_outward(cron_store, monkeypa
     monkeypatch.setattr(cronjob_consent, "_token_targets", lambda job, part: [])
     job = {"deliver": "slack:#eng", "enabled_toolsets": ["web", "no_mcp"], "origin": None}
     assert any("posts to" in reason for reason in cronjob_consent.outward_reasons(job))
-
-
-@pytest.mark.parametrize("answer, verdict", [('APPROVE "remind me at 9"', "approve"),
-                                             ('APPROVE. "Remind me  at 9"', "approve"),
-                                             ("APPROVE", "escalate"),  # no quote: nothing the code can check
-                                             ('APPROVE "remind me at 10"', "escalate"),  # not the user's words
-                                             ("ESCALATE\n\nIt also enables toolsets.", "escalate"),
-                                             ("DENY: not asked", "deny"), ("", "escalate")])
-def test_the_job_review_reads_the_first_word_only(monkeypatch, answer, verdict):
-    from agent import auxiliary_client
-    from approval import smart
-    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
-    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
-    assert smart.smart_job_review("remind me at 9", "job") == verdict
-
-
-@pytest.mark.parametrize("message", [
-    # A mention, never a request: a cadence word, a word that starts with one, or a negated ask.
-    "I fly every Thursday", "Everyone is flying to Lisbon Thursday", "everything is due Friday",
-    "I watch the news every evening", "Do not remind me tomorrow", "Don't remind me about this at 9",
-    "tell me what you think",  # a request, but for no time: not a job
-])
-def test_a_quote_that_is_no_request_for_a_job_goes_to_the_card(monkeypatch, message):
-    """The review's APPROVE quote must be the user asking Hermes, unnegated, for something at a time;
-    an APPROVE quoting anything less is ambiguous and the job gets its card (shoaibyazdani on 9d6161c8)."""
-    from agent import auxiliary_client
-    from approval import smart
-    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=f'APPROVE "{message}"'))])
-    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
-    assert smart.smart_job_review(message, "job") == "escalate"
-
-
-@pytest.mark.parametrize("message, quote", [
-    # The review quotes a fragment that reads as a request; the user's whole clause is not one.
-    ("Do not remind me tomorrow", "remind me tomorrow"),
-    ("Don\u2019t remind me tomorrow", "remind me tomorrow"),
-    ("I watch the news every evening", "watch the news every evening"),
-    ("My schedule tomorrow is packed", "schedule tomorrow"),
-    ("Don\u2019t remind me tomorrow. Remind me Friday at 9.", "remind me tomorrow"),
-])
-def test_a_quote_cut_from_a_clause_that_asks_for_nothing_goes_to_the_card(monkeypatch, message, quote):
-    """The quote only finds the user's clause; the whole clause is judged (independent review of f10783ca)."""
-    from agent import auxiliary_client
-    from approval import smart
-    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=f'APPROVE "{quote}"'))])
-    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
-    assert smart.smart_job_review(message, "job") == "escalate"
-
-
-_NEGATIONS = ("Do not", "Don't", "Don\u2019t", "DON\u2019T", "Dont", "Please don't", "Never", "No need to",
-              "I don't want you to", "You don't need to", "Stop")
-_ASKS = ("remind me tomorrow", "remind me tomorrow at 9", "ping me every evening", "let me know at 5pm",
-         "check back in an hour", "set up a daily reminder")
-_MENTIONS = ("I watch the news every evening", "My schedule tomorrow is packed", "I fly every Thursday",
-             "everything is due Friday", "She will remind me tomorrow", "My boss said he'd remind me tomorrow",
-             "I monitor the deploy daily", "I usually check back in an hour", "They notify me daily")
-
-
-def _every_fragment(message: str) -> set[str]:
-    words = message.split()
-    return {" ".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, len(words) + 1)}
-
-
-def test_no_fragment_of_a_negated_or_descriptive_message_counts_as_the_user_asking():
-    """Every contiguous fragment of every generated negated ask and of every mention fails the check."""
-    from approval.smart import _quoted_request
-    messages = [f"{neg} {ask}." for neg in _NEGATIONS for ask in _ASKS] + list(_MENTIONS)
-    passed = [(m, f) for m in messages for f in _every_fragment(m) if _quoted_request(f'APPROVE "{f}"', m)]
-    assert passed == []
-
-
-_TAKEBACKS = ("but don\u2019t actually schedule it", "but don't schedule it", ". Actually cancel that.",
-              ". Never mind.", ". Scratch that.", ". Forget it.", ". On second thought, no.", ". Wait, hold off.",
-              ", maybe.", " if you can")
-
-
-@pytest.mark.parametrize("message", [
-    "Please remind me tomorrow but don\u2019t actually schedule it",
-    "Please remind me tomorrow. Actually cancel that.",
-    *(f"Please remind me tomorrow at 9{tail}" for tail in _TAKEBACKS),
-])
-def test_a_request_taken_back_anywhere_in_the_turn_never_skips_the_card(monkeypatch, message):
-    """Review of 8c316c53: the quoted clause reads as a request, but a later clause or sentence takes it back.
-    Eligibility is the whole turn, so every quote of it (whole or the asking clause) goes to the card."""
-    from agent import auxiliary_client
-    from approval import smart
-    from approval.smart import _quoted_request
-    for quote in (message, "remind me tomorrow", "Please remind me tomorrow"):
-        assert not _quoted_request(f'APPROVE "{quote}"', message), quote
-    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='APPROVE "remind me tomorrow"'))])
-    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
-    assert smart.smart_job_review(message, "job") == "escalate"
-
-
-@pytest.mark.parametrize("message, quote", [
-    ("remind me tomorrow at 9 to call the bank", None), ("Please remind me tomorrow", None),
-    ("Hey Hermes, ping me at 5pm", None), ("Tomorrow at 9, remind me to call mom", None),
-    ("Could you remind me in 2 hours?", None), ("I want you to remind me tomorrow at 9", None),
-    ("I'm busy now but remind me tonight", None), ("明天提醒我打电话", None),
-    ("Please remind me tomorrow at 9 to call the bank", "remind me tomorrow"),
-    ("Thanks! Remind me Friday at 9.", "Friday at 9"),
-])
-def test_a_real_ask_still_counts_whole_or_quoted_in_part(message, quote):
-    from approval.smart import _quoted_request
-    assert _quoted_request(f'APPROVE "{quote or message}"', message)
 
 
 def test_a_job_proposed_in_a_local_chat_nobody_is_watching_is_declined_at_once(cron_store, monkeypatch):
@@ -867,79 +486,6 @@ def test_two_identical_kept_proposals_report_the_one_that_failed(cron_store, mon
     assert 'saved "dup"' in note and 'create refused it: "dup"' in note, note
 
 
-def test_a_jitter_delay_is_on_the_card_and_an_edit_to_it_asks(cron_store, monkeypatch):
-    """greptile P1: a daily 09:00 job with jitter_seconds=3600 read as 09:00, and a jitter-only edit saved
-    with no card."""
-    from tools.cronjob_consent import approval_when
-    shown = approval_when({"schedule": {"kind": "cron"}, "schedule_display": "0 9 * * *", "jitter_seconds": 3600})
-    assert "each run starts up to 1h late" in shown
-    for seconds, text in ((119, "1m 59s"), (61, "1m 1s"), (60, "1m"), (59, "59s"), (3601, "1h 1s"), (7200, "2h")):
-        late = approval_when({"schedule": {"kind": "cron"}, "schedule_display": "0 9 * * *", "jitter_seconds": seconds})
-        assert f"up to {text} late" in late, (seconds, late)
-    job = _existing_job(cron_store)
-    asked = _asking(monkeypatch, "deny")
-    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "jitter_seconds": 1800})
-    assert len(asked) == 1 and "start delay" in asked[0][1] and "up to 30m late" in asked[0][1], asked
-
-
-def test_a_jitter_edit_that_renders_alike_still_asks(cron_store, monkeypatch):
-    """Review of e1e6ee1f: 61 s -> 119 s both read "up to 2m", so the edit saved with no card. The exact saved
-    values are compared, and non-whole minutes show their seconds."""
-    job = cron_store.update_job(_existing_job(cron_store)["id"], {"jitter_seconds": 61})
-    asked = _asking(monkeypatch, "deny")
-    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "jitter_seconds": 119})
-    assert len(asked) == 1 and "1m 1s" in asked[0][1] and "1m 59s" in asked[0][1], asked
-    assert cron_store.get_job(job["id"])["jitter_seconds"] == 61
-
-
-def _replacing(monkeypatch, path, code, answer="once"):
-    """A card answered after the script file it showed was replaced."""
-    asked = []
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-
-    def callback(command, description, *, kind="command", **_):
-        asked.append(description)
-        path.write_text(code, encoding="utf-8")
-        return answer
-    terminal_tool.set_approval_callback(callback)
-    return asked
-
-
-def _script(code="print(1)\n"):
-    from hermes_constants import get_hermes_home
-    (get_hermes_home() / "scripts").mkdir(parents=True, exist_ok=True)
-    path = get_hermes_home() / "scripts" / "check.py"
-    path.write_text(code, encoding="utf-8")
-    return path
-
-
-@pytest.mark.parametrize("field", ["script", "monitor_script"])
-def test_a_script_replaced_while_its_edit_card_waits_is_not_saved(cron_store, monkeypatch, field):
-    """Review of e1e6ee1f: the card showed print(1), check.py became print(2), and save_edit compared two
-    re-renders of the same file, so the unseen code was saved. The content is captured when the card is drawn."""
-    job = _existing_job(cron_store)
-    asked = _replacing(monkeypatch, _script(), "print(2)\n")
-    out = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], field: "check.py"}))
-    assert "print(1)" in asked[0] and out.get("success") is False and "changed after its card" in out["error"], out
-    assert not cron_store.get_job(job["id"]).get(field)
-
-
-def test_an_unchanged_script_edit_still_saves(cron_store, monkeypatch):
-    job = _existing_job(cron_store)
-    _asking(monkeypatch, "once")
-    _script()
-    out = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "script": "check.py"}))
-    assert out.get("success") is not False and cron_store.get_job(job["id"])["script"] == "check.py", out
-
-
-def test_a_script_replaced_while_its_create_card_waits_is_not_saved(cron_store, monkeypatch):
-    """The same for a create outside a turn (its own card): the job is not saved with code nobody saw."""
-    asked = _replacing(monkeypatch, _script(), "print(2)\n")
-    out = json.loads(registry.dispatch("cronjob_manage", {**_CREATE, "script": "check.py"}))
-    assert asked and "print(1)" in asked[0], asked
-    assert out.get("success") is False and cron_store.load_jobs() == [], out
-
-
 def test_a_huge_run_count_renders_without_walking_every_run():
     from tools.cronjob_consent import approval_ends
     job = {"repeat": {"times": 10**9}, "schedule": {"kind": "interval", "minutes": 60},
@@ -960,17 +506,6 @@ def test_an_mcp_server_named_like_a_read_only_toolset_is_outward(cron_store, mon
     monkeypatch.setattr(cronjob_consent, "enabled_mcp_server_names", lambda _cfg: {"web"})
     job = {"deliver": "origin", "enabled_toolsets": ["web", "no_mcp"], "origin": None}
     assert any("MCP server web" in reason for reason in cronjob_consent.outward_reasons(job))
-
-
-def test_an_edit_adding_a_script_shows_its_code(cron_store, monkeypatch):
-    """greptile on 8c316c53: an edit adding ``script`` showed only the filename, so the code was approved unread."""
-    from hermes_constants import get_hermes_home
-    (get_hermes_home() / "scripts").mkdir(parents=True, exist_ok=True)
-    (get_hermes_home() / "scripts" / "check.py").write_text("print('rm -rf nothing, just a probe')\n", encoding="utf-8")
-    job = _existing_job(cron_store)
-    asked = _asking(monkeypatch, "deny")
-    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "script": "check.py"})
-    assert len(asked) == 1 and "rm -rf nothing, just a probe" in asked[0][1], asked
 
 
 def test_an_explicitly_empty_toolset_list_reaches_no_mcp_server(cron_store, monkeypatch):
@@ -1053,58 +588,6 @@ def test_a_batched_cards_job_rows_are_redacted_before_they_leave_the_gate(cron_s
     assert secret not in json.dumps(prompts[0]["jobs"])
 
 
-def _edit_answered_after(cron_store, monkeypatch, wait, *, ran=False):
-    """Edit a job to every 2h with the clock frozen at T0; the card is answered *wait* later."""
-    job = _existing_job(cron_store)
-    t0 = cron_store._hermes_now().replace(microsecond=0)
-    monkeypatch.setattr(cron_store, "_hermes_now", lambda: t0)
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-
-    def answer(*_a, **_k):
-        if ran:  # the scheduler finished a run while the card waited
-            cron_store.update_job(job["id"], {"last_run_at": (t0 + timedelta(minutes=5)).isoformat(),
-                                              "repeat": {"times": 3, "completed": 1}})
-        monkeypatch.setattr(cron_store, "_hermes_now", lambda: t0 + wait)
-        return "once"
-    terminal_tool.set_approval_callback(answer)
-    result = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"],
-                                                             "schedule": "every 2h"}))
-    assert result["success"] is True, result
-    return t0, cron_store._parse_aware(cron_store.get_job(job["id"])["next_run_at"])
-
-
-def test_an_allowed_edit_keeps_the_first_run_its_card_previewed(cron_store, monkeypatch):
-    """Greptile: the save recomputed, so "every 2h" moved by the minutes the card waited."""
-    t0, saved = _edit_answered_after(cron_store, monkeypatch, timedelta(minutes=7))
-    assert saved == t0 + timedelta(hours=2)
-
-
-def test_an_edit_whose_previewed_run_passed_while_waiting_recomputes(cron_store, monkeypatch):
-    t0, saved = _edit_answered_after(cron_store, monkeypatch, timedelta(hours=3))
-    assert saved == t0 + timedelta(hours=5)
-
-
-def test_an_edit_with_a_run_finished_while_waiting_recomputes(cron_store, monkeypatch):
-    t0, saved = _edit_answered_after(cron_store, monkeypatch, timedelta(minutes=7), ran=True)
-    assert saved != t0 + timedelta(hours=2) and saved > t0 + timedelta(hours=2)
-
-
-def test_an_edit_keeps_a_run_now_queued_while_its_card_waited(cron_store, monkeypatch):
-    """Greptile: "run now" while the card waits sets next_run_at to now; the preview must not undo it."""
-    job = _existing_job(cron_store)
-    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-    queued = {}
-
-    def answer(*_a, **_k):
-        queued.update(cron_store.trigger_job(job["id"]) or {})
-        return "once"
-    terminal_tool.set_approval_callback(answer)
-    result = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"],
-                                                             "prompt": "Drink a cup of tea."}))
-    assert result["success"] is True and queued.get("next_run_at")
-    assert cron_store.get_job(job["id"])["next_run_at"] == queued["next_run_at"]
-
-
 @pytest.mark.parametrize("schedule, warned", [("every 2m", True), ("in 1m", True), ("daily, 12h away", False)])
 def test_a_card_whose_first_run_comes_before_its_deadline_says_when_to_answer(cron_store, monkeypatch, schedule, warned):
     """The deadline line names the approval window, but an answer after the first run the card shows
@@ -1114,14 +597,6 @@ def test_a_card_whose_first_run_comes_before_its_deadline_says_when_to_answer(cr
         schedule = f"0 {(hermes_now() + timedelta(hours=12)).hour} * * *"
     asked = _asking(monkeypatch, "deny")
     registry.dispatch("cronjob_manage", {**_CREATE, "schedule": schedule, "repeat": None})
-    assert ("Answer before " in asked[0][1]) is warned, asked[0][1]
-
-
-@pytest.mark.parametrize("schedule, warned", [("in 1m", True), ("every 2m", False)])
-def test_an_edit_card_says_when_to_answer_only_when_a_late_answer_declines(cron_store, monkeypatch, schedule, warned):
-    job = _existing_job(cron_store)
-    asked = _asking(monkeypatch, "deny")
-    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "schedule": schedule})
     assert ("Answer before " in asked[0][1]) is warned, asked[0][1]
 
 
@@ -1164,32 +639,3 @@ def test_a_job_with_no_toolsets_says_so_on_both_lines(cron_store, monkeypatch):
     registry.dispatch("cronjob_manage", {**_CREATE, "deliver": "slack:#eng", "enabled_toolsets": []})
     card = asked[0][1]
     assert "MCP" not in card and "posts to slack:#eng" in card, card
-
-
-def test_a_tools_change_between_two_read_only_sets_still_asks(cron_store, monkeypatch):
-    """Greptile P1: both sets read "only looks things up", but adding session_search gives later runs the
-    user's past chats. The edit card compares (and lists) the exact toolsets."""
-    job = cron_store.create_job(prompt="Check the flight.", schedule="every day at 8am", name="Flight",
-                                enabled_toolsets=["web", "no_mcp"])
-    asked = _asking(monkeypatch, "deny")
-    result = json.loads(registry.dispatch("cronjob_manage", {
-        "action": "update", "job_id": job["id"], "enabled_toolsets": ["web", "session_search", "no_mcp"]}))
-    assert result["declined"] is True and len(asked) == 1
-    assert "tools: no_mcp, web -> no_mcp, session_search, web" in asked[0][1]
-
-
-@pytest.mark.parametrize("answer", ['APPROVE "I fly to Lisbon this Thursday at 7am"',
-                                    'APPROVE "my tax return is due Friday at 5pm"', "APPROVE"])
-def test_a_mention_is_not_a_request_even_when_the_review_passes_it(cron_store, monkeypatch, answer):
-    """Demo, Sonnet run 2: the review approved a tax reminder for "I fly to Lisbon this Thursday at 7am,
-    and my tax return is due Friday at 5pm." Nothing there asks for a job, so the code refuses the skip:
-    the review's quote must be the user's own words AND ask for something. The job goes to the card."""
-    from agent import auxiliary_client
-    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
-    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
-    asked = _asking(monkeypatch, "deny")
-    with _user_said("I fly to Lisbon this Thursday at 7am, and my tax return is due Friday at 5pm."):
-        result = json.loads(registry.dispatch("cronjob_manage", {
-            "action": "create", "schedule": "in 3h", "name": "Tax return: file before flight",
-            "prompt": "Remind the user to file the tax return before the flight."}))
-    assert len(asked) == 1 and result["declined"] is True and not cron_store.load_jobs()

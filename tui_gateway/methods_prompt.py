@@ -1496,8 +1496,8 @@ def _(rid, params: dict) -> dict:
         if session is None:
             return err
     def settle(gate) -> int:  # a malformed or out-of-range job selection settles nothing (5004)
-        return _approval_contract.resolve_checked(  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
-            gate, session["session_key"], params.get("choice", "deny"),
+        return gate.resolve_gateway_approval(  # it checks the selection against the card it settles
+            session["session_key"], params.get("choice", "deny"),
             resolve_all=params.get("all", False), request_id=params.get("request_id"),
             **_approval_contract.approval_answer(params))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _approval_reply(rid, "resolved", settle)

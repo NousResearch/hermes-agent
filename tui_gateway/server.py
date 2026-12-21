@@ -720,8 +720,8 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
             return
         choice = str(result.get("choice") or "deny")
         try:
-            _approval_contract.resolve_checked(_approval, session_key, choice, resolve_all=bool(result.get("all")), request_id=request_id or None,
-                            **_approval_contract.approval_answer(result))
+            _approval.resolve_gateway_approval(session_key, choice, resolve_all=bool(result.get("all")),
+                                               request_id=request_id or None, **_approval_contract.approval_answer(result))
         except ValueError as malformed:  # an unreadable job selection saves nothing, never "all of them"
             _approval.resolve_gateway_approval(session_key, "deny", request_id=request_id or None,
                                                reason=f"the app sent an unreadable answer: {malformed}")

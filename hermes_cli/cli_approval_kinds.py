@@ -12,7 +12,7 @@ A schedule card that batches several model-proposed jobs carries ``jobs``: the p
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Iterable, Mapping
 
@@ -47,7 +47,8 @@ class ApprovalCard:
     truncated_key: str
     batch_title_key: str = ""  # the title when the card lists several jobs
     # A batched card's own outcome and timeout wording ("the jobs were not created"); {} = as single.
-    batch_keys: Mapping[str, str] = MappingProxyType({})
+    # default_factory: a MappingProxyType default is unhashable, which dataclass rejects on Python 3.11.
+    batch_keys: Mapping[str, str] = field(default_factory=dict)
 
     def subject(self, command: str, description: str) -> tuple[str, str]:
         """``(body, footnote)``: the text the panel must always show, and the text it may trim."""
@@ -125,13 +126,20 @@ class BatchJob:
 
     index: int
     summary: str
+    name: str = ""
 
     @classmethod
     def parse(cls, rows: Iterable[Mapping]) -> tuple[BatchJob, ...]:
         """The backend's ``{index, name, summary}`` rows, summaries redacted like the card text."""
         from agent.redact import redact_approval_display
-        return tuple(cls(int(row["index"]), redact_approval_display(str(row.get("summary") or row.get("name") or "")))
+        return tuple(cls(int(row["index"]), redact_approval_display(str(row.get("summary") or row.get("name") or "")),
+                         redact_approval_display(str(row.get("name") or "")))
                      for row in rows)
+
+    def label(self) -> str:
+        """One short line for the checklist (the job's full text is listed after it)."""
+        text = (self.name or self.summary).split("\n", 1)[0]
+        return text if len(text) <= 60 else text[:59] + "…"
 
 
 class JobsChoice(str):
@@ -167,14 +175,16 @@ def batch_body(description: str, jobs: tuple[BatchJob, ...], kept: set[int], pag
     """The card body with each job as a checklist row: the description's own ``N. summary`` lines are
     replaced by ``[x] N. summary`` rows under its header line, and a hint says how to toggle them. Past
     ``JOBS_PAGE`` jobs the rows shown are one page, the digit is the job's place on it, and 0 pages on."""
-    listed = {f"{job.index}. {job.summary}" for job in jobs}
-    lines = [line for line in description.split("\n") if line not in listed]
+    listed = [f"{job.index}. {job.summary}" for job in jobs]
+    lines = [line for line in description.split("\n") if line not in set(listed)]
     shown = jobs_page(jobs, page)
     paged = len(shown) < len(jobs)
-    marks = [f"[{'x' if job.index in kept else ' '}] {f'{d}: ' if paged else ''}{job.index}. {job.summary}"
+    # The checklist is one short row per job, first, so every checkbox stays on screen; each job's full
+    # text follows the hint (a panel too short for it cuts there, and the whole card goes to scrollback).
+    marks = [f"[{'x' if job.index in kept else ' '}] {f'{d}: ' if paged else ''}{job.index}. {job.label()}"
              for d, job in enumerate(shown, 1)]
     hint = (t("cli.approval.jobs_toggle_hint", last=len(shown)) if kept else t("cli.approval.jobs_none_kept"))
     if paged:
         hint += f"  [{shown[0].index}–{shown[-1].index} / {len(jobs)}]  0 ⇒ " + (
             f"{nxt[0].index}–{nxt[-1].index}" if (nxt := jobs_page(jobs, page + 1)) else "")
-    return "\n".join([*lines[:1], *marks, hint, *lines[1:]])
+    return "\n".join([*lines[:1], *marks, hint, *listed, *lines[1:]])

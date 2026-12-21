@@ -110,6 +110,9 @@ def approval_ends(job: dict[str, Any]) -> str:
     return f", {times} runs, last {_local(last)}" if last else f", {times} runs"
 
 
+_PREVIEW_BYTES = 16 * 1024
+
+
 def _script_path(script: str) -> Path:
     path = Path(script).expanduser()
     return path if path.is_absolute() else get_hermes_home() / "scripts" / path
@@ -123,9 +126,10 @@ def scripts_seen(job: dict[str, Any]) -> tuple:
     for key in ("script", "monitor_script"):
         if not job.get(key):
             continue
-        try:
+        try:  # streamed: a large file is hashed in chunks, never held whole
             path = _script_path(job[key])
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            with path.open("rb") as handle:
+                digest = hashlib.file_digest(handle, "sha256").hexdigest()
         except (OSError, ValueError):
             path, digest = job[key], None
         seen.append((key, str(path), digest))
@@ -139,11 +143,14 @@ SCRIPT_CHANGED = ("A script this job runs was changed after its card was shown; 
 def _script_shown(job: dict[str, Any], key: str = "script") -> str:
     """The script a job runs, with its first lines when it can be read: a card never hides code."""
     script = job.get(key) or ""
-    try:
-        lines = _script_path(script).read_text(encoding="utf-8-sig").splitlines()
+    try:  # a bounded read: a huge monitor file costs a preview, never its whole size in memory
+        with _script_path(script).open("rb") as handle:
+            head = handle.read(_PREVIEW_BYTES + 1)
     except (OSError, ValueError):
         return f"script {script}"
-    body = "\n".join(lines[:40]) + (f"\n... ({len(lines) - 40} more lines)" if len(lines) > 40 else "")
+    lines = head[:_PREVIEW_BYTES].decode("utf-8-sig", errors="replace").splitlines()
+    more = len(lines) > 40 or len(head) > _PREVIEW_BYTES
+    body = "\n".join(lines[:40]) + ("\n... (the file continues; read it before allowing)" if more else "")
     return f"script {script}:\n{body}"
 
 
@@ -574,6 +581,10 @@ EDIT_CARD_FIELDS = (
 _EXACT_FIELDS = {"jitter_seconds": lambda j: int(j.get("jitter_seconds") or 0)}
 
 
+_FINGERPRINT_BY_PATH = {"script": lambda j: j.get("script") or "",
+                        "monitor": lambda j: (j.get("monitor_script") or "", j.get("monitor_url") or "")}
+
+
 def _edit_changed(key: str, show, job: dict[str, Any], after: dict[str, Any]) -> bool:
     exact = _EXACT_FIELDS.get(key)
     return show(job) != show(after) or (exact is not None and exact(job) != exact(after))
@@ -582,7 +593,10 @@ def _edit_changed(key: str, show, job: dict[str, Any], after: dict[str, Any]) ->
 def _edit_fingerprint(job: dict[str, Any]) -> tuple:
     """What an edit card was built from and the user can change while it waits. Run bookkeeping
     (completed count, next run) is left out: a run that finishes meanwhile is kept."""
-    return (*(show(job) for _key, _label, show in EDIT_CARD_FIELDS), *(f(job) for f in _EXACT_FIELDS.values()),
+    # Script fields by path, not by their code preview: no file is read under the jobs lock (the code
+    # itself is checked by content, ``shown_scripts``).
+    return (*(_FINGERPRINT_BY_PATH.get(key, show)(job) for key, _label, show in EDIT_CARD_FIELDS),
+            *(f(job) for f in _EXACT_FIELDS.values()),
             schedule_key(job.get("schedule")), bool(job.get("enabled", True)))
 
 

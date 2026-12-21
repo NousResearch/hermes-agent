@@ -1,0 +1,151 @@
+""""You asked for it" is checked in code against the user's own words: the review's quote only locates the
+user's text, and the whole turn decides eligibility. Anything negated, taken back, hedged or merely
+mentioned goes to the card."""
+
+
+import contextlib
+import json
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+import model_tools  # discovery registers cronjob_manage
+from tools import terminal_tool
+from tools.registry import registry
+from tests.tools.cronjob_approval_support import (
+    cron_store_env,
+    _asking,
+    _user_said,
+)
+
+
+@pytest.fixture
+def cron_store(tmp_path, monkeypatch):
+    yield from cron_store_env(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("answer, verdict", [('APPROVE "remind me at 9"', "approve"),
+                                             ('APPROVE. "Remind me  at 9"', "approve"),
+                                             ("APPROVE", "escalate"),  # no quote: nothing the code can check
+                                             ('APPROVE "remind me at 10"', "escalate"),  # not the user's words
+                                             ("ESCALATE\n\nIt also enables toolsets.", "escalate"),
+                                             ("DENY: not asked", "deny"), ("", "escalate")])
+def test_the_job_review_reads_the_first_word_only(monkeypatch, answer, verdict):
+    from agent import auxiliary_client
+    from approval import smart
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    assert smart.smart_job_review("remind me at 9", "job") == verdict
+
+
+@pytest.mark.parametrize("message", [
+    # A mention, never a request: a cadence word, a word that starts with one, or a negated ask.
+    "I fly every Thursday", "Everyone is flying to Lisbon Thursday", "everything is due Friday",
+    "I watch the news every evening", "Do not remind me tomorrow", "Don't remind me about this at 9",
+    "tell me what you think",  # a request, but for no time: not a job
+])
+def test_a_quote_that_is_no_request_for_a_job_goes_to_the_card(monkeypatch, message):
+    """The review's APPROVE quote must be the user asking Hermes, unnegated, for something at a time;
+    an APPROVE quoting anything less is ambiguous and the job gets its card (shoaibyazdani on 9d6161c8)."""
+    from agent import auxiliary_client
+    from approval import smart
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=f'APPROVE "{message}"'))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    assert smart.smart_job_review(message, "job") == "escalate"
+
+
+@pytest.mark.parametrize("message, quote", [
+    # The review quotes a fragment that reads as a request; the user's whole clause is not one.
+    ("Do not remind me tomorrow", "remind me tomorrow"),
+    ("Don\u2019t remind me tomorrow", "remind me tomorrow"),
+    ("I watch the news every evening", "watch the news every evening"),
+    ("My schedule tomorrow is packed", "schedule tomorrow"),
+    ("Don\u2019t remind me tomorrow. Remind me Friday at 9.", "remind me tomorrow"),
+])
+def test_a_quote_cut_from_a_clause_that_asks_for_nothing_goes_to_the_card(monkeypatch, message, quote):
+    """The quote only finds the user's clause; the whole clause is judged (independent review of f10783ca)."""
+    from agent import auxiliary_client
+    from approval import smart
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=f'APPROVE "{quote}"'))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    assert smart.smart_job_review(message, "job") == "escalate"
+
+
+_NEGATIONS = ("Do not", "Don't", "Don\u2019t", "DON\u2019T", "Dont", "Please don't", "Never", "No need to",
+              "I don't want you to", "You don't need to", "Stop")
+
+
+_ASKS = ("remind me tomorrow", "remind me tomorrow at 9", "ping me every evening", "let me know at 5pm",
+         "check back in an hour", "set up a daily reminder")
+
+
+_MENTIONS = ("I watch the news every evening", "My schedule tomorrow is packed", "I fly every Thursday",
+             "everything is due Friday", "She will remind me tomorrow", "My boss said he'd remind me tomorrow",
+             "I monitor the deploy daily", "I usually check back in an hour", "They notify me daily")
+
+
+def _every_fragment(message: str) -> set[str]:
+    words = message.split()
+    return {" ".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, len(words) + 1)}
+
+
+def test_no_fragment_of_a_negated_or_descriptive_message_counts_as_the_user_asking():
+    """Every contiguous fragment of every generated negated ask and of every mention fails the check."""
+    from approval.smart import _quoted_request
+    messages = [f"{neg} {ask}." for neg in _NEGATIONS for ask in _ASKS] + list(_MENTIONS)
+    passed = [(m, f) for m in messages for f in _every_fragment(m) if _quoted_request(f'APPROVE "{f}"', m)]
+    assert passed == []
+
+
+_TAKEBACKS = ("but don\u2019t actually schedule it", "but don't schedule it", ". Actually cancel that.",
+              ". Never mind.", ". Scratch that.", ". Forget it.", ". On second thought, no.", ". Wait, hold off.",
+              ", maybe.", " if you can")
+
+
+@pytest.mark.parametrize("message", [
+    "Please remind me tomorrow but don\u2019t actually schedule it",
+    "Please remind me tomorrow. Actually cancel that.",
+    *(f"Please remind me tomorrow at 9{tail}" for tail in _TAKEBACKS),
+])
+def test_a_request_taken_back_anywhere_in_the_turn_never_skips_the_card(monkeypatch, message):
+    """Review of 8c316c53: the quoted clause reads as a request, but a later clause or sentence takes it back.
+    Eligibility is the whole turn, so every quote of it (whole or the asking clause) goes to the card."""
+    from agent import auxiliary_client
+    from approval import smart
+    from approval.smart import _quoted_request
+    for quote in (message, "remind me tomorrow", "Please remind me tomorrow"):
+        assert not _quoted_request(f'APPROVE "{quote}"', message), quote
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='APPROVE "remind me tomorrow"'))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    assert smart.smart_job_review(message, "job") == "escalate"
+
+
+@pytest.mark.parametrize("message, quote", [
+    ("remind me tomorrow at 9 to call the bank", None), ("Please remind me tomorrow", None),
+    ("Hey Hermes, ping me at 5pm", None), ("Tomorrow at 9, remind me to call mom", None),
+    ("Could you remind me in 2 hours?", None), ("I want you to remind me tomorrow at 9", None),
+    ("I'm busy now but remind me tonight", None), ("明天提醒我打电话", None),
+    ("Please remind me tomorrow at 9 to call the bank", "remind me tomorrow"),
+    ("Thanks! Remind me Friday at 9.", "Friday at 9"),
+])
+def test_a_real_ask_still_counts_whole_or_quoted_in_part(message, quote):
+    from approval.smart import _quoted_request
+    assert _quoted_request(f'APPROVE "{quote or message}"', message)
+
+
+@pytest.mark.parametrize("answer", ['APPROVE "I fly to Lisbon this Thursday at 7am"',
+                                    'APPROVE "my tax return is due Friday at 5pm"', "APPROVE"])
+def test_a_mention_is_not_a_request_even_when_the_review_passes_it(cron_store, monkeypatch, answer):
+    """Demo, Sonnet run 2: the review approved a tax reminder for "I fly to Lisbon this Thursday at 7am,
+    and my tax return is due Friday at 5pm." Nothing there asks for a job, so the code refuses the skip:
+    the review's quote must be the user's own words AND ask for something. The job goes to the card."""
+    from agent import auxiliary_client
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    asked = _asking(monkeypatch, "deny")
+    with _user_said("I fly to Lisbon this Thursday at 7am, and my tax return is due Friday at 5pm."):
+        result = json.loads(registry.dispatch("cronjob_manage", {
+            "action": "create", "schedule": "in 3h", "name": "Tax return: file before flight",
+            "prompt": "Remind the user to file the tax return before the flight."}))
+    assert len(asked) == 1 and result["declined"] is True and not cron_store.load_jobs()

@@ -96,8 +96,8 @@ def test_a_malformed_job_selection_from_an_app_is_refused_not_guessed(answer):
 
 def test_an_app_answer_naming_a_job_the_card_lacks_settles_nothing(monkeypatch):
     from approval import gate
-    from tui_gateway.contracts.approval_answer import resolve_checked
     runner, entry = _job_card(monkeypatch)
+    resolve_checked = lambda g, *a, **k: g.resolve_gateway_approval(*a, **k)  # the gate owns the check
     key = runner._session_key_for_source(_event(ADMIN, "").source)
     with pytest.raises(ValueError):
         resolve_checked(gate, key, "once", request_id="r1", include=[1, 3])
@@ -121,18 +121,15 @@ def test_an_app_selection_is_checked_and_settled_on_the_same_card(monkeypatch):
     """Review of 8c316c53: the oldest card was checked, then "the oldest" was resolved again; and a
     selection with ``all`` answered every card with one card's numbers."""
     from approval import gate
-    from tui_gateway.contracts.approval_answer import resolve_checked
     runner, first = _job_card(monkeypatch)
+    resolve_checked = lambda g, *a, **k: g.resolve_gateway_approval(*a, **k)  # the gate owns the check
     _r, second = _job_card(monkeypatch, "r2", [{"index": i, "name": f"B{i}", "summary": "x"} for i in range(1, 5)])
     key = runner._session_key_for_source(_event(ADMIN, "").source)
     with pytest.raises(ValueError):
         resolve_checked(gate, key, "once", resolve_all=True, include=[1])
     assert first.result is None and second.result is None
-    real = gate.resolve_gateway_approval
-    seen = []
-    monkeypatch.setattr(gate, "resolve_gateway_approval", lambda *a, **k: seen.append(k.get("request_id")) or real(*a, **k))
-    assert resolve_checked(gate, key, "once", include=[2]) == 1  # no request id: the oldest, pinned by its id
-    assert seen == ["r1"] and first.include == [2] and second.result is None
+    assert resolve_checked(gate, key, "once", include=[2]) == 1  # no request id: the oldest, checked and settled at once
+    assert first.include == [2] and second.result is None
 
 
 @pytest.mark.parametrize("typed", ["/approve none", "/approve one", "/approve first", "/approve 1 and 2"])

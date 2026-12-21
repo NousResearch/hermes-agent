@@ -88,3 +88,21 @@ def test_the_worker_settles_a_withdrawn_card_as_nobody_answered(monkeypatch):
     controls.finish = threading.Event()
     controls._read_controls(stream)
     assert seen == [("agent:main:local:dm:x", "p1", "nobody is in this chat to answer it")]
+
+
+def test_a_selection_that_fits_no_card_keeps_the_worker_reader_alive(monkeypatch):
+    """greptile on e1e6ee1f: the gate now refuses a selection that does not fit its card (ValueError); in
+    the worker that must settle nothing and leave the control reader running, not kill it."""
+    import io
+    from approval import gate
+    from agent.managed_worker import WorkerControls, encode_frame
+
+    def refuse(*_a, **_k):
+        raise ValueError("does not fit")
+    monkeypatch.setattr(gate, "resolve_gateway_approval", refuse)
+    controls = WorkerControls.__new__(WorkerControls)
+    controls.route, controls.finish = "agent:main:local:dm:x", threading.Event()
+    stream = io.BytesIO(encode_frame({"type": "approval", "prompt_id": "p1", "value": "once", "include": [9]})
+                        + encode_frame({"type": "finish"}))
+    controls._read_controls(stream)  # returns at "finish": the bad selection did not end the reader
+    assert controls.finish.is_set()

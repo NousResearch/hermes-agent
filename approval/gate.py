@@ -174,27 +174,24 @@ def resolve_gateway_approval(session_key: str, choice: str,
     *resolve_all* resolves every pending approval (``/approve all``); otherwise the oldest
     (FIFO) or the one matching *request_id*. *reason* is the ``/deny <reason>`` free text,
     relayed to the agent in the BLOCKED message. *include* (1-based): a batched card's kept jobs.
-    Returns the number resolved.
+    Returns the number resolved. A non-deny *include* must name jobs of the ONE card answered: with
+    *resolve_all*, or a number that card does not list, it raises ``ValueError`` and settles nothing.
     """
     # Canonicalize where the answer is stored, not only in ``grant``: coalesced followers
     # (``choice == "once"`` covers only the leader) and the protected-write and elicitation
     # gates read ``entry.result`` directly, so an alias of "once" must already be "once" here.
     choice = canonical_approval_choice(choice)
-    with _lock:
+    with _lock:  # the card checked is the card settled: one critical section
         queue = _gateway_queues.get(session_key)
-        if not queue:
+        entry = _entry_for_request(session_key, request_id) if request_id else None
+        if not queue or (request_id and entry is None):
             return 0
-        if request_id:
-            entry = _entry_for_request(session_key, request_id)
-            if entry is None:
-                return 0
-            queue.remove(entry)
-            targets = [entry]
-        elif resolve_all:
-            targets = list(queue)
-            queue.clear()
-        else:
-            targets = [queue.pop(0)]
+        targets = [entry] if entry else list(queue) if resolve_all else queue[:1]
+        if include is not None and choice != "deny" and (resolve_all or any(
+                not 1 <= i <= len(targets[0].data.get("jobs") or ()) for i in include)):
+            raise ValueError(f"a job selection names jobs of the one card answered, not {sorted(include)}")
+        for target in targets:
+            queue.remove(target)
         if not queue:
             _gateway_queues.pop(session_key, None)
         # Popping the entry and committing its outcome are ONE critical section: the waiter's

@@ -1,5 +1,7 @@
 //! Shared profile resolution and agent construction.
 
+#![forbid(unsafe_code)]
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,8 +18,8 @@ use hermes_browser::{
 };
 use hermes_core::{
     AgentEvent, ApprovalMode, DEFAULT_PROFILE, HermesConfig, HermesError, HermesHome, HermesResult,
-    I18nCatalog, Role, SecretScope, SessionId, SessionMetadata, TerminalBackendKind, ThemeName,
-    TokenUsage, ToolsetsConfig, normalize_language,
+    I18nCatalog, Message, Role, SecretScope, SessionId, SessionMetadata, TerminalBackendKind,
+    ThemeName, TokenUsage, ToolsetsConfig, normalize_language,
 };
 use hermes_cron::{JobDispatchResult, JobExecutor, JobFuture};
 use hermes_ecosystem::KanbanTool;
@@ -60,20 +62,30 @@ const SYSTEM_WEB_DIST_DIR: &str = "/usr/share/hermes/web";
 /// Child name marking the non-serving fallback beneath a rejected web bundle.
 const WEB_DIST_UNAVAILABLE_SENTINEL: &str = ".hermes-web-dist-unavailable";
 
+/// Maximum messages loaded when restoring the interactive transcript.
+const MAX_TUI_HISTORY_MESSAGES: usize = 10_000;
+
+/// Maximum serialized message bytes loaded when restoring the interactive transcript.
+const MAX_TUI_HISTORY_BYTES: usize = 32 * 1024 * 1024;
+
 /// Resolve an optional directory override from a raw environment value.
 ///
-/// The value must name a real directory without symlink components: the
-/// packaged asset roots come from the environment, and following a link would
-/// let an attacker-controlled value redirect them anywhere on the filesystem.
+/// The value must name an absolute, non-root real directory without symlink
+/// components: the packaged asset roots come from the environment, and
+/// following a link would let an attacker-controlled value redirect them
+/// anywhere on the filesystem.
 fn configured_directory(value: Option<OsString>) -> Option<PathBuf> {
     value
         .filter(|raw| !raw.is_empty())
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .filter(|path| {
             let (mut current, tail) = hermes_core::paths::split_trusted_os_prefix(path);
+            let mut saw_component = false;
             for component in tail.components() {
                 match component {
                     std::path::Component::Normal(part) => {
+                        saw_component = true;
                         current.push(part);
                         let Ok(metadata) = std::fs::symlink_metadata(&current) else {
                             return false;
@@ -88,7 +100,8 @@ fn configured_directory(value: Option<OsString>) -> Option<PathBuf> {
                     | std::path::Component::ParentDir => return false,
                 }
             }
-            std::fs::symlink_metadata(current).is_ok_and(|metadata| metadata.is_dir())
+            saw_component
+                && std::fs::symlink_metadata(current).is_ok_and(|metadata| metadata.is_dir())
         })
 }
 
@@ -213,11 +226,10 @@ impl Environment {
     /// Build the interactive gateway agent alongside a dedicated non-interactive
     /// agent configured with [`DenyAllApprovalHandler`] for background cron jobs.
     ///
-    /// Both agents share the same provider, tool registry, state store, skills,
-    /// secrets, terminal, and background process registry so MCP tools and
-    /// SQLite connections are not duplicated, while keeping per-session approval
-    /// state isolated and preventing background jobs from blocking on interactive
-    /// approvals.
+    /// The agents share the provider, state store, skills, secrets, terminal,
+    /// and background process registry, but use independent tool registries,
+    /// browser sessions, dialog registries, and execution approval gates. This
+    /// keeps scheduled jobs from reaching interactive browser or approval state.
     pub(crate) async fn build_agent_with_cron(
         &self,
         cli: &Cli,
@@ -255,13 +267,14 @@ impl Environment {
         );
         let kernel_root = self.home.cache_dir().join("kernel");
         let kanban_path = self.home.root().join("kanban.json");
-        let mut registry = build_full_native_registry_with_vision(
+        let native = build_native_tooling_with_vision(
             &kernel_root,
             &kanban_path,
             self.secrets.as_ref(),
             Some(&config.toolsets),
             Some(&provider_router),
         )?;
+        let mut registry = native.registry;
         register_mcp_tools(&config, self.secrets.as_ref(), &mut registry).await;
         let tool_names = registry.names();
         let tools = Arc::new(registry);
@@ -273,7 +286,7 @@ impl Environment {
                 home: self.home.clone(),
             },
             Arc::clone(&provider),
-            Arc::clone(&tools),
+            tools,
             Arc::clone(&store),
             Arc::clone(&skills),
             Arc::clone(&self.secrets),
@@ -283,6 +296,15 @@ impl Environment {
             Vec::new(),
         )?);
         let cron_agent = if include_cron_agent {
+            let native = build_native_tooling_with_vision(
+                &kernel_root,
+                &kanban_path,
+                self.secrets.as_ref(),
+                Some(&config.toolsets),
+                Some(&provider_router),
+            )?;
+            let mut cron_registry = native.registry;
+            register_mcp_tools(&config, self.secrets.as_ref(), &mut cron_registry).await;
             Some(Arc::new(AIAgent::new(
                 AgentConfig {
                     config: config.clone(),
@@ -291,7 +313,7 @@ impl Environment {
                     home: self.home.clone(),
                 },
                 provider,
-                tools,
+                Arc::new(cron_registry),
                 Arc::clone(&store),
                 skills,
                 Arc::clone(&self.secrets),
@@ -441,6 +463,15 @@ impl Tool for NativeToolPlaceholder {
     }
 }
 
+/// Native tools and the browser state instances owned by one registry.
+#[cfg_attr(not(test), allow(dead_code))]
+struct NativeTooling {
+    registry: ToolRegistry,
+    browser_sessions: Arc<BrowserSessionManager>,
+    dialog_registry: Arc<DialogRegistry>,
+    exec_approvals: Arc<ExecApprovalGate>,
+}
+
 /// Build the full 28-tool native registry, optionally filtered by `toolsets`.
 pub(crate) fn build_full_native_registry(
     kernel_root: &Path,
@@ -448,7 +479,8 @@ pub(crate) fn build_full_native_registry(
     secrets: &SecretScope,
     toolsets: Option<&ToolsetsConfig>,
 ) -> HermesResult<ToolRegistry> {
-    build_full_native_registry_with_vision(kernel_root, kanban_path, secrets, toolsets, None)
+    build_native_tooling_with_vision(kernel_root, kanban_path, secrets, toolsets, None)
+        .map(|native| native.registry)
 }
 
 /// Every native tool registers before the single [`ToolRegistry::filtered`]
@@ -456,16 +488,18 @@ pub(crate) fn build_full_native_registry(
 /// `hermes-cli`) govern native tools in both `enabled` and `disabled` exactly
 /// like the default registry tools. Constructors that touch disk or build an
 /// auxiliary provider run only when the filter admits their tool.
-fn build_full_native_registry_with_vision(
+fn build_native_tooling_with_vision(
     kernel_root: &Path,
     kanban_path: &Path,
     secrets: &SecretScope,
     toolsets: Option<&ToolsetsConfig>,
     vision_router: Option<&ProviderRouter>,
-) -> HermesResult<ToolRegistry> {
+) -> HermesResult<NativeTooling> {
     let mut registry = build_default_registry();
 
     let browser_sessions = Arc::new(BrowserSessionManager::default());
+    let dialog_registry = Arc::new(DialogRegistry::new());
+    let exec_approvals = Arc::new(ExecApprovalGate::default());
     registry.register(Arc::new(BrowserTool::with_cdp_config(
         Arc::clone(&browser_sessions),
         BrowserUrlPolicy::default(),
@@ -473,10 +507,10 @@ fn build_full_native_registry_with_vision(
     )));
     registry.register(Arc::new(BrowserDialogTool::with_registry(
         Arc::clone(&browser_sessions),
-        Arc::new(DialogRegistry::new()),
+        Arc::clone(&dialog_registry),
     )));
-    registry.register(Arc::new(BrowserExecTool::with_tokio_runner(Arc::new(
-        ExecApprovalGate::default(),
+    registry.register(Arc::new(BrowserExecTool::with_tokio_runner(Arc::clone(
+        &exec_approvals,
     ))));
     registry.register(Arc::new(ComputerUseTool::new(
         Arc::new(LazyCdpDesktopBackend::new(resolve_cdp_config(secrets))),
@@ -520,7 +554,12 @@ fn build_full_native_registry_with_vision(
         let (provider, model) = router.build_auxiliary_provider(AuxiliaryTask::Video)?;
         registry.register(Arc::new(VideoAnalyzeTool::with_provider(provider, model)));
     }
-    Ok(registry)
+    Ok(NativeTooling {
+        registry,
+        browser_sessions,
+        dialog_registry,
+        exec_approvals,
+    })
 }
 
 fn resolve_cdp_config(secrets: &SecretScope) -> CdpConfig {
@@ -656,12 +695,12 @@ pub(crate) fn resolve_web_dist_dir(explicit: Option<&Path>) -> PathBuf {
 /// CLI override, non-empty environment override, trusted system install,
 /// executable-adjacent bundle, and only then the untrusted current directory.
 ///
-/// Every trusted or current-directory candidate must pass
-/// [`is_safe_web_dist_dir`]; an untrusted CWD bundle can never shadow an
-/// installed one. When no candidate is safe, a non-serving sentinel beneath
-/// the rejected trusted system path is returned so callers that probe
-/// `index.html` through symlinks can never treat a rejected bundle as
-/// available.
+/// Every candidate must pass [`is_safe_web_dist_dir`]. Rejected overrides emit
+/// an error without logging their paths, then resolution continues only through
+/// safe candidates. An untrusted CWD bundle can never shadow an installed one.
+/// When no candidate is safe, a non-serving sentinel beneath the rejected
+/// trusted system path is returned so callers that probe `index.html` through
+/// symlinks can never treat a rejected bundle as available.
 pub(crate) fn resolve_web_dist_dir_with(
     explicit: Option<&Path>,
     environment_bundle: Option<PathBuf>,
@@ -669,10 +708,12 @@ pub(crate) fn resolve_web_dist_dir_with(
     executable_parent: Option<&Path>,
     workspace_bundle: &Path,
 ) -> PathBuf {
-    if let Some(dir) = explicit {
+    if let Some(dir) = validated_web_dist_override(explicit, "explicit") {
         return dir.to_path_buf();
     }
-    if let Some(dir) = environment_bundle.filter(|path| !path.as_os_str().is_empty()) {
+    if let Some(dir) = environment_bundle.filter(|path| !path.as_os_str().is_empty())
+        && validated_web_dist_override(Some(dir.as_path()), "HERMES_WEB_DIST_DIR").is_some()
+    {
         return dir;
     }
     if is_safe_web_dist_dir(trusted_install) {
@@ -689,6 +730,24 @@ pub(crate) fn resolve_web_dist_dir_with(
         return workspace_bundle.to_path_buf();
     }
     trusted_install.join(WEB_DIST_UNAVAILABLE_SENTINEL)
+}
+
+/// Accept only a fully validated caller-supplied dashboard bundle.
+fn validated_web_dist_override<'a>(
+    candidate: Option<&'a Path>,
+    source: &'static str,
+) -> Option<&'a Path> {
+    match candidate {
+        Some(dir) if is_safe_web_dist_dir(dir) => Some(dir),
+        Some(_) => {
+            tracing::error!(
+                override_source = source,
+                "rejecting unsafe web dashboard override (path redacted); expected a non-root real directory without symlinks or parent components and a regular index.html"
+            );
+            None
+        }
+        None => None,
+    }
 }
 
 /// Validate that `path` is a real dashboard directory containing a real
@@ -1251,6 +1310,22 @@ pub(crate) fn ensure_session(
     Ok(session)
 }
 
+/// Load one complete interactive transcript only when both hard limits admit it.
+fn load_tui_messages_bounded(
+    store: &StateStore,
+    session_id: &SessionId,
+    message_limit: usize,
+    byte_limit: usize,
+) -> HermesResult<Vec<Message>> {
+    let page = store.load_messages_page_bounded(session_id, None, 0, message_limit, byte_limit)?;
+    if page.has_more {
+        return Err(HermesError::Validation(
+            "session transcript exceeds the interactive history limit".to_owned(),
+        ));
+    }
+    Ok(page.messages)
+}
+
 /// Project persisted messages into the TUI's initial application state.
 pub(crate) fn initial_tui_state(
     home: &HermesHome,
@@ -1274,7 +1349,12 @@ pub(crate) fn initial_tui_state(
     state.show_thinking = config.display.show_thinking;
     state.sessions = store.list_sessions(100, 0)?;
 
-    for message in store.load_messages(&session.id)? {
+    for message in load_tui_messages_bounded(
+        store,
+        &session.id,
+        MAX_TUI_HISTORY_MESSAGES,
+        MAX_TUI_HISTORY_BYTES,
+    )? {
         let entry = match message.role {
             Role::System => continue,
             Role::User => TranscriptEntry::User {
@@ -1376,6 +1456,13 @@ impl AgentJobExecutor {
     }
 }
 
+/// Generate a fresh, valid session identifier for one scheduled execution.
+fn cron_run_session_id(job_id: &str) -> HermesResult<SessionId> {
+    let session_id = SessionId(format!("cron-run-{job_id}-{}", SessionId::generate()));
+    validate_session_id(session_id.as_str())?;
+    Ok(session_id)
+}
+
 impl JobExecutor for AgentJobExecutor {
     fn execute(&self, job: CronJobRecord) -> JobFuture<'_> {
         let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
@@ -1391,7 +1478,7 @@ impl JobExecutor for AgentJobExecutor {
         let store = Arc::clone(&self.store);
         let config = self.config.clone();
         Box::pin(async move {
-            let session_id = SessionId(format!("cron-run-{}", job.id));
+            let session_id = cron_run_session_id(&job.id)?;
             let workspace_root = agent.agent_config().workspace_root.clone();
             let session = ensure_session(
                 &agent,
@@ -1641,10 +1728,13 @@ fn validate_session_id(id: &str) -> HermesResult<()> {
 mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use hermes_core::{
-        HermesConfig, HermesError, HermesHome, SecretScope, SessionId, ThemeName, ToolsetsConfig,
+        HermesConfig, HermesError, HermesHome, Message, SecretScope, SessionId, SessionMetadata,
+        ThemeName, TokenUsage, ToolsetsConfig,
     };
+    use hermes_storage::StateStore;
     use hermes_tui::AppState;
     use tempfile::tempdir;
 
@@ -1660,6 +1750,23 @@ mod tests {
             true,
             SessionId("test-session".to_owned()),
         )
+    }
+
+    fn test_session_metadata(id: &str) -> SessionMetadata {
+        let now = time::OffsetDateTime::now_utc();
+        SessionMetadata {
+            id: SessionId(id.to_owned()),
+            title: format!("Session {id}"),
+            platform: "cli".to_owned(),
+            provider: "test-provider".to_owned(),
+            model: "test-model".to_owned(),
+            cwd: "/workspace".to_owned(),
+            parent_session_id: None,
+            usage: TokenUsage::default(),
+            message_count: 0,
+            created_at: now,
+            updated_at: now,
+        }
     }
 
     fn write_test_web_dist(path: &std::path::Path) {
@@ -1995,6 +2102,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn configured_directory_rejects_component_less_and_relative_paths() {
+        for rejected in ["", ".", "./", "/", "relative-directory"] {
+            assert_eq!(
+                super::configured_directory(Some(OsString::from(rejected))),
+                None,
+                "unsafe configured directory was accepted: {rejected:?}"
+            );
+        }
+
+        let valid = tempdir().unwrap();
+        assert_eq!(
+            super::configured_directory(Some(valid.path().as_os_str().to_os_string())),
+            Some(valid.path().to_path_buf())
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlinked_bundled_skills_directory_is_rejected() {
@@ -2100,6 +2224,7 @@ mod tests {
         );
 
         let explicit_bundle = root.path().join("explicit-web");
+        write_test_web_dist(&explicit_bundle);
         assert_eq!(
             super::resolve_web_dist_dir_with(
                 Some(&explicit_bundle),
@@ -2112,6 +2237,7 @@ mod tests {
         );
 
         let environment_bundle = root.path().join("env-web");
+        write_test_web_dist(&environment_bundle);
         assert_eq!(
             super::resolve_web_dist_dir_with(
                 None,
@@ -2132,6 +2258,101 @@ mod tests {
             ),
             workspace_bundle
         );
+    }
+
+    #[test]
+    fn web_dist_overrides_reject_missing_root_and_non_regular_targets() {
+        let root = tempdir().unwrap();
+        let trusted_bundle = root.path().join("trusted-web");
+        let workspace_bundle = root.path().join("workspace-web");
+        let real_bundle = root.path().join("real-web");
+        write_test_web_dist(&trusted_bundle);
+        write_test_web_dist(&workspace_bundle);
+        write_test_web_dist(&real_bundle);
+
+        let non_regular_index = root.path().join("directory-index-web");
+        std::fs::create_dir_all(non_regular_index.join("index.html")).unwrap();
+        let not_a_directory = root.path().join("file-web");
+        std::fs::write(&not_a_directory, "not a directory").unwrap();
+        let rejected = [
+            root.path().join("missing-web"),
+            PathBuf::from("/"),
+            PathBuf::from("."),
+            non_regular_index,
+            not_a_directory,
+            real_bundle.join("..").join("real-web"),
+        ];
+
+        for unsafe_bundle in rejected {
+            assert_eq!(
+                super::resolve_web_dist_dir_with(
+                    Some(&unsafe_bundle),
+                    None,
+                    &trusted_bundle,
+                    None,
+                    &workspace_bundle,
+                ),
+                trusted_bundle,
+                "explicit override bypassed validation: {unsafe_bundle:?}"
+            );
+            assert_eq!(
+                super::resolve_web_dist_dir_with(
+                    None,
+                    Some(unsafe_bundle.clone()),
+                    &trusted_bundle,
+                    None,
+                    &workspace_bundle,
+                ),
+                trusted_bundle,
+                "environment override bypassed validation: {unsafe_bundle:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn web_dist_overrides_reject_symlinked_directories_and_index() {
+        let root = tempdir().unwrap();
+        let real_bundle = root.path().join("real-web");
+        let trusted_bundle = root.path().join("trusted-web");
+        let workspace_bundle = root.path().join("workspace-web");
+        write_test_web_dist(&real_bundle);
+        write_test_web_dist(&trusted_bundle);
+        write_test_web_dist(&workspace_bundle);
+
+        let linked_dist = root.path().join("linked-web");
+        std::os::unix::fs::symlink(&real_bundle, &linked_dist).unwrap();
+        let linked_index = root.path().join("linked-index-web");
+        std::fs::create_dir_all(&linked_index).unwrap();
+        std::os::unix::fs::symlink(
+            real_bundle.join("index.html"),
+            linked_index.join("index.html"),
+        )
+        .unwrap();
+
+        for unsafe_bundle in [linked_dist, linked_index] {
+            assert!(unsafe_bundle.join("index.html").is_file());
+            assert_eq!(
+                super::resolve_web_dist_dir_with(
+                    Some(&unsafe_bundle),
+                    None,
+                    &trusted_bundle,
+                    None,
+                    &workspace_bundle,
+                ),
+                trusted_bundle
+            );
+            assert_eq!(
+                super::resolve_web_dist_dir_with(
+                    None,
+                    Some(unsafe_bundle.clone()),
+                    &trusted_bundle,
+                    None,
+                    &workspace_bundle,
+                ),
+                trusted_bundle
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -2176,6 +2397,123 @@ mod tests {
             ),
             fallback
         );
+    }
+
+    #[test]
+    fn cron_registries_isolate_browser_dialog_and_execution_approval_state() {
+        let root = tempdir().unwrap();
+        let secrets = SecretScope::in_memory();
+        let interactive = super::build_native_tooling_with_vision(
+            &root.path().join("interactive-kernel"),
+            &root.path().join("interactive-kanban.json"),
+            &secrets,
+            Some(&ToolsetsConfig::default()),
+            None,
+        )
+        .unwrap();
+        let cron = super::build_native_tooling_with_vision(
+            &root.path().join("cron-kernel"),
+            &root.path().join("cron-kanban.json"),
+            &secrets,
+            Some(&ToolsetsConfig::default()),
+            None,
+        )
+        .unwrap();
+
+        for tooling in [&interactive, &cron] {
+            assert_eq!(Arc::strong_count(&tooling.browser_sessions), 3);
+            assert_eq!(Arc::strong_count(&tooling.dialog_registry), 3);
+            assert_eq!(Arc::strong_count(&tooling.exec_approvals), 2);
+        }
+        assert!(!Arc::ptr_eq(
+            &interactive.browser_sessions,
+            &cron.browser_sessions
+        ));
+        assert!(!Arc::ptr_eq(
+            &interactive.dialog_registry,
+            &cron.dialog_registry
+        ));
+        assert!(!Arc::ptr_eq(
+            &interactive.exec_approvals,
+            &cron.exec_approvals
+        ));
+        for name in ["browser", "browser_dialog", "browser_exec"] {
+            let interactive_tool = interactive.registry.get(name).unwrap();
+            let cron_tool = cron.registry.get(name).unwrap();
+            assert!(
+                !Arc::ptr_eq(&interactive_tool, &cron_tool),
+                "cron and interactive agents share the {name} tool"
+            );
+        }
+
+        let workspace = std::fs::canonicalize(root.path()).unwrap();
+        let request_for = |call_id: &str| {
+            hermes_browser::exec_harness::ExecApprovalRequest::new(
+                "test-session",
+                workspace.clone(),
+                "ab".repeat(32),
+                "cd".repeat(32),
+                call_id,
+            )
+        };
+        let interactive_request = request_for("interactive-call");
+        let _interactive_grant = interactive
+            .exec_approvals
+            .issue(interactive_request.clone())
+            .unwrap();
+        assert!(cron.exec_approvals.consume(&interactive_request).is_err());
+        drop(
+            interactive
+                .exec_approvals
+                .consume(&interactive_request)
+                .unwrap(),
+        );
+
+        let cron_request = request_for("cron-call");
+        let _cron_grant = cron.exec_approvals.issue(cron_request.clone()).unwrap();
+        assert!(interactive.exec_approvals.consume(&cron_request).is_err());
+        drop(cron.exec_approvals.consume(&cron_request).unwrap());
+    }
+
+    #[test]
+    fn cron_run_session_ids_are_unique_prefixed_and_validated() {
+        let first = super::cron_run_session_id("job-42").unwrap();
+        let second = super::cron_run_session_id("job-42").unwrap();
+
+        assert_ne!(first, second);
+        for session_id in [&first, &second] {
+            assert!(session_id.as_str().starts_with("cron-run-job-42-"));
+            assert!(session_id.as_str().len() <= 128);
+            assert!(super::validate_session_id(session_id.as_str()).is_ok());
+        }
+        assert!(super::cron_run_session_id(&"x".repeat(120)).is_err());
+    }
+
+    #[test]
+    fn tui_history_loading_enforces_message_and_byte_limits() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session_metadata("bounded-history");
+        store.create_session(&session).unwrap();
+        store
+            .append_message(&session.id, &Message::user("first"))
+            .unwrap();
+        store
+            .append_message(&session.id, &Message::user("second"))
+            .unwrap();
+
+        let messages = super::load_tui_messages_bounded(&store, &session.id, 10, 4096).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "first");
+        assert_eq!(messages[1].content, "second");
+        assert_eq!(super::MAX_TUI_HISTORY_BYTES, 32 * 1024 * 1024);
+
+        for (message_limit, byte_limit) in [(1, 4096), (10, 1)] {
+            let error =
+                super::load_tui_messages_bounded(&store, &session.id, message_limit, byte_limit)
+                    .unwrap_err();
+            assert!(matches!(&error, HermesError::Validation(_)), "{error}");
+            assert!(error.to_string().contains("interactive history limit"));
+        }
     }
 
     #[test]

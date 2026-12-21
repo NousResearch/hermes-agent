@@ -19,6 +19,7 @@ import {
   personReason,
   pollAwareness,
   refreshAwareness,
+  useAwarenessOwner,
   watchedDisplayName
 } from '../data/awareness'
 import type { ConnectorCardModel } from '../types'
@@ -44,13 +45,15 @@ const META = 'text-[length:var(--portal-type-meta-size)] text-(--portal-text-ter
 export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
   const { locale, t } = useI18n()
   const copy = t.awareness.panel
-  const state = awarenessFor(useStore($awareness), profile)
+  // Followed as the window moves to another machine: that machine's numbers, read at once.
+  const owner = useAwarenessOwner(profile)
+  const state = awarenessFor(useStore($awareness), owner)
 
   useEffect(() => {
-    void refreshAwareness(profile)
+    void refreshAwareness(owner)
 
-    return pollAwareness(profile)
-  }, [profile])
+    return pollAwareness(owner)
+  }, [owner])
 
   const status = state.status
 
@@ -60,7 +63,7 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
         <PageCard>
           <div className="flex items-center gap-3 p-4 text-[length:var(--portal-type-ui-size)]" role="alert">
             <span className="flex-1 text-(--portal-text-secondary)">{copy.loadFailed}</span>
-            <Button onClick={() => void refreshAwareness(profile)} size="xs" variant="outline">
+            <Button onClick={() => void refreshAwareness(owner)} size="xs" variant="outline">
               {copy.retry}
             </Button>
           </div>

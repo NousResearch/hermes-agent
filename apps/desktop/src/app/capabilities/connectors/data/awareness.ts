@@ -1,6 +1,9 @@
 import type { AwarenessAccountStatus, AwarenessPerson, AwarenessStatusResult } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 import { map } from 'nanostores'
+import { useMemo } from 'react'
 
+import { $apiRequestScope } from '@/api/client'
 import { getApiRequestConnection, type ProfileScope } from '@/hermes'
 import { normalizeProfileKey } from '@/store/profile'
 
@@ -41,6 +44,20 @@ export function awarenessKey(scope: ProfileScope): string {
   }
 
   return `${getApiRequestConnection() ?? 'local'}::${normalizeProfileKey(scope)}`
+}
+
+/**
+ * The machine and profile `scope` reaches, followed as the window moves: a bare profile is the agent on
+ * the machine the window's requests go to, so when that machine changes the page reads, re-reads and
+ * writes the new machine's state at once, and nothing machine A answered is shown under machine B.
+ */
+export function useAwarenessOwner(scope: ProfileScope): { connectionId: null | string; profile: string } {
+  const requestConnection = useStore($apiRequestScope).connectionId
+  const connectionId =
+    scope instanceof Object ? (scope.connectionId ?? '').trim() || null : requestConnection
+  const profile = (scope instanceof Object ? scope.profile : scope ?? '').trim()
+
+  return useMemo(() => ({ connectionId, profile }), [connectionId, profile])
 }
 
 export const awarenessFor = (all: Readonly<Record<string, AwarenessState>>, scope: ProfileScope): AwarenessState =>

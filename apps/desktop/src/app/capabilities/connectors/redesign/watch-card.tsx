@@ -11,10 +11,12 @@ import { relativeTime } from '@/lib/time'
 import {
   $awareness,
   awarenessFor,
+  awarenessKey,
   type AwarenessState,
   refreshAwareness,
   setWatching,
   staleAgainst,
+  useAwarenessOwner,
   watchedEntry,
   watchOnSpelling,
   type WatchTarget
@@ -27,7 +29,7 @@ import { BrokenWatchNotice } from './broken-watch-notice'
 
 /** Whether Awareness watches this app's installed local MCP server (false when none is installed). */
 export function useWatchingLocalServer(card: ConnectorCardModel, profile: ProfileScope, installed: boolean): boolean {
-  const status = awarenessFor(useStore($awareness), profile).status
+  const status = awarenessFor(useStore($awareness), useAwarenessOwner(profile)).status
   const server: WatchTarget = { kind: 'mcp', name: card.name, server: localServerName(card) }
 
   return installed && watchedEntry(status, server) !== undefined
@@ -81,12 +83,17 @@ export interface WatchCardProps {
 export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }: WatchCardProps) {
   const { t } = useI18n()
   const copy = t.awareness.watch
-  const state = awarenessFor(useStore($awareness), profile)
-  const [notice, setNotice] = useState<null | string>(null)
+  // The machine and profile this card shows, followed as the window moves to another machine.
+  const owner = useAwarenessOwner(profile)
+  const ownerKey = awarenessKey(owner)
+  const state = awarenessFor(useStore($awareness), owner)
+  // A notice belongs to the machine and profile whose write it reports: never shown under another.
+  const [notices, setNotices] = useState<{ key: string; text: null | string }>({ key: ownerKey, text: null })
+  const notice = notices.key === ownerKey ? notices.text : null
 
   useEffect(() => {
-    void refreshAwareness(profile)
-  }, [profile])
+    void refreshAwareness(owner)
+  }, [owner])
 
   const targets = watchTargets(card, accounts, state.status?.watchable_apps ?? [])
   const hosted = card.ways.hosted
@@ -114,25 +121,29 @@ export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }
   const shown = refusal ? targets.filter(target => watchedEntry(state.status, target) !== undefined) : targets
 
   const toggle = async (target: WatchTarget, on: boolean) => {
-    setNotice(null)
+    const key = ownerKey
+
+    setNotices({ key, text: null })
     const entry = watchedEntry(state.status, target)
 
     // Off stops exactly the stored grant this row shows: by label, a bare legacy "gmail" would go with
     // "gmail@conn_1" (both labelled "gmail"), withdrawing a consent the user never saw here.
     const outcome =
       on || !entry
-        ? await setWatching(profile, watchOnSpelling(target), on)
-        : await setWatching(profile, entry.key, false, { exact: true })
+        ? await setWatching(owner, watchOnSpelling(target), on)
+        : await setWatching(owner, entry.key, false, { exact: true })
 
     // The row's own status line already says Watching / Off; only a refusal or a caveat adds words.
-    setNotice(outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}`)
+    setNotices({ key, text: outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}` })
   }
 
-  const stopOld = async (key: string) => {
-    setNotice(null)
-    const outcome = await setWatching(profile, key, false, { exact: true })
+  const stopOld = async (grant: string) => {
+    const key = ownerKey
 
-    setNotice(outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}`)
+    setNotices({ key, text: null })
+    const outcome = await setWatching(owner, grant, false, { exact: true })
+
+    setNotices({ key, text: outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}` })
   }
 
   const reconnect = card.ways.hosted?.connected === true || canReconnect ? onReconnect : undefined

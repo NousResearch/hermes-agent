@@ -635,6 +635,15 @@ def _is_blank_user_turn(message: Any) -> bool:
     return all(map(_blank_part, content))
 
 
+_BOT_DELEGATION_STAMP_RE = re.compile(r"^Message from 🤖 .+? \(@[A-Za-z0-9_-]+(?:@[A-Za-z0-9_-]+)?\): ", re.DOTALL)
+
+
+def _is_bot_delegation_delivery(message: Any) -> bool:
+    """Bot-to-bot task delivery (``message_agent`` stamp, relay-qualified handle allowed), not machine noise (#161347); a restated copy's replay frame is stripped so it keeps anchoring."""
+    text = _content_text_for_contains(message.get("content")).lstrip().removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).lstrip("\n") if isinstance(message, dict) else ""
+    return isinstance(message, dict) and message.get("role") == "user" and message.get("display_kind") == "internal_notification" and bool(_BOT_DELEGATION_STAMP_RE.match(text))
+
+
 def _is_actionable_user_turn(message: Any) -> bool:
     """Return whether *message* contains user input worth anchoring."""
     if not isinstance(message, dict) or message.get("role") != "user":
@@ -643,6 +652,7 @@ def _is_actionable_user_turn(message: Any) -> bool:
     # and must not anchor the tail or seed auto-focus. Mirrors is_user_originated_turn.
     # A /steer row is typed for the renderer and the alternation repair, but it IS human input.
     display_kind = message.get("display_kind")
+    if display_kind == "internal_notification" and _is_bot_delegation_delivery(message): return not _is_blank_user_turn(message)
     if (display_kind and display_kind != STEER_DISPLAY_KIND) or _is_context_summary_message(message):
         return False
     return not _is_blank_user_turn(message)

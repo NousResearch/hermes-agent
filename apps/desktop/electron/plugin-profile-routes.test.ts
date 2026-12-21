@@ -6,9 +6,51 @@ import {
   isLocalEnumerationFailure,
   localRouteFallbackProfiles,
   type ProfileRouteConfig,
+  profileRouteConnections,
   registryGatewayWsUrl,
   undialedSshRouteSeeds
 } from './plugin-profile-routes'
+
+describe('connection-scoped route inventory', () => {
+  const sources = [
+    { id: 'local', kind: 'local' as const },
+    { id: 'remote', kind: 'ssh' as const, remoteProfile: 'backend-worker' }
+  ]
+
+  it('resolves the requested owner without enumerating a stalled sibling', async () => {
+    const enumerate = vi.fn(async (source: (typeof sources)[number]) => {
+      if (source.id === 'remote') {
+        return new Promise<never>(() => undefined)
+      }
+
+      return { connectionId: source.id, profile: 'worker' }
+    })
+
+    const agents = await Promise.all(profileRouteConnections(sources, 'local').map(enumerate))
+    const routes = buildRegistryProfileRoutes({ agents, sources, primaryConnectionId: 'local' })
+
+    expect(routes).toEqual([
+      { connectionId: 'local', mode: 'local', primary: true, profile: 'worker', targetProfile: 'worker' }
+    ])
+    expect(enumerate).toHaveBeenCalledOnce()
+  })
+
+  it('keeps an SSH backend profile mapping and refuses an unknown owner', () => {
+    const [source] = profileRouteConnections(sources, 'remote')
+
+    const routes = buildRegistryProfileRoutes({
+      agents: [{ connectionId: source.id, profile: 'worker' }],
+      sources,
+      primaryConnectionId: 'local'
+    })
+
+    expect(routes).toEqual([
+      { connectionId: 'remote', mode: 'remote', profile: 'worker', targetProfile: 'backend-worker' }
+    ])
+    expect(() => profileRouteConnections(sources, 'removed')).toThrow('Profile route connection is unavailable')
+    expect(profileRouteConnections(sources)).toBe(sources)
+  })
+})
 
 function config(overrides: Partial<ProfileRouteConfig> = {}): ProfileRouteConfig {
   return {
@@ -209,6 +251,7 @@ describe('buildRegistryProfileRoutes', () => {
         { connectionId: 'homelab', profile: 'research' }
       ],
       legacyRoutes: [{ connectionId: 'legacy-hash', mode: 'local', profile: 'research', targetProfile: 'research' }],
+      primaryConnectionId: 'homelab',
       sources: [
         { id: 'local', kind: 'local', label: 'This device' },
         {
@@ -226,7 +269,13 @@ describe('buildRegistryProfileRoutes', () => {
 
     expect(routes).toEqual([
       { connectionId: 'local', mode: 'local', profile: 'research', targetProfile: 'research' },
-      { connectionId: 'homelab', mode: 'remote', profile: 'research', targetProfile: 'remote-research' }
+      {
+        connectionId: 'homelab',
+        mode: 'remote',
+        primary: true,
+        profile: 'research',
+        targetProfile: 'remote-research'
+      }
     ])
     expect(JSON.stringify(routes)).not.toContain('private.lan')
     expect(JSON.stringify(routes)).not.toContain('id_ed25519')
@@ -238,10 +287,13 @@ describe('buildRegistryProfileRoutes', () => {
     const routes = buildRegistryProfileRoutes({
       agents: [{ connectionId: 'local', profile: 'barry' }],
       legacyRoutes: [{ connectionId: 'legacy-hash', mode: 'remote', profile: 'barry', targetProfile: 'default' }],
+      primaryConnectionId: 'local',
       sources: [{ id: 'local', kind: 'local', label: 'This device' }]
     })
 
-    expect(routes).toEqual([{ connectionId: 'local', mode: 'local', profile: 'barry', targetProfile: 'barry' }])
+    expect(routes).toEqual([
+      { connectionId: 'local', mode: 'local', primary: true, profile: 'barry', targetProfile: 'barry' }
+    ])
   })
 
   it('scopes registry-shared remote websocket URLs to the requested profile', () => {

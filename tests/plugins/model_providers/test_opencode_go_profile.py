@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import pytest
+from datetime import UTC
 
 
 @pytest.fixture
 def opencode_go_profile():
     """Resolve the registered OpenCode Go provider profile."""
-    import model_tools  # noqa: F401
+    import model_tools
     import providers
 
     profile = providers.get_provider_profile("opencode-go")
@@ -19,7 +20,7 @@ def opencode_go_profile():
 @pytest.fixture
 def opencode_zen_profile():
     """Resolve the registered OpenCode Zen provider profile."""
-    import model_tools  # noqa: F401
+    import model_tools
     import providers
 
     profile = providers.get_provider_profile("opencode-zen")
@@ -195,7 +196,7 @@ class TestOpenCodeGoGLM52Reasoning:
 
     @pytest.mark.parametrize("model", ["glm-5-2", "glm-5p2"])
     def test_alias_spellings_recognized(self, opencode_go_profile, model):
-        extra_body, top_level = opencode_go_profile.build_api_kwargs_extras(
+        _extra_body, top_level = opencode_go_profile.build_api_kwargs_extras(
             reasoning_config={"enabled": True, "effort": "max"},
             model=model,
         )
@@ -308,4 +309,27 @@ def test_opencode_go_plan_windows_reach_usage_through_profile_hook(opencode_go_p
     assert snapshot is not None and snapshot.provider == "opencode-go"
     assert [(w.label, w.used_percent) for w in snapshot.windows] == [
         ("Rolling window", 3.0), ("Weekly", 2.0), ("Monthly", 2.0)]
-    assert snapshot.windows[0].reset_at == datetime(2026, 9, 16, 21, 44, 55, 176000, tzinfo=timezone.utc)
+    assert snapshot.windows[0].reset_at == datetime(2026, 9, 16, 21, 44, 55, 176000, tzinfo=UTC)
+
+
+def test_go_usage_never_coerces_a_command_key_or_resolves_an_ambient_replacement(opencode_go_profile, monkeypatch):
+    from agent.account_usage import fetch_account_usage
+    from agent.command_token_source import CommandTokenSource
+
+    conversions = []
+
+    class EmptyKey(CommandTokenSource):
+        def __str__(self):
+            conversions.append(True)
+            return ""
+
+    key = EmptyKey("synthetic-never-run")
+    monkeypatch.setattr("agent.command_token_source._mint", lambda *a: pytest.fail("unexpected mint"))
+    monkeypatch.setattr("httpx.Client.get", lambda *a, **kw: pytest.fail("unexpected request"))
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider",
+                        lambda **kw: pytest.fail("ambient credential lookup"))
+    assert fetch_account_usage(opencode_go_profile.name, api_key=key) is None
+    assert opencode_go_profile.fetch_account_usage(api_key=key) is None
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", lambda **kw: {"api_key": key})
+    assert opencode_go_profile.fetch_account_usage() is None
+    assert not conversions

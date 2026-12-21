@@ -8,7 +8,7 @@ Prompt strings and config write order are behavior.
 from __future__ import annotations
 
 from hermes_cli.model_setup_flows_common import (
-    _ask, _ensure_dict_section, _finish_model, _pick_model_or_prompt, _say)
+    _ask, _ensure_dict_section, _finish_model, _note_setup_failure, _pick_model_or_prompt, _say)
 
 
 # AWS cross-region inference profile prefixes. A geo-prefixed profile only routes
@@ -58,7 +58,7 @@ def _model_flow_bedrock_api_key(config, region, current_model=""):
     if existing_key:
         from hermes_cli.env_loader import format_secret_source_suffix
         source_suffix = format_secret_source_suffix(existing_source or "AWS_BEARER_TOKEN_BEDROCK")
-        print(f"  Bedrock API Key: {existing_key[:12]}... ✓{source_suffix}")
+        print(f"  Bedrock API Key: configured ✓{source_suffix}")
     else:
         _say(f"  Endpoint: {mantle_base_url}", "")
         api_key = _ask("  Bedrock API Key: ", secret=True, cancel_msg="")
@@ -193,6 +193,7 @@ def _model_flow_bedrock(config, current_model=""):
         model_list = _PROVIDER_MODELS.get("bedrock", [])
         if not model_list:
             print("  No models found. Check IAM permissions for bedrock:ListFoundationModels.")
+            _note_setup_failure("no_models")
             return
         print(f"  Using {len(model_list)} curated models (live discovery unavailable)")
 

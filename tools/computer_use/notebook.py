@@ -1,0 +1,69 @@
+"""Window observation and JavaScript lifetime owned by one desktop backend."""
+from dataclasses import dataclass, field
+from typing import Any
+
+from tools.computer_use import program
+
+
+@dataclass(frozen=True)
+class Dialog:
+    """An observed direct transient, never an input destination or an implicit bind."""
+    child: dict[str, int]
+    parent: dict[str, Any]
+
+    def dismissed(self, target, windows) -> bool:
+        return (target == self.child and not lookup(windows, self.child)
+                and lookup(windows, self.parent) == self.parent)
+
+
+@dataclass
+class Notebook:
+    owner: tuple[str, int | None] | None = None
+    state: dict[str, Any] = field(default_factory=dict)
+    target: dict[str, int] | None = None
+    elements: list[dict[str, Any]] = field(default_factory=list)
+    windows: list[dict[str, Any]] = field(default_factory=list)
+    dialog: Dialog | None = None
+    _runtime: program.Runtime | None = None
+
+    @property
+    def runtime(self) -> program.Runtime:
+        if self._runtime is None:
+            self._runtime = program.Runtime()
+        return self._runtime
+
+    def reset_worker(self) -> None:
+        worker, self._runtime = self._runtime, None
+        if worker is not None:
+            worker.close()
+
+    def invalidate(self) -> None:
+        self.dialog = None
+        self.target = None
+        self.elements = []
+        self.windows = []
+
+    def close(self) -> None:
+        self.reset_worker()
+        self.invalidate()
+        self.state = {}
+        self.owner = None
+
+    def scope(self, session: str, epoch: int | None) -> None:
+        if not session or self.owner != (session, epoch):
+            self.close()
+            self.owner = (session, epoch)
+
+
+def lookup(windows, target):
+    """Compare the pair, never an application name or a free-floating window number."""
+    if not target:
+        return None
+    return next((w for w in windows if (w["pid"], w["window_id"]) == (target["pid"], target["window_id"])), None)
+
+
+def binding(backend):
+    book = backend.notebook
+    if not book.target:
+        return None
+    return lookup(book.windows, book.target) or {**book.target, "app": backend._last_app or ""}

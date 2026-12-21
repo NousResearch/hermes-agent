@@ -1,0 +1,18 @@
+name: mode-switcher
+repo: https://github.com/oH-hooh/our-hermes-agent-plugins
+sha: af5aa3984e84b60f0a8b1f25a90042f80763be17
+subdir: plugins/mode-switcher
+version: "0.2.0"
+description: "Toggle skill-backed or Markdown instruction modes per conversation with slash commands you configure (for example /concise to toggle, or /concise on|off), or with optional on/off phrases on a line of their own in a user message, which switch the mode in the same turn. Each mode has a default, `/mode-switcher` shows which are on, and instructions are added to user-turn context only when a mode changes; the system prompt is never modified. Disclosure — Reads user-configured Markdown paths, including absolute paths, through the Hermes file-read guard. Saves instruction text and per-session mode state in profile SQLite even after disabling a mode. Sends enabled instructions to the current model on changes or refresh. Storage failures can block a turn. No direct network or shell access; modes do not change permissions."
+maintainer: oH-hooh
+tier: community
+category: general
+requires_hermes: ">=0.22.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

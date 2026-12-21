@@ -2,19 +2,114 @@
 
 Pluggable-backend interface for terminal execution environments (cloud sandboxes, remote
 runners). Providers register via :meth:`PluginContext.register_terminal_environment_provider`;
-:func:`tools.terminal_tool_backends._create_environment` consults the registry for any ``TERMINAL_ENV``
-/ ``terminal.backend`` value that is not a built-in (built-ins stay in ``tools/environments/``;
+:func:`terminal_backends.backends._create_environment` consults the registry for any ``TERMINAL_ENV``
+/ ``terminal.backend`` value that is not a built-in (built-ins stay in ``terminal_backends/``;
 third-party sandbox vendors do NOT have to live in core). :meth:`create_environment` returns
-any ``BaseEnvironment`` duck type (``execute()``, ``cleanup()`` …); the factory stamps
+a ``TerminalEnvironment``; the factory stamps
 ``_hermes_backend_name`` on the result so file-path resolution can identify plugin backends.
 """
 
-from __future__ import annotations
-
 import abc
-from typing import Any, Dict, List, Optional, Tuple
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import IO, Literal, Protocol
 
 from agent.provider_base import ProviderBase
+
+
+class ProcessHandle(Protocol):
+    """A running script with cancellable, streaming output."""
+
+    def poll(self) -> int | None: ...
+    def kill(self) -> None: ...
+    def wait(self, timeout: float | None = None) -> int: ...
+
+    @property
+    def stdout(self) -> IO[str] | None: ...
+
+    @property
+    def returncode(self) -> int | None: ...
+
+
+class TerminalEnvironment(Protocol):
+    """One terminal session. Explicit working directories need not change the session cwd."""
+
+    @property
+    def cwd(self) -> str: ...
+
+    def execute(
+        self, command: str, cwd: str = "", *, timeout: int | None = None, stdin_data: str | None = None,
+        rewrite_compound_background: bool = True, bounded_capture: bool = False,
+        yield_handler: Callable[[ProcessHandle, str, str], dict[str, object]] | None = None,
+        allow_cwd_fallback: bool = False,
+    ) -> dict[str, object]: ...
+
+    def get_temp_dir(self) -> str: ...
+    def cleanup(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class HostLaunch:
+    """Launch metadata only. A prefix must preserve inherited descriptors when handoff is active."""
+
+    cwd: str
+    kind: Literal["login", "command", "service"]
+    secret_handoff: bool
+
+
+class ShellPolicy:
+    """Sandbox rules applied inside one environment, including the initial shell."""
+
+    def prepare(self, command: str, cwd: str) -> str:
+        """Transform the command body, which runs after restoring shell state."""
+        return command
+
+    def accept_cwd(self, cwd: str) -> bool:
+        """Whether an observed directory may become the next command's default."""
+        return True
+
+    def close(self) -> None:
+        """Release backend resources. Safe to repeat on finalization."""
+
+
+class HostSandbox(ShellPolicy, abc.ABC):
+    """Wrap host processes without taking ownership of the shell or its secret channel."""
+
+    @abc.abstractmethod
+    def prefix(self, launch: HostLaunch) -> tuple[str, ...]:
+        """Nonempty argv prefix. Raise if the sandbox cannot run this launch."""
+        ...
+
+    def open(self, *, cwd: str, timeout: int, scratch: str, persistent: bool = True) -> TerminalEnvironment:
+        """Use an existing scratch directory visible at the same path inside and outside the sandbox."""
+        from terminal_backends.plugin import SandboxedShell
+
+        return SandboxedShell(self, cwd, timeout, scratch, persistent)
+
+
+@dataclass(frozen=True, slots=True)
+class ShellScript:
+    """A complete Bash script with its working directory and shell state already encoded."""
+
+    script: str = field(repr=False)
+    login: bool
+    timeout: int
+    stdin: str | None = field(repr=False)
+
+
+class ScriptBackend(ShellPolicy, abc.ABC):
+    """Run Bash in a separate filesystem. No host files or descriptors cross this boundary."""
+
+    @abc.abstractmethod
+    def start(self, request: ShellScript) -> ProcessHandle:
+        """Start the script with stderr merged into text stdout."""
+        ...
+
+    def open(self, *, cwd: str, timeout: int, scratch: str, persistent: bool = True) -> TerminalEnvironment:
+        """The backend owns its target-side scratch directory and its cleanup."""
+        from terminal_backends.plugin import TransportShell
+
+        return TransportShell(self, cwd, timeout, scratch, persistent)
 
 
 class TerminalEnvironmentProvider(ProviderBase):
@@ -38,11 +133,55 @@ class TerminalEnvironmentProvider(ProviderBase):
       spawns so a model-authored command can never read them.
     * ``session_isolated_when_nonpersistent`` — non-persistent mode gives each session its own
       sandbox identity; opt in when a shared name would let two ephemeral runs destroy each other.
+    * ``default_cwd`` — where commands start when ``terminal.cwd`` is unset or unusable there: an
+      absolute in-sandbox path, or ``"~"`` for each sandbox's own home. With ``"~"``,
+      ``create_environment`` receives ``cwd="~"`` (never expanded on the host) and the environment sets
+      ``self.cwd`` to the absolute home it resolved; commands may also arrive with ``cwd="~"``.
+      ``None`` keeps the generic ``/root``.
+    * ``supports_streams`` — environments implement ``exec_prefix(*, user=None, interactive=True)``:
+      a local argv that runs its remainder (``bash -c <script>``, passed through as separate words)
+      inside the sandbox with stdin/stdout open, or ``None`` when it cannot right now. Bot Desktop,
+      ``computer_use`` and the browser then follow the terminal into this backend, as they do for
+      docker/ssh, instead of refusing.
+
+    * ``serves_hosted_scopes`` — the backend runs a hosted tenant's agent: every tool of a hosted scope
+      (terminal, code execution, background processes, file tools) runs in its environment, and a
+      hosted scope refuses any backend without it (built-ins included). See below.
+
+    ``default_cwd`` home resolution and ``exec_prefix`` need the environment object itself, so they
+    work for in-process plugins only; under ``plugins.isolation: host`` the environment reaches Hermes
+    as an opaque placeholder and Bot Desktop placement refuses a ``supports_streams`` backend.
+
+    **Hosted scopes** (``terminal_backends/hosted_scope.py``). With a hosted
+    :class:`hermes_scope.Scope` bound, the sandbox is the agent's: its identity is
+    ``SandboxIdentity(scope.tenant, scope.agent)`` and nothing else, so one agent has one sandbox
+    whatever task or session a tool call carries. :meth:`create_environment` then also receives
+    ``scope=`` (the bound scope) and ``sandbox=`` (the identity), and ``task_id`` is the identity's
+    key. The environment it returns is wrapped by core in ``ScopedEnvironment``, which refuses any call
+    made under another agent's scope (or under none) before it reaches the backend, and passes the
+    bound scope as ``scope=`` to every operation. The environment must implement the hosted operation
+    interface (``sandbox_scope.require_hosted_interface``: ``execute``, ``cleanup``, ``stop_idle`` (suspend:
+    the workspace is kept and resumes on the next call; an idle hosted sandbox is never destroyed instead)
+    and the long-lived process methods, plus ``fetch_file``/``fetch_realpath``/``get_temp_dir`` when
+    present, each accepting ``scope=``) or it is refused at creation. The streams core hands back are proxies
+    that refuse every pipe and ``poll`` operation under another agent's scope. The long-lived process
+    methods are:
+
+    * ``start_process(name, argv, *, child_env=None, scope)`` → ``ProcessStream`` with stdin and stdout
+      open as byte pipes; ``attach_process(name, *, scope)`` → the running process's stream, or
+      ``None``; ``stop_process(name, *, scope)`` → whether one was stopped. ``name`` is unique per
+      sandbox. Suspending the sandbox once such a process is idle-stopped, and network isolation
+      between sandboxes, are the backend's.
+
+    Credentials never reach a hosted sandbox as values from the secret store; no credential broker
+    exists yet, so core passes none.
     """
 
     is_remote: bool = True
     is_container: bool = True
     session_isolated_when_nonpersistent: bool = False
+    supports_streams: bool = False
+    serves_hosted_scopes: bool = False
 
     @property
     def description(self) -> str:
@@ -54,11 +193,15 @@ class TerminalEnvironmentProvider(ProviderBase):
         return self.is_container
 
     @property
-    def cache_path_base(self) -> Optional[str]:
+    def cache_path_base(self) -> str | None:
         return None
 
     @property
-    def strip_env_keys(self) -> frozenset:
+    def default_cwd(self) -> str | None:
+        return None
+
+    @property
+    def strip_env_keys(self) -> frozenset[str]:
         return frozenset()
 
     @property
@@ -70,22 +213,22 @@ class TerminalEnvironmentProvider(ProviderBase):
     def is_available(self) -> bool:
         """True when this backend can service commands. Cheap, NO network calls: runs during UI paints."""
 
-    def check_requirements(self, config: Dict[str, Any]) -> bool:
+    def check_requirements(self, config: dict[str, object]) -> bool:
         """Full requirements check with the merged terminal env config; log actionable errors before returning False."""
         return self.is_available()
 
-    def probe(self) -> Tuple[str, str]:
+    def probe(self) -> tuple[str, str]:
         """Dashboard picker health ``(status, detail)``; status ``ready``/``needs_setup``/``unavailable``. Never raise; <~2s."""
         return ("ready", "") if self.is_available() else ("needs_setup", f"{self.display_name} is not configured.")
 
-    def setup_instructions(self) -> List[str]:
+    def setup_instructions(self) -> list[str]:
         """Lines printed by ``hermes setup`` after selection (the wizard persists ``terminal.backend`` itself)."""
         return []
 
     def post_setup(self) -> None:
         """Optional interactive hook run by ``hermes setup`` after selection (prompt for tokens, install SDKs)."""
 
-    def doctor_checks(self) -> List[Tuple[bool, str, str]]:
+    def doctor_checks(self) -> list[tuple[bool, str, str]]:
         """``hermes doctor`` rows ``(ok, label, detail)``; default reflects :meth:`is_available`."""
         try:
             ok = bool(self.is_available())
@@ -95,9 +238,11 @@ class TerminalEnvironmentProvider(ProviderBase):
 
     @abc.abstractmethod
     def create_environment(
-        self, *, cwd: str, timeout: int, task_id: str = "default", image: Optional[str] = None,
-        container_config: Optional[Dict[str, Any]] = None, **kwargs: Any,
-    ):
-        """Create an execution environment (``BaseEnvironment`` duck type). MUST accept ``**kwargs`` and ignore
+        self, *, cwd: str, timeout: int, task_id: str = "default", image: str | None = None,
+        container_config: dict[str, object] | None = None, **kwargs: object,
+    ) -> TerminalEnvironment:
+        """Create a terminal session. MUST accept ``**kwargs`` and ignore
         unknown keys so the factory can evolve without breaking older plugins. ``task_id`` keys reuse/persistence;
-        ``container_config`` carries ``container_cpu/memory/disk/persistent`` when :attr:`is_container`."""
+        ``container_config`` carries ``container_cpu/memory/disk/persistent`` when :attr:`is_container`.
+        Inside a hosted scope (only for :attr:`serves_hosted_scopes`) it also receives ``scope`` and
+        ``sandbox``; the sandbox to create or resume is ``sandbox`` alone."""

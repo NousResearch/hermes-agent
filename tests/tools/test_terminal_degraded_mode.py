@@ -17,7 +17,7 @@ import subprocess
 
 import pytest
 
-from tools.environments.base import EnvironmentConnectionError
+from terminal_backends.environment import EnvironmentConnectionError
 
 @pytest.fixture
 def isolated_env(tmp_path, monkeypatch):
@@ -40,9 +40,9 @@ def isolated_env(tmp_path, monkeypatch):
 
 def _mock_ssh_unreachable(monkeypatch, stderr="ssh: connect to host unreachable.invalid port 22: Connection refused"):
     """Make every ssh subprocess in the ssh backend fail like a dead host."""
-    monkeypatch.setattr("tools.environments.ssh.shutil.which", lambda _x: "/usr/bin/ssh")
+    monkeypatch.setattr("terminal_backends.ssh.shutil.which", lambda _x: "/usr/bin/ssh")
     monkeypatch.setattr(
-        "tools.environments.ssh.subprocess.run",
+        "terminal_backends.ssh.subprocess.run",
         lambda *a, **k: subprocess.CompletedProcess([], 255, stdout="", stderr=stderr),
     )
 
@@ -57,26 +57,26 @@ class TestExceptionClassification:
     """Backends raise EnvironmentConnectionError for connection-class failures."""
 
     def test_ssh_connect_refused_raises_connection_error(self, monkeypatch):
-        from tools.environments.ssh import SSHEnvironment
+        from terminal_backends.ssh import SSHEnvironment
 
         _mock_ssh_unreachable(monkeypatch)
         with pytest.raises(EnvironmentConnectionError):
             SSHEnvironment(host="unreachable.invalid", user="nobody")
 
     def test_ssh_connect_timeout_raises_connection_error(self, monkeypatch):
-        from tools.environments.ssh import SSHEnvironment
+        from terminal_backends.ssh import SSHEnvironment
 
-        monkeypatch.setattr("tools.environments.ssh.shutil.which", lambda _x: "/usr/bin/ssh")
+        monkeypatch.setattr("terminal_backends.ssh.shutil.which", lambda _x: "/usr/bin/ssh")
 
         def _timeout(*a, **k):
             raise subprocess.TimeoutExpired(cmd="ssh", timeout=15)
 
-        monkeypatch.setattr("tools.environments.ssh.subprocess.run", _timeout)
+        monkeypatch.setattr("terminal_backends.ssh.subprocess.run", _timeout)
         with pytest.raises(EnvironmentConnectionError):
             SSHEnvironment(host="unreachable.invalid", user="nobody")
 
     def test_docker_daemon_timeout_raises_connection_error(self, monkeypatch):
-        from tools.environments import docker as docker_env
+        from terminal_backends import docker as docker_env
 
         monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
 
@@ -98,20 +98,20 @@ class TestDegradedToolResult:
         r = json.loads(isolated_env.terminal_tool("echo hi", task_id="t-degraded-ssh"))
         assert r["status"] == "degraded"
         assert r["exit_code"] == -1
-        assert "reason" in r and r["reason"]
-        assert "retry_hint" in r and r["retry_hint"]
+        assert r.get("reason")
+        assert r.get("retry_hint")
         assert "traceback" not in r
 
     def test_docker_daemon_down_returns_degraded_result(self, isolated_env, monkeypatch):
         monkeypatch.setenv("TERMINAL_ENV", "docker")
         monkeypatch.delenv("TERMINAL_DEGRADED_MODE", raising=False)
         monkeypatch.setattr(isolated_env, "_maybe_reap_docker_orphans", lambda _cc: None)
-        monkeypatch.setattr("tools.environments.docker.find_docker", lambda: None)
+        monkeypatch.setattr("terminal_backends.docker.find_docker", lambda: None)
 
         r = json.loads(isolated_env.terminal_tool("echo hi", task_id="t-degraded-docker"))
         assert r["status"] == "degraded"
-        assert "reason" in r and r["reason"]
-        assert "retry_hint" in r and r["retry_hint"]
+        assert r.get("reason")
+        assert r.get("retry_hint")
         assert "traceback" not in r
 
     def test_degraded_env_is_not_cached(self, isolated_env, monkeypatch):

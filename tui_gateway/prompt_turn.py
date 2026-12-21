@@ -10,10 +10,40 @@ post-turn follow-ups (queued prompt, goal continuation, notifications).
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
+
+from tui_gateway import user_device_sidecar
+from session_rules.automation import DEFAULT_MAX_TURNS
 
 from .method_ctx import HandlerRegistry, bind_module
+from .session_workdir import _SUBMIT_ROW_SESSION_KEY
 
 _registry = HandlerRegistry()
+
+
+def _rebuild_for_user_device(sid: str, session: dict) -> None:
+    """Execution turned On (or another computer) since the agent was built: a fresh one for the same session."""
+    # The helpers are server.py globals, bound at install (bind_module): ty cannot see them here.
+    # The new agent runs this turn's model as the old one did: a /model --once pick is not a saved
+    # override, so the rebuild alone would fall back to the pinned or configured model.
+    old = session.get("agent")
+    running = {**_snapshot_agent_model_runtime(old), "primary_runtime": None} if old else None  # ty: ignore[unresolved-reference]
+    # Turn preparation already owns this scope when the session key is bound: clear_session_vars() is not
+    # nestable, so opening and clearing another scope would empty the rest of the turn's route.
+    from gateway.session_context import get_session_env  # health: allow PLC0415 -- bind_module rebinds this body onto server.py's globals, which do not carry it
+    owned = get_session_env("HERMES_SESSION_KEY", "") == session["session_key"]
+    tokens = [] if owned else _set_session_context(  # ty: ignore[unresolved-reference]
+        session["session_key"], cwd=_session_cwd(session), ui_session_id=sid)  # ty: ignore[unresolved-reference]
+    try:
+        new = _rebuild_session_agent(  # ty: ignore[unresolved-reference]
+            sid, session, session_id=session["session_key"],
+            platform_override=_session_source(session))  # ty: ignore[unresolved-reference]
+    finally:
+        _clear_session_context(tokens)  # ty: ignore[unresolved-reference]
+    if running and new is not None and any(getattr(new, k, "") != running[k] for k in ("model", "provider", "base_url")):
+        _restore_agent_model_runtime(new, running)  # ty: ignore[unresolved-reference]
+    elif running and new is not None:
+        new.reasoning_config = running["reasoning_config"]
 
 
 def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
@@ -24,8 +54,10 @@ def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
     Mode delivery boundary.  Failed turns intentionally fail open so their
     diagnostic text is never swallowed.
     """
-    from gateway.response_filters import is_intentional_silence_response
-    return "" if successful and is_intentional_silence_response(response) else response
+    from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker
+    if not successful:
+        return response
+    return "" if is_intentional_silence_response(response) else strip_trailing_silence_marker(response)
 
 
 def _is_bot_mode_session(session: dict) -> bool:
@@ -35,7 +67,7 @@ def _is_bot_mode_session(session: dict) -> bool:
     title lands after turn 1 and ``pending_title`` is cleared once it does), then the
     live title from the session store.
     """
-    from tools.bot_mode_probe import BOT_CHAT_TITLE
+    from bots.roster_probe import BOT_CHAT_TITLE
     hint = str(getattr(session.get("agent"), "_session_title_hint", "") or "").strip()
     if hint:  # any explicit hint decides; only an empty one costs a session-store read
         return hint == BOT_CHAT_TITLE
@@ -62,16 +94,17 @@ def _is_successful_goal_turn(result: Any, status: str, raw: Any) -> bool:
     return result.get("completed") is not False or is_max_iteration_handoff(result)
 
 
-def _active_goal_manager(session: dict):
-    """The session's GoalManager when a goal is active, else None."""
+def _active_goal_manager(session: dict, *, judging: bool = False):
+    """The session's GoalManager when a goal is active (``judging``: or paused waiting on the user,
+    whose blocker this turn may clear), else None."""
     from hermes_cli.goals import GoalManager
     try:
-        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", 20) or 20)
+        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
     except Exception:
-        max_turns = 20
+        max_turns = DEFAULT_MAX_TURNS
     goal_mgr = GoalManager(
         session_id=str(session.get("session_key") or ""), default_max_turns=max_turns)
-    return goal_mgr if goal_mgr.is_active() else None
+    return goal_mgr if (goal_mgr.judges_after_turn() if judging else goal_mgr.is_active()) else None
 
 
 def _plan_goal_compression_recovery(
@@ -116,12 +149,13 @@ def _plan_goal_compression_recovery(
 def _admit_prompt_turn(
     sid: str, session: dict, text: Any, image_paths: list[str] | None,
     queued_prompt_generation: int | None, display_kind: str | None,
-    display_metadata: dict | None) -> tuple[list[str], Any] | None:
+    display_metadata: dict | None, *, report_ownership_refusal: bool = True) -> tuple[list[str], Any] | None:
     """Ownership + liveness gate every turn source must cross; ``(images, agent)`` or None.
     Synthesized turns (auto-continue, wake-ups) call ``_run_prompt_submit`` directly — the
     bypass that once let a second backend run a duplicate turn."""
+    held_lease = session.get("active_session_lease")
     # When the session already holds its lease this is a cheap dict check. See #94778.
-    if (ownership_refusal := _ensure_active_session_slot(sid, session)) is not None:
+    if not session.get("_closing") and (ownership_refusal := _ensure_active_session_slot(sid, session)) is not None:
         logger.info(
             "Refusing turn for session %s at _run_prompt_submit: %s",
             session.get("session_key") or sid,
@@ -129,7 +163,8 @@ def _admit_prompt_turn(
         with session["history_lock"]:
             session["running"] = False
             session.pop("_submit_user_row", None)  # no turn runs: the submit-time row stays as the send
-        _emit("error", sid, {"message": str(ownership_refusal)})
+        if report_ownership_refusal:
+            _emit("error", sid, {"message": str(ownership_refusal)})
         return None
     with session["history_lock"]:
         if session.get("_closing") or (
@@ -137,10 +172,18 @@ def _admit_prompt_turn(
             and int(session.get("_queued_prompt_generation", 0)) != queued_prompt_generation):
             session["running"] = False
             session.pop("_submit_user_row", None)
+            if session.get("_closing") and session.get("active_session_lease") is not held_lease:
+                # Close stops waiting for this thread after a grace and then finalizes. A lease this
+                # admission claimed after that finalize has no other code path that releases it; one
+                # the session already held stays for close's own handoff (_settle_isolated_turn_before_close).
+                _release_active_session_slot(session)
             return None
         images = list(session.get("attached_images", []) if image_paths is None else image_paths)
         if image_paths is None:
+            # Queued audio/video ride with the images; _route_turn_images splits them by kind.
+            images += session.get("attached_media") or []
             session["attached_images"] = []
+            session["attached_media"] = []
         inflight = session.get("inflight_turn")
         # A retained failed turn (see _fail_inflight_turn) is a stale leftover
         # by the time a new turn starts — replace it, never append onto it.
@@ -163,7 +206,7 @@ def _admit_prompt_turn(
         logger.info("Refusing turn for session %s: no agent attached (%s)", session.get("session_key") or sid, reason)
         _emit_terminal_turn_error(
             sid, session, reason,
-            error_surface={"layer": "runtime", "code": "agent_init_failed", "retryable": True})
+            error_surface=session.get("agent_error_surface") or {"layer": "runtime", "code": "agent_init_failed", "retryable": True})
         return None
     return images, agent
 
@@ -198,42 +241,73 @@ class _TurnScopes:
 
     approval: Any = None
     session_tokens: list = dataclasses.field(default_factory=list)
-    home: Any = None  # per-turn HERMES_HOME override for a resumed remote profile
-    secret: Any = None
-    terminal: Any = None
+    # The turn's profile state (home, secrets, terminal policy, runtime scope) as ONE bind; released
+    # whole after post-turn housekeeping, which still runs under the session's own profile.
+    profile: Any = None
 
 
-def _route_turn_images(agent, prompt: Any, images: list[str]) -> Any:
-    """Run message for a turn with attached images: "native" content parts, or "text" path
-    references the agent analyzes in-loop (never blocking submit on vision calls).
-    Decision table: agent/image_routing.py."""
+def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
+    """Run message for a turn with attached images, audio files and videos: native content parts
+    for each kind the route takes, else path notes the agent handles in-loop (never blocking submit
+    on vision calls). Decision tables: agent/image_routing.py, agent/media_input.py."""
+    from tui_gateway.session_history import _build_image_ref_message
+    from agent.media_input import split_media_paths
+    images, audio, video = split_media_paths(attachments)
+    modes = {"image": "text", "audio": "text", "video": "text"}
     try:
-        from agent.image_routing import build_native_content_parts, decide_image_input_mode
+        from agent.image_routing import decide_image_input_mode
+        from agent.media_input import decide_media_input_mode
         from hermes_cli.config import load_config as _tui_load_config
         _provider, _model = _active_image_routing_identity(agent)
-        mode = decide_image_input_mode(
-            _provider, _model, _tui_load_config(),
-            requested_provider=getattr(agent, "requested_provider", ""))
-        if getattr(agent, "api_mode", "") == "codex_app_server":
-            mode = "text"
-    except Exception as _img_exc:
-        print(f"[tui_gateway] image_routing decision failed, defaulting to text: {_img_exc}",
-              file=sys.stderr)
-        mode = "text"
-    if mode != "native":
-        return _build_image_ref_message(prompt, images)
-    try:
-        parts, skipped = build_native_content_parts(prompt, images)
-        if skipped:
-            print(
-                f"[tui_gateway] native image attachment skipped {len(skipped)} unreadable path(s)",
-                file=sys.stderr)
-        if any(p.get("type") == "image_url" for p in parts):
-            return parts
-    except Exception as _img_exc:
-        print(f"[tui_gateway] native attach failed, falling back to text: {_img_exc}",
-              file=sys.stderr)
-    return _build_image_ref_message(prompt, images)
+        cfg = _tui_load_config()
+        requested = getattr(agent, "requested_provider", "") or ""
+        api_mode = getattr(agent, "api_mode", "") or ""
+        modes["image"] = decide_image_input_mode(_provider, _model, cfg, requested_provider=requested)
+        for kind in ("audio", "video"):
+            modes[kind] = decide_media_input_mode(
+                kind, _provider, _model, cfg, requested_provider=requested, api_mode=api_mode)
+        if api_mode == "codex_app_server":
+            modes = dict.fromkeys(modes, "text")
+    except Exception as _img_exc:  # health: allow BLE001 -- routing must degrade to path notes, never drop the turn
+        print(f"[tui_gateway] image_routing decision failed, defaulting to text: {_img_exc}", file=sys.stderr)
+    native_images = images if modes["image"] == "native" else []
+    native_audio = audio if modes["audio"] == "native" else []
+    native_video = video if modes["video"] == "native" else []
+    text_audio = [a for a in audio if a not in native_audio]
+    text_video = [v for v in video if v not in native_video]
+    text_images = [i for i in images if i not in native_images]
+    if native_images or native_audio or native_video:
+        try:
+            from agent.media_input import build_native_media_parts
+            parts, skipped = build_native_media_parts(
+                _media_ref_text(prompt, text_audio, text_video) if (text_audio or text_video) else prompt,
+                native_images, audio_paths=native_audio, video_paths=native_video,
+                video_audio=modes["audio"] == "native")
+            for path, reason in skipped:
+                print(f"[tui_gateway] native attachment skipped ({reason}): {path}", file=sys.stderr)
+            if (notes := _media_ref_notes([p for p, _ in skipped if p in native_audio],
+                                          [p for p, _ in skipped if p in native_video])) and parts:
+                parts[0] = {"type": "text", "text": f"{notes}\n\n{parts[0]['text']}"}
+            if any(p.get("type") != "text" for p in parts):
+                if text_images:
+                    parts[0] = {"type": "text", "text": _build_image_ref_message(parts[0]["text"], text_images)}
+                return parts
+        except Exception as _img_exc:  # health: allow BLE001 -- a failed native attach falls back to path notes
+            print(f"[tui_gateway] native attach failed, falling back to text: {_img_exc}", file=sys.stderr)
+    text = _media_ref_text(prompt, audio, video) if (audio or video) else prompt
+    return _build_image_ref_message(text, images) if images else text
+
+
+def _media_ref_notes(audio: list[str], video: list[str]) -> str:
+    """Path notes for clips the model cannot take natively (the agent can hand them to a tool)."""
+    return "\n".join([*(f"[The user attached an audio file at: {p}]" for p in audio),
+                      *(f"[The user attached a video at: {p}]" for p in video)])
+
+
+def _media_ref_text(prompt: Any, audio: list[str], video: list[str]) -> str:
+    notes = _media_ref_notes(audio, video)
+    text = prompt if isinstance(prompt, str) else ""
+    return f"{notes}\n\n{text}" if text else f"{notes}\n\nWhat's in this attachment?"
 
 
 def _start_turn_voice() -> tuple[Any, bool]:
@@ -246,7 +320,7 @@ def _start_turn_voice() -> tuple[Any, bool]:
     if _voice_cfg_dict().get("barge_in", True):
         _arm_full_duplex_listener()
     try:
-        from tools.voice_mode import is_audio_output_active, start_thinking_sound
+        from speech.voice.mode import is_audio_output_active, start_thinking_sound
 
         def _thinking_should_play() -> bool:
             if is_audio_output_active():
@@ -332,7 +406,7 @@ def _turn_outcome(result: Any, error_surface: dict | None = None) -> tuple[Any, 
 
 
 def _goal_followup_after_turn(
-    sid: str, session: dict, result: Any, status: str, raw: Any) -> str | None:
+    sid: str, session: dict, result: Any, status: str, raw: Any, *, user_message: Any = "") -> str | None:
     """/goal continuation (mirrors gateway/run._post_turn_goal_continuation): the prompt to
     chain once ``running`` is released, or None.  Compression failures are never judge
     input: the error text is not work toward the goal, and judging it spends a turn."""
@@ -352,18 +426,23 @@ def _goal_followup_after_turn(
     if compression_exhausted or not _is_successful_goal_turn(result, status, raw):
         return goal_followup
     try:
-        if session.get("session_key") and (goal_mgr := _active_goal_manager(session)) is not None:
-            _active_deleg = 0
-            try:
-                from hermes_cli.goals import count_active_delegations, gather_background_processes as _gather_bg
-                # Only THIS session's processes (TUI turns register under session_key): subagents'
-                # pollers must not park the parent's goal. Same rule as the CLI and gateway loops.
-                _bg_procs = _gather_bg(owner_task_id=session.get("session_key") or None)
-                _active_deleg = count_active_delegations(getattr(session.get("agent"), "session_id", None))
-            except Exception:
-                _bg_procs = None
-            decision = goal_mgr.evaluate_after_turn(
-                raw, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
+        if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
+            from hermes_cli.goals import count_active_delegations
+            # The internal queue projection also travels through the isolated compute host.
+            if isinstance(user_message, tuple):
+                parts = [text for stamp, text in user_message
+                         if not goal_mgr.awaiting_user() or goal_mgr.state.accepts_reply_at(stamp)]
+                user_message = _ac_batch_text(parts)  # ty: ignore[unresolved-reference]  # server globals
+            user_message = _coerce_message_text(user_message, image_urls=False)  # ty: ignore[unresolved-reference]
+            # Live subagents hold the goal; background processes are never a goal input (CLI/gateway rule).
+            with goal_mgr.unless_replaced():
+                decision = goal_mgr.evaluate_after_turn(
+                    raw, user_initiated=bool(user_message), user_message=user_message,
+                    active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
+                if goal_mgr.superseded:
+                    decision = goal_mgr.continue_after_edit(decision) or decision
+            if goal_mgr.superseded:
+                return None
             if verdict_msg := decision.get("message") or "":
                 _emit("status.update", sid, {"kind": "goal", "text": verdict_msg})
             if decision.get("should_continue") and (
@@ -392,8 +471,8 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
     if _pending := session.get("pending_title"):
         _session_key = session.get("session_key") or sid
         try:
-            with _session_db(session) as _pdb:
-                if _pdb and _pdb.set_session_title(_session_key, _pending):
+            with _session_db(session) as _pdb, _persistence_for(_pdb) as persistence:
+                if persistence is not None and persistence.sessions.set_title(_session_key, _pending):
                     session["pending_title"] = None
         except ValueError as exc:
             # Invalid/duplicate title — non-retryable, drop it; auto-title takes over.
@@ -405,7 +484,8 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
     # everything otherwise); barge-aware.
     if st.tts_queue is None and isinstance(raw, str) and raw.strip() and _voice_tts_enabled():
         try:
-            threading.Thread(target=_speak_text_with_barge, args=(raw,), daemon=True).start()
+            from agent.memory_provider import spawn_context_thread
+            spawn_context_thread(_speak_text_with_barge, name="voice-tts-fallback", args=(raw,)).start()
         except ImportError:
             logger.warning("voice TTS skipped: hermes_cli.voice unavailable")
         except Exception as e:
@@ -415,7 +495,8 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
 def _dispatch_followup_turn(rid, sid: str, session: dict, prompt: Any, what: str, *,
                             on_done=None, on_error=None) -> None:
     """Chain one follow-up turn (caller set ``running``); on failure run ``on_error``, log,
-    release ``running``."""
+    release ``running`` while it is still the caller's claim (``_notif_release_claim``)."""
+    claim = session.get("_notif_turn_claim")
     try:
         _emit("message.start", sid)
         _run_prompt_submit(rid, sid, session, prompt)
@@ -425,8 +506,7 @@ def _dispatch_followup_turn(rid, sid: str, session: dict, prompt: Any, what: str
         if on_error is not None:
             on_error()
         _hook_failure(what, exc)
-        with session["history_lock"]:
-            session["running"] = False
+        _notif_release_claim(session, claim)
 
 
 def _run_post_turn_followups(
@@ -445,24 +525,29 @@ def _run_post_turn_followups(
         with _session_turn_admission(session) as admitted:
             if not admitted or session.get("running"):
                 return  # user already sent something — their turn wins
+            if session.get("_turn_cancel_requested"):
+                return  # the user pressed Stop; the goal resumes after their next prompt
             session["running"] = True
+            session["_notif_turn_claim"] = object()  # _dispatch_followup_turn's failure release frees only this claim
         _dispatch_followup_turn(rid, sid, session, goal_followup, "goal continuation dispatch")
     # Safety net for completion events that arrived mid-turn.  Ownership is positive-proof
     # and compression-chain aware (same fail-closed gate as the poller): session B must
     # not consume session A's event.  Unclaimable events are requeued for the poller.
     try:
-        from tools.process_registry import process_registry
-        # _finish_turn has released the worker's runtime scope. Queue ownership,
+        from terminal_backends.process_registry import process_registry
+        # _release_turn_scopes / _post_turn_housekeeping have released the worker's runtime scopes. Queue ownership,
         # notification policy and nested dispatch still belong to this session.
-        with _session_profile_runtime_scope(session):
-            drained = process_registry.drain_notifications(
-                session_key=session.get("session_key", ""),
-                owns_event=lambda e: _session_owns_notification_event(sid, session, e),
-                skip_poll_observed=False)
-            from tools.process_registry_notifications import format_process_notification
+        from agent.completion_notices.awaiting import drained_for
+        from agent.completion_notices.rendering import format_process_notification, should_surface_notification
+        key = session.get("session_key", "")
+        owns = lambda e: process_registry._owns_event(
+            e, key, lambda evt: _session_owns_notification_event(sid, session, evt), e.get("type") == "async_delegation")
+        # Every dequeued event's owner — this session's and any other session's — stays held until the foreign events
+        # are requeued and ours are routed, so the reapers never see an owner whose notice is in nobody's hands.
+        with _session_profile_runtime_scope(session), drained_for(process_registry, owns) as mine:
             deferred = []
             _notif_handle_ready(
-                sid, session, [event for event, _text in drained],
+                sid, session, [evt for evt in mine if should_surface_notification(evt)],
                 session.setdefault("_notification_emitted", set()), process_registry,
                 format_process_notification, deferred, owned=True)
             for event in deferred:
@@ -489,6 +574,9 @@ class _TurnRun:
     history_version: int = 0
     compression_count: int | None = None
     run_kwargs: Any = None
+    # The submit/accept/drain row this turn adopted (``_adopt_submit_user_row``): the durable address
+    # of the user row the turn owns, so turn end can stamp it by id rather than by its text.
+    submit_row: Any = None
     error_retained: bool = False
     error_detail: str = ""
     prompt_text: str = ""
@@ -505,31 +593,39 @@ def _adopt_out_of_band_turns(session: dict) -> None:
     this turn's own user row, which ``_persist_submit_user_row`` already wrote (#111868). When a foreign
     row is a compaction summary the other surface rewrote the transcript under us, so the in-memory history
     is stale from the root and is re-hydrated from the DB the way ``session.resume`` does. Nothing stamped
-    yet (seeded branch before its first turn) means nothing to adopt; a cold resume arrives stamped."""
+    yet (seeded branch before its first turn) means nothing to adopt; a cold resume arrives stamped — but a
+    record whose list was rebuilt from provider-format messages carries no stamp at all, so the row-id
+    boundary cannot key on anything and the store-ahead fallback takes over (#81951)."""
     with session["history_lock"]:
         history, version = list(session.get("history") or ()), int(session.get("history_version", 0))
     seen = max((rid for m in history if isinstance(m, dict) and (rid := _message_row_id(m)) is not None),
                default=None)
-    if seen is None:
-        return
     ceiling = _message_row_id(session.get("_submit_user_row") or {})
 
     def _below_ceiling(rid) -> bool:
         return isinstance(rid, int) and (ceiling is None or rid < ceiling)
+    if seen is None:
+        _adopt_store_tail_without_row_ids(session, history, version, _below_ceiling)
+        return
 
     def _foreign(rid) -> bool:
         return _below_ceiling(rid) and rid > seen
     # Keyset probe first: the common turn has nothing to adopt and must not pay a full transcript decode.
-    with _session_db(session) as db:
+    # Address the live session, not session_key: a rotation moves the tip mid-session, so the parent
+    # holds none of the foreign rows (Telegram reply, cron) this function exists to adopt and the model
+    # silently never sees them (#123545).
+    from persistence.conversation.messages import TranscriptRead
+    with _session_db(session) as db, _persistence_for(db) as persistence:
         try:
-            newer = db.get_messages(session["session_key"], after_id=seen) if db is not None else []
+            newer = persistence.messages.read_transcript(
+                _submit_row_target_key(session), TranscriptRead(after_id=seen)) if persistence is not None else ()
         except Exception:
             logger.debug("out-of-band history probe failed; turn runs on the in-memory history", exc_info=True)
             return
-    newer = [row for row in newer if _foreign(row.get("id"))]
+    newer = [row for row in newer if _foreign(row.id)]
     if not newer:
         return
-    rewritten = any(row.get("_compressed_summary") for row in newer)
+    rewritten = any(row.compressed_summary for row in newer)
     rows = _load_durable_truncation_history(session, repair_alternation=rewritten) or []
     keep = _below_ceiling if rewritten else _foreign
     tail = canonicalize_replay_history([m for m in rows if keep(_message_row_id(m))])
@@ -542,15 +638,125 @@ def _adopt_out_of_band_turns(session: dict) -> None:
         session["history_version"] = version + 1
 
 
-def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images: list[str]):
+def _adopt_store_tail_without_row_ids(session: dict, history: list, version: int, below_ceiling) -> None:
+    """Catch a live record up with the store when its in-memory messages carry NO durable ``_row_id``.
+
+    ``_adopt_out_of_band_turns`` keys off the highest ``_row_id`` in memory; a record whose list was
+    rebuilt from provider-format messages (the unstamped shape ``_resolve_truncate_row_id`` heals for
+    rewind — #82959) carries none. A writer in ANOTHER process (the messaging gateway appending to the
+    same session while the desktop's serve record holds it) was then silently dropped and the next
+    provider request truncated to the early snapshot while the UI showed the full transcript (#81951).
+
+    With no row ids there is no boundary to key on, so adoption is gated on proof instead: the durable
+    lineage (below this turn's own user row, which ``_persist_submit_user_row`` already wrote and the turn
+    appends itself) must be STRICTLY longer and its head must equal the in-memory view entry for entry.
+    A diverged view (prefix mismatch, e.g. a rewind that has not landed locally), a store that is not
+    ahead (an unflushed local tail is the fresher record) and an empty in-memory history (no head to
+    prove against) are left alone.
+
+    A compaction by another surface is the one rewrite that is NOT an append: the store then holds a
+    ``_compressed_summary`` row the in-memory view has never seen, so the view is stale from the root and
+    is re-hydrated from the DB like the stamped path does — a positional check alone would keep it because
+    the compacted store is shorter.
+    """
+    rows = [m for m in _load_durable_truncation_history(session, repair_alternation=True) or []
+            if below_ceiling(_message_row_id(m))]
+    if not history:
+        return
+    known = {m.get("content") for m in history if isinstance(m, dict) and m.get("_compressed_summary")}
+    if any(m.get("_compressed_summary") and m.get("content") not in known for m in rows):
+        tail = canonicalize_replay_history(rows)
+        with session["history_lock"]:
+            if tail and int(session.get("history_version", 0)) == version:
+                session["history"] = tail
+                session["history_version"] = version + 1
+        return
+    if len(rows) <= len(history):
+        return
+    if not all(isinstance(mem, dict) and mem.get("role") == stored.get("role")
+               and mem.get("content") == stored.get("content")
+               for mem, stored in zip(history, rows)):
+        return
+    tail = canonicalize_replay_history(rows[len(history):])
+    if not tail:
+        return
+    with session["history_lock"]:
+        if int(session.get("history_version", 0)) != version:
+            return  # a local rewrite landed meanwhile; the next turn re-derives
+        session["history"] = history + tail
+        session["history_version"] = version + 1
+
+
+def _install_has_prior_sessions(session: dict) -> bool:
+    """True when this install already has session rows beyond the current one.
+
+    Mirrors ``gateway.session.SessionStore.has_any_sessions`` (the messaging
+    first-contact gate): ``_run_prompt_submit`` persists the session's own row
+    before the turn runs (``_ensure_session_db_row``), so a fresh install on
+    its first-ever message holds exactly one row.
+    """
+    try:
+        with _session_db(session) as db, _persistence_for(db) as persistence:
+            return persistence is not None and persistence.sessions.count_at_least(2)
+    except Exception:
+        logger.debug("session count probe failed for first-contact check", exc_info=True)
+        return False
+
+
+def _stage_first_contact_onboarding_note(session: dict, agent, history_empty: bool) -> None:
+    """Stage the install's first-message onboarding note for THIS turn (#82750).
+
+    The messaging gateway appends the consent-gated profile-build directive to
+    the very first message ever (``_hmwa_first_contact_notes``); the
+    TUI/Desktop surface never did, so a fresh install's first Desktop chat
+    skipped the opt-in profile flow entirely. Stage the same note through
+    ``agent._gateway_turn_context_notes`` — consumed by
+    ``agent.turn_context`` on the user message — never the ephemeral system
+    prompt, which must stay byte-stable for the conversation (prompt-cache
+    invariant). Fires at most once per install: the directive path persists
+    ``onboarding.seen.profile_build_offered`` before the turn runs.
+    """
+    try:
+        from agent.onboarding import first_contact_turn_note
+        from hermes_cli.config import load_config as _load_onboarding_config
+        from hermes_constants import get_hermes_home
+
+        note = first_contact_turn_note(
+            _load_onboarding_config() or {},
+            get_hermes_home() / "config.yaml",
+            session_history_empty=history_empty,
+            install_has_prior_sessions=_install_has_prior_sessions(session),
+            onboarding_run_active="setup_beat" in (getattr(agent, "valid_tool_names", None) or ()),
+        )
+        if not note:
+            return
+        prior = getattr(agent, "_gateway_turn_context_notes", "") or ""
+        agent._gateway_turn_context_notes = f"{prior}\n\n{note}" if prior else note
+    except Exception:
+        logger.debug("first-contact onboarding note failed", exc_info=True)
+
+
+def _sync_agent_daybreak(agent) -> None:
+    """``agent.daybreak`` for this turn, read inside the turn's profile scope once the final agent is selected,
+    so a build that raced a flip, a model switch and a compute-host child all take the saved value. Only the
+    owner's own surfaces carry it (agent.session_source.DAYBREAK_SOURCES): OpenAI allows no third-party use."""
+    from agent.session_source import DAYBREAK_SOURCES
+    if agent is not None:
+        agent.daybreak = (getattr(agent, "platform", None) in DAYBREAK_SOURCES
+                          and (_load_cfg().get("agent") or {}).get("daybreak") is True)
+
+
+def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images: list[str],
+                        display_metadata: dict | None = None):
     """Bind scopes, sync the agent, snapshot history, build the run message; returns
-    ``(prompt, run_message, cols, streamer)`` or None when @-expansion was refused.
+    ``(prompt, run_message, persist_run_message, cols, streamer)`` or None when @-expansion was
+    refused. ``persist_run_message`` is the same message without the model-only reply framing.
     Scopes fill field by field so a failure midway still leaves every bound token for the
     finally; the profile's terminal policy is bound too (a failed install leaves a
     fail-closed refusal scope).  The config-model sync is skipped under a /model --once
     override (not pinned as model_override, the sync would clobber it); a model picked
     mid-turn is applied first so the explicit pick wins over a config change."""
-    from tools.approval_context import set_current_session_key
+    from approval.context import set_current_session_key
     scopes = st.scopes
     scopes.approval = set_current_session_key(session["session_key"])
     scopes.session_tokens = _set_session_context(session["session_key"], ui_session_id=sid)
@@ -559,9 +765,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     # built from the env frozen at activation — get_secret() fails closed then, so an unscoped default
     # member's hosted-room turn otherwise died with UnscopedSecretError, and ambient TERMINAL_* a
     # secondary context poisoned must never become the launch turn's authority.
-    bound = _profile_runtime_scope_tokens(session.get("profile_home"))
-    if bound is not None:
-        scopes.home, scopes.secret, scopes.terminal = bound.home, bound.secret, bound.terminal
+    scopes.profile = _profile_runtime_scope_tokens(session.get("profile_home"))
     # The sudo password callback is thread-local: without re-wiring here, sudo prompts
     # fall through to /dev/tty and hang the headless gateway (re-run is a no-op).
     _wire_callbacks(sid)
@@ -576,12 +780,18 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
         _sync_agent_compression_with_config(sid, session)
     _sync_agent_fallback_with_config(sid, session)  # chain added after the chat opened reaches this turn
     _sync_bot_capabilities(sid, session)  # Bot Chat: adopt Settings->Capabilities edits
+    user_device_sidecar.sync_agent(sid, session, lambda: _rebuild_for_user_device(sid, session))
     _adopt_out_of_band_turns(session)
     st.agent = agent = session["agent"]
+    _sync_agent_daybreak(agent)
     # Snapshot after the model sync: a deferred switch's history mutation belongs to this turn.
     with session["history_lock"]:
         st.history = list(session["history"])
         st.history_version = int(session.get("history_version", 0))
+    # Install-first-message onboarding (#82750): gateway parity for the TUI/Desktop
+    # surface — no-op unless this is the install's very first message ever.
+    _stage_first_contact_onboarding_note(session, agent, not st.history)
+    _stage_onboarding_turn_note(sid, agent, not st.history)
     cwd = _session_cwd(session)
     _register_session_cwd(session)
     cols = session.get("cols", 80)
@@ -610,36 +820,58 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
         st.tts_queue, st.thinking_started = _start_turn_voice()
     # Per-turn API-message notes: barge mid-speech, reactions, HUD surface (per-turn state
     # that must not touch the byte-stable system prompt).
-    from tools.tts_streaming import SPEECH_INTERRUPTED_NOTE, take_speech_interrupted
+    from speech.synthesis.streaming import SPEECH_INTERRUPTED_NOTE, take_speech_interrupted
     if take_speech_interrupted():
         run_message = _prepend_note(run_message, SPEECH_INTERRUPTED_NOTE)
     run_message = _prepend_note(run_message, _pending_reaction_notes(session))
-    return prompt, _prepend_note(run_message, _hud_surface_note(session)), cols, streamer
+    # The model-only reply framing must never reach the database: capture the message as it stood
+    # before the quote note so audio/video turns (which persist the model's own message) keep the
+    # user's words. The surface note below applies to both forms.
+    persist_run_message = run_message
+    # Framed through the reply helper directly, not the dynamically bound `_prepend_note`: `ty`
+    # cannot see the module globals this body is rebound onto, and the helper already prepends a
+    # note to either a string or a content-parts list.
+    from agent.reply_quote import REPLY_METADATA_KEY, with_reply_context
+    run_message = with_reply_context(run_message, (display_metadata or {}).get(REPLY_METADATA_KEY))
+    # auxiliary.voice_chat route + the spoken-reply note (agent/voice_turn_route.py); a live-voice
+    # delegation takes only the voice reasoning (it keeps the session's model and its own note)
+    agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
+    # A live-voice delegation is a fact of THIS turn's envelope (methods_prompt binds it); an internal turn has none.
+    from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
+    spoken = (display_metadata or {}).get(VOICE_TRANSCRIPT_METADATA_KEY)
+    agent._voice_reasoning_only_pending = isinstance(spoken, str)
+    agent._voice_live_transcript = spoken if isinstance(spoken, str) else ""
+    agent._voice_aside_pending = session.pop("voice_aside", None)
+    hud_note = _hud_surface_note(session, spoken)
+    return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),  # ty: ignore[unresolved-reference]
+            cols, streamer)
 
 
 def _invoke_agent(
     sid: str, session: dict, st: _TurnRun, prompt: Any, run_message: Any, streamer,
     images: list[str], display_kind: str | None, display_metadata: dict | None,
-    turn_author: dict | None = None, text: Any = None) -> None:
+    turn_author: dict | None = None, text: Any = None, persist_run_message: Any = None) -> None:
     """Wire the streaming callbacks and run the conversation into ``st.result``.
     ``text`` is the turn's raw submit, matched against the row staged by prompt.submit."""
     agent = st.agent
     st.compression_count = getattr(getattr(agent, "context_compressor", None), "compression_count", None)
-    # Bot Chat mirrors gateway.stream_consumer: deltas are withheld while the streamed buffer
-    # could still resolve to a silence marker ("NO"->"NO_REPLY"), so a bare marker is never
-    # shown and then retracted (the client keeps streamed text when message.complete is "").
-    hold = {"buf": "", "held": ""} if _is_bot_mode_session(session) else None
+    # Bot Chat mirrors gateway.stream_consumer: deltas are withheld while the reply could still
+    # be a bare silence marker ("NO"->"NO_REPLY") or its last line a closing one
+    # ("Paris.\n\nNO"), so a marker is never shown or spoken (the client keeps streamed text
+    # when message.complete is "").
+    from gateway.response_filters import SilenceMarkerStreamHold
+    hold = SilenceMarkerStreamHold() if _is_bot_mode_session(session) else None
 
     def _stream(delta):
         if getattr(agent, "_mute_notification_reply", False):
             return
         if hold is not None and isinstance(delta, str):
-            from gateway.response_filters import is_partial_silence_marker
-            hold["buf"] += delta
-            if is_partial_silence_marker(hold["buf"]):
-                hold["held"] += delta
+            delta = hold.feed(delta)
+            if not delta:
                 return
-            delta, hold["held"] = hold["held"] + delta, ""
+        _emit_delta(delta)
+
+    def _emit_delta(delta):
         with session["history_lock"]:
             _append_inflight_delta(session, delta)
         payload = {"text": delta}
@@ -659,11 +891,15 @@ def _invoke_agent(
         _interim_assistant_cb if _load_interim_assistant_messages() else None)
     # A synthesized turn is typed at turn START so a crash persist writes a timeline event,
     # not a raw user bubble; the post-turn stamp is the fallback for an older agent.
+    from tui_gateway.session_history import _persist_turn_message
+    # Audio/video turns persist the model's own message; frame the durable row from the pre-reply
+    # form so the quote note never leaks into the transcript.
+    persisted_run_message = run_message if persist_run_message is None else persist_run_message
     st.run_kwargs = run_kwargs = {
         "conversation_history": list(st.history),
         "stream_callback": _stream,
         "persist_user_message": (
-            _build_persist_user_message(prompt, images, run_message) if images else prompt)}
+            _persist_turn_message(prompt, images, persisted_run_message) if images else prompt)}
     try:
         run_params = inspect.signature(agent.run_conversation).parameters
     except (TypeError, ValueError):
@@ -676,7 +912,13 @@ def _invoke_agent(
         run_kwargs["persist_user_display_metadata"] = display_metadata
     if turn_author and "turn_author" in run_params:
         run_kwargs["turn_author"] = turn_author
-    _adopt_submit_user_row(session, agent, run_kwargs["persist_user_message"], text)
+    if "prelude" in run_params:
+        from agent.onboarding_session import onboarding_prelude
+        prelude = onboarding_prelude(agent, st.history)
+        if prelude is not None:
+            run_kwargs["prelude"] = prelude
+    st.submit_row = _adopt_submit_user_row(
+        session, agent, run_kwargs["persist_user_message"], text)
     # Live-rename hook: auto-titling fires inside the turn prologue.
     _title_key = session.get("session_key") or sid
     agent._on_session_title = lambda t, _src, _k=_title_key: _emit(
@@ -684,8 +926,15 @@ def _invoke_agent(
     _usage_stop, _usage_thread = _start_usage_ticker(sid, agent)
     try:
         from agent.notification_presentation import notification_turn, event_presentation_muted
-        with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid):
-            st.result = agent.run_conversation(run_message, **st.run_kwargs)
+        device_token = user_device_sidecar.bind(sid, str(session.get("session_key") or ""), session.get("transport"))
+        try:
+            with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid):
+                st.result = agent.run_conversation(run_message, **st.run_kwargs)
+                # A held last line that never became a marker is part of the reply: deliver it.
+                if hold is not None and (rest := hold.finish()) and not getattr(agent, "_mute_notification_reply", False):
+                    _emit_delta(rest)
+        finally:
+            user_device_sidecar.release(device_token)
     finally:
         # Stop AND join before anything emits: a tick surviving past message.complete would
         # roll the client's usage back to a stale snapshot (unbounded join: same worst case).
@@ -693,28 +942,80 @@ def _invoke_agent(
         _usage_thread.join()
 
 
+def _turn_owned_user_row(session: dict, st: _TurnRun, text: Any) -> tuple[str, int] | None:
+    """``(owning session id, row id)`` of the user row THIS turn owns, or None when it has none.
+
+    The row adopted at turn start is the authority: it was written by this turn's own submit / busy
+    accept / drain and recorded the session it was written under (``_write_submit_user_row``), and a
+    mid-turn rotation cannot invalidate that key. The turn's own flush (``result["messages"]``, the
+    transcript the agent just persisted) is the fallback for an agent whose row the gateway did not
+    write. NEVER a content match against the store: a second prompt with the same text can be queued
+    for its own turn, and stamping it would overwrite its quote and clear its queue marker.
+    """
+    owner = str(getattr(st.agent, "session_id", None) or session.get("session_key") or "")
+    staged = st.submit_row
+    if isinstance(staged, dict) and isinstance(staged.get("_row_id"), int):
+        # The session id recorded by the write that produced the row (a rotation may have moved ours).
+        return str(staged.get(_SUBMIT_ROW_SESSION_KEY) or owner), staged["_row_id"]
+    messages = st.result.get("messages") if isinstance(st.result, dict) else None
+    if not isinstance(messages, list):
+        return None
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("role") == "user" and message.get("content") == text:
+            row_id = message.get("_row_id") or message.get("row_id")
+            if isinstance(row_id, int) and not isinstance(row_id, bool):
+                return owner, row_id
+    return None
+
+
+def _stamp_turn_display_fields(session: dict, st: _TurnRun, text: Any, display_kind: str | None,
+                               display_metadata) -> None:
+    """Write the turn's committed presentation onto the row the turn OWNS, merging only its fields.
+
+    A merge (not a replacement) keeps what another writer added while the answer was running — an
+    emoji reaction on a quoted row survives its turn completing. The raw text fallback is kept for a
+    synthesized turn (a display_kind the agent, not the gateway, persisted): it is the only address
+    such a row has, and an ordinary quote (no display_kind) never takes it.
+    """
+    persistence = getattr(st.agent, "persistence", None)
+    if persistence is None:
+        return
+    try:
+        owned = _turn_owned_user_row(session, st, text)
+        if owned is not None:
+            owner, row_id = owned
+            # A mid-turn in-place compaction re-sequences the row: follow its clone or drop the stamp.
+            live = persistence.messages.resolve_active_row_id(owner, row_id) or row_id
+            persistence.messages.merge_message_display_metadata(
+                owner, live, display_kind=display_kind, display_metadata=display_metadata)
+            return
+        if display_kind:
+            persistence.messages.set_latest_matching_message_display_kind(
+                getattr(st.agent, "session_id", None) or session.get("session_key"),
+                role="user", content=text, display_kind=display_kind,
+                display_metadata=display_metadata)
+    except Exception:  # health: allow BLE001 -- turn-end presentation stamp is best-effort; the turn must complete
+        from tui_gateway.server import logger
+        logger.debug("failed to stamp the turn's display fields", exc_info=True)
+
+
 def _absorb_turn_result(
     sid: str, session: dict, st: _TurnRun, text: Any, display_kind: str | None, display_metadata
 ) -> str | None:
     """Stamp, restore /moa, commit history, re-sync the session key; returns the history warning."""
-    result, agent = st.result, st.agent
-    if display_kind and isinstance(text, str):
-        # Post-turn fallback stamp of a synthesized turn's display kind (DB row + result).
-        db = getattr(agent, "_session_db", None)
-        current_session_id = getattr(agent, "session_id", None) or session.get("session_key")
-        if db is not None:
-            try:
-                db.set_latest_matching_message_display_kind(
-                    current_session_id, role="user", content=text, display_kind=display_kind,
-                    display_metadata=display_metadata)
-            except Exception:
-                logger.debug("failed to stamp synthetic display kind", exc_info=True)
+    result = st.result
+    if isinstance(text, str) and (display_kind or display_metadata):
+        # Post-turn stamp of the turn's committed presentation (a synthesized turn's display kind, a
+        # quote reply's target): the row this turn owns, merged, plus the result dict the client reads.
+        _stamp_turn_display_fields(session, st, text, display_kind, display_metadata)
         if isinstance(result, dict) and isinstance(result.get("messages"), list):
             for message in reversed(result["messages"]):
                 if message.get("role") == "user" and message.get("content") == text:
-                    message["display_kind"] = display_kind
+                    if display_kind:
+                        message["display_kind"] = display_kind
                     if display_metadata:
-                        message["display_metadata"] = display_metadata
+                        message["display_metadata"] = {
+                            **(message.get("display_metadata") or {}), **display_metadata}
                     break
     if "moa_one_shot_restore" in session:
         # Undo a /moa one-shot through the switch path: resetting model_override alone
@@ -736,7 +1037,7 @@ def _absorb_turn_result(
                     _apply_model_switch(
                         sid, session, _raw, confirm_expensive_model=False,
                         pin_session_override=bool(_prev_override),
-                        persist_override=False)  # session-internal restore, never config.yaml
+                        persist_override=False, count_switch=False)  # session-internal restore, never config.yaml
                 except Exception as _moa_restore_exc:
                     logger.warning("MoA one-shot model restore failed: %s", _moa_restore_exc)
         elif _restore is None:
@@ -756,51 +1057,51 @@ def _absorb_turn_result(
     return status_note
 
 
-def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
-    """Report committed row addresses, never a text/timestamp search for a matching turn.
+def _unsaved_marks(result: dict) -> dict:
+    """A reply the store did not take (``turn_finalizer._stamp_unsaved``): the same ``unsaved`` and
+    ``warning`` the session authority's ``message.complete`` carries."""
+    if not isinstance(result.get("unsaved"), str):
+        return {}
+    return {"unsaved": result["unsaved"], "warning": result.get("warning")}
 
-    The agent's persistence cursor is re-anchored during compaction. A partial receipt can
-    address its surviving rows, but cannot retire a client's entire streamed turn. Full coverage
-    additionally requires the unchanged pre-turn prefix and no redirected user boundary.
-    """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+
+def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
+    """Committed row addresses of this turn (``agent.persisted_turn_receipt``); the pre-turn
+    prefix is unchanged when every history row kept its committed row id."""
+    from agent.persisted_turn_receipt import committed_row_id, persisted_turn_receipt
 
     messages = st.result.get("messages")
-    start = getattr(st.agent, "_persist_user_message_idx", None)
-    if (not isinstance(messages, list) or type(start) is not int or not 0 <= start < len(messages)
-            or messages[start].get("role") != "user"):
-        return None
+    if not isinstance(messages, list):
+        return None  # no turn suffix to address (failed/preflight turns never staged history)
+    return persisted_turn_receipt(
+        messages, getattr(st.agent, "_persist_user_message_idx", None), st.history,
+        raw, status,
+        compression_unchanged=type(st.compression_count) is int and st.compression_count == getattr(
+            getattr(st.agent, "context_compressor", None), "compression_count", None),
+        prefix_row_matches=lambda before, after: (
+            committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)))
 
-    def committed_id(message):
-        row_id = message.get("_row_id")
-        return row_id if message.get(_DB_PERSISTED_MARKER) and type(row_id) is int and row_id > 0 else None
 
-    tail = messages[start:]
-    anchor_id = committed_id(tail[0])
-    if any(before is tail[0] or (anchor_id is not None and anchor_id == committed_id(before))
-           for before in st.history):
-        return None  # preflight returned the old transcript, not a new turn
-    row_ids = [rid for message in tail if (rid := committed_id(message)) is not None]
-    if not row_ids:
-        return None
-    receipt = {"row_ids": row_ids, "complete": False}
-    if (user_row_id := committed_id(tail[0])) is not None:
-        receipt["user_row_id"] = user_row_id
-    last = tail[-1]
-    # Equality only verifies the structurally selected final row's body: it never selects an identity.
-    if (status == "complete" and last.get("role") == "assistant" and not last.get("tool_calls")
-            and last.get("content") == raw and (final_id := committed_id(last)) is not None):
-        receipt["final_assistant_row_id"] = final_id
-    prefix_unchanged = start == len(st.history) and all(
-        committed_id(before) is not None and committed_id(before) == committed_id(after)
-        for before, after in zip(st.history, messages[:start]))
-    receipt["complete"] = bool(
-        prefix_unchanged and type(st.compression_count) is int
-        and st.compression_count == getattr(getattr(st.agent, "context_compressor", None), "compression_count", None)
-        and len(row_ids) == len(tail)
-        and sum(message.get("role") == "user" for message in tail) == 1
-        and "final_assistant_row_id" in receipt)
-    return receipt
+def _retain_refused_turn(agent, result: dict) -> None:
+    """Take the refused turn out of the agent's durable model transcript, keeping it for display."""
+    from agent.agent_init_session import agent_interface
+    from agent.turn_failure_copy import CONTENT_REFUSED_NOTICE
+    store, sid = agent_interface(agent), getattr(agent, "session_id", None)
+    if store is None or not sid:
+        return
+    try:
+        store.messages.retain_refused_turn_for_display(
+            sid, notice=CONTENT_REFUSED_NOTICE, boundary_row_id=result.get("refused_turn_boundary_row_id"))
+    except Exception:  # best-effort: a refusal must never crash turn teardown
+        logger.warning("content-policy refusal: could not retain the refused turn for %s", sid, exc_info=True)
+
+
+def _pause_mark(session: dict, status: str) -> dict:
+    """``{"paused": True}`` for an interrupted turn its interrupter continues itself (``session.interrupt``
+    ``resume``: ``methods_session_interrupt._note_turn_pause``). Consumes the turn's mark either way."""
+    turn = session.get("inflight_turn")
+    pause = turn.pop("_pause", None) if isinstance(turn, dict) else None
+    return {"paused": True} if status == "interrupted" and pause is True else {}
 
 
 def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None, cols: int):
@@ -819,17 +1120,35 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
         except Exception:
             _error_surface = None
     raw, status, last_reasoning = _turn_outcome(result, _error_surface)
+    # Safety refusal, standalone tui_gateway owner: the agent flushed the refused turn to its durable
+    # transcript at turn start, but result["messages"] is already the clean pre-refusal history. This
+    # path owns the session's SessionDB directly and never reaches the gateway's owner cleanup, so drop
+    # the refused turn durably HERE too — else a /resume or reopen re-sends the blocked content and the
+    # deterministic filter re-locks the chat (#149708 review). Best-effort; the live refusal notice was
+    # already delivered.
+    if result.get("failure_reason") == "content_policy_blocked":
+        _retain_refused_turn(agent, result)
+    # The receipt verifies the stored row's body, which keeps the model's text as written;
+    # only the delivered copy drops a silence marker.
+    receipt = _persisted_turn_receipt(st, raw, status)
     if _is_bot_mode_session(session):
         raw = _bot_mode_delivery_text(raw, successful=status == "complete")
-    payload = {"text": raw, "usage": _get_usage(agent), "status": status}
-    if receipt := _persisted_turn_receipt(st, raw, status):
+    payload = {"text": raw, "usage": _get_usage(agent), "status": status, **_pause_mark(session, status)}
+    if receipt:
         payload["persisted_turn"] = receipt
     if last_reasoning:
         payload["reasoning"] = last_reasoning
     if status_note:
         payload["warning"] = status_note
-    if result.get("response_previewed"):
+    payload.update(_unsaved_marks(result))
+    # A runtime that delivers its final message as an interim (the Codex app-server bridge routes every
+    # completed agentMessage there) never sets response_previewed; the client would render it twice (#125951).
+    was_delivered = getattr(agent, "_interim_text_was_delivered", None)
+    if result.get("response_previewed") or (callable(was_delivered) and was_delivered(raw) is True):
         payload["response_previewed"] = True
+    # Only the agent's reuse site sets this; never inferred from equal text (a model may say the same words twice).
+    if raw and result.get("response_reused"):
+        payload["response_reused"] = True
     # transform_llm_output may rewrite the final after streaming: the renderer must treat
     # this payload as the authoritative replacement even without a prefix relationship.
     if result.get("response_transformed"):
@@ -881,6 +1200,8 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
 def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseException) -> None:
     """Except-path of the turn: crash log, history restore, terminal error frame."""
     import traceback
+
+    from storage_user_copy import error_type_name
     with contextlib.suppress(Exception):
         os.makedirs(os.path.dirname(_CRASH_LOG), exist_ok=True)
         with open(_CRASH_LOG, "a", encoding="utf-8") as f:
@@ -888,7 +1209,7 @@ def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseExcept
                 f"\n=== turn-dispatcher exception · "
                 f"{time.strftime('%Y-%m-%d %H:%M:%S')} · sid={sid} ===\n")
             f.write(traceback.format_exc())
-    print(f"[gateway-turn] {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+    print(f"[gateway-turn] {error_type_name(e)}: {e}", file=sys.stderr, flush=True)
     # A finalizer exception can leave in-memory history at the turn-start snapshot.
     _restore_agent_history_after_turn_error(session, st.agent)
     if st.terminal_callback is not None and not st.receipt_attempted:
@@ -902,7 +1223,7 @@ def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseExcept
         # Same terminal error frame shape as the returned-error path.
         _emit_terminal_turn_error(sid, session, e, retire_marker=st.receipt_committed)
         st.error_retained = True
-        st.error_detail = _turn_failure_detail(e, type(e).__name__, st.prompt_text)
+        st.error_detail = _turn_failure_detail(e, error_type_name(e), st.prompt_text)
     except Exception as emit_exc:
         print(
             f"[gateway-turn] terminal error emit failed: {type(emit_exc).__name__}: {emit_exc}",
@@ -910,24 +1231,18 @@ def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseExcept
         _emit("error", sid, {"message": str(e)})
 
 
-def _finish_turn(sid: str, session: dict, st: _TurnRun) -> None:
-    """Finally-path of the turn: release everything, then the "tui turn finished" bookend."""
+def _release_turn_scopes(sid: str, session: dict, st: _TurnRun) -> None:
+    """Finally-path, before settlement: drop snapshots, end turn audio, undo a one-turn model, reset the
+    approval and session-context scopes. The profile scope stays bound, whole, for housekeeping."""
     # Drop both pre-turn history snapshots before asking glibc to return pages (a test
     # inspects these two locals by name).
     history, run_kwargs = st.history, st.run_kwargs
     history.clear()
     if isinstance(run_kwargs, dict):
         run_kwargs.clear()
-    try:  # while the profile HERMES_HOME override is still active (session's own config)
-        from hermes_cli.mem_trim import trim_memory
-        # The finishing session is still marked running here; every OTHER session must be idle (#58576).
-        if _sessions_quiescent(exclude=sid):
-            trim_memory(reason="tui turn completion")
-    except Exception:
-        logger.debug("post-turn memory trim failed", exc_info=True)
     if st.thinking_started:
         with contextlib.suppress(Exception):
-            from tools.voice_mode import stop_thinking_sound
+            from speech.voice.mode import stop_thinking_sound
             stop_thinking_sound()
     if st.tts_queue is not None:
         st.tts_queue.put(None)  # end-of-text sentinel — flush + finish speaking
@@ -942,16 +1257,22 @@ def _finish_turn(sid: str, session: dict, st: _TurnRun) -> None:
     scopes = st.scopes
     with contextlib.suppress(Exception):
         if scopes.approval is not None:
-            from tools.approval_context import reset_current_session_key
+            from approval.context import reset_current_session_key
             reset_current_session_key(scopes.approval)
-    if scopes.home is not None:
-        reset_hermes_home_override(scopes.home)
-    if scopes.secret is not None:
-        reset_secret_scope(scopes.secret)
-    if scopes.terminal is not None:
-        from tools.terminal_scope import reset_terminal_scope
-        reset_terminal_scope(scopes.terminal)
     _clear_session_context(scopes.session_tokens)
+
+
+def _post_turn_housekeeping(sid: str, session: dict, st: _TurnRun) -> None:
+    """Best-effort tail AFTER the turn settled: a slow trim must not hold the bookend (#131740)."""
+    try:  # while the session's profile scope is still bound (its own config, secrets and policy)
+        from hermes_cli.mem_trim import trim_memory
+        # Every OTHER session must be idle (#58576).
+        if _sessions_quiescent(exclude=sid):
+            trim_memory(reason="tui turn completion", collect=False)
+    except Exception:
+        logger.debug("post-turn memory trim failed", exc_info=True)
+    if st.scopes.profile is not None:
+        st.scopes.profile.reset()
 
 
 # Bounded so a contended state.db cannot hold ``_sessions_lock``; a skipped heal is retried on the next prompt.
@@ -959,7 +1280,7 @@ _ROUTING_REOPEN_PATIENCE_S = 0.5
 
 
 def _routing_provenance_db(session: dict):
-    """The session's own SessionDB for :func:`_reopen_routed_session_row`, or a ``None`` context."""
+    """The session's own SessionDB (its handle goes to :func:`_reopen_routed_session_row`), or a ``None`` context."""
     try:
         return _session_db(session)
     except Exception:
@@ -967,7 +1288,7 @@ def _routing_provenance_db(session: dict):
         return contextlib.nullcontext(None)
 
 
-def _reopen_routed_session_row(db, sid: str, session: dict) -> None:
+def _reopen_routed_session_row(persistence, sid: str, session: dict) -> None:
     """Routing provenance for #106459, called under ``_sessions_lock`` while this backend still has the
     session registered and is about to start a turn for it: an explicit-close stamp on its row missed a
     live conversation, so it is cleared (the gateway's #54878 stale-route self-heal, which this backend
@@ -975,10 +1296,10 @@ def _reopen_routed_session_row(db, sid: str, session: dict) -> None:
     ``_finalize_session`` stamps, so a close of THIS session is either not written yet or already stops
     the turn -- it is never cleared here. Best-effort: a failure never blocks the turn."""
     session_id = getattr(session.get("agent"), "session_id", None)  # the compression tip this turn writes
-    if db is None or not session_id:
+    if persistence is None or not session_id:
         return
     try:
-        db.reopen_if_explicitly_closed(
+        persistence.sessions.reopen_if_explicitly_closed(
             session_id, provenance=f"TUI session {sid} is still registered and accepting a turn",
             patience_s=_ROUTING_REOPEN_PATIENCE_S)
     except Exception:
@@ -990,7 +1311,7 @@ def _run_prompt_submit(
     display_metadata: dict | None = None, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
-    turn_author: dict | None = None) -> bool:
+    turn_author: dict | None = None, report_ownership_refusal: bool = True, goal_reply: Any = None) -> bool:
     # Every dispatch binds the session's own row (session_key, real source) before the turn writes:
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by
@@ -1000,7 +1321,8 @@ def _run_prompt_submit(
             "prompt dispatch: session store unavailable for %s — this turn may not persist",
             session.get("session_key") or sid)
     admitted = _admit_prompt_turn(
-        sid, session, text, image_paths, queued_prompt_generation, display_kind, display_metadata)
+        sid, session, text, image_paths, queued_prompt_generation, display_kind, display_metadata,
+        report_ownership_refusal=report_ownership_refusal)
     if admitted is None:
         return False
     images, agent = admitted
@@ -1025,6 +1347,10 @@ def _run_prompt_submit(
         "kind=%s chars=%s images=%d",
         sid, session.get("session_key") or "", getattr(agent, "session_id", "") or "",
         display_kind or "user", len(text) if isinstance(text, str) else "-", len(images))
+    # The turn's wire identity: _emit stamps its message.* frames from it (stream_segments.py), so the
+    # frames are the same here and in a compute-host child; dropped in run_body's finally.
+    from tui_gateway.stream_segments import SESSION_KEY, TurnSegments  # bound functions run in server's globals
+    session[SESSION_KEY] = segments = TurnSegments()
     if not muted:
         _emit("message.start", sid)
 
@@ -1040,7 +1366,7 @@ def _run_prompt_submit(
             notification_category=(display_metadata or {}).get("notification_category"))
         goal_followup = None
         try:
-            prepared = _prepare_turn_input(sid, session, st, text, images)
+            prepared = _prepare_turn_input(sid, session, st, text, images, display_metadata)
             if prepared is None:
                 if st.terminal_callback is not None and not st.receipt_attempted:
                     st.receipt_attempted = True
@@ -1048,15 +1374,21 @@ def _run_prompt_submit(
                         "status": "failed", "text": "", "error": "Context injection refused."})
                     st.receipt_committed = True
                 return
-            prompt, run_message, cols, streamer = prepared
+            prompt, run_message, persist_run_message, cols, streamer = prepared
             _invoke_agent(
                 sid, session, st, prompt, run_message, streamer, images, display_kind,
-                display_metadata, turn_author, text)
+                display_metadata, turn_author, text, persist_run_message=persist_run_message)
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
             payload, raw, status = _complete_turn_payload(session, st, status_note, cols)
+            if status == "complete":
+                # Before message.complete: the desktop re-reads the sign-in offer on that event.
+                from tui_gateway.free_tier_task_done import note_task_done
+                note_task_done(session, st.result, st.agent, display_kind)
             _emit("message.complete", sid, payload)
-            goal_followup = _goal_followup_after_turn(sid, session, st.result, status, raw)
+            goal_followup = _goal_followup_after_turn(
+                sid, session, st.result, status, raw,
+                user_message=goal_reply)
             if status == "complete":
                 _after_complete_turn(sid, session, st, raw)
             # Goal judge + loop tick evaluation mutate persisted state AFTER message.complete: publish the
@@ -1065,39 +1397,45 @@ def _run_prompt_submit(
         except Exception as e:
             _recover_turn_exception(sid, session, st, e)
         finally:
-            _finish_turn(sid, session, st)
-            _current_runtime_session_record.reset(runtime_session_token)
-            reset_transport(transport_token)
-            # A stale interim closure must not fire during a later turn.
-            st.agent.interim_assistant_callback = None
-            with session["history_lock"]:
-                session["running"] = False
-                session["last_active"] = time.time()
-                if not st.error_retained:
-                    _clear_inflight_turn(session)
-                _release_hosted_room_turn_slot(session)
-            # Closing bookend of "tui prompt accepted" — exactly one per accepted prompt.
-            # agent.session_id is re-read because compression may have rotated it (an
-            # accepted/finished pair whose id changed IS a rotation trace).
-            if isinstance(st.result, dict):
-                status = _result_status(st.result)
-            else:
-                status = "error" if st.error_retained else "complete"
-            logger.info(
-                "tui turn finished: ui_session=%s session_key=%s agent_session_id=%s status=%s "
-                "error_retained=%s duration=%.1fs%s",
-                sid, session.get("session_key") or "", getattr(st.agent, "session_id", "") or "",
-                status, st.error_retained, time.monotonic() - _turn_started_monotonic,
-                st.error_detail)
-            # Backstop for turns that never reached a terminal frame.
-            if st.receipt_committed:
-                _retire_turn_marker(session, st.marker_key)
+            _release_turn_scopes(sid, session, st)
+            try:  # a raising settle step must not skip the trim / HERMES_HOME reset
+                _current_runtime_session_record.reset(runtime_session_token)
+                reset_transport(transport_token)
+                # A stale interim closure must not fire during a later turn.
+                st.agent.interim_assistant_callback = None
                 with session["history_lock"]:
-                    if session.get("_active_turn_marker_key") == st.marker_key:
-                        session.pop("_active_turn_marker_key", None)
-                    session.pop("_hosted_room_task", None)
-            session.pop("_auto_continue_scheduled", None)
-            _emit_settled_session_info(sid, session, st.agent)
+                    session["running"] = False
+                    session["last_active"] = time.time()
+                    session.pop("_turn_user_input", None)  # per turn: never leaks into the next one
+                    if not st.error_retained:
+                        _clear_inflight_turn(session)
+                    _release_hosted_room_turn_slot(session)
+                    if session.get(SESSION_KEY) is segments:
+                        session.pop(SESSION_KEY)
+                # Closing bookend of "tui prompt accepted" — exactly one per accepted prompt.
+                # agent.session_id is re-read because compression may have rotated it (an
+                # accepted/finished pair whose id changed IS a rotation trace).
+                if isinstance(st.result, dict):
+                    status = _result_status(st.result)
+                else:
+                    status = "error" if st.error_retained else "complete"
+                logger.info(
+                    "tui turn finished: ui_session=%s session_key=%s agent_session_id=%s status=%s "
+                    "error_retained=%s duration=%.1fs%s",
+                    sid, session.get("session_key") or "", getattr(st.agent, "session_id", "") or "",
+                    status, st.error_retained, time.monotonic() - _turn_started_monotonic,
+                    st.error_detail)
+                # Backstop for turns that never reached a terminal frame.
+                if st.receipt_committed:
+                    _retire_turn_marker(session, st.marker_key)
+                    with session["history_lock"]:
+                        if session.get("_active_turn_marker_key") == st.marker_key:
+                            session.pop("_active_turn_marker_key", None)
+                        session.pop("_hosted_room_task", None)
+                session.pop("_auto_continue_scheduled", None)
+                _emit_settled_session_info(sid, session, st.agent)
+            finally:
+                _post_turn_housekeeping(sid, session, st)
         return st.result, goal_followup
     def run():
         from agent.notification_presentation import notification_turn
@@ -1110,18 +1448,20 @@ def _run_prompt_submit(
             _run_post_turn_followups(rid, sid, session, *followup)
     # The handle is resolved BEFORE _sessions_lock: a profile session opens its own SessionDB through the
     # state registry, and _sessions_lock gates every create/close/prompt on this backend.
-    with _routing_provenance_db(session) as routing_db, _sessions_lock:
+    with _routing_provenance_db(session) as routing_db, _persistence_for(routing_db) as routing, _sessions_lock:
         registered = _sessions.get(sid)
         can_start = not session.get("_closing") and (registered is None or registered is session)
         if can_start:
             # Only a registered session is proof the conversation is routed here; an unregistered one may
             # still run its turn, but its stamp stays (#106459).
             if registered is session:
-                _reopen_routed_session_row(routing_db, sid, session)
+                _reopen_routed_session_row(routing, sid, session)
             can_start = _start_session_work(run, name=f"prompt-turn-{sid}", session=session) is not None
     if not can_start:
         with session["history_lock"]:
             session["running"] = False
+            if session.get(SESSION_KEY) is segments:
+                session.pop(SESSION_KEY)
     return can_start
 
 

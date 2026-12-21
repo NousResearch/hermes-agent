@@ -16,6 +16,9 @@ const electron = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
+  app: { getPath: () => os.tmpdir() },
+  BrowserWindow: { fromWebContents: () => null },
+  dialog: { showOpenDialog: vi.fn() },
   ipcMain: {
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => electron.handlers.set(channel, handler)
   },
@@ -28,7 +31,7 @@ vi.mock('electron', () => ({
 vi.mock('./desktop-plugin-install', () => ({ installDesktopPluginFromGit: vi.fn(), probePluginRepo: vi.fn() }))
 vi.mock('./desktop-plugins-root', () => ({
   DESKTOP_PLUGINS_DIR: 'desktop-plugins',
-  ensureDir: vi.fn(),
+  ensureDir: vi.fn(async (dir: string) => dir),
   migrateProfileScopedDesktopPlugins: vi.fn(),
   reconcileUnifiedDesktopHalves: vi.fn()
 }))
@@ -39,7 +42,8 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-fs-ipc-'))
 
 registerFsIpc({
   hermesHome: scratch,
-  readActiveDesktopProfile: () => null,
+  isLaunchedProfile: () => false,
+  readActiveDesktopProfile: () => 'launch-profile',
   // `~/` resolves under the scratch dir so tilde paths can be exercised.
   expandUserPath: value => (value.startsWith('~/') ? path.join(scratch, value.slice(2)) : value),
   resolveRequestedPathForIpc: value => value,
@@ -78,5 +82,126 @@ describe('hermes:fs:reveal', () => {
 
     await expect(reveal('~/tilde.md')).resolves.toBe(true)
     expect(electron.showItemInFolder).toHaveBeenCalledWith(here)
+  })
+})
+
+// A pooled backend serves several profile homes; the active Desktop profile
+// is the LAUNCH one, so the error card names the profile owning the failing
+// session and the root resolves under THAT home (#119080).
+describe('hermes:fs:logsRoot', () => {
+  const logsRoot = (profile?: string) => electron.handlers.get('hermes:fs:logsRoot')!({}, profile)
+
+  it('resolves the logs dir of the profile that owns the session', async () => {
+    await expect(logsRoot('finex')).resolves.toBe(path.join(scratch, 'profiles', 'finex', 'logs'))
+    await expect(logsRoot('default')).resolves.toBe(path.join(scratch, 'logs'))
+  })
+
+  it('falls back to the active Desktop profile when no owner is named', async () => {
+    await expect(logsRoot()).resolves.toBe(path.join(scratch, 'profiles', 'launch-profile', 'logs'))
+  })
+
+  // The owner is renderer data (from a remote backend in remote mode): a
+  // traversal or absolute value must never leave hermesHome, let alone be
+  // created and revealed. Bad names route like an unnamed owner.
+  it('never leaves hermesHome for an owner that is not a profile name', async () => {
+    for (const bad of ['../../x', '/etc', 'a/b', 'Upper', '.hidden']) {
+      const root = (await logsRoot(bad)) as string
+
+      expect(path.relative(scratch, root).startsWith('..')).toBe(false)
+      expect(root).toBe(path.join(scratch, 'profiles', 'launch-profile', 'logs'))
+    }
+  })
+})
+
+// The Files-pane editor saves through `hermes:fs:writeText`. A save that runs
+// out of disk space must keep the file's old text: truncate-then-write left
+// it empty.
+describe('hermes:fs:writeText', () => {
+  const save = (target: string, text: string) => electron.handlers.get('hermes:fs:writeText')!({}, target, text)
+
+  const enospc = () => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('keeps the old text and leaves no temp file when the disk fills mid-save', async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, 'full-'))
+    const file = path.join(dir, 'notes.md')
+    fs.writeFileSync(file, 'the original notes\n')
+
+    // Every write path runs out of space after part of the new text lands,
+    // the way a real full disk fails: in-place writes truncate first.
+    vi.spyOn(fs.promises, 'writeFile').mockImplementation(async target => {
+      fs.writeFileSync(target as string, 'partial')
+      throw enospc()
+    })
+    const realOpen = fs.promises.open.bind(fs.promises)
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args: Parameters<typeof fs.promises.open>) => {
+      const handle = await realOpen(...args)
+      handle.writeFile = async () => {
+        await handle.write('partial')
+        throw enospc()
+      }
+
+      return handle
+    })
+
+    await expect(save(file, 'x'.repeat(4096))).rejects.toMatchObject({ code: 'ENOSPC' })
+    expect(fs.readFileSync(file, 'utf8')).toBe('the original notes\n')
+    expect(fs.readdirSync(dir)).toEqual(['notes.md'])
+  })
+
+  it('saves through a symlink into the real file, keeping the link and its mode', async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, 'link-'))
+    const real = path.join(dir, 'real.sh')
+    const link = path.join(dir, 'link.sh')
+    fs.writeFileSync(real, 'old\n', { mode: 0o750 })
+    fs.symlinkSync(real, link)
+
+    await expect(save(link, 'new\n')).resolves.toEqual({ path: link })
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(fs.readFileSync(real, 'utf8')).toBe('new\n')
+
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(real).mode & 0o777).toBe(0o750)
+    }
+
+    expect(fs.readdirSync(dir).sort()).toEqual(['link.sh', 'real.sh'])
+
+    // A dangling link creates the file it names, and stays a link.
+    const dangling = path.join(dir, 'next.md')
+    fs.symlinkSync(path.join(dir, 'drafts', 'next.md'), dangling)
+    fs.mkdirSync(path.join(dir, 'drafts'))
+
+    await expect(save(dangling, 'draft\n')).resolves.toEqual({ path: dangling })
+    expect(fs.lstatSync(dangling).isSymbolicLink()).toBe(true)
+    expect(fs.readFileSync(path.join(dir, 'drafts', 'next.md'), 'utf8')).toBe('draft\n')
+  })
+
+  // A plain write keeps the file's inode, and with it every hard link, ACL and
+  // extended attribute; a save must not swap in a new file.
+  it('writes the existing file in place, so a hard-linked alias shows the new text', async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, 'hardlink-'))
+    const file = path.join(dir, 'notes.md')
+    const alias = path.join(dir, 'alias.md')
+    fs.writeFileSync(file, 'a much longer original text\n')
+    fs.linkSync(file, alias)
+    const inode = fs.statSync(file).ino
+
+    await expect(save(file, 'short\n')).resolves.toEqual({ path: file })
+    expect(fs.statSync(file).ino).toBe(inode)
+    expect(fs.readFileSync(alias, 'utf8')).toBe('short\n')
+    expect(fs.readdirSync(dir).sort()).toEqual(['alias.md', 'notes.md'])
+  })
+
+  it('saves a file whose name is already near the 255-byte limit', async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, 'long-'))
+    const file = path.join(dir, `${'n'.repeat(245)}.md`)
+    fs.writeFileSync(file, 'old\n')
+
+    await expect(save(file, 'new\n')).resolves.toEqual({ path: file })
+    expect(fs.readFileSync(file, 'utf8')).toBe('new\n')
+    expect(fs.readdirSync(dir)).toEqual([path.basename(file)])
   })
 })

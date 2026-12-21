@@ -15,10 +15,11 @@ import { $botMeta } from './data'
 import { duplicateBot } from './profile-ops'
 import type { RosterRow } from './types'
 
-const { ensureBotMetadataMock, faceOnlyMock, hostMock, storageMock } = vi.hoisted(() => ({
-  ensureBotMetadataMock: vi.fn(),
+const { ensureBotProfileMock, faceOnlyMock, hostMock, storageMock } = vi.hoisted(() => ({
+  ensureBotProfileMock: vi.fn(async (bot: unknown) => bot),
   faceOnlyMock: vi.fn((_data: string) => false),
   hostMock: {
+    dropLeftoverProfilePrefs: vi.fn(),
     request: vi.fn(),
     requestProfile: vi.fn(),
     state: { connectionId: { get: () => 'local' }, focusedSessionOwner: null, profile: { get: () => 'default' } }
@@ -41,7 +42,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
 
 vi.mock('./shared', () => ({ getPluginCtx: () => ({ storage: storageMock }), ID: 'hermes-bots' }))
 vi.mock('./avatar-image', () => ({ isBackfilledFacePng: (data: string) => faceOnlyMock(data) }))
-vi.mock('./canonical-chat', () => ({ ensureBotMetadata: ensureBotMetadataMock }))
+vi.mock('./canonical-chat', () => ({ ensureBotProfile: ensureBotProfileMock }))
 
 const calls: Array<{ method: string; params: Record<string, unknown> }> = []
 
@@ -54,7 +55,8 @@ beforeEach(() => {
   hostMock.request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
     calls.push({ method, params: structuredClone(params ?? {}) })
 
-    return { ok: true }
+    // A save reads the bot's server namespace (profiles.list) before writing it.
+    return method === 'profiles.list' ? { profiles: [{ name: 'researcher' }, { name: 'researcher-2' }] } : { ok: true }
   })
 })
 
@@ -94,11 +96,11 @@ describe('duplicating a bot', () => {
     })
 
     const configure = calls.filter(call => call.method === 'profiles.configure').at(-1)
-    const uiMeta = (configure?.params.ui_meta as Record<string, Record<string, unknown>>)['hermes-bots']
+    const uiMeta = (configure?.params.ui_meta as Record<string, Record<string, unknown>> | undefined)?.['hermes-bots']
 
-    expect(uiMeta.title).toBe('Researcher (copy)')
-    expect(uiMeta.chat).toBeUndefined()
-    expect(uiMeta.created).toBeUndefined()
+    expect(uiMeta?.title).toBe('Researcher (copy)')
+    expect(uiMeta?.chat).toBeUndefined()
+    expect(uiMeta?.created).toBeUndefined()
   })
 
   it('duplicates the look of a bot that never had a pointer', async () => {
@@ -145,6 +147,43 @@ describe('duplicating a bot', () => {
     hostMock.requestProfile.mockResolvedValue({ ok: true })
 
     expect(await duplicateBot(bot, [bot, elsewhere])).toBe('ops-2')
+  })
+
+  // A create never lands on a live name, so prefs stored under the copy's name
+  // were left by a deleted profile. The source keeps its own.
+  it('drops the leftover prefs under the copy name once the create succeeded', async () => {
+    await duplicateBot({ name: 'writer' } as RosterRow, [{ name: 'writer' } as RosterRow])
+
+    expect(hostMock.dropLeftoverProfilePrefs.mock.calls).toEqual([['writer-2', undefined]])
+  })
+
+  it('names the connection the copy was created on', async () => {
+    const bot = {
+      connectionId: 'vera',
+      name: 'ops',
+      route: { connectionId: 'vera', mode: 'remote', profile: 'ops', targetProfile: 'ops' },
+      sourceScoped: true
+    } as RosterRow
+
+    hostMock.requestProfile.mockResolvedValue({ ok: true })
+    await duplicateBot(bot, [bot])
+
+    expect(hostMock.dropLeftoverProfilePrefs.mock.calls).toEqual([['ops-2', 'vera']])
+  })
+
+  it('keeps every pref when the create fails', async () => {
+    hostMock.request.mockImplementation(async (method: string) => {
+      if (method === 'profiles.create') {
+        throw new Error('disk full')
+      }
+
+      return { ok: true }
+    })
+
+    await expect(duplicateBot({ name: 'writer' } as RosterRow, [{ name: 'writer' } as RosterRow])).rejects.toThrow(
+      'disk full'
+    )
+    expect(hostMock.dropLeftoverProfilePrefs).not.toHaveBeenCalled()
   })
 })
 
@@ -228,5 +267,81 @@ describe('roster avatar sync (#102978)', () => {
     expect(hostMock.request).toHaveBeenCalledTimes(1)
     // The raster is a notice-only copy of the live face, never parked on the roster.
     expect($botMeta.get()['local::secretary']?.image).toBeUndefined()
+  })
+
+  it('replaces a stale cached avatar once per launch, never over a save made during the read', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    const { noteBotMetaWrite } = await import('./data')
+    const oldImage = 'data:image/png;base64,OLD'
+    const newImage = 'data:image/png;base64,NEW'
+    const savedImage = 'data:image/png;base64,SAVED'
+    $botMeta.set({ 'local::writer': { image: oldImage } })
+    hostMock.request.mockResolvedValue({ data: newImage, found: true })
+
+    const rowFor = (name: string) =>
+      ({
+        connectionId: 'local',
+        has_avatar: true,
+        name,
+        route: { connectionId: 'local', mode: 'local', profile: name, targetProfile: name },
+        sourceScoped: true
+      }) as RosterRow
+
+    const reads = () => hostMock.request.mock.calls.filter(([method]) => method === 'profiles.get_asset').length
+
+    pullServerAvatars([rowFor('writer')])
+    await vi.waitFor(() => expect($botMeta.get()['local::writer']?.image).toBe(newImage))
+
+    // The answered tick is remembered: the next roster tick must not refetch.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    pullServerAvatars([rowFor('writer')])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(reads()).toBe(1)
+
+    // A photo saved while the read is in flight outranks the read's answer.
+    let answer: (value: unknown) => void = () => undefined
+    hostMock.request.mockImplementationOnce(() => new Promise(resolve => (answer = resolve)))
+    $botMeta.set({ ...$botMeta.get(), 'local::painter': { image: oldImage } })
+    pullServerAvatars([rowFor('painter')])
+    await vi.waitFor(() => expect(reads()).toBe(2))
+    noteBotMetaWrite('local::painter')
+    $botMeta.set({ ...$botMeta.get(), 'local::painter': { image: savedImage } })
+    answer({ data: oldImage, found: true })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect($botMeta.get()['local::painter']?.image).toBe(savedImage)
+
+    // The dropped answer does not settle the row: the next pass reads again.
+    hostMock.request.mockResolvedValueOnce({ data: savedImage, found: true })
+    pullServerAvatars([rowFor('painter')])
+    await vi.waitFor(() => expect(reads()).toBe(3))
+  })
+
+  it('retries a failed asset read instead of trusting the cached image', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    $botMeta.set({ 'local::flaky': { image: 'data:image/png;base64,OLD' } })
+    hostMock.request.mockRejectedValueOnce(new Error('gateway hiccup')).mockResolvedValue({ found: false })
+
+    const row = {
+      connectionId: 'local',
+      has_avatar: true,
+      name: 'flaky',
+      route: { connectionId: 'local', mode: 'local', profile: 'flaky', targetProfile: 'flaky' },
+      sourceScoped: true
+    } as RosterRow
+    const reads = () => hostMock.request.mock.calls.filter(([method]) => method === 'profiles.get_asset').length
+
+    pullServerAvatars([row])
+    await vi.waitFor(() => expect(reads()).toBe(1))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    pullServerAvatars([row])
+    await vi.waitFor(() => expect(reads()).toBe(2))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    // The second read answered "no asset": definitive, so the row settles.
+    pullServerAvatars([row])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(reads()).toBe(2)
   })
 })

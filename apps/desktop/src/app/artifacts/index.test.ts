@@ -48,6 +48,43 @@ describe('collectArtifactsForSession', () => {
     })
   })
 
+  it('strips Markdown code delimiters from discovered link artifacts', () => {
+    const artifacts = collectArtifactsForSession(makeSession(), [
+      {
+        content: 'Preview URL: `https://voice.qwickapps.com`',
+        role: 'assistant',
+        timestamp: 2000
+      }
+    ])
+
+    expect(artifacts).toHaveLength(1)
+    expect(artifacts[0]).toMatchObject({
+      href: 'https://voice.qwickapps.com',
+      kind: 'link',
+      value: 'https://voice.qwickapps.com'
+    })
+  })
+
+  it('stops a URL capture at a closing backtick even when punctuation follows it', () => {
+    // The closing delimiter can carry trailing punctuation (`…`,) — the
+    // trailing-punctuation trim alone would leave the backtick behind, so the
+    // capture itself must refuse it.
+    const artifacts = collectArtifactsForSession(makeSession(), [
+      {
+        content: 'Deployed at `https://voice.qwickapps.com`, take a look.',
+        role: 'assistant',
+        timestamp: 2000
+      }
+    ])
+
+    expect(artifacts).toHaveLength(1)
+    expect(artifacts[0]).toMatchObject({
+      href: 'https://voice.qwickapps.com',
+      kind: 'link',
+      value: 'https://voice.qwickapps.com'
+    })
+  })
+
   it('does not index passive links and paths observed in tool output', () => {
     const messages: SessionMessage[] = [
       {
@@ -171,7 +208,7 @@ describe('collectArtifactsForSession', () => {
       },
       {
         content: JSON.stringify({
-          file_path: '/tmp/generated/voice.ogg',
+          file_path: '`/tmp/generated/transcript.md`',
           media_tag: 'MEDIA:/tmp/generated/voice.ogg',
           success: true
         }),
@@ -186,7 +223,8 @@ describe('collectArtifactsForSession', () => {
       '/tmp/generated/report.pdf',
       '/tmp/generated/notes.md',
       'https://cdn.example.com/generated/data.csv',
-      '/tmp/generated/voice.ogg'
+      '/tmp/generated/voice.ogg',
+      '/tmp/generated/transcript.md'
     ])
   })
 
@@ -377,6 +415,63 @@ ${payload}
 
     expect(artifacts).toHaveLength(1)
     expect(artifacts[0]).toMatchObject({ kind: 'file', value: '/tmp/generated/palette.icc' })
+  })
+
+  it('lists the file the agent wrote, not the files it read, listed, grepped or logged to (#164214)', () => {
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'working-files-session' }), [
+      {
+        content: JSON.stringify({ content: '# Notes', path: '/work/notes.md' }),
+        role: 'tool',
+        timestamp: 1_781_774_001,
+        tool_name: 'read_file'
+      },
+      {
+        content: JSON.stringify({
+          output: '/work/notes.md:3:TODO ship\n/work/data.json:1:TODO review\n/work/metrics.csv',
+          exit_code: 0
+        }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'terminal'
+      },
+      {
+        content: JSON.stringify({ output: '/work/data.json', exit_code: 0 }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'terminal'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 42, files_modified: ['/work/poem.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_003,
+        tool_name: 'write_file'
+      },
+      {
+        content: [
+          'Files touched:',
+          '- /work/notes.md (read)',
+          '- [data.json](/work/data.json) (read)',
+          '- /work/scratch-run.txt (appended)',
+          'Saved your poem to /work//poem.md'
+        ].join('\n'),
+        role: 'assistant',
+        timestamp: 1_781_774_004
+      }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value)).toEqual(['/work/poem.md'])
+  })
+
+  it('does not let a creation cue on the line above index a bare path at column 0', () => {
+    const artifacts = collectArtifactsForSession(makeSession(), [
+      {
+        content: ['Saved to /work/report.md', '/work/notes.md was only read'].join('\n'),
+        role: 'assistant',
+        timestamp: 1_781_774_001
+      }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value)).toEqual(['/work/report.md'])
   })
 
   it('does not index extensionless or unknown-extension bare paths from prose', () => {
@@ -570,7 +665,51 @@ ${payload}
 })
 
 describe('loadArtifactsForSessions', () => {
-  it('loads transcripts serially and continues after a session fails', async () => {
+  it('indexes oldest-first pages incrementally and keeps the first duplicate', async () => {
+    const session = makeSession()
+    const duplicate = 'https://example.com/shared.pdf'
+    const requestedPages: Array<{ limit: number; offset: number }> = []
+
+    const pages: SessionMessage[][] = [
+      [
+        { content: duplicate, role: 'assistant', timestamp: 1000 },
+        { content: 'https://example.com/first.png', role: 'assistant', timestamp: 1500 }
+      ],
+      [
+        {
+          content: `${duplicate} https://example.com/last.pdf`,
+          role: 'assistant',
+          timestamp: 3000
+        }
+      ]
+    ]
+
+    const result = await loadArtifactsForSessions(
+      [session],
+      async (_session, page) => {
+        requestedPages.push(page)
+        const messages = pages[page.offset === 0 ? 0 : 1] || []
+
+        return {
+          messages,
+          pagination: { limit: 2, offset: page.offset, order: 'oldest', returned: messages.length }
+        }
+      },
+      { maxPageJsonChars: 200 }
+    )
+
+    expect(requestedPages.map(page => page.offset)).toEqual([0, 2])
+    expect(requestedPages.every(page => page.limit > 0)).toBe(true)
+    expect(result.artifacts.map(artifact => artifact.value)).toEqual([
+      duplicate,
+      'https://example.com/first.png',
+      'https://example.com/last.pdf'
+    ])
+    expect(result.artifacts.find(artifact => artifact.value === duplicate)?.timestamp).toBe(1_000_000)
+    expect(result.failures).toEqual([])
+  })
+
+  it('discards a failed session and continues after an oversized later page', async () => {
     const sessions = [
       makeSession({ id: 'session-1' }),
       makeSession({ id: 'session-2' }),
@@ -578,45 +717,66 @@ describe('loadArtifactsForSessions', () => {
     ]
 
     const callOrder: string[] = []
+    const published: string[][] = []
     let activeLoads = 0
     let maxActiveLoads = 0
 
-    const result = await loadArtifactsForSessions(sessions, async session => {
-      activeLoads += 1
-      maxActiveLoads = Math.max(maxActiveLoads, activeLoads)
-      callOrder.push(`start:${session.id}`)
+    const result = await loadArtifactsForSessions(
+      sessions,
+      async (session, page) => {
+        activeLoads += 1
+        maxActiveLoads = Math.max(maxActiveLoads, activeLoads)
+        callOrder.push(`start:${session.id}:${page.offset}`)
 
-      try {
-        await Promise.resolve()
+        try {
+          await Promise.resolve()
 
-        if (session.id === 'session-2') {
-          throw new Error('Session transcript exceeds the Desktop safe-load limit')
-        }
-
-        return [
-          {
-            content: `https://example.com/${session.id}.png`,
-            role: 'assistant',
-            timestamp: 2000
+          if (session.id === 'session-2' && page.offset === 0) {
+            return {
+              messages: [
+                {
+                  content: 'https://example.com/session-2-partial.png',
+                  role: 'assistant',
+                  timestamp: 2000
+                }
+              ],
+              pagination: { limit: 1, offset: 0, order: 'oldest', returned: 1 }
+            }
           }
-        ]
-      } finally {
-        callOrder.push(`end:${session.id}`)
-        activeLoads -= 1
-      }
-    })
 
+          return {
+            messages: [
+              {
+                content: session.id === 'session-2' ? 'x'.repeat(500) : `https://example.com/${session.id}.png`,
+                role: 'assistant',
+                timestamp: 2000
+              }
+            ]
+          }
+        } finally {
+          callOrder.push(`end:${session.id}:${page.offset}`)
+          activeLoads -= 1
+        }
+      },
+      { maxPageJsonChars: 200, onProgress: rows => published.push(rows.map(row => row.sessionId)) }
+    )
+
+    // No partial rows from session-2, no repeat publish when it adds nothing, and no publish for the last session.
+    expect(published).toEqual([['session-1']])
     expect(maxActiveLoads).toBe(1)
     expect(callOrder).toEqual([
-      'start:session-1',
-      'end:session-1',
-      'start:session-2',
-      'end:session-2',
-      'start:session-3',
-      'end:session-3'
+      'start:session-1:0',
+      'end:session-1:0',
+      'start:session-2:0',
+      'end:session-2:0',
+      'start:session-2:1',
+      'end:session-2:1',
+      'start:session-3:0',
+      'end:session-3:0'
     ])
     expect(result.artifacts.map(artifact => artifact.sessionId)).toEqual(['session-1', 'session-3'])
     expect(result.failures).toHaveLength(1)
     expect(result.failures[0]?.session.id).toBe('session-2')
+    expect(String(result.failures[0]?.error)).toContain('transcript page exceeds the Desktop safe-load limit')
   })
 })

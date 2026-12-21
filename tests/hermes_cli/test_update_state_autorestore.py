@@ -1,23 +1,6 @@
-"""Auto-restore of state.db must not inherit the corrupt database's WAL.
+"""Updater restore must publish snapshot rows without replaying the old WAL."""
 
-The post-update integrity guard added for #68474 restores ``state.db`` from a
-pre-update quick snapshot with a plain ``shutil.copy2``. The snapshot image is
-produced by ``backup._safe_copy_db`` via ``sqlite3.backup()``, so it is already
-checkpointed and owns no WAL — which is why ``backup._EXCLUDED_SUFFIXES``
-deliberately refuses to ship ``-wal`` / ``-shm`` / ``-journal`` inside a
-snapshot.
-
-Copying that image over the live path replaces only the main database file. A
-``state.db-wal`` left behind by the *old* database — a crashed writer, or a
-second Hermes holder the updater's drain did not stop — survives the copy and is
-replayed over the fresh image on the next open. The restored file then passes
-``PRAGMA integrity_check`` while serving the discarded database's contents, so
-the CLI prints "✓ Auto-restored from snapshot" over data the user has lost.
-
-These tests exercise REAL SQLite files, in WAL mode, with a genuinely hot
-sidecar.
-"""
-
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -25,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from hermes_cli.update_cmd import (
-    _clear_stale_sqlite_sidecars,
     _restore_state_db_from_snapshot,
 )
 
@@ -112,29 +94,6 @@ def _row_count(db_path: Path) -> int:
         conn.close()
 
 
-def test_restore_over_hot_wal_serves_snapshot_rows(live_db_with_hot_wal, snapshot_db):
-    """The restored database must contain the SNAPSHOT's rows, not the WAL's.
-
-    Without clearing the sidecars the copy silently loses every restored row:
-    SQLite replays the old WAL and serves the discarded database instead.
-    """
-    _clear_stale_sqlite_sidecars(live_db_with_hot_wal)
-    shutil.copy2(snapshot_db, live_db_with_hot_wal)
-
-    assert _row_count(live_db_with_hot_wal) == SNAPSHOT_ROWS
-
-
-def test_stale_wal_is_not_left_beside_the_restored_file(
-    live_db_with_hot_wal, snapshot_db
-):
-    """No sidecar from the discarded database may survive the restore."""
-    _clear_stale_sqlite_sidecars(live_db_with_hot_wal)
-    shutil.copy2(snapshot_db, live_db_with_hot_wal)
-
-    for suffix in ("-wal", "-shm", "-journal"):
-        assert not _sidecar(live_db_with_hot_wal, suffix).exists()
-
-
 def test_torn_restore_is_what_the_guard_prevents(live_db_with_hot_wal, snapshot_db):
     """Pin the SQLite behaviour that makes the guard necessary.
 
@@ -156,38 +115,12 @@ def test_torn_restore_is_what_the_guard_prevents(live_db_with_hot_wal, snapshot_
     assert _row_count(live_db_with_hot_wal) != SNAPSHOT_ROWS
 
 
-def test_clear_is_a_noop_when_no_sidecars_exist(tmp_path):
-    """A snapshot-clean destination must not raise (``missing_ok``)."""
-    db_path = tmp_path / "state.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute("CREATE TABLE t (a INTEGER)")
-    conn.commit()
-    conn.close()
-
-    _clear_stale_sqlite_sidecars(db_path)
-
-    assert db_path.exists()
-
-
-def test_clear_removes_every_sidecar_suffix_and_spares_the_database(tmp_path):
-    db_path = tmp_path / "state.db"
-    db_path.write_bytes(b"main-db")
-    for suffix in ("-wal", "-shm", "-journal"):
-        _sidecar(db_path, suffix).write_bytes(b"stale")
-
-    _clear_stale_sqlite_sidecars(db_path)
-
-    for suffix in ("-wal", "-shm", "-journal"):
-        assert not _sidecar(db_path, suffix).exists()
-    assert db_path.read_bytes() == b"main-db"
-
-
 def test_restore_helper_serves_snapshot_rows_over_a_hot_wal(
     live_db_with_hot_wal, snapshot_db
 ):
     """The shared restore helper is what both update paths call.
 
-    It must clear, copy and verify as one unit: after it returns, the database
+    It must restore and verify as one unit: after it returns, the database
     has to hold the SNAPSHOT's rows even though the destination still owned a
     hot WAL from the corrupt database.
     """
@@ -255,16 +188,24 @@ def test_post_update_guard_covers_sibling_profiles(tmp_path, monkeypatch, capsys
     _make_valid_db(root_home / "state.db", 10)
     root_before = (root_home / "state.db").read_bytes()
 
-    # Sibling: live DB corrupted post-update (the #68474 zeroed signature),
-    # with its own VALID pre-update snapshot under its own snapshots dir.
+    # Corrupt only the sessions B-tree; the canonical epoch must remain readable.
     _make_valid_snapshot(sibling_home, "20260901-pre-update", 25)
-    (sibling_home / "state.db").write_bytes(b"\x00" * 4096)
+    state = sibling_home / "state.db"
+    _make_valid_db(state, 3)
+    with sqlite3.connect(state) as conn:
+        page = conn.execute("SELECT rootpage FROM sqlite_master WHERE name='sessions'").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    conn.close()
+    with state.open("r+b") as stream:
+        stream.seek((page - 1) * page_size)
+        stream.write(b"\x00")
 
     monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: root_home)
     monkeypatch.setattr(
         "hermes_cli.backup._sibling_profile_homes",
         lambda invoking_home: [("work", sibling_home)],
     )
+    monkeypatch.setattr("hermes_cli.update_cmd_config._LAST_SIBLING_SNAPSHOTS", {"work": "20260901-pre-update"})
 
     update_cmd._verify_and_restore_state_dbs_post_update()
 
@@ -275,6 +216,7 @@ def test_post_update_guard_covers_sibling_profiles(tmp_path, monkeypatch, capsys
     # Operator-visible restore message mentions the profile.
     out = capsys.readouterr().out
     assert "profile work" in out
+    assert "✓ Auto-restored from snapshot" in out
 
 
 def test_post_update_guard_leaves_valid_sibling_dbs_alone(tmp_path, monkeypatch, capsys):
@@ -330,3 +272,210 @@ def test_post_update_guard_survives_missing_sibling_snapshot(tmp_path, monkeypat
     assert "corrupted" in out
     # Still corrupt (no snapshot) — but the guard completed cleanly.
     assert (sibling_home / "state.db").read_bytes() == b"\x00" * 4096
+
+
+# ── A held or locked state.db is not a corrupt one (#147938) ────────────
+
+
+def _hold(monkeypatch, held: Path):
+    """The raw header read of *held* fails the way a Windows sharing violation (or a live
+    connection in this process) makes it fail, while SQLite itself can still read the file."""
+    from persistence.sqlite.admin import _backup
+
+    real = _backup.read_header_bytes_preopen
+    monkeypatch.setattr(_backup, "read_header_bytes_preopen",
+                        lambda path, **kw: None if Path(path) == held else real(path, **kw))
+
+
+@pytest.mark.parametrize("snapshot_id", [None, "20260715-pre-update"])
+def test_locked_live_db_is_never_rolled_back(tmp_path, monkeypatch, capsys, snapshot_id):
+    from hermes_cli import update_cmd
+
+    home = tmp_path / "home"
+    home.mkdir()
+    _make_valid_db(home / "state.db", 10)
+    _make_valid_snapshot(home, "20260715-pre-update", 25)  # months old
+    before = (home / "state.db").read_bytes()
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+    _hold(monkeypatch, home / "state.db")
+
+    update_cmd._verify_and_restore_state_dbs_post_update(snapshot_id)
+
+    assert (home / "state.db").read_bytes() == before
+    out = capsys.readouterr().out
+    assert "corrupted" not in out and "Auto-restore" not in out
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="root and Windows read mode-0 files")
+def test_unreadable_and_unopenable_db_is_indeterminate(tmp_path, monkeypatch, capsys):
+    """chmod 000 stands in for a hard Windows lock: neither the raw read nor SQLite can open it."""
+    from hermes_cli import update_cmd
+    from hermes_cli.backup import verify_sqlite_integrity
+
+    home = tmp_path / "home"
+    home.mkdir()
+    state = home / "state.db"
+    _make_valid_db(state, 10)
+    _make_valid_snapshot(home, "20260715-pre-update", 25)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+    state.chmod(0)
+    try:
+        assert verify_sqlite_integrity(state)["valid"] is None
+        update_cmd._verify_and_restore_state_dbs_post_update("20260715-pre-update")
+    finally:
+        state.chmod(0o600)
+
+    assert _row_count(state) == 10
+    out = capsys.readouterr().out
+    assert "verification deferred" in out and "Auto-restore" not in out
+
+
+def test_corrupt_db_is_not_restored_from_an_older_update_snapshot(tmp_path, monkeypatch, capsys):
+    """With no snapshot from THIS update, an old one on disk must never replace the live DB."""
+    from hermes_cli import update_cmd
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "state.db").write_bytes(b"\x00" * 4096)
+    _make_valid_snapshot(home, "20260715-pre-update", 25)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+
+    update_cmd._verify_and_restore_state_dbs_post_update(None)
+
+    assert (home / "state.db").read_bytes() == b"\x00" * 4096
+    out = capsys.readouterr().out
+    assert "corrupted" in out and "left unchanged" in out and "Auto-restored" not in out
+
+
+def test_restore_is_reported_by_sqlite_not_by_a_refused_header_read(tmp_path, monkeypatch):
+    """The restore succeeded; a header read refused right after it must not report a failure."""
+    from hermes_cli import backup_restore
+
+    state = tmp_path / "state.db"
+    _make_valid_db(state, 3)
+    _make_valid_snapshot(tmp_path, "20261120-pre-update", 25)
+    real_restore = backup_restore._safe_restore_db
+
+    def restore_then_hold(src, dst):  # the runtime reopens state.db as soon as it is back
+        ok = real_restore(src, dst)
+        _hold(monkeypatch, dst)
+        return ok
+
+    monkeypatch.setattr(backup_restore, "_safe_restore_db", restore_then_hold)
+    snap = tmp_path / "state-snapshots" / "20261120-pre-update" / "state.db"
+    assert _restore_state_db_from_snapshot(state, snap) is True
+    assert _row_count(state) == 25
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="root and Windows read mode-0 files")
+def test_snapshot_unverifiable_at_restore_time_says_why(tmp_path, capsys):
+    """The caller prints "see the restore diagnostic above", so a snapshot that stops verifying
+    between the caller's check and the restore must leave that diagnostic, not a silent False."""
+    state = tmp_path / "state.db"
+    _make_valid_db(state, 3)
+    _make_valid_snapshot(tmp_path, "20261120-pre-update", 25)
+    snap = tmp_path / "state-snapshots" / "20261120-pre-update" / "state.db"
+    snap.chmod(0)
+    try:
+        assert _restore_state_db_from_snapshot(state, snap) is False
+    finally:
+        snap.chmod(0o600)
+    assert "20261120-pre-update did not verify" in capsys.readouterr().out
+    assert _row_count(state) == 3
+
+
+@pytest.mark.parametrize("fault", ["missing", "no-search-permission"])
+def test_live_db_that_could_not_be_stat_is_never_rolled_back(tmp_path, monkeypatch, capsys, fault):
+    """exists() passed, then stat() failed for a moment: nothing was examined, so this update's own
+    snapshot must not replace a healthy DB holding rows written after it."""
+    from hermes_cli import backup, update_cmd
+    from persistence.sqlite.admin import _backup
+
+    if fault == "no-search-permission" and (os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0)):
+        pytest.skip("needs a non-root POSIX directory search-permission denial")
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    state = home / "state.db"
+    _make_valid_db(state, 1)
+    snapshot_id = backup.create_quick_snapshot(label="pre-update", hermes_home=home)
+    assert snapshot_id and _row_count(home / "state-snapshots" / snapshot_id / "state.db") == 1
+    conn = sqlite3.connect(state)
+    try:
+        conn.execute("INSERT INTO sessions (name) VALUES ('after-snapshot')")
+        conn.commit()
+    finally:
+        conn.close()
+    before = state.read_bytes()
+    real_verify = _backup.verify_sqlite_integrity
+    verdicts = []
+
+    def verify_while_unreachable(path, **kwargs):  # a real OS error, only for the first live check
+        if verdicts or Path(path) != state:
+            return real_verify(path, **kwargs)
+        if fault == "missing":
+            parked = state.rename(home / "parked.db")
+            try:
+                verdicts.append(real_verify(path, **kwargs))
+            finally:
+                parked.rename(state)
+        else:
+            mode = home.stat().st_mode
+            home.chmod(0)
+            try:
+                verdicts.append(real_verify(path, **kwargs))
+            finally:
+                home.chmod(mode)
+        return verdicts[-1]
+
+    monkeypatch.setattr(_backup, "verify_sqlite_integrity", verify_while_unreachable)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+
+    update_cmd._verify_and_restore_state_dbs_post_update(snapshot_id)
+
+    out = capsys.readouterr().out
+    assert len(verdicts) == 1 and verdicts[0]["valid"] is False and verdicts[0]["size"] is None
+    assert state.read_bytes() == before and _row_count(state) == 2, out
+    assert "verification deferred" in out and "Auto-restore" not in out
+
+
+@pytest.mark.parametrize("damage", ["zeroed_header", "short_main_file"])
+def test_damaged_main_file_readable_through_its_wal_is_never_rolled_back(
+        live_db_with_hot_wal, monkeypatch, capsys, damage):
+    """A crashed writer's WAL can still serve every committed row while the main file's header
+    is damaged or the file is short: SQLite reads it, so restoring over it loses those rows (#140053)."""
+    from hermes_cli import update_cmd
+
+    home = live_db_with_hot_wal.parent
+    with open(live_db_with_hot_wal, "r+b") as main_file:
+        if damage == "zeroed_header":
+            main_file.write(b"\x00" * 16)
+        else:
+            main_file.truncate(64)
+    _make_valid_snapshot(home, "20260715-pre-update", 25)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+
+    update_cmd._verify_and_restore_state_dbs_post_update("20260715-pre-update")
+
+    out = capsys.readouterr().out
+    assert _row_count(live_db_with_hot_wal) == OLD_ROWS, out
+    assert "corrupted" not in out and "Auto-restore" not in out
+
+
+def test_short_main_file_served_by_a_large_wal_keeps_the_scan_limit(live_db_with_hot_wal):
+    """The bounded check is chosen by what SQLite will walk, not by the main file's 64 bytes: a
+    WAL serving more than ``max_bytes`` gets the cheap schema probe, not a full integrity_check."""
+    from hermes_cli.backup import verify_sqlite_integrity
+
+    with open(live_db_with_hot_wal, "r+b") as main_file:
+        main_file.truncate(64)
+
+    check = verify_sqlite_integrity(live_db_with_hot_wal, max_bytes=4096)
+
+    assert check["valid"] is True and "skipped PRAGMA integrity_check" in check["message"], check

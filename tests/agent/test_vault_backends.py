@@ -112,24 +112,25 @@ def test_unlock_uses_vendor_passwordenv_contract_then_fill_routes_by_prefix(fake
              patch("tools.browser_vault_tool._eval_js", return_value={"success": True, "result": json.dumps([
                  {"tag": "input", "type": "password", "name": "password", "id": "pw", "autocomplete": "current-password",
                   "visible": True}])}), \
-             patch("tools.browser_vault_tool._eval_js_secret", return_value={"success": True, "result": json.dumps(
-                 {"filled": 1})}) as secret_eval:
+             patch("tools.browser_vault_tool._eval_js_secret", side_effect=lambda task_id, expr: {
+                 "success": True, "result": json.dumps(
+                     {"landed": 1, "reverted": 0, "missing": []} if "reverted" in expr else {"filled": 1})}) as secret_eval:
             out = json.loads(browser_vault_fill("bw:abc", task_id="t"))
             out.pop("next")
             assert out == {"success": True, "filled_fields": 1, "backend": "bitwarden", "kind": "login",
-                           "origin": "https://example.com"}
+                           "origin": "https://example.com", "identifier_filled": False}
             assert prompts == [("bitwarden", "Bitwarden")]
             # Now unlocked: listing exposes metadata only, never the password.
             listed = json.loads(browser_vault_list())
             assert listed["items"][0]["handle"] == "bw:abc"
             assert listed["items"][0]["identifier"] == "jane@example.com"
             assert "plain sentence nobody would flag 7" not in json.dumps(listed)
-            # The password reached the fill script, and only there.
-            assert "plain sentence nobody would flag 7" in secret_eval.call_args.args[1]
+            # The password reached the fill script (and its read-back), never a listing.
+            assert "plain sentence nobody would flag 7" in secret_eval.call_args_list[0].args[1]
     finally:
         unlock_mod.set_unlock_prompt_callback(None)
 
-    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8-sig").splitlines()]
     unlock_calls = [c for c in calls if c["argv"][:2] == ["unlock", "--raw"]]
     assert len(unlock_calls) == 1 and unlock_calls[0]["pw"] == "correct horse" and unlock_calls[0]["stdin"] == ""
     assert all("correct horse" not in " ".join(c["argv"]) for c in calls), "master password must never be argv"
@@ -168,6 +169,40 @@ def test_lock_during_unlock_wins_and_only_the_owning_session_release_drops_a_tok
         unlock_mod.release_session("sess-A")
         assert not backend.is_unlocked()
         unlock_mod.set_current_session_id(None)
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_npm_installed_bw_uses_hermes_node_in_place(tmp_path, monkeypatch, sealed):
+    """Only the writable Hermes node can successfully run the npm wrapper in this fixture."""
+    store, writable, user, npm = (tmp_path / name for name in ("WindowsApps", "writable", "user", "npm"))
+    for directory, name, script in (
+        (store, "node", "#!/bin/sh\necho 'Access is denied.' >&2\nexit 1\n"),
+        (writable, "node", "#!/bin/sh\nprintf SESSION-TOKEN-123\n"),
+        (user, "node", "#!/bin/sh\nexit 2\n"),
+        (npm, "bw", "#!/usr/bin/env node\n"),
+    ):
+        directory.mkdir()
+        (directory / name).write_text(script, encoding="utf-8")
+        (directory / name).chmod(0o755)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr("pm.install._store_path_dirs", lambda: [str(store)])
+    monkeypatch.setattr("pm.user_facing.applies", lambda: sealed)
+    monkeypatch.setattr("pm.user_facing._sealed_dirs", lambda name: [str(store)] if name == "node" else [])
+    monkeypatch.setattr("pm.user_facing._copy_dirs", lambda name: [str(writable)])
+    rest = [str(npm), str(user), "/usr/bin", "/bin"]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(store), *rest]))
+    unlock_mod.lock()
+    backend = BitwardenLoginBackend()
+    try:
+        assert backend._env(None)["PATH"].split(os.pathsep) == [str(writable if sealed else store), *rest]
+        if sealed:
+            backend.unlock("correct horse")
+            assert backend.is_unlocked()
+        else:
+            with pytest.raises(RuntimeError, match="Access is denied"):
+                backend.unlock("correct horse")
+    finally:
+        unlock_mod.lock()
 
 
 def test_bitwarden_multi_uri_item_binds_every_saved_web_origin():
@@ -231,3 +266,61 @@ def test_onepassword_backend_env_forwards_config_directory(monkeypatch):
     backend = OnePasswordLoginBackend({"enabled": True})
 
     assert backend._env(None)["OP_CONFIG_DIR"] == "/tmp/op-config"
+
+
+# A stand-in `op` holding the real CLI's service-account rule: `item get` without a vault query exits 1
+# with op's own message (op 2.32 checks this client-side, before it even decodes the token).
+_FAKE_OP = r'''#!/usr/bin/env python3
+import json, os, sys
+argv = sys.argv[1:]
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "op.log"), "a") as log:
+    log.write(json.dumps(argv) + "\n")
+if argv[:2] == ["item", "list"]:
+    print(json.dumps([{"id": i, "title": i, "vault": {"id": "vault-" + i[-1]},
+                       "urls": [{"href": "https://example.com/login"}]} for i in ("item-a", "item-b", "item-c")])); sys.exit(0)
+if argv[:2] == ["item", "get"]:
+    if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") and "--vault" not in argv:
+        sys.stderr.write("a vault query must be provided when this command is called by a service account\n"); sys.exit(1)
+    if "item-c" in argv:  # a revoked/garbled token: op's own wording mentions a session
+        sys.stderr.write("error initializing client: Validation: (failed to session.DecodeSACredentials)\n"); sys.exit(1)
+    print("123456" if "--otp" in argv else "dummy-password"); sys.exit(0)
+sys.exit(2)
+'''
+
+
+@pytest.fixture
+def fake_op_service_account(tmp_path):
+    from agent.vault_backends.onepassword import OnePasswordLoginBackend
+
+    exe = tmp_path / "op"
+    exe.write_text(_FAKE_OP, encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    token = lambda name, default="": "dummy-sa-token" if name == "OP_SERVICE_ACCOUNT_TOKEN" else default
+    with patch("agent.secret_scope.get_secret", side_effect=token):
+        # a fresh backend per tool call, exactly as backend_for_handle builds one: nothing listed yet
+        yield (lambda: OnePasswordLoginBackend({"binary_path": str(exe)})), tmp_path / "op.log"
+
+
+def test_onepassword_service_account_reads_name_the_items_own_vault(fake_op_service_account):
+    """#108335: a service account can list logins but every fill/OTP read failed because
+    `op item get` never named a vault. Each read now carries the vault its listing reported."""
+    new_backend, log = fake_op_service_account
+    fill = new_backend()  # a fill: get_meta proves handle + origin, then the read reuses that listing
+    assert fill.get_meta("op:item-b") is not None
+    assert fill.resolve_password("op:item-b") == "dummy-password"
+    assert new_backend().resolve_otp("op:item-a") == "123456"  # a code read on a fresh backend lists once
+    calls = [a[:2] if a[:2] == ["item", "list"] else a for a in map(json.loads, log.read_text(encoding="utf-8-sig").splitlines())]
+    assert calls == [["item", "list"], ["item", "get", "item-b", "--vault", "vault-b", "--fields", "label=password", "--reveal"],
+                     ["item", "list"], ["item", "get", "item-a", "--vault", "vault-a", "--otp"]]
+
+
+def test_onepassword_service_account_refusals_name_the_real_cause(fake_op_service_account):
+    """A handle no listing returned is refused before any secret read, and a token op rejects
+    surfaces op's error rather than an unlock prompt a service account can never satisfy."""
+    new_backend, log = fake_op_service_account
+    with pytest.raises(RuntimeError, match="not found"):
+        new_backend().resolve_password("op:--help")
+    assert new_backend().resolve_otp("op:ghost") is None
+    assert all(json.loads(a)[:2] != ["item", "get"] for a in log.read_text(encoding="utf-8-sig").splitlines())
+    with pytest.raises(RuntimeError, match="DecodeSACredentials"):
+        new_backend().resolve_password("op:item-c")

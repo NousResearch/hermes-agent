@@ -3,23 +3,34 @@ import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { activitySignature, toolNarratesWait, TURN_QUIET_S } from '@/components/assistant-ui/thread/turn-activity'
+import {
+  activitySignature,
+  lastPartIsSettledTool,
+  resolveWaitStatus,
+  toolNarratesWait,
+  TURN_QUIET_S,
+  type WaitPhaseKind
+} from '@/components/assistant-ui/thread/turn-activity'
 import { toolPresentVerb } from '@/components/assistant-ui/tool/run-summary'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
 import { Codicon } from '@/components/ui/codicon'
 import { Loader } from '@/components/ui/loader'
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { StatusPulse } from '@/components/ui/status-pulse'
 import { getLocalModelsStatus } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { displayModelName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { sessionBackgroundResume } from '@/store/background-delegation'
 import { sessionCompacting } from '@/store/compaction'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput } from '@/store/prompts'
 import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
-import { $currentModel } from '@/store/session'
+import { $showReasoning } from '@/store/reasoning-disclosure'
+import { $currentModel, $currentProvider } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 import { type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
 import type { LocalModelLoadProgress } from '@/types/hermes'
 
@@ -52,8 +63,31 @@ const StatusRow: FC<{ children: ReactNode; label: string } & React.ComponentProp
 const COMPACTION_LABEL = 'Summarizing thread'
 
 const HintText: FC<{ children: ReactNode }> = ({ children }) => (
-  <span className={cn(SCAFFOLD_LABEL_CLASS, 'shimmer min-w-0 flex-1 truncate')}>{children}</span>
+  <span className={cn(SCAFFOLD_LABEL_CLASS, 'aui-wait-label min-w-0 truncate')}>{children}</span>
 )
+
+const WaitGlyph: FC<{ portal: boolean; prolonged: boolean }> = ({ portal, prolonged }) =>
+  portal ? (
+    <span aria-hidden="true" className="aui-wait-glyph-cell" data-slot="aui_wait-glyph">
+      <PortalStatusGlyph className="aui-wait-glyph" state={prolonged ? 'delegating' : 'working'} />
+    </span>
+  ) : (
+    <StatusPulse
+      aria-hidden="true"
+      className="dither inline-block size-3 rounded-[2px] text-midground/80"
+      kind="opacity"
+    />
+  )
+
+function useSessionModelName(): string {
+  const view = useSessionView()
+  const model = useStore(view.$model)
+
+  return useMemo(() => (model.trim() ? displayModelName(model) : ''), [model])
+}
+
+// Provider slug of the managed local server (inventory.py's _local_runtime_row).
+const LOCAL_PROVIDER_SLUG = 'llamacpp'
 
 /** Renderer-side load synthesis: poll the local-models status while a turn
  * is busy with NO progress frame from the backend. The backend's wait loop
@@ -64,11 +98,13 @@ const HintText: FC<{ children: ReactNode }> = ({ children }) => (
  * the same SSE snapshot, so this bar carries the identical percent. */
 function useLocalModelLoad(active: boolean): (LocalModelLoadProgress & { model: string }) | null {
   const model = useStore($currentModel)
+  const provider = useStore($currentProvider)
   const [progress, setProgress] = useState<(LocalModelLoadProgress & { model: string }) | null>(null)
 
-  // Behind the --local launch flag: without it, no status polling and no
-  // load bar (the local server can't be the current provider anyway).
-  const enabled = $localModelsEnabled.get()
+  // Behind the --local launch flag, and only while the managed local server
+  // is the current provider: a remote model never waits on a local load, so
+  // busy turns on it must not poll.
+  const enabled = $localModelsEnabled.get() && provider === LOCAL_PROVIDER_SLUG
 
   useEffect(() => {
     if (!enabled || !active || !model) {
@@ -134,7 +170,7 @@ const WaitHint: FC<{ hint: string }> = ({ hint }) => {
 
 const ProgressHint: FC<{ label: string; percent: null | number }> = ({ label, percent }) => (
   <span className="flex min-w-0 flex-1 items-center gap-2">
-    <span className={cn(SCAFFOLD_LABEL_CLASS, 'shimmer min-w-0 shrink truncate')}>{label}</span>
+    <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 shrink truncate')}>{label}</span>
     {percent !== null && (
       <>
         <span className="h-1 w-24 shrink-0 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
@@ -240,28 +276,56 @@ export const CenteredThreadSpinner: FC = () => {
   )
 }
 
-export const ResponseLoadingIndicator: FC = () => {
+export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking = false }) => {
   const { t } = useI18n()
+  const portal = usePortalShell()
+  const modelName = useSessionModelName()
   const { compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
   const elapsed = useElapsedSeconds(true, undefined, turnStartedAt)
+  // Track when hidden reasoning started separately from turnStartedAt so a long
+  // pre-first-token wait does not immediately label fresh reasoning "Still thinking".
+  const [thinkingState, setThinkingState] = useState<{ active: boolean; since: number | undefined }>(() => ({
+    active: thinking,
+    since: thinking ? Date.now() : undefined
+  }))
+
+  if (thinkingState.active !== thinking) {
+    setThinkingState({ active: thinking, since: thinking ? Date.now() : undefined })
+  }
+
+  const thinkingElapsed = useElapsedSeconds(thinking, undefined, thinkingState.since)
   const hint = useStatusHint(compacting, drafting, providerWait)
   // Renderer-synthesized load bar: covers loads the backend's wait loop
   // can't narrate (gateway still initializing, or an auxiliary call — not
   // the main request — triggered the autoload). A real wait frame wins.
   const localLoad = useLocalModelLoad(!hint)
+  const waitStatus = resolveWaitStatus({
+    copy: t.assistant.thread,
+    elapsed: thinking ? thinkingElapsed : elapsed,
+    kind: thinking ? 'hidden-thinking' : 'ttft',
+    modelName
+  })
 
   return (
-    <StatusRow data-slot="aui_response-loading" label={hint || t.assistant.thread.loadingResponse}>
-      <StatusPulse
-        aria-hidden="true"
-        className="dither inline-block size-3 rounded-[2px] text-midground/80"
-        kind="opacity"
-      />
+    <StatusRow
+      data-prolonged={waitStatus.prolonged ? 'true' : undefined}
+      data-slot="aui_response-loading"
+      label={hint || waitStatus.label}
+    >
+      <WaitGlyph portal={portal} prolonged={!hint && !localLoad && waitStatus.prolonged} />
       {hint ? (
         <WaitHint hint={hint} />
       ) : localLoad ? (
         <ProgressHint label={t.assistant.thread.loadingLocalModel(localLoad.model)} percent={localLoad.percent} />
-      ) : null}
+      ) : (
+        <span
+          className={cn(SCAFFOLD_LABEL_CLASS, 'aui-wait-label min-w-0 truncate')}
+          data-slot="aui_wait-label"
+          key={waitStatus.label}
+        >
+          {waitStatus.label}
+        </span>
+      )}
       <ActivityTimerText aria-hidden={true} seconds={elapsed} />
     </StatusRow>
   )
@@ -290,6 +354,75 @@ export const BackgroundResumeNotice: FC = () => {
   )
 }
 
+// Hands a turn back from the user, re-arming the quiet mark: see the call site.
+function useHandBackQuiet(
+  awaitingInput: boolean,
+  turnStartedAt: number | undefined,
+  setQuietSince: (since: number) => void
+) {
+  const [handBack, setHandBack] = useState({ awaitingInput, turnStartedAt })
+
+  if (handBack.awaitingInput !== awaitingInput || handBack.turnStartedAt !== turnStartedAt) {
+    setHandBack({ awaitingInput, turnStartedAt })
+
+    if (turnStartedAt !== undefined && turnStartedAt !== handBack.turnStartedAt) {
+      setQuietSince(turnStartedAt)
+    } else if (handBack.awaitingInput && !awaitingInput) {
+      setQuietSince(Date.now())
+    }
+  }
+}
+
+interface TurnActivityRowProps {
+  active: boolean
+  elapsed: number
+  hint: string
+  localLoad: ReturnType<typeof useLocalModelLoad>
+  modelName: string
+  waitKind: WaitPhaseKind
+}
+
+const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, localLoad, modelName, waitKind }) => {
+  const { t } = useI18n()
+  const portal = usePortalShell()
+  const waitStatus = resolveWaitStatus({
+    copy: t.assistant.thread,
+    elapsed,
+    kind: waitKind,
+    modelName
+  })
+
+  return (
+    <StatusRow
+      className={cn(!active && 'sr-only')}
+      data-prolonged={active && !hint && !localLoad && waitStatus.prolonged ? 'true' : undefined}
+      data-slot="aui_turn-activity"
+      data-state={active ? 'active' : 'idle'}
+      label={active ? hint || waitStatus.label : ''}
+    >
+      {active && (
+        <>
+          <WaitGlyph portal={portal} prolonged={!hint && !localLoad && waitStatus.prolonged} />
+          {hint ? (
+            <WaitHint hint={hint} />
+          ) : localLoad ? (
+            <ProgressHint label={t.assistant.thread.loadingLocalModel(localLoad.model)} percent={localLoad.percent} />
+          ) : (
+            <span
+              className={cn(SCAFFOLD_LABEL_CLASS, 'aui-wait-label min-w-0 truncate')}
+              data-slot="aui_wait-label"
+              key={waitStatus.label}
+            >
+              {waitStatus.label}
+            </span>
+          )}
+          <ActivityTimerText aria-hidden={true} seconds={elapsed} />
+        </>
+      )}
+    </StatusRow>
+  )
+}
+
 // Tail activity row. The pre-first-token spinner goes away once content flows,
 // but a turn keeps working through gaps it produces nothing during — between
 // one tool result landing and the next call arriving, while the provider
@@ -305,10 +438,12 @@ export const BackgroundResumeNotice: FC = () => {
 // Subscribes to the activity signal ITSELF (rather than taking it as a prop)
 // so that per-token updates re-render only this leaf, not the whole
 // AssistantMessage subtree.
-export const TurnActivityIndicator: FC = () => {
-  const { t } = useI18n()
-  const activity = useAuiState(s => activitySignature(s.message.content))
-
+export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = false }) => {
+  // Same rule the reasoning disclosure renders by (message-parts.tsx).
+  const showReasoning = useStore($showReasoning)
+  const modelName = useSessionModelName()
+  const activity = useAuiState(s => activitySignature(s.message.content, showReasoning))
+  const afterTool = useAuiState(s => lastPartIsSettledTool(s.message.content))
   // Timestamp of the last visible progress, held from the moment the quiet
   // spell qualifies. Holding the timestamp (not a boolean) is what lets the
   // timer read "quiet for 12s" rather than the age of this component, which is
@@ -323,12 +458,14 @@ export const TurnActivityIndicator: FC = () => {
   // (`todo`, reactions) render nothing, so they narrate nothing.
   const toolNarrating = useAuiState(s => toolNarratesWait(s.message.content))
 
-  // Streaming counts as working too, and it leads busy by a flush on the first
-  // turn of a fresh chat — so the row can't wait for the store to catch up.
+  // Streaming can lead busy by one view flush on the first turn of a fresh
+  // chat. Honor that lead only while this session still has an armed turn
+  // clock: a pending bubble can outlive the backend's busy=false settle and
+  // must not keep its tail timer running after the turn ends.
   const messageRunning = useAuiState(s => s.message.status?.type === 'running')
+  const working = busy || (messageRunning && turnStartedAt !== undefined)
 
   // Renderer-synthesized load bar (see ResponseLoadingIndicator).
-  const working = busy || messageRunning
   const localLoad = useLocalModelLoad(working && !hint && !toolNarrating)
 
   useEffect(() => {
@@ -338,6 +475,13 @@ export const TurnActivityIndicator: FC = () => {
 
     return () => window.clearTimeout(id)
   }, [activity])
+
+  // The user handing the turn back is progress too: a hidden setup prompt
+  // starts a fresh turn under the card it answers, and an answered question
+  // card resumes the turn it paused. Neither is a gap between two quick calls,
+  // so the wait after it shows at once, timed from that moment, the way a
+  // normal send's row does.
+  useHandBackQuiet(awaitingInput, turnStartedAt, setQuietSince)
 
   // Every second the app claims to be working belongs to something. A named
   // wait says what it is straight away; an unnamed gap has to go quiet for
@@ -370,32 +514,24 @@ export const TurnActivityIndicator: FC = () => {
     setEverActive(true)
   }
 
+  // A reply that has only thought so far, with the thinking not drawn, has
+  // still put nothing on screen: it keeps the pre-first-token row.
+  if (thinking && !showReasoning) {
+    return <ResponseLoadingIndicator thinking />
+  }
+
   if (!active && !everActive) {
     return null
   }
 
   return (
-    <StatusRow
-      className={cn(!active && 'sr-only')}
-      data-slot="aui_turn-activity"
-      data-state={active ? 'active' : 'idle'}
-      label={active ? hint || 'Hermes is working' : ''}
-    >
-      {active && (
-        <>
-          <StatusPulse
-            aria-hidden="true"
-            className="dither inline-block size-3 rounded-[2px] text-midground/80"
-            kind="opacity"
-          />
-          {hint ? (
-            <WaitHint hint={hint} />
-          ) : localLoad ? (
-            <ProgressHint label={t.assistant.thread.loadingLocalModel(localLoad.model)} percent={localLoad.percent} />
-          ) : null}
-          <ActivityTimerText aria-hidden={true} seconds={elapsed} />
-        </>
-      )}
-    </StatusRow>
+    <TurnActivityRow
+      active={active}
+      elapsed={elapsed}
+      hint={hint}
+      localLoad={localLoad}
+      modelName={modelName}
+      waitKind={afterTool ? 'after-tool' : 'gap'}
+    />
   )
 }

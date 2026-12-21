@@ -58,6 +58,19 @@ export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 // Clearing the session (or resetting the store) releases this history too.
 const retiredSubagents = new WeakMap<SubagentProgress[], Set<string>>()
 
+const listHeardAt = new WeakMap<SubagentProgress[], number>()
+
+/** Newest event time a session's subagent list speaks for, including children pruned from it. */
+export function subagentListHeardAt(items: SubagentProgress[]): number {
+  let at = listHeardAt.get(items) ?? 0
+
+  for (const item of items) {
+    at = Math.max(at, item.updatedAt || 0)
+  }
+
+  return at
+}
+
 function setSessionSubagents(sid: string, previous: SubagentProgress[], next: SubagentProgress[]) {
   const retired = retiredSubagents.get(previous) ?? new Set<string>()
 
@@ -71,8 +84,24 @@ function setSessionSubagents(sid: string, previous: SubagentProgress[], next: Su
     retiredSubagents.set(next, retired)
   }
 
+  // Pruning finished children must not erase when we last heard from them, or an
+  // older roster read listing them would read as newer and resurrect their count.
+  const heardAt = subagentListHeardAt(previous)
+
+  if (heardAt > 0) {
+    listHeardAt.set(next, heardAt)
+  }
+
   $subagentsBySession.set({ ...$subagentsBySession.get(), [sid]: next })
 }
+
+const hasSubagentsForSession = (map: Record<string, SubagentProgress[]>, sid: string): boolean =>
+  Object.hasOwn(map, sid)
+
+const getSubagentsForSession = (
+  map: Record<string, SubagentProgress[]>,
+  sid: string
+): SubagentProgress[] | undefined => (hasSubagentsForSession(map, sid) ? map[sid] : undefined)
 
 const isStr = (v: unknown): v is string => typeof v === 'string'
 const str = (v: unknown) => (isStr(v) ? v : '')
@@ -233,10 +262,19 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
   }
 }
 
-/** Reconcile a scoped, race-checked snapshot without replacing stream history. */
-export function reconcileSubagentSnapshot(sid: string, children: SubagentPayload[]) {
+const failedDelegationId = (p: SubagentPayload) => `delegation:${str(p.delegation_id)}:${num(p.task_index) ?? 0}`
+
+/** Reconcile a scoped, race-checked snapshot without replacing stream history.
+ *  `failedDelegations` are durable failed tasks the live roster no longer holds
+ *  (ended, or a renderer reload dropped them): they land as terminal failed rows
+ *  unless a live row already covers that task or a turn already retired it. */
+export function reconcileSubagentSnapshot(
+  sid: string,
+  children: SubagentPayload[],
+  failedDelegations: SubagentPayload[] = []
+) {
   const map = $subagentsBySession.get()
-  const previous = map[sid] ?? []
+  const previous = getSubagentsForSession(map, sid) ?? []
   const ids = new Set(children.map(p => str(p.subagent_id)).filter(Boolean))
   const next = previous.filter(item => TERMINAL.has(item.status) || ids.has(item.id))
 
@@ -271,6 +309,31 @@ export function reconcileSubagentSnapshot(sid: string, children: SubagentPayload
     }
   }
 
+  for (const payload of failedDelegations) {
+    const id = failedDelegationId(payload)
+    const delegationId = str(payload.delegation_id)
+    const taskIndex = num(payload.task_index) ?? 0
+
+    if (
+      !delegationId ||
+      retiredSubagents.get(previous)?.has(id) ||
+      next.some(item => item.id === id || (item.delegationId === delegationId && item.taskIndex === taskIndex))
+    ) {
+      continue
+    }
+
+    const at = (num(payload.completed_at) ?? 0) * 1000 || Date.now()
+    const startedAt = (num(payload.dispatched_at) ?? 0) * 1000 || at
+
+    next.push({
+      ...toProgress({ ...payload, subagent_id: id, summary: str(payload.error) }, undefined, 'subagent.complete'),
+      durationSeconds: Math.max(0, Math.round((at - startedAt) / 1000)),
+      id,
+      startedAt,
+      updatedAt: at
+    })
+  }
+
   if (next.length !== previous.length || next.some((item, index) => item !== previous[index])) {
     setSessionSubagents(sid, previous, next)
   }
@@ -279,7 +342,7 @@ export function reconcileSubagentSnapshot(sid: string, children: SubagentPayload
 export function clearSessionSubagents(sid: string) {
   const map = $subagentsBySession.get()
 
-  if (!(sid in map)) {
+  if (!hasSubagentsForSession(map, sid)) {
     return
   }
 
@@ -294,14 +357,14 @@ export function clearSessionSubagents(sid: string) {
  * from the display while background subagents that outlived the spawning turn
  * remain visible (and still accept late progress/complete events).
  *
- * Distinct from `clearSessionSubagents` (used by the Stop action, which
- * genuinely cancels running subagents and so should drop them all) and from
+ * Also what the Stop action uses: Stop ends the turn, not the background
+ * subagents it spawned. Distinct from `clearSessionSubagents` (drops every row) and from
  * `pruneDelegateFallbackSubagents` (which filters by id prefix to remove
  * placeholder rows once the real native event arrives).
  */
 export function pruneFinishedSessionSubagents(sid: string) {
   const map = $subagentsBySession.get()
-  const list = map[sid]
+  const list = getSubagentsForSession(map, sid)
 
   if (!list?.length) {
     return
@@ -318,7 +381,7 @@ export function pruneFinishedSessionSubagents(sid: string) {
 
 export function pruneDelegateFallbackSubagents(sid: string) {
   const map = $subagentsBySession.get()
-  const list = map[sid]
+  const list = getSubagentsForSession(map, sid)
 
   if (!list?.length) {
     return
@@ -335,7 +398,7 @@ export function pruneDelegateFallbackSubagents(sid: string) {
 
 export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMissing = true, eventType?: string) {
   const map = $subagentsBySession.get()
-  const list = map[sid] ?? []
+  const list = getSubagentsForSession(map, sid) ?? []
   const id = idOf(payload)
   const idx = list.findIndex(item => item.id === id)
 
@@ -354,6 +417,28 @@ export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMi
 
   setSessionSubagents(sid, list, nextList)
 }
+
+// Statuses that end a subagent run. The store's asStatus normalizes the last
+// three to failed/interrupted, so the event path treats them as terminal too.
+const SUBAGENT_TERMINAL_STATUSES = new Set([
+  'completed',
+  'failed',
+  'interrupted',
+  'timeout',
+  'error',
+  'cancelled',
+  'canceled'
+])
+
+/** True only for a `subagent.complete` carrying a status that ends the run —
+ *  the one event the interrupted-session guard in the message-stream must let
+ *  through (#75505). */
+export const isTerminalSubagentCompletion = (
+  eventType: string,
+  payload: Record<string, unknown> | undefined | null
+): boolean =>
+  eventType === 'subagent.complete' &&
+  SUBAGENT_TERMINAL_STATUSES.has(typeof payload?.status === 'string' ? payload.status : '')
 
 export function buildSubagentTree(items: readonly SubagentProgress[]): SubagentNode[] {
   const nodes = new Map<string, SubagentNode>()
@@ -385,6 +470,20 @@ export function buildSubagentTree(items: readonly SubagentProgress[]): SubagentN
 
 export const activeSubagentCount = (items: readonly SubagentProgress[]) =>
   items.filter(item => item.status === 'queued' || item.status === 'running').length
+
+/** Spawn-tree panel scope (#75505): running/queued rows from EVERY session —
+ *  cross-session visibility is the point, a background session's live work
+ *  must stay visible — but terminal rows only for the session the user is in.
+ *  The status-bar indicator counts the same way, so the count and the tree it
+ *  opens can never disagree, while finished history from inactive sessions
+ *  stops accumulating forever. */
+export const subagentsForPanel = (
+  bySession: Record<string, SubagentProgress[]>,
+  activeSessionId: string | null
+): SubagentProgress[] =>
+  Object.entries(bySession).flatMap(([sid, items]) =>
+    sid === activeSessionId ? items : items.filter(item => item.status === 'running' || item.status === 'queued')
+  )
 
 export const failedSubagentCount = (items: readonly SubagentProgress[]) =>
   items.filter(item => item.status === 'failed' || item.status === 'interrupted').length

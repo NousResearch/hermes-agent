@@ -41,7 +41,7 @@ export const DEFAULT_TREE = split(
 // Focus is one column of attention: files and review are tabs BEHIND the chat,
 // the terminal a collapsed rail under it — opening the terminal must never
 // cover the conversation, which a terminal tab did.
-const FOCUS_TREE = split(
+export const FOCUS_TREE = split(
   'row',
   [group(['sessions']), split('column', [group(['workspace', 'files', 'review']), group(['terminal'])], [3, 1])],
   [1, 4.6]
@@ -65,7 +65,7 @@ export const BASIC_TREE = split(
 
 const BASIC_RESTING = ['terminal', 'files', 'review'] as const
 
-const TERMINAL_TREE = split(
+export const TERMINAL_TREE = split(
   'column',
   [
     split('row', [group(['sessions']), group(['workspace']), group(['files', 'review'])], [1, 3.2, 1.2]),
@@ -74,7 +74,18 @@ const TERMINAL_TREE = split(
   [3, 1]
 )
 
-const QUAD_TREE = split(
+// Terminal deck opens the bottom terminal immediately while files/review rest in
+// the closed right column; review rests with files so closing the file tree
+// does not leave ⌘G reading open while nothing shows.
+const TERMINAL_RESTING = ['files', 'review'] as const
+
+// The first-run intro's borrowed layout: the chat alone, no tab strip. Unlisted,
+// and applied while layout persistence is held (onboarding/first-run/assembly.ts).
+export const DEMO_LAYOUT_ID = 'demo'
+
+export const DEMO_TREE = group(['workspace'], { tabStrip: 'never' })
+
+export const QUAD_TREE = split(
   'column',
   [
     split('row', [group(['sessions', 'files']), group(['workspace'])], [1, 3]),
@@ -99,7 +110,15 @@ export function registerLayoutPresets() {
     { id: 'default', title: 'Default', order: 0, tree: DEFAULT_TREE, tier: 'advanced' },
     { id: 'basic', title: 'Basic', order: 5, tree: BASIC_TREE, resting: BASIC_RESTING, tier: 'advanced' },
     { id: 'focus', title: 'Focus', order: 10, tree: FOCUS_TREE, resting: ['terminal'], tier: 'advanced' },
-    { id: 'terminal-deck', title: 'Terminal deck', order: 20, tree: TERMINAL_TREE, tier: 'advanced' },
-    { id: 'quad', title: 'Quad', order: 30, tree: QUAD_TREE, tier: 'advanced' }
+    {
+      id: 'terminal-deck',
+      title: 'Terminal deck',
+      order: 20,
+      tree: TERMINAL_TREE,
+      resting: TERMINAL_RESTING,
+      tier: 'advanced'
+    },
+    { id: 'quad', title: 'Quad', order: 30, tree: QUAD_TREE, tier: 'advanced' },
+    { id: DEMO_LAYOUT_ID, listed: false, title: 'Demo', order: 40, tree: DEMO_TREE }
   ])
 }

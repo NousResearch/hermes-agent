@@ -123,6 +123,46 @@ def test_prompt_text_normalizes_none_str_list():
 # ── persistence (single write path) ──────────────────────────────────────────
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("managed, launch, expected", [("nixos", "", 0o660), ("", "", 0o600), ("", "true", 0o660)])
+def test_persist_personality_config_mode(tmp_path, monkeypatch, managed, launch, expected):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_MANAGED", launch)
+    if managed:
+        (tmp_path / ".managed").write_text(managed)
+    config = tmp_path / "config.yaml"
+    config.write_text("model: test/model\n")
+    config.chmod(0o660)
+
+    assert persist_personality("concise")
+    assert config.stat().st_mode & 0o777 == expected
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("launch, marker, expected", [("true", None, 0o600), ("home-manager", "nixos", 0o660)])
+def test_personality_mode_with_pinned_launch_home(tmp_path, monkeypatch, launch, marker, expected):
+    import hermes_constants
+
+    target = tmp_path / "profiles" / "other"
+    target.mkdir(parents=True)
+    (tmp_path / ".managed").write_text(launch)
+    if marker:
+        (target / ".managed").write_text(marker)
+    config = target / "config.yaml"
+    config.write_text("model: test/model\n")
+    config.chmod(0o660)
+    monkeypatch.setenv("HERMES_MANAGED", launch)
+    monkeypatch.setenv("HERMES_HOME", str(target))
+    hermes_constants.pin_process_hermes_home(tmp_path)
+    try:
+        for value in ("concise", "helpful"):
+            assert persist_personality(value)
+            assert yaml.safe_load(config.read_text())["display"]["personality"] == value
+            assert config.stat().st_mode & 0o777 == expected
+    finally:
+        hermes_constants.pin_process_hermes_home(None)
+
+
 def test_persist_personality_roundtrip(tmp_path):
     home = tmp_path / ".hermes"
     home.mkdir()
@@ -210,7 +250,7 @@ def test_migration_preserves_manual_system_prompt(tmp_path):
 def test_migration_noop_when_nothing_stale(tmp_path):
     home = tmp_path / ".hermes"
     home.mkdir()
-    raw, results = _run_migration(home, {"_config_version": 33})
+    _raw, results = _run_migration(home, {"_config_version": 33})
     assert not any("personality" in item for item in results["config_added"])
 
 

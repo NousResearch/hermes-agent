@@ -14,6 +14,7 @@ wrapper in run_agent.AIAgent._spawn_background_review:
 import threading
 import types
 
+import pytest
 
 from agent.review_idle_queue import (
     ReviewIdleQueue,
@@ -71,6 +72,20 @@ def _make_queue(now=None, server_idle=True):
     # Never start the real dispatcher thread in unit tests.
     q._ensure_thread = lambda: None
     return q, clock
+
+
+def test_discard_drops_only_the_item_its_dispatch_still_owns():
+    """A fenced plugin fork releases its slot; a newer item that replaced it stays queued."""
+    q, _clock = _make_queue()
+    agent = _FakeAgent()
+    first, second = (lambda: None), (lambda: None)
+    q.enqueue(agent, "s1", {"task_cfg": {}}, dispatch=first)
+    q.discard("s1", first)
+    assert q.pending_count() == 0
+    q.enqueue(agent, "s1", {"task_cfg": {}}, dispatch=first)
+    q.enqueue(agent, "s1", {"task_cfg": {}}, dispatch=second)
+    q.discard("s1", first)
+    assert q.pending_count() == 1 and q._pending["s1"].dispatch is second
 
 
 def test_enqueue_coalesces_per_session_newest_wins_oldest_age():
@@ -252,7 +267,7 @@ def test_wrapper_cloud_fast_path_skips_runtime_resolution(monkeypatch):
         raise AssertionError("runtime resolution must not run")
 
     monkeypatch.setattr(
-        "agent.auxiliary_client._managed_local_netloc", lambda: "")
+        "agent.auxiliary_managed_local._managed_local_netloc", lambda: "")
     monkeypatch.setattr(
         "agent.background_review._resolve_review_runtime", _explode)
     assert riq.review_targets_managed_local(object(), {}) is False
@@ -329,6 +344,34 @@ def test_completed_review_does_not_requeue(monkeypatch):
     assert calls["enqueued"] == []
 
 
+@pytest.mark.parametrize("loop_completed, requeued", [(True, False), (False, True)])
+def test_cancel_after_the_review_loop_completed_does_not_replay_it(monkeypatch, loop_completed, requeued):
+    """A live turn landing while a finished review tears down sets the cancel flag too late to
+    stop anything: requeueing would replay (and re-consolidate) the snapshot it already examined.
+    A cancel that interrupted the loop itself still requeues."""
+    from agent import background_review as br
+
+    requeue, calls = _requeue_agent(monkeypatch)
+    run, parent = br._BackgroundReviewRun(), types.SimpleNamespace()
+
+    class _Fork:
+        _session_messages: list = []
+
+        def run_conversation(self, **_):
+            run.cancel()  # the next live turn arrives as the loop returns
+            return {"completed": loop_completed, "interrupted": not loop_completed}
+
+    monkeypatch.setattr(br, "build_cache_parity_fork", lambda *a, **k: (_Fork(), {}, False))
+    monkeypatch.setattr(br, "_plugin_skips_skill_review", lambda *a, **k: False)
+    monkeypatch.setattr(br, "_review_tool_whitelist", lambda *a, **k: ({"memory"}, set()))
+    for name in ("_track_review_fork", "_record_review_usage_to_parent", "_release_fork_clients"):
+        monkeypatch.setattr(br, name, lambda *a, **k: None)
+    br._run_review_fork(parent, [{"role": "user", "content": "hi"}], "review", {}, run,
+                        br._ReviewForkState(), review_memory=True)
+    requeue(run, {"task_cfg": {"defer": "auto"}, "focus": None, "_requeue_attempts": 1})
+    assert bool(calls["enqueued"]) is requeued
+
+
 def test_requeue_attempt_cap(monkeypatch):
     requeue, calls = _requeue_agent(monkeypatch)
     requeue(_Run(cancelled=True),
@@ -343,3 +386,53 @@ def test_requeue_skips_non_managed(monkeypatch):
             {"task_cfg": {"defer": "auto"}, "focus": None,
              "_requeue_attempts": 1})
     assert calls["enqueued"] == []
+
+
+def test_dispatch_runs_under_the_enqueuing_profile_context(tmp_path, monkeypatch):
+    """#108537: the enabled re-check and the spawn must run under the contextvars captured at
+    enqueue (that profile's home + secret scope), not the shared dispatcher thread's ambient ones."""
+    from agent import secret_scope as ss
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+
+    ambient, on_home, off_home = (tmp_path / n for n in ("ambient", "on", "off"))
+    for home, gate in ((ambient, False), (on_home, True), (off_home, False)):
+        home.mkdir()
+        (home / "config.yaml").write_text(
+            f"auxiliary:\n  background_review:\n    enabled: {str(gate).lower()}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(ambient))
+    q, clock = _make_queue()
+    seen = []
+
+    class _Agent:
+        def _spawn_background_review_now(self, **kwargs):
+            seen.append((kwargs["home"], get_hermes_home(), ss.get_secret("REVIEW_PROBE_KEY")))
+
+    class _Stop(BaseException):
+        pass
+
+    class _DrainWake:
+        def wait(self):
+            if q.pending_count() == 0:
+                raise _Stop
+        def clear(self):
+            pass
+
+    ss.set_multiplex_active(True)
+    try:
+        for home in (on_home, off_home):
+            tok = set_hermes_home_override(home)
+            stok = ss.set_secret_scope({"REVIEW_PROBE_KEY": home.name}, profile_home=str(home))
+            try:
+                q.enqueue(_Agent(), home.name, {"home": home, "task_cfg": {}})
+            finally:
+                ss.reset_secret_scope(stok)
+                reset_hermes_home_override(tok)
+        clock["t"] += defer_max_age_s(None) + 1  # aged out: dispatch regardless of idleness
+        q._wake = _DrainWake()
+        with pytest.raises(_Stop):
+            q._run()  # the dispatcher itself runs with NO profile scope (ambient = disabled)
+    finally:
+        ss.set_multiplex_active(False)
+
+    assert q.pending_count() == 0
+    assert seen == [(on_home, on_home, "on")]

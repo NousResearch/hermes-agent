@@ -10,8 +10,9 @@ pub mod scheduler;
 
 pub use delivery::{
     DEFAULT_MAX_ATTEMPTS, DeliveryFuture, DeliveryItem, DeliveryOutcome, DeliveryQueue,
-    DeliverySink, DeliveryStatusSummary, FlushReport, MAX_DEAD_LETTERS, MAX_DELIVERY_ATTEMPTS,
-    MAX_DELIVERY_FILE_BYTES, MAX_DELIVERY_PAYLOAD_BYTES, MAX_PENDING_DELIVERIES,
+    DeliverySink, DeliveryStatusSummary, FAILURE_METADATA_HEADROOM_BYTES, FlushReport,
+    MAX_DEAD_LETTERS, MAX_DELIVERY_ATTEMPTS, MAX_DELIVERY_FILE_BYTES, MAX_DELIVERY_PAYLOAD_BYTES,
+    MAX_ENQUEUE_SNAPSHOT_BYTES, MAX_PENDING_DELIVERIES,
 };
 pub use expr::CronExpr;
 pub use natural::parse_schedule_input;

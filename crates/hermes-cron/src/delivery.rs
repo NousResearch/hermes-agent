@@ -6,7 +6,10 @@
 //! deduplicates enqueues by their deterministic `replay_marker` (upstream
 //! `375fa55fd01`) so replayed cron replies stay tagged and idempotent.
 //! Deliveries run through [`DeliverySink`] implementations with exponential
-//! backoff, a bounded dead-letter list, and strict capacity limits. Concurrency
+//! backoff, a bounded dead-letter list, and strict capacity limits: enqueue
+//! admission reserves failure-metadata headroom below the hard snapshot
+//! limit, and failure stamping sheds `last_error` metadata when needed, so a
+//! near-limit snapshot can never permanently wedge delivery. Concurrency
 //! is in-process: one [`std::sync::Mutex`] guards the state (never held across
 //! `.await`) while an async gate serializes flushes.
 
@@ -18,6 +21,7 @@ use std::pin::Pin;
 use std::sync::{Mutex, MutexGuard};
 
 use hermes_core::{HermesError, HermesResult};
+use hermes_security::Redactor;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -57,6 +61,20 @@ const MAX_DELIVERY_ID_BYTES: usize = 256;
 
 /// Maximum byte length of a sanitized `last_error`.
 const MAX_DELIVERY_ERROR_BYTES: usize = 512;
+
+/// Worst-case serialized growth one item's failure metadata can add to a
+/// snapshot: a [`MAX_DELIVERY_ERROR_BYTES`] error string JSON-escapes to at
+/// most twice its byte length (`"` and `\` double), plus field syntax and
+/// retry-counter digit growth.
+pub const FAILURE_METADATA_HEADROOM_BYTES: usize = 2 * MAX_DELIVERY_ERROR_BYTES + 256;
+
+/// Maximum serialized snapshot size for which [`DeliveryQueue::enqueue`]
+/// still admits a new item: the hard [`MAX_DELIVERY_FILE_BYTES`] limit minus
+/// [`FAILURE_METADATA_HEADROOM_BYTES`], so stamping failure metadata on one
+/// queued item can never push a snapshot admitted by `enqueue` past the
+/// hard limit and wedge [`DeliveryQueue::flush_due`].
+pub const MAX_ENQUEUE_SNAPSHOT_BYTES: usize =
+    MAX_DELIVERY_FILE_BYTES - FAILURE_METADATA_HEADROOM_BYTES;
 
 /// Base delay in seconds for the exponential retry backoff.
 const RETRY_BACKOFF_BASE_SECS: u64 = 30;
@@ -266,7 +284,11 @@ impl DeliveryQueue {
     /// `created_at_epoch_secs`. The payload is sanitized (control characters
     /// stripped) and oversize payloads, invalid routing fields, and a full
     /// queue (see [`MAX_PENDING_DELIVERIES`]) are rejected with explicit
-    /// errors instead of silently dropping pending deliveries.
+    /// errors instead of silently dropping pending deliveries. Snapshot
+    /// admission also reserves [`FAILURE_METADATA_HEADROOM_BYTES`] below
+    /// [`MAX_DELIVERY_FILE_BYTES`] (see [`MAX_ENQUEUE_SNAPSHOT_BYTES`]) so
+    /// later failure metadata stamped on queued items cannot push the
+    /// snapshot past the hard limit.
     pub fn enqueue(&self, item: DeliveryItem) -> HermesResult<bool> {
         validate_identity_field("job_id", &item.job_id, MAX_DELIVERY_ID_BYTES)?;
         validate_identity_field("platform", &item.platform, MAX_CRON_PLATFORM_BYTES)?;
@@ -304,7 +326,17 @@ impl DeliveryQueue {
         }
         let mut draft = state.clone();
         draft.pending.push(normalized);
-        persist_state(&draft, &self.state_path)?;
+        let bytes = serialize_snapshot(&draft)?;
+        if bytes.len() > MAX_ENQUEUE_SNAPSHOT_BYTES {
+            return Err(HermesError::Validation(format!(
+                "delivery queue snapshot of {} bytes would exceed the enqueue admit limit of \
+                 {MAX_ENQUEUE_SNAPSHOT_BYTES} bytes ({FAILURE_METADATA_HEADROOM_BYTES} bytes of \
+                 failure-metadata headroom are reserved below the {MAX_DELIVERY_FILE_BYTES}-byte \
+                 limit)",
+                bytes.len()
+            )));
+        }
+        write_snapshot_atomic(&self.state_path, &bytes)?;
         *state = draft;
         Ok(true)
     }
@@ -381,11 +413,11 @@ impl DeliveryQueue {
         for item in due {
             match sink.deliver(&item).await {
                 DeliveryOutcome::Delivered => {
-                    self.commit(|draft| mark_delivered(draft, &item))?;
+                    self.commit(&item.id, |draft| mark_delivered(draft, &item))?;
                     report.delivered += 1;
                 }
                 DeliveryOutcome::RetryableError(error) => {
-                    let dead_lettered = self.commit(|draft| {
+                    let dead_lettered = self.commit(&item.id, |draft| {
                         apply_retryable_failure(draft, &item, &error, now_epoch_secs)
                     })?;
                     if dead_lettered {
@@ -395,7 +427,9 @@ impl DeliveryQueue {
                     }
                 }
                 DeliveryOutcome::PermanentError(error) => {
-                    self.commit(|draft| apply_permanent_failure(draft, &item, &error))?;
+                    self.commit(&item.id, |draft| {
+                        apply_permanent_failure(draft, &item, &error);
+                    })?;
                     report.dead_lettered += 1;
                 }
             }
@@ -412,14 +446,23 @@ impl DeliveryQueue {
     /// Apply `mutate` to a private draft of the queue state and persist it
     /// atomically; the live state is only swapped in after a successful
     /// write, so a failed write leaves the queue untouched.
-    fn commit<T, F>(&self, mutate: F) -> HermesResult<T>
+    ///
+    /// `mutated_id` identifies the item the mutation stamped. When the
+    /// serialized draft would exceed [`MAX_DELIVERY_FILE_BYTES`], failure
+    /// metadata (`last_error`) is omitted instead of failing the write (see
+    /// [`shed_failure_metadata`]) so a near-limit snapshot still records its
+    /// retry or dead-letter transition and [`DeliveryQueue::flush_due`]
+    /// cannot wedge permanently.
+    fn commit<T, F>(&self, mutated_id: &str, mutate: F) -> HermesResult<T>
     where
         F: FnOnce(&mut QueueState) -> T,
     {
         let mut state = self.lock_state()?;
         let mut draft = state.clone();
         let result = mutate(&mut draft);
-        persist_state(&draft, &self.state_path)?;
+        let bytes = serialize_snapshot(&draft)?;
+        let bytes = shed_failure_metadata(&mut draft, mutated_id, bytes)?;
+        write_snapshot_atomic(&self.state_path, &bytes)?;
         *state = draft;
         Ok(result)
     }
@@ -447,7 +490,7 @@ fn apply_retryable_failure(
     let dead_lettered = attempts >= normalize_max_attempts(item.max_attempts);
     let mut updated = item.clone();
     updated.attempts = attempts;
-    updated.last_error = Some(sanitize_delivery_text(raw_error, MAX_DELIVERY_ERROR_BYTES));
+    updated.last_error = Some(sanitize_persisted_error(raw_error));
     updated.next_attempt_at_epoch_secs = if dead_lettered {
         now_epoch_secs
     } else {
@@ -468,7 +511,7 @@ fn apply_permanent_failure(state: &mut QueueState, item: &DeliveryItem, raw_erro
         return;
     };
     let mut dead = item.clone();
-    dead.last_error = Some(sanitize_delivery_text(raw_error, MAX_DELIVERY_ERROR_BYTES));
+    dead.last_error = Some(sanitize_persisted_error(raw_error));
     state.pending.remove(position);
     push_dead_letter(state, dead);
 }
@@ -518,6 +561,15 @@ fn sanitize_delivery_text(raw: &str, max_bytes: usize) -> String {
         cleaned.push(mapped);
     }
     cleaned
+}
+
+/// Redact credentials from a raw sink error, then sanitize and truncate it
+/// for persistence as `last_error`. Redaction runs before truncation so a
+/// credential straddling the byte bound can never survive as a plaintext
+/// fragment, mirroring [`crate::scheduler`]'s `sanitize_summary`.
+fn sanitize_persisted_error(raw_error: &str) -> String {
+    let redacted = Redactor::redact_text(raw_error, None);
+    sanitize_delivery_text(&redacted, MAX_DELIVERY_ERROR_BYTES)
 }
 
 /// Validate that a required identity field is non-empty, control-character
@@ -681,22 +733,65 @@ fn queue_state_from_snapshot(
     })
 }
 
-/// Serialize `state` and atomically replace the snapshot file.
-fn persist_state(state: &QueueState, state_path: &Path) -> HermesResult<()> {
+/// Serialize `state` into its on-disk snapshot representation.
+fn serialize_snapshot(state: &QueueState) -> HermesResult<Vec<u8>> {
     let snapshot = DeliverySnapshot {
         version: SNAPSHOT_VERSION,
         pending: state.pending.clone(),
         dead_letters: state.dead_letters.clone(),
         delivered: state.delivered,
     };
-    let bytes = serde_json::to_vec(&snapshot)
-        .map_err(|error| HermesError::Serialization(format!("delivery queue snapshot: {error}")))?;
+    serde_json::to_vec(&snapshot)
+        .map_err(|error| HermesError::Serialization(format!("delivery queue snapshot: {error}")))
+}
+
+/// Omit `last_error` metadata until the serialized draft fits within
+/// [`MAX_DELIVERY_FILE_BYTES`], preserving every retry stamp, backoff
+/// schedule, and dead-letter transition: the freshly stamped error on
+/// `mutated_id` is dropped first, then any surviving error, so a near-limit
+/// snapshot records its state transition instead of wedging
+/// [`DeliveryQueue::flush_due`] forever. Snapshots admitted by
+/// [`DeliveryQueue::enqueue`] reserve [`FAILURE_METADATA_HEADROOM_BYTES`] and
+/// normally never reach this fallback; it exists for near-limit snapshots
+/// without that headroom. If the draft still exceeds the hard limit with
+/// all failure metadata gone, the write is rejected fail-closed rather than
+/// silently dropping queued deliveries.
+fn shed_failure_metadata(
+    draft: &mut QueueState,
+    mutated_id: &str,
+    mut bytes: Vec<u8>,
+) -> HermesResult<Vec<u8>> {
+    if bytes.len() <= MAX_DELIVERY_FILE_BYTES {
+        return Ok(bytes);
+    }
+    for item in draft
+        .pending
+        .iter_mut()
+        .chain(draft.dead_letters.iter_mut())
+    {
+        if item.id == mutated_id {
+            item.last_error = None;
+        }
+    }
+    bytes = serialize_snapshot(draft)?;
+    if bytes.len() <= MAX_DELIVERY_FILE_BYTES {
+        return Ok(bytes);
+    }
+    for item in draft
+        .pending
+        .iter_mut()
+        .chain(draft.dead_letters.iter_mut())
+    {
+        item.last_error = None;
+    }
+    bytes = serialize_snapshot(draft)?;
     if bytes.len() > MAX_DELIVERY_FILE_BYTES {
         return Err(HermesError::Validation(format!(
-            "delivery queue snapshot exceeds the {MAX_DELIVERY_FILE_BYTES}-byte limit"
+            "delivery queue snapshot exceeds the {MAX_DELIVERY_FILE_BYTES}-byte limit even \
+             after omitting failure metadata"
         )));
     }
-    write_snapshot_atomic(state_path, &bytes)
+    Ok(bytes)
 }
 
 /// Removes a newly created temporary file on drop unless disarmed after `rename`.
@@ -1264,5 +1359,339 @@ mod tests {
         reconnect.is_reconnect_report = true;
         reconnect.run_id = String::new();
         assert!(write_and_open(vec![reconnect], Vec::new()).is_ok());
+    }
+
+    /// Due timestamp for snapshot-size tests (ten digits, like its first
+    /// backoff and the not-yet-due filler timestamp, so retry stamps never
+    /// change serialized digit widths).
+    const DUE_AT_EPOCH_SECS: i64 = 1_000_000_000;
+
+    /// Not-yet-due timestamp for filler items.
+    const NOT_DUE_AT_EPOCH_SECS: i64 = 9_000_000_000;
+
+    /// Payload size of the fixed-size filler items (below
+    /// [`MAX_DELIVERY_PAYLOAD_BYTES`] so one adjustable item can always land
+    /// the serialized snapshot on an exact byte target).
+    const FILL_PAYLOAD_BYTES: usize = 60_000;
+
+    /// Slack kept between the filler prefix and the target so the
+    /// adjustable item always lands exactly on it.
+    const SNAPSHOT_SLACK_BYTES: usize = 2_048;
+
+    /// Craft one item for snapshot-size tests with a caller-chosen payload,
+    /// due (or not yet due) at the fixed-width test timestamps.
+    fn craft_sized_item(job: &str, index: usize, due: bool, payload: String) -> DeliveryItem {
+        let mut item = DeliveryItem::new_run_delivery(
+            job,
+            "run-1",
+            "test",
+            "sess-1",
+            payload,
+            format!("marker-{index:04}"),
+            DUE_AT_EPOCH_SECS,
+        );
+        if !due {
+            item.next_attempt_at_epoch_secs = NOT_DUE_AT_EPOCH_SECS;
+        }
+        item
+    }
+
+    /// Build a pending queue whose serialized snapshot length is exactly
+    /// `target_bytes`: the caller's leading items are followed by
+    /// fixed-size not-yet-due fillers and one adjustable item whose payload
+    /// pads the serialization onto the target (every extra `x` adds exactly
+    /// one byte).
+    fn sized_pending(leading: Vec<DeliveryItem>, target_bytes: usize) -> Vec<DeliveryItem> {
+        let snapshot_len = |pending: &[DeliveryItem]| {
+            serde_json::to_vec(&DeliverySnapshot {
+                version: SNAPSHOT_VERSION,
+                pending: pending.to_vec(),
+                dead_letters: VecDeque::new(),
+                delivered: 0,
+            })
+            .unwrap()
+            .len()
+        };
+        let mut pending = leading;
+        let base_len = snapshot_len(&pending);
+        // Every filler serializes to the same size because the labels have
+        // fixed widths: one array comma plus the item JSON.
+        let filler_bytes = serde_json::to_vec(&craft_sized_item(
+            "job-f0000",
+            9_990,
+            false,
+            "x".repeat(FILL_PAYLOAD_BYTES),
+        ))
+        .unwrap()
+        .len()
+            + 1;
+        let fill_count =
+            (target_bytes.saturating_sub(base_len + SNAPSHOT_SLACK_BYTES)) / filler_bytes;
+        let mut next_index = 9_990_usize;
+        for _ in 0..fill_count {
+            pending.push(craft_sized_item(
+                &format!("job-f{next_index:04}"),
+                next_index,
+                false,
+                "x".repeat(FILL_PAYLOAD_BYTES),
+            ));
+            next_index += 1;
+        }
+        pending.push(craft_sized_item(
+            &format!("job-z{next_index:04}"),
+            next_index,
+            false,
+            String::new(),
+        ));
+        let padded_to = snapshot_len(&pending);
+        assert!(padded_to <= target_bytes, "fillers overshot the target");
+        let pad = target_bytes - padded_to;
+        assert!(
+            pad <= MAX_DELIVERY_PAYLOAD_BYTES,
+            "padding {pad} exceeds one payload"
+        );
+        let last = pending.last_mut().unwrap();
+        last.payload = "x".repeat(pad);
+        assert_eq!(
+            snapshot_len(&pending),
+            target_bytes,
+            "crafted snapshot must land exactly on the target"
+        );
+        pending
+    }
+
+    /// Persist `pending` as the on-disk snapshot and open it.
+    fn open_queue_with_pending(pending: Vec<DeliveryItem>) -> (tempfile::TempDir, DeliveryQueue) {
+        let directory = tempdir().unwrap();
+        hermes_core::ensure_private_dir(directory.path()).unwrap();
+        let state_path = directory.path().join(STATE_FILE_NAME);
+        std::fs::write(
+            &state_path,
+            serde_json::to_vec(&DeliverySnapshot {
+                version: SNAPSHOT_VERSION,
+                pending,
+                dead_letters: VecDeque::new(),
+                delivered: 0,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let queue = DeliveryQueue::open(directory.path()).unwrap();
+        (directory, queue)
+    }
+
+    #[tokio::test]
+    async fn flush_at_admit_limit_does_not_wedge_on_retryable_failure() {
+        // The largest snapshot enqueue admits (exactly
+        // MAX_ENQUEUE_SNAPSHOT_BYTES) with one due item among near-limit
+        // payloads.
+        let leading = vec![craft_sized_item(
+            "job-retry",
+            0,
+            true,
+            "x".repeat(MAX_DELIVERY_PAYLOAD_BYTES),
+        )];
+        let (directory, queue) =
+            open_queue_with_pending(sized_pending(leading, MAX_ENQUEUE_SNAPSHOT_BYTES));
+        let pending_count = queue.status().unwrap().pending;
+
+        // One more item is rejected: enqueue reserves failure-metadata
+        // headroom below the hard limit, where the previous admit rule
+        // would have accepted it and let a stamped failure wedge the queue
+        // forever.
+        let error = queue
+            .enqueue(test_item(
+                "job-overflow",
+                "marker-overflow",
+                DUE_AT_EPOCH_SECS,
+            ))
+            .unwrap_err();
+        assert!(
+            matches!(error, HermesError::Validation(ref message) if message.contains("failure-metadata headroom")),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(queue.status().unwrap().pending, pending_count);
+
+        // The due item fails with the longest, worst-escaped error (every
+        // byte is a quote, doubling under JSON escaping): the reserved
+        // headroom absorbs it, so the flush succeeds and keeps the error.
+        let long_error = "\"".repeat(MAX_DELIVERY_ERROR_BYTES);
+        let sink = |_item: &DeliveryItem| DeliveryOutcome::RetryableError(long_error.clone());
+        let report = queue.flush_due(DUE_AT_EPOCH_SECS, &sink).await.unwrap();
+        assert_eq!(report.retried, 1);
+        let pending = queue.pending().unwrap();
+        assert_eq!(pending[0].attempts, 1);
+        assert_eq!(
+            pending[0].next_attempt_at_epoch_secs,
+            DUE_AT_EPOCH_SECS + 30
+        );
+        assert_eq!(pending[0].last_error.as_deref(), Some(long_error.as_str()));
+
+        // The snapshot stayed within the hard limit and reloads from disk.
+        let reloaded = DeliveryQueue::open(directory.path()).unwrap();
+        assert_eq!(reloaded.status().unwrap().pending, pending_count);
+        assert_eq!(
+            reloaded.pending().unwrap()[0].last_error.as_deref(),
+            Some(long_error.as_str())
+        );
+
+        // Subsequent due items still deliver once the retry comes due.
+        let report = queue
+            .flush_due(DUE_AT_EPOCH_SECS + 30, &delivering_sink())
+            .await
+            .unwrap();
+        assert_eq!(report.delivered, 1);
+        let status = queue.status().unwrap();
+        assert_eq!(status.pending, pending_count - 1);
+        assert_eq!(status.delivered, 1);
+    }
+
+    #[tokio::test]
+    async fn flush_at_hard_limit_sheds_failure_metadata_instead_of_wedging() {
+        // A snapshot at the exact hard limit (as legacy enqueues could
+        // produce): the due items are a retryable failure whose attempts
+        // digit grows on the stamp (9 -> 10), a permanent failure, and a
+        // delivery; one not-yet-due item carries an old error.
+        let mut retry_item =
+            craft_sized_item("job-retry", 0, true, "x".repeat(MAX_DELIVERY_PAYLOAD_BYTES));
+        retry_item.attempts = 9;
+        retry_item.max_attempts = 20;
+        let gone_item =
+            craft_sized_item("job-gone", 1, true, "x".repeat(MAX_DELIVERY_PAYLOAD_BYTES));
+        let ok_item = craft_sized_item("job-ok", 2, true, "x".repeat(MAX_DELIVERY_PAYLOAD_BYTES));
+        let mut old_error_item =
+            craft_sized_item("job-old", 3, false, "x".repeat(MAX_DELIVERY_PAYLOAD_BYTES));
+        old_error_item.last_error = Some("old failure".to_owned());
+        let leading = vec![retry_item, gone_item, ok_item, old_error_item];
+        let (directory, queue) =
+            open_queue_with_pending(sized_pending(leading, MAX_DELIVERY_FILE_BYTES));
+        let pending_count = queue.status().unwrap().pending;
+
+        // Without shedding, the first stamped error would push the snapshot
+        // past the hard limit and fail every flush forever.
+        let sink = |item: &DeliveryItem| {
+            if item.job_id == "job-retry" {
+                DeliveryOutcome::RetryableError("\"".repeat(MAX_DELIVERY_ERROR_BYTES))
+            } else if item.job_id == "job-gone" {
+                DeliveryOutcome::PermanentError("\"".repeat(MAX_DELIVERY_ERROR_BYTES))
+            } else {
+                DeliveryOutcome::Delivered
+            }
+        };
+        let report = queue.flush_due(DUE_AT_EPOCH_SECS, &sink).await.unwrap();
+        assert_eq!(report.retried, 1);
+        assert_eq!(report.dead_lettered, 1);
+        assert_eq!(report.delivered, 1);
+
+        // Failure metadata was shed (both fresh errors and, because the
+        // retry stamp also grows a digit, the old error), while every state
+        // transition survived and later due items still delivered.
+        let pending = queue.pending().unwrap();
+        let retried = pending
+            .iter()
+            .find(|item| item.job_id == "job-retry")
+            .unwrap();
+        assert_eq!(retried.attempts, 10);
+        assert_eq!(
+            retried.next_attempt_at_epoch_secs,
+            DUE_AT_EPOCH_SECS + 3_600
+        );
+        assert_eq!(retried.last_error, None);
+        let old = pending
+            .iter()
+            .find(|item| item.job_id == "job-old")
+            .unwrap();
+        assert_eq!(old.last_error, None);
+        let dead = queue.dead_letters().unwrap();
+        assert_eq!(dead.len(), 1);
+        assert_eq!(dead[0].job_id, "job-gone");
+        assert_eq!(dead[0].last_error, None);
+        let status = queue.status().unwrap();
+        assert_eq!(status.pending, pending_count - 2);
+        assert_eq!(status.dead_lettered, 1);
+        assert_eq!(status.delivered, 1);
+
+        // The shed snapshot reloads from disk and keeps delivering.
+        let reloaded = DeliveryQueue::open(directory.path()).unwrap();
+        assert_eq!(reloaded.status().unwrap().pending, pending_count - 2);
+        let report = reloaded
+            .flush_due(DUE_AT_EPOCH_SECS + 3_600, &delivering_sink())
+            .await
+            .unwrap();
+        assert_eq!(report.delivered, 1);
+        assert_eq!(reloaded.status().unwrap().pending, pending_count - 3);
+    }
+
+    #[tokio::test]
+    async fn persisted_last_error_redacts_credentials() {
+        let directory = tempdir().unwrap();
+        let queue = DeliveryQueue::open(directory.path()).unwrap();
+        assert!(queue.enqueue(test_item("job-1", "marker-1", 0)).unwrap());
+        assert!(queue.enqueue(test_item("job-2", "marker-2", 0)).unwrap());
+        assert!(queue.enqueue(test_item("job-3", "marker-3", 0)).unwrap());
+        let sk_token = concat!("sk-", "live-0123456789abcdef");
+        let slack_token = concat!("xoxb-", "123456789-AbCdEfGhIjKlMnOp");
+        let gh_token = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUv");
+        let leaky = |item: &DeliveryItem| {
+            if item.job_id == "job-1" {
+                DeliveryOutcome::RetryableError(format!(
+                    "telegram send failed: bearer AbCdEfGhIjKlMnOpQrStUv password=hunter2-secret \
+                     api_key={sk_token} {slack_token}"
+                ))
+            } else if item.job_id == "job-2" {
+                DeliveryOutcome::PermanentError(format!("rejected {gh_token} for chat 42"))
+            } else {
+                // A bearer token straddling the truncation bound: redaction
+                // must run before truncation.
+                DeliveryOutcome::RetryableError(format!(
+                    "{} bearer AbCdEfGhIjKlMnOpQrStUv trailing",
+                    "y".repeat(494)
+                ))
+            }
+        };
+        let report = queue.flush_due(0, &leaky).await.unwrap();
+        assert_eq!(report.retried, 2);
+        assert_eq!(report.dead_lettered, 1);
+
+        let pending = queue.pending().unwrap();
+        let shapes = pending[0].last_error.as_deref().unwrap();
+        for credential in [
+            "AbCdEfGhIjKlMnOpQrStUv",
+            "hunter2-secret",
+            sk_token,
+            slack_token,
+        ] {
+            assert!(
+                !shapes.contains(credential),
+                "credential survived redaction: {credential}"
+            );
+        }
+        assert!(shapes.contains("[REDACTED]"));
+        // Redaction precedes truncation: the straddling token is fully
+        // replaced and the bound only trims the trailing text.
+        assert_eq!(
+            pending[1].last_error.as_deref(),
+            Some(format!("{} bearer [REDACTED]", "y".repeat(494)).as_str())
+        );
+        let dead = queue.dead_letters().unwrap();
+        assert_eq!(
+            dead[0].last_error.as_deref(),
+            Some("rejected [REDACTED] for chat 42")
+        );
+
+        // The on-disk snapshot carries no plaintext credential either.
+        let raw = std::fs::read_to_string(directory.path().join(STATE_FILE_NAME)).unwrap();
+        for credential in [
+            "AbCdEfGhIjKlMnOpQrStUv",
+            "hunter2-secret",
+            sk_token,
+            slack_token,
+            gh_token,
+        ] {
+            assert!(
+                !raw.contains(credential),
+                "credential persisted to disk: {credential}"
+            );
+        }
     }
 }

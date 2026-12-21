@@ -31,6 +31,8 @@ function flightConnectionId(scope?: ProfileScope): string {
 interface SessionResumeFlight {
   includesMessages: boolean
   promise: Promise<unknown>
+  /** The flight a queued follow-up waits behind, until it is sent. */
+  predecessor?: SessionResumeFlight
   /** False while a queued follow-up still waits for the flight before it. */
   started: boolean
 }
@@ -87,6 +89,11 @@ function supersedeFlights(flightKey: string): void {
   _supersededByKey.delete(flightKey)
 }
 
+/** Test seam: how many sessions still hold a supersede signal. */
+export function _supersedeSignalCountForTests(): number {
+  return _supersededByKey.size
+}
+
 export function singleFlightSessionResume<T>(
   storedSessionId: string,
   run: () => Promise<T>,
@@ -109,9 +116,16 @@ export function singleFlightSessionResume<T>(
   // A message-bearing follow-up was queued behind the stalled request and has
   // not been sent: the release above sends it now, and its snapshot is a
   // superset of what this caller needs, so join it instead of sending a
-  // second request.
+  // second request. The request it was queued behind is still in flight and
+  // may yet answer validly: take whichever of the two succeeds first, so a
+  // failing follow-up cannot cost this caller the original answer.
   if (replaced && !replaced.started && (!options?.requiresMessages || replaced.includesMessages)) {
-    return replaced.promise as Promise<T>
+    const original = replaced.predecessor
+    const usable = original && (!options?.requiresMessages || original.includesMessages)
+
+    return usable
+      ? firstAnswer(original.promise as Promise<T>, replaced.promise as Promise<T>)
+      : (replaced.promise as Promise<T>)
   }
 
   const existing = options?.fresh ? undefined : _inFlightResumeByStoredSessionId.get(flightKey)
@@ -132,6 +146,7 @@ export function singleFlightSessionResume<T>(
 
   const attempt = ready.then(() => {
     flight.started = true
+    flight.predecessor = undefined
 
     return run()
   })
@@ -144,11 +159,15 @@ export function singleFlightSessionResume<T>(
     .finally(() => {
       if (_inFlightResumeByStoredSessionId.get(flightKey) === flight) {
         _inFlightResumeByStoredSessionId.delete(flightKey)
+        // Nothing is queued behind a settled current flight: drop its signal
+        // so per-session entries do not accumulate.
+        _supersededByKey.delete(flightKey)
       }
     })
 
   const flight: SessionResumeFlight = {
     includesMessages: options?.requiresMessages === true,
+    predecessor: existing,
     promise,
     started: !existing
   }

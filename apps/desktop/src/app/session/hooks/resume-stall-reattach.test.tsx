@@ -11,7 +11,7 @@ import {
   setResumeReattachSessionId
 } from '@/store/session'
 
-import { singleFlightSessionResume } from './use-prompt-actions/single-flight-resume'
+import { _supersedeSignalCountForTests, singleFlightSessionResume } from './use-prompt-actions/single-flight-resume'
 import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from './use-resume-reattach'
 import { retryManualRouteResume, useRouteResume } from './use-route-resume'
 import { MAX_RESUME_RETRIES, resumeRetryDelayMs } from './use-session-actions/resume-latches'
@@ -207,6 +207,28 @@ describe('a chat whose resume stalls on a healthy connection', () => {
     expect(resumeSession.mock.calls).toEqual([['session-1', true, owner, { fresh: true, reattach: true }]])
   })
 
+  it('re-attaches a detached chat on an open secondary machine while the window socket is closed', () => {
+    vi.useFakeTimers()
+    const resumeSession = vi.fn(async () => undefined)
+    machineOverride.set('studio', 'open')
+    act(() => {
+      setGatewayState('closed')
+    })
+    const props = strandedProps(resumeSession, {
+      gatewayState: 'closed',
+      locationSearch: '?connection=studio&profile=default'
+    })
+    render(<Harness {...props} />)
+    resumeSession.mockClear()
+    act(() => {
+      setResumeReattachSessionId('session-1')
+    })
+    advance(resumeRetryDelayMs(0) + 1)
+    expect(resumeSession.mock.calls).toEqual([
+      ['session-1', true, { connectionId: 'studio', profile: 'default' }, { reattach: true }]
+    ])
+  })
+
   it('reports a painted chat whose quiet re-attaches all time out instead of leaving it detached', () => {
     vi.useFakeTimers()
     const resumeSession = vi.fn(async () => undefined)
@@ -294,5 +316,51 @@ describe('a fresh resume next to a request in flight', () => {
     await expect(replacement).resolves.toEqual({ session_id: 'with-messages' })
     await expect(queued).resolves.toEqual({ session_id: 'with-messages' })
     expect(sent).toBe(1)
+  })
+  it('keeps the original answer when a queued history follow-up fails, and leaves no per-session state behind', async () => {
+    let answerOriginal: (value: { session_id: string }) => void = () => undefined
+    let sent = 0
+
+    const original = singleFlightSessionResume(
+      'stored-q',
+      () => new Promise<{ session_id: string }>(resolve => (answerOriginal = resolve))
+    )
+
+    const queued = singleFlightSessionResume(
+      'stored-q',
+      async () => {
+        sent += 1
+        throw new Error('history read failed')
+      },
+      { requiresMessages: true }
+    )
+
+    queued.catch(() => undefined)
+
+    const fresh = singleFlightSessionResume(
+      'stored-q',
+      async () => {
+        sent += 1
+
+        return { session_id: 'extra' }
+      },
+      { fresh: true }
+    )
+
+    await expect(queued).rejects.toThrow('history read failed')
+    answerOriginal({ session_id: 'runtime-original' })
+    await expect(fresh).resolves.toEqual({ session_id: 'runtime-original' })
+    await expect(original).resolves.toEqual({ session_id: 'runtime-original' })
+    expect(sent).toBe(1) // the queued follow-up only, no extra request
+
+    // Many sessions with a queued follow-up each: nothing accumulates.
+    for (let i = 0; i < 50; i += 1) {
+      await singleFlightSessionResume(`stored-${i}`, async () => ({ session_id: 'a' }))
+      const base = singleFlightSessionResume(`stored-${i}`, async () => ({ session_id: 'b' }))
+      await singleFlightSessionResume(`stored-${i}`, async () => ({ session_id: 'c' }), { requiresMessages: true })
+      await base
+    }
+
+    expect(_supersedeSignalCountForTests()).toBe(0)
   })
 })

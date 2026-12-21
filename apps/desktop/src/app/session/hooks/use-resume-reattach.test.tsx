@@ -1,8 +1,13 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $resumeExhaustedSessionId, setResumeExhaustedSessionId, setResumeReattachSessionId } from '@/store/session'
+import {
+  $gatewayState,
+  $resumeExhaustedSessionId,
+  setResumeExhaustedSessionId,
+  setResumeReattachSessionId
+} from '@/store/session'
 
 import { useRouteResume } from './use-route-resume'
 
@@ -32,7 +37,12 @@ describe('a failed resume that still painted the history', () => {
     setResumeExhaustedSessionId(null)
   })
 
-  it('skips a timer that fires after the selection moved or a runtime bound, and stays bounded', () => {
+  it('skips a timer that fires after the selection moved or a runtime bound, and stays bounded', ({
+    onTestFinished
+  }) => {
+    const original = $gatewayState.get()
+    $gatewayState.set('open')
+    onTestFinished(() => $gatewayState.set(original))
     vi.useFakeTimers()
     const resumeSession = vi.fn(async () => undefined)
     const activeSessionIdRef: MutableRefObject<null | string> = { current: null }
@@ -63,9 +73,9 @@ describe('a failed resume that still painted the history', () => {
     // resumeSession arms the latch on that failure, and clears it at the
     // entry of every later attempt, which then fails the same way.
     const failAgain = () => {
-      setResumeReattachSessionId(null)
+      act(() => setResumeReattachSessionId(null))
       rerender(<Harness {...props} />)
-      setResumeReattachSessionId('session-1')
+      act(() => setResumeReattachSessionId('session-1'))
       rerender(<Harness {...props} />)
     }
 

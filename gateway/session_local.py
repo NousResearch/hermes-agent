@@ -94,6 +94,17 @@ class LocalSessionAdapter(BasePlatformAdapter):
     async def get_chat_info(self, chat_id):
         return {'id': chat_id, 'type': 'dm'}
 
+    @classmethod
+    def supports_exec_approval_buttons(cls) -> bool:
+        # The canonical ``approval.request`` event (PendingControls, published by
+        # TurnRunner._approval_notify_sync) renders the card for viewers, and the
+        # ACK in send_exec_approval below selects that path. Claim support here:
+        # the inherited check only sees a _send_exec_approval_prompt override, so
+        # without this the runner falls back to plain text sent through
+        # LocalSessionAdapter.send() -- a discard no-op -- and the user never sees
+        # the /approve instructions.
+        return True
+
     async def send_exec_approval(self, **kwargs):
         # The existing callback owns registration in PendingControls. An ACK here
         # selects that rendering path without a plaintext fallback or a second waiter.

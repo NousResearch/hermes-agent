@@ -384,7 +384,8 @@ with TestHost(plugin, services=FakeServices(session_id="demo")) as host:
 Use as a context manager (`with TestHost(plugin) as host:`) or call
 `dispose()` explicitly in a `finally` block. Callback exceptions
 propagate directly to the test. Pass `services=FakeServices(...)` to configure a profile.
-The host owns those fakes. Use an async test for setup tasks. `wait` never sleeps:
+The host owns those fakes. Setup tasks need an async test: use `async with TestHost(plugin) as host:`
+or `await host.aclose()` so their cleanup finishes before the fakes are disposed. `wait` never sleeps:
 `interrupt_after` counts timed waits before interruption per command (default: interrupt immediately).
 A wait without a timeout always interrupts. Does not simulate cross-plugin hook reducer
 ordering or `plugin_host` subprocess RPC.
@@ -456,6 +457,16 @@ See [`CliValue`](./commands.md#cli-value).
 
 Run cleanup callbacks in reverse order, then remove the temporary profile.
 
+Setup tasks are cancelled but not awaited. Use `aclose()` when a test spawns them.
+
 ```python
 TestHost.dispose() -> None
+```
+
+### TestHost.aclose [#test-host-aclose]
+
+Cancel setup tasks and wait for them to finish, then `dispose()`.
+
+```python
+TestHost.aclose() -> None
 ```

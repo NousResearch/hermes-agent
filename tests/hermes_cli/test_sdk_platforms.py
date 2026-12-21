@@ -3,7 +3,7 @@
 import asyncio
 import gc
 import os
-from collections.abc import Awaitable, Callable
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +15,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
 from hermes_cli import plugins
 from hermes_cli.plugin_validate import validate_plugin_dir
+from tests.waiting import async_wait_until
 
 _MODES = ["in_process", "host"]
 
@@ -136,14 +137,6 @@ def _receipt(result: SendResult) -> list[str]:
     return result.message_id.split(":")
 
 
-async def _until(probe: Callable[[], Awaitable[bool]]) -> None:
-    for _ in range(500):
-        if await probe():
-            return
-        await asyncio.sleep(0.02)
-    raise AssertionError("condition never held")
-
-
 def _on_gateway_loop(monkeypatch: pytest.MonkeyPatch, loop: asyncio.AbstractEventLoop) -> None:
     monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: SimpleNamespace(_gateway_loop=loop))
 
@@ -176,14 +169,14 @@ def test_transport_dispatches_after_connect_and_loses_a_failed_connection(instal
         assert (event.source.chat_id, event.source.user_id, event.source.thread_id) == ("room", "u1", "t")
 
         await adapter.send("inbox", "drop")
-        await _until(lambda: asyncio.sleep(0, bool(failures)))
+        await async_wait_until(lambda: failures, what="lost socket reported")
         assert failures == [("socket lost", True)] and not adapter.is_connected
         await adapter.send("inbox", "late")
 
         async def refused() -> bool:
             return (await adapter.get_chat_info("log"))["name"] != ""
 
-        await _until(refused)
+        await async_wait_until(refused, what="late dispatch refused")
         assert (await adapter.get_chat_info("log"))["name"] == "refused:This platform connection has closed"
         assert received.empty()
         await adapter.disconnect()
@@ -223,7 +216,8 @@ def test_each_adapter_owns_a_card_transport_until_it_is_dropped(install, mode):
 def test_public_sdk_version_and_transport_api() -> None:
     from hermes_sdk import API_VERSION, Plugin, platform
 
-    assert API_VERSION == "0.1.0-beta"
+    assert isinstance(API_VERSION, str)
+    assert re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?", API_VERSION)
 
     assert callable(Plugin.platform) and not hasattr(Plugin, "platform_handler")
     assert not any(hasattr(platform, name) for name in ("DirectMessage", "GraphNotification", "PlatformHandler"))

@@ -321,6 +321,8 @@ with TestHost(plugin, services=FakeServices(settings={"prefix": "hello"})) as ho
     assert host.call_tool("greet", {"name": "world"}) == "hello world"
 ```
 
+In async tests whose setup spawns background tasks, use `async with TestHost(...)` (or `await host.aclose()`) so task cleanup finishes before fake services are disposed.
+
 ## Migrate a native plugin
 
 Move related callbacks together. A separate `register(ctx)` still takes precedence over the exported SDK object. Remove the legacy entry point when the SDK declarations cover the whole package.

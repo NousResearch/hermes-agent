@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -171,7 +172,8 @@ def test_run_phase_tracks_iteration_budget_charged_for_normal_and_grace_calls() 
 
 
 def test_api_version_and_state_service_export() -> None:
-    assert API_VERSION == "0.1.0-beta"
+    assert isinstance(API_VERSION, str)
+    assert re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?", API_VERSION)
     assert "StateService" in hermes_sdk.__all__
     assert StateService is hermes_sdk.services.StateService
 

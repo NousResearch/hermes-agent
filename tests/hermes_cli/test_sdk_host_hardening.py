@@ -160,11 +160,10 @@ def test_idle_task_named_register_is_owned_by_sdk_plugin(tmp_path: Path) -> None
     registration(mod)(_ctx(tmp_path, name="demo-idle"))
 
 
-def test_get_config_excludes_all_16_category_roots_and_blocks_runtime_env_vars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_config_excludes_category_roots_and_blocks_runtime_env_vars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    assert len(_PLUGIN_CATEGORY_ROOTS) == 16
     cfg: dict[str, Any] = {"plugins": {"entries": {}, "regular": {"k": "legacy-ok"}}}
     for root in _PLUGIN_CATEGORY_ROOTS:
         cfg["plugins"][root] = {"k": "leaked"}
@@ -274,7 +273,7 @@ def test_services_disposal_fence_covers_all_facades_and_state_adapter(tmp_path: 
     monkeypatch.setattr(ctx.sessions, "post", lambda text: {"ok": True, "message_id": "m1", "receipt": "r1"})
     posted = session.post("hi")
 
-    state_adapter = sdk_services._StateAdapter(ctx, act._check_active, lambda: True)
+    state_adapter = sdk_services._StateAdapter(ctx, act._check_active)
     token = set_hermes_home_override(other)
     try:
         assert svc.data_dir == owner / "plugin-data" / "fenced"

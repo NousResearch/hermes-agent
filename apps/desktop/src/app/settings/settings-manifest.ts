@@ -3,7 +3,7 @@ import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { isLocalGatewayTarget } from '@/lib/gateway-autostart'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { hostHas } from '@/lib/host-capabilities'
-import { isBrowserHostedDesktop } from '@/lib/platform'
+import { isBrowserHostedDesktop, isMacPlatform } from '@/lib/platform'
 import { NATIVE_NOTIFICATION_KINDS } from '@/store/native-notifications'
 import { canUseQuickEntry } from '@/store/quick-entry'
 import { $connection } from '@/store/session'
@@ -42,6 +42,7 @@ export const NATIVE_CONTROL_OFFERED = {
   alwaysExternalLinks: nativeControl(() => hostHas('inAppLinks')),
   /** F12 is blocked in the main process; the Webapp's bridge has no such member. */
   disableF12: nativeControl(() => Boolean(window.hermesDesktop?.setDisableF12)),
+  dockBounce: () => isMacPlatform() && !hostHas('browserNotifications'),
   /** The power-save blocker lives in the main process, likewise. */
   keepAwake: nativeControl(() => Boolean(window.hermesDesktop?.setKeepAwake)),
   /** The Marketplace is searched by the main process; the Webapp's bridge answers every query with nothing. */
@@ -453,6 +454,12 @@ export const SETTINGS_MANIFEST = {
       subpage: 'alerts',
       keywords: ['notifications', 'alerts', 'native', 'banner', 'mute', 'do not disturb'],
       copy: t => ({ label: t.settings.notifications.enableAll, description: t.settings.notifications.enableAllDesc })
+    },
+    dockBounce: {
+      subpage: 'alerts',
+      keywords: ['dock', 'bounce', 'icon', 'macOS', 'animation'],
+      available: NATIVE_CONTROL_OFFERED.dockBounce,
+      copy: t => ({ label: t.settings.notifications.dockBounce, description: t.settings.notifications.dockBounceDesc })
     },
     ...Object.fromEntries(
       NATIVE_NOTIFICATION_KINDS.map(kind => [

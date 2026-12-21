@@ -4,6 +4,8 @@ export const jaNotifications = {
   intro: 'アプリ内トーストとは別の、ネイティブのデスクトップ通知です。設定は端末ごとに保存されます。',
   enableAll: '通知を有効にする',
   enableAllDesc: 'オフで以下の通知をすべて無効にします。',
+  dockBounce: 'Dock アイコンをバウンドさせる',
+  dockBounceDesc: 'Hermes がバックグラウンドで通知を受け取ると、Dock アイコンがバウンドします。',
   focusedHint: '完了通知は Hermes がバックグラウンドにあるときのみ表示されます。',
   kinds: {
     approval: {

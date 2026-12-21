@@ -1826,6 +1826,17 @@ export interface MoaModelSlot {
   /** Optional per-slot reasoning effort — round-tripped, not edited here. */
   reasoning_effort?: string
   enabled?: boolean
+  /** Reference slots only: strength note the triage model reads — round-tripped, not edited here. */
+  description?: string
+}
+
+/** Preset `triage` block: the fast model that picks a turn's advisors — round-tripped, not edited here. */
+export interface MoaTriageSlot {
+  provider: string
+  model: string
+  reasoning_effort?: string
+  timeout?: number | null
+  enabled?: boolean
 }
 
 export interface MoaConfigResponse {
@@ -1845,6 +1856,9 @@ export interface MoaConfigResponse {
       /** Fan-out cadence (user_turn default | per_iteration | every_n:N) — round-tripped. */
       fanout?: string
       reference_timeout: number | null
+      /** Seconds after which the fan-out proceeds with the advisors that answered — round-tripped. */
+      reference_deadline?: number | null
+      triage?: MoaTriageSlot | null
     }
   >
   aggregator: MoaModelSlot

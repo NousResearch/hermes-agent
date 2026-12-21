@@ -19,7 +19,7 @@ from hermes_cli.web_server_config import (
 )
 from agent.process_transport import is_local_server
 from starlette.concurrency import run_in_threadpool
-from hermes_cli.web_models import ModelAssignment, MoaConfigPayload, MoaModelSlot
+from hermes_cli.web_models import ModelAssignment, MoaConfigPayload, MoaModelSlot, MoaTriageSlot
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.config_worker_save import merge_partial_save
 from hermes_cli.web_routers._common import config_write_allowed_or_409, config_write_scope, http_failure
@@ -320,12 +320,12 @@ def get_moa_models(profile: Optional[str] = None):
 
 
 _MOA_PRESET_FIELDS = (
-    "reference_temperature", "aggregator_temperature", "reference_timeout",
+    "reference_temperature", "aggregator_temperature", "reference_timeout", "reference_deadline",
     "degraded_reference_policy", "fanout", "enabled",
 )
 
 
-def _slot_dict(slot: MoaModelSlot) -> dict:
+def _slot_dict(slot: MoaModelSlot | MoaTriageSlot) -> dict:
     # Drop unset optionals so saved slots stay minimal ({provider, model}).
     return {k: v for k, v in slot.dict().items() if v is not None}
 
@@ -335,8 +335,29 @@ def _preset_dict(preset) -> dict:
     return {
         "reference_models": [_slot_dict(slot) for slot in preset.reference_models],
         "aggregator": _slot_dict(preset.aggregator),
+        # Omitted triage = none; normalize_moa_config also drops a disabled one.
+        "triage": _slot_dict(preset.triage) if preset.triage is not None else None,
         **{name: getattr(preset, name) for name in _MOA_PRESET_FIELDS},
     }
+
+
+# Preset keys newer than some editors. A client that predates them omits the key entirely; the
+# stored value is kept then, so an older Desktop/dashboard save does not switch triage off.
+# An explicit null from a current client still clears it.
+_MOA_PRESET_KEYS_KEPT_WHEN_OMITTED = ("triage", "reference_deadline")
+
+
+def _keep_omitted_preset_keys(raw: dict, body: MoaConfigPayload, existing_moa: object) -> None:
+    stored = existing_moa.get("presets") if isinstance(existing_moa, dict) else None
+    if not isinstance(stored, dict):
+        return
+    for name, preset in body.presets.items():
+        previous = stored.get(name)
+        if not isinstance(previous, dict):
+            continue
+        for key in _MOA_PRESET_KEYS_KEPT_WHEN_OMITTED:
+            if key not in preset.model_fields_set and key in previous:
+                raw["presets"][name][key] = previous[key]
 
 
 @router.put("/api/model/moa")
@@ -381,6 +402,8 @@ def set_moa_models(body: MoaConfigPayload, profile: Optional[str] = None):
                 # ``privacy_filter`` is emitted by the normalizer but is not declared by
                 # MoaConfigPayload; an editor round-trip must not reset it.
                 raw["privacy_filter"] = existing_moa["privacy_filter"]
+            if not legacy_flat_update:
+                _keep_omitted_preset_keys(raw, body, existing_moa)
             normalized = normalize_moa_config(raw)
             if legacy_flat_update and isinstance(existing_moa, dict):
                 existing_presets = existing_moa.get("presets")
@@ -409,6 +432,13 @@ def set_moa_models(body: MoaConfigPayload, profile: Optional[str] = None):
                 updated["moa"]["presets"] = {
                     name: merged_presets[name] for name in normalized["presets"]
                 }
+                for name, preset in normalized["presets"].items():
+                    # ``_deep_merge`` ignores None over a dict, so a cleared triage would survive;
+                    # drop the key instead of writing ``triage: null`` into every preset.
+                    if preset["triage"] is None:
+                        updated["moa"]["presets"][name].pop("triage", None)
+                    else:
+                        updated["moa"]["presets"][name]["triage"] = preset["triage"]
             save_config(updated)
             return {"ok": True, **normalized}
 

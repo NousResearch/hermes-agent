@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, ValidationInfo, field_validator
 
 
 #: Blocks whose named entries ``PUT /api/config`` may remove (``unset``): the user-defined
@@ -159,25 +159,48 @@ class MoaModelSlot(BaseModel):
     # Declared so a GET round-trip doesn't strip and wipe it.
     reasoning_effort: Optional[str] = None
     enabled: bool = True
+    # Reference slots only: the one-line strength note the MoA triage model reads.
+    description: Optional[str] = None
+
+def _optional_seconds(value: Any, field: str) -> Optional[float]:
+    """Finite positive seconds, or None when blank. JSON booleans are rejected before float coercion."""
+    if value is None or value == "":
+        return None
+    try:
+        seconds = float(value) if not isinstance(value, bool) else math.nan
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be a finite positive number") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"{field} must be a finite positive number")
+    return seconds
+
+class MoaTriageSlot(BaseModel):
+    """``triage`` (moa_config._clean_triage): the fast model that picks a turn's advisors."""
+    provider: str = ""
+    model: str = ""
+    reasoning_effort: Optional[str] = None
+    # None = moa_config.DEFAULT_MOA_TRIAGE_TIMEOUT.
+    timeout: Optional[float] = None
+    enabled: bool = True
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _validate_timeout(cls, value: Any) -> Optional[float]:
+        return _optional_seconds(value, "triage timeout")
 
 class _MoaReferenceControls(BaseModel):
     # None = no per-preset override; inherits auxiliary.moa_reference.timeout (900s default).
     reference_timeout: Optional[float] = None
+    # None = wait for every advisor (up to reference_timeout).
+    reference_deadline: Optional[float] = None
+    # None = no triage; every enabled advisor runs each turn.
+    triage: Optional[MoaTriageSlot] = None
     degraded_reference_policy: Literal["loud", "silent"] = "loud"
 
-    @field_validator("reference_timeout", mode="before")
+    @field_validator("reference_timeout", "reference_deadline", mode="before")
     @classmethod
-    def _validate_reference_timeout(cls, value: Any) -> Optional[float]:
-        """Reject JSON booleans/non-finite values before float coercion."""
-        if value is None or value == "":
-            return None
-        try:
-            timeout = float(value) if not isinstance(value, bool) else math.nan
-        except (TypeError, ValueError) as exc:
-            raise ValueError("reference_timeout must be a finite positive number") from exc
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError("reference_timeout must be a finite positive number")
-        return timeout
+    def _validate_seconds(cls, value: Any, info: ValidationInfo) -> Optional[float]:
+        return _optional_seconds(value, info.field_name)
 
 class MoaPresetPayload(_MoaReferenceControls):
     reference_models: list[MoaModelSlot] = []

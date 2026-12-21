@@ -114,11 +114,13 @@ def _parse_elements_from_structured(raw_elements: list[dict[str, Any]]) -> list[
         with contextlib.suppress(TypeError, ValueError):
             if isinstance(frame, dict) and frame:
                 bounds = (int(frame.get("x", 0)), int(frame.get("y", 0)), int(frame.get("w", 0)), int(frame.get("h", 0)))
+        value = raw.get("value")
         elements.append(UIElement(
             index=idx, role=role if isinstance(role, str) else "", label=label if isinstance(label, str) else "",
             bounds=bounds,
             attributes={
                 **({"screenshot_frame": local} if isinstance(local, dict) else {}),
+                **({"label_is_value": True} if isinstance(value, str) and value == label else {}),
                 **{key: raw[key] for key in ("parent_index", "depth")
                    if type(raw.get(key)) is int and raw[key] >= 0},
             },

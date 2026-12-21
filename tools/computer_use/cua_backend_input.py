@@ -21,19 +21,22 @@ def _refuse(action: str, message: str, **fields: Any) -> ActionResult:
     return ActionResult(ok=False, action=action, message=message, **fields)
 
 
-def _short(label: str, limit: int = 60) -> str:
-    """A control label for a refusal message: quoted, one line, bounded (labels are untrusted, unbounded text)."""
-    flat = " ".join(str(label or "").split())
-    return repr(flat if len(flat) <= limit else flat[:limit] + "...")
+def _same_control(old: UIElement, new: UIElement, writing: bool) -> bool:
+    if (old.role, old.bounds) != (new.role, new.bounds):
+        return False
+    # Unnamed entries can expose the current contents as their label. Do not retain the value.
+    return old.label == new.label or (writing and old.attributes.get("label_is_value") is True
+                                      and new.attributes.get("label_is_value") is True)
 
 
-def _matching_tokens(original: dict[int, UIElement], fresh: dict[int, UIElement], snapshot: Any) -> dict[int, str]:
+def _matching_tokens(original: dict[int, UIElement], fresh: dict[int, UIElement], snapshot: Any,
+                     field: Optional[int]) -> dict[int, str]:
     """Keep only controls whose captured identity and position survived the re-read."""
     verified = {}
     for i, old in original.items():
         new = fresh.get(i)
         if (new and old.element_token and old.bounds[2] > 0 and old.bounds[3] > 0
-                and (new.role, new.label, new.bounds) == (old.role, old.label, old.bounds)
+                and _same_control(old, new, i == field)
                 and new.element_token and new.element_token != old.element_token
                 and (not isinstance(snapshot, str) or new.element_token == f"{snapshot}:{i}")):
             verified[i] = new.element_token
@@ -177,13 +180,14 @@ class _InputMixin:
             return stale("The window moved or resized since the capture.")
         rows = sc.get("elements")
         fresh = {e.index: e for e in _parse_elements_from_structured(rows if isinstance(rows, list) else [])}
-        verified = _matching_tokens(self._snapshot_elements, fresh, sc.get("snapshot_id"))
+        writing = action == "set_value"
+        verified = _matching_tokens(self._snapshot_elements, fresh, sc.get("snapshot_id"),
+                                    args.get("element_index") if writing else None)
         for i, old in captured.items():
-            if old.element_token is None and (new := fresh.get(i)) is not None and (
-                    new.role, new.label, new.bounds) == (old.role, old.label, old.bounds):
+            if old.element_token is None and (new := fresh.get(i)) is not None and _same_control(old, new, writing):
                 continue  # legacy drivers resolve the bare index against the checked read
             if i not in verified:
-                return stale(f"Element {i} ({_short(old.label)}) moved or changed since the capture.")
+                return stale(f"Element {i} moved or changed since the capture.")
         self._snapshot_tokens = verified
         return None
 
@@ -323,4 +327,11 @@ class _InputMixin:
             return refusal
         if element is None:
             return _refuse("set_value", "set_value requires element= (element index).")
-        return self._action("set_value", {**args, "element_index": element, "value": value})
+        args["element_index"] = element
+        fence = getattr(self, "input_fence", None) or (lambda: None)
+        if self._snapshot_read is not None:
+            if refusal := self._verify_addressed("set_value", args, fence):
+                self._clear_active_target()
+                return refusal
+        fence()
+        return self._action("set_value", {**args, "value": value})

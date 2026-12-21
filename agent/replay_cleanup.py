@@ -105,7 +105,9 @@ def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[d
         for call in tool_calls:
             name = _call_name(call) or "unknown"
             disposition, content = _orphan_recovery(name, DANGLING_NOTICES)
-            recovered.append(make_tool_result_message(name, content, _call_id(call), effect_disposition=disposition))
+            notice = make_tool_result_message(name, content, _call_id(call), effect_disposition=disposition)
+            notice["_projected_orphan"] = True
+            recovered.append(notice)
         logger.warning("Recovered dangling side-effecting tool call(s) as UNKNOWN instead of erasing them")
         return recovered
     logger.debug("Stripping dangling unanswered read-only assistant(tool_calls) tail (%d call(s))", len(tool_calls))

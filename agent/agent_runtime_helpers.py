@@ -2590,17 +2590,12 @@ def _realign_tool_result_names(messages: list[dict[str, Any]]) -> list[dict[str,
 
 
 def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Fix orphaned tool_call / tool_result pairs before every LLM call; runs unconditionally (not
-    gated on the compressor). Order matters: empty non-final messages are healed first so the
-    substituted turn participates in the pairing and dedup passes."""
-    messages = _drop_invalid_roles(messages)
-    messages = repair_empty_non_final_messages(messages)
-    messages = _drop_empty_tool_calls_arrays(messages)
+    """Fix orphaned tool_call / tool_result pairs before every LLM call (unconditional)."""
+    from session_rules.recovery import alias_duplicate_occurrence_wire_ids
+    messages = _drop_empty_tool_calls_arrays(repair_empty_non_final_messages(_drop_invalid_roles(messages)))
     _repair_invalid_tool_call_names(messages)
-    messages = _drop_results_without_ids(messages)
-    messages = _pair_tool_calls_positionally(messages)
-    messages = _dedupe_tool_call_ids(messages)
-    return _realign_tool_result_names(messages)
+    messages = alias_duplicate_occurrence_wire_ids(_drop_results_without_ids(messages))
+    return _realign_tool_result_names(_dedupe_tool_call_ids(_pair_tool_calls_positionally(messages)))
 
 
 _ACK_FUTURE_RE = re.compile(r"\b(i['’]ll|i will|let me|i can do that|i can help with that)\b")

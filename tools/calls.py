@@ -17,13 +17,13 @@ from dataclasses import asdict
 from typing import Any, Optional
 
 from approval.tool_policy import tool_policy_block
+from session_rules.recovery import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES, normalize_tool_call_entries
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforced
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
-from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 from tools.toolsets import _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 
@@ -67,12 +67,7 @@ def suppress_post_tool_call_hook(suppressed: bool = True):
 _AGENT_LOOP_TOOLS = {"todo_list", "memory", "session_search", "delegate_task"}
 
 
-# Legacy tool-name aliases accepted at every dispatch seam (old sessions/saved
-# prompts keep working); schemas advertise only new names.
-_LEGACY_TOOL_ALIASES: dict[str, str] = {
-    **dict.fromkeys(TODO_LEGACY_ALIASES, str(TODO_SCHEMA["name"])), "cronjob": "cronjob_manage", "process": "process_manage",
-    "tour": "gui_tour", "tip": "show_tip",
-}
+# Legacy tool-name aliases imported from session_rules.recovery above (name pinned by model_tools facade).
 
 
 _READ_SEARCH_TOOLS = {"read_file", "search_files"}
@@ -169,7 +164,7 @@ def _resolve_parked_bridge_call(
     when hosted or session toolset policy blocks it, or ``(None, (name, raw_args))`` to hand
     off to ``handle_function_call`` so hooks and approval middleware run before revival.
     """
-    entries, parse_err = ts.normalize_tool_call_entries(args)
+    entries, parse_err = normalize_tool_call_entries(args)
     if parse_err or len(entries) != 1:
         return None
     name = entries[0]["name"]

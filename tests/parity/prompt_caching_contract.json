@@ -1,0 +1,442 @@
+{
+  "upstream_sha": "5ed9f859d02d6cf711a23576700905dc7d913ae4",
+  "upstream_paths": [
+    "agent/prompt_caching.py"
+  ],
+  "derivation": "Derived from upstream Anthropic ephemeral breakpoint placement, TTL, and one-shot caching rules.",
+  "family": "prompt_caching_contract",
+  "description": "Deterministic Anthropic prompt-cache breakpoint placement, TTL tiers, whitespace skipping, cap, and one-shot opt-out contract.",
+  "cases": [
+    {
+      "name": "default_layout_marks_system_and_last_three_turns",
+      "options": {},
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "u3"}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": "u1"},
+          {"role": "assistant", "content": "a1"},
+          {"role": "user", "content": [{"type": "text", "text": "u2", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "assistant", "content": [{"type": "text", "text": "a2", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "u3", "cache_control": {"type": "ephemeral"}}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "static_prefix_splits_system_and_marks_last_two_turns",
+      "options": {"static_system_prefix": "stable prefix"},
+      "messages": [
+        {"role": "system", "content": "stable prefix\n\nper-session context"},
+        {"role": "user", "content": "old request"},
+        {"role": "assistant", "content": "old response"},
+        {"role": "user", "content": "new request"}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "stable prefix", "cache_control": {"type": "ephemeral"}}, {"type": "text", "text": "\n\nper-session context", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": "old request"},
+          {"role": "assistant", "content": [{"type": "text", "text": "old response", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "new request", "cache_control": {"type": "ephemeral"}}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "one_hour_ttl_adds_ttl_key_to_every_marker",
+      "options": {"cache_ttl": "1h"},
+      "messages": [
+        {"role": "system", "content": "System prompt"},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi"},
+        {"role": "user", "content": "continue"}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "System prompt", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "hello", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]},
+          {"role": "assistant", "content": [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "continue", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "explicit_five_minute_ttl_matches_default_marker",
+      "options": {"cache_ttl": "5m"},
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi"}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "hello", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "assistant", "content": [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "empty_final_message_is_not_marked",
+      "options": {},
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "assistant", "content": "earlier"},
+        {"role": "user", "content": ""}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "assistant", "content": [{"type": "text", "text": "earlier", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": ""}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "whitespace_final_message_is_not_marked",
+      "options": {},
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "assistant", "content": "earlier"},
+        {"role": "user", "content": "   \n\t "}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "assistant", "content": [{"type": "text", "text": "earlier", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": "   \n\t "}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "trailing_blank_text_part_does_not_carry_a_breakpoint",
+      "options": {},
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "assistant", "content": "earlier"},
+        {"role": "user", "content": [{"type": "text", "text": "real"}, {"type": "text", "text": "  "}]}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "assistant", "content": [{"type": "text", "text": "earlier", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "real"}, {"type": "text", "text": "  "}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "breakpoint_budget_caps_at_four_markers",
+      "options": {},
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "m1"},
+        {"role": "user", "content": "m2"},
+        {"role": "user", "content": "m3"},
+        {"role": "user", "content": "m4"},
+        {"role": "user", "content": "m5"},
+        {"role": "user", "content": "m6"},
+        {"role": "user", "content": "m7"},
+        {"role": "user", "content": "m8"}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": "m1"},
+          {"role": "user", "content": "m2"},
+          {"role": "user", "content": "m3"},
+          {"role": "user", "content": "m4"},
+          {"role": "user", "content": "m5"},
+          {"role": "user", "content": [{"type": "text", "text": "m6", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "m7", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "m8", "cache_control": {"type": "ephemeral"}}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "tool_cache_layout_marks_prefix_tools_and_transaction_ends",
+      "options": {
+        "cache_ttl": "1h",
+        "native_anthropic": true,
+        "static_system_prefix": "stable prefix",
+        "direct_native_tool_cache": true
+      },
+      "messages": [
+        {"role": "system", "content": "stable prefix\nvolatile suffix"},
+        {"role": "user", "content": "first request"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call-1", "content": "first result"},
+        {"role": "user", "content": "second request"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call-2", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call-2", "content": "second result"}
+      ],
+      "tools": [
+        {"type": "function", "function": {"name": "lookup", "description": "Inspect a record", "parameters": {"type": "object"}}, "cache_control": {"type": "ephemeral"}},
+        {"type": "function", "function": {"name": "inspect", "description": "Inspect another record", "parameters": {"type": "object"}}}
+      ],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "stable prefix", "cache_control": {"type": "ephemeral", "ttl": "1h"}}, {"type": "text", "text": "\nvolatile suffix"}]},
+          {"role": "user", "content": "first request"},
+          {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
+          {"role": "tool", "tool_call_id": "call-1", "content": "first result", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+          {"role": "user", "content": "second request"},
+          {"role": "assistant", "content": "", "tool_calls": [{"id": "call-2", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
+          {"role": "tool", "tool_call_id": "call-2", "content": "second result", "cache_control": {"type": "ephemeral", "ttl": "1h"}}
+        ],
+        "tools": [
+          {"type": "function", "function": {"name": "lookup", "description": "Inspect a record", "parameters": {"type": "object"}}},
+          {"type": "function", "function": {"name": "inspect", "description": "Inspect another record", "parameters": {"type": "object"}}, "cache_control": {"type": "ephemeral", "ttl": "1h"}}
+        ]
+      }
+    },
+    {
+      "name": "open_tool_run_spends_no_breakpoint",
+      "options": {
+        "native_anthropic": true,
+        "static_system_prefix": "stable prefix",
+        "direct_native_tool_cache": true
+      },
+      "messages": [
+        {"role": "system", "content": "stable prefix"},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "pending", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]}
+      ],
+      "tools": [
+        {"type": "function", "function": {"name": "lookup", "description": "Inspect a record", "parameters": {"type": "object"}}}
+      ],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "stable prefix", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": "hello"},
+          {"role": "assistant", "content": "", "tool_calls": [{"id": "pending", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]}
+        ],
+        "tools": [
+          {"type": "function", "function": {"name": "lookup", "description": "Inspect a record", "parameters": {"type": "object"}}, "cache_control": {"type": "ephemeral"}}
+        ]
+      }
+    },
+    {
+      "name": "one_shot_shape_planned_without_markers",
+      "options": {},
+      "messages": [
+        {"role": "user", "content": "summarize this"}
+      ],
+      "tools": [],
+      "expected_one_shot": true,
+      "expected": {
+        "messages": [
+          {"role": "user", "content": "summarize this"}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "pre_decorated_request_is_replanned",
+      "options": {},
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "advise", "cache_control": {"type": "ephemeral"}}]}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "user", "content": [{"type": "text", "text": "advise", "cache_control": {"type": "ephemeral"}}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "disabled_plan_strips_stale_decoration",
+      "options": {"enabled": false},
+      "messages": [
+        {"role": "system", "content": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]},
+        {"role": "user", "content": "hello", "cache_control": {"type": "ephemeral"}},
+        {"role": "assistant", "content": "hi"}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": "SYS"},
+          {"role": "user", "content": "hello"},
+          {"role": "assistant", "content": "hi"}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "replanned_decoration_converges_to_the_same_layout",
+      "options": {"static_system_prefix": "stable prefix"},
+      "messages": [
+        {"role": "system", "content": [{"type": "text", "text": "stable prefix", "cache_control": {"type": "ephemeral"}}, {"type": "text", "text": "\n\nper-session context", "cache_control": {"type": "ephemeral"}}]},
+        {"role": "user", "content": "old request"},
+        {"role": "assistant", "content": [{"type": "text", "text": "old response", "cache_control": {"type": "ephemeral"}}]},
+        {"role": "user", "content": [{"type": "text", "text": "new request", "cache_control": {"type": "ephemeral"}}]}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "stable prefix", "cache_control": {"type": "ephemeral"}}, {"type": "text", "text": "\n\nper-session context", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": "old request"},
+          {"role": "assistant", "content": [{"type": "text", "text": "old response", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "new request", "cache_control": {"type": "ephemeral"}}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "envelope_without_tool_part_markers_skips_tool_turns",
+      "options": {"tool_part_markers": false},
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": null, "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "result"},
+        {"role": "user", "content": "follow-up"}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "q", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "assistant", "content": null, "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
+          {"role": "tool", "tool_call_id": "t1", "content": "result"},
+          {"role": "user", "content": [{"type": "text", "text": "follow-up", "cache_control": {"type": "ephemeral"}}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "native_layout_takes_top_level_markers_on_tool_turns",
+      "options": {"native_anthropic": true},
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "result"}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "q", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}], "cache_control": {"type": "ephemeral"}},
+          {"role": "tool", "tool_call_id": "t1", "content": "result", "cache_control": {"type": "ephemeral"}}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "missing_system_message_marks_every_carrier",
+      "options": {},
+      "messages": [
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "user", "content": [{"type": "text", "text": "u1", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "assistant", "content": [{"type": "text", "text": "a1", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "u2", "cache_control": {"type": "ephemeral"}}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "empty_history_is_unchanged",
+      "options": {},
+      "messages": [],
+      "tools": [],
+      "expected_one_shot": true,
+      "expected": {
+        "messages": [],
+        "tools": []
+      }
+    },
+    {
+      "name": "unmatched_prefix_falls_back_to_whole_system_marker",
+      "options": {"static_system_prefix": "different prefix"},
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+        {"role": "user", "content": "q2"}
+      ],
+      "tools": [],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "q", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "assistant", "content": [{"type": "text", "text": "a", "cache_control": {"type": "ephemeral"}}]},
+          {"role": "user", "content": [{"type": "text", "text": "q2", "cache_control": {"type": "ephemeral"}}]}
+        ],
+        "tools": []
+      }
+    },
+    {
+      "name": "tool_layout_without_prefix_match_leaves_system_unmarked",
+      "options": {
+        "native_anthropic": true,
+        "direct_native_tool_cache": true,
+        "static_system_prefix": "absent"
+      },
+      "messages": [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "done"}
+      ],
+      "tools": [
+        {"type": "function", "function": {"name": "lookup", "description": "Inspect a record", "parameters": {"type": "object"}}}
+      ],
+      "expected_one_shot": false,
+      "expected": {
+        "messages": [
+          {"role": "system", "content": "SYS"},
+          {"role": "user", "content": "q"},
+          {"role": "assistant", "content": [{"type": "text", "text": "done", "cache_control": {"type": "ephemeral"}}]}
+        ],
+        "tools": [
+          {"type": "function", "function": {"name": "lookup", "description": "Inspect a record", "parameters": {"type": "object"}}, "cache_control": {"type": "ephemeral"}}
+        ]
+      }
+    }
+  ]
+}

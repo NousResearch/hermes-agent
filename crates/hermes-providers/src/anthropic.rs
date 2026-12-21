@@ -18,6 +18,9 @@ use crate::pool::{
     CredentialPool, LIVE_RETRY_WAIT_CAP, RetryConfig, compute_backoff, is_retryable_status,
     retry_after_delay,
 };
+use crate::prompt_caching::{
+    CacheTtl, apply_trailing_message_marker, build_cache_marker, mark_cache_control,
+};
 use crate::types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk, ToolChoice,
 };
@@ -384,11 +387,12 @@ pub(crate) fn request_body(request: &ChatRequest) -> Result<Value, ProviderError
             json!([{
                 "type": "text",
                 "text": system_parts.join("\n\n"),
-                "cache_control": {"type": "ephemeral"},
+                "cache_control": build_cache_marker(CacheTtl::Default),
             }]),
         );
     }
     if !request.tools.is_empty() {
+        let marker = build_cache_marker(CacheTtl::Default);
         let mut tools = request
             .tools
             .iter()
@@ -401,7 +405,7 @@ pub(crate) fn request_body(request: &ChatRequest) -> Result<Value, ProviderError
             })
             .collect::<Vec<_>>();
         if let Some(tool) = tools.last_mut() {
-            mark_ephemeral(tool);
+            mark_cache_control(tool, &marker);
         }
         body.insert("tools".to_owned(), Value::Array(tools));
         if let Some(choice) = request.tool_choice.as_ref() {
@@ -443,50 +447,9 @@ fn tool_choice_body(choice: &ToolChoice) -> Value {
 }
 
 fn cache_last_message(message: Option<&mut Value>) {
-    let Some(content) = message
-        .and_then(Value::as_object_mut)
-        .and_then(|message| message.get_mut("content"))
-    else {
-        return;
-    };
-    match content {
-        Value::String(text) if !text.trim().is_empty() => {
-            *content = json!([{
-                "type": "text",
-                "text": text.as_str(),
-                "cache_control": {"type": "ephemeral"},
-            }]);
-        }
-        Value::Array(blocks) => {
-            if let Some(block) = blocks
-                .iter_mut()
-                .rev()
-                .find(|block| is_cacheable_block(block))
-            {
-                mark_ephemeral(block);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn is_cacheable_block(block: &Value) -> bool {
-    let Some(object) = block.as_object() else {
-        return false;
-    };
-    if object.get("type").and_then(Value::as_str) == Some("text") {
-        object
-            .get("text")
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.trim().is_empty())
-    } else {
-        true
-    }
-}
-
-fn mark_ephemeral(value: &mut Value) {
-    if let Some(object) = value.as_object_mut() {
-        object.insert("cache_control".to_owned(), json!({"type": "ephemeral"}));
+    let marker = build_cache_marker(CacheTtl::Default);
+    if let Some(message) = message {
+        apply_trailing_message_marker(message, &marker);
     }
 }
 

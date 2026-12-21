@@ -9,14 +9,14 @@ tier: community
 category: desktop
 requires_hermes: ">=0.23.1"
 docs_url: https://github.com/abundantbeing/aether#readme
-image: https://raw.githubusercontent.com/abundantbeing/aether/639a052edfd7beb553ffb11bd76ad9261e3a843c/docs/catalog-cover.jpg
+image: https://raw.githubusercontent.com/abundantbeing/aether/8d2e02ddd1c349da93d7753de1fcde0d06c3a512/docs/catalog-cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/abundantbeing/aether/639a052edfd7beb553ffb11bd76ad9261e3a843c/docs/screenshots/winter-collection.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/639a052edfd7beb553ffb11bd76ad9261e3a843c/docs/screenshots/living-reactions.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/639a052edfd7beb553ffb11bd76ad9261e3a843c/docs/screenshots/chatbox-snow.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/639a052edfd7beb553ffb11bd76ad9261e3a843c/docs/screenshots/theme-schedule.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/639a052edfd7beb553ffb11bd76ad9261e3a843c/docs/screenshots/winter-saturnalia.png
-  - https://raw.githubusercontent.com/abundantbeing/aether/639a052edfd7beb553ffb11bd76ad9261e3a843c/docs/screenshots/gallery.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/8d2e02ddd1c349da93d7753de1fcde0d06c3a512/docs/screenshots/winter-collection.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/8d2e02ddd1c349da93d7753de1fcde0d06c3a512/docs/screenshots/living-reactions.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/8d2e02ddd1c349da93d7753de1fcde0d06c3a512/docs/screenshots/chatbox-snow.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/8d2e02ddd1c349da93d7753de1fcde0d06c3a512/docs/screenshots/theme-schedule.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/8d2e02ddd1c349da93d7753de1fcde0d06c3a512/docs/screenshots/winter-saturnalia.png
+  - https://raw.githubusercontent.com/abundantbeing/aether/8d2e02ddd1c349da93d7753de1fcde0d06c3a512/docs/screenshots/gallery.png
 readme: true
 platforms: []
 capabilities:

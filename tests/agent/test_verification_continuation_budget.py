@@ -124,6 +124,35 @@ def test_intermediate_ack_uses_summary_instead_of_premature_text(agent, monkeypa
     agent._handle_max_iterations.assert_called_once()
 
 
+@pytest.mark.parametrize("summary", ["READY", "2 of 3 checks passed", '{"status":"blocked"}'])
+def test_short_iteration_summary_is_a_handoff(agent, monkeypatch, summary):
+    """The extra call can return a short verdict without completing the original turn."""
+    agent.valid_tool_names = ["web_search"]
+    agent._intent_ack_continuation = True
+    agent._looks_like_codex_intermediate_ack = MagicMock(return_value=True)
+    answers = iter([_response("I'll inspect the files now"), _response(summary)])
+    agent._interruptible_api_call = lambda _kwargs: next(answers)
+    monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "0")
+
+    result = agent.run_conversation("Check the files and report status")
+
+    assert result["turn_exit_reason"] == "max_iterations_reached(1/1)"
+    assert result["completed"] is False
+    assert result["messages"][-1]["content"] == summary
+    assert result["final_response"] == summary
+
+
+@pytest.mark.parametrize("text", ["", "(empty)"])
+def test_iteration_cap_without_summary_still_explains(agent, text):
+    """Only a nonempty handoff should bypass the no-reply explanation."""
+    from agent.turn_finalizer import _explain_abnormal_exit
+
+    reason = "max_iterations_reached(1/1)"
+    expected = agent._format_turn_completion_explanation(reason)
+    assert expected
+    assert _explain_abnormal_exit(agent, text, reason, False, MagicMock()) == expected
+
+
 def test_later_verified_response_supersedes_pending_report(agent, monkeypatch):
     agent.max_iterations = 2
     agent.iteration_budget.max_total = 2

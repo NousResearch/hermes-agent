@@ -35,6 +35,9 @@ vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarma
 const {
   $activeGatewayProfile,
   $profiles,
+  $profilesByConnection,
+  $unfinishedDeletesByConnection,
+  $unfinishedProfileDeletes,
   ensureGatewayProfile,
   invalidateProfileListFetches,
   newSessionInProfile,
@@ -344,6 +347,79 @@ describe('refreshProfiles shared rail list (#49289)', () => {
 
     expect(vi.mocked(getProfiles)).toHaveBeenCalledTimes(3)
     expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'test1'])
+  })
+
+  // A no-change poll used to re-set every list on each answer: the rail, the
+  // splash, the chat header and the composer all re-rendered in one 82–140ms
+  // freeze at idle. Identical rows must keep every atom's identity.
+  it('keeps every list atom identity when a poll answers identical rows', async () => {
+    const gone = { message: 'Deletion of profile gone did not finish', name: 'gone', path: '/p/gone' }
+    const rows = [profile('default', true), profile('healthops')]
+
+    vi.mocked(getProfiles).mockResolvedValue({ profiles: rows, unfinished_deletes: [gone] })
+    await refreshProfiles()
+
+    const profiles = $profiles.get()
+    const deletes = $unfinishedProfileDeletes.get()
+    const byConnection = $profilesByConnection.get()
+    const deletesByConnection = $unfinishedDeletesByConnection.get()
+
+    const notifications = {
+      deletes: vi.fn(),
+      deletesByConnection: vi.fn(),
+      profiles: vi.fn(),
+      profilesByConnection: vi.fn()
+    }
+    const stops = [
+      $profiles.listen(notifications.profiles),
+      $unfinishedProfileDeletes.listen(notifications.deletes),
+      $profilesByConnection.listen(notifications.profilesByConnection),
+      $unfinishedDeletesByConnection.listen(notifications.deletesByConnection)
+    ]
+
+    try {
+      // The server re-serializes the same rows: fresh objects, same fields.
+      vi.mocked(getProfiles).mockResolvedValue({
+        profiles: rows.map(row => ({ ...row })),
+        unfinished_deletes: [{ ...gone }]
+      })
+      await refreshProfiles()
+    } finally {
+      for (const stop of stops) {
+        stop()
+      }
+    }
+
+    expect(notifications.profiles).not.toHaveBeenCalled()
+    expect(notifications.deletes).not.toHaveBeenCalled()
+    expect(notifications.profilesByConnection).not.toHaveBeenCalled()
+    expect(notifications.deletesByConnection).not.toHaveBeenCalled()
+    expect($profiles.get()).toBe(profiles)
+    expect($unfinishedProfileDeletes.get()).toBe(deletes)
+    expect($profilesByConnection.get()).toBe(byConnection)
+    expect($unfinishedDeletesByConnection.get()).toBe(deletesByConnection)
+  })
+
+  it('still publishes a changed profile and delete list in the same poll', async () => {
+    await refreshProfiles()
+
+    const notified = vi.fn()
+    const stopped = vi.fn()
+    const stopProfiles = $profiles.listen(notified)
+    const stopDeletes = $unfinishedProfileDeletes.listen(stopped)
+
+    vi.mocked(getProfiles).mockResolvedValueOnce({
+      profiles: [profile('default', true), profile('newcomer')],
+      unfinished_deletes: [{ message: 'interrupted', name: 'old', path: '/p/old' }]
+    })
+    await refreshProfiles()
+    stopProfiles()
+    stopDeletes()
+
+    expect(notified).toHaveBeenCalledTimes(1)
+    expect(stopped).toHaveBeenCalledTimes(1)
+    expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'newcomer'])
+    expect($unfinishedProfileDeletes.get().map(entry => entry.name)).toEqual(['old'])
   })
 })
 

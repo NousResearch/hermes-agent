@@ -385,15 +385,18 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
   }
 
   // The throttled cwd probe can miss a quick `cd` before the output it printed.
-  // A relative link opens only if the shell is still in the cwd it resolved
-  // against; otherwise the move is recorded here and nothing opens.
+  // A relative link opens only once the shell is confirmed still in the cwd it
+  // resolved against; otherwise nothing opens (and a move is recorded here).
   const activate = async (base: string, resolution: Resolution) => {
     if (base && options.liveCwd) {
       const live = (await options.liveCwd().catch(() => null))?.trim()
 
-      // Recording the move (idempotent if the caller already did) stops this row linking.
-      if (live && live !== base) {
-        noteCwd(live)
+      // Unconfirmed: open nothing. Moved: record it (idempotent if the caller
+      // already did), which also stops this row linking.
+      if (live !== base) {
+        if (live) {
+          noteCwd(live)
+        }
 
         return
       }

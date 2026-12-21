@@ -70,9 +70,12 @@ export function trackTerminalCwd(
   // This terminal's own last report: a retried shell's first one is news to
   // `onChange` even when it matches the cwd remembered from the shell before.
   let reported = ''
-  // Bumped by every OSC report and every probe start: a probe answer that
-  // lands after a newer report is stale and dropped.
+  // Bumped by every OSC report and every read start: a read answer that lands
+  // after a newer report or read is not recorded.
   let generation = 0
+  // OSC reports alone, and the last one: prompt-exact on shells that send them.
+  let oscReports = 0
+  let oscCwd = ''
 
   const recordCwd = (next: string | null | undefined) => {
     const value = (next ?? '').trim()
@@ -96,6 +99,8 @@ export function trackTerminalCwd(
 
       if (cwd) {
         generation++
+        oscReports++
+        oscCwd = cwd.trim()
         recordCwd(cwd)
       }
 
@@ -124,19 +129,24 @@ export function trackTerminalCwd(
   }
 
   // Unthrottled read for a click that must not trust a cwd the throttle may
-  // have left stale; it is recorded like any other report.
+  // have left stale. A background probe never cancels it; only a newer OSC
+  // report outranks it. Null means the cwd can't be confirmed right now.
   const current = async () => {
     const sessionId = getSessionId()
     const at = ++generation
+    const seenOsc = oscReports
     const value = sessionId && terminalApi.cwd ? ((await terminalApi.cwd(sessionId).catch(() => null)) ?? '').trim() : ''
 
-    if (at !== generation) {
-      return reported || null
+    if (oscReports !== seenOsc) {
+      return oscCwd || null
     }
 
-    recordCwd(value)
+    if (at === generation) {
+      recordCwd(value)
+    }
 
-    return value || null
+    // No read on this platform: a shell that reports its cwd by OSC still confirms it.
+    return value || oscCwd || null
   }
 
   return { current, dispose: () => cwdOscHandlers.forEach(handler => handler.dispose()), probe: probeCwd }

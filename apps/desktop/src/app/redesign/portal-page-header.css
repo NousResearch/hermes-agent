@@ -770,7 +770,7 @@
 }
 
 /* The zone's own 8px padding belongs to its tabs; the row carries the page inset instead. */
-:where(:root[data-shell='portal']) [data-tree-group] > [data-panel-header]:has(> [data-slot='compact-nav-row']) {
+:root[data-shell='portal'] [data-tree-group] > [data-panel-header]:has(> [data-slot='compact-nav-row']) {
   padding-inline: 0;
 }
 
@@ -793,7 +793,7 @@
 }
 
 /* A navigation row carries no divider: only the tabs below a title draw that hairline. */
-:where(:root[data-shell='portal']) [data-tree-group] > [data-panel-header]:has(> [data-slot='compact-nav-row'])::after {
+:root[data-shell='portal'] [data-tree-group] > [data-panel-header]:has(> [data-slot='compact-nav-row'])::after {
   content: none;
 }
 
@@ -845,7 +845,7 @@
 
 /* Compact page headers start 8 under the navigation row: one gap, never the page top again. */
 @media (max-width: 639.98px) {
-  :where(:root[data-shell='portal']) .page-header {
+  :root[data-shell='portal'] .page-header {
     padding-block-start: 0.5rem;
   }
 }

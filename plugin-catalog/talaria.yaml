@@ -1,7 +1,7 @@
 name: talaria
 title: Talaria
 repo: https://github.com/otsoa-dubief/talaria
-sha: 59edfa9708a4de01f7bccddf2cd6b96f7affccba
+sha: 88d21d6ce4137962bf8db8561f8f8338a2aedf45
 subdir: talaria
 version: "0.14.1"
 description: >-
@@ -15,20 +15,22 @@ description: >-
   picked through Hermes's own provider, and the voice to the voice service they picked (GPT-Live through their
   Hermes subscription or OpenAI key, or Gemini Live). The macOS app is compiled locally from the repository's Swift
   sources; on Windows and Linux, Electron is downloaded once from its official GitHub release at a pinned SHA-256 and
-  added to the user's session autostart. hermes talaria setup --apply turns on Hermes's computer_use and browser
-  toolsets. App and plugin talk over a user-only Unix socket (Windows: 127.0.0.1 with a token file). Writes its
+  added to the user's session autostart. A first install (Install on the Talaria page, or hermes talaria app) turns on
+  Hermes's computer_use and browser toolsets and nothing else, opens Apple's own installer window when its command line
+  tools are missing, and on Windows and Linux runs hermes computer-use install when the driver is missing; an update
+  never changes Hermes's settings again. App and plugin talk over a user-only Unix socket (Windows: 127.0.0.1 with a token file). Writes its
   settings, a per-session history and a local trace.log; reads the head of the profile's USER.md and MEMORY.md and
   writes each session into the Hermes history (journal setting). No telemetry, no server of its own.
 maintainer: otsoa-dubief
 tier: community
 category: desktop
 requires_hermes: ">=1.0.7"
-docs_url: https://github.com/otsoa-dubief/talaria/blob/59edfa9708a4de01f7bccddf2cd6b96f7affccba/README.md
-image: https://raw.githubusercontent.com/otsoa-dubief/talaria/59edfa9708a4de01f7bccddf2cd6b96f7affccba/docs/images/social-preview.png
+docs_url: https://github.com/otsoa-dubief/talaria/blob/88d21d6ce4137962bf8db8561f8f8338a2aedf45/README.md
+image: https://raw.githubusercontent.com/otsoa-dubief/talaria/88d21d6ce4137962bf8db8561f8f8338a2aedf45/docs/images/social-preview.png
 screenshots:
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/59edfa9708a4de01f7bccddf2cd6b96f7affccba/docs/images/screenshots/calculation.png
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/59edfa9708a4de01f7bccddf2cd6b96f7affccba/docs/images/screenshots/dictation.png
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/59edfa9708a4de01f7bccddf2cd6b96f7affccba/docs/images/screenshots/hermes-page.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/88d21d6ce4137962bf8db8561f8f8338a2aedf45/docs/images/screenshots/calculation.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/88d21d6ce4137962bf8db8561f8f8338a2aedf45/docs/images/screenshots/dictation.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/88d21d6ce4137962bf8db8561f8f8338a2aedf45/docs/images/screenshots/hermes-page.png
 readme: true
 platforms: [macos, windows, linux]
 capabilities:

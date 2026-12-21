@@ -192,8 +192,14 @@ export function useLiveVoiceAdmissions(
   useEffect(() => {
     const starts: TurnStart[] = []
     turnStartsRef.current = starts
+    const routes = routesRef.current
+    const stop = active && sessionId ? watchTurnStarts(sessionId, starts) : undefined
 
-    return active && sessionId ? watchTurnStarts(sessionId, starts) : undefined
+    // The call ended or moved to another chat: none of its requests is read or cancelled any more.
+    return () => {
+      stop?.()
+      routes.clear()
+    }
   }, [active, sessionId])
 
   const routeNow = (): AdmissionRoute | null => (sessionId ? { owner: knownOwnerForSession(sessionId), sessionId } : null)
@@ -223,12 +229,23 @@ export function useLiveVoiceAdmissions(
       : undefined
   }
 
-  const cancelAdmission = (admissionId: string) => requestFor(admissionId, 'prompt.cancel')
+  /** Retired: its route is released. A failed cancel keeps it, so a Retry goes the same way. */
+  const cancelAdmission = (admissionId: string) =>
+    requestFor(admissionId, 'prompt.cancel')?.then(result => {
+      routesRef.current.delete(admissionId)
 
-  /** The owner's receipt status of `admissionId`, null when it cannot be read. */
+      return result
+    })
+
+  /** The owner's receipt status of `admissionId`, null when it cannot be read. Settled (terminal or
+   *  unknown to the owner), its route is released; an unreadable receipt keeps it. */
   const admissionStatus = async (admissionId: string): Promise<null | string> => {
     const receipt = await (requestFor(admissionId, 'prompt.receipt') ?? Promise.resolve(null)).catch(() => null)
     const status = (receipt as null | { status?: unknown })?.status
+
+    if (status === 'terminal' || status === 'unknown') {
+      routesRef.current.delete(admissionId)
+    }
 
     return typeof status === 'string' ? status : null
   }

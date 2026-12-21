@@ -5992,6 +5992,7 @@ export const esOverrides = {
     machineUnreachable: machine =>
       machine ? `No se puede conectar con ${machine}` : 'No se puede conectar con la máquina',
     chatUpdatesPaused: 'Actualizaciones y envío en pausa',
+    chatReconnecting: 'Reconectando este chat…',
     sessionReconnectFailed: 'No se pudo reconectar esta sesión',
     resumeStrandedTitle: 'No se pudo cargar esta sesión',
     resumeStrandedBody:

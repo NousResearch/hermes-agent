@@ -127,6 +127,7 @@ import { useComposerScope, useComposerSurfaceId } from './scope'
 import { SendTargetHint } from './send-target-hint'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
+import { useStatusBinding } from './status-stack/durable-status'
 import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
 import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
@@ -239,7 +240,12 @@ function ComposerAboveStrip({
   return (
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       {connection?.banner && (
-        <ComposerConnectionNotice machine={connection.connectionName} message={connection.banner} onRetry={connection.retry} />
+        <ComposerConnectionNotice
+          machine={connection.connectionName}
+          message={connection.banner}
+          onRetry={connection.retry}
+          reconnecting={connection.reconnecting}
+        />
       )}
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
@@ -561,7 +567,8 @@ export function ChatBar({
 
   // Coarse edge: re-renders ChatBar only when the stack shows/hides, NOT on
   // every per-item status mutation or other sessions' churn (see the hook).
-  const statusPresent = useSessionStatusPresence(statusSessionId, busy, queueSessionKey)
+  const statusBinding = useStatusBinding(statusSessionId)
+  const statusPresent = useSessionStatusPresence(statusBinding.displaySessionId, busy, queueSessionKey)
 
   // Publishes contributed micro actions for this session; the status stack
   // renders them as the pill strip at the top of the overlay lane.

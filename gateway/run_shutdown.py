@@ -949,6 +949,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         """Send one shutdown notice; True when delivered. Failures are debug-logged, never raised."""
         where = "home channel " if kind == "home channel" else ""
         fail_fmt = f"Failed to send shutdown notification to {where}%s:%s: %s"
+        # Lifecycle notice, not a user delivery: declare it as such so adapters that file
+        # unclassified pushes as deliveries (push apps) don't create a stray session for it.
+        send_kwargs["metadata"] = {**(send_kwargs.get("metadata") or {}), "kind": "system"}
         if not await self._send_notice_logged(adapter, chat_id, msg, platform_str, fail_fmt, **send_kwargs):
             return False
         logger.info("Sent shutdown notification to %s %s:%s", kind, platform_str, chat_id)

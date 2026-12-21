@@ -391,7 +391,7 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
     <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle" data-window-drag="">
       {/* Compact leads with the one navigation button, before the chat identity chip
           (HADESK-999); wider windows keep the chats-only control after the chip. */}
-      {compact && <CompactNavButton chats />}
+      {compact && <PortalCompactChatsButton />}
       <div
         className="portal-simple-chip-host [-webkit-app-region:no-drag]"
         data-slot={SIMPLE_CHAT_CHIP_HOST_SLOT}
@@ -466,6 +466,20 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
   )
 }
 
+/** The chat's compact navigation button, wired to the combined navigation + chats drawer. */
+function PortalCompactChatsButton() {
+  const { t } = useI18n()
+  const { left } = useSidebarEdges()
+
+  return (
+    <CompactNavButton
+      label={left.open ? t.simplifiedAgents.hideChats : t.simplifiedAgents.showChats}
+      onToggle={left.toggle}
+      open={left.open}
+    />
+  )
+}
+
 /** The chat's compact navigation trigger: the same button every surface uses, wired to the chat's
  *  combined navigation + chats drawer (HADESK-367, HADESK-999). */
 function PortalCompactNavToggle({ paneId }: { paneId: string }) {
@@ -478,7 +492,7 @@ function PortalCompactNavToggle({ paneId }: { paneId: string }) {
 
   return (
     <div className="portal-chat-bar-leading" data-slot="portal-chat-bar-leading">
-      <CompactNavButton chats />
+      <PortalCompactChatsButton />
     </div>
   )
 }

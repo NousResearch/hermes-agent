@@ -376,10 +376,12 @@ def _rich_send_result(rich, chat_id, outcome) -> dict:
     """Envelope for a finished rich send. ``retryable`` (nothing sent) only on the adapter's
     ``never_sent`` proof: a lost answer or a server error may already be in the chat."""
     if rich.success:
-        as_file = isinstance(rich.raw_response, dict) and rich.raw_response.get("sent_as_file")
+        raw = rich.raw_response if isinstance(rich.raw_response, dict) else {}
+        as_file = raw.get("sent_as_file")
         warnings = ["Message was longer than the Telegram split cap; sent it as a file"] if as_file else None
         return {**_success(chat_id, warnings, message_id=rich.message_id),
-                **_thread_fallback_fields(rich.raw_response)}
+                **_thread_fallback_fields(raw),
+                **({"anchor_dropped": True} if raw.get("anchor_dropped") else {})}
     never_sent = isinstance(rich.raw_response, dict) and rich.raw_response.get("never_sent") is True
     return outcome.failure(_error(f"Telegram send failed: {rich.error}"), never_sent=never_sent)
 

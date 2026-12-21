@@ -235,8 +235,9 @@ async def test_outbound_media_send_surfaces_marker_from_failed_upload(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_outbound_media_send_keeps_marker_on_descriptor_error():
-    """F1: any error return after a text fallback keeps the already-collected marker."""
+@pytest.mark.parametrize("case", ["empty-descriptor", "missing-file", "unsupported-method"])
+async def test_outbound_media_send_keeps_marker_on_descriptor_error(tmp_path, case):
+    """F1: every error return after a text fallback keeps the already-collected marker."""
     from gateway.outbound import send as outbound_send
 
     class _Adapter:
@@ -244,13 +245,19 @@ async def test_outbound_media_send_keeps_marker_on_descriptor_error():
             return SendResult(success=True, message_id="9", raw_response={
                 "thread_fallback": True, "requested_thread_id": 631677})
 
-        async def send_document(self, *args, **kwargs):
-            raise AssertionError("invalid descriptor never reaches an upload")
+    if case == "empty-descriptor":
+        descriptor, expected = ("", False), "invalid media descriptor"
+    elif case == "missing-file":
+        descriptor, expected = (str(tmp_path / "missing.pdf"), False), "was not found"
+    else:
+        media = tmp_path / "report.pdf"
+        media.write_bytes(b"%PDF-1.4")
+        descriptor, expected = (str(media), False), "does not implement native"
 
     result = await outbound_send._send_live_adapter_media(
-        _Adapter(), "167384518", "caption", [("", False)], thread_id="631677")
+        _Adapter(), "167384518", "caption " * 600, [descriptor], thread_id="631677")
 
-    assert "invalid media descriptor" in result["error"]
+    assert expected in result["error"]
     assert result["thread_fallback"] is True
     assert result["requested_thread_id"] == 631677
 
@@ -279,6 +286,143 @@ def test_standalone_long_reply_thread_fallback_reports_marker(monkeypatch):
     assert result["thread_fallback"] is True
     assert result["requested_thread_id"] == 631677
     assert len(delivered) == 1 and "message_thread_id" not in delivered[0]
+
+
+def test_standalone_long_reply_anchor_dropped_reports_marker(monkeypatch):
+    """F2: a long reply file that only dropped a deleted reply anchor keeps anchor_dropped."""
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+    from plugins.platforms.telegram.standalone import _send_telegram
+    from tests.tools.test_telegram_send_message_chunk_mdv2 import _install_telegram_mock, _no_proxy
+
+    _no_proxy(monkeypatch)
+
+    async def send_reply_document(self, chat_id, file_path, caption=None, file_name=None,
+                                  reply_to=None, metadata=None):
+        return SendResult(success=True, message_id="44", raw_response={"anchor_dropped": True})
+
+    monkeypatch.setattr(TelegramAdapter, "send_reply_document", send_reply_document)
+    bot = MagicMock()
+    _install_telegram_mock(monkeypatch, MagicMock(return_value=bot))
+
+    result = asyncio.run(_send_telegram("tok", "167384518", "word " * 8000, thread_id="631677"))
+
+    assert result["success"] is True, result
+    assert result.get("anchor_dropped") is True
+    assert not result.get("thread_fallback")
+
+
+@pytest.mark.asyncio
+async def test_document_base_fallback_failure_keeps_thread_fallback_marker(tmp_path, monkeypatch):
+    """Finding 1: a base-fallback failure exit keeps the dead-topic marker."""
+    from gateway.platforms.base import BasePlatformAdapter
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    class _Bot:
+        async def send_document(self, **kwargs):
+            if kwargs.get("message_thread_id") is not None:
+                raise _BadRequest("Bad Request: message thread not found")
+            raise _BadRequest("Bad Request: chat not found")
+
+    async def base_send_document(self, *args, **kwargs):
+        return SendResult(success=False, error="base notice failed")
+
+    monkeypatch.setattr(BasePlatformAdapter, "send_document", base_send_document)
+    media = tmp_path / "report.pdf"
+    media.write_bytes(b"%PDF-1.4")
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token"))
+    adapter._bot = _Bot()
+
+    result = await adapter.send_document("167384518", str(media), metadata={"thread_id": "631677"})
+
+    assert result.success is False
+    assert result.raw_response == {"thread_fallback": True, "requested_thread_id": 631677}
+
+
+@pytest.mark.asyncio
+async def test_voice_base_fallback_failure_keeps_thread_fallback_marker(tmp_path, monkeypatch):
+    """Finding 1: send_voice's base-fallback failure keeps the dead-topic marker."""
+    from gateway.platforms.base import BasePlatformAdapter
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    class _Bot:
+        async def send_voice(self, **kwargs):
+            if kwargs.get("message_thread_id") is not None:
+                raise _BadRequest("Bad Request: message thread not found")
+            raise _BadRequest("Bad Request: chat not found")
+
+    async def base_send_voice(self, *args, **kwargs):
+        return SendResult(success=False, error="base voice failed")
+
+    monkeypatch.setattr(BasePlatformAdapter, "send_voice", base_send_voice)
+    audio = tmp_path / "note.ogg"
+    audio.write_bytes(b"OggS")
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token"))
+    adapter._bot = _Bot()
+
+    result = await adapter.send_voice("167384518", str(audio), metadata={"thread_id": "631677"})
+
+    assert result.success is False
+    assert result.raw_response == {"thread_fallback": True, "requested_thread_id": 631677}
+
+
+@pytest.mark.asyncio
+async def test_animation_photo_fallback_failure_keeps_thread_fallback_marker(monkeypatch):
+    """Finding 1: send_animation falling back to send_image keeps the dead-topic marker."""
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    class _Bot:
+        async def send_animation(self, **kwargs):
+            if kwargs.get("message_thread_id") is not None:
+                raise _BadRequest("Bad Request: message thread not found")
+            raise _BadRequest("Bad Request: chat not found")
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token"))
+    adapter._bot = _Bot()
+
+    async def failed_image(*args, **kwargs):
+        return SendResult(success=False, error="photo fallback failed")
+
+    monkeypatch.setattr(adapter, "send_image", failed_image)
+
+    result = await adapter.send_animation(
+        "167384518", "https://example.com/a.gif", metadata={"thread_id": "631677"})
+
+    assert result.success is False
+    assert result.raw_response == {"thread_fallback": True, "requested_thread_id": 631677}
+
+
+@pytest.mark.asyncio
+async def test_image_base_fallback_failure_keeps_thread_fallback_marker(monkeypatch):
+    """Finding 1: send_image's base-fallback failure keeps the dead-topic marker."""
+    from gateway.platforms.base import BasePlatformAdapter
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+    from utils import url_safety
+
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fake-token"))
+    adapter._bot = MagicMock()
+
+    async def failed_media(*args, thread_fallback=None, **kwargs):
+        if thread_fallback is not None:
+            thread_fallback["thread_fallback"] = True
+            thread_fallback.setdefault("requested_thread_id", 631677)
+        raise RuntimeError("upload failed")
+
+    async def base_send_image(self, *args, **kwargs):
+        return SendResult(success=False, error="base image failed")
+
+    def unavailable_client(*args, **kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(url_safety, "is_safe_url", lambda _url: True)
+    monkeypatch.setattr(url_safety, "create_ssrf_safe_async_client", unavailable_client)
+    monkeypatch.setattr(BasePlatformAdapter, "send_image", base_send_image)
+    monkeypatch.setattr(adapter, "_send_media", failed_media)
+
+    result = await adapter.send_image(
+        "167384518", "https://example.com/a.png", metadata={"thread_id": "631677"})
+
+    assert result.success is False
+    assert result.raw_response == {"thread_fallback": True, "requested_thread_id": 631677}
 
 
 @pytest.mark.asyncio

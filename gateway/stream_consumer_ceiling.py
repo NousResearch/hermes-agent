@@ -45,6 +45,7 @@ class StreamCeilingMixin:
         self._handoff_task: Optional[asyncio.Task] = None
         self._handoff_due = False  # the handoff began at the final: a cancel may still send the file
         self._handoff_tick: Any = None
+        self._handoff_route_markers: dict = {}  # route fallbacks reported by the reply-file upload
 
     @property
     def _reply_cap(self) -> Optional[int]:
@@ -160,10 +161,15 @@ class StreamCeilingMixin:
         # A later segment repeating a reply already delivered (the agent re-streams it after a tool round,
         # led by a paragraph break) is not uploaded again; its previews are only removed.
         delivered = self._shown_as(text, self._delivered_segment_texts)
+        markers: dict = {}
         ids = [] if delivered else await send_reply_as_file(
-            self.adapter, self.chat_id, text, reply_to=self._initial_reply_to_id, metadata=dict(self.metadata or {}))
+            self.adapter, self.chat_id, text, reply_to=self._initial_reply_to_id, metadata=dict(self.metadata or {}),
+            route_markers=markers)
         if ids is None:
             return False
+        if markers:
+            self._handoff_route_markers = dict(markers)
+            logger.warning("Long reply file for %s fell back from its route: %s", self.chat_id, markers)
         stale = sorted(self._ceiling_ids - set(ids))
         await self._delete_previews(stale, label="Long reply")  # a refused delete leaves that message
         logger.info("Long reply delivered as %d file(s); removed up to %d earlier message(s)", len(ids), len(stale))

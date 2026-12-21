@@ -520,7 +520,7 @@ class TestDeadOriginThreadForgotten:
                 patch("cron.jobs.update_job") as update_job:
             error, _, _ = _run(job, f"Nightly report.\nMEDIA:{media}", _SendResult(message_id=1234))
         assert len(sent) == 1
-        assert error is not None and "was not found" in error
+        assert error is not None and "was not found" in error and "fell back to the chat root" in error
         assert "thread_id" not in job["origin"]
         update_job.assert_called_once_with(job["id"], {"origin": job["origin"]})
 
@@ -566,6 +566,38 @@ class TestDeadOriginThreadForgotten:
         assert calls == ["111", "222"]
         assert "_media_thread_fallback" not in job
         assert any("631677" in e and "was not found" in e for e in first_errors)
+        assert any("delivery via chat root unconfirmed" in e for e in first_errors)
         assert not any("was not found" in e for e in second_errors)
         assert "thread_id" not in job["origin"]
         update_job.assert_called_once_with("j1", {"origin": job["origin"]})
+
+    def test_media_ack_lost_is_recorded_as_unverified_and_popped_when_a_send_raises(self, tmp_path):
+        """F3: a raising media send that sets _media_ack_lost marks the target unverified and
+        consumes the key in the same finally (no leak to the next target)."""
+        from cron.scheduler_delivery import _live_send_media
+
+        media = tmp_path / "a.pdf"
+        media.write_bytes(b"%PDF-1.4")
+        job = {"id": "j1", "origin": {"platform": "telegram", "chat_id": "111"}}
+        first = self._target(job, "111", "631677")
+        second = self._target(job, "222", "17")
+        calls = []
+
+        def fake_send_media(adapter, chat_id, media_files, metadata, loop, job_arg, platform=None,
+                            force_document=False):
+            calls.append(chat_id)
+            if len(calls) == 1:
+                job_arg["_media_ack_lost"] = True
+                raise TimeoutError("upload hung")
+            return []
+
+        first_errors, second_errors, unverified = [], [], []
+        with patch("cron.scheduler_delivery._send_media_via_adapter", side_effect=fake_send_media):
+            with pytest.raises(TimeoutError):
+                _live_send_media(first, {}, [(str(media), False)], first_errors, unverified)
+            _live_send_media(second, {}, [(str(media), False)], second_errors, unverified)
+
+        assert calls == ["111", "222"]
+        assert "_media_ack_lost" not in job
+        assert unverified == [first.where]
+        assert first_errors == [] and second_errors == []

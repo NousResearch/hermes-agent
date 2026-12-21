@@ -151,7 +151,7 @@ class TelegramMediaFloodMixin:
             unconfirmed = unconfirmed_media_result(e, what, thread_fallback=thread_fallback)
             if unconfirmed is not None:
                 return unconfirmed
-            return await on_error(e)
+            return merge_thread_fallback_markers(await on_error(e), thread_fallback)
 
     async def _media_flood_recover(
         self, error: Exception, chat_id, redo: Redo, what: str, source: Optional[str] = None, metadata=None,

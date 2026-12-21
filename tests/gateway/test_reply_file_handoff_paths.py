@@ -160,3 +160,32 @@ async def test_completed_commentary_reply_also_hands_off():
     c.finish(text)
     await c.run()
     assert adapter._bot.files == [text.encode()]
+
+
+@pytest.mark.asyncio
+async def test_stream_reply_file_surfaces_route_fallback_marker(caplog):
+    """Finding 3: long-reply files on the streamed lane forward and log route markers."""
+    import logging
+    from gateway.platforms.base import SendResult
+
+    adapter = _telegram()
+    text = _body(60000)
+    uploads = []
+
+    async def upload(chat_id, path, **kwargs):
+        uploads.append(path)
+        return SendResult(success=True, message_id='42', raw_response={
+            'thread_fallback': True, 'requested_thread_id': 631677})
+
+    adapter.send_reply_document = upload
+    consumer = GatewayStreamConsumer(adapter, '4242', metadata={'thread_id': '631677'})
+    consumer._ceiling_hit = True
+    with caplog.at_level(logging.WARNING, logger='gateway.stream_consumer'):
+        delivered = await consumer._deliver_reply_file(text)
+
+    assert delivered is True
+    assert len(uploads) == 1
+    assert consumer._handoff_route_markers == {
+        'thread_fallback': True, 'requested_thread_id': 631677}
+    assert "fell back from its route" in caplog.text
+    assert "631677" in caplog.text

@@ -1199,20 +1199,21 @@ def _note_target_error(job: dict, msg: str, errors: list) -> None:
     errors.append(msg)
 
 
-def _note_thread_fallback(t: _TargetDelivery, raw: dict, delivery_errors: list) -> None:
+def _note_thread_fallback(t: _TargetDelivery, raw: dict, delivery_errors: list, *, delivered: bool = True) -> None:
     """Record a dead-topic fallback reported by a send result and forget it from the origin.
 
     Shared by the live-adapter, standalone and media lanes: whichever lane delivered the report,
     a ``thread_fallback`` on the origin's own thread drops that thread from the job's origin so the
-    next fire resolves to the chat instead of re-adopting the dead topic.
+    next fire resolves to the chat instead of re-adopting the dead topic. ``delivered`` distinguishes
+    a chat-root delivery from a failed/unconfirmed one so run status does not claim a delivery.
     """
     if not t.thread_id or not isinstance(raw, dict) or not raw.get("thread_fallback"):
         return
     requested_thread_id = raw.get("requested_thread_id") or t.thread_id
+    outcome = "fell back to the chat root" if delivered else "delivery via chat root unconfirmed"
     _note_target_error(
         t.job,
-        f"configured thread_id {requested_thread_id} for "
-        f"{t.where} was not found; delivered without thread_id",
+        f"configured thread_id {requested_thread_id} for {t.where} was not found; {outcome}",
         delivery_errors)
     _origin.forget_dead_origin_thread(t.job, requested_thread_id if t.origin_target else None)
 
@@ -1495,6 +1496,7 @@ def _live_send_media(
             if logical_home.scope_id:
                 routed_media_metadata["scope_id"] = logical_home.scope_id
     _media_errors: list = []
+    media_delivered = False
     try:
         _media_errors = _send_media_via_adapter(
             t.runtime_adapter, t.chat_id, media_files, routed_media_metadata or None, t.loop, t.job,
@@ -1507,6 +1509,7 @@ def _live_send_media(
             _media_errors = _send_media_via_adapter(
                 t.runtime_adapter, t.chat_id, media_files, routed_media_metadata, t.loop, t.job,
                 platform=t.platform, force_document=t.force_document)
+        media_delivered = not _media_errors
     finally:
         # The marker keys live on the job dict shared by every target in this fire: consume them
         # on every exit path so a raising media send cannot attribute the dead topic to the next
@@ -1514,7 +1517,8 @@ def _live_send_media(
         if "_media_thread_fallback" in t.job:
             requested = t.job.pop("_media_thread_fallback")
             _note_thread_fallback(
-                t, {"thread_fallback": True, "requested_thread_id": requested}, delivery_errors)
+                t, {"thread_fallback": True, "requested_thread_id": requested}, delivery_errors,
+                delivered=media_delivered)
         if t.job.pop("_media_ack_lost", False) and t.where not in unverified_targets:
             unverified_targets.append(t.where)
     # Surface per-file failures into run status: text delivered but attachment lost is not ok.
@@ -1642,7 +1646,7 @@ def _deliver_standalone(
         return
     result, err = _standalone_send(t, content, media_files)
     if isinstance(result, dict):
-        _note_thread_fallback(t, result, delivery_errors)
+        _note_thread_fallback(t, result, delivery_errors, delivered=not result.get("error"))
     partial = False
     if err is None and result and result.get("error"):
         # Not inside an except block — the error comes from the result dict, no traceback.

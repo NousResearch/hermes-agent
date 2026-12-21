@@ -207,7 +207,8 @@ from plugins.platforms.telegram.telegram_text_photo_pairing import (
     IMAGE_EXTENSIONS as _TELEGRAM_IMAGE_EXTENSIONS, absorb_claimed_text, claim_pending_text, is_image_document, tracking_media_items,
     wait_text_flush)
 from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin, flood_wait_seconds
-from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result as _unconfirmed
+from plugins.platforms.telegram.telegram_media_retry import (
+    merge_thread_fallback_markers, unconfirmed_media_result as _unconfirmed)
 from plugins.platforms.telegram import telegram_flood_window as _flood_window
 from plugins.platforms.telegram.telegram_media_fetch import (
     cache_replied_media, fetch_telegram_file, local_root, merged_typed_text, record_typed_text)
@@ -4896,7 +4897,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             logger.error(
                 "[%s] Failed to send Telegram voice/audio, falling back to base adapter: %s", self.name,
                 _redact_telegram_error_text(e), exc_info=True)
-            return await super().send_voice(chat_id, audio_path, caption, reply_to, metadata=metadata)
+            return merge_thread_fallback_markers(
+                await super().send_voice(chat_id, audio_path, caption, reply_to, metadata=metadata),
+                thread_fallback)
         finally:
             if _transcoded_voice_path:
                 with contextlib.suppress(OSError):
@@ -5072,7 +5075,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                         or _unconfirmed(e2, "uploaded photo", as_failure=True, thread_fallback=thread_fallback)):
                     return recovered  # the byte upload follows the same flood contract as the URL send
                 logger.error("[%s] File upload send_photo also failed: %s", self.name, e2, exc_info=True)
-                return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
+                return merge_thread_fallback_markers(
+                    await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata),
+                    thread_fallback)
 
     async def send_animation(
         self, chat_id: str, animation_url: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
@@ -5096,7 +5101,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             logger.error(
                 "[%s] Failed to send Telegram animation, falling back to photo: %s", self.name,
                 _redact_telegram_error_text(e), exc_info=True)
-            return await self.send_image(chat_id, animation_url, caption, reply_to, metadata=metadata)
+            return merge_thread_fallback_markers(
+                await self.send_image(chat_id, animation_url, caption, reply_to, metadata=metadata),
+                thread_fallback)
 
     @staticmethod
     def _is_transient_typing_error(exc: Exception) -> bool:

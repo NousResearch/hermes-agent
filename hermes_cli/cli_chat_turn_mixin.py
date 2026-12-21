@@ -299,6 +299,7 @@ class CLIChatTurnMixin:
                 # boundaries (tool-calling loops), reset once per user turn.
                 self._reasoning_shown_this_turn = False
                 self._streamed_text_this_turn = ""
+                self._stream_text_printed_live = False
                 self._chat_setup_turn_audio(turn, message, voice_input)
                 # Per-prompt elapsed timer — frozen when the agent thread finishes.
                 self._prompt_start_time = time.time()
@@ -979,11 +980,14 @@ class CLIChatTurnMixin:
             # That text survives the tool-call boundary in _streamed_text_this_turn but is NOT part
             # of final_response (only the last assistant message). When final_response is just a
             # suffix of the accumulated streamed text (e.g. a footer line appended after the
-            # answer), render the accumulated text so the answer is not silently dropped. Only
-            # applies when the box was not already streamed (otherwise the text is already on
-            # screen and re-rendering would duplicate it).
+            # answer), render the accumulated text so the answer is not silently dropped.
+            # Only applies when the box was not already streamed AND the recorded text never
+            # reached the screen: a live-emitted tool-call turn (the ordinary emit path) already
+            # printed it, and re-rendering it here would print that text a second time.
             _render_response = response
-            if (not already_streamed and response and not is_error_response):
+            _text_was_printed = getattr(self, "_stream_text_printed_live", False)
+            if (not already_streamed and not _text_was_printed
+                    and response and not is_error_response):
                 _streamed = getattr(self, "_streamed_text_this_turn", "") or ""
                 _norm_streamed = " ".join(_streamed.split())
                 _norm_response = " ".join(response.split())

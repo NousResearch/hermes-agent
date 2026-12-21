@@ -2769,25 +2769,10 @@ class _StreamingCall(StreamingWaitMonitor):
         self.agent._fire_tool_gen_started(name)
 
     def _route_suppressed_text(self, text: str) -> None:
-        """Tool-call turns suppress preambles, but the CLI delta callback extracts
-        reasoning tags (and drops non-reasoning text once its stream box closes).
-
-        Substantive answer text that shares a message with a tool call is NOT a
-        chatty preamble: deliver it normally so it is not silently dropped. Only
-        short/empty preambles keep the suppressed (tag-extraction-only) route.
-        """
-        from agent.reply_delivery import reply_held
-        _visible = (text or "").strip()
-        try:
-            _strip = getattr(self.agent, "_strip_think_blocks", None)
-            if callable(_strip):
-                _visible = _strip(_visible)
-        except Exception:
-            pass
-        if len(_visible) >= 24:
-            self._emit_text(text)
-        elif self.agent.stream_delta_callback and not reply_held(self.agent):
-            self._quiet(lambda: (self.agent.stream_delta_callback(text), self.agent._record_streamed_assistant_text(text)))
+        """Tool-call turns route content through the delta callback; >= 24 visible characters
+        is answer text and goes out through the ordinary emit path instead."""
+        from agent.chat_completion_helpers_tool_calls import route_suppressed_text
+        self._quiet(lambda: route_suppressed_text(self, text))
 
     def _new_diag(self) -> dict:
         diag = self.clients.diag = self.agent._stream_diag_init()

@@ -229,7 +229,7 @@ def local_receipt_ids(holder):
             _BOOT_RECEIPTS_SQL, (start, CLOSE_PREFIX, start))]
 
 
-def claim_idle(holder, *, epoch, session_id, target_id, last_active, user_at):
+def claim_idle(holder, *, epoch, session_id, target_id, last_active, user_at, require_visible):
     """The owner, transcript and FIFO checks and the attempt latch share a writer transaction.
 
     A compaction may have preserved old user rows *after* its summary. Their archived or
@@ -250,7 +250,8 @@ def claim_idle(holder, *, epoch, session_id, target_id, last_active, user_at):
             return False
         require_idle(holder, conn, {session_id, target_id})
         current = conn.execute(f"SELECT {_sql_session_last_active('s')} FROM sessions s "
-                               'WHERE s.id=? AND s.ended_at IS NULL', (target_id,)).fetchone()
+                               'WHERE s.id=? AND s.ended_at IS NULL AND (?=0 OR (s.archived=0 AND s.hidden=0))',
+                               (target_id, require_visible)).fetchone()
         if not current or current[0] != last_active:
             return False
         # Older compactions reinserted the carried tail alongside the summary. Tool

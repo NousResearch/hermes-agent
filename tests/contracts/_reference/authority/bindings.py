@@ -303,7 +303,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         return ReservedBinding(binding=_to_binding(receipt), created=True)
 
     def claim_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId,
-                   last_active: float, user_at: float) -> bool:
+                   last_active: float, user_at: float, require_visible: bool = False) -> bool:
         from persistence import RowVisibility
         from ..conversation.sessions import InMemorySessionRepository
         from ..conversation.transcript_store import transcripts_of
@@ -319,7 +319,9 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
                 return False
             _require_idle(self._backend, scope, staged.authority, sessions, [session_id, target_id])
             row = sessions.get(target_id)
-            if row is None or row["ended_at"] is not None or InMemorySessionRepository(self._backend).last_active(target_id) != last_active:
+            if row is None or row["ended_at"] is not None or (require_visible and (row["archived"] or row["hidden"])):
+                return False
+            if InMemorySessionRepository(self._backend).last_active(target_id) != last_active:
                 return False
             transcript = transcripts_of(self._backend, scope).get(target_id)
             rows = transcript.rows if transcript else ()

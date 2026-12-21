@@ -141,6 +141,10 @@ class _Candidate:
     seconds: int
 
 
+def _open_for_recovery(row) -> bool:
+    return row is not None and row.ended_at is None and not row.archived and not row.hidden
+
+
 def recovery_sample(authority, prepared, pending, closes):
     """Rank the eligible subset of the existing restore batch off-loop. No transcript scan."""
     from gateway.session_policy import profile_config
@@ -155,8 +159,9 @@ def recovery_sample(authority, prepared, pending, closes):
             try:
                 seconds = _policy(authority, source, config)
                 if seconds:
-                    last = authority.persistence.sessions.last_active(entry.session_id)
-                    if last and 0 <= now - last <= _WINDOW:
+                    sessions = authority.persistence.sessions
+                    last = sessions.last_active(entry.session_id)
+                    if last and 0 <= now - last <= _WINDOW and _open_for_recovery(sessions.list_row(entry.session_id)):
                         yield _Candidate(sid, entry.session_id, route, last, seconds)
             except AuthorityRefusal:
                 continue  # Concurrent deletion during the startup snapshot.
@@ -306,9 +311,9 @@ class RecoveredIdle:
     def _unchanged(self) -> bool:
         store, sid = self.authority.persistence, self.item.owner_id
         entry = self.authority.runner.session_store.lookup_by_session_key(self.route)
-        row = store.sessions.get(self.session_id)
+        row = store.sessions.list_row(self.session_id)
         return (entry is not None and entry.session_id == self.session_id and entry.origin is self.source
-                and row is not None and row.ended_at is None
+                and _open_for_recovery(row)
                 and store.bindings.receipt(sid).current_target == self.session_id
                 and not store.runtime.viewer_close(sid) and not store.admissions.ledger_busy(sid, self.session_id)
                 and store.sessions.last_active(self.session_id) == self.item.last_active)
@@ -356,7 +361,8 @@ def claim_idle_dispatch(runner, source, entry, target, history, recovered) -> bo
     try:
         last = recovered.item.last_active if recovered else owner.persistence.sessions.last_active(target)
         if owner.retiring or owner.retired or not owner.persistence.bindings.claim_idle(
-                epoch=owner.epoch, session_id=source.chat_id, target_id=target, last_active=last, user_at=user):
+                epoch=owner.epoch, session_id=source.chat_id, target_id=target, last_active=last, user_at=user,
+                require_visible=recovered is not None):
             return False
     except AuthorityRefusal:
         return False

@@ -289,12 +289,14 @@ class SessionBindingRepository(Protocol):
         ...
 
     def claim_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId,
-                   last_active: float, user_at: float) -> bool:
+                   last_active: float, user_at: float, require_visible: bool = False) -> bool:
         """Record one background attempt per human turn in the current epoch's write transaction.
 
         A stale epoch or busy ledger refuses. A missing receipt, closing owner, changed or ended
         target, a turn carried over by compaction, or an unreadable or non-older attempt returns False. The
         timestamp belongs to the physical target and is removed when that segment is deleted.
+        Restart recovery sets ``require_visible`` to refuse archived or hidden targets in the same
+        write. Cached agents keep their existing idle policy.
         """
         ...
 

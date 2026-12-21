@@ -716,3 +716,73 @@ async def test_longer_idle_delay_preserves_candidate(tmp_path, calls, local_prof
         assert calls == [(sid, 'idle')]
     finally:
         restored.persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_invisible_chats_do_not_displace_visible_chats_at_restart(tmp_path, probe, monkeypatch):
+    from gateway import run_watchers_idle
+
+    # Fill both the sample and the dispatch budget with newer, ineligible chats.
+    monkeypatch.setattr(run_watchers_idle, '_SAMPLE', 3)
+    first = await _boot(tmp_path, 'before')
+    try:
+        skipped = [_create(first, tmp_path, f'skip-{i}', history=_history(300 + i * 30)) for i in range(3)]
+        visible = _create(first, tmp_path, 'visible', history=_history(600))
+        sessions = first.persistence.sessions
+        sessions.set_archived(skipped[0], True)
+        sessions.set_hidden(skipped[1], True)
+        sessions.set_archived(skipped[2], True)
+    finally:
+        first.persistence.close()
+
+    restored = await _boot(tmp_path, 'after')
+    try:
+        for _ in range(5):
+            await _scan(restored.runner)
+        assert probe.calls == [(visible, 'idle')]
+        assert probe.built == [visible]
+        assert restored.idle_recovery.attempts == 1
+        for sid in skipped:
+            _assert_unmarked(restored.persistence, sid)
+    finally:
+        restored.persistence.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('flag', ['archived', 'hidden'])
+@pytest.mark.parametrize('when', ['queued', 'building', 'before-claim'])
+async def test_visibility_change_cancels_recovery(tmp_path, probe, flag, when, caplog):
+    first = await _boot(tmp_path, 'before')
+    try:
+        sid = _create(first, tmp_path)
+    finally:
+        first.persistence.close()
+    restored = await _boot(tmp_path, 'after')
+    try:
+        store = restored.persistence
+        change = store.sessions.set_archived if flag == 'archived' else store.sessions.set_hidden
+
+        def window(rows):
+            # The executor checked admission, but the attempt has not yet been recorded.
+            change(sid, True)
+            return True
+
+        def intervene(agent):
+            if when == 'building':
+                change(sid, True)
+            else:
+                agent.context_compressor.has_content_to_compress = window
+
+        if when == 'queued':
+            change(sid, True)
+        else:
+            probe.during_build = intervene
+        await _scan(restored.runner)
+        assert getattr(store.sessions.get(sid), flag)
+        assert probe.built == probe.closed == ([] if when == 'queued' else [sid])
+        assert not probe.calls
+        assert restored.idle_recovery.attempts == 0
+        _assert_unmarked(store, sid)
+        assert 'Cache-expiry compaction failed' not in caplog.text
+    finally:
+        restored.persistence.close()

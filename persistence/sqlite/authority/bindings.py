@@ -71,10 +71,11 @@ class SQLiteSessionBindingRepository:
             _local.reset_local_target(self._store.holder(), epoch=epoch, parent_session_id=parent_session_id, entry=dict(entry))
 
     def claim_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId,
-                   last_active: float, user_at: float) -> bool:
+                   last_active: float, user_at: float, require_visible: bool = False) -> bool:
         with refused():
             return _local.claim_idle(self._store.holder(), epoch=epoch, session_id=session_id,
-                                     target_id=target_id, last_active=last_active, user_at=user_at)
+                                     target_id=target_id, last_active=last_active, user_at=user_at,
+                                     require_visible=require_visible)
 
     def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:
         with refused():

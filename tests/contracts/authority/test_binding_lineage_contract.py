@@ -183,6 +183,29 @@ def test_claim_idle_fences_the_target_and_retires_the_attempt(backend, scope_a):
     assert store.state_meta.get(key) is None
 
 
+def test_claim_idle_checks_visibility_only_for_recovery(backend, scope_a):
+    # CONTRACT: a visibility change before the write must not consume the recovered turn.
+    from persistence.authority.bindings import IDLE_ATTEMPT_PREFIX
+
+    store = backend.open(scope_a)
+    epoch, sid, _ = _local(store)
+    store.messages.append(sid, NewMessage(role="user", content="hello"))
+    user_at = store.sessions.last_active(sid)
+
+    def claim(require_visible):
+        return store.bindings.claim_idle(epoch=epoch, session_id=sid, target_id=sid,
+                                         last_active=store.sessions.last_active(sid), user_at=user_at,
+                                         require_visible=require_visible)
+
+    store.sessions.set_archived(sid, True)
+    assert not claim(True)
+    store.sessions.set_archived(sid, False)
+    store.sessions.set_hidden(sid, True)
+    assert not claim(True)
+    assert store.state_meta.get(IDLE_ATTEMPT_PREFIX + sid) is None
+    assert claim(False)
+
+
 def test_claim_idle_distinguishes_carried_turn_from_undo(backend, scope_a):
     # CONTRACT: claim_idle rejects a carried user turn, but an undo after new input is unrelated.
     store = backend.open(scope_a)

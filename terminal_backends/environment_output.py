@@ -14,9 +14,10 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Callable, Protocol
+from typing import IO, Callable
 
 from agent.redaction.exact_stream import ExactValueStreamScrubber
+from agent.terminal_env_provider import ProcessHandle
 from hermes_constants import get_hermes_home
 from terminal_backends.fd_wait import open_fd_waiter
 from tools.results import head_tail_split, truncation_notice
@@ -455,22 +456,6 @@ def _popen_bash(cmd: list[str], stdin_data: str | None = None, **kwargs) -> subp
     return proc
 
 
-# --- ProcessHandle protocol ---
-class ProcessHandle(Protocol):
-    """Duck type every backend's _run_bash() must return. subprocess.Popen satisfies this
-    natively; SDK backends (Modal, Daytona) return _ThreadedProcessHandle."""
-
-    def poll(self) -> int | None: ...
-    def kill(self) -> None: ...
-    def wait(self, timeout: float | None = None) -> int: ...
-
-    @property
-    def stdout(self) -> IO[str] | None: ...
-
-    @property
-    def returncode(self) -> int | None: ...
-
-
 class _ThreadedProcessHandle:
     """Adapter for SDK backends (Modal, Daytona) that have no real subprocess: runs a blocking
     ``exec_fn() -> (output_str, exit_code)`` on a background thread behind a ProcessHandle
@@ -523,7 +508,7 @@ class _ThreadedProcessHandle:
             except Exception:
                 pass
 
-    def wait(self, timeout: float | None = None) -> int:
+    def wait(self, timeout: float | None = None) -> int | None:
         self._done.wait(timeout=timeout)
         return self._returncode
 

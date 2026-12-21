@@ -2,7 +2,7 @@ import { stripAnsi } from '@hermes/shared/ansi'
 
 import { type ToolTitleKey, translateNow } from '@/i18n'
 import { normalizeExternalUrl } from '@/lib/external-link'
-import { isFileMediaPath, mediaKind } from '@/lib/media'
+import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
 import { shellCopy } from '@/lib/shell-copy'
 import { summarizeShellCommand } from '@/lib/summarize-command'
 import { capitalize, firstStringField, normalize } from '@/lib/text'
@@ -805,7 +805,7 @@ function toolPreviewTarget(toolName: string, args: Record<string, unknown>, resu
 
 function toolImageUrl(args: Record<string, unknown>, result: Record<string, unknown>): string {
   const candidate =
-    firstStringField(result, ['image_url', 'url', 'path', 'image_path']) ||
+    firstStringField(result, ['image_url', 'screenshot_path', 'url', 'path', 'image_path']) ||
     firstStringField(args, ['image_url', 'url', 'path'])
 
   if (!candidate) {
@@ -817,7 +817,7 @@ function toolImageUrl(args: Record<string, unknown>, result: Record<string, unkn
   // vision_analyze, whose input commonly lives on the local or remote gateway.
   const isDataImage = candidate.toLowerCase().startsWith('data:image/')
   const isRemoteImage = /^https?:\/\//i.test(candidate) && /\.(png|jpe?g|gif|webp|bmp|svg)(\?|#|$)/i.test(candidate)
-  const isLocalImage = isFileMediaPath(candidate) && mediaKind(candidate) === 'image'
+  const isLocalImage = isLocalFilesystemImageTarget(candidate) && mediaKind(candidate) === 'image'
 
   return isDataImage || isRemoteImage || isLocalImage ? candidate : ''
 }

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -15,18 +16,19 @@ const rule = (selector: string) => {
   return CSS.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? ''
 }
 
-it('paints portal catalog cards as flat collection surfaces, not a radial aura', () => {
+it('paints portal catalog cards as borderless fill-only surfaces, not a radial aura', () => {
   const card = rule(":root[data-shell='portal'] [data-catalog-card]")
 
-  expect(card).toContain('border-color: var(--portal-stroke-hairline)')
-  expect(card).toContain('background: var(--portal-surface-card)')
+  expect(card).toContain('border: 0')
+  expect(card).toContain('background: var(--ui-bg-card)')
   expect(card).not.toContain('radial-gradient')
 })
 
-it('steps only the card edge on hover and focus', () => {
+it('lifts only the card fill on hover and focus without adding a border', () => {
   const hover = rule(":root[data-shell='portal'] [data-catalog-card]:is(:hover, :focus-within)")
 
-  expect(hover).toContain('border-color: var(--portal-stroke-control)')
+  expect(hover).toContain('var(--portal-surface-row-hover)')
+  expect(hover).not.toContain('border-color')
 })
 
 it('renders no hover arc pseudo-element in the redesign', () => {

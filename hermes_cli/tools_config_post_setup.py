@@ -53,25 +53,26 @@ def _post_setup_lightpanda() -> None:
             _print_info("    Lightpanda has no native Windows build; run Hermes under WSL2.")
 
 
-def _post_setup_chromium() -> None:
+def _post_setup_chromium() -> bool:
     """Local Browser row: browser_exec launches pm's Chromium. Termux (system Chromium) and the Hermes
-    Docker image (its baked build) own their payloads, so a miss there is a hint, never a download."""
+    Docker image (its baked build) own their payloads, so a miss there is a failure to report, not a
+    silent success."""
     import pm
-    from hermes_cli.browser_runtime import BAKED_EXECUTABLE_FILE, chromium_executable, chromium_missing_hint
+    from hermes_cli.browser_runtime import baked_marker_present, chromium_executable, chromium_missing_hint
     from hermes_constants import is_termux
 
     _ensure_browser_use_cli()
-    if chromium_executable() is None and not (is_termux() or BAKED_EXECUTABLE_FILE.exists()):
+    if chromium_executable() is None and not (is_termux() or baked_marker_present()):
         try:
             pm.ensure("chromium", explicit=True)
         except (RuntimeError, OSError) as exc:  # pm.InstallError, a download or worker failure
             _print_warning(f"    Chromium install failed: {exc}")
             _info_lines("Retry with: hermes tools post-setup chromium")
-            return
+            return False
     found = chromium_executable()
     if found is None:
         _print_warning(f"    {chromium_missing_hint()}")
-        return
+        return False
     _print_success(f"    Chromium ready: {found}")
 
     # OS libraries are host-owned. Never download another package manager to install them.
@@ -83,6 +84,7 @@ def _post_setup_chromium() -> None:
         else:
             _info_lines("System dependency installation guide:",
                         "  https://playwright.dev/python/docs/browsers#install-system-dependencies")
+    return True
 
 
 # The hook key is the UI provider identifier; extra names belong to pyproject.toml.
@@ -111,7 +113,7 @@ _PYTHON_POST_SETUP_HOOKS: dict = {
                 "Pair with an extract provider if you also need web_extract."))}
 
 
-def _post_setup_python(spec: dict) -> None:
+def _post_setup_python(spec: dict) -> bool:
     """Enable one Python provider through the application dependency transaction."""
     import pm
 
@@ -122,9 +124,10 @@ def _post_setup_python(spec: dict) -> None:
     except (pm.InstallError, OSError, ValueError) as exc:
         _print_warning(f"    {label} install failed: {exc}")
         _info_lines("Retry with: hermes tools")
-        return
+        return False
     _print_success(f"    {label} dependencies ready. Restart Hermes to use them.")
     _info_lines(*spec["on_install"], *spec["always"])
+    return True
 
 
 
@@ -146,12 +149,18 @@ def _post_setup_xai_grok() -> None:
 
     _print_info("    xAI needs credentials. Choose one:")
     try:
-        from hermes_cli.setup import prompt_choice, prompt as _setup_prompt
+        from hermes_cli.setup import is_noninteractive, prompt_choice, prompt as _setup_prompt
         from hermes_cli.setup_tts import _run_xai_oauth_login_from_setup
         from hermes_cli.config import save_env_value
     except Exception as exc:
         _print_warning(f"    Could not load setup helpers: {exc}")
         _info_lines("Run later: hermes auth add xai-oauth   (or set XAI_API_KEY)")
+        return
+
+    if is_noninteractive():
+        # Dashboard/Desktop spawn post-setup hooks with stdin=DEVNULL: nobody can answer an
+        # interactive prompt here, and Desktop drives xai-oauth via its in-app device-code flow.
+        _info_lines("No terminal to sign in from. Run: hermes auth add xai-oauth   (or set XAI_API_KEY)")
         return
 
     idx = prompt_choice(
@@ -174,6 +183,27 @@ def _post_setup_xai_grok() -> None:
     else:
         _print_info("    xAI will remain inactive until credentials are configured.")
 
+
+def _post_setup_xai_oauth() -> None:
+    """OAuth-only xAI bootstrap for rows dedicated to SuperGrok/Premium+ OAuth (x_search).
+    Never short-circuits on XAI_API_KEY — selecting the OAuth row means the user wants OAuth."""
+    if _xai_oauth_credentials_ready():
+        _print_success("    xAI Grok OAuth (SuperGrok / Premium+) is already connected")
+        return
+    try:
+        from hermes_cli.setup import is_noninteractive
+        from hermes_cli.setup_tts import _run_xai_oauth_login_from_setup
+    except Exception as exc:  # health: allow BLE001 -- optional interactive setup helper import boundary
+        _print_warning(f"    Could not load setup helpers: {exc}")
+        _info_lines("Run later: hermes auth add xai-oauth")
+        return
+    if is_noninteractive():
+        _info_lines("No terminal to sign in from. Run: hermes auth add xai-oauth")
+        return
+    if _run_xai_oauth_login_from_setup():
+        _print_success("    Logged in — xAI Grok OAuth credentials saved")
+    else:
+        _print_warning("    xAI Grok OAuth login did not complete. Run later: hermes auth add xai-oauth")
 
 def _codex_credentials_present() -> bool:
     """Cheap offline check for Codex/ChatGPT OAuth credentials (auth store + pool only)."""
@@ -228,10 +258,19 @@ def _xai_credentials_ready() -> bool:
     return _xai_credentials_present()
 
 
+def _xai_oauth_credentials_ready() -> bool:
+    """Cheap offline check for xAI Grok OAuth credentials (excludes XAI_API_KEY)."""
+    try:
+        from hermes_cli.auth import get_xai_oauth_auth_status
+        return bool(get_xai_oauth_auth_status().get("logged_in"))
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return False
+
 # Credential-bootstrap post_setup keys -> "credentials present" predicate. These rows have no install
 # side-effect; ``provider_readiness_status`` reports them ready/needs_auth from the auth store.
 _POST_SETUP_AUTH_READY: dict = {
     "xai_grok": _xai_credentials_ready,
+    "xai_oauth": _xai_oauth_credentials_ready,
     "openai_codex": _codex_credentials_present,
 }
 
@@ -244,14 +283,21 @@ _POST_SETUP_HOOKS: dict = {
     "browserbase": lambda: _ensure_browser_use_cli(),
     "cua_driver": lambda: install_cua_driver(upgrade=False),
     "xai_grok": _post_setup_xai_grok,
+    "xai_oauth": _post_setup_xai_oauth,
     "openai_codex": _post_setup_openai_codex,
     **{key: (lambda spec=spec: _post_setup_python(spec)) for key, spec in _PYTHON_POST_SETUP_HOOKS.items()},
 }
 
 
-def _run_post_setup(post_setup_key: str):
-    """Run post-setup hooks for tools that need extra installation steps."""
-    _POST_SETUP_HOOKS.get(post_setup_key, lambda: None)()
+def _run_post_setup(post_setup_key: str) -> bool:
+    """Run post-setup hooks for tools that need extra installation steps.
+
+    Hooks report completion through their return value: ``False`` means the install/login
+    did not finish, so the desktop runner must surface a failure instead of "complete"."""
+    hook = _POST_SETUP_HOOKS.get(post_setup_key)
+    if hook is None:
+        return True
+    return hook() is not False
 
 
 def valid_post_setup_keys() -> set[str]:
@@ -259,14 +305,14 @@ def valid_post_setup_keys() -> set[str]:
     plugin-registered providers). This is the allowlist ``post-setup`` and the dashboard endpoint
     validate against, so a caller cannot drive ``_run_post_setup`` with an arbitrary key."""
     from hermes_cli.tools_config import (
-        TOOL_CATEGORIES, _plugin_browser_providers, _plugin_image_gen_providers,
+        TOOL_CATEGORIES, _plugin_browser_providers, _plugin_image_gen_providers, _plugin_tts_providers,
         _plugin_video_gen_providers, _plugin_web_search_providers)
 
     keys: set[str] = set()
     for cat in TOOL_CATEGORIES.values():
         keys.update(ps for prov in cat.get("providers", []) if (ps := prov.get("post_setup")))
     for builder in (_plugin_web_search_providers, _plugin_image_gen_providers,
-                    _plugin_video_gen_providers, _plugin_browser_providers):
+                    _plugin_video_gen_providers, _plugin_browser_providers, _plugin_tts_providers):
         try:
             keys.update(ps for prov in builder() if (ps := prov.get("post_setup")))
         except Exception:  # pragma: no cover — defensive; plugins optional
@@ -276,7 +322,7 @@ def valid_post_setup_keys() -> set[str]:
 
 def run_post_setup_command(args) -> int:
     """``hermes tools post-setup <key>`` — non-interactive runner the dashboard spawns so the GUI can drive
-    backend setup without re-implementing install logic. Exit code: 0 ok, 2 unknown key."""
+    backend setup without re-implementing install logic. Exit code: 0 ok, 1 hook failed, 2 unknown key."""
     key = getattr(args, "post_setup_key", None)
     if not key:
         _print_error("Usage: hermes tools post-setup <key>")
@@ -287,9 +333,12 @@ def run_post_setup_command(args) -> int:
         return 2
     _print_info(f"Running post-setup hook: {key}")
     try:
-        _run_post_setup(key)
+        ok = _run_post_setup(key)
     except Exception as exc:  # pragma: no cover — defensive
         _print_error(f"Post-setup failed: {exc}")
+        return 1
+    if ok is False:
+        _print_error(f"Post-setup '{key}' did not complete — see the log above")
         return 1
     _print_success(f"Post-setup '{key}' complete")
     return 0

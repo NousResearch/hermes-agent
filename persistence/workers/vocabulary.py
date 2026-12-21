@@ -1,4 +1,4 @@
-"""The worker family's shared vocabulary: the execution-id separator, the message fields the worker wire carries, the row annotation keys, the sidecar and constructor key sets and the receipt bounds.
+"""The worker family's shared vocabulary: the execution-id separator, the message fields the worker wire carries, the row annotation keys, the names of the ``model_config`` keys a worker writes, the sidecar and constructor key sets and the receipt bounds.
 """
 
 from __future__ import annotations
@@ -6,14 +6,25 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 __all__ = [
+    "ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY",
     "CHILD_SEPARATOR",
+    "CODEX_THREAD_ID_MODEL_CONFIG_KEY",
+    "CONTEXT_ROUTE_MODEL_CONFIG_KEY",
+    "FALLBACK_PROBE_AT_MODEL_CONFIG_KEY",
     "HANDOFF_MESSAGE_FIELDS",
+    "PREPARED_SUMMARY_MODEL_CONFIG_KEY",
+    "PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY",
+    "PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY",
+    "REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY",
+    "RECEIPT_ANNOTATION_PAGE_BYTES",
     "RECEIPT_PAYLOAD_MAX_BYTES",
+    "RECEIPT_RESULT_MAX_BYTES",
     "ROW_ANNOTATION_KEYS",
     "SIDECAR_KEYS",
-    "TRANSCRIPT_BATCH_MAX",
+    "USAGE_ANCHOR_MODEL_CONFIG_KEY",
     "WORKER_CONSTRUCTOR_CONFIG_KEYS",
     "WORKER_MESSAGE_FIELDS",
+    "WORKTREES_MODEL_CONFIG_KEY",
     "row_annotations",
 ]
 
@@ -25,7 +36,7 @@ _PERSISTENCE_ONLY_FIELDS = frozenset({
     "timestamp", "display_kind", "display_metadata", "_row_id", "_submit_row_session_id", "_merged_turn_prefix",
     "message_uid", "_absorbed_message_uids", "_tool_call_uids", "_tool_call_uid",
     "_merged_durable_rows", "_unnamed_durable_rows", "_retired_durable_rows",
-    "_db_row_snapshot", "_canonical_row", "_restored_from_store",
+    "_db_row_snapshot", "_canonical_row", "_restored_from_store", "_tool_write_retry",
 })
 
 #: The keys a transcript row on the worker wire may carry; the owner refuses any other key.
@@ -43,18 +54,55 @@ HANDOFF_MESSAGE_FIELDS = WORKER_MESSAGE_FIELDS | {"_compressed_summary_has_user_
 #: The row state the owner stamps on each written message and returns to the worker, ``None`` meaning absent.
 ROW_ANNOTATION_KEYS = ("_row_id", "timestamp", "_db_row_snapshot", "_canonical_row", "message_uid", "_tool_call_uids", "_tool_call_uid")
 
+# Each ``model_config`` key that code running in a managed worker writes is named here once, and its writer
+# imports the name, so a new worker-written key is added where SIDECAR_KEYS is built. A key written under any
+# other name is refused by the owner and fails the worker.
+USAGE_ANCHOR_MODEL_CONFIG_KEY = "_usage_anchor"
+# The route the session's last API call ran on (model, provider, base_url): an idle reader's endpoint, which
+# the runtime resolver chose with credentials and env no reader without a turn should repeat.
+CONTEXT_ROUTE_MODEL_CONFIG_KEY = "_context_route"
+PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY = "_proactive_prune_rearm_tokens"
+PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY = "_proactive_prune_cold_credit"
+ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY = "_anthropic_rejected_thinking"
+WORKTREES_MODEL_CONFIG_KEY = "_worktrees"
+FALLBACK_PROBE_AT_MODEL_CONFIG_KEY = "_fallback_probe_at"
+CODEX_THREAD_ID_MODEL_CONFIG_KEY = "codex_thread_id"
+REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY = "reasoning_rejected_carriers"
+# The completed summary a closing chat's prepared compaction saved for the session's next agent
+# (agent/prepared_compaction.py): restored once, then deleted with a {key: None} patch.
+PREPARED_SUMMARY_MODEL_CONFIG_KEY = "_prepared_compaction_summary"
+
 #: The ``model_config`` keys a worker may patch (``patch_session_sidecars`` and a compaction's ``model_config_patch``).
-SIDECAR_KEYS = frozenset({"_usage_anchor", "_context_route", "_proactive_prune_rearm_tokens",
-                          "_proactive_prune_cold_credit", "_anthropic_rejected_thinking"})
+SIDECAR_KEYS = frozenset({
+    USAGE_ANCHOR_MODEL_CONFIG_KEY, CONTEXT_ROUTE_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY,
+    PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY,
+    WORKTREES_MODEL_CONFIG_KEY, FALLBACK_PROBE_AT_MODEL_CONFIG_KEY, CODEX_THREAD_ID_MODEL_CONFIG_KEY,
+    REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY, PREPARED_SUMMARY_MODEL_CONFIG_KEY,
+})
 
 #: The ``model_config`` keys the worker's constructor upsert accepts.
 WORKER_CONSTRUCTOR_CONFIG_KEYS = frozenset({"max_iterations", "max_tokens", "reasoning_config", "yolo_mode"})
 
-#: The largest encoded payload one worker receipt accepts.
-RECEIPT_PAYLOAD_MAX_BYTES = 4 * 1024 * 1024
+#: The largest encoded payload one worker receipt accepts. A prune or compaction hands the whole
+#: kept transcript over in one receipt, so this bounds a real session, not one message: it stays well
+#: inside the owner listener's frame cap (384 MiB, ``hermes_cli/web_server_boundary.py``) and the
+#: worker journal holds two such entries (``agent/runtime_session_store.py``). No row-count cap: a
+#: long transcript is no larger for having more rows (#150588).
+RECEIPT_PAYLOAD_MAX_BYTES = 64 * 1024 * 1024
 
-#: The most rows one transcript batch carries.
-TRANSCRIPT_BATCH_MAX = 1000
+#: The largest stored result one worker receipt may commit. The reply carries one annotation per row
+#: (identity, digest and possibly the stored row), so it is not bounded by the request: the owner
+#: measures it inside the receipt transaction and refuses (``receipt_result_too_large``) before
+#: anything commits. It is the worker's receive cap (the owner listener's 384 MiB frame) less 8 MiB
+#: for the reply's envelope, so no reply the worker could receive before is refused now.
+RECEIPT_RESULT_MAX_BYTES = 376 * 1024 * 1024
+
+#: A receipt's per-row annotations travel inline up to this many encoded bytes. A longer list (one
+#: per row of a long append or archive) is committed in pages beside the receipt, in its own
+#: transaction, and the reply carries only ``annotation_pages`` / ``annotation_count``; the worker
+#: reads the pages back with ``receipt.annotations`` (one page per receipt). The reply is then the
+#: same size however many rows the batch had.
+RECEIPT_ANNOTATION_PAGE_BYTES = 4 * 1024 * 1024
 
 
 def row_annotations(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

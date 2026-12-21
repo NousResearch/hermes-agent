@@ -103,6 +103,7 @@ custom = CustomProfile(
     base_url="",  # User-configured
     # An arbitrary client ceiling can exceed a local server's actual output limit.
     # The endpoint owns its generation default.
+    relay_aware_catalog=True,  # _custom_catalog lists the configured endpoint itself
 )
 
 register_provider(custom)

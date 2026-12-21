@@ -21,7 +21,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from utils.git import run_git
 
@@ -97,9 +97,9 @@ def _db_path_for(parent_agent: Any = None) -> Any:
     return profile_scope()
 
 
-def _write(target: Any, fn) -> Any:
+def _write(target: Any, fn, *, on_error: Any = None) -> Any:
     """``fn(ledger)`` on the subagent records of *target*'s profile store (a ``state.db`` path or a profile scope);
-    None when there is no store to write or the write failed."""
+    None when there is no store to write, ``on_error`` when the write failed."""
     if target is None:
         return None
     from persistence import ProfileScope
@@ -113,7 +113,7 @@ def _write(target: Any, fn) -> Any:
         return None
     except Exception:
         logger.warning("resumable subagent record write failed (%s)", target, exc_info=True)
-        return None
+        return on_error
 
 
 def _as_record(got: Any) -> Optional[dict[str, Any]]:
@@ -138,7 +138,7 @@ def _limits():
 def _subagent_write(record: dict[str, Any], *, state: str, pinned: bool, expires_at: Optional[float],
                     stop_cause: Optional[str] = None):
     from persistence.authority.subagents import SubagentState, SubagentWrite
-    # ``auto_claim`` / ``auto_cancel`` mark only a claim no run has started yet: a written run record never carries them.
+    # Claim and cancellation markers belong to the ledger, never to a caller's replacement document.
     record = {k: v for k, v in record.items() if k not in ("state", "stop_cause", "auto_claim", "auto_cancel")}
     document = json.loads(json.dumps(record, ensure_ascii=False, default=str))
     return SubagentWrite(state=SubagentState(state), pinned=pinned, stop_cause=stop_cause,
@@ -161,12 +161,12 @@ def _apply_limits(ledger) -> None:
 
 # ── worktrees ──────────────────────────────────────────────────────────────
 def _git_lines(args: list[str], cwd: str) -> list[str]:
-    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+    from hermes_cli._subprocess_compat import workspace_git
+    guarded = workspace_git(cwd)
+    if guarded is None:
         return []
     try:
-        res = run_git(args, cwd=cwd, env=env, timeout=10)
+        res = run_git(args, cwd=cwd, env=guarded[1], timeout=10, git=guarded[0])
     except (OSError, subprocess.SubprocessError):
         return []
     return res.stdout.splitlines() if res.returncode == 0 else []
@@ -278,7 +278,7 @@ def record_start(run: Any) -> None:
         return
     path = _db_path_for(run.parent_agent)
     cwd = _child_cwd(run)
-    from agent.subagents.registry import _recent_subagents, _active_subagents_lock
+    from agent.subagents.registry import _recent_subagents, _active_subagents_lock, ancestor_session_ids
     owners = {str(getattr(child, "_parent_session_id", "") or "") or str(getattr(run.parent_agent, "session_id", "")
                                                                          or "")}
     # The git probes run before the write transaction (seconds on a slow repo; no state.db lock held through them).
@@ -306,12 +306,13 @@ def record_start(run: Any) -> None:
             with _active_subagents_lock:
                 owners.update((_recent_subagents.get(sid) or {}).get("ancestor_owner_session_ids") or ())
             owners.update(prev.get("owners") or ())
-            owners.update(_ancestor_sessions(child))
+            owners.update(ancestor_session_ids(child))
             owners.discard("")
             record = {**prev, **spec, **_owner_identity(), "subagent_id": sid,
                       "delegation_id": getattr(child, "_delegation_id", None), "owners": sorted(owners),
                       # The async unit whose ledger row reports this run (``<call>-k`` with independent completions).
                       "unit_id": getattr(child, "_delegation_unit_id", None),
+                      "task_index": getattr(run, "task_index", None),
                       "start_cwd": start_cwd, "cwd": durable["cwd"], "worktree": prev.get("worktree")
                       or run.worktree_info, "outcome": "running", "resume_mode": None,
                       # Kept across continues: a tree the child made in an earlier run is still its own.
@@ -333,6 +334,10 @@ def record_start(run: Any) -> None:
                     return started.cancelled
                 if started.written:
                     return True
+            elif origin == "continue" and isinstance(cancel := prev.get("auto_cancel"), dict):
+                # A stop recorded on the claim while the child was built: the parent's later decision wins over
+                # its own continue. The claim stays on the child, so its hand-back applies that decision.
+                return f"Not continued: {cancel.get('note') or 'its parent stopped it'}"
             elif _upsert(ledger, sid, record, **columns, expected=stored):
                 return True
         return None
@@ -340,15 +345,34 @@ def record_start(run: Any) -> None:
     outcome = _write(path, _do)
     if isinstance(outcome, str):  # cancelled by the parent before it ran: no run record, the child does not start
         child._delegate_auto_cancelled = outcome
-        child._delegate_claim = None  # the row is the parent's now: cleanup must not hand any claim back
+        if origin == "auto":
+            child._delegate_claim = None  # the row is the parent's now: cleanup must not hand any claim back
         return
     if origin == "auto" and not outcome:
         # Fail closed: without its run record the parent's last word could not be checked, and a later retry would
         # check it while the child already runs. It does not start; cleanup hands the claim back to ``resumable``.
         child._delegate_auto_cancelled = "Not continued: its run record could not be written"
         return
+    if origin == "continue" and not outcome:  # same for the parent's own continue: ``refused_start`` reports it
+        return
     durable["pending"] = None if outcome else _do
     child._delegate_durable = durable
+
+
+_UNRECORDED_CONTINUE = ("Not continued: its run record could not be written, so a stop sent meanwhile could not be "
+                        "checked. Nothing ran; continue it again.")
+
+
+def refused_start(child: Any) -> Optional[tuple[str, str]]:
+    """``(status, reason)`` when a seeded run must not start: the parent's stop won (``interrupted``), or a continue
+    has no written run record (``error``): ``record_start`` failed or never ran, so a stop recorded on its claim may
+    be unseen. None = the run was validated and may dispatch."""
+    if isinstance(cancelled := getattr(child, "_delegate_auto_cancelled", None), str):
+        return "interrupted", cancelled
+    if getattr(child, "_delegate_run_origin", None) == "continue" and not isinstance(
+            getattr(child, "_delegate_durable", None), dict):
+        return "error", _UNRECORDED_CONTINUE
+    return None
 
 
 def _flush(durable: dict[str, Any]) -> bool:
@@ -359,19 +383,6 @@ def _flush(durable: dict[str, Any]) -> bool:
         if pending is not None and not durable.get("stopped") and _write(durable.get("db"), pending):
             durable["pending"] = pending = None
         return pending is None
-
-
-def _ancestor_sessions(child: Any) -> set[str]:
-    owners, cur = set(), child
-    for _ in range(8):
-        ref = getattr(cur, "_delegate_parent_ref", None)
-        cur = ref() if callable(ref) else None
-        if cur is None:
-            break
-        sid = getattr(cur, "session_id", None)
-        if isinstance(sid, str) and sid:
-            owners.add(sid)
-    return owners
 
 
 def _child_cwd(run: Any) -> Optional[str]:
@@ -438,6 +449,8 @@ def stamp_entry(run: Any, entry: dict[str, Any]) -> None:
             from agent.subagents.auto_resume import gave_up, gave_up_line
             candidate = {**durable["auto"], "resume_mode": mode, "next_attempt_at": next_at}
             if auto := promise(candidate):
+                # A crash can leave only the pre-join partial; the eventual report needs its task index.
+                entry["subagent_id"] = run.subagent_id
                 entry["auto_resume"] = auto
                 durable["promised"] = True  # only a stop that promised a resume may be resumed automatically
             elif reason := gave_up(candidate):  # this stop's own completion is the one terminal failure
@@ -577,22 +590,22 @@ def subagent_recoveries(recovered: dict[str, tuple[dict[str, Any], Any]], promis
     return out
 
 
-def continuable_of(ledger, unit_id: str, recovered: dict[str, tuple[dict[str, Any], Any]]) -> list[str]:
+def continuable_of(ledger, unit_id: str, recovered: dict[str, tuple[dict[str, Any], Any]]) -> dict[str, dict[str, Any]]:
     """Every child of the async unit *unit_id* its parent can continue once the boot recovery lands: the ones it
     finishes (*recovered*), and the ones that recorded their own resumable stop before the owner exited (a gateway
     restart stops each child cleanly, while the unit's ledger row is left running); oldest first."""
     now, rows = time.time(), {}
     for sid in ledger.list_continuable_subagents(unit_id=unit_id):
         if sid not in recovered and (got := ledger.get_subagent(subagent_id=sid)) is not None:
-            rows[sid] = (got.created_at, got.expires_at)
+            rows[sid] = (got.created_at, got.expires_at, _as_record(got))
     for sid, (record, (document, columns)) in recovered.items():
         unit = document.get("unit_id") if document.get("unit_id") is not None else document.get("delegation_id")
         if columns["state"] == "resumable" and unit == unit_id:
             stored = ledger.get_subagent(subagent_id=sid)
-            rows[sid] = (stored.created_at if stored is not None else now, columns["expires_at"])
+            rows[sid] = (stored.created_at if stored is not None else now, columns["expires_at"], record)
     # The recovery's limits pass retires a record whose TTL already passed.
-    live = [(created, sid) for sid, (created, expires) in rows.items() if expires is None or expires > now]
-    return [sid for _created, sid in sorted(live)]
+    live = [(created, sid) for sid, (created, expires, _) in rows.items() if expires is None or expires > now]
+    return {sid: rows[sid][2] for _created, sid in sorted(live)}
 
 
 def _reclaim_dead_owner(path: Any, sid: str, record: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -639,7 +652,7 @@ def claim(parent_agent: Any, sid: str) -> tuple[Optional[dict[str, Any]], Option
     from persistence.authority.subagents import SubagentState  # the parent took it over: no automatic report owed
     claimed = _write(path, lambda ledger: ledger.claim_subagent(
         subagent_id=sid, expected_state=SubagentState(record["state"]), owner_pid=owner["owner_pid"],
-        owner_started_at=owner["owner_started_at"]))
+        owner_started_at=owner["owner_started_at"], expected_promised=bool(record.get("auto_promised"))))
     return (record, None) if claimed is True else (None, f"Subagent '{sid}' is already being continued.")
 
 
@@ -658,34 +671,35 @@ def release(parent_agent: Any, sid: str, record: dict[str, Any]) -> None:
 
 def hold_claim(child: Any, parent_agent: Any, sid: str, record: dict[str, Any]) -> None:
     """The continued child carries its claim until its run records itself (``record_start``), so a run that fails
-    before that hands the row back (``release_unstarted``) instead of leaving it ``claimed`` by a live process."""
-    child._delegate_claim = (_db_path_for(parent_agent), sid, record["state"])
+    before that hands the row back (``release_unstarted``) instead of leaving it ``claimed`` by a live process. The
+    claim also keeps the promise (``auto_promised``) a manual claim's write cleared, for a refused continue to restore."""
+    child._delegate_claim = (_db_path_for(parent_agent), sid, record["state"], bool(record.get("auto_promised")))
 
 
-def release_unstarted(child: Any) -> bool:
+def release_unstarted(child: Any, *, admission_failed: bool = False) -> bool:
     """Hand back the claim of a continued child whose run ended before ``record_start`` (idempotent). True when
-    the hand-back committed (or there was none); a failed one is queued for ``retry_hand_backs``."""
+    the hand-back committed (or there was none); a failed one is queued for ``retry_hand_backs``. With
+    ``admission_failed`` a parent's own continue (refused at admission, before it ran) gets its original promise back."""
     claim = getattr(child, "_delegate_claim", None)
     durable = getattr(child, "_delegate_durable", None)
     if not isinstance(claim, tuple) or (isinstance(durable, dict) and durable.get("pending") is None):
         return True
-    path, sid, state = claim
-    # A stop that reached this registered child before it ran (an automatic run failing closed) is the parent's
+    path, sid, state, promised = claim
+    # A stop that reached this registered child before its run was admitted is the parent's
     # decision: the row ends ``stopped``, never handed back for the scheduler to resume.
-    stopped = (getattr(child, "_delegate_run_origin", None) == "auto"
+    stopped = (getattr(child, "_delegate_run_origin", None) in ("auto", "continue")
                and getattr(child, "_delegate_stop_requested", False) is True)
-    pending = (path, sid, "stopped" if stopped else state, False if stopped else None)
-    committed = _hand_back_pending(pending)
-    if not committed:  # the store is busy: the queue owns the claim now, and the scheduler's tick retries it
-        with _PENDING_HAND_BACKS_LOCK:
-            _PENDING_HAND_BACKS.append(pending)
+    # A missing start write alone does not prove the manual continue never ran.
+    restore = promised if admission_failed and getattr(child, "_delegate_run_origin", None) == "continue" else None
+    pending = (path, sid, "stopped" if stopped else state, False if stopped else restore)
+    committed = hand_back_or_queue(lambda: _hand_back_pending(pending))
     child._delegate_claim = None
     return committed
 
 
 # Hand-backs whose write failed (``release_unstarted``): a row left ``claimed`` by this live process is invisible to
 # the scheduler and to boot recovery, so a promised child would never report while the process lives.
-_PENDING_HAND_BACKS: list[tuple[Optional[Path], str, str, Optional[bool]]] = []
+_PENDING_HAND_BACKS: list[Callable[[], bool]] = []
 _PENDING_HAND_BACKS_LOCK = threading.Lock()
 
 
@@ -696,12 +710,21 @@ def _hand_back_pending(pending: tuple[Optional[Path], str, str, Optional[bool]])
                                         True)[1]) is True
 
 
+def hand_back_or_queue(commit: Callable[[], bool]) -> bool:
+    """Keep a failed claim release with its original store and retry on the next tick."""
+    if commit():
+        return True
+    with _PENDING_HAND_BACKS_LOCK:
+        _PENDING_HAND_BACKS.append(commit)
+    return False
+
+
 def retry_hand_backs() -> None:
     """Scheduler tick: retry each queued hand-back once, keeping only the ones that still failed."""
     with _PENDING_HAND_BACKS_LOCK:
         queued = list(_PENDING_HAND_BACKS)
         _PENDING_HAND_BACKS.clear()
-    failed = [p for p in queued if not _hand_back_pending(p)]
+    failed = [commit for commit in queued if not commit()]
     if failed:
         with _PENDING_HAND_BACKS_LOCK:
             _PENDING_HAND_BACKS.extend(failed)

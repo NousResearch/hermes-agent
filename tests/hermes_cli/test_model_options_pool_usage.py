@@ -81,7 +81,7 @@ def _install_fetcher(monkeypatch, answers: dict) -> dict:
     """Loopback-free deterministic fetcher: token → snapshot (or exception). Records calls."""
     calls: dict = {"tokens": [], "lock": threading.Lock()}
 
-    def fake(base_url, api_key):
+    def fake(base_url, api_key, _attempt):
         with calls["lock"]:
             calls["tokens"].append(api_key)
         answer = answers.get(api_key)
@@ -262,7 +262,7 @@ def test_failed_fetch_keeps_sibling_visible_and_does_not_repair(monkeypatch, tmp
     class _Unauthorized(Exception):
         pass
 
-    def fake_read_only(base_url, api_key):
+    def fake_read_only(base_url, api_key, _attempt):
         if api_key == "tok-1":
             raise _Unauthorized()
         return _snapshot(11.0)

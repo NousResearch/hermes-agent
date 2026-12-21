@@ -15,6 +15,10 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional, Sequence
 
+from gateway.platform_adapter import (
+    AdapterFactory, ApprovalCard, Attachment, ChatInfo, ClarifyCard, Dispatch, Inbound, Media, Outbound,
+    PlatformAdapter, Receipt, ReportFailure,
+)
 from hermes_constants import hermes_home_key
 
 logger = logging.getLogger(__name__)
@@ -207,6 +211,10 @@ class PlatformEntry:
     # Native voice bubbles need Ogg/Opus: auto-TTS writes ``.ogg`` and send_voice gets Opus.
     opus_voice: bool = False
 
+    def __post_init__(self) -> None:
+        if isinstance(self.adapter_factory, AdapterFactory) and self.adapter_factory.name != self.name:
+            raise ValueError("The adapter factory and registered platform must have the same name")
+
 
 def registered_trait(platform, field_name: str, default: Any = None) -> Any:
     """*field_name* of the loaded entry for *platform* (a ``Platform`` or its value), else *default*.
@@ -335,11 +343,16 @@ class PlatformRegistry:
             if entry is not current[0] or loader is not current[1]:
                 return False
             load_key = (scope, name)
-            for mapping, value in zip(self._scope_maps(scope), previous):
-                if value is None:
-                    mapping.pop(name, None)
-                else:
-                    mapping[name] = value
+            entries_map, deferred_map = self._scope_maps(scope)
+            prev_entry, prev_loader = previous
+            if prev_entry is None:
+                entries_map.pop(name, None)
+            else:
+                entries_map[name] = prev_entry
+            if prev_loader is None:
+                deferred_map.pop(name, None)
+            else:
+                deferred_map[name] = prev_loader
             if load_key in self._inflight:
                 self._cancelled_inflight.add(load_key)
             self._consumed_loaders.pop(load_key, None)
@@ -384,6 +397,7 @@ class PlatformRegistry:
             # we waited for; resolve that predecessor instead of a one-shot false negative.
             self._resolve(name, active_scope)
             return
+        assert loader is not None
         token = self._loading.set(self._loading.get() | {load_key})
         try:
             loader()
@@ -396,7 +410,7 @@ class PlatformRegistry:
                 entries, deferred = self._scope_maps(load_key[0])
                 if name not in entries:
                     self._failed_loads.add(load_key)
-                if not was_cancelled and name not in entries and name not in deferred:
+                if not was_cancelled and loader is not None and name not in entries and name not in deferred:
                     self._consumed_loaders[load_key] = loader
                 self._inflight.pop(load_key, None)
                 self._inflight_loaders.pop(load_key, None)
@@ -577,6 +591,28 @@ class PlatformRegistry:
         finally:
             _OFF_LOOP_DEPS_RESULT.reset(token)
 
+    @staticmethod
+    def _deps_present(entry: PlatformEntry) -> bool:
+        """The passive probe: ``check_fn``, retried once after adopting dependencies published since boot."""
+        def _probe() -> bool:
+            try:
+                return bool(entry.check_fn())
+            except Exception as e:  # health: allow BLE001 -- plugin code; a raising probe reads as deps missing
+                logger.warning("Platform '%s' check_fn raised: %s", entry.label, e)
+                return False
+        if _probe():
+            return True
+        from hermes_cli.plugins_loader import adopt_published_dependencies
+        # The plugin's dependencies were published after this process booted (a gateway-start or mid-run
+        # install): its adapter can be built now, without a restart.
+        return bool(adopt_published_dependencies()) and _probe()
+
+    def needs_install(self, name: str) -> bool:
+        """Blocking. Whether building *name*'s adapter would first run its dependency installer: the
+        passive probe fails and the entry has one. Never installs."""
+        entry = self.get(name)
+        return entry is not None and entry.ensure_deps_fn is not None and not self._deps_present(entry)
+
     def ensure_deps(self, name: str) -> Optional[bool]:
         """Passive probe, then the ACTIVE installer when deps are missing; None when *name* has no
         entry. Blocking (``ensure_deps_fn`` may run a pm install for minutes): the gateway calls it
@@ -587,24 +623,16 @@ class PlatformRegistry:
         resolved = _OFF_LOOP_DEPS_RESULT.get()
         if resolved is not None:
             return resolved
-        def _probe(fn: Callable[[], Any], failure_msg: str) -> bool:
-            try:
-                return bool(fn())
-            except Exception as e:
-                logger.warning(failure_msg, entry.label, e)
-                return False
-        deps_ok = _probe(entry.check_fn, "Platform '%s' check_fn raised: %s")
-        if not deps_ok:
-            from hermes_cli.plugins_loader import adopt_published_dependencies
-            if adopt_published_dependencies():
-                # The plugin's dependencies were published after this process booted (a gateway-start or
-                # mid-run install): its adapter can be built now, without a restart.
-                deps_ok = _probe(entry.check_fn, "Platform '%s' check_fn raised: %s")
+        deps_ok = self._deps_present(entry)
         if not deps_ok and entry.ensure_deps_fn is not None:
             # The ONE place the active installer runs: the platform is enabled+configured
             # and about to connect, so an install is what the user wants.
             logger.info("Platform '%s' dependencies missing — attempting install...", entry.label)
-            deps_ok = _probe(entry.ensure_deps_fn, "Platform '%s' dependency install raised: %s")
+            try:
+                deps_ok = bool(entry.ensure_deps_fn())
+            except Exception as e:  # health: allow BLE001 -- plugin installer; a failed install reads as deps missing
+                logger.warning("Platform '%s' dependency install raised: %s", entry.label, e)
+                deps_ok = False
         if not deps_ok:
             hint = f" ({entry.install_hint})" if entry.install_hint else ""
             logger.warning("Platform '%s' requirements not met%s", entry.label, hint)

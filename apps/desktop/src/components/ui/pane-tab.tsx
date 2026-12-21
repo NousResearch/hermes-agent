@@ -3,7 +3,7 @@ import * as React from 'react'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Tip } from '@/components/ui/tooltip'
+import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import { translateNow } from '@/i18n'
 import { isMetaClose, middleClickHandlers } from '@/lib/middle-click'
 import { cn } from '@/lib/utils'
@@ -197,7 +197,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
             vertical ? 'bottom-1.5 left-1/2 -translate-x-1/2' : 'right-1.5 top-1/2 -translate-y-1/2'
           )}
         >
-          <span className="size-2 rounded-full bg-amber-500 shadow-[0_0_0_2px_var(--tab-bg),0_1px_2px_rgba(0,0,0,0.45)] dark:bg-amber-400" />
+          <span className="size-2 rounded-full bg-ds-warning shadow-[0_0_0_2px_var(--tab-bg),0_1px_2px_rgba(0,0,0,0.45)]" />
         </span>
       )}
       {onClose && !vertical && (
@@ -240,6 +240,64 @@ interface PaneTabLabelProps extends React.ComponentProps<'button'> {
   as?: 'button' | 'span'
 }
 
+/** Same 2px slack `OverflowTip` uses: sub-pixel rounding can report a 1px
+ *  "overflow" on a label that fully fits. */
+const LABEL_OVERFLOW_EPSILON = 2
+
+/** True while the label's text is clipped on either axis — the same test
+ *  `OverflowTip` makes. A strip reads the `data-truncated` attribute it drives
+ *  to fade a clipped title's trailing edge; a title that fits stays opaque.
+ *
+ *  Returns the text span's ref rather than taking one: `OverflowTip` renders the
+ *  span bare until it has a label, then swaps it inside its tooltip, so the node
+ *  to measure changes identity — a plain `useRef` would keep observing the
+ *  detached one. The effects rebind on the node. They also watch the owning
+ *  tab's `data-active`: the active tab sets a heavier label weight, which
+ *  changes the text's width while its box stays clamped, so no resize fires.
+ *  And they re-measure once webfonts settle. */
+function useLabelTruncated(): { setLabel: (node: HTMLSpanElement | null) => void; truncated: boolean } {
+  const [label, setLabel] = React.useState<HTMLSpanElement | null>(null)
+  const [truncated, setTruncated] = React.useState(false)
+
+  React.useLayoutEffect(() => {
+    if (!label) {
+      return
+    }
+
+    const measure = () => {
+      const next =
+        label.scrollWidth - label.clientWidth > LABEL_OVERFLOW_EPSILON ||
+        label.scrollHeight - label.clientHeight > LABEL_OVERFLOW_EPSILON
+      setTruncated(current => (current === next ? current : next))
+    }
+
+    measure()
+
+    // The tab resizes on a sash drag, a window resize or a split that narrows
+    // the strip; a rename swaps the text under a same-size box.
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    resize?.observe(label)
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(measure)
+    mutations?.observe(label, { characterData: true, childList: true, subtree: true })
+    const tab = label.closest("[role='tab']")
+    if (tab) {
+      mutations?.observe(tab, { attributes: true, attributeFilter: ['data-active'] })
+    }
+
+    let live = true
+    const fonts = typeof document === 'undefined' ? undefined : document.fonts
+    void fonts?.ready.then(() => live && measure())
+
+    return () => {
+      live = false
+      resize?.disconnect()
+      mutations?.disconnect()
+    }
+  }, [label])
+
+  return { setLabel, truncated }
+}
+
 /** Truncating label inside a `PaneTab`. `className` merges into the text span
  *  (e.g. `normal-case tracking-normal` for filenames). On a closeable tab the
  *  text clips instead of ellipsizing, so the hover mask can fade its right edge. */
@@ -248,21 +306,27 @@ export const PaneTabLabel = React.forwardRef<HTMLElement, PaneTabLabelProps>(fun
   ref
 ) {
   const Comp = as as React.ElementType
+  const { setLabel, truncated } = useLabelTruncated()
 
   return (
     <Comp
       className="flex h-full min-w-0 max-w-full items-center overflow-hidden px-2 text-left outline-none group-data-[vertical]/tab:h-auto group-data-[vertical]/tab:w-full group-data-[vertical]/tab:justify-center group-data-[vertical]/tab:py-2"
+      data-slot="pane-tab-label"
       ref={ref}
       {...props}
     >
-      <span
-        className={cn(
-          'block min-w-0 truncate font-medium tracking-wide uppercase group-data-[closeable]/tab:text-clip',
-          className
-        )}
-      >
-        {children}
-      </span>
+      <OverflowTip hoverable={false} label={children} placement="toolbar">
+        <span
+          className={cn(
+            'block min-w-0 truncate font-medium tracking-wide uppercase group-data-[closeable]/tab:text-clip',
+            className
+          )}
+          data-truncated={truncated ? 'true' : undefined}
+          ref={setLabel}
+        >
+          {children}
+        </span>
+      </OverflowTip>
     </Comp>
   )
 })
@@ -297,8 +361,22 @@ function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null): void {
 
 const OVERFLOW_EPSILON = 2
 
+/** The strip's direction, with the document `dir` it was read under. */
+function readStripDirection(el: HTMLElement): { dir: string; rtl: boolean } {
+  return {
+    dir: typeof document === 'undefined' ? '' : document.documentElement.dir,
+    rtl: getComputedStyle(el).direction === 'rtl'
+  }
+}
+
 function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>) {
   const [overflow, setOverflow] = React.useState({ left: false, right: false })
+  // Direction changes with the document's `dir` (or a restyle that comes with a resize), so it is
+  // cached: `getComputedStyle` on every scroll tick and mutation forced style resolution on each
+  // one (HADESK-1008). Refreshed on mount, on a resize, and when the document dir attribute moved.
+  const direction = React.useRef({ dir: '', rtl: false })
+  const directionDirty = React.useRef(false)
+  const frame = React.useRef(0)
 
   const measure = React.useCallback(() => {
     const el = scrollerRef.current
@@ -307,9 +385,16 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
       return
     }
 
+    const dir = typeof document === 'undefined' ? '' : document.documentElement.dir
+
+    if (directionDirty.current || dir !== direction.current.dir) {
+      direction.current = readStripDirection(el)
+      directionDirty.current = false
+    }
+
     // Chromium's RTL origin is the right edge: `scrollLeft` starts at 0 there
     // and runs negative toward the leftmost end, so the edges flip.
-    const rtl = getComputedStyle(el).direction === 'rtl'
+    const { rtl } = direction.current
     const max = Math.max(0, el.scrollWidth - el.clientWidth)
     const offset = Math.abs(el.scrollLeft)
     const left = rtl ? offset < max - OVERFLOW_EPSILON : el.scrollLeft > OVERFLOW_EPSILON
@@ -318,12 +403,34 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
     setOverflow(current => (current.left === left && current.right === right ? current : { left, right }))
   }, [scrollerRef])
 
+  // Scroll, resize and mutation bursts (a drag reorders tabs one node at a time) collapse into one
+  // read per frame instead of one forced layout per event.
+  const scheduleMeasure = React.useCallback(() => {
+    if (frame.current !== 0) {
+      return
+    }
+
+    if (typeof requestAnimationFrame !== 'function') {
+      measure()
+
+      return
+    }
+
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0
+      measure()
+    })
+  }, [measure])
+
   React.useLayoutEffect(() => {
     const el = scrollerRef.current
 
     if (!el) {
       return
     }
+
+    direction.current = readStripDirection(el)
+
     const onWheel = (event: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth + OVERFLOW_EPSILON) {
         return
@@ -332,37 +439,50 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
       if (event.deltaY !== 0 && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
         event.preventDefault()
         el.scrollLeft += event.deltaY
-        measure()
+        scheduleMeasure()
       }
     }
 
+    const onScroll = () => scheduleMeasure()
+
+    // The initial paint needs the edges now; everything after it can wait for the frame.
     measure()
-    el.addEventListener('scroll', measure, { passive: true })
+    el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: false })
 
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    const onResize = () => {
+      directionDirty.current = true
+      scheduleMeasure()
+    }
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
     ro?.observe(el)
 
-    const mo = typeof MutationObserver === 'function' ? new MutationObserver(measure) : null
+    const mo =
+      typeof MutationObserver === 'function' ? new MutationObserver(() => scheduleMeasure()) : null
     mo?.observe(el, { childList: true, subtree: true })
 
     return () => {
-      el.removeEventListener('scroll', measure)
+      if (frame.current !== 0) {
+        cancelAnimationFrame(frame.current)
+        frame.current = 0
+      }
+
+      el.removeEventListener('scroll', onScroll)
       el.removeEventListener('wheel', onWheel)
       ro?.disconnect()
       mo?.disconnect()
     }
-  }, [measure, scrollerRef])
+  }, [measure, scheduleMeasure, scrollerRef])
 
   const scrollByDirection = React.useCallback(
-    (direction: -1 | 1) => {
+    (stepDirection: -1 | 1) => {
       const el = scrollerRef.current
 
       if (!el) {
         return
       }
 
-      const step = Math.max(120, Math.round(el.clientWidth * 0.65)) * direction
+      const step = Math.max(120, Math.round(el.clientWidth * 0.65)) * stepDirection
 
       if (typeof el.scrollBy === 'function') {
         el.scrollBy({ behavior: 'smooth', left: step })
@@ -370,9 +490,9 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
         el.scrollLeft += step
       }
 
-      measure()
+      scheduleMeasure()
     },
-    [measure, scrollerRef]
+    [scheduleMeasure, scrollerRef]
   )
 
   return { overflow, scrollByDirection }
@@ -384,7 +504,6 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
 ) {
   const scrollerRef = React.useRef<HTMLDivElement | null>(null)
   const { overflow, scrollByDirection } = useTabStripOverflow(scrollerRef)
-  const overflows = overflow.left || overflow.right
 
   const bindList = React.useCallback(
     (node: HTMLDivElement | null) => {
@@ -404,6 +523,9 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
         titlebar ? 'h-full flex-1 [-webkit-app-region:drag]' : 'h-7 [-webkit-app-region:no-drag]',
         className
       )}
+      // Marks the strip as a real drag container so styles.css carves its
+      // tabs/`+`/tools out of the region (and nothing in content gets the rule).
+      data-window-drag={titlebar ? '' : undefined}
       ref={ref}
       {...props}
     >
@@ -421,10 +543,7 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
       ) : null}
       <div
         aria-orientation="horizontal"
-        className={cn(
-          'flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-          overflows && '[-webkit-app-region:no-drag]'
-        )}
+        className="flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         data-overflow-left={overflow.left || undefined}
         data-overflow-right={overflow.right || undefined}
         ref={bindList}

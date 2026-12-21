@@ -186,12 +186,14 @@ def export_board(
 def _available_slug(preferred: str) -> str:
     """``preferred`` or the first free ``<preferred>-N``. ``default`` always
     exists, so a default-board export lands as ``default-2``."""
-    if not kb.board_exists(preferred):
+    # Discovery ignores directories without board.json, but init_db would
+    # reopen a kanban.db left there by an interrupted import.
+    if preferred != kb.DEFAULT_BOARD and not kb.board_dir(preferred).exists():
         return preferred
     # Leave headroom for the suffix inside the 64-char slug limit.
     stem = preferred[:58].rstrip("-_") or "board"
     n = 2
-    while kb.board_exists(f"{stem}-{n}"):
+    while kb.board_dir(f"{stem}-{n}").exists():
         n += 1
     return f"{stem}-{n}"
 
@@ -227,8 +229,21 @@ def _read_board_metadata(path: Path) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _copy_archive_rows(conn: sqlite3.Connection) -> None:
+    """Copy the attached ``archive`` DB's rows into this board's fresh tables,
+    columns this schema knows only. Rows, never schema: a trigger or table
+    definition shipped in the archive would otherwise run on every later
+    write, the relocation pass below included."""
+    for table in _COUNTED_TABLES:
+        shipped = {r["name"] for r in conn.execute(f"PRAGMA archive.table_info({table})")}
+        cols = ", ".join(r["name"] for r in conn.execute(f"PRAGMA main.table_info({table})") if r["name"] in shipped)
+        if cols:
+            conn.execute(f"INSERT INTO main.{table} ({cols}) SELECT {cols} FROM archive.{table}")
+
+
 def _relocate_imported_rows(conn: sqlite3.Connection, slug: str) -> tuple[dict[str, int], list[str]]:
-    """Re-anchor an imported board's rows to this machine; returns ``(stats, warnings)``.
+    """Fill an imported board from the attached ``archive`` DB and re-anchor
+    its rows to this machine, in one transaction; returns ``(stats, warnings)``.
 
     * Attachment rows are repointed at this board's tree; rows whose blob
       did not travel (``--no-attachments``) are dropped, since a dangling row
@@ -244,6 +259,7 @@ def _relocate_imported_rows(conn: sqlite3.Connection, slug: str) -> tuple[dict[s
     attachments_dir = kb.attachments_root(slug)
 
     with kb.write_txn(conn):
+        _copy_archive_rows(conn)
         _scrub_local_state(conn)
 
         dropped = rehomed = 0
@@ -320,33 +336,40 @@ def import_board(
         target = _available_slug(requested)
 
         staged_meta = _read_board_metadata(extracted / "board.json")
+        # Bring the archive's schema up to this install's version, in staging,
+        # so its rows can be copied across column by column.
+        kb.init_db(db_path=staged_db)
 
         board_root = kb.board_dir(target)
+        if kb.kanban_db_path(board=target) != board_root / "kanban.db":
+            raise ValueError("cannot import a new board while the database is pinned elsewhere")
         board_root.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(staged_db), str(board_root / "kanban.db"))
         for tree in ("attachments", "logs"):
             src = extracted / tree
             if src.is_dir():
                 shutil.move(str(src), str(board_root / tree))
 
-    # Rewritten rather than moved across: the archive's copy names a slug
-    # and a workdir that belong to the exporting machine.
-    name = str(staged_meta.get("name") or manifest.get("board_name") or target)
-    kb.write_board_metadata(
-        target,
-        name=name,
-        description=str(staged_meta.get("description") or ""),
-        icon=str(staged_meta.get("icon") or ""),
-        color=str(staged_meta.get("color") or ""),
-        archived=False,
-    )
-    # Bring the imported schema up to this install's version before the
-    # relocation pass writes to it.
-    kb.init_db(board=target)
+        # Rewritten rather than moved across: the archive's copy names a slug
+        # and a workdir that belong to the exporting machine.
+        name = str(staged_meta.get("name") or manifest.get("board_name") or target)
+        kb.write_board_metadata(
+            target,
+            name=name,
+            description=str(staged_meta.get("description") or ""),
+            icon=str(staged_meta.get("icon") or ""),
+            color=str(staged_meta.get("color") or ""),
+            archived=False,
+        )
+        # A fresh DB with this install's schema, not the archive's file.
+        kb.init_db(board=target)
 
-    with kbc.connect_closing(board=target) as conn:
-        stats, warnings = _relocate_imported_rows(conn, target)
-        counts = _count_rows(conn)
+        with kbc.connect_closing(board=target) as conn:
+            conn.execute("ATTACH DATABASE ? AS archive", (str(staged_db),))
+            try:
+                stats, warnings = _relocate_imported_rows(conn, target)
+            finally:
+                conn.execute("DETACH DATABASE archive")
+            counts = _count_rows(conn)
 
     if activate:
         kb.set_current_board(target)

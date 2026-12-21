@@ -94,6 +94,72 @@ class BufferedAgent(InterruptControlMixin):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('outcome', ['applied', 'held', 'held_alone', 'stopped', 'restart_limit', 'abandoned', 'tools', 'between_requests', 'no_goal'])
+async def test_queued_goal_correction_yields_without_losing_its_admission(tmp_path, monkeypatch, outcome):
+    from hermes_cli.goals import GoalState
+    from tests.agent.test_turn_iteration_prep import MAX_RETRIES, _apply
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn = Turn(monkeypatch)
+    agent = BufferedAgent()
+    vars(turn)['agent'] = agent
+    active = threading.Event()
+    vars(agent).update(_model_request_active=active, _execution_thread_id=None, _interrupt_requested=False,
+                       _executing_tools=outcome == 'tools', _pending_redirect_lock=threading.Lock(),
+                       _pending_redirect=None, _active_children_lock=threading.Lock(), _active_children=[], quiet_mode=True)
+    if outcome != 'between_requests':
+        active.set()
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        if outcome != 'no_goal':
+            authority.persistence.state_meta.set('goal:s', GoalState('build').to_json())
+        queued = await _submit(authority, 'follow-up')
+        try:
+            conn = _connection(authority)
+            for _ in range(2):  # uncertain reply: retry must not inject twice
+                reply = await _call(conn, 'prompt.steer_queued', admission_id=queued.admission_id)
+                assert 'error' not in reply, reply
+            if outcome != 'no_goal':
+                assert GoalState.from_json(authority.persistence.state_meta.get('goal:s')).status == 'paused'
+            if outcome in ('tools', 'between_requests', 'no_goal'):
+                assert not agent._interrupt_requested
+                assert agent._drain_pending_steer() == 'follow-up'
+            else:
+                assert agent._interrupt_requested and agent._has_pending_redirect()
+                if outcome == 'applied':
+                    assert agent._drain_pending_redirect() == 'follow-up'
+                if outcome in ('held', 'held_alone'):
+                    if outcome == 'held':
+                        await _submit(authority, 'later')
+                    stopped = await _call(conn, 'session.interrupt', hold_queue=True,
+                                          execution_generation=authority._handle(REF).execution_generation)
+                    assert 'error' not in stopped, stopped
+                elif outcome == 'stopped':
+                    agent.hard_interrupt()
+                    assert agent._settle_turn_end_steer().leftover is None
+                elif outcome == 'restart_limit':
+                    assert agent.redirect('other')
+                    _apply(agent, 'restart_with_redirected_messages', MAX_RETRIES)
+                    assert agent._drain_leftover_steer() == 'other'
+        finally:
+            turn.release.set()
+            await _drained(authority)
+    assert not agent._has_pending_redirect(), 'a cached agent must not replay the withdrawn transfer'
+    if outcome == 'abandoned':
+        assert not agent._interrupt_requested, 'the withdrawn redirect cannot stop the next claim'
+    if outcome in ('held', 'held_alone'):
+        assert turn.ran == ['running']
+        expected = ['follow-up', 'later'] if outcome == 'held' else ['follow-up']
+        assert _ledger(authority.persistence)[1:] == [(name, 'queued', None) for name in expected]
+        return
+    unread = outcome in ('stopped', 'restart_limit', 'abandoned')
+    assert turn.ran == (['running', 'follow-up'] if unread else ['running'])
+    assert _ledger(authority.persistence)[-1] == ('follow-up', 'terminal', 'completed' if unread else 'steered')
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('consumed', [True, False])
 async def test_a_steer_settles_steered_only_when_a_drain_of_the_turn_took_it(tmp_path, monkeypatch, consumed):
     """Reviewer repro (late steer): the text entered the agent's buffer after the turn's last drain. That

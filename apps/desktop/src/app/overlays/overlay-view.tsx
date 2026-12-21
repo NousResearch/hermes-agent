@@ -1,13 +1,14 @@
 import { useStore } from '@nanostores/react'
 import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from 'react'
 
-import { useNativeWindowControlsWidth } from '@/app/shell/hooks/use-window-controls-overlay-width'
+import { useNativeWindowControlsReserve } from '@/app/shell/hooks/use-window-controls-overlay-width'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { ShellSheetScrim } from '@/app/shell/shell-sheet-view'
 import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
 import { Button } from '@/components/ui/button'
+import { Tip } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { triggerHaptic } from '@/lib/haptics'
@@ -77,6 +78,9 @@ function usePageOverlayFocus(page: boolean) {
 interface OverlayViewProps {
   children: ReactNode
   onClose: () => void
+  /** A detail page's Back arrow and Escape go to its parent. At the root (`null`) neither
+   *  dismisses the page. Other overlays omit this and still close on Escape. */
+  onBack?: (() => void) | null
   closeLabel?: string
   contentClassName?: string
   /** Chrome pinned to the card's top edge, horizontally centered and riding
@@ -104,7 +108,10 @@ function ClassicOverlayTitlebar({
   titlebarActions?: ReactNode
 }) {
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--titlebar-height)+0.1875rem)] [-webkit-app-region:drag]">
+    <div
+      className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--titlebar-height)+0.1875rem)] [-webkit-app-region:drag]"
+      data-window-drag=""
+    >
       {headerContent && (
         <div className="pointer-events-auto absolute left-1/2 top-[calc(0.5rem+var(--titlebar-height)/2)] -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]">
           {headerContent}
@@ -130,12 +137,14 @@ function PortalOverlayChrome({
   closeLabel,
   edgeBadge,
   hideClose = false,
+  onBack,
   onClose,
   titlebarActions
 }: {
   closeLabel: string
   edgeBadge?: ReactNode
   hideClose?: boolean
+  onBack?: (() => void) | null
   onClose: () => void
   titlebarActions?: ReactNode
 }) {
@@ -148,11 +157,17 @@ function PortalOverlayChrome({
   return (
     <>
       <ShellSheetScrim />
-      <div className="pointer-events-auto absolute start-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center sm:hidden [-webkit-app-region:no-drag] rtl:start-[max(var(--portal-space-tight),var(--window-controls-right,0px))]">
+      <div
+        className={cn(
+          'pointer-events-auto absolute start-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag] rtl:start-[max(var(--portal-space-tight),var(--window-controls-right,0px))]',
+          !onBack && 'sm:hidden'
+        )}
+        data-slot="overlay-chrome-start"
+      >
         <Button
           aria-expanded={sheetOpen}
           aria-label={sheetOpen ? t.titlebar.hideSidebar : t.titlebar.showSidebar}
-          className="portal-chrome-button"
+          className="portal-chrome-button sm:hidden"
           data-slot="overlay-nav-toggle"
           onClick={() => toggleShellSheet(targetSheet)}
           size="icon-titlebar"
@@ -161,6 +176,21 @@ function PortalOverlayChrome({
         >
           <TitlebarIcon name={sheetOpen ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
         </Button>
+        {onBack && (
+          <Tip label={t.common.back} placement="toolbar">
+            <Button
+              aria-label={t.common.back}
+              className="portal-chrome-button"
+              data-slot="overlay-back"
+              onClick={onBack}
+              size="icon-titlebar"
+              type="button"
+              variant="ghost"
+            >
+              <TitlebarIcon className="rtl:-scale-x-100" name="arrow-left" />
+            </Button>
+          </Tip>
+        )}
       </div>
       {(titlebarActions || !hideClose) && (
         // The close rides the window's end edge, where Windows/Linux paint their native caption
@@ -200,6 +230,7 @@ export function OverlayView({
   edgeBadge,
   headerContent,
   hideClose = false,
+  onBack,
   rootClassName,
   titlebarActions
 }: OverlayViewProps) {
@@ -211,15 +242,14 @@ export function OverlayView({
   // overlay renders beside that subtree, not inside it — so a page that runs flush to the window's
   // end (below) would read 0 and put its close button on top of the native X on Windows/Linux.
   // Re-pin the real footprint here, exactly as --titlebar-height is re-pinned.
-  const nativeControlsWidth = useNativeWindowControlsWidth()
+  const nativeControlsReserve = useNativeWindowControlsReserve()
 
   const closeOverlay = () => {
     triggerHaptic('close')
     onClose()
   }
 
-  // Esc dismisses every full-viewport OverlayView-based overlay. Inside a split tile the user is
-  // working beside chat, so bare Escape must not dismiss the tile.
+  // A full-page overlay owns Escape even at its root. A split tile beside chat does not.
   useEffect(() => {
     if (inTile) {
       return
@@ -233,8 +263,11 @@ export function OverlayView({
       }
 
       event.preventDefault()
-      triggerHaptic('close')
-      onClose()
+      if (onBack !== null) {
+        triggerHaptic('close')
+        const dismiss = onBack ?? onClose
+        dismiss()
+      }
     }
 
     window.addEventListener('keydown', onKeyDown)
@@ -243,7 +276,7 @@ export function OverlayView({
       window.removeEventListener('keydown', onKeyDown)
       releaseLayer()
     }
-  }, [inTile, onClose])
+  }, [inTile, onBack, onClose])
 
   return (
     <div
@@ -257,7 +290,7 @@ export function OverlayView({
               // classic overlay keeps its floating card under the compact band.
               page
                 ? 'bottom-0 start-(--global-nav-width) end-0 top-0 bg-background outline-none'
-                : 'inset-0 bg-black/22 p-[calc(var(--titlebar-height)+0.625rem)] backdrop-blur-[0.125rem] sm:p-[calc(var(--titlebar-height)+0.875rem)]'
+                : 'inset-0 bg-black/22 p-[calc(var(--titlebar-height)+0.625rem)] sm:p-[calc(var(--titlebar-height)+0.875rem)]'
             ]
       )}
       // Every OverlayView-based overlay (settings, command-center, agents, cron,
@@ -289,7 +322,7 @@ export function OverlayView({
           ? undefined
           : ({
               '--titlebar-height': `${page ? titlebarHeight : TITLEBAR_HEIGHT}px`,
-              ...(page ? { '--window-controls-right': `${nativeControlsWidth}px` } : null)
+              ...(page ? { '--window-controls-right': nativeControlsReserve } : null)
             } as CSSProperties)
       }
       // A redesign page's container is programmatically focused (usePageOverlayFocus) so Tab enters
@@ -327,7 +360,10 @@ export function OverlayView({
             (rounded corners), and the badge deliberately straddles the top
             border — half above, half below. */}
         {!page && !inTile && edgeBadge && (
-          <div className="absolute left-1/2 top-0 z-20 -translate-x-1/2 -translate-y-1/2">{edgeBadge}</div>
+          // Straddles the card's top border, so it overlaps the drag band above.
+          <div className="absolute left-1/2 top-0 z-20 -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]">
+            {edgeBadge}
+          </div>
         )}
 
         {/* The redesign page has no band: its own header scrolls with the content. A quiet close
@@ -337,6 +373,7 @@ export function OverlayView({
             closeLabel={closeLabel}
             edgeBadge={edgeBadge}
             hideClose={hideClose}
+            onBack={onBack}
             onClose={closeOverlay}
             titlebarActions={titlebarActions}
           />

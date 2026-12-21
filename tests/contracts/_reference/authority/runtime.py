@@ -10,6 +10,8 @@ from __future__ import annotations
 import copy
 from typing import Any, Mapping
 
+from session_rules.state_compat import FEATURE_MARKER_PREFIX
+
 from .._authority import AuthorityState, authority_state, record_retirement
 from ..backend import register_repository
 from .mutation import RECEIPT_FAILPOINT, MutationMixin
@@ -43,6 +45,11 @@ class InMemorySessionRuntimeRepository(MutationMixin, RuntimeMetaMixin):
         """Record the retirement marker of ``session_id`` alone; ``expires`` makes it a sweep's marker."""
         with self._state().transaction() as staged:
             record_retirement(staged.authority, session_id, expires=expires)
+
+    def seed_state_feature(self, name: str) -> None:
+        """Store the saved-state marker a build declaring feature ``name`` writes."""
+        with self._state().transaction() as staged:
+            staged.authority["meta"][FEATURE_MARKER_PREFIX + name] = "{}"
 
 
 register_repository("runtime", InMemorySessionRuntimeRepository, {"authority_fences": True})

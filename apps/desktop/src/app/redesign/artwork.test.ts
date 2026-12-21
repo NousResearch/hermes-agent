@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $shellChoice } from '@/store/shell-variant'
@@ -5,6 +6,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import {
   $artworkChoice,
   $paintedArtwork,
+  appearanceArtBucket,
   type Artwork,
   ARTWORK_CHOICE_KEY,
   ARTWORK_KEY,
@@ -232,6 +234,20 @@ describe('installArtworkAttributes', () => {
     expect(root.dataset.artworkDark).toBe('none')
     disposeFresh()
     freshShell.set(null)
+  })
+})
+
+describe('appearanceArtBucket', () => {
+  it('reads the rotating default (and a missing choice) as the default artwork', () => {
+    expect(appearanceArtBucket('rotate')).toBe('appearance_art_default')
+    expect(appearanceArtBucket(null)).toBe('appearance_art_default')
+    expect(appearanceArtBucket(undefined)).toBe('appearance_art_default')
+  })
+
+  it('separates a chosen artwork from no artwork at all', () => {
+    expect(appearanceArtBucket('ascend')).toBe('appearance_art_custom')
+    expect(appearanceArtBucket('throne')).toBe('appearance_art_custom')
+    expect(appearanceArtBucket('none')).toBe('appearance_art_none')
   })
 })
 

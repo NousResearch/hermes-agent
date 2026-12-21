@@ -5,6 +5,8 @@ third-party plugin code OUT of it: general plugins load in one plugin-host proce
 (:mod:`hermes_cli.plugin_host`) and talk to Hermes only through ``ctx``; every other path that would
 import a user-supplied module in-process (category providers, model-provider profiles, dashboard
 plugin APIs) refuses with a stated reason. Bundled plugins ship with Hermes and stay in-process.
+A model-provider plugin's profiles run in the host too; a profile that cannot (it builds its own SDK
+client) is refused like any other in-process import, while its sibling profiles stay hosted.
 
 That second half is the property a pooled deployment needs: one Hermes process serving many
 profiles must never share an interpreter with a profile's plugin code. The same boundary gives a
@@ -27,7 +29,10 @@ import os
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Generator, List, Mapping, Optional
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins import PluginManager
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -62,7 +67,7 @@ HOST_SKIPPED_CTX_METHODS: dict[str, str] = {
 
 # Live ctx facades the host reaches by method call; each call returns plain data.
 HOST_REMOTE_FACADES: frozenset[str] = frozenset({
-    "state", "llm", "platform_actions", "subagent_lifecycle", "delegation_backends",
+    "state", "llm", "media", "platform_actions", "subagent_lifecycle", "delegation_backends",
 })
 
 # Object-taking ctx methods and the ABC the parent checks. The host sends the object's method table
@@ -77,7 +82,7 @@ HOST_OBJECT_BASES: dict[str, str] = {
     "register_tts_provider": "agent.tts_provider:TTSProvider",
     "register_transcription_provider": "agent.transcription_provider:TranscriptionProvider",
     "register_delegation_provider": "agent.delegation_provider:DelegationProvider",
-    "register_context_engine": "agent.context_engine:ContextEngine",
+    "register_context_engine": "agent.context_engine.contract:ContextEngine",
     "register_context_reference": "agent.context_references:ContextReferenceProvider",
     "register_memory_provider": "agent.memory_provider:MemoryProvider",
 }
@@ -86,6 +91,10 @@ HOST_OBJECT_BASES: dict[str, str] = {
 # callback receives placeholders for those fields, so a plugin that uses them needs in-process.
 HOST_DEGRADED_HOOKS: dict[str, str] = {
     "pre_gateway_dispatch": "receives the live gateway runner and session store",
+}
+
+HOST_UNSUPPORTED_HOOKS: dict[str, str] = {
+    "llm_http_response": "header access and active model context stay in the Hermes process",
 }
 
 
@@ -235,7 +244,7 @@ def extraction_launcher(home: Path) -> list:
 
 
 @contextlib.contextmanager
-def lending_launcher(launcher: list) -> Iterator[None]:
+def lending_launcher(launcher: list) -> Generator[None, None, None]:
     """Lend *launcher*, the one a host start chose, to a provider extraction that start runs meanwhile."""
     token = _START_LAUNCHER.set(launcher)
     try:
@@ -255,6 +264,20 @@ def in_process_import_refusal(what: str, *, source: str = "user",
         return None
     return (f"{what} runs only in-process, and plugins.isolation is 'host' (third-party plugin code "
             f"never runs inside the Hermes process); set plugins.isolation: in_process to load it")
+
+
+def in_process_provider_refusal(plugin: str, profiles: Mapping[str, str], *,
+                                config: Optional[Mapping[str, Any]] = None) -> Optional[str]:
+    """Why the hosted model-provider plugin *plugin* (its install directory name) must not import
+    *profiles* (``{profile name: reason it cannot run in the plugin host}``) in-process, or ``None``
+    when in-process imports are allowed (:func:`in_process_import_refusal`).
+
+    The profile list comes from the plugin's own extraction, so what it reports can only ever get its
+    profiles refused, never loaded here.
+    """
+    listed = ", ".join(f"{name!r} ({reason})" for name, reason in profiles.items())
+    return in_process_import_refusal(f"provider profile {listed} of model-provider plugin {plugin!r}",
+                                     config=config)
 
 
 def import_user_code(path: Any, module_name: str) -> Optional[ModuleType]:
@@ -318,7 +341,7 @@ def refuse_moved_plugin_dir(dashboard_dir: str | Path) -> None:
 
 
 @contextlib.contextmanager
-def transient_plugin_host() -> Iterator[Any]:
+def transient_plugin_host() -> Generator[PluginManager | None, None, None]:
     """A throwaway plugin manager for a one-shot load in the active profile (a profile lifecycle
     hook), or ``None`` when ``plugins.isolation`` is not ``host``. Its own scope key and host
     process keep it apart from the profile's shared manager, so the teardown on exit (dispose its

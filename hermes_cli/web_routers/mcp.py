@@ -15,10 +15,14 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
+from hermes_cli.oauth_callback_page import CALLBACK_SECURITY_HEADERS, render_oauth_callback_page
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_mcp import _mcp_oauth_flows, _mcp_server_summary, normalize_mcp_server_create
 from hermes_cli.web_models import MCPEnabledToggle, MCPServerCreate, MCPServersReplace, MCPServerToolsUpdate
-from hermes_cli.web_routers._common import _profile_scope, config_write_scope, log as _log
+from hermes_cli.web_routers._common import (
+    _profile_scope, config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
+    log as _log,
+)
 
 router = APIRouter()
 
@@ -93,7 +97,9 @@ async def list_mcp_servers(profile: Optional[str] = None):
 
 @router.post("/api/mcp/servers")
 async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
-    from hermes_cli.mcp_config import _get_mcp_servers, _save_bearer_auth_token, _save_mcp_server, record_mcp_install
+    from hermes_cli.mcp_config import (
+        _env_key_for_server, _get_mcp_servers, _save_bearer_auth_token, _save_mcp_server, record_mcp_install,
+    )
 
     try:
         name, server_config, bearer_token = normalize_mcp_server_create(body)
@@ -105,6 +111,7 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
         # check sits under the same lock span so a concurrent add can't slip
         # between check and save.
         with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409(f"add MCP server {name}")
             config_servers = _get_mcp_servers()
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
@@ -116,6 +123,7 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
             if name in servers:
                 raise HTTPException(status_code=409, detail=f"Server '{name}' already exists")
             if bearer_token is not None:
+                env_write_allowed_or_409(_env_key_for_server(name), "set")
                 server_config["headers"] = _save_bearer_auth_token(name, bearer_token)
             return _save_mcp_server(name, server_config)
 
@@ -149,6 +157,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
 
     def _run():
         with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409("save the MCP server list")
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
             _servers, plugins = server_configs_with_sources({})
@@ -169,6 +178,7 @@ async def remove_mcp_server(name: str, profile: Optional[str] = None):
 
     def _run():
         with config_write_scope(profile):
+            config_write_allowed_or_409(f"remove MCP server {name}")
             config_servers = _get_mcp_servers()
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
@@ -218,7 +228,7 @@ async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: boo
     return payload
 
 
-@router.post("/api/mcp/servers/{name}/auth")
+@router.post("/api/mcp/servers/{name:path}/auth")
 async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = None):
     """Start MCP OAuth and hand the authorization URL to the dashboard browser."""
     from hermes_cli.mcp_config import _get_mcp_servers
@@ -234,17 +244,27 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     process_home = _home()
 
     def _read():
+        # The managed guard must read the SELECTED profile's `.managed` marker, so it runs
+        # inside the same scope as the config read: leaving the scope first would check the
+        # launch home instead, refusing a writable profile or allowing a locked one.
         with _profile_secret_scope(profile):
             config_servers = _get_mcp_servers()
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
             servers, plugins = server_configs_with_sources(config_servers)
-            return servers, plugins, _home()
+            if name not in servers:
+                raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
+            plugin = plugins.get(name)
+            if plugin is None:
+                from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
 
-    servers, plugins, flow_home = await asyncio.to_thread(_read)
-    if name not in servers:
-        raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
-    plugin = plugins.get(name)
+                if user_config_ignored():
+                    raise HTTPException(status_code=400, detail=str(ConfigIgnoredError()))
+                # The flow persists `auth: oauth` (and its client registration) through save_config.
+                config_write_allowed_or_409(f"authorize MCP server {name}")
+            return servers, plugin, _home()
+
+    servers, plugin, flow_home = await asyncio.to_thread(_read)
     cfg = dict(servers[name])
     if not cfg.get("url"):
         raise HTTPException(status_code=400, detail="stdio servers authenticate via env keys, not OAuth")
@@ -276,11 +296,24 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
     return flow.snapshot()
 
 
+def _lookup_mcp_oauth_flow(flow_id: str, profile: Optional[str]):
+    """Return ``flow_id`` only when it belongs to the caller's resolved profile scope. No ``profile``
+    is the request's own home (as on the start route), so the comparison always runs."""
+    from hermes_constants import get_hermes_home, hermes_home_key
+
+    flow = _mcp_oauth_flows.get(flow_id)
+    if flow is None:
+        return None
+    with _profile_secret_scope(profile):
+        expected_home = hermes_home_key(get_hermes_home())
+    return flow if hermes_home_key(flow.hermes_home) == expected_home else None
+
+
 @router.get("/api/mcp/oauth/flows/{flow_id}")
-async def mcp_oauth_flow_status(flow_id: str, request: Request):
+async def mcp_oauth_flow_status(flow_id: str, request: Request, profile: Optional[str] = None):
     _require_token(request)
     _gc_mcp_oauth_flows()
-    flow = _mcp_oauth_flows.get(flow_id)
+    flow = await asyncio.to_thread(_lookup_mcp_oauth_flow, flow_id, profile)
     if flow is None:
         raise HTTPException(status_code=404, detail="OAuth flow not found or expired")
     snapshot = flow.snapshot()
@@ -289,14 +322,14 @@ async def mcp_oauth_flow_status(flow_id: str, request: Request):
 
 
 @router.delete("/api/mcp/oauth/flows/{flow_id}")
-async def cancel_mcp_oauth_flow(flow_id: str, request: Request):
+async def cancel_mcp_oauth_flow(flow_id: str, request: Request, profile: Optional[str] = None):
     """Cancel an in-flight flow. mark_error unblocks the worker so it frees the
     per-server "already in progress" slot — otherwise a renderer that stops
     polling leaves the flow squatting until the 300s callback timeout and every
     retry 409s. Idempotent: a settled flow is left as-is."""
     _require_token(request)
-    flow = _mcp_oauth_flows.get(flow_id)
-    if flow is None:  # expired/GC'd is the goal state of a cancel — not an error
+    flow = await asyncio.to_thread(_lookup_mcp_oauth_flow, flow_id, profile)
+    if flow is None:  # expired/GC'd or outside this profile — not an error, and never cancel another profile's flow
         return {"ok": True, "status": "expired"}
     flow.mark_error("Cancelled by user", cancelled=True)
     return {"ok": True, "status": flow.snapshot()["status"]}
@@ -322,17 +355,50 @@ async def mcp_oauth_callback(
         None,
     )
     if flow is None:
-        return HTMLResponse("<h1>OAuth flow expired</h1><p>Return to Hermes and try again.</p>", status_code=404)
+        return HTMLResponse(
+            render_oauth_callback_page(
+                heading="Sign-in link expired.",
+                subtitle="Return to Hermes Agent and start sign-in again.",
+                status="error",
+                pill=server_name,
+            ),
+            status_code=404,
+            headers=CALLBACK_SECURITY_HEADERS,
+        )
     try:
         flow.deliver_callback(code=code, state=state, error=error, iss=iss)
     except ValueError as exc:
         return HTMLResponse(
-            "<h1>OAuth callback rejected</h1><p>The callback was invalid or already used.</p>",
+            render_oauth_callback_page(
+                heading="Sign-in link rejected.",
+                subtitle="This callback was invalid or already used.",
+                status="error",
+                pill=server_name,
+            ),
             status_code=409 if "already received" in str(exc) else 400,
+            headers=CALLBACK_SECURITY_HEADERS,
         )
     if error:
-        return HTMLResponse("<h1>Authorization failed</h1><p>Return to Hermes for details.</p>", status_code=400)
-    return HTMLResponse("<h1>Authorization received</h1><p>You can close this tab and return to Hermes.</p>")
+        canceled = error == "access_denied"
+        return HTMLResponse(
+            render_oauth_callback_page(
+                heading="Sign-in canceled." if canceled else "Authorization failed.",
+                subtitle="Return to Hermes Agent for details.",
+                status="canceled" if canceled else "error",
+                pill=server_name,
+            ),
+            status_code=400,
+            headers=CALLBACK_SECURITY_HEADERS,
+        )
+    return HTMLResponse(
+        render_oauth_callback_page(
+            heading="Authorization received.",
+            subtitle="You can close this tab and return to Hermes Agent.",
+            status="success",
+            pill=server_name,
+        ),
+        headers=CALLBACK_SECURITY_HEADERS,
+    )
 
 
 @router.put("/api/mcp/servers/{name}/enabled")
@@ -346,8 +412,8 @@ async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Opt
                 enabled = save_mcp_server_enabled(name, body.enabled)
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
-            except PermissionError as exc:
-                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            except PermissionError as exc:  # managed install / administrator-pinned setting
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "name": name, "enabled": enabled}
@@ -366,8 +432,8 @@ async def set_mcp_server_tools(name: str, body: MCPServerToolsUpdate, profile: O
                 tools = save_mcp_server_tools_filter(name, include=body.include, exclude=body.exclude)
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
-            except PermissionError as exc:
-                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            except PermissionError as exc:  # managed install / administrator-pinned setting
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "name": name, "tools": tools}

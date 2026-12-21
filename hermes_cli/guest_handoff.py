@@ -143,8 +143,9 @@ def note_replacement(previous: Any, new: Any) -> None:
         return record
 
     record = _update(path, _token_key(anon_token), change)
-    logger.info("Nous sign-in replaced the free tier; handoff %s (%s)", record["state"],
-                _token_key(anon_token)[:8])
+    if record is not None:
+        logger.info("Nous sign-in replaced the free tier; handoff %s (%s)", record["state"],
+                    _token_key(anon_token)[:8])
 
 
 # --- The runner: outside every lock ---------------------------------------------------------------
@@ -208,8 +209,10 @@ def _refresh_account_token() -> None:
     from hermes_cli.auth_constants import AuthError
     try:
         _bearer(force=True)
-    except AuthError as exc:
-        logger.info("Free-tier handoff: account token refresh after the move failed: %s", exc)
+    except (AuthError, TimeoutError) as exc:
+        # The move is already committed. The next token mint can pick up the cohort.
+        logger.info("Free-tier handoff: account token refresh after the move failed: %s",
+                    getattr(exc, "code", None) or type(exc).__name__)
 
 
 def _post(anon_token: str, bearer: str, account: dict[str, Any]) -> tuple[str, dict[str, Any], Optional[float]]:

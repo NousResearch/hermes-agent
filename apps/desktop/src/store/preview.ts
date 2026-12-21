@@ -1,17 +1,33 @@
-import { randomUuid } from '@hermes/shared'
+import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
-import { dismissTreePane, isPaneVisible } from '@/components/pane-shell/tree/store'
+import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
+import {
+  $layoutTree,
+  $narrowViewport,
+  dismissTreePane,
+  isPaneVisible,
+  setTreeSideCollapsed
+} from '@/components/pane-shell/tree/store'
+import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
+import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   capturePreviewAnnotateDestination,
   clearPreviewAnnotateDestination,
   rememberPreviewAnnotateDestination
 } from '@/lib/preview-annotate/handoff'
+import {
+  classifyLocalPreviewFile,
+  fileBasename,
+  fileExtension,
+  isRenamedDescendantPath
+} from '@/lib/preview-file-target'
 import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
-import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from './layout'
+import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
+import { $dirtyPreviewUrls } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -25,8 +41,9 @@ import {
   setPendingRuntime
 } from './preview-ownership'
 import { normalizeProfileKey } from './profile'
-import { $activeSessionId } from './session'
+import { $activeSessionId, $connection, $sessions, getSessionOwnerHint, sessionMatchesStoredId } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
+import { $portalShell } from './shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBrowserTabId } from './windows'
 
 /**
@@ -86,6 +103,9 @@ export interface PreviewServerRestart {
 }
 
 export interface PreviewTab {
+  /** Gateway connection id that owned this tab when it was opened, so a same-profile
+   *  rename on gateway A never retargets a tab pointing at the same path on gateway B. */
+  connectionId?: string
   id: RightRailTabId
   target: PreviewTarget
   /** Stored id of the session that owns the tab. Absent on a tab opened in a
@@ -179,7 +199,7 @@ function parseTabList(parsed: unknown): PreviewTab[] {
 }
 
 /** The tabs a profile's rail is showing, keyed by profile. */
-type TabsByProfile = Record<string, PreviewTab[]>
+type TabsByProfile = Map<string, PreviewTab[]>
 
 /** Read every profile's bucket. A value written by a build that stored ONE
  *  global array is held back and adopted by the first scope to arrive rather
@@ -192,17 +212,17 @@ function loadTabsByProfile(): TabsByProfile {
   if (Array.isArray(stored)) {
     pendingLegacyTabs = parseTabList(stored)
 
-    return {}
+    return new Map()
   }
 
   if (!stored || typeof stored !== 'object') {
-    return {}
+    return new Map()
   }
 
-  const byProfile: TabsByProfile = {}
+  const byProfile: TabsByProfile = new Map()
 
   for (const [key, value] of Object.entries(stored as Record<string, unknown>)) {
-    byProfile[normalizeProfileKey(key)] = parseTabList(value)
+    byProfile.set(normalizeProfileKey(key), parseTabList(value))
   }
 
   return byProfile
@@ -222,15 +242,12 @@ function persistableTabs(tabs: PreviewTab[]): PreviewTab[] {
 }
 
 function persistTabs() {
-  const buckets: TabsByProfile = {}
-
-  for (const [key, tabs] of Object.entries(tabsByProfile)) {
-    const persistable = persistableTabs(tabs)
-
-    if (persistable.length > 0) {
-      buckets[key] = persistable
-    }
-  }
+  // Built with defineProperty semantics: a profile key like `__proto__` stays an own key.
+  const buckets = Object.fromEntries(
+    [...tabsByProfile]
+      .map(([key, tabs]) => [key, persistableTabs(tabs)] as const)
+      .filter(([, tabs]) => tabs.length > 0)
+  )
 
   // `dataUrl` holds inline bytes that cannot be restored; drop the key wherever
   // it survives the filter above (an image tab). An empty map removes the key
@@ -274,7 +291,7 @@ $previewTabs.subscribe(tabs => {
   }
 
   // `subscribe` hands a readonly view; the bucket is a mutable store of its own.
-  tabsByProfile[viewKey] = [...tabs]
+  tabsByProfile.set(viewKey, [...tabs])
   persistTabs()
   forgetGonePendingTabs()
 })
@@ -284,7 +301,7 @@ $previewTabs.subscribe(tabs => {
 // `setPreviewScope` early-returns and nothing else moves the bucket into the
 // atom. Suppressed like the creation emission above — a persist here would
 // echo the just-read record back out (wiping a legacy store before adoption).
-$previewTabs.set(tabsByProfile[viewKey] ?? [])
+$previewTabs.set(tabsByProfile.get(viewKey) ?? [])
 adoptingStoredTabs = false
 
 /** Re-home the rail onto the profile that owns the chat on screen. Called by
@@ -300,6 +317,10 @@ export function setPreviewScope(scope: string) {
   applyPreviewScope(next)
 }
 
+export function getPreviewScope(): string {
+  return viewKey
+}
+
 /** Swap the view onto `next`'s bucket (legacy tabs ride along into it). Split
  *  from `setPreviewScope` so `adoptPersistedBrowserTab` can force a re-home
  *  onto the bucket a persisted tab lives in — the same-key early return above
@@ -307,13 +328,13 @@ export function setPreviewScope(scope: string) {
  *  while the popped tab belongs to another profile). */
 function applyPreviewScope(next: string) {
   if (pendingLegacyTabs) {
-    tabsByProfile[next] = [...(tabsByProfile[next] ?? []), ...pendingLegacyTabs]
+    tabsByProfile.set(next, [...(tabsByProfile.get(next) ?? []), ...pendingLegacyTabs])
     pendingLegacyTabs = null
     persistTabs()
   }
 
   viewKey = next
-  $previewTabs.set(tabsByProfile[next] ?? [])
+  $previewTabs.set(tabsByProfile.get(next) ?? [])
 }
 
 /** Drop one profile's rail. Delete counterpart of the tiles store's
@@ -324,7 +345,7 @@ function applyPreviewScope(next: string) {
 export function dropPreviewTabsForProfile(profile: string, local = true) {
   const key = normalizeProfileKey(profile)
 
-  delete tabsByProfile[key]
+  tabsByProfile.delete(key)
   persistTabs()
 
   if (key === viewKey) {
@@ -355,11 +376,11 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
     return
   }
 
-  const moved = tabsByProfile[from]
+  const moved = tabsByProfile.get(from)
 
   if (moved) {
-    delete tabsByProfile[from]
-    tabsByProfile[to] = [...(tabsByProfile[to] ?? []), ...moved]
+    tabsByProfile.delete(from)
+    tabsByProfile.set(to, [...(tabsByProfile.get(to) ?? []), ...moved])
   }
 
   // The view belongs to the renamed profile; only its NAME changed. Re-point it
@@ -374,7 +395,7 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
   persistTabs()
 
   if (wasInView) {
-    $previewTabs.set(tabsByProfile[to] ?? [])
+    $previewTabs.set(tabsByProfile.get(to) ?? [])
   }
 
   // P2-7 (#150283): move the imported sign-ins record + per-profile cookie jar (Electron main,
@@ -414,7 +435,7 @@ export function previewTabIdsVisibleTo(owner: PreviewOwner): string[] {
 
   const buckets: [string, readonly PreviewTab[]][] = [
     [viewKey, $previewTabs.get()],
-    ...Object.entries(tabsByProfile).filter(([key]) => key !== viewKey)
+    ...[...tabsByProfile].filter(([key]) => key !== viewKey)
   ]
 
   return buckets.flatMap(([key, tabs]) => bucketTabsFor(tabs, who, key, viewKey)).map(tab => tab.id)
@@ -474,11 +495,11 @@ export function rekeyPreviewTabsSession(previousId: string, nextId: string): voi
 
   let backgroundChanged = false
 
-  for (const [key, tabs] of Object.entries(tabsByProfile)) {
+  for (const [key, tabs] of tabsByProfile) {
     const next = key === viewKey ? null : rekey(tabs)
 
     if (next) {
-      tabsByProfile[key] = next
+      tabsByProfile.set(key, next)
       backgroundChanged = true
     }
   }
@@ -576,7 +597,7 @@ function forgetGonePendingTabs(): void {
     return
   }
 
-  const alive = new Set<string>(Object.values(tabsByProfile).flatMap(tabs => tabs.map(tab => tab.id)))
+  const alive = new Set<string>([...tabsByProfile.values()].flatMap(tabs => tabs.map(tab => tab.id)))
 
   if ([...pending.keys()].some(id => !alive.has(id))) {
     $pendingRuntimeByTab.set(new Map([...pending].filter(([id]) => alive.has(id))))
@@ -602,11 +623,11 @@ export function adoptPendingRuntimeTabs(runtimeId: string, storedSessionId: stri
 
   let backgroundChanged = false
 
-  for (const [key, tabs] of Object.entries(tabsByProfile)) {
+  for (const [key, tabs] of tabsByProfile) {
     const next = key === viewKey ? null : adopt(tabs)
 
     if (next) {
-      tabsByProfile[key] = next
+      tabsByProfile.set(key, next)
       backgroundChanged = true
     }
   }
@@ -944,6 +965,464 @@ export function setPreviewRenderMode(tabId: string, renderMode: PreviewRenderMod
   $previewTabs.set(current.map((item, i) => (i === index ? { ...item, target: { ...item.target, renderMode } } : item)))
 }
 
+const TAB_INSTANCE_KEY = Symbol('previewTabInstance')
+const TAB_LEGACY_ORIGIN_KEY = Symbol('previewTabLegacyOrigin')
+
+type TrackedPreviewTab = PreviewTab & {
+  [TAB_INSTANCE_KEY]?: symbol
+  [TAB_LEGACY_ORIGIN_KEY]?: string
+}
+
+function legacyConnectionOriginKey(connection = $connection.get()): string {
+  if (!connection) {
+    return 'local'
+  }
+
+  const target =
+    connection.remoteKind === 'ssh'
+      ? connection.remoteIdentity || connection.remoteHost || ''
+      : connection.baseUrl || ''
+
+  return `${connection.mode || 'local'}:${connection.remoteKind || ''}:${target}`
+}
+
+function tabInstanceToken(tab: PreviewTab): symbol {
+  const tracked = tab as TrackedPreviewTab
+  let token = tracked[TAB_INSTANCE_KEY]
+
+  if (!token) {
+    token = Symbol('previewTab')
+    tracked[TAB_INSTANCE_KEY] = token
+  }
+
+  return token
+}
+
+export interface PreviewRenameOwnerScope {
+  /** Non-reusable per-open-tab identity tokens captured for an ambiguous legacy
+   *  origin scope (no `connectionId`) before the rename request was sent.
+   *  Survives in-place tab updates (e.g. `setPreviewRenderMode`) but is never
+   *  reused after closing and reopening the same path on another connection. */
+  allowedTabTokens?: ReadonlySet<symbol>
+  connectionId?: string
+  /** True only when the renamed connection/profile is still the window's active
+   *  foreground scope. When false (the user switched away while the rename was
+   *  in flight), retargeting updates the original owner's stored tabs silently
+   *  and fails closed on unstamped tabs so the new foreground connection is
+   *  never touched. */
+  isActiveScope?: boolean
+  profile?: string
+  remote?: boolean
+}
+
+export interface RetargetedHtmlTab {
+  id: RightRailTabId
+  sessionId?: string
+  target: PreviewTarget
+}
+
+let silentPreviewTabUpdate = false
+
+/** Records the previous file path for targets created by `retargetPreviewTabsForRename`
+ *  so a mounted `LocalFilePreview` can keep its active spot-editor draft and baseline
+ *  intact across an in-place rename instead of discarding unsaved text. */
+const renamedFromByTarget = new WeakMap<PreviewTarget, string>()
+
+/** Tracks specific old `PreviewTarget` instances replaced by `retargetPreviewTabsForRename`
+ *  so an in-flight `LocalFilePreview` save can detect that its own tab was retargeted
+ *  even before React commits the re-render, without invalidating same-path saves on
+ *  other connections or profiles. */
+const retargetedOldTargets = new WeakSet<PreviewTarget>()
+
+export function isPreviewTargetRetargeted(target: PreviewTarget): boolean {
+  return retargetedOldTargets.has(target)
+}
+
+/** True while a background metadata rewrite (such as retargeting an open file
+ *  tab after an in-place rename) is updating `$previewTabs` without intending
+ *  to steal focus away from the active pane (e.g. the File Browser). */
+export function isSilentPreviewTabUpdate(): boolean {
+  return silentPreviewTabUpdate
+}
+
+let previewSelectionHeld = false
+
+/** True while a close owns the rail selection: the tree fronts its own close
+ *  choice, so neither the visible-list re-home nor a selection reveal may front
+ *  another preview over it. */
+export function isPreviewSelectionHeld(): boolean {
+  return previewSelectionHeld
+}
+
+function holdPreviewSelection(hold: boolean, run: () => void) {
+  previewSelectionHeld = hold
+
+  try {
+    run()
+  } finally {
+    previewSelectionHeld = false
+  }
+}
+
+export function isRenamedPreviewTarget(target: PreviewTarget, previousPath: string): boolean {
+  const from = renamedFromByTarget.get(target)
+
+  if (!from) {
+    return false
+  }
+
+  return from === previousPath || stripTrailingRenameSeparator(from) === stripTrailingRenameSeparator(previousPath)
+}
+
+function stripTrailingRenameSeparator(path: string): string {
+  const cleaned = path.replace(/^file:\/\//, '')
+
+  return isWindowsAbsolutePath(cleaned) ? cleaned.replace(/[\\/]+$/, '') : cleaned.replace(/\/+$/, '')
+}
+
+function sessionConnectionId(sessionId: null | string | undefined): string | undefined {
+  if (!sessionId) {
+    return undefined
+  }
+
+  const sid = currentSessionId(sessionId)
+
+  if (!sid) {
+    return undefined
+  }
+
+  const row = $sessions.get().find(session => sessionMatchesStoredId(session, sid))
+  const rowConnection = row?.connection_id?.trim()
+
+  if (rowConnection) {
+    return rowConnection
+  }
+
+  return getSessionOwnerHint(sid)?.connectionId?.trim() || undefined
+}
+
+function tabMatchesRenameConnection(
+  tab: PreviewTab,
+  targetConnectionId: string | undefined,
+  allowUnownedForeground: boolean,
+  allowedTabTokens?: ReadonlySet<symbol>
+): boolean {
+  const ownerConnection = sessionConnectionId(tab.sessionId)
+  const stamped = tab.connectionId?.trim()
+
+  if (targetConnectionId) {
+    // Authoritative owner always decides first — even when a child tab was
+    // opened while a folder rename was in flight and before switching away.
+    if (ownerConnection) {
+      return ownerConnection === targetConnectionId
+    }
+
+    if (stamped) {
+      return stamped === targetConnectionId
+    }
+
+    // Switched-away rename: fail closed on unstamped tabs so a background
+    // gateway's completion never retargets the new foreground connection's tabs.
+    if (!allowUnownedForeground) {
+      return false
+    }
+
+    // Unresolved background session or pending background runtime tab: fail closed so
+    // a foreground gateway's rename never retargets another gateway's unowned tab.
+    if (tab.sessionId && currentSessionId(tab.sessionId) !== currentSessionId($focusedStoredSessionId.get())) {
+      return false
+    }
+
+    const pendingRuntime = $pendingRuntimeByTab.get().get(tab.id)
+
+    if (pendingRuntime && pendingRuntime !== $activeSessionId.get()) {
+      return false
+    }
+
+    return true
+  }
+
+  const tracked = tab as TrackedPreviewTab
+
+  if (allowUnownedForeground) {
+    const tabLegacyOrigin = tracked[TAB_LEGACY_ORIGIN_KEY]
+
+    return tabLegacyOrigin === undefined || tabLegacyOrigin === legacyConnectionOriginKey()
+  }
+
+  // Switched-away legacy connection (no connectionId): match only the captured
+  // open-tab instance tokens (survives render-mode flips, never reused after close+reopen).
+  const token = tracked[TAB_INSTANCE_KEY]
+
+  return Boolean(token && allowedTabTokens?.has(token)) && !ownerConnection && !stamped
+}
+
+/** Snapshot non-reusable open-tab instance tokens currently matching `oldPath`
+ *  (or its descendants) for an un-identified legacy origin scope before issuing
+ *  an async rename request. */
+export function findPreviewTabTokensForRename(
+  oldPath: string,
+  ownerScope?: Pick<PreviewRenameOwnerScope, 'connectionId' | 'profile'>
+): ReadonlySet<symbol> {
+  const tokens = new Set<symbol>()
+  const oldNorm = stripTrailingRenameSeparator(oldPath)
+
+  if (!oldNorm) {
+    return tokens
+  }
+
+  const targetProfileKey = ownerScope?.profile ? normalizeProfileKey(ownerScope.profile) || 'default' : viewKey
+  const isViewBucket = targetProfileKey === viewKey
+  const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
+  const originLegacyKey = targetConnectionId ? undefined : legacyConnectionOriginKey()
+  const tabs = isViewBucket ? $previewTabs.get() : (tabsByProfile.get(targetProfileKey) ?? [])
+
+  for (const tab of tabs) {
+    if (tab.target.kind !== 'file') {
+      continue
+    }
+
+    const tracked = tab as TrackedPreviewTab
+
+    if (!targetConnectionId) {
+      if (sessionConnectionId(tab.sessionId) || tab.connectionId?.trim()) {
+        continue
+      }
+
+      if (tracked[TAB_LEGACY_ORIGIN_KEY] !== undefined && tracked[TAB_LEGACY_ORIGIN_KEY] !== originLegacyKey) {
+        continue
+      }
+    }
+
+    if (!tabMatchesRenameConnection(tab, targetConnectionId, isViewBucket)) {
+      continue
+    }
+
+    const key = canonicalFileKey(tab.target)
+
+    if (key === oldNorm || isRenamedDescendantPath(key, oldNorm)) {
+      if (originLegacyKey !== undefined && tracked[TAB_LEGACY_ORIGIN_KEY] === undefined) {
+        tracked[TAB_LEGACY_ORIGIN_KEY] = originLegacyKey
+      }
+
+      tokens.add(tabInstanceToken(tab))
+    }
+  }
+
+  return tokens
+}
+
+/** Apply asynchronously prepared metadata (such as a remote HTML `dataUrl` fetched
+ *  after renaming `.txt` to `.html`) onto a still-matching, non-dirty preview tab
+ *  without stealing focus from the active pane. */
+export function applyPreparedPreviewTarget(
+  tabId: RightRailTabId,
+  expectedUrl: string,
+  prepared: Pick<PreviewTarget, 'dataUrl' | 'renderMode' | 'transient'>
+): void {
+  if ($dirtyPreviewUrls.get()[expectedUrl]) {
+    return
+  }
+
+  const current = $previewTabs.get()
+  const index = current.findIndex(tab => tab.id === tabId && tab.target.url === expectedUrl)
+
+  if (index < 0) {
+    return
+  }
+
+  silentPreviewTabUpdate = true
+
+  try {
+    $previewTabs.set(
+      current.map((tab, i) =>
+        i === index
+          ? {
+              ...tab,
+              target: {
+                ...tab.target,
+                dataUrl: prepared.dataUrl,
+                renderMode: prepared.renderMode,
+                transient: prepared.transient
+              }
+            }
+          : tab
+      )
+    )
+  } finally {
+    silentPreviewTabUpdate = false
+  }
+}
+
+function resolveOpenPreviewConnectionId(
+  owner: null | string,
+  focusedOwner: null | string,
+  runtimeId: null | string,
+  activeRuntimeId: null | string,
+  existingConnectionId: string | undefined,
+  explicitConnectionId: null | string | undefined
+): string | undefined {
+  const explicit = explicitConnectionId?.trim()
+
+  if (explicit) {
+    return explicit
+  }
+
+  const ownerConnectionId = sessionConnectionId(owner)
+
+  if (ownerConnectionId) {
+    return ownerConnectionId
+  }
+
+  const isForeground = owner !== null ? owner === focusedOwner : !runtimeId || runtimeId === activeRuntimeId
+
+  if (isForeground) {
+    return existingConnectionId ?? ($connection.get()?.connectionId?.trim() || undefined)
+  }
+
+  return existingConnectionId
+}
+
+function retargetSinglePreviewTab(
+  tab: PreviewTab,
+  oldNorm: string,
+  newNorm: string,
+  dirtyUrls: Record<string, boolean>,
+  remote: boolean
+): { nextTab: PreviewTab; pendingHtml?: RetargetedHtmlTab } | null {
+  const key = canonicalFileKey(tab.target)
+  const exact = key === oldNorm
+  const descendant = !exact && isRenamedDescendantPath(key, oldNorm)
+
+  if (!exact && !descendant) {
+    return null
+  }
+
+  const nextPath = exact ? newNorm : `${newNorm}${key.slice(oldNorm.length)}`
+  const nextUrl = /^file:\/\//i.test(tab.target.url) ? pathToFileUrl(nextPath) : nextPath
+  const nextSource =
+    tab.target.source === tab.target.url
+      ? nextUrl
+      : tab.target.source === oldNorm || isRenamedDescendantPath(tab.target.source, oldNorm)
+        ? nextPath
+        : tab.target.source
+  const extChanged = exact && fileExtension(key) !== fileExtension(nextPath)
+  const reclassified = extChanged ? classifyLocalPreviewFile(nextPath) : null
+  const keepSourceWhileEditing = Boolean(dirtyUrls[tab.target.url])
+  const deferRemoteHtml = Boolean(remote && reclassified?.previewKind === 'html')
+
+  const nextTarget: PreviewTarget = {
+    ...tab.target,
+    ...(reclassified
+      ? {
+          dataUrl: undefined,
+          language: reclassified.language,
+          mimeType: undefined,
+          previewKind: reclassified.previewKind,
+          renderMode: keepSourceWhileEditing || deferRemoteHtml ? ('source' as const) : undefined,
+          transient: deferRemoteHtml ? true : undefined
+        }
+      : {}),
+    label: exact ? fileBasename(nextPath) : tab.target.label,
+    missing: undefined,
+    path: nextPath,
+    source: nextSource,
+    url: nextUrl
+  }
+
+  renamedFromByTarget.set(nextTarget, tab.target.path || key)
+  retargetedOldTargets.add(tab.target)
+
+  return {
+    nextTab: { ...tab, target: nextTarget },
+    pendingHtml: deferRemoteHtml && !keepSourceWhileEditing ? { id: tab.id, sessionId: tab.sessionId, target: nextTarget } : undefined
+  }
+}
+
+/** Retarget open file preview tabs after an in-place file or folder rename so
+ *  tab titles, reloads, and subsequent spot-editor saves follow the new path
+ *  without duplicating or tombstoning the tab. Returns any non-dirty tabs newly
+ *  reclassified as HTML so remote/browser mode can prepare their sanitized dataUrl. */
+export function retargetPreviewTabsForRename(
+  oldPath: string,
+  newPath: string,
+  ownerScope?: PreviewRenameOwnerScope
+): RetargetedHtmlTab[] {
+  const oldNorm = stripTrailingRenameSeparator(oldPath)
+  const newNorm = stripTrailingRenameSeparator(newPath)
+
+  if (!oldNorm || !newNorm || oldNorm === newNorm) {
+    return []
+  }
+
+  const targetProfileKey = ownerScope?.profile ? normalizeProfileKey(ownerScope.profile) || 'default' : viewKey
+  const isViewBucket = targetProfileKey === viewKey
+  const isActiveScope = ownerScope?.isActiveScope ?? isViewBucket
+  const allowUnownedForeground = isViewBucket && isActiveScope
+  const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
+  const dirtyUrls = isViewBucket ? $dirtyPreviewUrls.get() : {}
+  const remote = Boolean(ownerScope?.remote)
+  const current = isViewBucket ? $previewTabs.get() : (tabsByProfile.get(targetProfileKey) ?? [])
+  const pendingHtml: RetargetedHtmlTab[] = []
+  let changed = false
+
+  const next = current.map(tab => {
+    if (
+      tab.target.kind !== 'file' ||
+      !tabMatchesRenameConnection(tab, targetConnectionId, allowUnownedForeground, ownerScope?.allowedTabTokens)
+    ) {
+      return tab
+    }
+
+    const retargeted = retargetSinglePreviewTab(tab, oldNorm, newNorm, dirtyUrls, remote)
+
+    if (!retargeted) {
+      return tab
+    }
+
+    changed = true
+
+    if (allowUnownedForeground && retargeted.pendingHtml) {
+      pendingHtml.push(retargeted.pendingHtml)
+    }
+
+    return retargeted.nextTab
+  })
+
+  if (changed) {
+    if (isViewBucket) {
+      silentPreviewTabUpdate = true
+
+      try {
+        $previewTabs.set(next)
+      } finally {
+        silentPreviewTabUpdate = false
+      }
+    } else {
+      tabsByProfile.set(targetProfileKey, next)
+      persistTabs()
+    }
+  }
+
+  return pendingHtml
+}
+
+function trackedPreviewTabMeta(
+  existing: PreviewTab | undefined,
+  tabConnectionId: string | undefined
+): Pick<TrackedPreviewTab, typeof TAB_INSTANCE_KEY | typeof TAB_LEGACY_ORIGIN_KEY> {
+  const legacyOrigin = tabConnectionId ? undefined : legacyConnectionOriginKey()
+  const existingLegacyOrigin = existing ? (existing as TrackedPreviewTab)[TAB_LEGACY_ORIGIN_KEY] : undefined
+  const sameOrigin = Boolean(
+    existing && (tabConnectionId || (existingLegacyOrigin !== undefined && existingLegacyOrigin === legacyOrigin))
+  )
+
+  return {
+    [TAB_INSTANCE_KEY]: sameOrigin && existing ? tabInstanceToken(existing) : Symbol('previewTab'),
+    ...(legacyOrigin !== undefined ? { [TAB_LEGACY_ORIGIN_KEY]: legacyOrigin } : {})
+  }
+}
+
 /** Open (or re-front) the tab for `target`. Re-opening an existing tab refreshes
  *  its target so a stale label/path can't outlive the thing it points at. The
  *  only way anything reaches a preview.
@@ -964,7 +1443,10 @@ export function openPreview(
   runtimeId: null | string = $activeSessionId.get(),
   /** The asking agent's profile, when it is not the chat on screen: only that
    *  profile's pins may be reused. Omitted = the viewed profile. */
-  profile?: null | string
+  profile?: null | string,
+  /** Explicit gateway connection owning `runtimeId` (e.g. a pooled background tile
+   *  whose stored session id has not bound yet). */
+  ownerConnectionId?: null | string
 ) {
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
@@ -991,7 +1473,18 @@ export function openPreview(
   const id =
     existing?.id ?? (target.kind === 'url' ? mintBrowserTabId() : unusedTabId(previewTabId(target, owner), current))
 
-  const tab: PreviewTab = {
+  const focusedOwner = currentSessionId($focusedStoredSessionId.get())
+  const tabConnectionId = resolveOpenPreviewConnectionId(
+    owner,
+    focusedOwner,
+    runtimeId,
+    $activeSessionId.get(),
+    existing?.connectionId,
+    ownerConnectionId
+  )
+  const tab: TrackedPreviewTab = {
+    ...(tabConnectionId ? { connectionId: tabConnectionId } : {}),
+    ...trackedPreviewTabMeta(existing, tabConnectionId),
     id,
     pinned: Boolean(existing?.pinned),
     // An artifact is one tab per artifact; opening it from another session
@@ -1000,19 +1493,36 @@ export function openPreview(
     target: withRenderMode(target, existing?.target)
   }
 
-  $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
-
-  setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
-
-  if (!$visiblePreviewTabs.get().some(item => item.id === id)) {
-    rememberActiveTab(owner, id)
-
-    return
+  // An explicit open in the wide redesign is an intent to SEE the page in the
+  // side panel: restore that column BEFORE the mirror docks the new pane, so
+  // dismissed side panes are back in place to receive it. Background owners
+  // (a tile's tab, a hidden session) never open someone else's side.
+  if (
+    (Boolean(existing?.pinned) || owner === focusedOwner) &&
+    $portalShell.get() &&
+    !$narrowViewport.get()
+  ) {
+    setTreeSideCollapsed(fileBrowserSide(), false)
   }
 
-  noteExplicitPreviewOpen(id)
-  selectRightRailTab(id)
-  $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+  // One open for opener tracking: the tab write re-shows the rail's current
+  // selection before `id` is selected (a stale one while a non-preview tab is in
+  // front), and that pass must not become the new tab's opener.
+  holdTabOpeners(() => {
+    $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
+
+    setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
+
+    if (!$visiblePreviewTabs.get().some(item => item.id === id)) {
+      rememberActiveTab(owner, id)
+
+      return
+    }
+
+    noteExplicitPreviewOpen(id)
+    selectRightRailTab(id)
+    $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+  }, () => $layoutTree.get())
 }
 
 /** Signaled by every explicit `openPreview` so `preview-tile.tsx` can surface
@@ -1085,6 +1595,17 @@ export function newBrowserTab() {
   selectRightRailTab(id)
 }
 
+/** A link's "Open in in-app browser": a NEW Browser tab, like a browser's
+ *  "Open link in new tab". A plain click and every agent open still navigate
+ *  the Browser you are looking at (`browserTabFor`) so tool calls never stack
+ *  tabs, but picking the menu row is asking for another one: it used to
+ *  replace the page already open. The fresh tab is the active Browser, so the
+ *  open lands in it. */
+export function openUrlInNewBrowserTab(url: string, label: string) {
+  newBrowserTab()
+  openPreview({ kind: 'url', label, source: url, url })
+}
+
 /** Pin or unpin a preview tab. Pinned tabs render in EVERY session — the
  *  explicit cross-session workspace; unpinning returns it to its session
  *  (adopting the current one when the tab never had an owner). */
@@ -1109,9 +1630,9 @@ export function prunePreviewTabsForSession(sessionId: string): void {
   const keep = (tab: PreviewTab) => tab.pinned || currentSessionId(tab.sessionId) !== doomed
   let backgroundChanged = false
 
-  for (const [key, tabs] of Object.entries(tabsByProfile)) {
+  for (const [key, tabs] of tabsByProfile) {
     if (key !== viewKey && !tabs.every(keep)) {
-      tabsByProfile[key] = tabs.filter(keep)
+      tabsByProfile.set(key, tabs.filter(keep))
       backgroundChanged = true
     }
   }
@@ -1144,14 +1665,30 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
   const visibleIndex = visible.findIndex(tab => tab.id === activeId)
   const remaining = visible.filter(tab => !tabIds.has(tab.id))
 
+  const closedPane = activeId ? `${PREVIEW_TILE_PREFIX}:${activeId}` : null
+  const tree = $layoutTree.get()
+  const zoneId = closedPane && tree ? findGroupOfPane(tree, closedPane)?.id : undefined
+
   for (const tabId of tabIds) {
     forgetBrowserPage(tabId)
   }
 
-  $previewTabs.set(next)
+  const closesActive = Boolean(activeId && tabIds.has(activeId))
 
-  if (activeId && tabIds.has(activeId)) {
-    const nextId = remaining[Math.min(Math.max(visibleIndex, 0), remaining.length - 1)]?.id ?? null
+  holdPreviewSelection(closesActive, () => $previewTabs.set(next))
+
+  if (closesActive) {
+    // The mirror has dropped the pane by now and the tree fronted its own close
+    // choice in that zone (the tab it was opened from, else its neighbour); the
+    // hold kept the visible-list re-home from revealing another tab over it.
+    // One rule: select that tab when it is a visible preview; else the slot
+    // neighbour, which a non-preview tab the tree fronted (tool, Overview)
+    // keeps behind it instead of being revealed.
+    const after = $layoutTree.get()
+    const fronted = zoneId && after ? findGroup(after, zoneId)?.active : undefined
+    const treeChoice = remaining.find(tab => `${PREVIEW_TILE_PREFIX}:${tab.id}` === fronted)?.id
+    const nextId = treeChoice ?? remaining[Math.min(Math.max(visibleIndex, 0), remaining.length - 1)]?.id ?? null
+    const keepsFront = Boolean(fronted && !fronted.startsWith(`${PREVIEW_TILE_PREFIX}:`))
 
     if (nextId) {
       noteExplicitPreviewOpen(nextId)
@@ -1159,7 +1696,7 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
       clearExplicitPreviewOpen()
     }
 
-    selectRightRailTab(nextId)
+    holdPreviewSelection(keepsFront, () => selectRightRailTab(nextId))
   }
 
   if (next.length === 0) {

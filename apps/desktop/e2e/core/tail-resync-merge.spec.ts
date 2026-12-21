@@ -117,10 +117,35 @@ async function turnShape(
   page: Page,
   markers: string[]
 ): Promise<{ counts: number[]; doubled: string[]; offBottom: number; ordered: boolean }> {
-  const { offBottom, text } = await page.evaluate(() => {
-    const el = ([...document.querySelectorAll('[data-slot="aui_thread-viewport"]')] as HTMLElement[]).find(
-      node => node.getClientRects().length > 0
-    )
+  // The narration before each call folds into "Worked for" (532a8133ae01); open the folds so it
+  // is read in place. A doubled or misordered marker stays doubled or misordered when open.
+  //
+  // When a page merge binds a stopped turn's live bubbles to its stored rows, the turn's "Worked
+  // for" line is (re)built, closed. That can land between an `openWorkFolds` click and a separate
+  // read, so the read saw the narration folded away (x0) while nothing was doubled or out of
+  // order. Open and read in one task instead: re-open any fold that is closed, and read only once
+  // every fold in the view is open. A fold that will not open still reads folded, so a narration
+  // that really vanished keeps failing.
+  const { offBottom, text } = await page.evaluate(async () => {
+    const view = () =>
+      ([...document.querySelectorAll('[data-slot="aui_thread-viewport"]')] as HTMLElement[]).find(
+        node => node.getClientRects().length > 0
+      )
+
+    const closed = () => [
+      ...(view()?.querySelectorAll<HTMLElement>('[data-slot="aui_turn-work-summary"] [aria-expanded="false"]') ?? [])
+    ]
+
+    for (let pass = 0; pass < 10 && closed().length; pass += 1) {
+      for (const toggle of closed()) {
+        toggle.click()
+      }
+
+      // Let the opened rows commit before checking again.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    }
+
+    const el = view()
 
     return {
       offBottom: el ? Math.round(el.scrollHeight - el.clientHeight - el.scrollTop) : -1,

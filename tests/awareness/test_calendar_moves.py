@@ -707,21 +707,21 @@ def test_saved_starts_in_earlier_formats_are_read_and_still_written_in_three_fie
     assert json.loads(read_state(f"event_series:{KEY}")[0])["weekly_1"][0] == "weekly"
 
 
-@pytest.mark.parametrize("order", ["exception first", "series first", "stale exception"])
-def test_an_occurrence_made_an_exception_in_the_same_run_as_its_series_move_keeps_its_own_move(cal, order):
+@pytest.mark.parametrize("order", ["exception first", "series first"])
+@pytest.mark.parametrize("freshness", ["fresh", "stale"])
+def test_an_occurrence_made_an_exception_in_the_same_run_as_its_series_move_keeps_its_own_move(cal, order, freshness):
     """In one run, a regular occurrence is moved on its own (now an exception) and the whole series is
     moved past the window, in either order: that occurrence is neither the series' evidence nor
     forgotten. Its own row says where it was, its new start is kept, and the series moves from its
-    earliest remaining regular occurrence. A late revision older than the saved one changes nothing:
-    the occurrence is still regular and the series moves from it."""
+    earliest remaining regular occurrence. A late revision older than the saved one is stale in either
+    order: never queued, the occurrence still regular, and the series moves from it."""
     from awareness.queue import Change, EventRevision, commit_tick
 
     cal.set_series("weekly", 1)
     _tick()
     saved = _stored()["weekly_1"]
-    now = hermes_now()
-    horizon = (now + timedelta(days=14)).isoformat()
-    updated = "2000-01-01T00:00:00.000Z" if order == "stale exception" else cal.stamp()
+    horizon = (hermes_now() + timedelta(days=14)).isoformat()
+    updated = "2000-01-01T00:00:00.000Z" if freshness == "stale" else cal.stamp()
     series_updated = cal.stamp()
     exception = EventRevision("weekly_1", cal.at(30), updated, item_id=f"weekly_1:{updated}", series="weekly",
                               original_start=cal.at(1))
@@ -729,11 +729,14 @@ def test_an_occurrence_made_an_exception_in_the_same_run_as_its_series_move_keep
                            moved_out_of=horizon, recurring=True)
     revisions = [series, exception] if order == "series first" else [exception, series]
     changes = [Change(app="googlecalendar", item_id=r.item_id, kind="event", summary={}) for r in revisions]
-    commit_tick(KEY, changes, None, event_revisions=revisions)
-    if order == "stale exception":
+    dropped: set[str] = set()
+    queued = commit_tick(KEY, changes, None, event_revisions=revisions, dropped=dropped)
+    if freshness == "stale":
+        assert queued == 1 and dropped == {f"weekly_1:{updated}"}
         assert _moved() == {f"weekly:{series_updated}": cal.at(1)}
         assert "weekly_1" not in _stored()
         return
+    assert queued == 2 and dropped == set()
     assert _moved() == {f"weekly:{series_updated}": cal.at(169), f"weekly_1:{updated}": cal.at(1)}
     assert _stored()["weekly_1"][:2] == [cal.at(30), updated] != saved[:2]
     assert "weekly_169" not in _stored()

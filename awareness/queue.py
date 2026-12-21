@@ -507,10 +507,7 @@ def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurr
             if first:
                 judged.moves[revision.item_id] = first
                 judged.moved_series.add(revision.event_id)
-                gone.update(regular)
-                for event_id in regular:
-                    known.pop(event_id, None)
-                    occurrences.pop(event_id, None)
+                gone.update(regular)  # dropped at the end of the run: a late revision still meets its saved one
         elif revision.item_id and (prior := _prior_start(before, revision)) and revision.start != prior \
                 and not revision.cancelled and (before is None or revision.updated != before[1]):
             judged.moves.setdefault(revision.item_id, prior)

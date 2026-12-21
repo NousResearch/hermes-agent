@@ -42,14 +42,15 @@ def build_kanban_policy(connection, params, config):
                 raise AuthorityRefusal('stale_kanban_claim')
             context = kb.build_worker_context(conn, task.id)
             skills = list(task.skills or ())
-            if kb._retry_status_for_run(conn, task.id, task.current_run_id) == 'review':
+            is_review = kb._retry_status_for_run(conn, task.id, task.current_run_id) == 'review'
+            if is_review:
                 # Same rule as the dispatcher's review lane: the reviewer always loads sdlc-review.
                 skills = list(dict.fromkeys([*skills, 'sdlc-review']))
     except (ValueError, OSError, sqlite3.Error) as exc:
         raise AuthorityRefusal('invalid_kanban_claim') from exc
     cwd = task.workspace_path
     private = {}
-    policy = kanban_launch_policy(task, cwd, config, private)
+    policy = kanban_launch_policy(task, cwd, config, private, is_review=is_review)
     context = dict(params, workspace=cwd, branch=task.branch_name, tenant=task.tenant,
         profile=task.assignee, workspaces_root=str(kb.workspaces_root(board=board).resolve()),
         skills=skills, goal_mode=task.goal_mode, goal_max_turns=task.goal_max_turns,
@@ -62,22 +63,32 @@ def build_kanban_policy(connection, params, config):
                    request_json=json.dumps(request, sort_keys=True), kanban_json=json.dumps(context)), private
 
 
-def kanban_launch_policy(task, cwd, config, private=None):
+def kanban_launch_policy(task, cwd, config, private=None, *, is_review: bool = False):
     """The launch policy a claimed card runs, its model resolved by ``task_model`` (shared with the
     dispatcher's pre-spawn refusal). Refuses ``invalid_params`` (field ``model``) only when nothing
-    can name one, before a receipt or a worker exists."""
+    can name one, before a receipt or a worker exists.
+
+    Card-level ``model_override`` / ``provider_override`` / ``reasoning_effort`` apply to
+    implementation runs only: review runs (``is_review=True``) always use the reviewer profile's
+    own configured model, provider and reasoning effort so independent review stays intact while
+    preserving the card's pin for rework after ``request_changes`` (#149355)."""
     from gateway.session_policy import build_policy
     from hermes_cli.kanban_worker_preflight import missing_model_detail, task_model
     params = {'source': 'cli', 'cwd': cwd}
-    for name, value in (('model', task.model_override), ('provider', task.provider_override), ('reasoning', task.reasoning_effort)):
-        if value:
-            params[name] = value
+    if not is_review:
+        for name, value in (('model', task.model_override), ('provider', task.provider_override), ('reasoning', task.reasoning_effort)):
+            if value:
+                params[name] = value
     policy = build_policy(params, config, private_secrets={} if private is None else private)
     if policy.model is None:
-        model, unresolved = task_model(task, config)
+        model, unresolved = task_model(task, config, is_review=is_review)
         if unresolved:
             from hermes_constants import get_hermes_home
-            raise AuthorityRefusal('invalid_params', field='model', detail=missing_model_detail(task.assignee, get_hermes_home()))
+            raise AuthorityRefusal(
+                'invalid_params',
+                field='model',
+                detail=missing_model_detail(task.assignee, get_hermes_home(), is_review=is_review),
+            )
         policy = replace(policy, model=model)
     return policy
 

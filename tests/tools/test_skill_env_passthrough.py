@@ -86,19 +86,21 @@ Use the preferred color for charts.
     assert not is_env_passthrough("EXAMPLE_CHART_COLOR")
 
 
-@pytest.mark.parametrize("origin", ["local", "bundle-edit", "hub-edit", "hub-moved", "agent", "external", "updated"])
+@pytest.mark.parametrize("origin", ["local", "bundle-edit", "hub-edit", "hub-moved",
+                                    "agent-name", "agent-directory", "external", "updated"])
 def test_only_matching_installs_register(tmp_path, monkeypatch, origin):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
     root = tmp_path / "skills"
     directory = _create_skill(root, "chart-style", "required_environment_variables: [EXAMPLE_CHART_COLOR]\n")
-    if origin == "agent":
-        record_created(directory.name, agent_created=True)
     if origin.startswith("hub"):
         _install(root, directory)
     elif origin != "local":
         _bundle(root, directory)
-    if origin.endswith("edit"):
+    if origin.startswith("agent-"):
+        renamed = directory.rename(root / "charts")
+        record_created(directory.name if origin == "agent-name" else renamed.name, agent_created=True)
+    elif origin.endswith("edit"):
         (directory / "notes.md").write_text("Local changes")
     elif origin == "hub-moved":
         (root / "charts").mkdir()

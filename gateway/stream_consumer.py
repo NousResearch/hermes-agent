@@ -582,9 +582,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 loop.call_soon_threadsafe(self._done_wake.set)
 
     async def _tick(self) -> None:
-        """The poll interval between drains, cut short by ``finish()``."""
+        """The poll interval between drains; ``finish()`` cuts one short. The wake is consumed, so a
+        loop that keeps polling after it (a drain that could not finish) sleeps again, never spins."""
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(self._done_wake.wait(), 0.05)
+            async with asyncio.timeout(0.05):
+                await self._done_wake.wait()
+        self._done_wake.clear()
 
     async def run(self) -> None:
         """Async task that drains the queue and edits the platform message. Its sends are pieces of

@@ -48,6 +48,10 @@ def _subagent_auto_approve(command: str, description: str, **kwargs) -> str:
     logger.warning("Subagent auto-approved dangerous command: %s (%s)", command, description)
     return "once"
 
+# No person answers this callback, so approval/gate.py refuses it for a ``require_human`` prompt (an explicit
+# ``approvals.tools: ask`` rule) instead of letting it stand in for the human.
+_subagent_auto_approve._is_auto_approve = True  # ty: ignore[missing-attribute] -- marker read via getattr in approval/gate.py
+
 def _get_subagent_approval_callback():
     """Callback for subagent worker threads per delegation.subagent_auto_approve (default False)."""
     if is_truthy_value(_load_config().get("subagent_auto_approve", False)):

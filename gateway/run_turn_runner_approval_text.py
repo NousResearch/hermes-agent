@@ -16,21 +16,32 @@ from agent.i18n import t
 
 
 def approval_text_prompt(adapter: Any, chat_id: str, session_key: str, request_id: str | None, command: str,
-                         description: str, prefix: str, audience: str = "", **flags: bool) -> str:
+                         description: str, prefix: str, why: str = "", audience: str = "", **flags: bool) -> str:
     """The plain-text approval prompt for ``adapter``. An adapter that splits long messages gets the
     default layout; one whose send cuts text gets ``_cutting_text_prompt``, and when even that cannot
-    show the whole command the request is marked Deny-only like a card that could not."""
+    show the whole command the request is marked Deny-only like a card that could not. The optional
+    ``why`` line rides as the reason's tail only on a prompt that offers every choice; otherwise it is
+    left out before the command is shortened or a choice dropped."""
+    from gateway.platforms.base_exec_approval import with_why
+    for reason in ((with_why(description, why), description) if why else (description,)):
+        text, deny_only = _text_prompt(adapter, chat_id, command, reason, prefix, audience=audience, **flags)
+        if not deny_only:
+            return text
+    from approval.gate import restrict_gateway_approval_text_to_deny
+    restrict_gateway_approval_text_to_deny(session_key, request_id)  # once, for the prompt actually sent
+    return text
+
+
+def _text_prompt(adapter: Any, chat_id: str, command: str, description: str, prefix: str,
+                 audience: str = "", **flags: bool) -> tuple[str, bool]:
+    """``(prompt, deny_only)`` without registering anything."""
     from gateway.platforms.base_exec_approval import send_cannot_prove_whole
     from gateway.run import _format_exec_approval_fallback
     if getattr(adapter, "splits_long_messages", True):
         text = _format_exec_approval_fallback(command, description, prefix, audience=audience, **flags)
         if not send_cannot_prove_whole(adapter, chat_id, text):  # a capped split drops the instructions too
-            return text
-    text, deny_only = _cutting_text_prompt(adapter, chat_id, command, description, prefix, audience=audience, **flags)
-    if deny_only:
-        from approval.gate import restrict_gateway_approval_text_to_deny
-        restrict_gateway_approval_text_to_deny(session_key, request_id)
-    return text
+            return text, False
+    return _cutting_text_prompt(adapter, chat_id, command, description, prefix, audience=audience, **flags)
 
 
 def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: str, prefix: str, *,

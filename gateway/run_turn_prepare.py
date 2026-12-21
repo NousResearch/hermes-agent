@@ -17,9 +17,12 @@ from agent.stream_diag import turn_trace_await
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
+from gateway.run_topics import telegram_dm_io
+from gateway.turn_setup_io import run_store_setup
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
+from gateway.run_turn_setup_guard import end_if_stopped
 from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
@@ -495,8 +498,8 @@ class GatewayTurnPrepareMixin:
         # Plain lobby recovery here even with ``dm_topic_auto_transfer`` on: the opt-in topic transfer
         # already ran at adapter ingress (``apply_root_dm_topic_transfer`` -> runner hook
         # ``_transfer_telegram_root_dm``), before session keying.
-        recovered = (await asyncio.to_thread(self._recover_telegram_lobby_thread_id, source)
-                     if not expected_session_key else None)
+        recovered = (None if expected_session_key else
+                     await telegram_dm_io(self._recover_telegram_lobby_thread_id, source))
         if recovered is not None:
             logger.info(
                 "telegram topic recovery: chat=%s user=%s %r -> %s",
@@ -528,7 +531,8 @@ class GatewayTurnPrepareMixin:
         else:
             # Internal wakes observe reset policy without counting as user activity, or periodic
             # notifications keep the routing key alive across every daily/idle boundary.
-            session_entry = await self.async_session_store.get_or_create_session(
+            session_entry = await run_store_setup(
+                self, self.async_session_store.get_or_create_session,
                 source, touch_activity=not bool(getattr(event, "internal", False)),
             )
         session_key = session_entry.session_key
@@ -559,7 +563,7 @@ class GatewayTurnPrepareMixin:
                 return
             session_entry = resolved_entry
         self._cache_session_source(session_key, source)
-        if await asyncio.to_thread(self._is_telegram_topic_lane, source):
+        if await telegram_dm_io(self._is_telegram_topic_lane, source):
             session_entry = await self._hmwa_heal_telegram_topic_binding(source, session_entry, session_key)
         from gateway.run_heartbeat_acceptance import resolve_heartbeat_owner
         if not await resolve_heartbeat_owner(self, event, session_entry):
@@ -933,10 +937,15 @@ class GatewayTurnPrepareMixin:
 
         await self._hmwa_acquire_turn_lease(_quick_key, run_generation, session_entry, _session_env_tokens)
 
+        # A stop that arrived before or during the marker write must not leave a crash marker behind.
+        end_if_stopped(self, event, _quick_key, run_generation)
         # A turn becomes durable recovery work only after it owns the per-session lease; marking
         # earlier would falsely recover a message that never began processing.
         # A private-reply turn never runs while a marker it cannot clear would resume it in the channel.
-        _marked = await self._mark_durable_active_turn(event, session_entry.session_key)
+        _marked = await self._mark_durable_active_turn(
+            event, session_entry.session_key, expected_session_id=session_entry.session_id,
+        )
+        end_if_stopped(self, event, _quick_key, run_generation)
         if not _marked and self._reply_is_private(event) and not await self._private_turn_may_start(session_entry.session_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             logger.warning("Not starting a private-reply turn for %s: its session's restart marker stands", session_key)
             self._clear_session_env(_session_env_tokens)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -946,8 +955,10 @@ class GatewayTurnPrepareMixin:
         # An unreadable store is not an empty conversation: stop before the agent invents continuity
         # from []. Restore task-local context here (before the broad cleanup finally).
         try:
-            history = await turn_trace_await("session_load", "session_loaded",
-                                             self.async_session_store.load_transcript(session_entry.session_id))
+            history = await turn_trace_await(
+                "session_load", "session_loaded",
+                run_store_setup(self, self.async_session_store.load_transcript, session_entry.session_id),
+            )
             history = await self._hmwa_run_session_hygiene(
                 event, source, session_entry, session_key, history, _quick_key, run_generation,
             )

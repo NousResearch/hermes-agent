@@ -708,8 +708,8 @@ def _systemctl_reset_and_restart(manage_cmd: list, svc_name: str, *, scope_cmd: 
     return run_unit_job(manage_cmd, scope_cmd, "restart", svc_name, timeout=timeout)
 
 
-def _systemd_unit_owned_by_update(scope_cmd: list, svc_name: str) -> bool:
-    """Gate a unit restart on the unit's home being one this update owns (#93349).
+def _systemd_unit_owned_home(scope_cmd: list, svc_name: str) -> str | None:
+    """The in-scope Hermes home of *svc_name*, or ``None`` (after announcing why it is skipped).
 
     ``hermes-gateway*`` is an account-wide namespace: a second install's ``hermes update`` used
     to drain and restart the account's real ``hermes-gateway.service`` because the unit was
@@ -722,9 +722,14 @@ def _systemd_unit_owned_by_update(scope_cmd: list, svc_name: str) -> bool:
     home = systemd_unit_hermes_home(scope_cmd, svc_name)
     checkout = systemd_unit_foreign_checkout(scope_cmd, svc_name) if home is not None else None
     if home is not None and checkout is None and home_in_update_scope(home):
-        return True
+        return home
     announce_skipped_runtime("systemd unit", svc_name, home, checkout=checkout)
-    return False
+    return None
+
+
+def _systemd_unit_owned_by_update(scope_cmd: list, svc_name: str) -> bool:
+    """Gate a unit restart on the unit's home being one this update owns (#93349)."""
+    return _systemd_unit_owned_home(scope_cmd, svc_name) is not None
 
 
 def _scoped_manual_gateway_pids(pids, *, keep=(), quiet: bool = False) -> list[int]:

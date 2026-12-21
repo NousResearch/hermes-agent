@@ -1373,7 +1373,7 @@ function backgroundUnlessUser(request: HermesApiRequest): HermesApiRequest {
   return { ...request, passive: true }
 }
 
-function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
+function callApiCoalesced<T>(request: HermesApiRequest, { fresh = false }: { fresh?: boolean } = {}): Promise<T> {
   const resolved = backgroundUnlessUser(request)
   const transport = window.hermesDesktop.api
   const method = (resolved.method ?? 'GET').toUpperCase()
@@ -1396,7 +1396,7 @@ function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
   }
 
   const key = `${resolved.connectionId ?? ''}\0${resolved.profile ?? ''}\0${resolved.passive ? '1' : '0'}\0${resolved.priority ?? ''}\0${resolved.path}`
-  const existing = inFlight.get(key)
+  const existing = fresh ? undefined : inFlight.get(key)
 
   if (existing) {
     return existing as Promise<T>
@@ -1486,6 +1486,12 @@ export function ambientOwnerConnectionId(): string | undefined {
  *  unable to beat the ambient tag; helpers then had to bypass this wrapper.) */
 export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
   return callApiCoalesced<T>({ ...connectionScoped(), ...request })
+}
+
+/** `hermesApi` for a read that must reflect a mutation just made: never joins a GET already in
+ *  flight (it may predate the write), while later identical GETs join this one. */
+export function hermesApiFresh<T>(request: HermesApiRequest): Promise<T> {
+  return callApiCoalesced<T>({ ...connectionScoped(), ...request }, { fresh: true })
 }
 
 // ── Capability scope: (connection, profile) routing for the Capabilities

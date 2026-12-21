@@ -1,5 +1,3 @@
-import { useStore } from '@nanostores/react'
-
 import {
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -13,13 +11,10 @@ import { engineKeyRoute, isLiveEngineMode, LIVE_ENGINE_MODES, LIVE_ENGINE_SIGN_I
 import { ENGINE_COPY, engineShortName } from '@/lib/voice-live-copy'
 import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
-import {
-  $voiceLiveStatus,
-  configuredVoiceChatMode,
-  selectedVoiceChatMode,
-  setVoiceChatMode,
-  signInForLiveEngine
-} from '@/store/voice-live'
+import { configuredVoiceChatMode, selectedVoiceChatMode, setVoiceChatMode, signInForLiveEngine } from '@/store/voice-live'
+import { voiceLiveOwnerKeysEditable } from '@/store/voice-live-owners'
+
+import { useVoiceLiveOwner, useVoiceLiveStatus } from './hooks/use-voice-live-status'
 
 function isVoiceChatMode(value: string): value is VoiceChatMode {
   return value === 'auto' || value === 'chained' || isLiveEngineMode(value)
@@ -42,7 +37,10 @@ function isVoiceChatMode(value: string): value is VoiceChatMode {
 export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
   const { t } = useI18n()
   const c = t.composer
-  const status = useStore($voiceLiveStatus)
+  // This composer's agent: a split's other chat must never receive the pick.
+  const owner = useVoiceLiveOwner()
+  const status = useVoiceLiveStatus()
+  const keysEditable = voiceLiveOwnerKeysEditable(owner)
 
   if (status === null) {
     return null
@@ -64,7 +62,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           }
 
           triggerHaptic('open')
-          setVoiceChatMode(value).catch(error => notifyError(error, c.voiceEngineChangeFailed))
+          setVoiceChatMode(value, owner).catch(error => notifyError(error, c.voiceEngineChangeFailed))
         }}
         value={configuredVoiceChatMode(status)}
       >
@@ -89,7 +87,8 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>
-      {missing.map(mode => (
+      {/* The Keys page edits the active route's agent: no shortcut for another agent's key. */}
+      {(keysEditable ? missing : []).map(mode => (
         <DropdownMenuItem
           className={dropdownMenuRow}
           key={mode}
@@ -110,7 +109,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           key={provider}
           onSelect={() => {
             triggerHaptic('open')
-            signInForLiveEngine(provider)
+            signInForLiveEngine(provider, owner)
           }}
         >
           {c.voiceEngineSignIn(account)}
@@ -123,7 +122,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
 /** Short name of the engine the next press starts (Auto resolved), or null until the backend has answered. */
 export function useVoiceEngineName(): null | string {
   const { t } = useI18n()
-  const status = useStore($voiceLiveStatus)
+  const status = useVoiceLiveStatus()
 
   return status === null ? null : engineShortName(t.composer, selectedVoiceChatMode(status))
 }

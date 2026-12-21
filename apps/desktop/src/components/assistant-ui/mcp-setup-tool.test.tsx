@@ -246,6 +246,36 @@ describe('the MCP setup card', () => {
     expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy()
   })
 
+  it('opens the masked fields of an authorize that replaces saved credentials; an OAuth one waits', () => {
+    const authorizeArgs = { action: 'authorize', connectors: [{ mcp: true, name: 'linear' }] }
+
+    const renderAuthorize = () =>
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <SessionViewProvider value={view(SESSION_ID)}>
+            <McpSetupPending {...props()} args={authorizeArgs} argsText={JSON.stringify(authorizeArgs)} />
+          </SessionViewProvider>
+        </I18nProvider>
+      )
+
+    const rotation = {
+      ...LINEAR,
+      action: 'authorize' as const,
+      requiredEnv: [{ default: '', name: 'LINEAR_API_KEY', prompt: 'Enter LINEAR_API_KEY', required: true, secret: true }]
+    }
+
+    setConnectionRequest({ ...REQUEST, targets: [rotation] })
+    renderAuthorize()
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
+    expect(screen.getByText('Set up Linear')).toBeTruthy()
+    expect(screen.getByLabelText('Enter LINEAR_API_KEY')).toBeTruthy()
+
+    cleanup()
+    setConnectionRequest({ ...REQUEST, seq: 1, targets: [{ ...rotation, requiredEnv: [] }] })
+    renderAuthorize()
+    expect(screen.queryByRole('button', { name: 'Authorize' })).toBeNull()
+  })
+
   it('closes the setup dialog on connected without raw tools and keeps it open on discoveryError', () => {
     const target = {
       ...LINEAR,

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -294,11 +295,11 @@ class TestMaybePersistToolResult:
             threshold=30_000,
         )
         cmd = env.execute.call_args_list[1][0][0]
-        target = cmd.split("cat > ", 1)[1].split(" <<", 1)[0]
-
-        from tools.results import STORAGE_DIR
+        # The sandbox command quotes the destination even for a plain Windows temp path.
+        target, = shlex.split(cmd.split("cat > ", 1)[1])
 
         assert f"Full output saved to: {STORAGE_DIR}/outside_whoami_x_" in result
+        assert target == extract_persisted_path(result)
         assert f"{STORAGE_DIR}/../" not in result
         assert target.startswith(f"{STORAGE_DIR}/outside_whoami_x_")
         assert "/../" not in target

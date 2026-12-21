@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 import pytest
 
-from persistence import RetiredSessionError, SessionId
+from persistence import AuthorityRefusal, RetiredSessionError, SessionId
 from persistence.authority.vocabulary import RETRY_HORIZON_S
 from persistence.conversation.sessions import NewSession
 from persistence.housekeeping.maintenance import (
@@ -27,6 +27,7 @@ from persistence.housekeeping.maintenance import (
 )
 from tests.contracts._concurrency import run_concurrently
 from tests.contracts._scopes import MEDIA_ROOT
+from tests.contracts.authority.test_bindings_contract import make_binding
 
 
 _BASE = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC).timestamp()
@@ -458,6 +459,44 @@ def test_suppressed_cron_prune_reclaims_expired_tombstones(backend, scope_a, mon
         store_a.sessions.create(NewSession(SessionId("tomb-user"), "telegram"))
     assert store_a.admissions.retired_replay(**req) is None
     assert store_a.admissions.terminal_ids([admission.admission_id]) == frozenset()
+
+
+def test_suppressed_cron_prune_retires_local_creation_receipt(backend, scope_a, monkeypatch):
+    # CONTRACT: reaping a suppressed cron fire past RETRY_HORIZON_S drops its local creation receipt
+    # (leaving unrelated receipts intact) so a retry refuses not_found while the sweep retirement
+    # marker holds, and succeeds again once a later pass reclaims the expired marker.
+    store_a = backend.open(scope_a)
+    epoch = store_a.runtime.begin_epoch(instance_id="receipt-test")
+    sid = SessionId("local-cron")
+    keep = SessionId("local-cron-keep")
+    binding = make_binding(sid, route="route-local-cron", request_id="cron:fire",
+                           policy={"source": "cron"}, created_source="cron")
+    keep_binding = make_binding(keep, route="route-local-cron-keep", request_id="cron:keep",
+                                policy={"source": "cron"}, created_source="cron")
+    assert store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None).created is True
+    assert store_a.bindings.reserve(epoch=epoch, binding=keep_binding, owner=None).created is True
+    store_a.sessions.end(sid, "cron_suppressed")
+    row = store_a.sessions.get(sid)
+    assert row is not None and row.ended_at is not None
+    ended = row.ended_at
+    # Inside RETRY_HORIZON_S: row and receipt remain.
+    monkeypatch.setattr("time.time", lambda: ended + RETRY_HORIZON_S)
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == ()
+    assert set(store_a.bindings.local_session_ids()) == {sid, keep}
+    # Past RETRY_HORIZON_S: row and receipt are gone; retry refuses not_found while the marker lives.
+    monkeypatch.setattr("time.time", lambda: ended + RETRY_HORIZON_S + 1)
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == (sid,)
+    assert store_a.sessions.get(sid) is None
+    assert store_a.bindings.local_session_ids() == [keep]
+    with pytest.raises(AuthorityRefusal) as exc_info:
+        store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None)
+    assert exc_info.value.reason == "not_found"
+    # Past another RETRY_HORIZON_S: empty pass reclaims the sweep marker; reserve succeeds again.
+    monkeypatch.setattr("time.time", lambda: ended + RETRY_HORIZON_S * 2 + 2)
+    assert store_a.maintenance.prune_suppressed_cron_sessions(media_root=MEDIA_ROOT) == ()
+    assert store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None).created is True
+    assert store_a.sessions.get(sid) is not None
+    assert set(store_a.bindings.local_session_ids()) == {sid, keep}
 
 
 def test_prune_counts_mirror_candidates_and_open_skips(backend, scope_a):

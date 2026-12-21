@@ -35,6 +35,25 @@ from ..housekeeping.state_meta import state_meta_table
 from .sessions_titles_config import ascii_lower
 
 
+def _retire_local_receipts(meta: dict[str, Any], doomed_set: set[str]) -> None:
+    """Drop local creation receipts whose current physical target is in ``doomed_set``, matching SQLite's ``retire_local_receipts``.
+
+    A reset or compression ancestor whose logical session lives on in a surviving child keeps its receipt;
+    malformed receipts decode to ``None`` and stay untouched.
+    """
+    from ..authority.bindings import _policy_target
+    from ..authority.bindings_lineage import RECEIPT_PREFIX
+
+    if not doomed_set:
+        return
+    for key in [
+        k for k, value in meta.items()
+        if isinstance(k, str) and k.startswith(RECEIPT_PREFIX)
+        and isinstance(target := _policy_target(value), str) and target in doomed_set
+    ]:
+        del meta[key]
+
+
 def _retire_media(meta: dict[str, Any], row: Mapping[str, Any], media_root: Optional[str]) -> None:
     """The admission's native media, the hosted documents its prompt names under ``media_root`` and its API media become retired-media candidates, the first write kept. Without a media root no hosted document is named."""
     from ..authority.admissions_rows import MEDIA_PREFIX
@@ -163,6 +182,7 @@ class SessionDeleteMixin:
         for entries in staged_scope.get("routing", {}).values():
             for key in [k for k, entry in entries.items() if str(entry.session_id) in doomed_set]:
                 del entries[key]
+        _retire_local_receipts(meta, doomed_set)
         expiring_set = set(expiring)
         retired = staged_authority["retired"]
         for sid in doomed:

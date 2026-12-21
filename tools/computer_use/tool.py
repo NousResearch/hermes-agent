@@ -719,13 +719,16 @@ def _program_element(e: UIElement) -> dict[str, Any]:
     return row
 
 
+_NOTEBOOK_ROWS = 2000
+
+
 def _remember_capture(backend, cap: CaptureResult) -> None:
     """Keep the same redacted, bounded control descriptions and indices the model saw, never image bytes."""
     book = getattr(backend, "notebook", None)
     target = getattr(backend, "_last_target", None)
     if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
         return
-    book.elements = [_program_element(e) for e in cap.elements[:2000]]
+    book.elements = [_program_element(e) for e in cap.elements[:_NOTEBOOK_ROWS]]
     book.target = dict(target)
 
 
@@ -961,6 +964,11 @@ def _execute_plan(backend, args, target, steps, state, output, fence, session_id
     return _observe(backend, args, target, fence, session_id, report, verify, prior_dialog=prior_dialog)
 
 
+def _unique_wait_label(rows: list[UIElement], label: str) -> bool:
+    # This check sees the complete native rows, before notebook clipping or label shortening.
+    return len(rows) <= _NOTEBOOK_ROWS and sum(row.label == label for row in rows) == 1
+
+
 def _live_ax(backend, target, anchor, fence):
     """Read only this window. No screenshot, renderer or model crosses into JS."""
     book = backend.notebook
@@ -979,15 +987,19 @@ def _live_ax(backend, target, anchor, fence):
         if backend._last_target != target or lookup(windows, target) != anchor:
             backend._clear_active_target()
             raise ValueError("Window changed during control wait")
-    backend._clear_active_target()
-    cap = backend.capture(mode="ax", app=app, **target)
+        # Never resume a labeled wait on a prefix: a duplicate may be just beyond it.
+        # Retain driver pixel grounding for a later coordinate step, not the image in JS.
+        cap = backend.read_ax(**target, include_screenshot=True).capture
+    else:
+        backend._clear_active_target()
+        cap = backend.capture(mode="ax", app=app, **target)
     fence()
-    if backend._last_target != target or not cap.elements:
+    if backend._last_target != target or not cap or not cap.elements:
         backend._clear_active_target()
         raise ValueError("No fresh AX rows on the original window")
-    if label is not None and not any(row.label == label for row in cap.elements):
+    if label is not None and not _unique_wait_label(cap.elements, label):
         backend._clear_active_target()
-        raise ValueError("Exact label missing from fresh controls")
+        raise ValueError("Expected one exact label in a complete set of fresh controls")
     _remember_capture(backend, cap)
     book.windows = windows
     return book.target

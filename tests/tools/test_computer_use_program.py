@@ -113,6 +113,18 @@ def test_notebook_keeps_closures_but_reloads_host_snapshot(notebook):
     assert notebook.evaluate("emit(typeof count)", [], {}, windows=[], target=None) == ([], {}, ["undefined"])
 
 
+def test_wait_never_infers_uniqueness_from_a_notebook_prefix():
+    from tools.computer_use.backend import UIElement
+    from tools.computer_use.tool import _NOTEBOOK_ROWS, _unique_wait_label
+
+    rows = [UIElement(i, "button", "Ready" if i == 0 else "Other") for i in range(_NOTEBOOK_ROWS)]
+    assert _unique_wait_label(rows, "Ready")
+    assert not _unique_wait_label(rows, "Rea")
+    assert not _unique_wait_label(rows + [UIElement(len(rows), "button", "Other")], "Ready")
+    rows[-1].label = "Ready"
+    assert not _unique_wait_label(rows, "Ready")
+
+
 def test_wait_label_belongs_only_to_its_yield(notebook):
     program_text = 'live(function*(){yield refresh("Ready"); emit(tree); yield refresh()})'
     notebook.evaluate(program_text, [], {}, windows=[], target=None)

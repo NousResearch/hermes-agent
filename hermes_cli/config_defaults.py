@@ -529,6 +529,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # with N servers spawns N process trees in the same instant (RAM/CPU spike, 429 fan-out on
         # multi-profile fleets). 0 = unlimited.
         "discovery_concurrency": 4,
+        # Max served profiles whose startup MCP discovery runs in parallel in a multiplex gateway.
+        # Sequentially, one unreachable server costs its full connect_timeout on EVERY profile in
+        # a row (a closed localhost MCP endpoint = ~5 min of boot delay on a 6-profile fleet).
+        # 0 = all profiles at once. Each profile keeps its own task context/scope.
+        "profile_discovery_concurrency": 3,
+        # Cap (seconds) on every per-server connect attempt made by STARTUP discovery. A server
+        # that is down/misconfigured must not hold the boot for its own connect_timeout (60 s
+        # default) on each profile — after the cap it is recorded failed and skipped until the
+        # next explicit retry/reconcile. 0 = no cap (use each server's own connect_timeout).
+        "startup_connect_timeout": 10.0,
     },
     # Tool-output truncation. max_bytes: terminal_tool output cap in chars (head+tail kept; 50_000 ≈
     # 12-15K tokens). max_lines: max `limit` one read_file call may request before clamping.

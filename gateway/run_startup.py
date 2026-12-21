@@ -1412,8 +1412,24 @@ class GatewayStartupMixin:
         self._request_clean_exit(reason)
         self._startup_restore_in_progress = False
 
+    def _prepared_primary_claims(self, pending_connects: list) -> dict[tuple, str]:
+        """Credential/listener claims of prepared-but-not-yet-connected primary adapters (same
+        keys as ``_primary_resource_claims``). Seeded before secondary profiles start in
+        parallel, so a secondary can never claim the primary's bot credential or listener while
+        the primary connect is still in flight; the live claims replace them once published."""
+        active = getattr(self, "_primary_profile_name", None) or "default"
+        claims: dict[tuple, str] = {}
+        for platform, _platform_config, adapter in pending_connects:
+            credential = self._adapter_credential_claim(platform, adapter)
+            listener = self._adapter_listener_claim(platform, adapter)
+            for claim in (credential, listener):
+                if claim is not None:
+                    claims[claim] = active
+        return claims
+
     async def _start_secondary_profiles(
-        self, connected_count: int, _multiplex_skipped_platforms: list
+        self, connected_count: int, _multiplex_skipped_platforms: list,
+        *, reset_lock_takeover: bool = True,
     ) -> tuple[bool, int]:
         """Bring up multiplexed secondary-profile adapters. Returns (aborted, connected_count)."""
         from gateway.run import MultiplexConfigError
@@ -1433,7 +1449,9 @@ class GatewayStartupMixin:
             logger.error("Secondary-profile adapter startup failed: %s", e, exc_info=True)
         finally:
             # Startup authority is one phase: from here on every adapter retry is non-evicting.
-            self._platform_lock_takeover_on_start = False
+            # A parallel-boot caller keeps it set until its primary connects finish too.
+            if reset_lock_takeover:
+                self._platform_lock_takeover_on_start = False
         # A platform skipped on the primary should have been picked up by a secondary owning the token;
         # if none did, the platform is enabled in config.yaml yet silently unserved — surface it loudly so
         # the operator sees a config problem instead of a quiet dead channel (#64674 follow-up).
@@ -1746,19 +1764,46 @@ class GatewayStartupMixin:
             return True
         if await self._abort_startup_if_shutdown_requested():
             return True
-        _raw = await self._start_connect_pending(_pending_connects)
-        if _raw is None:
-            return True
-        connected_count = await self._start_aggregate_connect_results(
-            _raw, startup_retryable_errors, startup_nonretryable_errors
-        )
-        if await self._abort_startup_if_shutdown_requested():
-            return True
-        _aborted, connected_count = await self._start_secondary_profiles(
-            connected_count, _multiplex_skipped_platforms
-        )
-        if _aborted:
-            return True
+        # Multiplex boot: start secondary-profile adapters NOW, concurrently with the primary
+        # connects — a secondary's IMAP/Telegram handshake used to add up after the primary's
+        # instead of overlapping it. Primary claims are seeded from the prepared (not yet
+        # connected) primary adapters so a secondary cannot take the primary's bot or listener
+        # while primary connect is still in flight; live claims replace them once published.
+        _secondary_startup: Optional[asyncio.Task] = None
+        if self._multiplex_on():
+            self._primary_pending_claims = self._prepared_primary_claims(_pending_connects)
+            _secondary_startup = asyncio.create_task(
+                self._start_secondary_profiles(
+                    0, _multiplex_skipped_platforms, reset_lock_takeover=False,
+                ),
+                name="gateway-secondary-profiles-startup",
+            )
+        try:
+            _raw = await self._start_connect_pending(_pending_connects)
+            if _raw is None:
+                return True
+            connected_count = await self._start_aggregate_connect_results(
+                _raw, startup_retryable_errors, startup_nonretryable_errors
+            )
+            if await self._abort_startup_if_shutdown_requested():
+                return True
+            if _secondary_startup is not None:
+                _aborted, _secondary_count = await _secondary_startup
+                connected_count += _secondary_count
+                if _aborted:
+                    return True
+            else:
+                _aborted, connected_count = await self._start_secondary_profiles(
+                    connected_count, _multiplex_skipped_platforms
+                )
+                if _aborted:
+                    return True
+        finally:
+            self._primary_pending_claims = None
+            self._platform_lock_takeover_on_start = False
+            if _secondary_startup is not None and not _secondary_startup.done():
+                _secondary_startup.cancel()
+                await asyncio.gather(_secondary_startup, return_exceptions=True)
         if self._start_handle_no_connections(
             connected_count, enabled_platform_count, startup_retryable_errors, startup_nonretryable_errors
         ):

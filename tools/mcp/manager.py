@@ -308,7 +308,7 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
         _store.connect_errors.pop(key, None)
     logger.info("MCP server '%s': lazy start on first use", server_name)
     _loop._ensure_mcp_loop()
-    connect_timeout = config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT)
+    connect_timeout = _models.connect_timeout_for(config)
     try:
         _loop._run_on_mcp_loop(lambda: _discover_and_register_server(server_name, config),
                                timeout=float(connect_timeout) + 30.0)
@@ -359,7 +359,7 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
     claim_token = _models._connect_server_claim.set(claimed.append)
     try:
         server = await asyncio.wait_for(_connect_server(name, config),
-                                        timeout=config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT))
+                                        timeout=_models.connect_timeout_for(config))
     except BaseException:
         server = claimed[0] if claimed else None
         task = server._task if server is not None else None
@@ -1083,7 +1083,7 @@ def probe_mcp_server_tools() -> dict[str, list[tuple]]:
 
     async def _probe_all():
         coros = [asyncio.wait_for(_connect_server(name, cfg),
-                                  timeout=cfg.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT))
+                                  timeout=_models.connect_timeout_for(cfg))
                  for name, cfg in enabled.items()]
         outcomes = await asyncio.gather(*coros, return_exceptions=True)
         for name, outcome in zip(enabled, outcomes):

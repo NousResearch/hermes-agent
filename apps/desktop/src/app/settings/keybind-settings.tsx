@@ -155,33 +155,33 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
 
         <SettingsPageSearchField onChange={setQuery} placeholder={k.search} value={query} />
 
-        {!redesign &&
-          includeScreenshot &&
-          (!isSearching || searchState.screenshotMatches) && <ScreenshotSettings />}
+        {searchState.classicScreenshotMatches && <ScreenshotSettings />}
 
         {(!isSearching || searchState.shortcutMatches) && (
           <ShortcutBindings
             collapsed={collapsed}
-            count={actionList.length}
-            description={redesign ? pages.keybinds.allDesc : undefined}
             isSearching={isSearching}
             onToggle={toggleCategory}
-            title={redesign ? pages.keybinds.all : k.title}
             visible={searchState.visible}
           />
         )}
 
         {isSearching && !searchState.pageHasMatches && <SettingsPageSearchEmpty query={query} />}
 
-        {/* The desktop gestures Figma does not draw (HUD, screenshot) fold under Advanced so the page
-            is one destination; classic keeps them as their own subpages. A live query opens the card
-            when either gesture matches and clears that forced state once the query is empty. */}
+        {/* Screen capture is an everyday shortcut control; the HUD modifier stays folded as the
+            desktop gesture Figma does not draw. A live query shows the control that matched and
+            clears that forced state once the query is empty. */}
+        {searchState.redesignScreenshot && (
+          <SettingsGroup title={t.settings.subpages.screenCapture}>
+            <SettingsCard>
+              <ScreenshotSettings />
+            </SettingsCard>
+          </SettingsGroup>
+        )}
         <GestureAdvanced
-          description={`${t.settings.subpages.hudGesture} · ${t.settings.subpages.screenCapture}`}
-          hudMatches={searchState.hudMatches}
+          description={t.settings.subpages.hudGesture}
           isSearching={isSearching}
-          screenshotMatches={searchState.screenshotMatches}
-          visible={searchState.showAdvanced}
+          visible={searchState.showHud}
         />
         {/* Figma 856:4318 puts the reset under the bindings, as a quiet footer link. */}
         {redesign && (
@@ -200,8 +200,6 @@ interface ShortcutMatch {
   actions: readonly KeybindActionMeta[]
   primary: readonly KeybindActionMeta[]
   readonly: readonly KeybindReadonly[]
-  /** True when a row inside the folded All shortcuts list matches. */
-  nested: boolean
 }
 
 function matchShortcuts(
@@ -216,12 +214,12 @@ function matchShortcuts(
     action =>
       action.id !== KEYBIND_PANEL_ACTION && matches(labels[action.id] ?? action.label ?? action.id, action.id)
   )
-  const primary = primaryActions.filter(action =>
+  const primary = primaryActions.filter((action) =>
     matches(labels[action.id] ?? action.label ?? action.id, action.id)
   )
   const readonly = KEYBIND_READONLY.filter(shortcut => matches(labels[shortcut.id] ?? shortcut.id, shortcut.id))
 
-  return { actions, nested: actions.length > 0 || readonly.length > 0, primary, readonly }
+  return { actions, primary, readonly }
 }
 
 /** The desktop gestures live in the redesign's folded Advanced card, not in
@@ -273,39 +271,38 @@ function useShortcutSearch({
     [locale, redesign, t]
   )
   const gesture = gestureSearchMatches(gestureTargets, needle, isSearching)
-  // Both gestures need the desktop bridge; a browser tab has neither, so no empty Advanced.
-  const showAdvanced = redesign && Boolean(window.hermesDesktop?.hudModifier || window.hermesDesktop?.screenshot)
-  const advancedMatches = showAdvanced && (!isSearching || gesture.hud || gesture.screenshot)
-  const shortcutMatches = matched.primary.length > 0 || matched.nested
+  // Both gestures need the desktop bridge; a browser tab has neither, so no empty controls.
+  const showScreenshot = redesign && Boolean(window.hermesDesktop?.screenshot)
+  const classicScreenshot = !redesign && includeScreenshot && Boolean(window.hermesDesktop?.screenshot)
+  const showHud = redesign && Boolean(window.hermesDesktop?.hudModifier)
+  const redesignScreenshot = showScreenshot && (!isSearching || gesture.screenshot)
+  const classicScreenshotMatches = classicScreenshot && (!isSearching || gesture.screenshot)
+  const shortcutMatches = matched.primary.length > 0 || matched.actions.length > 0 || matched.readonly.length > 0
   const pageHasMatches =
-    shortcutMatches || advancedMatches || (includeScreenshot && (!isSearching || gesture.screenshot))
+    shortcutMatches || redesignScreenshot || classicScreenshotMatches || (showHud && (!isSearching || gesture.hud))
 
   return {
-    hudMatches: gesture.hud,
+    classicScreenshotMatches,
     pageHasMatches,
-    screenshotMatches: gesture.screenshot,
+    redesignScreenshot,
     shortcutMatches,
-    showAdvanced,
-    visible: isSearching ? matched : { actions: actionList, nested: false, primary: primaryActions, readonly: KEYBIND_READONLY }
+    showHud: showHud && (!isSearching || gesture.hud),
+    visible: isSearching
+      ? matched
+      : { actions: actionList, primary: primaryActions, readonly: KEYBIND_READONLY }
   }
 }
 
 function ShortcutBindings({
   collapsed,
-  count,
-  description,
   isSearching,
   onToggle,
-  title,
   visible
 }: {
   collapsed: ReadonlySet<string>
-  count: number
-  description?: string
   isSearching: boolean
   onToggle: (category: string) => void
-  title: string
-  visible: Pick<ShortcutMatch, 'actions' | 'nested' | 'primary' | 'readonly'>
+  visible: Pick<ShortcutMatch, 'actions' | 'primary' | 'readonly'>
 }) {
   const { t } = useI18n()
   const pages = useSettingsPagesCopy()
@@ -320,13 +317,9 @@ function ShortcutBindings({
           ))}
         </SettingsCard>
       )}
-      <SettingsDisclosure
-        count={count}
-        description={description}
-        open={isSearching && visible.nested ? true : undefined}
-        title={title}
-      >
-        <div className="px-2 py-1.5">
+      {(visible.actions.length > 0 || visible.readonly.length > 0) && (
+        <SettingsCard>
+          <div className="px-2 py-1.5">
           {KEYBIND_CATEGORIES.map(category => {
             const actions = visible.actions.filter(
               action => action.category === category && action.id !== KEYBIND_PANEL_ACTION
@@ -350,24 +343,21 @@ function ShortcutBindings({
                 {sectionOpen && readonly.map(shortcut => <ReadonlyRow key={shortcut.id} shortcut={shortcut} />)}
               </section>
             )
-          })}
-        </div>
-      </SettingsDisclosure>
+            })}
+          </div>
+        </SettingsCard>
+      )}
     </SettingsGroup>
   )
 }
 
 function GestureAdvanced({
   description,
-  hudMatches,
   isSearching,
-  screenshotMatches,
   visible
 }: {
   description: string
-  hudMatches: boolean
   isSearching: boolean
-  screenshotMatches: boolean
   visible: boolean
 }) {
   const { t } = useI18n()
@@ -379,12 +369,11 @@ function GestureAdvanced({
   return (
     <SettingsDisclosure
       description={description}
-      open={isSearching && (hudMatches || screenshotMatches) ? true : undefined}
+      open={isSearching ? true : undefined}
       title={t.settings.sections.advanced}
     >
       <SettingsCard>
-        {(!isSearching || hudMatches) && <HudModifierSettings />}
-        {(!isSearching || screenshotMatches) && <ScreenshotSettings />}
+        <HudModifierSettings />
       </SettingsCard>
     </SettingsDisclosure>
   )

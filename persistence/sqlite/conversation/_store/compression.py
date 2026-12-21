@@ -9,10 +9,14 @@ import time
 from typing import Any, Optional
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
+from persistence.sqlite.conversation._store.compaction_display import carried_text
 from persistence.sqlite.conversation._store.core import _session_row_dict
-from persistence.sqlite.conversation._store.messages import _carry_parent_timestamps, _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
+from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, _stamp_compaction_summary_timestamps
+from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
+from persistence.sqlite.conversation._store.messages import _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.sql_common import (
-    _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _DELEGATE_CHILD_SQL, _ENDED_ROW_SQL, _sql_session_last_active,
+    _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
+    _SUBAGENT_CHILD_CLAUSE, _sql_session_last_active,
 )
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 
@@ -25,15 +29,6 @@ _COOLDOWN_ROW_SQL = (
 )
 
 
-# A worker run's own segment, however an older row records it: ``created_source`` is unset on a row from
-# before schema history 29 (nothing backfills it), and the peer stamp may have relabelled ``source``. A row a chat
-# adopted is the chat's conversation: its continuation carries ``_chat_adopted``, its new workers do not.
-_WORKER_PARENT_SQL = ("((COALESCE(parent.created_source, '') = 'subagent' OR COALESCE(parent.source, '') = 'subagent'"
-    f" OR COALESCE({_sql_json_extract('parent.model_config', '$._delegate_from')}, '') <> '')"
-    f" AND {_sql_json_extract('parent.model_config', '$._chat_adopted')} IS NULL)")
-# A chat's continuation is never a row its subagent created; a worker's own segments continue each other
-# (compression copies ``created_source`` from the parent, so a subagent parent's continuation is one too).
-_SUBAGENT_CHILD_CLAUSE = f"AND NOT (NOT {_WORKER_PARENT_SQL} AND {_DELEGATE_CHILD_SQL.format(a='child')})"
 _CHAIN_STEP_SQL = f"""
                     SELECT child.id
                     FROM sessions parent
@@ -255,25 +250,12 @@ def reopen_orphaned_compression_session(holder: StoreHolder, session_id: str) ->
     """Reopen a compression parent only when no continuation was published (older
     builds could leave a closed parent after an interrupted handoff). Conservative:
     an active lease or any canonical child means another path owns the lineage."""
-    from persistence.sqlite.conversation._store.sessions import _NON_CONTINUATION_CHILD_FILTER_SQL
     if not session_id:
         return False
     def _do(conn):
         if not _ended_by_compression(conn.execute(_ENDED_ROW_SQL, (session_id,)).fetchone()):
             return False
-        # Any non-branch/non-delegate/non-reset/non-tool child is a continuation, ended or not.
-        child = conn.execute(
-            """
-                SELECT 1
-                FROM sessions
-                WHERE parent_session_id = ?
-                """
-            + _NON_CONTINUATION_CHILD_FILTER_SQL.format(alias="")
-            + """
-                LIMIT 1
-                """,
-            (session_id,) * 4,
-        ).fetchone()
+        child = conn.execute(_PUBLISHED_CONTINUATION_SQL, (session_id,)).fetchone()
         if child is not None:
             return False
         # refresh_compression_lock() lets an owner revive its own expired row, so reclaim
@@ -446,16 +428,22 @@ def _publish_compression_child_on_conn(
     # `now`, breaking their _display_dedupe_key identity with the parent's durable originals
     # and duplicating them in the lineage display read (#59661).
     _carry_parent_timestamps(holder, conn, parent_session_id, messages)
-    total_messages, total_tool_calls = _insert_message_rows(holder, conn, child_session_id, messages)
+    # Clone the parent's concurrent tail into the child after the handoff;
+    # originals stay in the closed parent for lineage recovery.
+    tail_ids: list[int] = []
+    tail_tool_calls = 0
     if watermark is not None:
-        # Clone the parent's concurrent tail into the child after the handoff;
-        # originals stay in the closed parent for lineage recovery.
         bounded = watermark_ceiling is not None
         tail_ids, tail_tool_calls = _tail_rows_after_watermark(holder,
             conn, "SELECT id, tool_calls FROM messages "
             "WHERE session_id = ? AND active = 1 AND id > ?"
             f"{' AND id <= ?' if bounded else ''} ORDER BY id",
             [parent_session_id, int(watermark), *([int(watermark_ceiling)] if bounded else [])])
+    # The child's summary sorts with the tail it precedes, cloned tail included, not at rotation time (#156992).
+    _stamp_compaction_summary_timestamps(messages, cloned_after_ts=_min_timestamp(conn, tail_ids))
+    total_messages, total_tool_calls = _insert_message_rows(
+        holder, conn, child_session_id, messages, originals=carried_text(conn, parent_session_id, messages))
+    if watermark is not None:
         if tail_ids:
             _clone_message_rows(holder, conn, tail_ids, session_id=child_session_id)
             total_messages += len(tail_ids)

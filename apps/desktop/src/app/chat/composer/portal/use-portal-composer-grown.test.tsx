@@ -23,12 +23,13 @@ function makeEditor(text: string, scrollHeight: number) {
   return editor
 }
 
-function mount(editor: HTMLDivElement, attachments = 0) {
+function mount(editor: HTMLDivElement, attachments = 0, forced = false) {
   const ref = { current: editor }
 
-  return renderHook(({ count }: { count: number }) => usePortalComposerGrown(ref, count), {
-    initialProps: { count: attachments }
-  })
+  return renderHook(
+    ({ count, forced }: { count: number; forced: boolean }) => usePortalComposerGrown(ref, count, forced),
+    { initialProps: { count: attachments, forced } }
+  )
 }
 
 function typeInto(editor: HTMLElement, text: string, scrollHeight: number) {
@@ -177,11 +178,37 @@ describe('usePortalComposerGrown', () => {
 
     expect(result.current).toBe(false)
 
-    rerender({ count: 1 })
+    rerender({ count: 1, forced: false })
     expect(result.current).toBe(true)
 
-    rerender({ count: 0 })
+    rerender({ count: 0, forced: false })
     expect(result.current).toBe(false)
+  })
+
+  it('stops measuring while a plugin control forces the card, and measures again once it clears', () => {
+    const editor = makeEditor('', LINE)
+    const { rerender, result } = mount(editor, 0, true)
+
+    // A contribution takes the two-row card on its own; the hook itself still reports no measurement.
+    expect(result.current).toBe(false)
+
+    // While forced the editor is not observed: a draft that would wrap leaves no trace.
+    act(() => typeInto(editor, 'x'.repeat(40), LINE * 2))
+    expect(result.current).toBe(false)
+
+    // Releasing the force re-attaches the observers and measures that same draft immediately.
+    rerender({ count: 0, forced: false })
+    expect(result.current).toBe(true)
+
+    // Forcing again tears measurement down: clearing the draft while forced cannot collapse it.
+    rerender({ count: 0, forced: true })
+    expect(result.current).toBe(false)
+    act(() => typeInto(editor, '', LINE))
+    expect(result.current).toBe(false)
+
+    // And an attachment still takes the card the moment measurement resumes.
+    rerender({ count: 1, forced: false })
+    expect(result.current).toBe(true)
   })
 
   it('does not expand an empty or single-line draft at 90% text size where min-height exceeds 1.85 line-heights', () => {

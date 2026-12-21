@@ -1,6 +1,6 @@
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
-import { onThreadPageScrollRequest, threadScrollStateFromMetrics } from '@/store/thread-scroll'
+import { onThreadPageScrollRequest, threadScrollEndTolerance } from '@/store/thread-scroll'
 
 import {
   BOTTOM_EDGE_PX,
@@ -9,6 +9,7 @@ import {
   shouldAutoShowNewer,
   TOP_EDGE_PX
 } from './transcript-window'
+import { markReaderInput } from './use-thread-resize-pin'
 
 /** How far a swipe from the bottom edge must drag before it counts as intent. */
 const SWIPE_INTENT_PX = 24
@@ -223,12 +224,18 @@ export function useTranscriptEdgePaging({
 
         // A no-op PageDown at the live bottom must not escape sticky follow: the
         // browser will clamp the write and emit no scroll event to re-lock it.
-        if (direction > 0 && !isHistorical && threadScrollStateFromMetrics(el).kind === 'bottom') {
+        if (direction > 0 && !isHistorical && remaining <= threadScrollEndTolerance()) {
+          if (!atLiveBottom) {
+            requestToLatest()
+          }
+
           return
         }
 
         cancelRestoreRef.current?.()
         stopScroll()
+        // The reader paged: the scroll this writes is theirs, not layout.
+        markReaderInput(el, direction < 0 ? 'up' : 'down')
 
         // At the clamped top there will be no native scroll event to trigger
         // the existing automatic "Show earlier" path. Treat PageUp there like
@@ -279,6 +286,7 @@ export function useTranscriptEdgePaging({
       loadSettledRef,
       newerAvailable,
       olderAvailable,
+      requestToLatest,
       restoreFromBottomRef,
       scrollRef,
       sessionKey,
@@ -339,11 +347,21 @@ export function useTranscriptEdgePaging({
     }
 
     const tryShowNewer = (wheelDeltaY?: number) => {
-      if (!isHistorical || el.hasAttribute('data-timeline-jumping')) {
+      if (el.hasAttribute('data-timeline-jumping')) {
         return
       }
 
       const remaining = el.scrollHeight - el.scrollTop - el.clientHeight
+
+      // A collapse can clamp a reader to the end. A deliberate downward
+      // gesture there emits no scroll event, but should resume follow.
+      if (!isHistorical) {
+        if (!atLiveBottom && wheelDeltaY && wheelDeltaY > 0 && remaining <= threadScrollEndTolerance()) {
+          requestToLatest()
+        }
+
+        return
+      }
 
       if (
         shouldAutoShowNewer({
@@ -448,6 +466,7 @@ export function useTranscriptEdgePaging({
     loadSettledRef,
     newerAvailable,
     olderAvailable,
+    requestToLatest,
     restoreFromBottomRef,
     scrollRef,
     showEarlier,

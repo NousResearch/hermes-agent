@@ -739,6 +739,43 @@ test.skipIf(process.platform === 'win32')('a group-writable home mints through t
   }
 })
 
+// The runtime ticket client mints every Windows ticket and a group-writable POSIX home's. Its refusal
+// of a profile the owner does not serve (parked, standalone) is that profile's answer, as on the
+// socket path: the redial keeps the shared primary, and its served profiles keep minting.
+test('a Python-minted refusal of an unserved profile is named and keeps the shared primary', async () => {
+  const fs = await import('node:fs/promises')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { configurePythonGatewayTicketClient, isStaleLocalGatewayError, mintLocalGatewayTicket, redialLocalGateway } = await import('./local-gateway')
+  const [primary, parked] = await Promise.all(['desktop-primary-', 'desktop-parked-'].map(async prefix => fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)))))
+  const endpointFor = (profile_id: string) => ({ profile_id, instance_id: 'owner', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' })
+  let forgets = 0
+
+  configurePythonGatewayTicketClient(async ep => {
+    if (ep.profile_id === parked) {throw Object.assign(new Error('Gateway ticket bootstrap failed'), { reason: 'ticket_binding_rejected' })}
+
+    return 'python-grant'
+  })
+
+  const dial = (home: string) => redialLocalGateway({
+    ensure: async () => endpointFor(primary),
+    forget: () => { forgets += 1 },
+    use: () => mintLocalGatewayTicket(endpointFor(home))
+  })
+
+  try {
+    // POSIX: group write routes the mint through the runtime client; Windows always mints there.
+    await Promise.all([primary, parked].map(dir => fs.chmod(dir, 0o775)))
+    const refused = await dial(parked).catch(error => error)
+    expect([refused.message, isStaleLocalGatewayError(refused), forgets]).toEqual([`The gateway does not serve profile '${path.basename(parked)}' (${parked})`, false, 0])
+    expect(await dial(primary)).toBe('python-grant')
+    expect(forgets).toBe(0)
+  } finally {
+    configurePythonGatewayTicketClient(undefined as never)
+    await Promise.all([primary, parked].map(dir => fs.rm(dir, { recursive: true, force: true })))
+  }
+})
+
 test('a session write that names its owner only in the body gets a grant for that profile', () => {
   const url = 'http://127.0.0.1:1/api/sessions/s1'
   expect(nativeGrantRoute(url, { hidden: true, profile: 'p2' })).toBe('p2')

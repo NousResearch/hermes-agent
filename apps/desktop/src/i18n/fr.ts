@@ -28,6 +28,7 @@ import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
+import { frReportExport } from './fr_report_export'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
@@ -501,13 +502,20 @@ export const frOverrides = {
       codeSkewRestartRequired:
         "Ce backend exécute encore l'ancien code après une mise à jour. Redémarrez-le pour charger le nouveau code.",
       rpcOutOfSync: "L'application et le backend ne sont pas sur la même version. Mettez-les tous les deux à jour.",
-      restartHermesFailed: 'Impossible de redémarrer Hermes'
+      restartHermesFailed: 'Impossible de redémarrer Hermes',
+      gatewayNoReply: 'Hermes met trop de temps à répondre. Il est peut-être occupé ; réessayez dans un instant.',
+      gatewayDisconnected: "La connexion à Hermes a été perdue. Elle se rétablit d'elle-même ; réessayez dans un instant.",
+      gatewayConnectionChanged: "Hermes s'est reconnecté pendant l'opération. Réessayez.",
+      gatewayNotConnected: "Hermes n'est pas encore connecté. Réessayez dans un instant.",
+      gatewayUnreachable: "Hermes est injoignable. Vérifiez qu'il est lancé, puis réessayez.",
+      gatewayRestarting: 'Hermes redémarre. Réessayez dans un instant.'
     },
     actions: {
       restartHermes: 'Redémarrer Hermes',
       openKeys: 'Ouvrir les clés',
       openGateways: 'Ouvrir les gateways',
-      openMaintenance: 'Ouvrir Maintenance'
+      openMaintenance: 'Ouvrir Maintenance',
+      undoArchive: 'Annuler'
     },
     voice: {
       configureSpeechToText: 'Configurez la reconnaissance vocale pour utiliser le mode vocal.',
@@ -679,6 +687,7 @@ export const frOverrides = {
       'session.focusSearch': 'Rechercher des sessions',
       'session.togglePin': 'Épingler / désépingler la session actuelle',
       'session.archive': 'Archiver la session actuelle',
+      'session.undoArchive': "Annuler l'archivage",
       'workspace.newWorktree': 'Nouveau worktree',
       'workspace.openFolder': 'Ouvrir le dossier comme projet',
       'composer.focus': 'Mettre le focus sur le compositeur',
@@ -689,7 +698,7 @@ export const frOverrides = {
       'composer.reasoningDown': 'Réduire le niveau de raisonnement',
       'view.toggleSidebar': 'Basculer la barre latérale des sessions',
       'view.cycleSidebarGrouping': 'Changer le regroupement des sessions',
-      'view.toggleRightSidebar': "Basculer l'explorateur de fichiers",
+      'view.toggleRightSidebar': "Basculer la barre latérale droite",
       'view.toggleReview': 'Basculer le panneau de révision',
       'view.toggleStatusbar': 'Basculer la barre de statut',
       'view.toggleTabStrip': 'Basculer les onglets',
@@ -1038,7 +1047,7 @@ export const frOverrides = {
         lockedDesc:
           "Détecté. L'agent vous demandera de le déverrouiller lorsqu'il en a besoin, ou déverrouillez maintenant.",
         unlockedDesc:
-          "Déverrouillé pour cette session. Se verrouille automatiquement après 30 minutes d'inactivité ou lorsque Hermes se ferme.",
+          'Reste déverrouillé jusqu’à ce que vous sélectionniez Verrouiller ou que Hermes s’arrête. Les tâches planifiées et les discussions conservent ainsi leur accès. Les sessions interactives de 1Password peuvent expirer plus tôt.',
         statusLocked: 'Verrouillé',
         statusNotDetected: 'Non détecté',
         statusOff: 'Désactivé',
@@ -1169,6 +1178,11 @@ export const frOverrides = {
       },
       backdropTitle: 'Arrière-plan de la conversation',
       backdropDesc: "L'image de statue discrète derrière la conversation.",
+      edgeHoverRevealTitle: 'Afficher les barres latérales masquées au survol du bord',
+      edgeHoverRevealDesc: "Survoler le bord de la fenêtre fait glisser la barre latérale ou le panneau de fichiers masqué. Désactivé, ils restent fermés jusqu'au bouton ou au raccourci.",
+      composerAutopredictTitle: 'Suggestions du champ de saisie',
+      composerAutopredictDesc:
+        "Affiche pendant la saisie des complétions en texte fantôme issues de prompts précédents et des suggestions de prochain message.",
       userBubbleTitle: 'Bulle des messages',
       userBubbleDesc: 'Transparence de vos messages : fond opaque à 0 ; seul le contour reste visible à 100.',
       textDirectionTitle: 'Sens du texte',
@@ -2030,6 +2044,7 @@ export const frOverrides = {
         "Hermes n'est pas installé sur l'hôte distant. Installez-le là-bas (curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh) ou définissez le chemin Hermes.",
       sshErrPlatform:
         'Plateforme distante non prise en charge. Le mode SSH de Hermes Desktop supporte les hôtes distants Linux, macOS et Windows.',
+      sshRetryPaused: (seconds: number) => `Nouvelle tentative suspendue pendant ${seconds} s.`,
       sshErrTimeout: "Expiration de la connexion SSH. L'hôte peut être inaccessible ou en veille.",
       sshErrUpdateRequired: "Mettez à jour Hermes sur l'hôte distant avant de vous connecter avec Desktop SSH.",
       sshErrInteractiveAuth:
@@ -2489,6 +2504,30 @@ export const frOverrides = {
       clearDirFailed: 'Impossible de vider le répertoire par défaut'
     },
     backup: {
+      sourceChanged: 'L’adresse source a changé ou n’a pas pu être vérifiée. Recommencez pour confirmer la source avant le transfert.',
+      allowAccessTitle: 'Autoriser l’accès à vos machines Hermes Cloud',
+      allowAccessHelp: 'Vous êtes connecté à Nous Portal. Autorisez une fois ce Hermes à ouvrir vos machines Hermes Cloud, et elles apparaîtront ici.',
+      allowAccess: 'Autoriser l’accès à vos machines Hermes Cloud',
+      machinesNotListed: 'Impossible de lister vos machines cloud pour le moment.',
+      newAgentTitle: 'Nouvelle machine cloud',
+      pitchTitle: 'Pourquoi passer à Hermes Cloud ?',
+      pitchPoints: [
+        'Toujours actif : vos agents continuent de travailler, de répondre et d’exécuter leurs routines quand cet ordinateur est en veille ou éteint.',
+        'Fluide dans l’app mobile : discutez avec les mêmes agents, historique compris, depuis votre téléphone.',
+        'Les mêmes agents partout : bureau, web et mobile parlent tous au même endroit.',
+        'Votre ordinateur reste tel quel : cela copie vos agents, sans les lui retirer.'
+      ],
+      agentsTitle: 'Agents à copier',
+      collision: (cloud, name) => `${cloud} a déjà un agent nommé ${name}. Choisissez un nouveau nom pour celui-ci.`,
+      invalidName: 'Utilisez des minuscules, des chiffres, - et _ (pas « default »).',
+      duplicateName: 'Un autre agent d’ici reçoit déjà ce nom.',
+      renameLabel: agent => `Nouveau nom pour ${agent}`,
+      copyAgents: (count, cloud) => `Copier ${count} ${count === 1 ? 'agent' : 'agents'} vers ${cloud}`,
+      doneAgents: (count, cloud) =>
+        `${count} ${count === 1 ? 'agent est' : 'agents sont'} désormais sur ${cloud}, à côté de ceux qui y étaient.`,
+      signInsAgain: (providers, cloud) =>
+        `Reconnectez-vous sur ${cloud} à ${providers} : les connexions ne quittent jamais cet ordinateur.`,
+      notAdded: (name, error) => `Non ajouté : ${name}. ${error}`,
       unavailableHere:
         'Indisponible pour cet agent : ses réglages sont stockés dans une configuration distante plutôt que dans un fichier de réglages sur sa machine, et la sauvegarde comme le transfert copient ce fichier.'
     },
@@ -2907,7 +2946,7 @@ export const frOverrides = {
     agentsCount: count => `${count} ${count === 1 ? 'agent' : 'agents'}`,
     activeCount: count => `${count} actifs`,
     failedCount: count => `${count} échoués`,
-    toolsCount: count => `${count} outils`,
+    toolsCount: count => `${count} outil${count > 1 ? 's' : ''}`,
     filesCount: count => `${count} fichiers`,
     updatedAgo: age => `mis à jour il y a ${age}`,
     ageNow: 'maintenant',
@@ -4089,6 +4128,7 @@ export const frOverrides = {
     placeholderStarting: 'Démarrage de Hermes…',
     placeholderReconnecting: 'Reconnexion à Hermes…',
     placeholderFollowUp: 'Envoyer un suivi',
+    useSuggestion: 'Utiliser la suggestion',
     browseAllSessions: 'Parcourir toutes les sessions…',
     newSessionPlaceholders: [
       'Sur quoi travaillons-nous ?',
@@ -4295,6 +4335,15 @@ export const frOverrides = {
     queueResume: 'Reprendre',
     queueResumeTip: "Mis en pause par Arrêter — reprendre l'envoi des tours en file d'attente",
     queueLostNote: 'Tour perdu pendant le redémarrage',
+    workerChecking: 'Vérification de l’exécution précédente',
+    workerPaused: 'Discussion en pause. L’exécution précédente est peut-être encore en cours.',
+    workerStillPaused: 'Toujours en pause. L’exécution précédente est peut-être encore en cours.',
+    workerCheckAgain: 'Vérifier à nouveau',
+    workerInspect: 'Voir la progression',
+    workerLeavePaused: 'Laisser en pause',
+    workerCheckFailed: 'Échec de la vérification. Cette discussion reste en pause.',
+    workerNoProgress: 'Aucune progression enregistrée pour le moment.',
+    workerReadFailed: 'Impossible de lire la progression enregistrée.',
     restoreImageDraft: "Restaurer le brouillon d'image",
     queueCancelFailed: "Impossible de retirer le tour en file d'attente",
     queueLostDiscard: 'Ignorer',
@@ -4376,6 +4425,9 @@ export const frOverrides = {
       goalDoneTurns: turns => `${turns} tour${turns === 1 ? '' : 's'}`,
       goalTurn: turn => `Tour ${turn}`,
       goalActions: "Actions de l'objectif",
+      copyGoal: 'Copier l’objectif',
+      editGoal: 'Modifier l’objectif',
+      stopGoal: 'Arrêter l’objectif',
       viewDetails: 'Voir les détails',
       addCriterion: 'Ajouter un critère',
       addCriterionDialogTitle: 'Ajouter un critère',
@@ -4936,6 +4988,7 @@ export const frOverrides = {
       xhigh: 'Très élevé',
       max: 'Max',
       ultra: 'Ultra',
+      persistent: 'Persistant',
       sendsOnRoute: (level: string) => `envoie ${level} sur cette route`,
       updateFailed: "Échec de la mise à jour de l'option du modèle",
       fastFailed: 'Échec de la mise à jour du mode rapide',
@@ -4963,6 +5016,7 @@ export const frOverrides = {
       machineStatus: (machine, status) => `État de ${machine} : ${status}`,
 
       address: 'Adresse',
+      cloudMachine: 'Machine Hermes Cloud',
       deviceActions: device => `Détails et actions de l’appareil : ${device}`,
       expandAgentsFor: device => `Développer les agents de ${device}`,
       collapseAgentsFor: device => `Réduire les agents de ${device}`,
@@ -5072,6 +5126,16 @@ export const frOverrides = {
         toggle: 'Ressources système'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `L’usage n’a pas pu être actualisé (prochain essai ${when})`,
+          freshChat: 'Tous les chats de ce forfait le partagent. Un nouveau chat libère du contexte, pas du quota.',
+          lastRead: ago => `Dernière lecture ${ago}, pas en direct.`,
+          resetsIn: when => `réinitialisé dans ${when}`,
+          throttled: when => `Les lectures d’usage sont limitées (prochain essai ${when})`,
+          title: 'Quota du forfait',
+          unavailable: 'Utilisation indisponible pour le moment',
+          used: percent => `${percent} utilisé`
+        },
         categories: {
           conversation: 'Conversation',
           mcp: 'MCP',
@@ -5189,9 +5253,9 @@ export const frOverrides = {
     binaryTitle: 'Cela ressemble à un fichier binaire',
     binaryBody: label => `L'aperçu de ${label} peut afficher du texte illisible.`,
     largeTitle: 'Ce fichier est volumineux',
-    largeBody: (label, size) => `${label} fait ${size}. Hermes n'affichera que les 512 Ko premiers.`,
+    largeBody: (label, size) => `${label} fait ${size}. Les fichiers volumineux peuvent mettre un instant à charger.`,
     previewAnyway: 'Aperçu quand même',
-    truncated: 'Affichage des 512 Ko premiers.',
+    truncated: 'Aperçu tronqué à la limite de taille.',
     noInlineTitle: 'Aucun aperçu en ligne',
     noInlineBody: mimeType => `${mimeType || 'Ce type de fichier'} peut tout de même être joint en tant que contexte.`,
     edit: 'Modifier',
@@ -5224,7 +5288,8 @@ export const frOverrides = {
       sentTitle: 'Envoyé à la conversation',
       sentMessage: count => `Ajout au compositeur : ${count} message${count === 1 ? '' : 's'} de console`
     },
-    web: frPreviewWeb
+    web: frPreviewWeb,
+    reportExport: frReportExport
   },
   interfaceMode: {
     title: 'Mode d’interface',
@@ -5255,6 +5320,7 @@ export const frOverrides = {
     zoneMenuLabel: title => `Options de zone pour ${title}`,
     lastTabKeptTitle: 'Le dernier onglet reste affiché',
     resizePanes: 'Redimensionner les panneaux',
+    closePane: 'Fermer le panneau et conserver les onglets',
     lastTabKeptBody:
       "Cette zone doit conserver au moins un onglet visible. Affichez d'abord un autre onglet ou repliez toute la barre latérale.",
     toggleStripTab: title => `Afficher ou masquer l'onglet ${title}`,
@@ -5359,6 +5425,11 @@ export const frOverrides = {
       moreActions: "Plus d'actions",
       branchNewChat: 'Créer une branche dans une nouvelle conversation',
       react: 'Réagir',
+      reply: 'Répondre',
+      replyingTo: author => `En réponse à ${author}`,
+      replyTargetUser: 'Vous',
+      replyTargetAgent: 'Hermes',
+      cancelReply: 'Annuler la réponse',
       dismissError: "Ignorer l'erreur",
       responseContinuing: 'Reprise en cours…',
       responseStopped: 'Réponse interrompue',
@@ -5535,6 +5606,10 @@ export const frOverrides = {
       errorRetryAtResetShort: time => `Réessayer à ${time}`,
       errorRateLimitResetBody: (provider, time) =>
         `Vous avez atteint la limite de requêtes de ${provider}. Elle se réinitialise à ${time}.`,
+      errorRateLimitQuotaTitle: provider => `Limite d'utilisation de ${provider} atteinte`,
+      errorRateLimitQuotaResetBody: provider =>
+        `Votre limite d'utilisation de ${provider} a été réinitialisée. Réessayez pour l'envoyer à nouveau.`,
+      errorResolvedNote: title => `${title} · Résolu, une réponse suivante est arrivée.`,
       errorGenericProvider: "Le service d'IA",
       errorToastTitle: "Hermes n'a pas pu terminer la réponse",
       errorRetry: 'Réessayer',
@@ -5906,8 +5981,8 @@ export const frOverrides = {
     promptFailed: "Échec de l'invite",
     providerCredentialRequired: "Ajoutez un identifiant de fournisseur avant d'envoyer votre premier message.",
     emptySlashCommand: 'commande slash vide',
-    steerAttachmentsIgnoredBody:
-      'Le pilotage ne peut pas transporter de pièces jointes ; utilisez /queue ou envoyez-le après le tour.',
+    slashCommandIgnoredTitle: 'Pièces jointes non envoyées',
+    slashCommandIgnoredBody: 'Cette commande n’a pas envoyé vos pièces jointes. Elles restent dans le brouillon.',
     desktopCommands: 'Commandes Desktop',
     skillCommandsAvailable: count => `${count} commandes de skill disponibles.`,
     warningLine: message => `avertissement : ${message}`,
@@ -5923,8 +5998,10 @@ export const frOverrides = {
     newChatsProfile: name => `Les nouvelles conversations utiliseront le profil ${name}.`,
     setProfileFailed: 'Échec de la définition du profil',
     sttDisabled: 'La reconnaissance vocale est désactivée dans les paramètres.',
+    sttCheckFailed: 'Impossible de vérifier si la reconnaissance vocale est activée pour cet agent. Réessayez.',
     stopFailed: "Échec de l'arrêt",
     stopRetry: 'Réessayer',
+    stopHoldNotStored: "Arrêté, mais la pause de la file n'a pas pu être enregistrée : un redémarrage de Hermes exécuterait les messages en attente.",
     regenerateFailed: 'Échec de la régénération',
     editFailed: 'Échec de la modification',
     editTurnUnavailable:
@@ -5935,6 +6012,9 @@ export const frOverrides = {
       "Aucun backend connecté ne revendique encore cette ancienne conversation ; elle est donc ouverte comme transcription en lecture seule. Son historique est intact, mais l'envoi reste désactivé jusqu'à ce qu'un backend la prenne en charge.",
     readOnlyTranscriptSendBlocked:
       "Cette conversation est ouverte comme transcription en lecture seule — l'envoi est désactivé.",
+    machineUnreachable: machine => (machine ? `${machine} est injoignable` : 'Machine injoignable'),
+    chatUpdatesPaused: 'Actualisation et envoi en pause',
+    sessionReconnectFailed: 'Impossible de reconnecter cette session',
     resumeStrandedTitle: 'Impossible de charger cette session',
     resumeStrandedBody:
       "La connexion à cette session a échoué et les nouvelles tentatives automatiques ont été abandonnées. Vérifiez que la Gateway est en cours d'exécution, puis réessayez.",

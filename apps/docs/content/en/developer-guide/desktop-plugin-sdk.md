@@ -603,7 +603,11 @@ banner strip above the input and `bottom` a row below the input grid, both
 inside the composer chrome; `underside` is the floating strip BELOW the whole
 composer with no chrome of its own — the seat for a suggestion pill or a status
 hint that should sit outside the input frame (the next-prompt plugin renders its
-"next prompt" pill there).
+"next prompt" pill there). A control registered in `leading` or `actions` puts
+the card in its two-row layout while it is mounted — the input keeps a row of its
+own, `+` and the tool lane take the next one — so a plugin's icon never squeezes
+the input or truncates the model name; the single-row pill comes back when the
+last such control unregisters.
 
 ### Composer context menu — rows on a right-click in the input [#composer-context-menu]
 
@@ -1335,8 +1339,9 @@ follows the content live, and a theme prelude hands
 the document the app's resolved tokens (`--foreground`, `--muted-foreground`,
 `--accent`, `--border`, `--card`), the app font, and a transparent
 background — so widget-shaped HTML reads as native while a full page keeps
-its own design. Non-HTML targets and remote machines fall back to the
-classic preview card. Tell the agent about your directive in a skill (that's
+its own design. Non-HTML targets and files outside the session's working
+directory fall back to the classic preview card, which
+opens the file only when the user clicks it. Tell the agent about your directive in a skill (that's
 how it learns to emit it).
 
 Previewed widgets can also **talk back**. Inside the frame,

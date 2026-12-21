@@ -255,7 +255,12 @@ def render_sources(
         lines.append(f"[{s['id']}] {s['url']}{suffix}")
         if style == "evidence":
             for q in s.get("quotes", []):
-                lines.append(f'    > "{q.get("text", "")}"')
+                # Keep the boundary independent of both the count and quoted
+                # punctuation. The markers are invisible in rendered Markdown.
+                excerpt = str(q.get("text", "")).splitlines() or [""]
+                framed = "\n    <!--hermes-evidence-line-->".join(excerpt)
+                lines.append(f'    <!--hermes-evidence:{len(excerpt)}--> > "{framed}"')
+                lines.append("    <!--/hermes-evidence-->")
     return "\n".join(lines)
 
 

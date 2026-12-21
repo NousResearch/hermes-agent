@@ -436,7 +436,20 @@ async def _resolve_gateway_status(profile_dir: Optional[Path], health_url) -> di
         "gateway_shared_with": [str(p) for p in shared_with] if isinstance(shared_with, list) else None}
 
 
-def _auth_gate_status() -> dict[str, Any]:
+def _auth_registrations() -> dict[str, Any]:
+    """One read of the dashboard-auth registry as ``{registry key: provider}``, in registration
+    order. Both status projections (``auth_providers`` and ``auth_provider_issuers``) come from this
+    single snapshot, keyed by the name ``get_provider`` dispatches on, never by re-reading
+    ``provider.name``: a provider whose name later reports another provider's must not appear twice
+    in one field and under its own key in the other."""
+    try:
+        from hermes_cli.dashboard_auth.registry import list_provider_entries
+        return {entry.name: entry.provider for entry in list_provider_entries()}
+    except Exception:  # health: allow BLE001 -- early startup: the registry is not importable yet
+        return {}
+
+
+def _auth_gate_status(registrations: dict[str, Any]) -> dict[str, Any]:
     """Dashboard auth gate readout: gate engaged, registered providers, and the RFC 8252
     native-app capability advertisement ``auth_flows`` the desktop reads to pick the
     system-browser + loopback + PKCE flow over the embedded-webview cookie flow. "cookie" is
@@ -450,11 +463,9 @@ def _auth_gate_status() -> dict[str, Any]:
     auth_flows: list[str] = []
     peer_access = 0
     try:
-        from hermes_cli.dashboard_auth import (
-            list_interactive_providers as _list_interactive_providers,
-            list_providers as _list_providers)
+        from hermes_cli.dashboard_auth import list_interactive_providers as _list_interactive_providers
         from hermes_cli.dashboard_auth.peer_pass import peer_access_contract
-        auth_providers = [p.name for p in _list_providers()]
+        auth_providers = list(registrations)
         peer_access = peer_access_contract()
         if auth_required:
             auth_flows.append("cookie")
@@ -465,6 +476,37 @@ def _auth_gate_status() -> dict[str, Any]:
         pass
     return {"auth_required": auth_required, "auth_providers": auth_providers,
             "auth_flows": auth_flows, "peer_access": peer_access}
+
+
+def _provider_issuer_id(key: str, provider) -> Optional[str]:
+    """``provider.issuer_id`` read once; a plugin property that raises reports None rather than
+    failing the public status probe."""
+    try:
+        issuer_id = provider.issuer_id
+    except Exception:  # health: allow BLE001 -- a plugin property must not fail the public probe
+        _log.debug("issuer_id of dashboard auth provider %r failed", key, exc_info=True)
+        return None
+    return issuer_id if isinstance(issuer_id, str) and issuer_id else None
+
+
+def _loopback_gate_snapshot(request: Optional[Request], registrations: dict[str, Any]) -> dict[str, Any]:
+    """What a supervisor on this machine needs to confirm the gate it relies on: the address this
+    listener bound (``bound_host``) and each registered provider's public ``issuer_id`` (the Nous
+    provider's effective client id). Only for a direct local connection
+    (``is_direct_loopback_request``): a tunnel's callers arrive with the public Host or with
+    forwarding headers. A local proxy that rewrites Host and strips those headers still passes,
+    which is acceptable only because both values are public. Empty for any other caller.
+
+    Issuers are keyed like ``auth_providers``, from the same ``_auth_registrations`` snapshot: a
+    provider whose name later reports another provider's must not overwrite that provider's issuer."""
+    from hermes_cli.web_server_boundary import is_direct_loopback_request
+
+    if request is None or not is_direct_loopback_request(request):
+        return {}
+    bound_host = getattr(request.app.state, "bound_host", None)
+    return {"bound_host": bound_host if isinstance(bound_host, str) and bound_host else None,
+            "auth_provider_issuers": {key: _provider_issuer_id(key, provider)
+                                      for key, provider in registrations.items()}}
 
 
 def _nous_session_validity() -> str:
@@ -594,7 +636,7 @@ def _fts_rebuild_status() -> Optional[dict[str, Any]]:
 #: the profile list there without a session (#60585).
 _WEBAPP_SIGNED_OUT_STATUS_KEYS = frozenset({
     "version", "release_date", "gateway_running", "gateway_state", "overall", "components",
-    "auth_required", "auth_providers", "auth_flows"})
+    "auth_required", "auth_providers", "auth_flows", "bound_host", "auth_provider_issuers"})
 
 
 async def _status_caller_verified(request: Request) -> bool:
@@ -665,12 +707,18 @@ async def get_status(profile: Optional[str] = None,
         # Off-loop: on a cold Windows install the first import of hermes_cli.gateway blocks
         # 15-30s (.pyc compilation + Defender), exceeding the desktop handshake's 15s timeout.
         restart_drain_timeout = await run_in_threadpool(_resolve_restart_drain_timeout)
-        auth = _auth_gate_status()
+        auth_registrations = _auth_registrations()
+        auth = _auth_gate_status(auth_registrations)
 
         status = {
             "version": local["version"], "release_date": __release_date__,
             # `hermes import --keep-host` and /api/ops/transfer/*: a client checks it before a transfer.
             "import_keep_host": 1,
+            # One import at a time, action ids with request keys, per-import status and undo
+            # ordering (web_routers/import_ops.py).
+            "import_operations": 1,
+            # /api/ops/transfer/profiles: a computer's agents added beside this machine's own.
+            "profile_import": 1,
             "config_version": local["config_version"], "latest_config_version": local["latest_config_version"],
             "can_update_hermes": local["can_update_hermes"],
             "gateway_running": gateway_running, "gateway_state": gateway_state,
@@ -689,7 +737,8 @@ async def get_status(profile: Optional[str] = None,
             "gateway_drainable": derive_gateway_drainable(
                 gateway_running=gateway_running, gateway_state=gateway_state),
             "restart_drain_timeout": restart_drain_timeout, "active_sessions": active_sessions,
-            **auth, "nous_session_valid": local["nous_session_valid"]}
+            **auth, "nous_session_valid": local["nous_session_valid"],
+            **_loopback_gate_snapshot(request, auth_registrations)}
 
         # Stable per-install identity (first call may touch disk). Omitted (not null) when
         # unpersistable so older-client behavior and the no-identity fallback stay identical.

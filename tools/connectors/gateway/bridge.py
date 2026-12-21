@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import logging
 from dataclasses import dataclass, field, replace as dataclass_replace
 from typing import Any, Callable, Optional, Sequence
@@ -34,7 +35,6 @@ __all__ = [
 
 @dataclass(frozen=True)
 class ConnectorLeg:
-
     payload: dict[str, Any] = field(default_factory=dict)
     failure: Optional[str] = None
 
@@ -43,13 +43,13 @@ _TOKEN_REJECTED_CODES = frozenset({"UNAUTHORIZED", "INVALID_TOKEN", "TOKEN_EXPIR
 
 
 def _leg_failure(exc: Exception) -> Optional[str]:
-    if isinstance(exc, GatewayAuthError) and exc.code == NOT_SET_UP:
+    if not isinstance(exc, GatewayAuthError):
+        return UNREACHABLE
+    if exc.code == NOT_SET_UP:
         return NOT_SET_UP
-    if isinstance(exc, GatewayAuthError):
-        if exc.status == 401 or str(exc.code).upper() in _TOKEN_REJECTED_CODES:
-            return SIGN_IN_EXPIRED
-        return None
-    return UNREACHABLE
+    if exc.status == 401 or str(exc.code).upper() in _TOKEN_REJECTED_CODES:
+        return SIGN_IN_EXPIRED
+    return None
 
 
 def _default_client_factory(call: Optional[CallRef] = None):
@@ -94,30 +94,15 @@ def connector_describe(
         if not available:
             return ConnectorLeg()
         # Resolve each name independently: candidates can overlap across composed names.
-        wanted: dict[str, tuple[str, ...]] = {}
-        request_slugs: list[str] = []
-        for name in names:
-            parsed = parse_connector_name(name)
-            if parsed is None or parsed.raw in wanted:
-                continue
-            candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
-            wanted[parsed.raw] = candidates
-            for slug in candidates:
-                if slug not in request_slugs:
-                    request_slugs.append(slug)
+        wanted = {parsed.raw: vendor_slug_candidates(parsed.connector, parsed.tool)
+                  for parsed in map(parse_connector_name, names) if parsed is not None}
         if not wanted:
             return ConnectorLeg()
         client = client_factory() if client_factory else _default_client_factory(call)
-        response = client.schemas(request_slugs) or {}
-        raw_schemas = response.get("schemas")
-        schemas: dict[str, Any] = raw_schemas if isinstance(raw_schemas, dict) else {}
+        schemas = client.schemas(list(dict.fromkeys(slug for slugs in wanted.values() for slug in slugs)))["schemas"]
         tools: dict[str, Any] = {}
         for composed, candidates in wanted.items():
-            schema = next(
-                (schemas[slug] for slug in candidates
-                 if isinstance(schemas.get(slug), dict)),
-                None,
-            )
+            schema = next((schemas[slug] for slug in candidates if slug in schemas), None)
             if schema is None:
                 continue
             tools[composed] = {
@@ -155,75 +140,24 @@ def run_remote(
         )
 
     # Try the conventional prefix first; only confirmed misses get a literal retry.
-    wire_planned = [
-        dataclass_replace(
-            plan,
-            tool=vendor_slug_candidates(plan.connector, plan.tool)[0],
-        )
-        for plan in planned
-    ]
-    try:
-        client = client_factory() if client_factory else _default_client_factory(
-            CallRef(turn_id=turn_id, tool_call_id=dispatch_id))
-        entries = splice_remote_results(planned, execute_with_files(client, wire_planned, task_id))
-    except ToolGatewayError as exc:
-        logger.warning(
-            "Connector execute for dispatch %s failed (%s): %s",
-            dispatch_id,
-            exc.code,
-            exc,
-        )
-        return fill_remote_failure(
-            planned, f"The connector gateway request failed: {exc}"
-        )
-    except Exception as exc:
-        logger.warning(
-            "Connector execute for dispatch %s failed unexpectedly: %s",
-            dispatch_id,
-            exc,
-        )
-        return fill_remote_failure(
-            planned, "The connector gateway request failed unexpectedly."
-        )
-
-    fallback_slots: list[int] = []
-    fallback_planned = []
-    for slot, (plan, entry) in enumerate(zip(planned, entries)):
-        primary, literal = vendor_slug_candidates(plan.connector, plan.tool)
-        error = entry.get("error") if isinstance(entry, dict) else None
-        if (
-            primary != literal
-            and isinstance(error, dict)
-            and error.get("code") == "TOOL_NOT_FOUND"
-        ):
-            fallback_slots.append(slot)
-            fallback_planned.append(dataclass_replace(plan, tool=literal))
-    if not fallback_planned:
-        return entries
-
-    # Retry confirmed misses once without disturbing successful sibling slots.
-    try:
-        fallback_entries = splice_remote_results(
-            fallback_planned, execute_with_files(client, fallback_planned, task_id))
-    except ToolGatewayError as exc:
-        logger.warning(
-            "Connector execute fallback for dispatch %s failed (%s): %s",
-            dispatch_id,
-            exc.code,
-            exc,
-        )
-        fallback_entries = fill_remote_failure(
-            fallback_planned, f"The connector gateway request failed: {exc}"
-        )
-    except Exception as exc:
-        logger.warning(
-            "Connector execute fallback for dispatch %s failed unexpectedly: %s",
-            dispatch_id,
-            exc,
-        )
-        fallback_entries = fill_remote_failure(
-            fallback_planned, "The connector gateway request failed unexpectedly."
-        )
-    for slot, fallback_entry in zip(fallback_slots, fallback_entries):
-        entries[slot] = fallback_entry
+    sent = [dataclass_replace(plan, tool=vendor_slug_candidates(plan.connector, plan.tool)[0]) for plan in planned]
+    connect = functools.cache(client_factory or functools.partial(
+        _default_client_factory, CallRef(turn_id=turn_id, tool_call_id=dispatch_id)))
+    entries = _execute(connect, sent, task_id, dispatch_id)
+    misses = [slot for slot, entry in enumerate(entries) if entry.get("error", {}).get("code") == "TOOL_NOT_FOUND"]
+    if misses:
+        for slot, entry in zip(misses, _execute(connect, [planned[slot] for slot in misses], task_id, dispatch_id)):
+            entries[slot] = entry
     return entries
+
+
+def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str],
+             dispatch_id: Optional[str]) -> list[dict[str, Any]]:
+    try:
+        return splice_remote_results(planned, execute_with_files(connect(), planned, task_id))
+    except ToolGatewayError as exc:
+        logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
+        return fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
+    except Exception:
+        logger.exception("Connector execute for dispatch %s failed unexpectedly", dispatch_id)
+        return fill_remote_failure(planned, "The connector gateway request failed unexpectedly.")

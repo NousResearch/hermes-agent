@@ -71,7 +71,9 @@ export function QuickEntryWindowPicker({
       .then(result => {
         if (live) {
           setChoices(result.ok ? result.windows : [])
-          setError(result.ok ? null : (LIST_FAILURE_COPY.get(result.reason) ?? 'windowListFailed'))
+          if (!result.ok) {
+            setError(LIST_FAILURE_COPY.get(result.reason) ?? 'windowListFailed')
+          }
         }
       })
       .catch(() => live && setError('windowListFailed'))
@@ -88,32 +90,33 @@ export function QuickEntryWindowPicker({
 
     setBusy(true)
 
+    let result
     try {
-      const result = await window.hermesDesktop?.quickEntry?.captureWindow(choice.id)
-
-      if (result?.ok) {
-        if (cancelled.current || !searchRef.current) {
-          void window.hermesDesktop?.quickEntry?.releaseWindow(result.attachmentId)
-
-          return
-        }
-
-        onPicked({ id: result.attachmentId, label: result.label, preview: result.preview })
-
-        return
-      }
-
-      if (result?.reason === 'expired') {
-        setChoices(null)
-        refresh(value => value + 1)
-      }
-
-      setError(CAPTURE_FAILURE_COPY[result?.reason ?? 'unavailable'])
+      result = await window.hermesDesktop?.quickEntry?.captureWindow(choice.id)
     } catch {
-      setError('windowCaptureFailed')
+      // IPC can reject after main has already consumed the list.
     } finally {
       setBusy(false)
     }
+
+    if (cancelled.current || !searchRef.current) {
+      if (result?.ok) {
+        void window.hermesDesktop?.quickEntry?.releaseWindow(result.attachmentId)
+      }
+
+      return
+    }
+
+    if (result?.ok) {
+      onPicked({ id: result.attachmentId, label: result.label, preview: result.preview })
+
+      return
+    }
+
+    // Main retires sibling IDs before validation. Keep the notice across a successful reload.
+    setError(CAPTURE_FAILURE_COPY[result?.reason ?? 'unavailable'])
+    setChoices(null)
+    refresh(value => value + 1)
   }
 
   return (

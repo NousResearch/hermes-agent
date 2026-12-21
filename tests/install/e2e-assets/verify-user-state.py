@@ -37,17 +37,16 @@ Two things are deliberately NOT failed on:
   window or not, so it is advisory.
 * Rotated ``backups/config/config.yaml.good.<YYYYMMDD-HHMMSS>`` snapshots under
   a profile: ``hermes_cli.config_backups.backup_config`` keeps only the newest
-  ``DEFAULT_KEEP`` copies per reason, so legitimate config saves and migrations
-  during an upgrade prune older ``.good.*`` copies. Such a deletion is tolerated
-  only when the same directory retains at least ``DEFAULT_KEEP`` strictly newer
-  non-empty regular ``.good.*`` copies (and no older one) AND either one of them
-  was newly added or the snapshot itself already held ``DEFAULT_KEEP`` newer
-  copies. The second case is a snapshot that walked a live process's
-  ``backup_config`` between publishing its copy and pruning the oldest: the
-  snapshot holds keep+1 copies and the owed prune lands after it, so nothing is
-  added. Losing all backups, pruning below the cap, deleting a copy that was
-  among the newest ``DEFAULT_KEEP`` at snapshot time with nothing new written,
-  modifying a backup, or deleting any other file under ``backups/`` still fails.
+  ``DEFAULT_KEEP`` copies per reason (plus one older large copy it spares after a
+  shrink clobber), so legitimate config saves and migrations during an upgrade
+  prune older ``.good.*`` copies. The verifier replays ``_prune_backups`` over the
+  snapshot's non-empty regular copies. It first accounts for any prune still
+  pending when the snapshot was taken, then replays one prune per copy added
+  since the snapshot, oldest first. A
+  directory's deletions are tolerated only when those prunes drop every one of
+  them. Losing all backups, pruning below the cap, deleting a kept or the spared
+  copy, modifying a backup, or deleting any other file under ``backups/`` still
+  fails.
 
 Ownership: the ``plugins/**`` trees belong to verify-plugin-preservation.py —
 that contract (nothing deleted or modified, additions tolerated) is already
@@ -346,12 +345,16 @@ def config_backup_keep(source: Path | None = None) -> int | None:
     Unreadable or unparseable source returns ``None``, keeping every deleted
     config backup fatal.
     """
+    return _config_backups_constant("DEFAULT_KEEP", source)
+
+
+def _config_backups_constant(name: str, source: Path | None = None) -> int | None:
     path = CONFIG_BACKUPS_SOURCE if source is None else source
     try:
         tree = ast.parse(path.read_text(encoding="utf-8-sig"))
     except (OSError, SyntaxError, UnicodeError):
         return None
-    keep: int | None = None
+    value: int | None = None
     for node in tree.body:
         if isinstance(node, ast.Assign):
             targets = node.targets
@@ -359,9 +362,24 @@ def config_backup_keep(source: Path | None = None) -> int | None:
             targets = [node.target]
         else:
             continue
-        if any(isinstance(t, ast.Name) and t.id == "DEFAULT_KEEP" for t in targets):
-            keep = _const_positive_int(node.value)
-    return keep
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            value = _const_positive_int(node.value)
+    return value
+
+
+def _spared_good_backup(copies: list[tuple[str, str]], entries: dict[str, dict], cap: int,
+                        large_min: int) -> str | None:
+    """The copy ``_prune_backups`` keeps past the cap in *copies*: the largest stale one at least
+    twice the largest kept copy (and ``_LARGE_BACKUP_MIN_BYTES``), so a shrink clobber never
+    rotates the last full-size config out."""
+    ranked = sorted(copies, key=lambda copy: copy[1], reverse=True)
+    kept, stale = ranked[:cap], ranked[cap:]
+    if not kept or not stale:
+        return None
+    size = {rel: entries[rel].get("size", 0) for rel, _ in ranked}
+    threshold = max(large_min, 2 * max(size[rel] for rel, _ in kept))
+    qualifying = [(size[rel], rel) for rel, _ in stale if size[rel] >= threshold]
+    return max(qualifying)[1] if qualifying else None
 
 
 def _good_config_backup(rel: str) -> tuple[str, str] | None:
@@ -394,32 +412,45 @@ def _rotated_config_backups(
     *,
     keep: int | None = None,
 ) -> set[str]:
+    """Deleted ``.good.*`` copies the product's own prunes account for.
+
+    Per backups dir, replays ``_prune_backups`` over the snapshot's copies: once for the prune
+    a snapshot taken between ``backup_config``'s publish and its prune still owes (a no-op on a
+    pruned dir), then once per copy added since, oldest first. A dir's deletions are tolerated
+    only when those prunes drop every one of them, so the spared large copy stays judged and an
+    older spared copy may outlive a rotation. Unknown cap or floor tolerates nothing. A copy
+    written and rotated out between the two snapshots is invisible to the replay; when it was
+    the one that displaced the spared copy, the verify fails closed.
+    """
     cap = config_backup_keep() if keep is None else keep
-    if cap is None or cap < 1:
+    large_min = _config_backups_constant("_LARGE_BACKUP_MIN_BYTES")
+    if cap is None or cap < 1 or large_min is None:
         return set()
-    added_set = set(added)
-    before_by_dir = _good_backups_by_dir(before)
-    after_by_dir = _good_backups_by_dir(after)
+    added_by_dir = _good_backups_by_dir({rel: after[rel] for rel in added if rel in after})
+    sizes = {**after, **before}
+    deleted_set = set(deleted)
     rotated: set[str] = set()
-    for rel in deleted:
-        if before.get(rel, {}).get("kind") != "file":
-            continue
-        parsed = _good_config_backup(rel)
-        if parsed is None:
-            continue
-        backup_dir, stamp = parsed
-        surviving = after_by_dir.get(backup_dir, ())
-        if len(surviving) < cap:
-            continue
-        if not all(after_stamp > stamp for _, after_stamp in surviving):
-            continue
-        # Proof the prune was the product's: a newer copy was written in the window, OR the
-        # snapshot already held ``cap`` newer copies, so this one was past the cap and owed.
-        # The latter is the snapshot walking between backup_config's publish and its prune.
-        newer_at_snapshot = sum(1 for _, s in before_by_dir.get(backup_dir, ()) if s > stamp)
-        if newer_at_snapshot >= cap or any(after_rel in added_set for after_rel, _ in surviving):
-            rotated.add(rel)
+    for backup_dir, copies in _good_backups_by_dir(before).items():
+        state, owed = list(copies), set()
+        for new_copy in [None, *sorted(added_by_dir.get(backup_dir, []), key=lambda c: c[1])]:
+            if new_copy is not None:
+                state.append(new_copy)
+            dropped = _pruned_good_backups(state, sizes, cap, large_min)
+            owed |= dropped
+            state = [copy for copy in state if copy[0] not in dropped]
+        gone = {rel for rel, _ in copies if rel in deleted_set}
+        if gone <= owed:
+            rotated |= gone
     return rotated
+
+
+def _pruned_good_backups(copies: list[tuple[str, str]], entries: dict[str, dict], cap: int,
+                         large_min: int) -> set[str]:
+    """What one ``_prune_backups`` pass over *copies* deletes: everything past the newest *cap*
+    but the spared copy."""
+    spared = _spared_good_backup(copies, entries, cap, large_min)
+    ranked = sorted(copies, key=lambda copy: copy[1], reverse=True)
+    return {rel for rel, _ in ranked[cap:] if rel != spared}
 
 
 def _good_backups_by_dir(entries: dict[str, dict]) -> dict[str, list[tuple[str, str]]]:

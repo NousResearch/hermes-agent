@@ -54,7 +54,7 @@ class _LiveAgent:
 
 def _expire_cooldowns(monkeypatch, real=None, windows=1):
     real = real or time.time
-    monkeypatch.setattr(cp.time, "time", lambda: real() + windows * (EXHAUSTED_TTL_429_SECONDS + 120))
+    monkeypatch.setattr("agent.credential_pool.pool.time.time", lambda: real() + windows * (EXHAUSTED_TTL_429_SECONDS + 120))
 
 
 def test_live_session_reverts_to_quota_benched_credential_once_cooldown_lifts(monkeypatch):
@@ -91,7 +91,7 @@ def test_live_session_reverts_to_quota_benched_credential_once_cooldown_lifts(mo
         _entry("pref0000", "subscription-oauth", priority=0, auth_type="oauth", token="sk-ant-oat01-PREF"),
         _entry("fall0000", "paid-api-key", priority=1, auth_type="api_key", token="sk-ant-api03-FALL"),
     ])
-    monkeypatch.setattr(cp.time, "time", real_time)
+    monkeypatch.setattr("agent.credential_pool.pool.time.time", real_time)
     pool2.mark_exhausted_and_rotate(  # the OTHER session benches the preferred entry
         status_code=429, credential_id="pref0000", failure_reason="rate_limit", error_context={"message": "Error"},
     )

@@ -393,16 +393,15 @@ def resolve_httpx_verify(
        platform context when the certifi bundle this process resolved at
        import no longer exists (a replaced install environment)
 
-    ``base_url`` only labels the insecure-mode warning.
+    ``base_url`` is accepted for compatibility but may contain credentials, so it is never logged.
     """
     install_truststore()
 
     if _coerce_insecure(ssl_verify):
         logger.warning(
-            "TLS certificate verification DISABLED (ssl_verify: false) for %s — "
+            "TLS certificate verification DISABLED (ssl_verify: false) for a custom provider endpoint — "
             "this is intended for local development only and is unsafe on any "
-            "network you do not fully control.",
-            base_url or "a custom provider endpoint",
+            "network you do not fully control."
         )
         return False
 

@@ -6,7 +6,7 @@ description: "Set a standing goal and let Hermes keep working across turns until
 
 # Persistent Goals (`/goal`)
 
-`/goal` gives Hermes a standing objective that survives across turns. After every turn a lightweight judge model checks whether the goal is satisfied by the assistant's last response. If not, Hermes automatically feeds a continuation prompt back into the same session and keeps working — until the goal is achieved, you pause or clear it, or the turn budget runs out.
+`/goal` gives Hermes a standing objective that survives across turns. After a turn, a lightweight judge model checks whether the goal is satisfied by the latest response together with progress recorded on earlier turns. If not, Hermes automatically feeds a continuation prompt back into the same session and keeps working — until the goal is achieved, you pause or clear it, or the turn budget runs out.
 
 It's our take on the **Ralph loop**, directly inspired by [Codex CLI 0.128.0's `/goal`](https://github.com/openai/codex) by Eric Traut (OpenAI). The core idea — keep a goal alive across turns and don't stop until it's achieved — is theirs. The implementation here is independent and adapted to Hermes' architecture.
 
@@ -49,7 +49,7 @@ What you'll see:
 
 1. **Goal accepted** — `⊙ Goal set (250-turn budget): <your goal>`
 2. **Turn 1 runs** — Hermes starts working as if you'd sent the goal as a normal message.
-3. **Judge runs** — after the turn, the judge model decides `done`, `continue`, `needs_user`, or `blocked`.
+3. **Judge runs** — after the turn, the judge model decides `done`, `continue`, `wait`, `needs_user`, `needs_external`, or `blocked`.
 4. **Loop fires if needed** — if `continue`, you'll see `↻ Continuing toward goal (1/250): <judge's reason>` and Hermes takes the next step automatically.
 5. **Terminates** — eventually you see either `✓ Goal achieved: <reason>` or `⏸ Goal paused — N/250 turns used`.
 
@@ -63,7 +63,7 @@ What you'll see:
 | `/goal show` | Print the active goal's completion contract. |
 | `/goal` or `/goal status` | Show the current goal, its status, and turns used. |
 | `/goal pause` | Stop the auto-continuation loop without clearing the goal. |
-| `/goal resume` | Resume the loop (resets the turn counter back to zero). |
+| `/goal resume [N]` or `/goal continue [N]` | Keep the current turn count and remaining turns. An exhausted budget renews automatically. Give a positive `N` to start a fresh round of `N` turns. |
 | `/goal clear` | Drop the goal entirely. |
 | `/goal wait <pid> [reason]` | Park the loop on a background process — it stops re-poking the agent every turn while the process runs, and auto-resumes when it exits. |
 | `/goal unwait` | Drop the wait barrier and resume the loop immediately. |
@@ -74,6 +74,8 @@ What you'll see:
 | `/goal gate clear` | Remove all gates. |
 
 The classic CLI, TUI, Desktop, dashboard chat, and messaging gateway use one shared `/goal` command handler. This includes draft/show, inline contracts, wait/unwait, quality gates, and the clear/stop/done aliases. Desktop goal controls use the same handler, too. ACP does not currently advertise or implement `/goal`.
+
+On Desktop, expand the goal card to copy the full goal text. Use the pencil to edit the objective in place. Saving changes the next continuation, not the turn already running. The turn count, completion criteria and quality gates stay intact. Editing a paused goal leaves it paused. Pause, resume and stop are available directly in the card header.
 
 On Desktop, a finished goal's card gets a **✕ Dismiss goal** button right away. So does a goal that has had no turn for 6 hours while nothing is running and it is not waiting on a timer, process, or session; its card also shows how long it has been idle (`Goal paused · Turn 3/250 · idle 2d`). Dismissing is the same as `/goal clear`, without the "this cannot be undone" confirmation a live goal asks for.
 
@@ -148,7 +150,7 @@ A completion contract makes the judge stricter, but the judge is still an LLM re
 How it works, each turn:
 
 1. **Gates run before the judge.** If any gate fails, the judge is *not called* — a red gate is deterministic evidence the goal isn't done. The gate's exit code and output tail (last ~3 KB) become the continuation prompt, so the agent iterates against the actual failure instead of a vibe.
-2. **All gates pass → normal judging.** The LLM judge then decides done/blocked/needs_user/continue/wait exactly as before.
+2. **All gates pass → normal judging.** The LLM judge then decides whether the work is complete, needs more work, must wait, or is blocked.
 3. **Every boundary re-runs a failed gate.** The command executes against the current inputs each time; a stale result is never replayed, so a gate whose input you just repaired passes on the next boundary. The retry cap bounds a genuinely stuck red suite.
 4. **Retries are bounded.** Each gate defaults to 3 retries and a 5-minute timeout. When a gate exhausts its retries the goal auto-pauses (like the turn budget) with a message telling you to fix it manually, remove the gate, or `/goal resume`.
 
@@ -177,28 +179,13 @@ At each turn boundary the gate first re-hashes its frozen paths. If any byte cha
 - To change a frozen file on purpose, `/goal gate remove` the gate and add it again. This takes a new snapshot.
 - `/goal gate list` shows each gate's frozen paths. Freezes persist with the gate across `/resume` and context compression.
 
-## Parking on a background process: automatic, with a manual override
+## When the goal continues
 
-Some goals are gated on something that takes minutes and runs on its own — CI on a pushed PR, a long build, a test matrix, a deploy, a rate-limit cooldown. Without help, the goal loop would re-poke the agent every turn into "is it done yet?" busy-work while it waits.
+Hermes checks whether to continue after a turn ends, not on a repeating timer. At most one automatic continuation can be waiting for the current goal. A long turn doesn't build up a backlog of reminders.
 
-**This is handled automatically.** Every turn, the judge is shown the agent's own live background processes (the `terminal(background=true)` registry entries this session spawned — pid, session id, command, uptime, recent output, and any `watch_patterns` / `notify_on_complete` trigger; processes started by delegated subagents are not shown, so a fan-out parent is never parked on a worker's poller) alongside the goal and the agent's response. When the agent's progress is genuinely gated on one of them, the judge returns a **`wait`** verdict instead of `continue`, and the loop **parks**: the next turns are skipped (no judge call, no continuation, no turn consumed) until the wait is satisfied — then it resumes normally with the result in hand. A pid/session wait is capped at 30 minutes; a process that never exits (a watcher, a forgotten poller) cannot park the goal indefinitely. The judge can also park on a **time** basis (`wait_for_seconds`) for backoff/cooldown waits. `/goal status` shows `⏳ Goal (parked …)` while parked.
+While subagents from this session are working, Hermes lets them finish instead of sending another automatic reminder. You can still send messages, and completed results still reach the parent. Subagents in other sessions don't hold up this goal.
 
-The judge picks the right kind of wait from the process's own signal:
-
-- **`wait_on_session <id>`** — releases when the process's *own trigger* fires: it exits, **or** (if it was started with `watch_patterns`) its pattern matches. This is the one for a long-lived watcher / server / poller that signals **mid-run** (e.g. a build process that prints `BUILD SUCCESSFUL` and keeps running, or a `notify_on_complete` watcher) and may never exit on its own.
-- **`wait_on_pid <pid>`** — releases on process exit only.
-- **`wait_for_seconds <n>`** — releases after a fixed delay.
-
-You don't type anything for this — it's the judge's decision, made from the process context the loop hands it. The manual commands exist as an override:
-
-| Command | What it does |
-|---|---|
-| `/goal wait <pid> [reason]` | Manually park the loop until the process with that PID exits. The PID must be a live process on the Hermes host; a remote or already-exited PID is rejected (and a judge `wait_on_pid` naming one continues instead of parking). |
-| `/goal unwait` | Clear any wait barrier (judge- or manually-set) and resume immediately. |
-
-The barrier (pid- or time-based) is persisted with the goal in the session store's `state_meta`, so it survives `/resume`. `/goal pause`, `/goal resume`, and `/goal clear` all drop it. If the PID is already dead when the barrier is set (or dies while parked), or the time deadline passes, the barrier clears on the next check — a stale barrier can never wedge the loop.
-
-Typical flow: the agent pushes a PR, starts a CI watcher with `terminal(background=true, notify_on_complete=true)`, and reports "watching CI." The judge sees the watcher process still running, returns `wait` on its pid, and the loop goes quiet — then picks back up the instant CI finishes and judges the goal against the actual result.
+**Background terminal processes don't count as active agents.** For example, starting a CI watcher doesn't pause the goal, even if the watcher stays open indefinitely. Its notifications still arrive normally. To explicitly wait for a particular local process, use `/goal wait <pid> [reason]`. Use `/goal unwait` to lift that wait early.
 
 ## Behavior details
 
@@ -207,15 +194,19 @@ Typical flow: the agent pushes a PR, starts a CI watcher with `terminal(backgrou
 After every turn, Hermes calls an auxiliary model with:
 
 - The standing goal text
-- The agent's most recent final response (last ~4 KB of text)
-- A system prompt telling the judge to reply with strict one-line JSON: `{"verdict": "done" | "blocked" | "needs_user" | "continue" | "wait", "reason": "<one-sentence rationale>"}` (wait verdicts add `wait_on_session` / `wait_on_pid` / `wait_for_seconds`; the legacy `{"done": <bool>, "reason": "..."}` shape is still accepted)
+- The latest final response (the beginning and end for reports over 4,000 characters)
+- Earlier results for checklist items, including short quotes from the reports that established them
+- A system prompt telling the judge to reply with strict one-line JSON: `{"verdict": "done" | "blocked" | "needs_user" | "needs_external" | "continue" | "wait", "reason": "<one-sentence rationale>"}` (wait verdicts add `wait_on_session` / `wait_on_pid` / `wait_for_seconds`; the legacy `{"done": <bool>, "reason": "..."}` shape is still accepted)
 
-The judge is deliberately conservative: it marks a goal `done` only when the response **explicitly** confirms the goal is complete, when the final deliverable is clearly produced. When the agent can't go on, the judge says why, and the goal **pauses** instead of burning budget or being waved through as complete:
+For a multi-part objective, the first successful evaluation can extract a checklist directly from your goal. Open the goal card or run `/goal subgoals` to inspect it. A ✓ means the judge found supporting evidence in an agent report, not that Hermes independently verified the result. A later failure can reopen an item. You can add or remove criteria; clearing the checklist prevents automatic recreation for this goal. Replacing the goal starts fresh.
 
-- **`needs_user`** — the agent is waiting on something only you can do or answer (sign in over VNC, paste a key, pick an option). The goal pauses with `⏸ Goal waiting on you`, and the status line reads `⏸ Goal (waiting on you — resumes when you reply that it is done, or /goal resume, N/M turns — <blocker>)`. Each reply you send afterwards gets one judge call asking whether the blocker is cleared. In the classic CLI the goal also checks on its own about 2, 5 and 10 minutes later: each check is one short goal turn (`⟳ Checking whether the blocker is cleared (1/3)…`) in which the agent tests the blocker with its tools (say, tries the sign-in) and takes no other action, and the judge reads its report. Those turns count against the goal's turn budget, and one that fails or is interrupted counts as a check that didn't find the blocker cleared. When a check finds the blocker cleared you see `▶ Blocker cleared, resuming the goal.` and the goal carries on with its turn budget where it left off. After three automatic checks that don't find it cleared, it stops checking and holds until `/goal resume` (the status line switches to `/goal resume to continue`). In the classic CLI only those timed check turns count toward the three; in the TUI, Desktop and messaging platforms, which have no timed checks, each reply's check counts instead.
+For example, if the first report confirms the PRs were opened and the next confirms the last recordings were attached, the judge can finish without asking for the PR count again. The original goal, manual criteria, completion contract and quality gates still apply. When the agent can't go on, the judge says why, and the goal **pauses** instead of burning budget or being waved through as complete:
+
+- **`needs_user`** — a decision, permission, or input is missing. Only a reply submitted after the request can be evaluated as an answer. If a previous version did not record when it paused, use `/goal resume`. If your reply is too long to evaluate intact, Hermes stays paused and asks for a short answer. Background notifications, earlier messages, and the assistant saying you approved something do not count. If the judge determines your answer resolves the blocker, the goal resumes with its remaining budget. You can also use `/goal resume` directly.
+- **`needs_external`** — the only blocker is independently observable, such as whether a file is available. The classic CLI can run read-only checks after roughly 2, 5 and 10 minutes. These checks consume turns and can verify the external condition, not give permission. Desktop, TUI and messaging check your replies instead. After three unsuccessful counted checks the goal holds until `/goal resume`.
 - **`blocked`** — the goal is **unachievable** as stated (impossible, out of scope). It pauses with `🚫 Goal judged unachievable — paused` and stays paused until you `/goal resume` or replace it with `/goal <text>`: replying never restarts it.
 
-Pausing with `/goal pause` (or Ctrl+C) also holds until `/goal resume`.
+Pausing with `/goal pause` (or Ctrl+C) also holds until `/goal resume`. In Desktop, steering or redirecting a running goal pauses automatic continuation. The current turn can still respond to your message. Stop, Escape and `/stop` also pause the goal when you interrupt a running turn in an updated Desktop and gateway. A queued message left for later is not a steer. Using Send now to advance the queue does not pause the goal.
 
 ### Fail-open semantics
 
@@ -229,7 +220,7 @@ Default is 250 continuation turns (`goals.max_turns` in `config.yaml`). When the
 ⏸ Goal paused — 250/250 turns used. Use /goal resume to keep going, or /goal clear to stop.
 ```
 
-`/goal resume` resets the counter to zero, so you can keep going in measured chunks.
+If you pause at 8/12, `/goal resume` keeps you at 8/12 with four turns left. At 12/12, resuming gives you another 12 turns. `/goal resume 5` explicitly starts a new five-turn round.
 
 ### User messages always preempt
 

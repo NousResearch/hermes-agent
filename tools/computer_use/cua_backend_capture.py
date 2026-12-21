@@ -6,20 +6,20 @@ from __future__ import annotations
 
 import base64
 import logging
-import os
 import re
 import subprocess
 import sys
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
-from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
+from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, UIElement
 from tools.computer_use.cua_backend_input import _BTF_UNSUPPORTED_MSG
 from tools.computer_use.cua_backend_parse import (
     _apps_from_windows, _image_dimensions_from_bytes, _image_from_tool_result, _ingest_windows, _is_placeholder_id,
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
     _positive_int, _split_tree_text, _windows_from_tool_result, _z_index_uninformative,
 )
+from tools.computer_use.native_ax import AXRead, parse_read
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
 
@@ -44,13 +44,28 @@ _FULL_SCREEN_NOTE = ("full-screen capture has no interactable elements; to act o
                      "capture(app='<AppName>') for that app's clickable element list, or capture(app='desktop') for "
                      "the desktop shell (wallpaper icons / taskbar) with elements")
 
-def _linux_x11_active_window_id() -> Optional[int]:
-    """Best-effort read of ``_NET_ACTIVE_WINDOW`` via xprop. Never raises."""
-    if sys.platform != "linux" or not os.environ.get("DISPLAY"):
+def _x11_probe_env(env: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """The X11 settings of the screen cua-driver acts on (``cua_driver_child_env()``: a running Bot Desktop's
+    DISPLAY/XAUTHORITY, not the gateway's), cut to what xprop/xdotool need. Xlib falls back to
+    $HOME/.Xauthority when XAUTHORITY is unset."""
+    if env is None:
+        # health: allow PLC0415 -- cua_backend imports this mixin before defining cua_driver_child_env
+        from tools.computer_use.cua_backend import cua_driver_child_env
+        env = cua_driver_child_env()
+    out = {key: env[key] for key in ("PATH", "DISPLAY", "XAUTHORITY", "HOME") if key in env}
+    out["LC_ALL"] = "C"
+    return out
+
+def _linux_x11_active_window_id(env: Optional[dict[str, str]] = None) -> Optional[int]:
+    """Best-effort read of ``_NET_ACTIVE_WINDOW`` via xprop on the driver's screen. Never raises."""
+    if sys.platform != "linux":
+        return None
+    env = _x11_probe_env(env)
+    if not env.get("DISPLAY"):
         return None
     try:
         proc = subprocess.run(["xprop", "-root", "_NET_ACTIVE_WINDOW"], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=2, check=False, stdin=subprocess.DEVNULL)
+                              errors="replace", timeout=2, check=False, stdin=subprocess.DEVNULL, env=env)
     except Exception:
         return None
     return _parse_xprop_net_active_window(proc.stdout or "") if proc.returncode == 0 else None
@@ -62,7 +77,7 @@ def _is_cua_driver_self_window(w: dict[str, Any]) -> bool:
 
 
 def _select_capture_target(windows: list[dict[str, Any]], *, app_requested: bool,
-                           exact_target: bool = False) -> dict[str, Any]:
+                           exact_target: bool = False, active_window: Callable[[], Optional[int]] | None = None) -> dict[str, Any]:
     """Best window from z-sorted (frontmost-first) list_windows output. Unqualified default captures on
     Linux (no app filter, no exact target) skip desktop/shell helper windows first — targetable but capture
     as empty — and when every remaining candidate shares one ``z_index`` (the common X11 case)
@@ -83,7 +98,7 @@ def _select_capture_target(windows: list[dict[str, Any]], *, app_requested: bool
     if not exact_target and not app_requested and sys.platform == "linux":
         pool = [w for w in pool if _is_real_app_window(w)] or pool
         if pool and _z_index_uninformative(pool):
-            active_id = _linux_x11_active_window_id()
+            active_id = (active_window or _linux_x11_active_window_id)()
             if active_id is not None and (hit := [w for w in pool if w.get("window_id") == active_id]):
                 return hit[0]
     return pool[0] if pool else windows[0]
@@ -122,6 +137,15 @@ def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WIND
 
 class _CaptureMixin:
     """capture()/list_windows()/list_apps()/focus_app() and their window-discovery helpers."""
+
+    def _capture_active_window(self) -> Optional[int]:
+        return None  # Only a backend with a verified local display can break a tie.
+
+    def _local_mac(self) -> bool:
+        if sys.platform != "darwin":
+            return False
+        from tools.computer_use import cua_backend as _cb  # health: allow PLC0415 -- cua_backend imports this mixin before defining sandbox_mcp_invocation
+        return type(self._session) is _cb._CuaDriverSession and _cb.sandbox_mcp_invocation() is None
 
     if TYPE_CHECKING:
         _session: Any
@@ -272,7 +296,55 @@ class _CaptureMixin:
         # Cua >= 0.35 defaults to compact Markdown without tokens or frames.
         if self._session.supports_input_value("get_window_state", "tree_format", "elements"):
             args["tree_format"] = "elements"
+            # Windows UI Automation can time out before the first node, even on a small window.
+            if sys.platform == "win32" and self._session.supports_input_value("get_window_state", "timeout_ms", 4000):
+                args["timeout_ms"] = 4000
         return args
+
+    def capture_for_press(self, *, pid: int, window_id: int, app: str, label: str) -> CaptureResult:
+        """Resolve a bound press on a new projection, never a cached or differential read."""
+        # Filtering is optional; a complete, token-validated structured read is not.
+        # A generic capture can silently omit a second match beyond the driver's cap.
+        can_filter = (not self._local_mac() and len(label) <= 512
+                      and self._session.supports_input_property("get_window_state", "query"))
+        result = self.read_ax(pid=pid, window_id=window_id, query=label if can_filter else None)
+        if result.capture is None:
+            raise ValueError("No fresh AX projection")
+        return result.capture
+
+    def read_ax(self, *, pid: int, window_id: int, query: str | None = None,
+                since: str | None = None) -> AXRead:
+        """Exact-window AX read. Only fresh, complete, token-bearing projections can arm input.
+
+        Native diffs invalidate even unchanged tokens and omit unchanged rows. Request a new
+        projection before input; never merge a diff into the action map or the notebook.
+        """
+        self._clear_active_target()
+        if any(type(i) is not int or i <= 0 for i in (pid, window_id)):
+            raise ValueError("AX read requires an exact pid and window_id")
+        target = {"pid": pid, "window_id": window_id}
+        args = {**self._gws_args(), **target, "include_screenshot": False}
+        if args.get("tree_format") != "elements":
+            raise ValueError("Structured AX reads are unavailable")
+        for key, value in (("query", query), ("since", since)):
+            if value is not None:
+                if not isinstance(value, str) or not value.strip() or len(value) > 512:
+                    raise ValueError(f"Invalid AX {key}")
+                args[key] = value
+        if not all(self._session.supports_input_property("get_window_state", k)
+                   for k in ("include_screenshot", "query", "since") if k in args):
+            raise ValueError("Unsupported native AX read")
+        # Native query walks beyond the standard node prefix. A busy Chromium
+        # tree can exhaust the driver's one-second default before reaching the page.
+        if self._session.supports_input_value("get_window_state", "timeout_ms", 4000):
+            args["timeout_ms"] = 4000
+        out = self._call_capture_tool("get_window_state", args)
+        result = parse_read(out.get("structuredContent") or {}, args)
+        if result.capture and result.capture.elements:
+            self._set_active_target(target)
+            self._last_app = result.capture.app
+            self._snapshot_tokens = {e.index: e.element_token for e in result.capture.elements if e.element_token}
+        return result
 
     def _capture_vision(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
         """Pixels only, ``elements`` always empty: ``(png_b64, mime, [], window_title)``. Drivers advertising the
@@ -282,6 +354,7 @@ class _CaptureMixin:
         png_b64, image_mime_type, window_title = None, None, ""
         args = self._gws_args()
         args.pop("tree_format", None)
+        args.pop("timeout_ms", None)
         if self._session._has_tool("screenshot") or not self._session.capabilities_discovered:
             png_b64, image_mime_type = _image_from_tool_result(self._call_capture_tool("screenshot", {
                 "window_id": self._active_window_id, "format": "jpeg", "quality": 85, "session": self._session_id}))
@@ -338,7 +411,9 @@ class _CaptureMixin:
         windows = self._resolve_capture_windows(mode, app, pid, window_id)
         if isinstance(windows, CaptureResult):
             return windows
-        self._set_active_target(target := _select_capture_target(windows, app_requested=bool(app), exact_target=exact_target))
+        target = _select_capture_target(windows, app_requested=bool(app), exact_target=exact_target,
+                                        active_window=self._capture_active_window)
+        self._set_active_target(target)
         app_name = target["app_name"]
         # Record the resolved app so capture_after= follow-ups re-target the same app rather than falling back
         # to the frontmost window.
@@ -349,7 +424,8 @@ class _CaptureMixin:
         png_bytes_len, width, height = _png_metrics(png_b64, 0, 0) if png_b64 else (0, 0, 0)
         return CaptureResult(mode=mode, width=width, height=height, png_b64=png_b64, elements=elements, app=app_name,
                              window_title=window_title, png_bytes_len=png_bytes_len, image_mime_type=image_mime_type,
-                             ax_max_elements=0 if mode == "vision" else self._gws_args().get("max_elements", 0))
+                             ax_max_elements=0 if mode == "vision" else self._gws_args().get("max_elements", 0),
+                             note=MAC_EMPTY_CAPTURE_HINT if not (png_b64 or elements) and self._local_mac() else "")
 
     def _capture_full_screen(self, mode: str) -> CaptureResult:
         """Composited PrtScn-style grab via `get_desktop_state` (the shell window would only show wallpaper + icons).

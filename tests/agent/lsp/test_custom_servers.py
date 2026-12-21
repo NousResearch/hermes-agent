@@ -3,12 +3,12 @@ import json
 import os
 import subprocess
 import sys
-from unittest.mock import patch
 
 import pytest
 
 from agent.lsp.manager import LSPService
 from agent.lsp.servers import SERVERS, ServerContext, custom_servers, find_server_for_file, language_id_for
+from tests.agent.lsp.test_service import check_edit
 
 _MOCK = os.path.join(os.path.dirname(__file__), "_mock_lsp_server.py")
 
@@ -39,7 +39,7 @@ def test_service_gets_diagnostics_from_config_declared_server(tmp_path, monkeypa
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.yaml").write_text(json.dumps({"lsp": {
-        "install_strategy": "manual", "wait_timeout": 5.0, "idle_timeout": 0,
+        "enabled": True, "install_strategy": "manual", "wait_timeout": 5.0, "idle_timeout": 0,
         "trusted_workspaces": [str(tmp_path / "ws")],
         "servers": {"panache": {"command": [sys.executable, _MOCK], "extensions": [".pnch"],
                                 "env": {"MOCK_LSP_SCRIPT": "errors"}}},
@@ -54,16 +54,16 @@ def test_service_gets_diagnostics_from_config_declared_server(tmp_path, monkeypa
     svc = LSPService.create_from_config()
     assert svc is not None
     try:
-        assert svc.enabled_for(str(target))
-        diags = svc.get_diagnostics_sync(str(target))
+        assert svc.resolve_server(str(target)).runnable
+        diags = check_edit(svc, target).diagnostics
         assert diags and diags[0]["source"] == "mock-lsp"
         # Control: a built-in extension still routes to the registry entry, not the custom server.
         assert svc._server_for(str(ws / "x.rs")).server_id == "rust-analyzer"
         # The write path captures pre-write content for the custom extension only via the service.
         fops = ShellFileOperations(LocalEnvironment())
-        with patch.object(fops.linter, "_lsp_service", return_value=svc):
-            assert fops.linter.handles_extension(".pnch")
-        with patch.object(fops.linter, "_lsp_service", return_value=None):
-            assert not fops.linter.handles_extension(".pnch") and fops.linter.handles_extension(".rs")
+        monkeypatch.setattr("agent.lsp.get_service", lambda: svc)
+        assert fops.linter.handles_extension(".pnch")
+        monkeypatch.setattr("agent.lsp.get_service", lambda: None)
+        assert not fops.linter.handles_extension(".pnch") and fops.linter.handles_extension(".rs")
     finally:
         svc.shutdown()

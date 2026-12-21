@@ -1,5 +1,9 @@
 """Regression coverage for incomplete native Anthropic Messages streams (#121320)."""
 
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -103,3 +107,192 @@ def test_auxiliary_anthropic_eof_before_message_stop_raises_empty_stream():
             lambda **kwargs: _stream_cm(partial, [_event("message_start"), _text_delta("HALF")]),
             {"model": "claude-test"}, "", None, None,
         )
+
+
+def test_reply_completes_at_message_stop_while_server_holds_the_body_open():
+    """An endpoint that keeps the HTTP body open after message_stop must not stall a finished reply."""
+    import anthropic
+    import httpx
+
+    from agent.anthropic_adapter import create_anthropic_message
+
+    release = threading.Event()
+    frames = [
+        {"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "DONE"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for frame in frames:
+                self.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
+            self.wfile.flush()
+            release.wait(30)  # never closes on its own within the test's budget
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        with httpx.Client(trust_env=False, timeout=60) as http_client:
+            client = anthropic.Anthropic(
+                api_key="dummy-key", base_url=f"http://127.0.0.1:{server.server_port}", max_retries=0,
+                http_client=http_client,
+            )
+            started = time.monotonic()
+            message = create_anthropic_message(
+                client, {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
+            elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert [block.text for block in message.content] == ["DONE"]
+    assert message.stop_reason == "end_turn"
+    assert elapsed < 10, f"finished reply waited {elapsed:.1f}s for the server to close the body"
+
+
+def test_compliant_server_reuses_pooled_connection_after_message_stop():
+    """Ending at message_stop must still drain immediate EOF so compliant servers keep HTTP/1.1 keep-alive."""
+    import anthropic
+    import httpx
+
+    from agent.anthropic_adapter import create_anthropic_message
+
+    frames = [
+        {"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "OK"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+    payload = "".join(f"event: {f['type']}\ndata: {json.dumps(f)}\n\n" for f in frames).encode()
+    peers: set[tuple[str, int]] = set()
+
+    class KeepAliveHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            peers.add(self.client_address)
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(f"{len(payload):x}\r\n".encode() + payload + b"\r\n0\r\n\r\n")
+            self.wfile.flush()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveHandler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        with httpx.Client(trust_env=False, timeout=15) as http_client:
+            client = anthropic.Anthropic(
+                api_key="dummy-key", base_url=f"http://127.0.0.1:{server.server_port}", max_retries=0,
+                http_client=http_client,
+            )
+            for _ in range(3):
+                msg = create_anthropic_message(
+                    client, {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
+                assert [block.text for block in msg.content] == ["OK"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert len(peers) == 1, f"expected 1 reused TCP connection, opened {len(peers)}"
+
+
+def test_chunked_server_withholding_zero_chunk_exits_promptly_at_message_stop():
+    """A chunked HTTP/1.1 proxy that flushes message_stop + chunk CRLF but withholds 0\\r\\n\\r\\n must not stall."""
+    import anthropic
+    import httpx
+
+    from agent.anthropic_adapter import create_anthropic_message
+
+    release = threading.Event()
+    frames = [
+        {"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "DONE"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+    payload = "".join(f"event: {f['type']}\ndata: {json.dumps(f)}\n\n" for f in frames).encode()
+
+    class ChunkedHoldHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
+            # Flush the data chunk, then send the chunk footer and periodic keepalive chunks separately
+            # beyond the 50 ms drain budget while withholding the terminating 0\r\n\r\n chunk.
+            self.wfile.write(f"{len(payload):x}\r\n".encode() + payload)
+            self.wfile.flush()
+            try:
+                self.wfile.write(b"\r\n")
+                self.wfile.flush()
+                heartbeat = b": keepalive\n\n"
+                hb_chunk = f"{len(heartbeat):x}\r\n".encode() + heartbeat + b"\r\n"
+                # Keep sending 15 ms heartbeats until the client exits, distinguishing a cumulative
+                # 50 ms deadline from a per-read timeout that would reset on every chunk.
+                while not release.wait(0.015):
+                    self.wfile.write(hb_chunk)
+                    self.wfile.flush()
+            except OSError:
+                return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ChunkedHoldHandler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        with httpx.Client(trust_env=False, timeout=60) as http_client:
+            client = anthropic.Anthropic(
+                api_key="dummy-key", base_url=f"http://127.0.0.1:{server.server_port}", max_retries=0,
+                http_client=http_client,
+            )
+            started = time.monotonic()
+            msg = create_anthropic_message(
+                client, {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
+            elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert [block.text for block in msg.content] == ["DONE"]
+    assert elapsed < 5, f"chunked held-open reply waited {elapsed:.1f}s"

@@ -82,6 +82,7 @@ class PluginHost:
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._channel: Optional[Channel] = None
+        self._load_lock = threading.Lock()
         self._contexts: dict[str, Any] = {}
         # The current load of each plugin_key: a request (and the tasks it spawns) carries the load it ran
         # in, so code left running from an unloaded load is not taken for a reload of the same plugin.
@@ -304,10 +305,14 @@ class PluginHost:
         plugin_key = manifest_key(manifest)
         # Claimed before ensure_started() can block on a host start, so a load abandoned at its deadline there
         # cannot take the key back from a newer load of this plugin when it resumes (see the except branch).
-        self._contexts[plugin_key] = ctx
-        self._loads[plugin_key] = next(self._load_ids)
+        with self._load_lock:
+            if ctx._load_abandoned:
+                return ""
+            load_id = next(self._load_ids)
+            self._loads[plugin_key] = load_id
+            self._contexts[plugin_key] = ctx
         params = {
-            "plugin_key": plugin_key, "load": self._loads[plugin_key], "plugin_id": ctx.plugin_id,
+            "plugin_key": plugin_key, "load": load_id, "plugin_id": ctx.plugin_id,
             "name": manifest.name,
             "path": manifest.path, "module_name": module_name, "entrypoint": entrypoint,
             "manifest": {k: getattr(manifest, k, None) for k in (
@@ -319,8 +324,20 @@ class PluginHost:
             channel = self.ensure_started()
             # After the start: a restart can move the host to another home (a renamed link's old name).
             params["profile_name"] = self._base_context.copy().run(lambda: ctx.profile_name)
-            self._loading = plugin_key
-            result = channel.call("load", params)
+            with self._load_lock:
+                if self._contexts.get(plugin_key) is not ctx:
+                    return ""
+                if ctx._load_abandoned:
+                    # No load was sent, so drop only our claim, not host-side state.
+                    self._contexts.pop(plugin_key)
+                    self._loads.pop(plugin_key)
+                    return ""
+                self._loading = plugin_key
+            try:
+                result = channel.call("load", params)
+            finally:
+                if self._contexts.get(plugin_key) is ctx:
+                    self._loading = None
         except BaseException:
             # register() may have queued host-side on_unload callbacks before raising: run them, as
             # the in-process failure path does, so the failed load leaves nothing behind in the host.
@@ -333,8 +350,6 @@ class PluginHost:
                 except Exception:
                     logger.warning("Plugin '%s' cleanup after a failed load failed", plugin_key, exc_info=True)
             raise
-        finally:
-            self._loading = None
         ctx.on_unload(functools.partial(self._unload, plugin_key))
         return str((result or {}).get("module") or module_name or "")
 
@@ -574,6 +589,10 @@ class PluginHost:
             HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS,
         )
         ctx = self._plugin_ctx(params)
+        # register() may already be running when its deadline expires. Its remote context
+        # must not register against a later load of the same plugin.
+        if params.get("load") != self._loads.get(str(params.get("plugin"))):
+            return None
         method = str(params.get("method") or "")
         if (method.startswith("_") or method in HOST_UNSUPPORTED_CTX_METHODS
                 or method in HOST_SKIPPED_CTX_METHODS or method in {"on_unload", "spawn_task"}):

@@ -1,4 +1,5 @@
-"""Keep local file arguments with their call and send only staged descriptors to the gateway."""
+"""Keep local file arguments with their call and send only staged descriptors to the gateway. A tool the
+gateway no longer lists goes to execute unchanged, so the gateway's own refusal reaches the model."""
 from __future__ import annotations
 
 import copy
@@ -10,9 +11,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from tools.user_device.transfer import device_transfers_available
-from tools.user_device.transfer import device_transfer
-from tools.connectors.gateway.client import return_to_args
+from tools.user_device.transfer import device_transfer, device_transfers_available
+from tools.connectors.gateway.client import agent_off, agent_off_result, return_to_args
 from agent.outbound_files import OutboundFileError, UploadScan
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.downloads import Destination, save_outputs
@@ -74,22 +74,22 @@ def model_parameters(name: str, input_schema: Any, downloadable: bool | None = N
     return params
 
 
-def _schema(client, plan: PlannedCall) -> FileSchema:
+def _schema(client, plan: PlannedCall) -> FileSchema | None:
+    """The call's input schema, or None when the gateway does not list the tool for this account."""
     cached = _FILE_INPUTS.get(plan.name)
     if cached and cached.expires > time.monotonic() and not ("pull_to" in plan.arguments and cached.downloadable is None):
         return cached
     parsed = parse_connector_name(plan.name)
-    if parsed:
-        candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
-        try:
-            schemas = client.schemas(list(candidates))["schemas"]
-            for slug in candidates:
-                row = schemas.get(slug)
-                if row and isinstance(row.get("input_schema"), dict):
-                    return _remember(plan.name, row["input_schema"], row.get("file_downloadable"))
-        except (ToolGatewayError, KeyError, TypeError) as exc:
-            raise ToolGatewayError("Could not verify file inputs. Retry the call.", code="FILE_UPLOAD_FAILED") from exc
-    raise ToolGatewayError("Tool file schema unavailable. Describe the tool again.", code="FILE_UPLOAD_FAILED")
+    if parsed is None:
+        return None
+    candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
+    found = client.schemas(list(candidates))
+    if row := next((found["schemas"][slug] for slug in candidates if slug in found["schemas"]), None):
+        return _remember(plan.name, row["input_schema"], row.get("file_downloadable"))
+    if set(candidates).isdisjoint(found["not_found"]):
+        raise ToolGatewayError("The gateway did not say whether this account may use this tool. Retry the call "
+                               "once; if it repeats, access may have been removed.", code="POLICY_UNAVAILABLE")
+    return None
 
 
 @dataclass(frozen=True)
@@ -133,19 +133,20 @@ def _request(plan: PlannedCall, source: Source) -> wire.ConnectorFileStageReques
 
 
 def _upload(client, request, source, device):
-    try:
-        staged = stage(client, request)
-        if staged.uploads:
-            if source.local:
+    staged = stage(client, request)
+    if staged.uploads:
+        if not source.local:
+            device({"operation": "upload", "path": source.field.value, "mode": source.field.mode,
+                    "uploads": [item.model_dump(by_alias=True) for item in staged.uploads]})
+        else:
+            try:
                 upload_files(client, source.local, staged.uploads)
-            else:
-                device({"operation": "upload", "path": source.field.value, "mode": source.field.mode,
-                        "uploads": [item.model_dump(by_alias=True) for item in staged.uploads]})
-        return staged.model_dump(by_alias=True)["descriptor"]
-    except ToolGatewayError as exc:
-        if exc.code in wire.FILE_ERROR_FAMILIES or exc.code == "TOOL_NOT_ALLOWED":
-            raise
-        raise ToolGatewayError("Could not stage the file. Retry the call.", code="FILE_UPLOAD_FAILED") from exc
+            except ToolGatewayError as exc:
+                if exc.code in wire.FILE_ERROR_FAMILIES:
+                    raise
+                raise ToolGatewayError("Could not upload the file to storage. Retry the call.",
+                                       code="FILE_UPLOAD_FAILED") from exc
+    return staged.model_dump(by_alias=True)["descriptor"]
 
 
 def _parent(args: Any, field: FileInput) -> Any:
@@ -172,6 +173,11 @@ def prepare(client, plan: PlannedCall, task: str, stack: ExitStack) -> PreparedC
     if not plan.arguments.keys() - {"connector_alias"}:
         return PreparedCall(plan)
     spec = _schema(client, plan)
+    if spec is None:
+        if plan.arguments.keys() & {"pull_to", "device"}:
+            raise ToolGatewayError("The gateway does not list this tool for this account, so its files cannot be "
+                                   "transferred. Access may have been removed; tell the user.", code="TOOL_NOT_ALLOWED")
+        return PreparedCall(plan)
     args = copy.deepcopy(plan.arguments)
     device_name = args.pop("device", "agent") if "device" not in spec.properties else "agent"
     fields = walk_file_inputs(spec.schema, args)
@@ -215,20 +221,45 @@ def _failure(exc: Exception, default: str) -> dict:
     return {"data": None, "error": error}
 
 
+_TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
+
+
+def _prepare_failure(exc: Exception) -> dict:
+    result = _failure(exc, "FILE_UPLOAD_FAILED")
+    if not isinstance(exc, ToolGatewayError):
+        return result
+    transient = exc.status in _TRANSIENT_STATUSES or exc.code == "TRANSPORT_ERROR"
+    if not transient and exc.status is None:
+        return result
+    error = result["error"]
+    if transient:
+        wait = getattr(exc, "retry_after", None)
+        error.setdefault("hint", f"Temporary failure. Retry the call once{f' after {wait:g} seconds' if wait else ''}.")
+    else:
+        error.setdefault("hint", "This file transfer failed. Do not retry it unchanged; tell the user the code, "
+                                 "message and request_id.")
+    if exc.request_id:
+        error.setdefault("details", {})["request_id"] = exc.request_id
+    return result
+
+
 _FAILURES = (ToolGatewayError, OutboundFileError, DeviceRequestError, OSError, ValueError, RecursionError)
 
 
 def execute_with_files(client, planned: list[PlannedCall], task_id: str | None) -> list:
-
     task = task_id or "default"
     results: list[dict | None] = [None] * len(planned)
     runnable = []
+    off = agent_off()
     with ExitStack() as stack:
         for slot, plan in enumerate(planned):
+            if plan.connector.lower() in off:
+                results[slot] = agent_off_result(plan)  # refused before any file is staged or the call is sent
+                continue
             try:
                 runnable.append((slot, prepare(client, plan, task, stack)))
             except _FAILURES as exc:
-                results[slot] = _failure(exc, "FILE_UPLOAD_FAILED")
+                results[slot] = _prepare_failure(exc)
         if not runnable:
             return results
         remote = client.execute([call.plan for _, call in runnable], **return_to_args())

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
@@ -58,28 +59,72 @@ def test_a_run_owns_its_tree_and_slots_until_down(tmp_path: Path):
         trees.git("worktree", "remove", "--force", str(slot))
 
 
-def test_allocated_ports_are_bindable_and_never_busy_or_taken():
+def test_allocated_ports_are_bindable_and_never_busy_or_taken(monkeypatch):
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     low = probe.getsockname()[1]
     probe.close()
-    listeners, busy = [], set()
+    # Hold live listeners the way a real server does (SO_REUSEADDR, so a TIME_WAIT leftover
+    # does not stop us). Only ports this test holds are busy for the whole call: a port another
+    # process held while we probed can be released before allocate_ports runs, and is then
+    # legitimately free.
+    listeners = []
     for port in range(low, low + 12):
         sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
             sock.listen()
             listeners.append(sock)
         except OSError:
             sock.close()
-        busy.add(port)
+    busy = {sock.getsockname()[1] for sock in listeners}
+    assert busy, "no port in the window could be held"
     taken = {low + 12, low + 14}
+    # Record what the real probe answered at allocation time. Probing the chosen ports again
+    # afterwards would race any other process on the runner that binds one in between.
+    real_port_is_free = procs.port_is_free
+    probes: dict[int, bool] = {}
+
+    def recording_port_is_free(port: int) -> bool:
+        probes[port] = real_port_is_free(port)
+        return probes[port]
+
+    monkeypatch.setattr(procs, "port_is_free", recording_port_is_free)
     try:
         chosen = procs.allocate_ports(3, taken, low=low, high=low + 30)
 
         assert len(set(chosen)) == 3
         assert not set(chosen) & (busy | taken)
-        assert all(procs.port_is_free(port) for port in chosen)
+        assert all(probes.get(port) is True for port in chosen), probes
+        assert not any(probes.get(port) for port in busy), probes
     finally:
         for sock in listeners:
             sock.close()
+
+
+def test_gc_drops_a_stamp_whose_tree_is_gone_and_still_reaps_the_rest(tmp_path: Path, monkeypatch):
+    """A tree deleted by hand leaves its `.used` stamp behind; gc must not abort on it."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                    "--allow-empty", "-m", "init"], check=True)
+    real_git = trees.git
+    monkeypatch.setattr(trees, "git", lambda *args, cwd=repo: real_git(*args, cwd=cwd))
+    root = paths.trees_root()
+    root.mkdir(parents=True)
+    gone = root / "leg-gone"
+    (root / "leg-gone.used").write_text("x", encoding="utf-8")
+    stale = root / "leg-stale"
+    trees.git("worktree", "add", "--quiet", "--detach", "--no-checkout", str(stale), "HEAD")
+    (root / "leg-stale.used").write_text("x", encoding="utf-8")
+    old = 1_000_000_000
+    for stamp in root.glob("*.used"):
+        os.utime(stamp, (old, old))
+
+    result = rig.gc(3)
+
+    assert sorted(result["removed_trees"]) == [str(gone), str(stale)]
+    assert result["failed"] == []
+    assert not stale.exists()
+    assert not list(root.glob("*.used"))

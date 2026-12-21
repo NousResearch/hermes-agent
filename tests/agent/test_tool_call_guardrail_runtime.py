@@ -502,6 +502,34 @@ def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name
     assert result["final_response"] == "done" and "guardrail" not in result
 
 
+def test_browser_exec_steers_a_stuck_script_and_allows_a_different_probe():
+    """#173680: a post-execution note alone let an ignored steer keep running the same script."""
+    agent = _make_agent("browser_exec")
+    script = "print(page.text())"
+    probe = "print(page.url)"
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls", tool_calls=[
+            _mock_tool_call("browser_exec", json.dumps({"code": code}), f"c{i}"),
+        ])
+        for i, code in enumerate([script] * 7 + [probe])
+    ] + [_mock_response(content="done", finish_reason="stop")]
+    body = json.dumps({"success": True, "exit_code": 0, "output": "same page\n" * 80})
+    with (
+        patch("tools.calls.handle_function_call", return_value=body) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        result = agent.run_conversation("Check the page.")
+
+    contents = [m["content"] for m in result["messages"] if m["role"] == "tool"]
+    assert dispatch.call_count == 6
+    assert "attempt 6 of the exact same browser_exec call" in contents[5]
+    assert "attempt 7 of the exact same browser_exec call" in contents[6]
+    assert body in contents[7]
+    assert result["final_response"] == "done" and "guardrail" not in result
+
+
 def test_run_conversation_successful_replay_notice_lands_on_multimodal_result():
     """The successful-replay notice on a multimodal (image) tool result goes into its text part
     instead of being string-concatenated onto the envelope dict."""

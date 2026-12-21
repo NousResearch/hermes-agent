@@ -400,14 +400,13 @@ class ToolCallGuardrailController:
         if signature != self._successful_streak_sig:
             self._successful_streak_sig = None
             self._successful_streak_count = 0
-        # Argument-only replay protection: the (block_after+1)-th identical successful call never runs.
+        # Only eligible successes can start a streak in after_call.
         # Steers (every surface) refuse the replay and count it, so a model that ignores the steer
         # reads a rising count; the turn goes on and the iteration budget is the backstop.
-        elif (
-            self._tracks_successful_replay(tool_name, args)
-            and self._successful_streak_count >= self.config.no_progress_block_after
-        ):
+        elif self._successful_streak_count >= self.config.no_progress_block_after:
             self._successful_streak_count += 1
+            if tool_name == "browser_exec":
+                return self._steer("idempotent_no_progress_steer", tool_name, self._successful_streak_count, signature)
             return self._steer("repeated_successful_call_steer", tool_name, self._successful_streak_count, signature)
 
         # A mutation since this call last failed makes the retry a new experiment.
@@ -485,7 +484,7 @@ class ToolCallGuardrailController:
             self._same_tool_failure_sigs.clear()
             # The state reads observe may have moved, so a read refused as unchanged runs again.
             self._no_progress.clear()
-        replay_hash = _replay_result_hash(result) if self._tracks_successful_replay(tool_name, args) else None
+        replay_hash = self._successful_replay_hash(tool_name, args, result)
         if replay_hash is None:
             self._successful_streak_sig = None
             self._successful_streak_count = 0
@@ -509,23 +508,33 @@ class ToolCallGuardrailController:
     def _is_idempotent(self, tool_name: str) -> bool:
         return tool_name in self.config.idempotent_tools
 
-    def _tracks_successful_replay(self, tool_name: str, args: Mapping[str, Any]) -> bool:
-        """Whether an identical-args success counts toward the successful-replay streak.
+    def _successful_replay_hash(self, tool_name: str, args: Mapping[str, Any], result: Any) -> str | None:
+        """Return a fingerprint only for successes that can establish a replay streak.
 
         Read-only tools (the idempotent set, or no side effect such as ``read_terminal``) have the
         result-based detectors; execution/navigation tools,
         pollers and read-only ``action`` calls legitimately re-run while their subject moves, so
         only identical-result evidence may stop them.
         """
+        if tool_name == "browser_exec":
+            # A silent script can scroll or type on every run. For scripts that print a result,
+            # even a changed URL or id can mean progress, so compare the entire response (#173680).
+            data = safe_json_loads(result) if isinstance(result, str) else None
+            if not isinstance(data, dict) or data.get("success") is not True:
+                return None
+            output = data.get("output")
+            return _sha256(result) if isinstance(output, str) and output.strip() else None
         action = args.get("action")
-        return not (
+        if (
             self._is_idempotent(tool_name)
             or not tool_may_have_side_effect(tool_name)
             or tool_name in FAILURE_TOLERANT_TOOL_NAMES
             or is_stall_guard_repeatable(tool_name)
             or _drives_live_ui(tool_name)
             or (isinstance(action, str) and action.strip().lower() in _READ_ONLY_ACTIONS)
-        )
+        ):
+            return None
+        return _replay_result_hash(result)
 
     def observe_call(
         self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,

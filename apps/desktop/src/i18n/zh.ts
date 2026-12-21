@@ -3888,6 +3888,7 @@ export const zhOverrides = {
       noCriteria: '无条件',
       goalDetailsTitle: '目标详情',
       objectiveLabel: '目标内容',
+      goalChangedReopen: '打开后此目标已更改。请取消并重新打开，以编辑当前目标。',
       contractOutcome: '预期结果',
       contractVerification: '验证方式',
       contractConstraints: '约束条件',

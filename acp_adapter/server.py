@@ -307,9 +307,6 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         self._conn = conn
         logger.info("ACP client connected")
 
-    async def close_session(self, session_id: str, **kwargs: Any) -> None:
-        raise acp.RequestError.method_not_found("session/close")
-
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         raise acp.RequestError.method_not_found(f"_{method}")
 
@@ -1309,3 +1306,6 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         while route != (route := self._picker_route(state)):  # a model pick finished during the catalog hop
             options = await asyncio.to_thread(self._session_config_options, state)
         return SetSessionConfigOptionResponse(config_options=options)
+
+
+acp_wire.refuse_unimplemented_requests(HermesACPAgent)

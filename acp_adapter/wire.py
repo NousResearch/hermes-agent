@@ -6,9 +6,11 @@ that 0.x shipped; the schema models they wrapped are unchanged, so the adapter b
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Sequence
 from typing import Any
 
+import acp
 from acp.schema import (
     AgentMessageChunk,
     AgentThoughtChunk,
@@ -65,3 +67,24 @@ def update_tool_call(tool_call_id: str, *, title: str | None = None, kind: Any =
     return ToolCallProgress(session_update="tool_call_update", tool_call_id=tool_call_id, title=title, kind=kind,
                             status=status, raw_input=raw_input, raw_output=raw_output,
                             **_tool_call_fields(content, locations))
+
+
+def refuse_unimplemented_requests(cls: type) -> None:
+    """The SDK routes every ``acp.Agent`` request, and an inherited protocol stub answers an empty
+    success (``session/delete``, ``logout``, ``session/archive`` ... reported done when nothing
+    happened). Each request route ``cls`` doesn't implement answers method-not-found instead."""
+    implementers = [base for base in cls.__mro__ if base not in (acp.Agent, object) and not issubclass(acp.Agent, base)]
+
+    def refusal(method: str):
+        async def refuse(self, *args, **kwargs):
+            raise acp.RequestError.method_not_found(method)
+        return refuse
+
+    for attr, member in inspect.getmembers(acp.Agent):
+        route = getattr(member, "__route__", None)
+        if getattr(route, "kind", None) == "request" and not any(attr in vars(base) for base in implementers):
+            setattr(cls, attr, refusal(getattr(route, "method", attr)))
+    if not any("ext_method" in vars(base) for base in implementers):
+        async def ext_method(self, method, params):
+            raise acp.RequestError.method_not_found(f"_{method}")
+        cls.ext_method = ext_method  # ty: ignore[unresolved-attribute] -- patching the decorated class itself

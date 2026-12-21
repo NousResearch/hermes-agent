@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-import inspect
 import logging
 import os
 import uuid
@@ -683,18 +682,18 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             raise acp.RequestError.invalid_params({"details": f"{config_id} requires a select value"})
         if config_id == EDIT_APPROVAL_POLICY_CONFIG_ID:
             if value not in EDIT_APPROVAL_POLICY_TO_MODE:
-                raise GatewayClientError("invalid_params")
+                raise acp.RequestError.invalid_params({"details": f"Invalid selection for {config_id}"})
             await self._set_edit_policy(session_id, value)
         elif config_id == MODEL_CONFIG_ID:
             await self._set_model_config(value, session_id)
         elif config_id == REASONING_CONFIG_ID:
             if value not in reasoning_choices():
-                raise GatewayClientError("invalid_params")
+                raise acp.RequestError.invalid_params({"details": f"Invalid selection for {config_id}"})
             await self._idle_control(session_id, "reasoning", {"effort": None if value == "default" else value},
                                      "Reasoning effort")
         elif config_id == SERVICE_TIER_CONFIG_ID:
             if not isinstance(value, str) or value not in SERVICE_TIER_LABELS:
-                raise GatewayClientError('invalid_params')
+                raise acp.RequestError.invalid_params({"details": f"Invalid selection for {config_id}"})
             self._unacked.pop(session_id, None)
             await (await self._client()).rpc('config.set', session_id=session_id, key='fast', value=value)
         info = await (await self._client()).rpc("session.info", session_id=session_id)
@@ -1375,26 +1374,4 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         await self._teardown()
 
 
-def _refuse_unimplemented_requests(cls: type) -> type:
-    """The SDK routes every ``acp.Agent`` request, and an inherited protocol stub answers an empty
-    success (``session/delete``, ``logout``, ``session/archive`` ... reported done when nothing
-    happened). Each request route ``cls`` doesn't implement answers method-not-found instead."""
-    implementers = [base for base in cls.__mro__ if base not in (acp.Agent, object) and not issubclass(acp.Agent, base)]
-
-    def refusal(method: str):
-        async def refuse(self, *args, **kwargs):
-            raise acp.RequestError.method_not_found(method)
-        return refuse
-
-    for attr, member in inspect.getmembers(acp.Agent):
-        route = getattr(member, "__route__", None)
-        if getattr(route, "kind", None) == "request" and not any(attr in vars(base) for base in implementers):
-            setattr(cls, attr, refusal(getattr(route, "method", attr)))
-    if not any("ext_method" in vars(base) for base in implementers):
-        async def ext_method(self, method, params):
-            raise acp.RequestError.method_not_found(f"_{method}")
-        cls.ext_method = ext_method  # ty: ignore[unresolved-attribute] -- patching the decorated class itself
-    return cls
-
-
-_refuse_unimplemented_requests(GatewayACPAgent)
+acp_wire.refuse_unimplemented_requests(GatewayACPAgent)

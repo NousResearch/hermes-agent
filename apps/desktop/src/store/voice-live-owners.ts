@@ -37,24 +37,36 @@ export interface VoiceActionHost {
   owner: () => null | OwnerScope
 }
 
+/** A composer's owner pinned at one moment: as the composer named it, and the agent it resolved to. */
+export interface VoiceOwnerSnapshot {
+  key: string
+  owner: null | OwnerScope
+}
+
+/** Pin `host`'s owner now (a call's owner is pinned when the call starts). */
+export function snapshotVoiceOwner(host: VoiceActionHost): VoiceOwnerSnapshot {
+  const owner = host.owner()
+
+  return { key: resolvedVoiceOwnerKey(owner), owner }
+}
+
 /**
  * A voice action that runs later — "Call again", "Use API key", sign-in, a Keys shortcut, a start
- * waiting on its agent's status. It snapshots the composer's owner RESOLVED now (connection and
- * profile, so an ambient or profile-only owner is pinned to the agent it means), and runs only
- * while that composer is still mounted, still resolves to the same agent, and `eligible` (checked
- * at invocation) still holds. `act` receives the owner as the composer named it.
+ * waiting on its agent's status or on dictation. It holds the composer's owner RESOLVED when it
+ * is made (connection and profile, so an ambient or profile-only owner is pinned to the agent it
+ * means), or `pinned` (a call's notices hold the owner the call started on), and runs only while
+ * that composer is still mounted, still resolves to the same agent, and `eligible` (checked at
+ * invocation) still holds. `act` receives the owner as the composer named it.
  */
 export function retainVoiceAction<A extends unknown[]>(
   host: VoiceActionHost,
   act: (owner: null | OwnerScope, ...args: A) => void,
-  eligible: (owner: null | OwnerScope) => boolean = () => true
+  eligible: (owner: null | OwnerScope) => boolean = () => true,
+  pinned: VoiceOwnerSnapshot = snapshotVoiceOwner(host)
 ): (...args: A) => void {
-  const owner = host.owner()
-  const snapshot = resolvedVoiceOwnerKey(owner)
-
   return (...args: A) => {
-    if (host.mounted() && resolvedVoiceOwnerKey(host.owner()) === snapshot && eligible(owner)) {
-      act(owner, ...args)
+    if (host.mounted() && resolvedVoiceOwnerKey(host.owner()) === pinned.key && eligible(pinned.owner)) {
+      act(pinned.owner, ...args)
     }
   }
 }

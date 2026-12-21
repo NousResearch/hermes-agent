@@ -46,8 +46,10 @@ import {
 import {
   retainVoiceAction,
   retainVoiceLiveOwner,
+  snapshotVoiceOwner,
   voiceLiveOwnerKey,
-  voiceLiveOwnerKeysEditable
+  voiceLiveOwnerKeysEditable,
+  type VoiceOwnerSnapshot
 } from '@/store/voice-live-owners'
 import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
@@ -194,6 +196,8 @@ export function useComposerVoice({
   // status). Every teardown — chat switch, another composer taking the mic, end, unmount —
   // clears it, so a start that resolves afterwards is dropped.
   const handoffRef = useRef<symbol | null>(null)
+  // The owner the current (or last) call started on: its notices act for that agent only.
+  const callOwnerRef = useRef<null | VoiceOwnerSnapshot>(null)
   const ownsWakeIndicatorRef = useRef(false)
   const previousSessionIdRef = useRef(sessionId)
   const voiceStartRequest = useStore($voiceConversationStartRequest)
@@ -427,6 +431,7 @@ export function useComposerVoice({
       }
 
       autoRefusedRef.current = []
+      callOwnerRef.current = snapshotVoiceOwner(voiceActionHost)
       setActiveLiveMode(liveMode)
       setVoiceConversationActive(true)
       recordFeatureUse('voice_conversation')
@@ -474,7 +479,8 @@ export function useComposerVoice({
   const callAgain = retainVoiceAction(
     voiceActionHost,
     () => activateConversation(),
-    () => !callAgainBlockedRef.current
+    () => !callAgainBlockedRef.current,
+    callOwnerRef.current ?? undefined
   )
 
   const chainedConversation = useVoiceConversation({
@@ -514,7 +520,9 @@ export function useComposerVoice({
    *  with a credential, else chained, and say once which one and why. A chosen engine keeps
    *  failing loudly instead (the hook's own error toast). */
   const fallBackFromRefusedEngine = (error: unknown, refused: LiveEngineMode): boolean => {
-    const owner = voiceOwner
+    // The call's own agent, pinned when it started: the composer may show another one by now.
+    const pin = callOwnerRef.current ?? snapshotVoiceOwner(voiceActionHost)
+    const owner = pin.owner
     const status = voiceLiveStatusOf(owner)
 
     if (configuredVoiceChatMode(status) !== 'auto') {
@@ -528,7 +536,12 @@ export function useComposerVoice({
       ...(voiceLiveOwnerKeysEditable(owner) && {
         action: {
           label: t.notifications.actions.openKeys,
-          onClick: retainVoiceAction(voiceActionHost, () => requestRoute(engineKeyRoute(refused)), voiceLiveOwnerKeysEditable)
+          onClick: retainVoiceAction(
+            voiceActionHost,
+            () => requestRoute(engineKeyRoute(refused)),
+            voiceLiveOwnerKeysEditable,
+            pin
+          )
         }
       }),
       detail: error instanceof Error ? error.message : undefined,
@@ -549,8 +562,10 @@ export function useComposerVoice({
    *  voice not in the plan): say so in the user's words and offer the API key, switching this
    *  engine to it in one click when a key exists. Anything else keeps the hook's own toast. */
   const reportRefusedSubscription = (error: unknown, refused: LiveEngineMode): boolean => {
-    // Captured now: the notice's action may run after the user moved to another chat.
-    const owner = voiceOwner
+    // The call's own agent, pinned when it started; its notice acts only while the composer still
+    // shows that agent.
+    const pin = callOwnerRef.current ?? snapshotVoiceOwner(voiceActionHost)
+    const owner = pin.owner
     const engine = engineStatusFor(voiceLiveStatusOf(owner), refused)
     const signIn = LIVE_ENGINE_SIGN_IN[refused]
 
@@ -569,11 +584,16 @@ export function useComposerVoice({
     const action = hasKey
       ? {
           label: t.notifications.voice.useApiKey(LIVE_ENGINE_VENDOR[refused]),
-          onClick: retainVoiceAction(voiceActionHost, held => {
-            void setLiveEngineAuth(refused, 'api_key', held).catch(err =>
-              notifyError(err, t.composer.voiceEngineChangeFailed)
-            )
-          })
+          onClick: retainVoiceAction(
+            voiceActionHost,
+            held => {
+              void setLiveEngineAuth(refused, 'api_key', held).catch(err =>
+                notifyError(err, t.composer.voiceEngineChangeFailed)
+              )
+            },
+            undefined,
+            pin
+          )
         }
       : voiceLiveOwnerKeysEditable(owner)
         ? {
@@ -581,7 +601,8 @@ export function useComposerVoice({
             onClick: retainVoiceAction(
               voiceActionHost,
               () => requestRoute(engineKeyRoute(refused)),
-              voiceLiveOwnerKeysEditable
+              voiceLiveOwnerKeysEditable,
+              pin
             )
           }
         : undefined
@@ -719,19 +740,25 @@ export function useComposerVoice({
 
     const token = Symbol()
     handoffRef.current = token
-    void finishDictationRef.current().then(() => {
-      if (handoffRef.current !== token) {
-        return
-      }
-
-      handoffRef.current = null
-
-      if (!callAgainBlockedRef.current) {
+    // Retained before the wait: dictation may finish after a chat switch, an owner change or an
+    // unmount, and the call then belongs to nobody.
+    const proceed = retainVoiceAction(
+      voiceActionHost,
+      () => {
+        handoffRef.current = null
         keepDraftRef.current = true
         activateConversation()
+      },
+      () => handoffRef.current === token && !callAgainBlockedRef.current
+    )
+    void finishDictationRef.current().then(() => {
+      proceed()
+
+      if (handoffRef.current === token) {
+        handoffRef.current = null
       }
     })
-  }, [activateConversation, hasDictation])
+  }, [activateConversation, hasDictation, voiceActionHost])
 
   const toggleVoiceConversation = useCallback(() => {
     if (voiceConversationActive) {

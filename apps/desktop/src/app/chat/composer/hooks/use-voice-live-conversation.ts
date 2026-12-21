@@ -29,6 +29,7 @@ import { useComposerScope } from '../scope'
 
 import { createLiveMicFeed, type LiveMicFeed } from './live-mic-feed'
 import {
+  type AdmissionRoute,
   admissionTurn,
   type LiveAdmission,
   neededFrom,
@@ -107,9 +108,9 @@ interface VoiceLiveConversationOptions {
    *  The hook prunes the starts no running or waiting request needs any more. */
   turnStarts?: () => TurnStart[]
   /** The owner's receipt status of an admission (`prompt.receipt`): a queued one that ended unstarted. */
-  admissionStatus?: (admissionId: string) => Promise<null | string>
+  admissionStatus?: (admissionId: string, route?: AdmissionRoute) => Promise<null | string>
   /** Retire a waiting admission on the owner (`prompt.cancel`): a spoken cancel drops what waits too. */
-  cancelAdmission?: (admissionId: string) => Promise<unknown> | void
+  cancelAdmission?: (admissionId: string, route?: AdmissionRoute) => Promise<unknown> | void
   /** Text turns to seed the live model with when the session opens. */
   seedHistory: () => LiveHistoryMessage[]
   /** How far the running turn has got (quiet progress for the voice). */
@@ -118,6 +119,10 @@ interface VoiceLiveConversationOptions {
   voicePrompts?: VoicePrompts
   beforeMicOpen?: () => Promise<void> | void
 }
+
+/** Call `fn` for `admission` on the route its request carries (none known: as the caller has it). */
+const onRoute = <R>(fn: (admissionId: string, route?: AdmissionRoute) => R, admission: string, route?: AdmissionRoute) =>
+  route ? fn(admission, route) : fn(admission)
 
 /** A request waiting for its own admission's turn (busy_input_mode steer/queue). */
 interface QueuedDelegation {
@@ -128,7 +133,10 @@ interface QueuedDelegation {
   /** The newest turn start when it was sent: its own start can only come after it (pruning keeps those). */
   after?: null | TurnStart
   /** `prompt.cancel` bound to the chat it was submitted in (the call may be on another by then). */
-  cancel?: (admissionId: string) => Promise<unknown> | void
+  cancel?: (admissionId: string, route?: AdmissionRoute) => Promise<unknown> | void
+  /** Where its admission lives (the session its submit went to and that session's owner route, as
+   *  acked): every receipt read, cancel and Retry of it goes this way. */
+  route?: AdmissionRoute
   id: string
   request: null | string
 }
@@ -519,14 +527,14 @@ export function useVoiceLiveConversation({
       return
     }
 
-    const unstarted = (entry: { admission?: string }) =>
+    const unstarted = (entry: QueuedDelegation) =>
       Boolean(entry.admission) && !admissionTurn(latest.current.turnStarts?.() ?? [], entry.admission).started
 
     receiptCheckedAtRef.current = now
     const session = sessionRef.current
 
     for (const entry of queuedRef.current.filter(unstarted)) {
-      void status(entry.admission!)
+      void onRoute(status, entry.admission!, entry.route)
         .catch(() => null)
         .then(state => {
           if ((state === 'terminal' || state === 'unknown') && stillOwns(session, entry) && unstarted(entry)) {
@@ -548,7 +556,7 @@ export function useVoiceLiveConversation({
       }
 
       void Promise.resolve()
-        .then(() => cancel(admission))
+        .then(() => onRoute(cancel, admission, entry.route))
         .catch(error =>
           notifyError(error, t.composer.queueCancelFailed, {
             action: { label: t.common.retry, onClick: () => retireWaiting(entry, admission) }
@@ -1089,6 +1097,11 @@ export function useVoiceLiveConversation({
             void Promise.resolve(latest.current.onSubmit(prompt, turnContext)).then(
               admitted => {
                 // Refused, or accepted with no admission to follow: no turn of its own to wait for.
+                if (admitted && admitted.admissionId) {
+                  // The route travels with the request: its receipt, cancel and every Retry use it.
+                  entry.route = admitted.route
+                }
+
                 if (admitted && admitted.admissionId && entry.cancelled) {
                   // Cancelled before its ack came back: retire it now (in its own chat).
                   retireWaiting(entry, admitted.admissionId)
@@ -1136,6 +1149,8 @@ export function useVoiceLiveConversation({
           latest.current.consumePendingResponse()
           refreshStatus()
           void Promise.resolve(latest.current.onSubmit(prompt, turnContext)).then(admitted => {
+            own.route = admitted ? admitted.route : undefined
+
             if (own.cancelled && admitted && admitted.admissionId) {
               // A spoken cancel came before the ack: retire what it names.
               retireWaiting(own, admitted.admissionId)
@@ -1414,7 +1429,7 @@ export function useVoiceLiveConversation({
 
       activeCheckedAtRef.current = now
       const own = activeEntryRef.current
-      void status(admission)
+      void onRoute(status, admission, own?.route)
         .catch(() => null)
         .then(state => {
           const unstarted = !admissionTurn(latest.current.turnStarts?.() ?? [], admission).started

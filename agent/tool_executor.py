@@ -1786,7 +1786,7 @@ def _skip_remaining_sequential(agent, messages: list, remaining, effective_task_
 def _append_invalid_arguments_result(agent, messages: list, ref: _ToolCallRef, parse_error: str) -> bool:
     """Emit + append the parse-error result for a call whose arguments were not a JSON object."""
     ref.emit_invalid_arguments(agent, parse_error)
-    messages.append(tag_turn_row(make_tool_result_message(ref.name, parse_error, ref.call_id)))
+    messages.append(tag_turn_row(make_tool_result_message(ref.name, parse_error, ref.call_id, effect_disposition="none")))
     return _flush_session_db_after_tool_progress(agent, messages, stage=f"invalid tool arguments {ref.name}")
 
 

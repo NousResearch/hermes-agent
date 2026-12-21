@@ -2504,6 +2504,7 @@ cli:
     failed: "Indirizzamento non riuscito: {error}"
     queued: "⏩ Indirizzamento in coda — arriverà dopo la prossima chiamata a uno strumento: {preview}"
     rejected_empty: "Indirizzamento rifiutato (contenuto vuoto)."
+    unconfirmed: "Impossibile confermare la consegna della correzione; non è stata reinviata per evitare duplicati. Premi Freccia su per richiamare il testo se necessario."
     no_agent_queued: "Nessun agente in esecuzione; messo in coda come prossimo turno: {preview}"
   title:
     session_id: "ID sessione: {session_id}"

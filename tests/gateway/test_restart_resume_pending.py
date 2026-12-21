@@ -539,6 +539,26 @@ class TestResumePendingSystemNote:
         assert 'call id call_read)' in record and 'dispatch recorded' not in record
         assert any('dispatch evidence' in r.getMessage() for r in caplog.records)
 
+    def test_folded_list_tool_call_uids_preserve_dispatch_recorded_marker(self):
+        """Folded assistant rows map a repeated provider call id to a list of occurrence uids;
+        unanswered_tool_calls_record must resolve each occurrence via ordered_tool_call_uids."""
+        from gateway.run_resume_evidence import ResumeEvidence, unanswered_tool_calls_record
+
+        user = {'role': 'user', 'content': 'run both', 'message_uid': 'u1'}
+        request = {
+            'role': 'assistant', 'content': '', 'message_uid': 'a1',
+            '_tool_call_uids': {'call_0': ['cu1', 'cu2']},
+            'tool_calls': [
+                {'id': 'call_0', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{"path":"a"}'}},
+                {'id': 'call_0', 'type': 'function', 'function': {'name': 'write_file', 'arguments': '{"path":"b"}'}},
+            ],
+        }
+        record = unanswered_tool_calls_record(ResumeEvidence([user, request], dispatched=frozenset({'cu2'})), [user])
+        lines = [line for line in record.splitlines() if line.startswith('- ')]
+        assert len(lines) == 2
+        assert 'read_file' in lines[0] and 'dispatch recorded' not in lines[0]
+        assert 'write_file' in lines[1] and 'dispatch recorded; may have run, completion unconfirmed' in lines[1]
+
     def test_dispatch_evidence_with_no_store_to_read_is_a_read_failure(self, tmp_path):
         """No persistence behind the session must read as "could not read" (the note's WARNING path), never as
         "nothing was recorded"."""

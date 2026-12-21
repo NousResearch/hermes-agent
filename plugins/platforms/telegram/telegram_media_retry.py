@@ -68,7 +68,8 @@ def merge_thread_fallback_markers(result: SendResult, thread_fallback: Optional[
     from plugins.platforms.telegram.telegram_dm_topic_send import thread_fallback_raw
     route_raw = thread_fallback_raw(thread_fallback)
     if route_raw:
-        result.raw_response = {**(result.raw_response or {}), **route_raw}
+        raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+        result.raw_response = {**raw, **route_raw}
     return result
 
 

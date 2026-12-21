@@ -76,7 +76,7 @@ def test_overflow_falls_back_without_committing_an_unusable_prune(overflow, reas
     st, db, _ = overflow
     st.max_compression_attempts = 1 if reason == "last_attempt" else 3
     st.agent.compression_checkpoint_required = reason == "checkpoint"
-    st.agent.max_tokens = 64000 if reason == "output" else 0
+    st.agent.max_tokens = 65535 if reason == "output" else 0
     if reason == "archive":
         monkeypatch.setattr("tools.results.write_pruned_original", lambda *args: None)
     if reason == "system":
@@ -92,6 +92,18 @@ def test_overflow_falls_back_without_committing_an_unusable_prune(overflow, reas
 
     st.agent._compress_context.assert_called_once()
     assert conversation(db, "s") == before
+
+
+def test_output_reservation_is_counted_once(overflow):
+    st, _, _ = overflow
+    engine = st.agent.context_compressor
+    st.agent.max_tokens = engine.max_tokens = 40000
+    engine.threshold_tokens = engine._compute_threshold_tokens(engine.context_length, engine.threshold_percent, engine.max_tokens)
+
+    verdict = _recover_context_length(st, TurnRetryState(), "prompt is too long: 82000 tokens")
+
+    assert st.agent._compress_context.call_count == 0
+    assert verdict.provider_overflow_recovery_pending
 
 
 def test_archive_pointers_must_fit_before_rewriting_the_session(overflow, tmp_path):

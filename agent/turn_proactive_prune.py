@@ -42,8 +42,10 @@ def prune_for_overflow(agent: Any, messages: list, request_tokens: int, effectiv
     # Carry over system, tool schemas and request-only injections. The outer preflight checks
     # the rebuilt request again, including any changes since the provider rejected it.
     original = estimate_messages_tokens_rough(messages)
-    overhead = max(0, request_tokens - original) + max(0, int(getattr(agent, "max_tokens", 0) or 0))
-    budget = min(engine.threshold_tokens - overhead - 1, int(original * 0.95))
+    overhead = max(0, request_tokens - original)
+    # The threshold already reserves output. Honor a tighter per-request cap separately.
+    input_limit = engine.context_length - max(0, int(getattr(agent, "max_tokens", 0) or 0))
+    budget = min(min(engine.threshold_tokens, input_limit) - overhead - 1, int(original * 0.95))
     if budget <= 0:
         return messages
     try:

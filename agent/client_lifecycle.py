@@ -5,6 +5,7 @@
 """
 import functools
 import logging
+import math
 import threading
 import time
 from contextlib import suppress
@@ -681,6 +682,23 @@ class ClientLifecycleMixin:
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
+            # A peer may have rotated this principal while the cached agent kept its old bearer.
+            # Token inequality alone does not prove an account switch. Adopt only a usable token
+            # for the SAME subject/workspace and endpoint, without spending another refresh grant.
+            if self.provider == "openai-codex":
+                from agent.credential_pool import _codex_principal_identity
+                from hermes_cli.auth_constants import _decode_jwt_claims
+                principal = _codex_principal_identity(old_key)
+                singleton_base = str(singleton_now.get("base_url") or "").strip().rstrip("/")
+                exp = _decode_jwt_claims(singleton_key).get("exp")
+                if (principal is not None and principal == _codex_principal_identity(singleton_key)
+                        and singleton_base == str(self.base_url or "").strip().rstrip("/")
+                        and _valid_credential_pair(singleton_key, singleton_base)
+                        and type(exp) in (int, float)
+                        and (not isinstance(exp, float) or math.isfinite(exp))
+                        and exp > time.time()):
+                    return self._adopt_openai_credentials(
+                        singleton_key, singleton_base, reason="openai-codex_peer_credential_refresh")
             if self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key):
                 # Same account, newer token: a sibling process rotated the shared grant while this
                 # cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.

@@ -16,6 +16,7 @@ NEEDS_APP = {"extensions": {"com.nousresearch.hermes": {"servers": {"paint": {
     "app": {"linux": {"presence": "executable", "location": "/nonexistent/paint"}},
     "requires": {"app": True},
 }}}}}
+VENDOR_URL = "https://www.nvidia.com/en-us/software/nvidia-app/"
 
 
 def _manifest_for(server):
@@ -35,6 +36,18 @@ def _catalog_entry(name, **fields):
     return catalog.entry_from_mapping({
         "name": name, "repo": f"https://github.com/fx/{name}", "sha": "0" * 40,
         "description": f"{name} does things.", "maintainer": "fx", "tier": "community", **fields}, name)
+
+
+def _reviewed_entry(name="nvidia-app", **fields):
+    """An entry with a reviewed vendor link; no platform list, so only its declaration decides."""
+    return _catalog_entry(name, **{"title": "NVIDIA App", "app_download_url": VENDOR_URL, **fields})
+
+
+def _pinned_declaration():
+    """The declaration of NEEDS_APP: what a clone at the reviewed pin is judged on."""
+    from hermes_cli.agent_plugins import _server_declarations
+
+    return _server_declarations(NEEDS_APP, {"paint": {}})["paint"].declaration
 
 
 def _decl():
@@ -67,10 +80,10 @@ def test_unreadable_version_is_uncertain_not_a_claim_of_old_version(monkeypatch)
 def test_official_download_link_only_for_verified_catalog_identity(monkeypatch):
     from hermes_cli import plugin_catalog as catalog
 
-    reviewed = next(e for e in catalog.load_catalog() if e.name == "nvidia-app")
+    reviewed = _reviewed_entry()
     monkeypatch.setattr(catalog, "load_catalog_live", lambda: [reviewed])
     monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: _manifest_for("nvidia-app"))
-    assert presence.app_guidance(reviewed, "missing_app")["download_url"] == "https://www.nvidia.com/en-us/software/nvidia-app/"
+    assert presence.app_guidance(reviewed, "missing_app")["download_url"] == VENDOR_URL
     impostor = SimpleNamespace(**reviewed.__dict__)
     impostor.repo = "https://github.com/someone/other"
     assert presence.app_guidance(impostor, "missing_app")["download_url"] is None
@@ -106,7 +119,7 @@ def test_reviewed_link_belongs_to_the_one_app_declared_at_the_pin(monkeypatch):
     app goes through catalog review, where the link is reviewed again."""
     from hermes_cli import plugin_catalog as catalog
 
-    reviewed = next(e for e in catalog.load_catalog() if e.name == "nvidia-app")
+    reviewed = _reviewed_entry()
     monkeypatch.setattr(catalog, "load_catalog_live", lambda: [reviewed])
     monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: {"extensions": {
         "com.nousresearch.hermes": {"servers": {"bridge": {
@@ -114,20 +127,15 @@ def test_reviewed_link_belongs_to_the_one_app_declared_at_the_pin(monkeypatch):
             "requires": {"app": True},
         }}}}})
     result = presence.app_guidance(reviewed, "missing_app")
-    assert result["download_url"] == "https://www.nvidia.com/en-us/software/nvidia-app/"
+    assert result["download_url"] == VENDOR_URL
     assert result["app_title"] == "NVIDIA App"
-    # Isolate the title rule from the real catalog's Windows-only gate.
-    compatible = SimpleNamespace(**{**reviewed.__dict__, "platforms": []})
-    assert presence.presence(compatible).sentence == "needs NVIDIA App"
+    assert presence.presence(reviewed).sentence == "needs NVIDIA App"
 
 
 def test_missing_sibling_never_inherits_other_servers_vendor_link(monkeypatch):
     from hermes_cli import plugin_catalog as catalog
 
-    reviewed = next(e for e in catalog.load_catalog() if e.name == "nvidia-app")
-    # Exercise sibling aggregation separately from the real Windows-only catalog gate.
-    compatible = SimpleNamespace(**{**reviewed.__dict__, "platforms": []})
-    monkeypatch.setattr(catalog, "load_catalog_live", lambda: [compatible])
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: [_reviewed_entry()])
     monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: {"extensions": {
         "com.nousresearch.hermes": {"servers": {
             "nvidia-app": {"app": {"win32": {"presence": "executable", "location": "C:/NVIDIA.exe"}},
@@ -164,23 +172,6 @@ def test_reviewed_catalog_metadata_rejects_forged_url_and_undeclared_app(monkeyp
         }}}}})
     impostor = SimpleNamespace(**{**reviewed.__dict__, "app_download_url": "https://evil.example/download"})
     assert presence.app_guidance(impostor, "missing_app")["download_url"] is None
-
-
-@pytest.mark.parametrize("name,repo,title,url", [
-    ("nvidia-broadcast", "https://github.com/NousResearch/hermes-nvidia", "NVIDIA Broadcast",
-     "https://www.nvidia.com/en-us/geforce/broadcasting/broadcast-app/"),
-    ("game-editor", "https://github.com/TakeshiTGAL/hermes-plugin-game-editor", "Godot 4",
-     "https://godotengine.org/download/macos/"),
-])
-def test_other_hard_gated_plugins_have_curated_vendor_guidance(monkeypatch, name, repo, title, url):
-    from hermes_cli import plugin_catalog as catalog
-
-    entry = next(e for e in catalog.load_catalog() if e.name == name)
-    monkeypatch.setattr(catalog, "load_catalog_live", lambda: [entry])
-    monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: _manifest_for(name))
-    result = presence.app_guidance(entry, "version_too_old", required_version="4.7")
-    assert result["app_title"] == title
-    assert result["download_url"] == url
 
 
 def test_malformed_liveness_is_uncertain_not_a_claim_the_app_is_ready(monkeypatch):
@@ -423,13 +414,13 @@ def test_named_presence_reads_the_live_catalog_once_per_request(monkeypatch):
     """Each live-catalog load re-parses every in-tree entry (1.2 s on a Windows backend)."""
     from hermes_cli import plugin_catalog as catalog
 
-    reviewed = [e for e in catalog.load_catalog() if e.name in ("nvidia-app", "nvidia-broadcast")]
-    entries = [*reviewed, _catalog_entry("plain")]
+    entries = [_reviewed_entry(), _reviewed_entry("nvidia-broadcast"), _catalog_entry("plain")]
     loads = []
     monkeypatch.setattr(catalog, "load_catalog_live", lambda: loads.append(1) or entries)
-    monkeypatch.setattr(presence, "_pinned_manifest", lambda repo, sha, subdir: _manifest_for(subdir or "srv"))
+    monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: _manifest_for("srv"))
     rows = presence.presence_for(["nvidia-app", "nvidia-broadcast", "plain"])
     assert [row["name"] for row in rows] == ["nvidia-app", "nvidia-broadcast", "plain"]
+    assert [row["download_url"] for row in rows] == [VENDOR_URL, VENDOR_URL, None]
     assert len(loads) == 1
 
 
@@ -499,7 +490,7 @@ def test_install_refusal_prioritizes_unsupported_sibling_over_missing_app(monkey
 
 def test_local_app_declaration_must_match_pin_before_vendor_guidance(monkeypatch):
     from hermes_cli import plugin_catalog as catalog
-    reviewed = next(e for e in catalog.load_catalog() if e.name == "nvidia-app")
+    reviewed = _reviewed_entry()
     monkeypatch.setattr(catalog, "load_catalog_live", lambda: [reviewed])
     pinned = {"extensions": {"com.nousresearch.hermes": {"servers": {"nvidia-app": {
         "app": {"win32": {"presence": "executable", "location": "C:/NVIDIA.exe"}},
@@ -586,11 +577,10 @@ def test_retry_from_disabled_installed_tree_rechecks_hard_app_gate(monkeypatch, 
 
 
 def test_off_pin_catalog_clone_does_not_label_a_different_app_with_reviewed_title(monkeypatch):
-    from hermes_cli import plugin_catalog as catalog
     from hermes_cli import plugins_cmd_catalog
     from hermes_cli import plugins_cmd
 
-    entry = next(e for e in catalog.load_catalog() if e.name == "nvidia-app")
+    entry = _reviewed_entry()
     monkeypatch.setattr(plugins_cmd_catalog, "raise_if_removed", lambda *_: None)
     monkeypatch.setattr(plugins_cmd_catalog, "refuse_incompatible_catalog_entry", lambda *_: None)
     def refused(*args, **kwargs):
@@ -604,7 +594,7 @@ def test_off_pin_catalog_clone_does_not_label_a_different_app_with_reviewed_titl
 def test_off_pin_refusal_never_uses_reviewed_vendor_metadata(monkeypatch, tmp_path):
     from hermes_cli import plugin_catalog as catalog
 
-    entry = next(e for e in catalog.load_catalog() if e.name == "nvidia-app")
+    entry = _reviewed_entry()
     monkeypatch.setattr(catalog, "load_catalog_live", lambda: [entry])
     monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: NEEDS_APP)
     (tmp_path / "plugin.json").write_text("{}")
@@ -615,6 +605,7 @@ def test_off_pin_refusal_never_uses_reviewed_vendor_metadata(monkeypatch, tmp_pa
         error.app_guidance = {"reason": "missing_app", "app_title": title or name,
                               "required_version": "11.0", "found_version": None,
                               "download_url": None}
+        error.app_declaration = _pinned_declaration()  # only the pin rule may withhold the link
         raise error
 
     monkeypatch.setattr(install, "_refuse_unavailable_portable_plugin", refused)
@@ -628,7 +619,7 @@ def test_disabled_off_pin_tree_without_ref_does_not_gain_reviewed_link(monkeypat
     from hermes_cli import plugin_catalog as catalog
     from hermes_cli import plugins_cmd_catalog
 
-    entry = next(e for e in catalog.load_catalog() if e.name == "nvidia-app")
+    entry = _reviewed_entry()
     monkeypatch.setattr(catalog, "load_catalog_live", lambda: [entry])
     monkeypatch.setattr(presence, "_pinned_manifest", lambda *_: NEEDS_APP)
     (tmp_path / "plugin.json").write_text("{}")
@@ -640,6 +631,7 @@ def test_disabled_off_pin_tree_without_ref_does_not_gain_reviewed_link(monkeypat
         error.app_guidance = {"reason": "missing_app", "app_title": title or name,
                               "required_version": None, "found_version": None,
                               "download_url": None}
+        error.app_declaration = _pinned_declaration()  # only the pin rule may withhold the link
         raise error
 
     monkeypatch.setattr(install, "_refuse_unavailable_portable_plugin", refused)

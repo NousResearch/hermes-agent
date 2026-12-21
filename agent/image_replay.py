@@ -126,6 +126,10 @@ def native_image_handles(content: list) -> list[tuple[int, int, str]]:
             continue
         if text.startswith('[Video frames from ') and '\n' not in text and ' | ' in text:
             break
+        # Both live producers put the entire generated hint block in one text part.
+        # Later API text parts are authored, even if they end in another plausible hint.
+        if hints:
+            continue
         offset = 0
         for line in text.split('\n'):
             if hint := _HINT_RE.match(line):

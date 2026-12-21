@@ -180,21 +180,41 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
 
 def run_suppressed_cron_reap(store, *, store_home, media_root: str, sessions_dir: Optional[Path] = None,
                              min_interval_hours: int = 24) -> tuple[SessionId, ...]:
-    """Owner-side reap of suppressed cron fires' empty rows (``prune_suppressed_cron_sessions``), independent of ``sessions.auto_prune``; the ``last_suppressed_cron_reap`` state key gates runs within ``min_interval_hours``. Returns the deleted ids. Never raises."""
+    """Owner-side reap of suppressed cron fires' empty rows (``prune_suppressed_cron_sessions``), independent of ``sessions.auto_prune``; a completed pass stamps ``last_suppressed_cron_reap`` to gate runs within ``min_interval_hours``. Returns the deleted ids (including committed batches from a partial failure). Never raises."""
     try:
         now = time.time()
         since = _seconds_since(now, store.state_meta.get("last_suppressed_cron_reap"))
         if since is not None and since < min_interval_hours * 3600:
             return ()
-        reaped = store.maintenance.prune_suppressed_cron_sessions(media_root=media_root)
-        store.state_meta.set("last_suppressed_cron_reap", str(now))
-        if reaped:
-            logger.info("state.db: deleted %d suppressed cron fire session(s)", len(reaped))
-            after_sessions_removed(store, store_home, reaped, reason="prune", sessions_dir=sessions_dir)
-        return reaped
+        report_startup_progress(900.0, phase="state_db_suppressed_cron_reap")  # a backlog's first pass is long
     except Exception as exc:  # health: allow BLE001 -- the reap never blocks the rest of housekeeping
         logger.warning("state.db suppressed cron reap failed: %s", exc)
         return ()
+    reaped: tuple[SessionId, ...] = ()
+    prune_failed = False
+    try:
+        reaped = store.maintenance.prune_suppressed_cron_sessions(media_root=media_root)
+    except Exception as exc:  # health: allow BLE001 -- finish cleanup for committed batches; skip stamp
+        reaped = getattr(exc, "committed_ids", ())
+        prune_failed = True
+        logger.warning("state.db suppressed cron reap failed: %s", exc)
+    except BaseException as exc:
+        reaped = getattr(exc, "committed_ids", ())
+        raise
+    finally:
+        # Before the stamp: a failed stamp write (or interrupt) must not skip cleanup for rows already gone.
+        if reaped:
+            logger.info("state.db: deleted %d suppressed cron fire session(s)", len(reaped))
+            try:
+                _finish_prune(store, store_home, sessions_dir, reaped)
+            except Exception as exc:  # health: allow BLE001 -- isolate cleanup from the stamp, return value, or interrupt
+                logger.warning("state.db suppressed cron reap cleanup failed: %s", exc)
+    if not prune_failed:
+        try:
+            store.state_meta.set("last_suppressed_cron_reap", str(now))
+        except Exception as exc:  # health: allow BLE001 -- stamp failure must not drop already-reaped ids
+            logger.warning("state.db suppressed cron reap stamp failed: %s", exc)
+    return reaped
 
 
 def _seconds_since(now: float, raw) -> Optional[float]:

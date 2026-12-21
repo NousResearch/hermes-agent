@@ -1,5 +1,7 @@
 """The stored API-turn result keeps inline media intact while secrets are still masked (#160176)."""
 
+import pytest
+
 from gateway.session_results import prepare_result
 
 # A JPEG data URL whose base64 happens to contain a JWT-looking run (``eyJ...``).
@@ -30,3 +32,27 @@ def test_secrets_next_to_inline_media_are_still_masked():
     assert JWT not in stored["messages"][0]["content"][1]["text"]
     # A string that only starts like a data URL but is not pure base64 is still scrubbed.
     assert JWT not in _stored([], final_response=f"data:text/plain,{JWT}")["final_response"]
+
+
+SEALED = "gAAAAABp" + "Qx7_-" * 800 + "sw=="
+
+
+@pytest.mark.parametrize("item_type", ["reasoning", "compaction"])
+def test_sealed_codex_items_keep_their_encrypted_content(item_type):
+    stored = _stored([{"role": "assistant", "content": "ok",
+                       "codex_reasoning_items": [{"type": item_type, "encrypted_content": SEALED}]}])
+    assert stored["messages"][0]["codex_reasoning_items"][0]["encrypted_content"] == SEALED
+
+
+def test_token_shapes_outside_the_sealed_field_are_still_masked():
+    stored = _stored([{"role": "assistant", "content": "ok", "codex_reasoning_items": [
+                          {"type": "reasoning", "encrypted_content": SEALED,
+                           "summary": [{"type": "summary_text", "text": SEALED}]}]},
+                      {"role": "tool", "tool_call_id": "c1", "content": SEALED}])
+    assert SEALED not in stored["messages"][0]["codex_reasoning_items"][0]["summary"][0]["text"]
+    assert SEALED not in stored["messages"][1]["content"]
+
+
+def test_a_json_schema_type_list_is_stored_unchanged():
+    schema = {"type": ["string", "null"]}
+    assert _stored([{"role": "tool", "tool_call_id": "c1", "content": [schema]}])["messages"][0]["content"] == [schema]

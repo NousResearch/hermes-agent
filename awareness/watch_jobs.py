@@ -407,10 +407,13 @@ def stopped_watches() -> frozenset[str]:
 
 
 def running_watches() -> frozenset[str]:
-    """The watched accounts whose watcher job exists and is neither disabled nor paused."""
+    """The watched accounts whose watcher job exists and is neither disabled nor paused, and that may
+    read: never a legacy grant an exact stop disqualified (``stands_aside``), which reads nothing, so
+    nothing downstream (people rebuild, check-ins, push, the read tool) waits on or retries for it."""
     from cron.jobs import list_jobs
 
-    scripts = {builtin_script(WATCH_RUNNER, a.key): a.key for a in watched_accounts()}
+    scripts = {builtin_script(WATCH_RUNNER, a.key): a.key for a in watched_accounts()
+               if not stands_aside(a.key)}
     return frozenset(scripts[job["script"]] for job in list_jobs(include_disabled=True)
                      if job.get("script") in scripts and job.get("enabled", True) and job.get("state") != "paused")
 
@@ -427,10 +430,16 @@ def _resolved(job: dict[str, Any], account: WatchAccount) -> Optional[WatchAccou
     under a key no grant holds, and offer the Portal a watch the user just ended."""
     from awareness.queue import has_rows_in_flight
 
+    if stands_aside(account.key):
+        # Disqualified by an exact stop: it reads nothing and moves nowhere, so the Portal is not asked.
+        logger.info("Watcher %s: stands aside for an account turned off, reading nothing", account.key)
+        return None
     resolved, store = resolve_for_tick(account)
     with watch_change_lock():
-        # Also with nothing to move: a stop that finished during the lookup is never lost to a read.
-        if not _held(account.key) or read_state(_STOPPING + account.key) is not None:
+        # Also with nothing to move: a stop that finished during the lookup is never lost to a read,
+        # nor an exact stop that disqualified this legacy grant meanwhile.
+        if (not _held(account.key) or read_state(_STOPPING + account.key) is not None
+                or stands_aside(account.key)):
             logger.info("Watcher %s: stopped while it was resolved, skipping", account.key)
             return None
         if store is None:

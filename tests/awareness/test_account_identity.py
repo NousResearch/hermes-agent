@@ -441,12 +441,27 @@ def test_a_legacy_grant_an_exact_stop_disqualified_never_moves_to_a_replacement(
     rows[0]["disabled"] = True  # the user reconnects: a new connection under the old name
     rows.append({"connector": "gmail", "connectionId": "conn_2", "alias": "work"})
     addressed.clear()
+    looked_up: list[str] = []
+    real_resolve = watch_jobs.resolve_for_tick
+
+    def counted_resolve(account):
+        looked_up.append(account.key)
+        return real_resolve(account)
+
+    monkeypatch.setattr(watch_jobs, "resolve_for_tick", counted_resolve)
+    legacy_job, unrelated_job = ensure_watcher_job(legacy), ensure_watcher_job(unrelated)
+    # Not running: nothing downstream (the people rebuild, check-ins, push) waits on or retries for it.
+    assert "gmail/work" not in watch_jobs.running_watches()
+    assert "gmail/personal" in watch_jobs.running_watches()
 
     for _tick in range(2):
-        assert run_watch_job(ensure_watcher_job(legacy), legacy.key) == (True, "")
-    assert run_watch_job(ensure_watcher_job(unrelated), unrelated.key) == (True, "")
+        assert run_watch_job(legacy_job, legacy.key) == (True, "")
+    assert looked_up == []  # skipped before its Portal lookup
+    assert run_watch_job(unrelated_job, unrelated.key) == (True, "")
+    assert looked_up == ["gmail/personal"]
 
     assert sorted(a.key for a in watched_accounts()) == ["gmail/work", "gmail@conn_3"]  # the unrelated one moved
+    assert watch_jobs.running_watches() == frozenset({"gmail@conn_3"})
     assert addressed == ["personal"]  # nothing read for "work"
     state = {a.key: a for a in awareness_overview().accounts}
     assert (state["gmail/work"].inactive, state["gmail/work"].check_every_minutes) == (True, None)

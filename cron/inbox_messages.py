@@ -2,8 +2,8 @@
 
 A cron run is an Inbox item of its own (its session, ``cron.inbox``). A message Hermes posts into an
 ongoing chat (an awareness wake or digest in main Hermes's Bot Chat, a bot's routine result in its own
-Bot Chat) is not a session, so the Inbox indexes it here: which chat (its canonical title, resolved to
-the live tip when listed), which message (its durable ``message_uid`` and turn timestamp, so a
+Bot Chat) is not a session, so the Inbox indexes it here: which chat (the session it was posted in,
+resolved to the live tip when listed; its canonical title only for a record saved without one), which message (its durable ``message_uid`` and turn timestamp, so a
 compressed chat still finds it or knows it is gone), a headline like an email subject, a source line,
 and whether the user has read it. Stored in the profile's ``cron/executions.db`` beside the other cron
 records; every function takes the profile's home, so the gateway reads the owning profile's index.
@@ -163,14 +163,17 @@ def _find(rows, message: InboxMessage):
 
 
 def locate(store, home: Path, message: InboxMessage) -> tuple[str, Optional[int]]:
-    """``(chat_id, row_id)`` of the message now: the chat is the live tip of the session holding the
-    record's title (compression moved it onto a continuation), else of the session it was posted in;
-    the row is None when it is gone (deleted, or compressed away). A record not yet anchored is pinned
-    to the row found, by its durable uid and turn time."""
+    """``(chat_id, row_id)`` of the message now: the chat is the live tip of the session it was posted
+    in (compression moved it onto a continuation; a rename never moves it, so an item never opens a new
+    chat that took the old title), and only for a record saved without a session, of the session
+    holding its title; the row is None when it is gone (deleted, or compressed away). A record not yet
+    anchored is pinned to the row found, by its durable uid and turn time."""
     from persistence.conversation.messages import TranscriptRead
 
-    row = store.sessions.get_by_title(message.chat_title) if message.chat_title else None
-    root = row.session_id if row is not None else message.session_id
+    root = message.session_id
+    if not root and message.chat_title:
+        row = store.sessions.get_by_title(message.chat_title)
+        root = row.session_id if row is not None else ""
     if not root:
         return "", None
     chat_id = str(store.lineage.tip(root) or root)

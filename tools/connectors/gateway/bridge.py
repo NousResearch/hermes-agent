@@ -157,7 +157,13 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str],
         return splice_remote_results(planned, execute_with_files(connect(), planned, task_id))
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
-        return fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
+        entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
+        # Only a transport failure (no gateway answer at all) is proven to say nothing about the
+        # account; an auth refusal or any answered error stays an unknown-account result.
+        if exc.code == "TRANSPORT_ERROR" and not isinstance(exc, GatewayAuthError):
+            for entry in entries:
+                entry["account_unreported"] = True
+        return entries
     except Exception:
         logger.exception("Connector execute for dispatch %s failed unexpectedly", dispatch_id)
         return fill_remote_failure(planned, "The connector gateway request failed unexpectedly.")

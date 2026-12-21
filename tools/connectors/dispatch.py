@@ -22,7 +22,11 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
     record_data_use(entry.get("data_use") or ())
     if entry.get("untrusted"):
         record_untrusted(name)
-    remember_account(name, arguments, entry.get("account"), generation)
+    # A request that never got a gateway answer (``account_unreported``: a transport failure) says
+    # nothing about the account, so it neither confirms nor drops the record a pending card names.
+    # Every answered failure, including a refused sign-in, still drops it: no identity is kept on doubt.
+    if not entry.get("account_unreported"):
+        remember_account(name, arguments, entry.get("account"), generation)
     return json.dumps({key: value for key, value in entry.items() if key in {"response", "error", "account"}},
                       ensure_ascii=False)
 

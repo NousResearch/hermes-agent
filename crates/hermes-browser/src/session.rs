@@ -762,20 +762,247 @@ fn sanitize_history_url(url: &str) -> HermesResult<String> {
     Ok(truncate_utf8_bounded(&redacted, MAX_HISTORY_URL_BYTES).to_owned())
 }
 
-/// Strip userinfo credentials, query parameters, and fragments from a string
-/// when it parses as an `http`/`https` URL, returning it unchanged otherwise.
+/// Strip userinfo credentials, query parameters, and fragments from an
+/// `http`/`https` URL or from every embedded `http`/`https` URL in prose.
+///
+/// The embedded scan is a bounded, linear pass over the input bytes. Malformed
+/// embedded URLs that fail [`Url::parse`] still lose their userinfo, query, and
+/// fragment so secrets cannot survive inside damaged URL tokens.
 fn strip_url_sensitive_parts(text: &str) -> String {
-    let Ok(mut parsed) = Url::parse(text) else {
-        return text.to_owned();
-    };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return text.to_owned();
+    if let Ok(mut parsed) = Url::parse(text)
+        && matches!(parsed.scheme(), "http" | "https")
+    {
+        strip_parsed_url_sensitive_parts(&mut parsed);
+        return parsed.as_str().to_owned();
     }
+
+    let bytes = text.as_bytes();
+    let mut output = String::with_capacity(bytes.len());
+    let mut cursor = 0;
+    let mut index = 0;
+
+    while index < bytes.len() {
+        let Some(remaining) = bytes.get(index..) else {
+            break;
+        };
+        let Some(prefix_len) = http_scheme_prefix_len(remaining) else {
+            index += 1;
+            continue;
+        };
+
+        let mut token_end = embedded_url_token_end(text, index);
+        if let Some(extended_end) =
+            malformed_url_continuation_end(text, index, token_end, prefix_len)
+        {
+            token_end = extended_end;
+        }
+
+        output.push_str(text.get(cursor..index).unwrap_or(""));
+        let token = text.get(index..token_end).unwrap_or("");
+        let (url_part, trailing) = trim_url_trailing_punctuation(token);
+        output.push_str(&strip_url_token(url_part));
+        output.push_str(trailing);
+        cursor = token_end;
+        index = token_end;
+    }
+
+    output.push_str(text.get(cursor..).unwrap_or(""));
+    output
+}
+
+fn strip_parsed_url_sensitive_parts(parsed: &mut Url) {
     let _ = parsed.set_username("");
     let _ = parsed.set_password(None);
     parsed.set_query(None);
     parsed.set_fragment(None);
+}
+
+/// Length of a case-insensitive `http://` or `https://` prefix.
+fn http_scheme_prefix_len(bytes: &[u8]) -> Option<usize> {
+    if bytes
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
+    {
+        Some(8)
+    } else if bytes
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"))
+    {
+        Some(7)
+    } else {
+        None
+    }
+}
+
+/// End of an embedded URL token, stopping at whitespace or a delimiter.
+fn embedded_url_token_end(text: &str, start: usize) -> usize {
+    let Some(rest) = text.get(start..) else {
+        return text.len();
+    };
+    for (offset, ch) in rest.char_indices() {
+        if ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>' | '`') {
+            return start + offset;
+        }
+    }
+    text.len()
+}
+
+/// Whether a token is only `http(s)://` plus an authority with no path, query,
+/// or fragment, so a whitespace-split malformed authority may continue in the
+/// next token.
+fn is_bare_http_authority(token: &str, prefix_len: usize) -> bool {
+    let Some(rest) = token.get(prefix_len..) else {
+        return false;
+    };
+    !rest.is_empty() && !rest.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#'))
+}
+
+/// Extend a whitespace-split malformed URL token when the following token
+/// looks like a host/port/path continuation carrying query or fragment data.
+fn malformed_url_continuation_end(
+    text: &str,
+    token_start: usize,
+    token_end: usize,
+    prefix_len: usize,
+) -> Option<usize> {
+    let token = text.get(token_start..token_end)?;
+    if !is_bare_http_authority(token, prefix_len) {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut continuation_start = token_end;
+    while continuation_start < bytes.len()
+        && matches!(bytes.get(continuation_start).copied(), Some(b' ' | b'\t'))
+    {
+        continuation_start += 1;
+    }
+    if continuation_start == token_end {
+        return None;
+    }
+    let continuation_end = embedded_url_token_end(text, continuation_start);
+    if continuation_end == continuation_start {
+        return None;
+    }
+    let continuation = text.get(continuation_start..continuation_end)?;
+    looks_like_malformed_url_continuation(continuation).then_some(continuation_end)
+}
+
+fn looks_like_malformed_url_continuation(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if http_scheme_prefix_len(bytes).is_some() || !(first.is_ascii_alphanumeric() || first == b'[')
+    {
+        return false;
+    }
+    let Some(segment_end) = token.find(['/', '?', '#']) else {
+        return false;
+    };
+    if first == b'[' {
+        return true;
+    }
+    let authority = token.get(..segment_end).unwrap_or("");
+    if authority.contains('.') {
+        return true;
+    }
+    if authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return true;
+    }
+    token.contains('/') && (token.contains('?') || token.contains('#'))
+}
+
+/// Split trailing sentence/enclosing punctuation from a URL token while keeping
+/// closing brackets that balance an opening bracket inside the token.
+fn trim_url_trailing_punctuation(token: &str) -> (&str, &str) {
+    let bytes = token.as_bytes();
+    let mut paren_open = 0_usize;
+    let mut paren_close = 0_usize;
+    let mut bracket_open = 0_usize;
+    let mut bracket_close = 0_usize;
+    let mut brace_open = 0_usize;
+    let mut brace_close = 0_usize;
+    for &byte in bytes {
+        match byte {
+            b'(' => paren_open += 1,
+            b')' => paren_close += 1,
+            b'[' => bracket_open += 1,
+            b']' => bracket_close += 1,
+            b'{' => brace_open += 1,
+            b'}' => brace_close += 1,
+            _ => {}
+        }
+    }
+
+    let mut end = bytes.len();
+    while let Some(byte) = end
+        .checked_sub(1)
+        .and_then(|index| bytes.get(index))
+        .copied()
+    {
+        match byte {
+            b'.' | b',' | b';' | b':' | b'!' | b'?' => end -= 1,
+            b')' if paren_close > paren_open => {
+                paren_close -= 1;
+                end -= 1;
+            }
+            b']' if bracket_close > bracket_open => {
+                bracket_close -= 1;
+                end -= 1;
+            }
+            b'}' if brace_close > brace_open => {
+                brace_close -= 1;
+                end -= 1;
+            }
+            _ => break,
+        }
+    }
+
+    match (token.get(..end), token.get(end..)) {
+        (Some(url), Some(trailing)) => (url, trailing),
+        _ => (token, ""),
+    }
+}
+
+fn strip_url_token(url: &str) -> String {
+    let Ok(mut parsed) = Url::parse(url) else {
+        return strip_malformed_url_token(url);
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return strip_malformed_url_token(url);
+    }
+    strip_parsed_url_sensitive_parts(&mut parsed);
     parsed.as_str().to_owned()
+}
+
+/// Fail-closed sanitization for an embedded `http(s)://` token that does not
+/// parse, stripping authority userinfo and truncating at the first query or
+/// fragment delimiter.
+fn strip_malformed_url_token(url: &str) -> String {
+    let Some(prefix_len) = http_scheme_prefix_len(url.as_bytes()) else {
+        return url.to_owned();
+    };
+    let Some(scheme) = url.get(..prefix_len) else {
+        return url.to_owned();
+    };
+    let Some(rest) = url.get(prefix_len..) else {
+        return url.to_owned();
+    };
+    let cut = rest.find(['?', '#']).unwrap_or(rest.len());
+    let before_query = rest.get(..cut).unwrap_or(rest);
+    let authority_end = before_query.find('/').unwrap_or(before_query.len());
+    let authority = before_query.get(..authority_end).unwrap_or("");
+    let without_userinfo = authority
+        .rfind('@')
+        .and_then(|at| before_query.get(at + 1..))
+        .unwrap_or(before_query);
+    let mut stripped = String::with_capacity(prefix_len + without_userinfo.len());
+    stripped.push_str(scheme);
+    stripped.push_str(without_userinfo);
+    stripped
 }
 
 /// Redact credential shapes and embedded URL userinfo, queries, and fragments
@@ -1115,6 +1342,116 @@ mod tests {
         assert!(rendered.contains("https://example.test/path"), "{rendered}");
         let dialog_kind = serialized["dialog"]["kind"].as_str().unwrap();
         assert!(dialog_kind.len() <= MAX_SESSION_TEXT_BYTES);
+    }
+
+    #[tokio::test]
+    async fn embedded_url_secrets_are_stripped_from_titles_dialogs_and_serialized_info() {
+        let sessions = BrowserSessionManager::default();
+        sessions
+            .open_session("one", "main", Arc::new(CountingTransport::default()))
+            .await
+            .unwrap();
+
+        let raw =
+            "Continue at https://alice:s3cr3t@example.invalid/cb?code=one-time-secret#fragment";
+        let expected = "Continue at https://example.invalid/cb";
+
+        sessions
+            .set_title("one", "main", Some(raw.to_owned()))
+            .await
+            .unwrap();
+        sessions
+            .set_dialog(
+                "one",
+                "main",
+                DialogState {
+                    open: true,
+                    kind: Some("alert".to_owned()),
+                    message: Some(raw.to_owned()),
+                    default_prompt: Some(raw.to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+
+        let info = sessions.info("one", "main").await.unwrap();
+        assert_eq!(info.last_title.as_deref(), Some(expected));
+        assert_eq!(info.dialog.message.as_deref(), Some(expected));
+        assert_eq!(info.dialog.default_prompt.as_deref(), Some(expected));
+
+        // Serialization re-sanitizes each field even for hand-built values.
+        let mut crafted = info.clone();
+        crafted.last_title = Some(raw.to_owned());
+        crafted.dialog.message = Some(raw.to_owned());
+        crafted.dialog.default_prompt = Some(raw.to_owned());
+        let serialized = serde_json::to_value(&crafted).unwrap();
+        let rendered = serialized.to_string();
+        for secret in ["alice", "s3cr3t", "code=one-time-secret", "#fragment"] {
+            assert!(!rendered.contains(secret), "{secret} leaked in {rendered}");
+        }
+        assert_eq!(serialized["last_title"].as_str(), Some(expected));
+        assert_eq!(serialized["dialog"]["message"].as_str(), Some(expected));
+        assert_eq!(
+            serialized["dialog"]["default_prompt"].as_str(),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn embedded_urls_are_stripped_across_mixed_case_punctuation_and_multiple_occurrences() {
+        assert_eq!(
+            strip_url_sensitive_parts(
+                "multiple URLs: http://a:b@one.test/p?q=1 and https://c:d@two.test/x#frag"
+            ),
+            "multiple URLs: http://one.test/p and https://two.test/x"
+        );
+        assert_eq!(
+            strip_url_sensitive_parts("(see HTTPS://user:pass@example.test/path?token=abc#sec.)"),
+            "(see https://example.test/path.)"
+        );
+        assert_eq!(
+            strip_url_sensitive_parts("\"HTTPS://user:pass@example.test/path?token=abc#sec\"."),
+            "\"https://example.test/path\"."
+        );
+        assert_eq!(
+            strip_url_sensitive_parts(
+                "balanced https://u:p@example.test/foo_(bar)?token=abc#frag and <http://x:y@other.test/z?q=1>!"
+            ),
+            "balanced https://example.test/foo_(bar) and <http://other.test/z>!"
+        );
+        assert_eq!(
+            strip_url_sensitive_parts("Plain title: what? alice@example.test"),
+            "Plain title: what? alice@example.test"
+        );
+    }
+
+    #[test]
+    fn malformed_embedded_http_urls_fail_closed_without_leaking_secrets() {
+        let malformed_space =
+            "Malformed https://alice:s3cr3t@bad host:99999/cb?code=one-time-secret#frag tail";
+        assert_eq!(
+            strip_url_sensitive_parts(malformed_space),
+            "Malformed https://bad host:99999/cb tail"
+        );
+        assert_eq!(
+            strip_url_sensitive_parts(
+                "https://alice:s3cr3t@bad host:99999/cb?code=one-time-secret#frag"
+            ),
+            "https://bad host:99999/cb"
+        );
+        for malformed in [
+            malformed_space,
+            "Malformed https://alice:s3cr3t@bad.test:99999/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@[::1/cb?code=one-time-secret#frag tail",
+            "Malformed https://alice:s3cr3t@bad/path?code=one-time-secret#frag tail",
+        ] {
+            let stripped = strip_url_sensitive_parts(malformed);
+            for secret in ["alice", "s3cr3t", "code=one-time-secret", "#frag"] {
+                assert!(!stripped.contains(secret), "{secret} leaked in {stripped}");
+            }
+            assert!(stripped.contains("Malformed https://"), "{stripped}");
+            assert!(stripped.ends_with(" tail"), "{stripped}");
+        }
     }
 
     #[tokio::test]

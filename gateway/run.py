@@ -4364,8 +4364,9 @@ def _replace_target_belongs_to_other_profile(existing_pid: int) -> bool:
     # pidfile exists.
     try:
         from gateway.status import (
-            _get_pid_path, _get_process_hermes_home, _get_process_start_time, _pid_from_record,
-            _read_pid_record, _record_looks_like_gateway, _read_process_cmdline, _same_hermes_home)
+            _get_pid_path, _get_process_hermes_home, _get_process_start_time, _pid_exists,
+            _pid_from_record, _read_pid_record, _record_looks_like_gateway, _read_process_cmdline,
+            _same_hermes_home)
         our_home = _get_process_hermes_home()
 
         def refuse(msg: str, *args, level=logging.WARNING) -> bool:
@@ -4377,6 +4378,27 @@ def _replace_target_belongs_to_other_profile(existing_pid: int) -> bool:
         if not isinstance(record, dict) or not _record_looks_like_gateway(record):
             return refuse("no valid gateway pid record to prove ownership of PID %s.", existing_pid)
         record_pid = _pid_from_record(record)
+        recorded_home = record.get("hermes_home")
+        if (record_pid is not None and record_pid == existing_pid
+                and isinstance(recorded_home, str) and recorded_home.strip()
+                and _same_hermes_home(recorded_home, our_home)
+                and not _pid_exists(existing_pid)):
+            # Self-heal a stale record for OUR OWN provably-dead target: the record names the exact
+            # PID ``--replace`` is signalling, belongs to this HERMES_HOME, and that PID no longer
+            # exists, so there is nothing to signal. Rotate the stale record aside so the next start
+            # stops refusing on it, then allow the replace to proceed. Every other case — a record
+            # naming a DIFFERENT pid, a foreign home, or unprovable liveness — stays fail-closed below.
+            pid_path = _get_pid_path()
+            if pid_path.exists():
+                try:
+                    pid_path.rename(pid_path.with_name(pid_path.name + ".stale"))
+                    logger.warning(
+                        "Stale gateway PID record for dead PID %s rotated to %s.",
+                        existing_pid, pid_path.name + ".stale")
+                except OSError:
+                    logger.debug("Failed to rotate stale gateway PID record for PID %s",
+                                 existing_pid, exc_info=True)
+            return False
         if record_pid != existing_pid:
             return refuse("pid record names %s, not target %s.", record_pid, existing_pid)
         recorded_start = record.get("start_time")

@@ -1064,6 +1064,52 @@ def _coerce_session_store(session_store: Any) -> dict[str, str]:
     return {"status": state if state in {"ok", "unavailable", "retrying"} else "unknown"}
 
 
+def _prune_stale_platform_writers(platforms: dict[str, Any], current_pid: int) -> None:
+    """Reconcile ``gateway_state.json`` platform entries against their writers.
+
+    Each platform entry is stamped ``writer_pid`` + ``writer_start_time`` by the gateway that last
+    wrote it. After an ungraceful gateway exit — or a boot on a different build — a record can
+    linger claiming ``state: connected`` while its writer no longer exists, so a readiness check
+    that trusts the file is lied to (a dead writer cannot be "connected").
+
+    Liveness is decided by ``_pid_exists`` (an explicit probe), never by
+    ``_get_process_start_time`` returning None — that also returns None on psutil / permission /
+    transient probe errors, which must NOT read as "dead". A provably-dead writer is pruned; a
+    writer whose PID has been REUSED since the entry was stamped (the live start-time no longer
+    matches ``writer_start_time``) is also stale and pruned; a live foreign writer that still
+    matches its fingerprint is flagged ``needs_attention``, never silently removed — it may still
+    be the legitimate owner in a multi-process setup.
+    """
+    for key in list(platforms):
+        entry = platforms.get(key)
+        if not isinstance(entry, dict):
+            continue
+        writer_pid = entry.get("writer_pid")
+        if not isinstance(writer_pid, int) or writer_pid < 1:
+            continue  # legacy / unstamped entry: leave it (fail safe)
+        if not _pid_exists(writer_pid):
+            platforms.pop(key, None)
+            logger.warning(
+                "Pruned stale platform status %r (writer PID %s is dead; was %r).",
+                key, writer_pid, entry.get("state"),
+            )
+            continue
+        if writer_pid == current_pid:
+            continue  # this process owns the entry; start-time comparison is redundant
+        stored_start = entry.get("writer_start_time")
+        live_start = _get_process_start_time(writer_pid)
+        if stored_start is not None and live_start is not None and stored_start != live_start:
+            # PID reuse: the live process at ``writer_pid`` is not the writer that stamped this
+            # entry, so the entry is stale.
+            platforms.pop(key, None)
+            logger.warning(
+                "Pruned stale platform status %r (writer PID %s was reused; start time %s -> %s).",
+                key, writer_pid, stored_start, live_start,
+            )
+        else:
+            entry["needs_attention"] = True
+
+
 def _prepare_runtime_status_update(
     *, gateway_state: Any = _UNSET, exit_reason: Any = _UNSET, restart_requested: Any = _UNSET,
     active_agents: Any = _UNSET, active_work: Any = _UNSET, platform: Any = _UNSET, platform_state: Any = _UNSET,
@@ -1132,6 +1178,7 @@ def _prepare_runtime_status_update(
                 updated_at=_utc_now_iso(), writer_pid=current_record["pid"],
                 writer_start_time=current_record["start_time"])
             payload["platforms"][platform] = platform_payload
+        _prune_stale_platform_writers(payload["platforms"], current_record["pid"])
         _runtime_status_state = payload
         return path, payload, previous_payload
 

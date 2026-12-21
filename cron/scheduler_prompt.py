@@ -91,6 +91,81 @@ def _job_doc_header(job_name: str, job_id: str, now_iso: str, mode: str) -> str:
     )
 
 
+# Header lines the short-circuit writers stamp on a run that woke nobody, and why it stayed quiet.
+_SILENT_AUDIT_REASONS = (
+    ("**Status:** no_change", "monitor source unchanged since the last check"),
+    ("**Status:** silent (wakeAgent=false)", "script gate returned wakeAgent=false"),
+    ("Script gate returned `wakeAgent=false`", "script gate returned wakeAgent=false"),
+    ("**Status:** silent (empty output)", "script printed nothing"),
+    ("**Status:** silent", "script run was silent"),
+)
+_LEADING_SILENT_MARKER_RE = re.compile(r"^\W*\[\s*silent\s*\]\W*", re.IGNORECASE)
+_QUIET_NOTE_MAX_CHARS = 200
+
+
+def _silent_audit_reason(doc: str) -> str | None:
+    """Why a short-circuit run doc stayed quiet, read from its writer-owned header only.
+
+    Script/agent payloads can quote these markers, so only the header counts, and the FIRST
+    ``**Status:**`` line decides: an error document is never read as silent."""
+    if not doc.startswith("# Cron Job:"):
+        return None
+    header = doc.split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
+    for line in header.splitlines():
+        for prefix, reason in _SILENT_AUDIT_REASONS:
+            if line.startswith(prefix):
+                return reason
+        if line.startswith("**Status:**"):
+            return None
+    return None
+
+
+def _archive_response(archive: str) -> str | None:
+    """The stored response text of a run, or None when its writer-owned frame is unusable."""
+    # New writers stamp the prompt length outside user-owned text. Jump past
+    # that prompt instead of searching its quoted markers for a response frame.
+    prompt_frame = _PROMPT_FRAME_RE.search(archive)
+    if (prompt_frame is not None
+            and archive.find(_PROMPT_HEADING) == prompt_frame.end() - len(_PROMPT_HEADING)):
+        response_start = prompt_frame.end() + int(prompt_frame.group(1)) + len(_PROMPT_SEPARATOR)
+        frame = _RESPONSE_FRAME_RE.match(archive, response_start)
+        tail = archive[frame.end():] if frame is not None else ""
+        # A missing or truncated writer-owned boundary is unusable.
+        if (frame is None or len(tail) != int(frame.group(1)) + len(_RESPONSE_TERMINATOR)
+                or not tail.endswith(_RESPONSE_TERMINATOR)):
+            return None
+        return tail[:-len(_RESPONSE_TERMINATOR)].strip()
+    if "## Response" not in archive:
+        return archive.strip()
+    return archive.rpartition("## Response")[2].strip()
+
+
+def run_doc_quiet_reason(doc: str) -> str | None:
+    """Why a successful run saved as *doc* sent nothing, or None when it was not a quiet run.
+
+    Deterministic: the short-circuit header (unchanged monitor, script gate, empty script) or an
+    agent response the delivery lane treats as silence (same matcher, so first/last-line
+    ``[SILENT]`` semantics cannot drift). Any words the agent put beside the marker are its note."""
+    reason = _silent_audit_reason(doc)
+    if reason or "## Response" not in doc:
+        return reason
+    answer = _archive_response(doc)
+    if not answer or not _sched._is_cron_silence_response(answer):
+        return None
+    note_parts = []
+    for line in (ln.strip() for ln in answer.splitlines()):
+        if _sched._is_cron_silence_response(line):
+            if len(line.split()) <= 1:
+                continue  # the marker itself (bare, damaged or unbracketed)
+            line = _LEADING_SILENT_MARKER_RE.sub("", line, count=1).strip()
+        if line:
+            note_parts.append(line)
+    note = " ".join(" ".join(note_parts).split())
+    if len(note) > _QUIET_NOTE_MAX_CHARS:
+        note = note[: _QUIET_NOTE_MAX_CHARS - 1].rstrip() + "…"
+    return f"agent replied [SILENT]: {note}" if note else "agent replied [SILENT]"
+
+
 def _archive_answer(archive: str) -> str | None:
     """The reusable answer of a stored run, using its length frame when available.
 
@@ -107,23 +182,9 @@ def _archive_answer(archive: str) -> str | None:
     delivery lane itself suppresses) — so the caller falls through to an older
     archive instead of injecting prompt noise the job already has.
     """
-    # New writers stamp the prompt length outside user-owned text. Jump past
-    # that prompt instead of searching its quoted markers for a response frame.
-    prompt_frame = _PROMPT_FRAME_RE.search(archive)
-    if (prompt_frame is not None
-            and archive.find(_PROMPT_HEADING) == prompt_frame.end() - len(_PROMPT_HEADING)):
-        response_start = prompt_frame.end() + int(prompt_frame.group(1)) + len(_PROMPT_SEPARATOR)
-        frame = _RESPONSE_FRAME_RE.match(archive, response_start)
-        tail = archive[frame.end():] if frame is not None else ""
-        # A missing or truncated writer-owned boundary is unusable.
-        if (frame is None or len(tail) != int(frame.group(1)) + len(_RESPONSE_TERMINATOR)
-                or not tail.endswith(_RESPONSE_TERMINATOR)):
-            return None
-        answer = tail[:-len(_RESPONSE_TERMINATOR)].strip()
-    elif "## Response" not in archive:
-        return archive.strip()
-    else:
-        answer = archive.rpartition("## Response")[2].strip()
+    answer = _archive_response(archive)
+    if answer is None or "## Response" not in archive:
+        return answer
     if not answer or _sched._is_cron_silence_response(answer):
         return None
     return answer
@@ -171,13 +232,7 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
                 candidate = output_file.read_text(encoding="utf-8-sig")
                 # Only the run header describes suppression; script/agent payloads can
                 # quote these markers. Keep error documents useful for recovery context.
-                header = candidate.split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
-                silent_audit = candidate.startswith("# Cron Job:") and any(
-                    line.startswith(("**Status:** no_change", "**Status:** silent",
-                                     "Script gate returned `wakeAgent=false`"))
-                    for line in header.splitlines()
-                )
-                if not candidate.strip() or silent_audit:
+                if not candidate.strip() or _silent_audit_reason(candidate):
                     continue
                 answer = _archive_answer(candidate)
                 if answer is None:

@@ -381,8 +381,81 @@ def _delivery_outcome_label(outcome: Optional[str]) -> str:
     return color(label, label_color)
 
 
+_OUTPUT_STEM_FORMAT = "%Y-%m-%d_%H-%M-%S"  # cron.jobs.save_job_output's filename clock
+
+
+def _output_stem(stamp: Optional[str]) -> Optional[str]:
+    """A ledger ISO stamp as the wall-clock filename stem its run's output doc would carry."""
+    from datetime import datetime
+    from hermes_time import get_timezone
+    try:
+        moment = datetime.fromisoformat(str(stamp))
+    except ValueError:
+        return None
+    return moment.astimezone(get_timezone()).strftime(_OUTPUT_STEM_FORMAT)
+
+
+def _run_output_docs(job_id: str, attempts: list[dict]) -> dict[str, Path]:
+    """Execution id -> the one output doc its run saved, for attempts where that is unambiguous.
+
+    A doc never names its execution; it is written between the attempt's claim and finish, and
+    one job never runs two attempts at once. A doc counts only when exactly one attempt's window
+    holds it and that attempt holds no other doc; anything else stays unattributed."""
+    from cron.executions import list_executions
+    from cron.jobs import _job_output_dir
+    attempts = sorted(attempts, key=lambda row: str(row.get("claimed_at") or ""))
+    if attempts:  # the predecessor can share the oldest attempt's boundary second
+        attempts = list_executions(job_id=job_id, limit=1,
+                                   before_claimed_at=attempts[0]["claimed_at"]) + attempts
+    windows: list[tuple[str, str, str]] = []
+    for row in attempts:
+        start = _output_stem(row.get("claimed_at"))
+        end = _output_stem(row.get("finished_at")) if row.get("finished_at") else "~"  # still open
+        if start and end:
+            windows.append((row["id"], start, end))
+    try:
+        docs = sorted(path for path in _job_output_dir(job_id).glob("*.md") if path.is_file())
+    except (OSError, ValueError):
+        return {}
+    holders: dict[str, list[Path]] = {}
+    shared: set[str] = set()
+    for doc in docs:
+        owners = [run_id for run_id, start, end in windows if start <= doc.stem <= end]
+        if len(owners) == 1:
+            holders.setdefault(owners[0], []).append(doc)
+        else:
+            shared.update(owners)
+    return {run_id: found[0] for run_id, found in holders.items()
+            if len(found) == 1 and run_id not in shared}
+
+
+def _quiet_reasons(records: list[dict]) -> dict[str, str]:
+    """Execution id -> why a completed run sent nothing, read from its saved local output doc."""
+    from cron.scheduler_prompt import run_doc_quiet_reason
+    completed = {row["id"] for row in records if row.get("status") == "completed"}
+    by_job: dict[str, list[dict]] = {}
+    for record in records:
+        if record.get("job_id"):
+            by_job.setdefault(str(record["job_id"]), []).append(record)
+    reasons: dict[str, str] = {}
+    for job_id, attempts in by_job.items():
+        if not completed.intersection(row["id"] for row in attempts):
+            continue
+        for run_id, doc in _run_output_docs(job_id, attempts).items():
+            if run_id not in completed:
+                continue  # a failed run's doc is its error, already printed
+            try:
+                reason = run_doc_quiet_reason(doc.read_text(encoding="utf-8-sig", errors="replace"))
+            except OSError:
+                continue
+            if reason:
+                reasons[run_id] = reason
+    return reasons
+
+
 def cron_runs(job_id: Optional[str] = None, limit: int = 20):
-    """Show indexed durable cron execution history, with what became of each run's message."""
+    """Show indexed durable cron execution history, with what became of each run's message
+    and, for a successful run that sent nothing, why it stayed quiet."""
     from cron.delivery_outcome import reported_outcomes
     from cron.executions import list_executions
     records = list_executions(job_id=job_id, limit=limit)
@@ -390,6 +463,7 @@ def cron_runs(job_id: Optional[str] = None, limit: int = 20):
         print("No cron execution attempts recorded.")
         return
     outcomes = reported_outcomes(records)
+    quiet = _quiet_reasons(records)
     for record in records:
         print(f"{record.get('id', '?')}  {record.get('status', '?'):<9}  "
               f"delivery={_delivery_outcome_label(outcomes[record['id']])}  "
@@ -397,6 +471,8 @@ def cron_runs(job_id: Optional[str] = None, limit: int = 20):
               f"{record.get('claimed_at', '?')}")
         if record.get("error"):
             print(f"    {record['error']}")
+        if record["id"] in quiet:
+            print(color(f"    quiet: {quiet[record['id']]}", Colors.DIM))
 
 
 _INCIDENT_STATE_COLORS = {"detected": Colors.RED, "alerted": Colors.YELLOW, "resolved": Colors.GREEN,

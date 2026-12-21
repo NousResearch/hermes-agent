@@ -105,7 +105,6 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail, changes }) => {
   const messageId = useAuiState(s => s.message.id)
   const instant = useDrawerMotionInstant()
   const titleRef = useRef<HTMLSpanElement>(null)
-  const [diffOpen, setDiffOpen] = useState(false)
 
   // Claimed once per mount. The claim is idempotent within the entrance's
   // timeline, so a StrictMode double render or a quick remount resumes the
@@ -186,18 +185,9 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail, changes }) => {
           {detail}
         </span>
       )}
-      {changes?.length ? (
-        <button
-          className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0 text-(--ui-text-tertiary)')}
-          onClick={() => setDiffOpen(open => !open)}
-          type="button"
-        >
-          {diffOpen ? 'hide' : 'diff'}
-        </button>
-      ) : null}
       {playing && offset !== null && <ReviewSparkles offset={offset} titleRef={titleRef} />}
     </MessagePrimitive.Root>
-    {diffOpen && changes?.length ? (
+    {changes?.length ? (
       <div className="flex w-full min-w-0 flex-col gap-2 py-1 pl-5" data-slot="aui_review-diff">
         {changes.map((change, index) => {
           const diff = skillUnifiedDiff(change)

@@ -21,8 +21,8 @@ def moved_by_compression(db: Any, session_id: str) -> Optional[str]:
     the store cannot say)."""
     try:
         tip = db.lineage.tip(session_id)
-    except Exception as exc:
-        logger.debug("compression tip lookup failed for %s: %s", session_id, exc)
+    except Exception:
+        logger.debug("compression tip lookup failed for %s", session_id, exc_info=True)
         return None
     return str(tip) if tip and str(tip) != session_id else None
 

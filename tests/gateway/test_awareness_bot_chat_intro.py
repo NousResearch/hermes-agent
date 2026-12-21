@@ -153,3 +153,74 @@ async def test_an_owed_intro_is_dropped_once_the_conversation_started_without_it
     assert await _canonical_bot_chat_tip(authority) == ref.session_id
     assert _intro_admissions(authority, ref.session_id) == []
     assert BOT_CHAT_INTRO_PENDING not in (session_row(authority.persistence, ref.session_id)['model_config'] or '')
+
+
+@pytest.mark.asyncio
+async def test_an_existing_chat_owing_its_intro_is_resolved_without_storage_reads_on_the_owner_loop(
+        authority, monkeypatch):
+    """A restart between titling and the intro: the chat is found by its title and restored for the intro
+    with every storage read in a worker, never on the owner loop that serves every session."""
+    import threading
+
+    from gateway import session_local_recovery
+    from gateway.session_bot import _create_bot_chat
+    from gateway.session_cron import _actor, _canonical_bot_chat_tip
+    from gateway.session_intro import intro_request_id
+
+    ref = await _create_bot_chat(authority, _actor(authority, None), hidden=True, intro=True)  # no submit: stopped
+    authority.sessions.pop(ref.session_id)  # the restart: not mounted until something opens it
+    loop_thread, on_loop, resolving = threading.get_ident(), [], [True]
+    bindings, receipt = authority.persistence.bindings, session_local_recovery.owned_receipt
+
+    def watched(name, read):
+        def call(*args, **kw):
+            if resolving[0] and threading.get_ident() == loop_thread:
+                on_loop.append(name)
+            return read(*args, **kw)
+        return call
+
+    monkeypatch.setattr(bindings, 'binding_marks', watched('binding_marks', bindings.binding_marks))
+    monkeypatch.setattr(session_local_recovery, 'owned_receipt', watched('owned_receipt', receipt))
+    real_submit = authority.submit
+
+    async def submit(actor, request, **kw):
+        resolving[0] = False
+        return await real_submit(actor, request, **kw)
+
+    monkeypatch.setattr(authority, 'submit', submit)
+    assert await _canonical_bot_chat_tip(authority) == ref.session_id
+    assert on_loop == []
+    assert _intro_admissions(authority, ref.session_id) == [intro_request_id(ref.session_id)]
+
+
+@pytest.mark.asyncio
+async def test_a_storage_failure_opening_the_bot_chat_is_a_retryable_error_not_a_crash(authority, monkeypatch):
+    """The store fails while the Bot Chat is looked up: the post returns an error (the producer keeps its
+    text), and the next attempt posts it."""
+    import asyncio
+
+    from gateway import session_cron
+    from gateway.session_cron import bind_owner, post_to_bot_chat, unbind_owner
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import StoreContention
+
+    sessions = authority.persistence.sessions
+    failures, real = [StoreContention('database is locked')], sessions.get_by_title
+
+    def get_by_title(title):
+        if failures:
+            raise failures.pop()
+        return real(title)
+
+    monkeypatch.setattr(sessions, 'get_by_title', get_by_title)
+    posted = []  # the fixture runner has no delivery route: the admission itself is deliver_to_local_chat's
+    monkeypatch.setattr(session_cron, 'deliver_to_local_chat', lambda home, chat, text, **kw: posted.append(chat))
+    bind_owner(authority)
+    try:
+        home = authority_persistence(authority).scope.profile_dir
+        error, chat = await asyncio.to_thread(post_to_bot_chat, home, 'alert', 'awareness-post:1')
+        assert error and 'could not be opened' in error and chat == '' and posted == []
+        error, chat = await asyncio.to_thread(post_to_bot_chat, home, 'alert', 'awareness-post:1')
+        assert error is None and posted == [chat]
+    finally:
+        unbind_owner(authority)

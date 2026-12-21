@@ -1,13 +1,19 @@
 """Desktop's composer completes from the same prompt history the classic CLI and the TUI keep."""
+import builtins
+import io
 import os
+import tempfile
+from pathlib import Path
 import stat
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import given, strategies as st
 from prompt_toolkit.history import FileHistory
 
 from gateway.session_authority import SessionAuthority
 from gateway.session_controls import AuthorityConnection
+from gateway.session_prompt_history import _append, _newest_first, _read
 from persistence_assembly import open_persistence, profile_scope
 
 
@@ -105,3 +111,43 @@ async def test_desktop_adds_no_credential_to_the_shared_file(connect):
             path.chmod(0o644)
             await call('prompt.history.add', {'text': 'one more plain prompt'})
             assert stat.S_IMODE(path.stat().st_mode) == 0o600, repeated
+
+
+def test_history_reads_only_the_needed_tail(tmp_path, monkeypatch):
+    """A full page and the duplicate check need no bytes from the older archive."""
+    path = tmp_path / '.hermes_history'
+    path.write_bytes(b'+older\n' * 20000 + b''.join(
+        f'\n# date\n+release {i}\n+check the build\n'.encode() for i in range(1000)
+    ))
+    original_open = builtins.open
+
+    class TailReader(io.BufferedReader):
+        def read(self, size=-1):
+            assert self.tell() >= 64000
+            return super().read(size)
+
+        def __iter__(self):
+            assert self.tell() >= 64000
+            return super().__iter__()
+
+    def guarded_open(file, mode='r', *args, **kwargs):
+        if str(file) == str(path) and mode == 'rb':
+            return TailReader(io.FileIO(file, mode))
+        return original_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, 'open', guarded_open)
+    assert _append(path, 'release 999\ncheck the build')
+    assert _read(path) == [f'release {i}\ncheck the build' for i in reversed(range(1000))]
+
+
+@given(st.lists(st.text(), max_size=12), st.integers(0, 4))
+def test_reverse_history_matches_cli_across_block_boundaries(entries, truncate):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'history'
+        cli = FileHistory(str(path))
+        for entry in [*entries, 'first line\n\n+' + 'あ' * 6000 + '\nlast']:
+            cli.store_string(entry)
+        if truncate:
+            # A partial write can also end in the middle of a codepoint.
+            path.write_bytes(path.read_bytes()[:-(truncate + 6)])
+        assert list(_newest_first(path)) == list(cli.load_history_strings())

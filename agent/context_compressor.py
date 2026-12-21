@@ -60,7 +60,7 @@ from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
-from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
+from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content, user_row_content
 from persistence.core.errors import PersistenceError
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from tools.todo_tool import TODO_INJECTION_HEADER
@@ -814,14 +814,14 @@ def _typed_user_text(content: str) -> str:
 
 def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
-    collected: list[str] = []
-    used = 0
+    collected, quoted, used = [], set(), 0
     for msg in reversed(turns):
         if msg.get("role") != "user" or is_compression_continuation_marker(msg):
             continue
         content = _typed_user_text(_content_text_for_contains(msg.get("content")))
         if _synthetic_user_row(content):
             continue
+        content = user_row_content(msg, content, quoted_lines=quoted)
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
         if remaining <= 0:
             break
@@ -3113,7 +3113,7 @@ class ContextCompressor(
         parts = []
         for msg in turns:
             role = msg.get("role", "unknown")
-            content = msg.get("content")
+            content = user_row_content(msg)
             if isinstance(content, list):
                 content = "\n".join(_summary_part_text(part) for part in content if isinstance(part, (dict, str)))
             content = _redact_compaction_text(content or "")
@@ -3161,7 +3161,7 @@ class ContextCompressor(
                     _collect_paths_from_jsonish(parsed, relevant_files)
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
-            content = msg.get("content")
+            content = user_row_content(msg)
             text = _compact_fallback_turn(_typed_user_text(content) if role == "user" and isinstance(content, str) else content)
             _collect_path_mentions(text, relevant_files)
             synthetic_user = role == "user" and self._is_synthetic_compression_user_turn(msg)

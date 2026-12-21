@@ -1,6 +1,9 @@
 """#5 regression: _session_has_compression_in_flight must offload both blocking sources to thread pool."""
 import asyncio
+import contextlib
+import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -30,6 +33,35 @@ def _make_runner(holder_value=None, record_thread=False, thread_sink=None):
     # The runner's storage handle is borrowed from its session store.
     store.persistence = SimpleNamespace(coordination=coordination)
     return runner
+
+
+@contextlib.asynccontextmanager
+async def _saturated_default_pool():
+    """Park every worker of the loop's default executor until the block exits."""
+    loop = asyncio.get_running_loop()
+    default = ThreadPoolExecutor(max_workers=2, thread_name_prefix="default-pool")
+    loop.set_default_executor(default)
+    release = threading.Event()
+    started = [threading.Event() for _ in range(2)]
+
+    def park(event):
+        event.set()
+        release.wait(30)
+
+    parked = [asyncio.ensure_future(asyncio.to_thread(park, event)) for event in started]
+    with ThreadPoolExecutor(max_workers=1) as watcher:
+        assert await loop.run_in_executor(watcher, lambda: all(event.wait(10) for event in started))
+    try:
+        yield
+    finally:
+        release.set()
+        await asyncio.gather(*parked)
+        default.shutdown(wait=True)
+
+
+def _park_pool(pool, release):
+    for _ in range(pool._max_workers):
+        pool.submit(release.wait, 5)
 
 
 @pytest.mark.asyncio
@@ -70,7 +102,6 @@ async def test_db_call_runs_off_event_loop():
 @pytest.mark.asyncio
 async def test_compression_hold_observes_lock_then_release_despite_background_load():
     from gateway.run_compression_hold import hold_for_inflight_compression
-    from tests.gateway.test_authority_store_pool import _saturated_default_pool
 
     runner = _make_runner()
     holder = runner.session_store.persistence.coordination.get_compression_lock_holder
@@ -100,30 +131,110 @@ async def test_setup_fence_does_not_orphan_the_compression_check():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stopped", [False, True])
-async def test_busy_setup_pool_cannot_hide_stop_or_hold_deadline(stopped):
+async def test_stop_during_stalled_budget_read_drops_turn():
     from gateway.run_compression_hold import hold_for_inflight_compression
 
     runner = _make_runner()
-    pool = runner._get_turn_setup_executor()
     release = threading.Event()
-    runner._hygiene_default_settings = lambda: SimpleNamespace(max_turn_hold_seconds=10 if stopped else 0.05)
-    runner._is_session_run_current = lambda *_: not stopped
+    runner._hygiene_default_settings = lambda: SimpleNamespace(max_turn_hold_seconds=10)
+    runner._is_session_run_current = lambda *_: False
     check = asyncio.create_task(asyncio.Event().wait())
     runner._session_has_compression_in_flight = lambda _: check
     try:
-        for _ in range(pool._max_workers):
-            pool.submit(release.wait, 5)
-        result = await asyncio.wait_for(hold_for_inflight_compression(runner, "k", 1), 2)
-        assert result is not stopped
+        _park_pool(runner._get_compression_probe_executor(), release)
+        assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", 1), 2) is False
         assert check.cancelled()
-        from gateway.run_compression_hold import compression_active_for_decision
-        del runner._session_has_compression_in_flight
-        # Busy interrupt and hygiene callers do not have the fresh turn's outer deadline.
+    finally:
+        release.set()
+        runner._shutdown_executor(drain_timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_stalled_budget_read_still_honours_default_hold_deadline():
+    from gateway.run_compression_hold import hold_for_inflight_compression
+
+    runner = _make_runner()
+    release = threading.Event()
+    runner._hygiene_default_settings = lambda: SimpleNamespace(max_turn_hold_seconds=0.05)
+    runner._is_session_run_current = lambda *_: True
+    check = asyncio.create_task(asyncio.Event().wait())
+    runner._session_has_compression_in_flight = lambda _: check
+    try:
+        _park_pool(runner._get_compression_probe_executor(), release)
+        assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", 1), 2) is True
+        assert check.cancelled()
+    finally:
+        release.set()
+        runner._shutdown_executor(drain_timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_decision_check_times_out_as_active_on_stalled_probe_pool():
+    """Busy interrupt and hygiene callers have no outer deadline: an unknown lock is active."""
+    from gateway.run_compression_hold import compression_active_for_decision
+
+    runner = _make_runner()
+    release = threading.Event()
+    try:
+        _park_pool(runner._get_compression_probe_executor(), release)
         assert await asyncio.wait_for(compression_active_for_decision(runner, "k"), 3) is True
     finally:
         release.set()
         runner._shutdown_executor(drain_timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_hold_reads_are_not_queued_behind_a_saturated_setup_pool():
+    from gateway.run_compression_hold import hold_for_inflight_compression
+
+    runner = _make_runner(holder_value=None)
+    runner._hygiene_turn_hold_budget = lambda: 5.0
+    runner._is_session_run_current = lambda *_: True
+    release = threading.Event()
+    try:
+        _park_pool(runner._get_turn_setup_executor(), release)
+        assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", 1), 2) is True
+        assert await asyncio.wait_for(runner._session_has_compression_in_flight("k"), 2) is False
+    finally:
+        release.set()
+        runner._shutdown_executor(drain_timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_clear_probe_with_slow_budget_read_starts_without_hold_limit_log(caplog):
+    """A probe that read "no lock" is a clean start, even past the default deadline, and a
+    minimal runner double without ``_hygiene_default_settings`` still gets the default limit."""
+    from gateway.run_compression_hold import hold_for_inflight_compression
+
+    clear = threading.Event()
+
+    async def no_lock(_key):
+        clear.set()
+        return False
+
+    def slow_budget():
+        assert clear.wait(2)
+        return 0.0  # Budget already exhausted when the clear result is consumed.
+
+    runner = SimpleNamespace(
+        _session_has_compression_in_flight=no_lock,
+        _hygiene_turn_hold_budget=slow_budget,
+        _is_session_run_current=lambda *_: True,
+    )
+    with caplog.at_level(logging.INFO, logger="gateway.run_compression_hold"):
+        assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", 1), 3) is True
+    assert [r.getMessage() for r in caplog.records] == []
+
+
+@pytest.mark.asyncio
+async def test_shutdown_fence_is_not_misread_as_active_compression():
+    from gateway.turn_setup_io import ExecutorShutdownError
+
+    runner = _make_runner(holder_value=None)
+    runner._get_compression_probe_executor()
+    runner._shutdown_executor()
+    with pytest.raises(ExecutorShutdownError, match="shutting down"):
+        await runner._session_has_compression_in_flight("k")
 
 
 @pytest.mark.asyncio
@@ -168,6 +279,38 @@ async def test_fresh_turn_does_not_retry_a_slow_clear_probe():
     try:
         assert await asyncio.wait_for(hold_for_inflight_compression(runner, "k", generation), 4)
         assert holder.call_count == 1
+    finally:
+        release.set()
+        runner._shutdown_executor(drain_timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_timed_out_compression_checks_do_not_starve_foreground_setup():
+    """Bear P1: after the decision timeout returns, the abandoned compression reads keep their
+    workers. Every compression worker blocked must still leave unrelated turn setup running."""
+    import gateway.run as run_mod
+    from gateway.run_compression_hold import compression_active_for_decision
+    from gateway.turn_setup_io import run_setup_io
+
+    runner = _make_runner()
+    release = threading.Event()
+    blocked = []
+
+    def stalled_load():
+        blocked.append(threading.current_thread().name)
+        release.wait(10)
+
+    runner.session_store._ensure_loaded = stalled_load
+    checks = max(run_mod._TURN_SETUP_MAX_WORKERS, getattr(run_mod, "_COMPRESSION_PROBE_MAX_WORKERS", 0))
+    try:
+        decisions = await asyncio.wait_for(
+            asyncio.gather(*(compression_active_for_decision(runner, "k") for _ in range(checks))), 3
+        )
+        assert decisions == [True] * checks
+        assert blocked and not release.is_set()
+        assert await asyncio.wait_for(run_setup_io(runner, lambda: "foreground"), 2) == "foreground"
+        assert not release.is_set(), "foreground setup only ran after the stalled reads released"
+        assert all(name.startswith("hermes-gateway-compress") for name in blocked), blocked
     finally:
         release.set()
         runner._shutdown_executor(drain_timeout=5)

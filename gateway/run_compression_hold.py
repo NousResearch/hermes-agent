@@ -17,13 +17,23 @@ import logging
 import time
 from typing import Any
 
-from gateway.turn_setup_io import run_setup_io
+from gateway.turn_setup_io import run_compression_probe_io
 
 logger = logging.getLogger(__name__)
 
 # Matches the hygiene inline wait's short poll: a /stop is never stuck behind a long sleep.
 _POLL_SECONDS = 0.25
 _DECISION_TIMEOUT_SECONDS = 1.0
+# ``_HygieneSettings.max_turn_hold_seconds`` default, for runners without the hygiene mixin.
+_DEFAULT_HOLD_SECONDS = 10.0
+
+
+def _default_hold_budget(runner: Any) -> float:
+    """The hold limit used until the configured budget read returns."""
+    defaults = getattr(runner, "_hygiene_default_settings", None)
+    if not callable(defaults):
+        return _DEFAULT_HOLD_SECONDS
+    return defaults().max_turn_hold_seconds
 
 
 async def compression_active_for_decision(runner: Any, session_key: str) -> bool:
@@ -42,7 +52,7 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     started = time.monotonic()
     # The first check runs on every fresh turn and waits on the session-store lock, so it shares the
     # hold's deadline too; the budget read overlaps it instead of adding to each message's latency.
-    budget = runner._hygiene_default_settings().max_turn_hold_seconds
+    budget = _default_hold_budget(runner)
 
     def _left() -> float:
         return budget - (time.monotonic() - started)
@@ -57,11 +67,11 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
                 break
         return task.done()
 
-    # The settings read can itself queue behind blocked setup workers. Until it
+    # The settings read can itself queue behind stalled compression-probe workers. Until it
     # returns, use the default hold limit and observe /stop during both waits.
     holding = False
     probe = asyncio.ensure_future(runner._session_has_compression_in_flight(session_key))
-    settings = asyncio.create_task(run_setup_io(runner, runner._hygiene_turn_hold_budget))
+    settings = asyncio.create_task(run_compression_probe_io(runner, runner._hygiene_turn_hold_budget))
     try:
         if await _ready(settings):
             budget = settings.result()
@@ -80,7 +90,9 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     if not runner._is_session_run_current(session_key, run_generation):
         logger.info("Held turn was displaced (stop/new) during compression")
         return False
-    if _left() <= 0:
+    # A probe that already read "no lock" is a clear start even when the budget read ran long.
+    cleared = probe.done() and not probe.cancelled() and probe.exception() is None and not probe.result()
+    if not cleared and _left() <= 0:
         logger.info("Compression hold reached %.1fs; starting the turn", budget)
     elif holding:
         logger.info("Compression finished after %.1fs", time.monotonic() - started)

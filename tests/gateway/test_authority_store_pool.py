@@ -518,3 +518,139 @@ def test_worker_child_reserve_writes_on_the_store_pool(monkeypatch):
     assert got == {"child": {"session_id": "c", "execution_id": "e/c", "generation": 1}}
     assert threads["reserve"].startswith(_STORE_POOL), threads
     assert not threads["limits"].startswith(_STORE_POOL), threads
+
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+def test_refused_media_submit_admits_and_collects_off_the_store_pool(tmp_path, monkeypatch):
+    """An attachment submission's admit runs off the store pool: when the write refuses, its capture
+    cleanup (retired-media record and filesystem collection) runs inside that same worker, so the
+    store's own executor is never held by media collection. The original refusal still reaches the caller."""
+    import session_retention
+    from gateway import session_ingress_media
+    from gateway.session_contract import Submission
+    from persistence.core.errors import AuthorityRefusal
+    from persistence.sqlite.authority.admissions import SQLiteAdmissionRepository
+    threads = []
+    media = [{"path": "/staged/a.png", "sha256": "0" * 64}]
+
+    def refuse(self, **kwargs):
+        threads.append(("admit", threading.current_thread().name))
+        assert kwargs["payload"]["attachments_v1"]["media"] == media
+        raise AuthorityRefusal("queue_full")
+
+    def record_retired(self, references):
+        threads.append(("record_retired_media", threading.current_thread().name))
+        assert references == media
+
+    async def scenario():
+        authority, actor, ref = await _real_local_session(tmp_path, monkeypatch)
+        actor = actor.__class__(actor.subject, actor.profile_id, actor.capabilities | {"session:submit"}, actor.transport_id)
+        loop = asyncio.get_running_loop()
+        default = ThreadPoolExecutor(max_workers=2, thread_name_prefix="default-pool")
+        loop.set_default_executor(default)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(session_ingress_media, "admit_attachments",
+                          lambda attachments, **_: {"attachments_v1": {"media": media, "media_types": ["image/png"]}})
+            patch.setattr(SQLiteAdmissionRepository, "admit", refuse)
+            patch.setattr(SQLiteAdmissionRepository, "record_retired_media", record_retired, raising=False)
+            patch.setattr(session_retention, "collect_retired_media", lambda store, home: threads.append(
+                ("collect_retired_media", threading.current_thread().name)))
+            try:
+                with pytest.raises(AuthorityRefusal) as refused:
+                    await asyncio.wait_for(authority.submit(actor, Submission(
+                        "turn-1", ref, {"text": "look", "attachments": [{"path": "/x", "mime": "image/png"}]},
+                        "queue")), 10)
+            finally:
+                default.shutdown(wait=True)
+        return refused.value
+
+    assert asyncio.run(scenario()).reason == "queue_full"
+    assert [step for step, _ in threads] == ["admit", "record_retired_media", "collect_retired_media"], threads
+    assert len({name for _, name in threads}) == 1, threads  # the refusal's cleanup stays in the admit's worker
+    assert all(name.startswith("default-pool") for _, name in threads), threads
+
+
+def _refusing_authority(store, settled):
+    return types.SimpleNamespace(persistence=store, epoch=4, _mutation_tasks=set(), cancel_obligations=set(),
+                                 waiters={}, _settle_cancelled=lambda ref, admission_id: settled.append(admission_id))
+
+
+def test_refuse_head_cancels_on_the_store_pool_and_releases_media_off_it(monkeypatch):
+    """``_refuse_head``: the cancellation is a tracked write on the store pool, so it commits and fails the
+    head's waiter with the refusal while the default executor is saturated; only the media release that
+    follows waits for (and runs on) the default executor, never a store worker."""
+    from gateway import session_ingress_media
+    from persistence.core.errors import AuthorityRefusal
+    threads = []
+
+    class _Admissions:
+        def get(self, *, admission_id):
+            return types.SimpleNamespace(status="queued")
+
+        def cancel(self, *, epoch, admission_id):
+            threads.append(("cancel", threading.current_thread().name))
+            assert (epoch, admission_id) == (4, "adm-1")
+            return types.SimpleNamespace(status="terminal", outcome="cancelled")
+
+    store, settled = _store(admissions=_Admissions()), []
+    authority = _refusing_authority(store, settled)
+    monkeypatch.setattr(session_ingress_media, "release_admission_media", lambda got, admission_id: threads.append(
+        ("release", threading.current_thread().name, got is store, admission_id)))
+    ref = types.SimpleNamespace(session_id="s1")
+
+    async def scenario():
+        waiter = authority.waiters["adm-1"] = asyncio.get_running_loop().create_future()
+        async with _saturated_default_pool():
+            task = asyncio.ensure_future(
+                SessionAuthority._refuse_head(cast(Any, authority), ref, "adm-1", "admission_conflict"))
+            with pytest.raises(AuthorityRefusal) as refused:
+                await asyncio.wait_for(asyncio.shield(waiter), 10)
+            assert refused.value.reason == "admission_conflict" and settled == ["adm-1"]
+            assert not task.done()  # parked on the media release, behind the saturated default pool
+        return await asyncio.wait_for(task, 10)
+
+    try:
+        assert asyncio.run(scenario()) is True
+    finally:
+        store.executor.shutdown(wait=True)
+    assert [entry[0] for entry in threads] == ["cancel", "release"], threads
+    assert threads[0][1].startswith(_STORE_POOL), threads
+    assert threads[1][1].startswith("default-pool") and threads[1][2:] == (True, "adm-1"), threads
+    assert authority.waiters == {} and authority.cancel_obligations == {"adm-1"}
+
+
+@pytest.mark.parametrize("outcome", ["refused", "not_cancelled"])
+def test_refuse_head_that_does_not_cancel_drops_its_obligation_and_keeps_media(monkeypatch, outcome):
+    """A refused or non-cancelling store write leaves the head's waiter and media alone and drops the
+    cancel obligation taken before the write."""
+    from gateway import session_ingress_media
+    from persistence.core.errors import AuthorityRefusal
+    threads = []
+
+    class _Admissions:
+        def get(self, *, admission_id):
+            return types.SimpleNamespace(status="queued")
+
+        def cancel(self, **kwargs):
+            threads.append(threading.current_thread().name)
+            if outcome == "refused":
+                raise AuthorityRefusal("not_found")
+            return types.SimpleNamespace(status="started", outcome=None)
+
+    store, settled = _store(admissions=_Admissions()), []
+    authority = _refusing_authority(store, settled)
+    monkeypatch.setattr(session_ingress_media, "release_admission_media",
+                        lambda *a: pytest.fail("a head that was not cancelled released its media"))
+
+    async def scenario():
+        waiter = authority.waiters["adm-1"] = asyncio.get_running_loop().create_future()
+        got = await SessionAuthority._refuse_head(
+            cast(Any, authority), types.SimpleNamespace(session_id="s1"), "adm-1", "admission_conflict")
+        return got, waiter.done()
+
+    try:
+        assert asyncio.run(scenario()) == (False, False)
+    finally:
+        store.executor.shutdown(wait=True)
+    assert _on_store_pool(threads), threads
+    assert authority.cancel_obligations == set() and settled == [] and "adm-1" in authority.waiters

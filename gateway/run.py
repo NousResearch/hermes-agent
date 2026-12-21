@@ -51,7 +51,7 @@ from gateway.run_common import _csv_or_list_to_set
 from gateway.response_filters import storage_failure_reply
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
-from gateway.turn_executor import _UnboundedThreadExecutor
+from gateway.turn_executor import _UnboundedThreadExecutor, drain_workers
 
 # Per-session AIAgent cache bounds (agents are heavy); see _enforce_agent_cache_cap/_session_housekeeping_watcher.
 _AGENT_CACHE_MAX_SIZE = 128
@@ -70,6 +70,8 @@ _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT = 5.0
 # Size of the separate pool for best-effort session HOUSEKEEPING; why it is separate: _run_housekeeping_in_executor.
 _HOUSEKEEPING_MAX_WORKERS = 4
 _TURN_SETUP_MAX_WORKERS = 8
+# Compression lock/budget probes: a timed-out probe keeps its worker, so it must not hold a setup worker.
+_COMPRESSION_PROBE_MAX_WORKERS = 4
 
 # End reasons meaning the USER deliberately closed this thread. Shared by _classify_completion_target and
 # _resolve_async_delegation_session so they never disagree (else a "delivered" reason is acked, then lost).
@@ -1977,7 +1979,7 @@ from gateway.slash_commands import GatewaySlashCommandsMixin
 from gateway.run_voice import GatewayVoiceMixin
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
 from gateway.run_topics import GatewayTopicThreadsMixin
-from gateway.turn_setup_io import run_pool_io
+from gateway.turn_setup_io import ExecutorShutdownError, run_pool_io
 from gateway.run_turn import GatewayTurnMixin
 from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 from gateway.run_shutdown import GatewayShutdownMixin, _resolve_gateway_exit_verdict
@@ -3718,7 +3720,7 @@ class GatewayRunner(
             self._executor_lock = lock
         with lock:
             if getattr(self, "_executor_closing", False):
-                raise RuntimeError("Gateway is shutting down; executor unavailable")
+                raise ExecutorShutdownError("Gateway is shutting down; executor unavailable")
             executor = getattr(self, attr, None)
             if executor is None or getattr(executor, "_shutdown", False):
                 executor = make_pool()
@@ -3750,6 +3752,13 @@ class GatewayRunner(
             lambda: concurrent.futures.ThreadPoolExecutor(
                 max_workers=_TURN_SETUP_MAX_WORKERS, thread_name_prefix="hermes-gateway-setup"))
 
+    def _get_compression_probe_executor(self) -> concurrent.futures.Executor:
+        """Bounded pool for compression lock and hold-budget reads (see ``run_compression_probe_io``)."""
+        return GatewayRunner._get_or_create_pool(
+            self, "_compression_probe_executor",
+            lambda: concurrent.futures.ThreadPoolExecutor(
+                max_workers=_COMPRESSION_PROBE_MAX_WORKERS, thread_name_prefix="hermes-gateway-compress"))
+
     @staticmethod
     def _stop_pool(executor) -> list:
         """Shut ``executor`` down without waiting; return its threads to join (`_threads` absent on test doubles)."""
@@ -3768,18 +3777,12 @@ class GatewayRunner(
             return 0
         with lock:
             self._executor_closing = True
-            names = ("_executor", "_housekeeping_executor", "_turn_setup_executor")
+            names = ("_executor", "_housekeeping_executor", "_turn_setup_executor", "_compression_probe_executor")
             pools = [getattr(self, name, None) for name in names]
             for name in names:
                 setattr(self, name, None)
         workers = [w for pool in pools for w in GatewayRunner._stop_pool(pool)]
-        deadline = time.monotonic() + max(float(drain_timeout or 0.0), 0.0)
-        for worker in workers:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            worker.join(remaining)
-        return sum(1 for worker in workers if worker.is_alive())
+        return drain_workers(workers, drain_timeout)
 
     # (section, key) config values baked into the agent at construction: a change MUST invalidate the
     # cached agent or a mid-gateway edit is silently ignored. Add new baked-in settings here.

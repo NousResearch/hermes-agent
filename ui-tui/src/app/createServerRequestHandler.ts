@@ -65,7 +65,7 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
   }
 
   const parseSecretOverlay = (requestId: string, p: Record<string, unknown>) => {
-    const delivery =
+    const delivery: 'portal_intake' | 'local_env' | undefined =
       p.delivery === 'portal_intake' ? 'portal_intake' : p.delivery === 'local_env' ? 'local_env' : undefined
     const targetLabel = str(p.target_label).trim()
 

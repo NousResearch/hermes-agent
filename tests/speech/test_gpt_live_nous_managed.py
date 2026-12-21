@@ -198,7 +198,8 @@ def test_a_nous_only_call_goes_to_the_gateway_with_the_nous_token(creds, gateway
     assert sent["url"] == f"{GATEWAY}/v1/live/sessions"
     assert sent["headers"]["authorization"] == f"Bearer {NOUS_TOKEN}"
     # The API's model and voice catalog (never the ChatGPT call's), client delegation, WebRTC.
-    assert sent["body"]["session"]["model"] == "gpt-live-1.1"
+    # Nous credits default to gpt-live-1.2 (an OpenAI key keeps gpt-live-1.1).
+    assert sent["body"]["session"]["model"] == "gpt-live-1.2"
     assert sent["body"]["session"]["audio"] == {"output": {"voice": "marin"}}
     assert sent["body"]["session"]["delegation"] == {"type": "client"}
     assert sent["body"]["session"]["input"] == history

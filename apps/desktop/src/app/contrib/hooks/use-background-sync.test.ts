@@ -1326,7 +1326,11 @@ describe('rehydrateLiveSessionStatuses', () => {
     const before = $sessionStates.get()
 
     rehydrateLiveSessionStatuses({
-      sessions: Array.from({ length: 2000 }, (_, i) => ({ id: `runtime-cron-${i}`, session_key: `cron-${i}`, status: 'idle' as const }))
+      sessions: Array.from({ length: 2000 }, (_, i) => ({
+        id: `runtime-cron-${i}`,
+        session_key: `cron-${i}`,
+        status: 'idle' as const
+      }))
     })
 
     expect($sessionStates.get()).toBe(before)

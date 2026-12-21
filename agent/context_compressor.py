@@ -52,6 +52,7 @@ from agent.error_classifier import ClassifiedError, FailoverReason, classify_api
 from agent.message_metadata import data_use_requirement, stamp_data_use
 from agent.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
+from agent.tool_dispatch_helpers import unwrap_untrusted_tool_result
 from agent.model_metadata import (
     CHARS_PER_TOKEN, MINIMUM_CONTEXT_LENGTH, get_model_context_length, estimate_messages_tokens_rough, estimate_tokens_rough,
 )
@@ -940,6 +941,9 @@ _SUMMARY_FAILURE_COOLDOWN_SECONDS = 600
 _FALLBACK_SUMMARY_MAX_CHARS = 8_000
 _FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS = 3_000
 _FALLBACK_TURN_MAX_CHARS = 700
+# Marks a fallback-summary line whose tool content was an untrusted-data wrapper (#164041):
+# the wrapper itself must not leak into the summary, but the taint framing must survive it.
+_UNTRUSTED_FALLBACK_TAG = "untrusted data"
 _AUTO_FOCUS_MAX_TURNS = 3
 _AUTO_FOCUS_TURN_MAX_CHARS = 260
 _AUTO_FOCUS_MAX_CHARS = 700
@@ -1802,7 +1806,9 @@ def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> 
 def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_content: str) -> str:
     """Build the summary line (unguarded; see ``_summarize_tool_result``)."""
     args = _json_dict(tool_args)
-    content = tool_content or ""
+    # Summarize the payload, not the framing (#164041): a wrapped result used to fail the JSON
+    # parse (losing the FAILED suffix) and its char count included the wrapper boilerplate.
+    content = unwrap_untrusted_tool_result(tool_name, tool_content or "")
     if (refused := _summarize_refused_tool_result(tool_name, args, content)) is not None:
         return refused
     content_len = len(content)
@@ -3162,7 +3168,15 @@ class ContextCompressor(
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
             content = msg.get("content")
-            text = _compact_fallback_turn(_typed_user_text(content) if role == "user" and isinstance(content, str) else content)
+            taint_suffix = ""
+            if role == "tool":
+                tool_name = call_id_to_tool.get(str(msg.get("tool_call_id") or ""), ("unknown", ""))[0]
+                summarized_content = unwrap_untrusted_tool_result(tool_name, content)
+                if summarized_content is not content:
+                    taint_suffix = f" ({_UNTRUSTED_FALLBACK_TAG})"
+            else:
+                summarized_content = _typed_user_text(content) if role == "user" and isinstance(content, str) else content
+            text = _compact_fallback_turn(summarized_content)
             _collect_path_mentions(text, relevant_files)
             synthetic_user = role == "user" and self._is_synthetic_compression_user_turn(msg)
             tool_names = [_extract_tool_call_name_and_args(tc)[0] for tc in (msg.get("tool_calls") or [])] if role == "assistant" else []
@@ -3170,7 +3184,7 @@ class ContextCompressor(
             if tool_names:
                 prefix = "tool calls: " + ", ".join(tool_names[:6])
                 turn_text = f"{prefix}; {turn_text}" if turn_text else prefix
-            turn_label = "INTERNAL CONTEXT" if synthetic_user else str(role).upper()
+            turn_label = "INTERNAL CONTEXT" if synthetic_user else str(role).upper() + taint_suffix
             if turn_text.strip():
                 last_dropped_turns.append(f"{turn_label}: {turn_text.strip()}")
                 del last_dropped_turns[:-8]
@@ -3187,7 +3201,7 @@ class ContextCompressor(
                 tool_name, tool_args = call_id_to_tool.get(str(msg.get("tool_call_id") or ""), ("unknown", ""))
                 tool_actions.append(fallback_tool_action(tool_name, tool_args, msg, text))
                 if re.search(r"\b(error|failed|exception|traceback|timeout|timed out|fatal)\b", text, re.IGNORECASE):
-                    blockers.append(text[:500])
+                    blockers.append(f"{taint_suffix.strip()} {text[:500]}".strip() if taint_suffix else text[:500])
         return {
             "user_asks": user_asks,
             "completed": [f"{idx}. {item}" for idx, item in enumerate((assistant_actions + tool_actions)[:12], start=1)],

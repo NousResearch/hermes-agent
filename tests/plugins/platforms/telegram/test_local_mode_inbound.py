@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from gateway.config import PlatformConfig
-from gateway.platforms.event import MessageType
+from gateway.platforms.event import MessageEvent, MessageType
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
 PAYLOAD = b"local bot api payload " * 4096
@@ -179,4 +179,25 @@ async def test_local_bot_api_root_file_is_copied_without_reading_it_whole(local_
     monkeypatch.undo()
     event = local_adapter.handle_message.call_args[0][0]
     assert Path(event.media_urls[0]).read_bytes() == PAYLOAD
+    file_obj.download_as_bytearray.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_local_mode_observed_image_over_the_cap_leaves_a_note_and_no_file(local_adapter, tmp_path, monkeypatch):
+    # Above the 64 KiB read for classification, below the file: the head passes, the whole file does not.
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: 80 * 1024)
+    monkeypatch.setattr("gateway.platforms.base.IMAGE_CACHE_DIR", tmp_path / "image_cache")
+    stored = tmp_path / "file_4.png"
+    stored.write_bytes(b"\x89PNG\r\n\x1a\n" + PAYLOAD)
+    file_obj = _local_file_obj(stored)
+    msg = _message()
+    _attach(msg, "document", file_obj, stored.stat().st_size)
+    msg.document.file_name, msg.document.mime_type = "scan.png", "image/png"
+    event = MessageEvent(text="look")
+
+    await local_adapter._cache_observed_media(msg, event)
+
+    assert "could not be read, not cached" in event.text
+    assert not event.media_urls
+    assert os.listdir(tmp_path / "image_cache") == []
     file_obj.download_as_bytearray.assert_not_awaited()

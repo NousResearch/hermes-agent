@@ -1,14 +1,14 @@
 name: t3agents
 title: T3Agents
 repo: https://github.com/wangyier999/T3Agents
-sha: 40d934a51858b2de00c44468ee6b0100f00a760c
-description: "Bridge Hermes Agent to locally installed third-party coding agents (Pi, Antigravity, Claude Code, Codex, OpenCode, and more) via the local T3 Code CLI—keeping your main workflow in Hermes with per-task model/thinking control, native Desktop Portal UI (Mention/Archive/View panel, inline cards, in-place drawer, full console), zero manual MCP auth, and one-click read-only Distill back into Hermes Memory and Skills. Disclosure — Detects and launches locally installed third-party agent CLIs; invokes the local t3 CLI to issue/revoke 30-day scoped local Bearer tokens ($HERMES_HOME/plugin-data/t3agents/mcp-token.json) and browser pairing links; reads ~/.t3/userdata/environment-id and ~/.t3/userdata/settings.json (auto-enabling installed CLIs while respecting manually disabled entries) plus legacy $HERMES_HOME/mcp-tokens/T3-code-cli.json if present; writes registry and pairing metadata under $HERMES_HOME/plugin-data/t3agents/; all network traffic is strictly loopback-only (http://127.0.0.1:3773). No telemetry. No self-update."
+sha: 3ea407d09635f8800240d1d8d5d2b701d1c84197
+description: "Local T3 Code sub-agents for Hermes: bridge to locally installed coding-agent CLIs via the loopback-only T3 service (127.0.0.0/8, ::1, localhost; T3AGENTS_MCP_URL/T3AGENTS_WEB_URL may only select a loopback endpoint and non-loopback values are rejected), with per-profile state isolation and soft switch, model catalog refresh, paginated full-content reads, task-based aliases, and a unified sub-agent classification model. Disclosure: scans local PATH/filesystem for CLIs without spawning processes; invokes local t3 CLI for service start/status, scoped bearer token issue/renew/revoke (label per profile), browser pairing, and explicit-confirmed service restart; reads ~/.t3/userdata/environment-id, ~/.t3/userdata/settings.json, and Hermes profile project/session metadata read-only; writes registry/profile settings/token/browser pairing metadata under the active profile $HERMES_HOME/plugin-data/t3agents/ (token 0600); writes ~/.t3/userdata/settings.json providerInstances only after explicit user confirmation and preserves existing entries; does NOT read Hermes MCP credential files, .env files, T3 secrets, or other tools' credentials; optional T3AGENTS_TOKEN secret is read via Hermes get_secret. Default runtime mode is approval-required; full-access requires profile allow_full_access plus explicit per-launch confirmation. All delegation/distillation guidance is visible (no hidden composer instructions); distillation is read-only and proposes drafts, with memory/skill writes only after explicit user confirmation and no automatic memory/skill writes. Desktop UI defaults to English and follows Hermes language (zh/zh-CN -> Simplified Chinese). No telemetry. No self-update. No legacy token fallback. Desktop renderer copy is app-level per Hermes architecture; plugin resets cached state on profile change and honors per-profile enable/disable."
 maintainer: wangyier999
 tier: community
 category: desktop
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/wangyier999/T3Agents#readme
-version: "0.9.3"
+version: "0.10.0"
 readme: true
 platforms: []
 capabilities:

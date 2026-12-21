@@ -66,9 +66,18 @@ def reasoning_view(request: Mapping[str, object]) -> dict[str, object]:
         if key not in root:
             continue
         value = root[key]
-        nested = value if isinstance(value, Mapping) else {}
-        effort = value if key == "reasoning_effort" else nested.get("effort")
-        enabled = nested.get("enabled")
+        if value is None or (isinstance(value, str) and not value):
+            continue
+        if isinstance(value, Mapping):
+            effort = value.get("effort")
+            enabled = value.get("enabled")
+            if effort is None and enabled is None:
+                continue
+        elif key == "reasoning_effort":
+            effort = value
+            enabled = None
+        else:
+            continue
         return {"effort_carrier": path, "effort": effort if isinstance(effort, str) and effort in get_args(Effort) else None,
                 "reasoning_enabled": enabled if type(enabled) is bool else None}
     return {"effort_carrier": None, "effort": None, "reasoning_enabled": None}
@@ -92,9 +101,10 @@ def apply_effort(request: dict[str, object], edit: object, original: Mapping[str
         parts.append("effort")
     target = request
     for key in parts[:-1]:
-        if key not in target and effort is None and enabled is None:
+        raw = target.get(key)
+        if (key not in target or raw is None) and effort is None and enabled is None:
             return
-        child = dict(_object(target.get(key, {})))
+        child = {} if raw is None else dict(_object(raw))
         target[key] = child
         target = child
     if effort is None:

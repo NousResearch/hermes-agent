@@ -3,20 +3,45 @@
 import json
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields as dataclass_fields, is_dataclass
+from functools import wraps
 from inspect import (
     Parameter,
+    Signature,
+    currentframe,
     getdoc,
     isasyncgenfunction,
     iscoroutinefunction,
     isgeneratorfunction,
-    Signature,
 )
-from types import FunctionType, MappingProxyType, MethodType, SimpleNamespace
-from typing import Any, get_type_hints
+from types import (
+    FunctionType,
+    MappingProxyType,
+    MethodType,
+    NoneType,
+    SimpleNamespace,
+    UnionType,
+)
+from typing import (
+    Annotated,
+    Any,
+    NewType,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+    is_typeddict,
+)
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
+from pydantic.fields import FieldInfo
 from .invocation import ToolCall
 from .services import Services
+
+_ext_is_typeddict: Callable[[object], bool] | None
+try:
+    from typing_extensions import is_typeddict as _ext_is_typeddict
+except ImportError:
+    _ext_is_typeddict = None
 
 if sys.version_info >= (3, 14):
     from annotationlib import Format
@@ -65,6 +90,143 @@ def declaration(fn: Callable[..., object]) -> Signature:
     return Signature.from_callable(fn)
 
 
+def _enclosing_locals(globalns: Mapping[str, object] | None) -> dict[str, object]:
+    """Collect enclosing local bindings matching *globalns* (or any frame when None)."""
+    scopes: list[dict[str, object]] = []
+    frame = currentframe()
+    try:
+        frame = frame.f_back if frame is not None else None
+        steps = 0
+        while frame is not None and steps < 16:
+            if (
+                globalns is None or frame.f_globals is globalns
+            ) and frame.f_locals is not frame.f_globals:
+                scopes.append(dict(frame.f_locals))
+            frame = frame.f_back
+            steps += 1
+    finally:
+        del frame
+    merged: dict[str, object] = {}
+    for scope in reversed(scopes):
+        merged.update(scope)
+    return merged
+
+
+def _caller_locals(function: FunctionType) -> dict[str, object]:
+    """Collect enclosing local bindings from the same module globals and closure."""
+    merged = _enclosing_locals(function.__globals__)
+    if function.__closure__:
+        for var, cell in zip(function.__code__.co_freevars, function.__closure__):
+            try:
+                merged[var] = cell.cell_contents
+            except ValueError:
+                continue
+    return merged
+
+
+def _field_key(name: str, field: FieldInfo) -> str:
+    if isinstance(field.validation_alias, str):
+        return field.validation_alias
+    return field.alias or name
+
+
+def _unwrap_annotation(annotation: object) -> object:
+    while True:
+        if isinstance(annotation, NewType):
+            annotation = annotation.__supertype__
+            continue
+        if get_origin(annotation) is Annotated:
+            args = get_args(annotation)
+            if args:
+                annotation = args[0]
+                continue
+        return annotation
+
+
+def _is_typeddict(tp: object) -> bool:
+    if is_typeddict(tp):
+        return True
+    return _ext_is_typeddict is not None and _ext_is_typeddict(tp)
+
+
+def _structured_field_annotations(kind: type[Any]) -> tuple[object, ...]:
+    if issubclass(kind, BaseModel):
+        return tuple(field.rebuild_annotation() for field in kind.model_fields.values())
+    if not (is_dataclass(kind) or _is_typeddict(kind)):
+        return ()
+    mod = sys.modules.get(kind.__module__)
+    globalns = vars(mod) if mod is not None else None
+    try:
+        hints = get_type_hints(kind, globalns, include_extras=True)
+    except (NameError, TypeError):
+        localns = _enclosing_locals(globalns)
+        localns.setdefault(kind.__name__, kind)
+        try:
+            hints = get_type_hints(kind, globalns, localns, include_extras=True)
+        except (NameError, TypeError):
+            return ()
+    if is_dataclass(kind):
+        names = {field.name for field in dataclass_fields(kind)}
+        return tuple(hints[name] for name in names if name in hints)
+    return tuple(hints.values())
+
+
+def _contains_bytes(
+    annotation: object, seen: set[int] | frozenset[int] = frozenset()
+) -> bool:
+    unwrapped = _unwrap_annotation(annotation)
+    if isinstance(unwrapped, (bytes, bytearray, memoryview)):
+        return True
+    if not isinstance(unwrapped, type) and (alias_value := getattr(unwrapped, "__value__", None)) is not None:
+        alias_id = id(unwrapped)
+        if alias_id in seen:
+            return False
+        return _contains_bytes(alias_value, seen | {alias_id})
+    if isinstance(unwrapped, type):
+        if issubclass(unwrapped, (bytes, bytearray, memoryview)):
+            return True
+        if (
+            issubclass(unwrapped, BaseModel)
+            or is_dataclass(unwrapped)
+            or _is_typeddict(unwrapped)
+        ):
+            type_id = id(unwrapped)
+            if type_id in seen:
+                return False
+            next_seen = seen | {type_id}
+            return any(
+                _contains_bytes(field_ann, next_seen)
+                for field_ann in _structured_field_annotations(unwrapped)
+            )
+    origin = get_origin(unwrapped)
+    if origin is not None and _contains_bytes(origin, seen):
+        return True
+    return any(
+        arg is not Ellipsis and _contains_bytes(arg, seen)
+        for arg in get_args(unwrapped)
+    )
+
+
+def _normalize_json_input(value: object, depth: int = 0) -> object:
+    if depth > 64:
+        raise ValueError("arguments exceed maximum nesting depth")
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, Mapping):
+        normalized: dict[str, object] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError(f"object keys must be strings; got {_received(key)}")
+            plain = str.__str__(key)
+            if plain in normalized:
+                raise ValueError(f"duplicate key {plain!r}")
+            normalized[plain] = _normalize_json_input(item, depth + 1)
+        return normalized
+    if isinstance(value, (list, tuple)):
+        return [_normalize_json_input(item, depth + 1) for item in value]
+    return value
+
+
 def parameters(fn: Callable[..., object]) -> tuple[str, list[Parameter]]:
     function = fn.__func__ if isinstance(fn, MethodType) else fn
     if not isinstance(function, FunctionType):
@@ -79,14 +241,17 @@ def parameters(fn: Callable[..., object]) -> tuple[str, list[Parameter]]:
         if p.annotation is not Parameter.empty
     }
     # The return type may be imported under TYPE_CHECKING and never exists at runtime.
+    target = SimpleNamespace(__annotations__=inputs)
     try:
-        hints = get_type_hints(
-            SimpleNamespace(__annotations__=inputs),
-            function.__globals__,
-            include_extras=True,
-        )
-    except NameError as exc:
-        raise TypeError(f"{name}: cannot resolve input annotation: {exc}") from exc
+        hints = get_type_hints(target, function.__globals__, include_extras=True)
+    except NameError:
+        localns = _caller_locals(function)
+        try:
+            hints = get_type_hints(
+                target, function.__globals__, localns, include_extras=True
+            )
+        except NameError as exc:
+            raise TypeError(f"{name}: cannot resolve input annotation: {exc}") from exc
     return name, [
         p.replace(annotation=hints.get(p.name, Parameter.empty))
         for p in sig.parameters.values()
@@ -102,12 +267,22 @@ def _validate_fields(name: str, params: type[ToolParams]) -> None:
         if alias == "ctx":
             raise TypeError(f"{name}: ctx is reserved for the first ToolCall parameter")
         names.add(alias)
+        annotation = field.rebuild_annotation()
+        if _contains_bytes(annotation):
+            raise TypeError(
+                f"{name}: {key} cannot use bytes; pass a base64-encoded str instead"
+            )
         if field.is_required() or field.default_factory is not None:
             continue
-        adapter = TypeAdapter(field.rebuild_annotation())
+        adapter: TypeAdapter[object] = TypeAdapter(annotation)
         try:
-            adapter.validate_python(field.default, strict=True)
-            json.dumps(field.default, allow_nan=False)
+            validated = adapter.validate_python(field.default, strict=True)
+            serialized = (
+                validated.model_dump(mode="json")
+                if isinstance(validated, BaseModel)
+                else adapter.dump_python(validated, mode="json")
+            )
+            json.dumps(serialized, allow_nan=False)
         except (ValidationError, ValueError, TypeError) as exc:
             raise TypeError(f"{name}: invalid default for {key}") from exc
 
@@ -135,15 +310,30 @@ class Tool:
             field.pop("title", None)
         return {"description": self.description, "parameters": schema}
 
-    def parse(self, arguments: dict[str, object]) -> ToolParams:
+    def parse(self, arguments: Mapping[str, object]) -> ToolParams:
         """Validate the model's arguments. Field descriptions explain each refusal."""
-        if "ctx" in arguments:
+        if not isinstance(arguments, Mapping):
+            raise ArgumentError(
+                self.name,
+                (
+                    f"arguments: Input should be a valid dictionary; got {_received(arguments)}",
+                ),
+            )
+        try:
+            normalized = _normalize_json_input(arguments)
+        except (TypeError, ValueError) as exc:
+            raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
+        if isinstance(normalized, dict) and "ctx" in normalized:
             raise ArgumentError(self.name, ("ctx: supplied by Hermes",))
         try:
-            return self.params.model_validate(arguments)
+            encoded = json.dumps(normalized, allow_nan=False)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
+        try:
+            return self.params.model_validate_json(encoded)
         except ValidationError as exc:
             hints = {
-                field.alias or name: field.description
+                _field_key(name, field): field.description
                 for name, field in self.params.model_fields.items()
                 if field.description
             }
@@ -159,7 +349,7 @@ class Tool:
                 problems.append(text)
             raise ArgumentError(self.name, tuple(problems)) from exc
 
-    def validate(self, arguments: dict[str, object]) -> None:
+    def validate(self, arguments: Mapping[str, object]) -> None:
         self.parse(arguments)
 
     def run(self, call: ToolCall, values: ToolParams) -> object:
@@ -209,12 +399,20 @@ def declare_tool(
             grouped = field.name
             params = kind
             break
+        if _contains_bytes(kind):
+            raise TypeError(
+                f"{name}: {field.name} cannot use bytes; pass a base64-encoded str instead"
+            )
         inputs[field.name] = (
             kind,
             ... if field.default is Parameter.empty else field.default,
         )
     else:
         params = create_model(name, __base__=ToolParams, **inputs)
+    if not params.__pydantic_complete__:
+        function = fn.__func__ if isinstance(fn, MethodType) else fn
+        if isinstance(function, FunctionType):
+            params.model_rebuild(_types_namespace=_caller_locals(function))
     _validate_fields(name, params)
     return Tool(
         name,
@@ -231,6 +429,30 @@ def declare_tool(
     )
 
 
+def _is_services_annotation(annotation: object) -> bool:
+    unwrapped = _unwrap_annotation(annotation)
+    if unwrapped is Services:
+        return True
+    if isinstance(unwrapped, str):
+        text = unwrapped.strip()
+        if text.startswith(("Optional[", "typing.Optional[")) and text.endswith("]"):
+            inner = text.split("[", 1)[1][:-1].strip().strip("'\"")
+            return inner == "Services"
+        parts = [
+            part.strip().strip("'\"")
+            for part in text.split("|")
+            if part.strip().strip("'\"") not in ("None", "NoneType")
+        ]
+        return bool(parts) and all(part == "Services" for part in parts)
+    forward = getattr(unwrapped, "__forward_arg__", None)
+    if isinstance(forward, str):
+        return _is_services_annotation(forward)
+    if get_origin(unwrapped) in (Union, UnionType):
+        arms = [arg for arg in get_args(unwrapped) if arg is not NoneType]
+        return bool(arms) and all(_is_services_annotation(arg) for arg in arms)
+    return False
+
+
 def availability_check(predicate: Callable[..., bool]) -> Callable[[Services], bool]:
     """Normalize a declared predicate once, without running it during inspection."""
     if (
@@ -239,10 +461,31 @@ def availability_check(predicate: Callable[..., bool]) -> Callable[[Services], b
         or isasyncgenfunction(predicate)
     ):
         raise TypeError("available must be a synchronous predicate")
-    required = [p for p in declaration(predicate).parameters.values()
-                if p.default is Parameter.empty and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)]
-    if not required:
-        return lambda services: predicate()
-    if len(required) != 1 or required[0].kind is Parameter.KEYWORD_ONLY:
+    params = list(declaration(predicate).parameters.values())
+    required = [
+        p
+        for p in params
+        if p.default is Parameter.empty
+        and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+    ]
+    if len(required) > 1 or (required and required[0].kind is Parameter.KEYWORD_ONLY):
         raise TypeError("available expects () or (services)")
-    return predicate
+    positional = [
+        p
+        for p in params
+        if p.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    has_varargs = any(p.kind is Parameter.VAR_POSITIONAL for p in params)
+    single_optional_services = len(positional) == 1 and (
+        positional[0].name == "services"
+        or _is_services_annotation(positional[0].annotation)
+    )
+    if required or has_varargs or single_optional_services:
+        return predicate
+
+    @wraps(predicate)
+    def zero_arg(services: Services) -> bool:
+        del services
+        return predicate()
+
+    return zero_arg

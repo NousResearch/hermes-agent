@@ -31,7 +31,23 @@ def check(root: Path) -> None:
         raise SystemExit(f"Missing {package / 'py.typed'}")
     sdk.Plugin()
     bindings = root / "hermes_cli" / "plugin_sdk"
-    for name in ("activation", "admission", "cli", "delivery", "manifest", "platform", "services", "surface"):
+    for name in (
+        "activation",
+        "admission",
+        "backends",
+        "cli",
+        "cron",
+        "delivery",
+        "facts",
+        "http",
+        "manifest",
+        "model",
+        "platform",
+        "services",
+        "sessions",
+        "surface",
+        "tasks",
+    ):
         module = import_module(f"hermes_cli.plugin_sdk.{name}")
         if not module.__file__ or not (bindings / f"{name}.py").samefile(module.__file__):
             raise SystemExit(f"Expected {name} in {bindings}, imported {module.__file__}")

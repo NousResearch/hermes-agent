@@ -16,7 +16,7 @@ Version of the Python plugin API, independent of the Hermes release and plugin m
 `from hermes_sdk import API_VERSION`
 
 ```python
-API_VERSION: str = '1.0'
+API_VERSION: str = '0.1.0-beta'
 ```
 
 ## HookContext [#hook-context]
@@ -500,8 +500,10 @@ SlashHandler = Callable[[CommandContext, str], str | None | Awaitable[str | None
 CliHandler = Callable[[CliContext, Mapping[str, CliValue]], str | CliResult | None]
 IdleHandler = Callable[[Services, 'IdleTaskRun'], str | None]
 Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc | LocaleDir | IdleTask
-ButtonHandler = Callable[[Services, ButtonPress], str | None | Awaitable[str | None]]
-RouteHandler = Callable[[Services, RouteRequest], RouteResponse | Awaitable[RouteResponse]]
+_GATEWAY_ADAPTER_EXPORTS = frozenset({'ApprovalCard', 'Attachment', 'ButtonPress', 'ChatInfo', 'ClarifyCard', 'Dispatch', 'Inbound', 'Media', 'Outbound', 'PlatformAdapter', 'Receipt', 'ReportFailure', 'RouteRequest', 'RouteResponse', 'VoiceTransport'})
+_PLUGIN_ADAPTER_EXPORTS = frozenset({'PluginAdapter', 'CardAdapter'})
+ButtonHandler = Callable[[Services, 'ButtonPress'], str | None | Awaitable[str | None]]
+RouteHandler = Callable[[Services, 'RouteRequest'], 'RouteResponse | Awaitable[RouteResponse]']
 HttpMethod = Literal['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
 _PREFIX = re.compile('[a-z][a-z0-9-]{3,15}')
 _PATH = re.compile('(?:/[A-Za-z0-9._~-]+|/\\{[a-z_][a-z0-9_]*\\})+')

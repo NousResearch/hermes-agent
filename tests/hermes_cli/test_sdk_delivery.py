@@ -245,7 +245,7 @@ def register(ctx):
     for raw, result in [
         ("Ready", (expected, False)),
         ("Next", (None, False)),
-        ("fail", (None, True)),
+        ("fail", ("Override: fail", False)),
     ]:
         assert (
             manager.run_held_transforms(held, response_text=raw, session_id="chat")

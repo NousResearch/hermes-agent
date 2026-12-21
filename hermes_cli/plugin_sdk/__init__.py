@@ -73,6 +73,30 @@ def declared_capabilities(module: object) -> dict[str, list[str]] | None:
     return declaration.declarations()
 
 
+class _GatedModelHost:
+    """Refuses ``ModelHost`` queries while a model-provider factory is executing during discovery."""
+
+    def __init__(self, inner: "ModelHost", active: Callable[[], bool]) -> None:
+        self._inner = inner
+        self._active = active
+
+    def _guard(self) -> None:
+        if not self._active():
+            raise RuntimeError("Model services answer only inside a provider call")
+
+    def login_dir(self) -> Path:
+        self._guard()
+        return self._inner.login_dir()
+
+    def owner_setting(self, key: str) -> tuple[object, ...]:
+        self._guard()
+        return self._inner.owner_setting(key)
+
+    def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
+        self._guard()
+        return self._inner.process_env(keep)
+
+
 def publish_profiles(
     module: object, publish: Callable[["ProviderProfile"], None], *,
     read_secret: Callable[[str], str | None] | None = None, host: "ModelHost | None" = None,
@@ -118,11 +142,20 @@ def publish_profiles(
         manifest = model_manifest(Path(module.__file__).parent)
         host = host or ProfileModelHost(manifest)
         state = PluginState(manifest.name)
+        in_factory = True
+        secret_reader = get_secret if read_secret is None else read_secret
+
+        def scoped_read(name: str) -> str | None:
+            return None if in_factory else secret_reader(name)
+
         services = ModelServices(
-            lambda: state.data_dir, ModelSecrets(manifest, read_secret or get_secret), get_version_info().base_version,
-            _host=host,
+            lambda: state.sdk_data_dir, ModelSecrets(manifest, scoped_read), get_version_info().base_version,
+            _host=_GatedModelHost(host, lambda: not in_factory),
         )
-        profiles.extend(factory(services) for factory in declaration.model_factories)
+        try:
+            profiles.extend(factory(services) for factory in declaration.model_factories)
+        finally:
+            in_factory = False
     seen: set[str] = set()
     for declared in profiles:
         profile = declared.profile() if isinstance(declared, ModelProvider) else declared

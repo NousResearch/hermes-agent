@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_oauth import PluginOAuth
@@ -10,13 +10,45 @@ if TYPE_CHECKING:
     from .services import HostPolicy
 
 
+def _read_bounded_body(response: Any, limit: int, *, method: str = "") -> bytes:
+    """Read *response* up to *limit* bytes, checking Content-Length first when valid."""
+    from hermes_sdk.services import HttpError
+
+    status = getattr(response, "status_code", None)
+    no_body = method.upper() == "HEAD" or (
+        isinstance(status, int) and (status in {204, 304} or 100 <= status < 200)
+    )
+    raw_length = None if no_body else response.headers.get("content-length")
+    if raw_length is not None:
+        try:
+            declared = int(str(raw_length).strip())
+        except ValueError:
+            declared = -1
+        if declared > limit:
+            raise HttpError(
+                f"Response body exceeds the {limit}-byte limit ({declared} bytes declared)",
+                "refused",
+            )
+    chunks = bytearray()
+    for chunk in response.iter_bytes():
+        chunks.extend(chunk)
+        if len(chunks) > limit:
+            raise HttpError(f"Response body exceeds the {limit}-byte limit", "refused")
+    return bytes(chunks)
+
+
+_DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+
+
 class PluginHttp:
     """``ctx.http``: runs in the Hermes process for the plugin's profile; a host remote facade.
 
     A plain request passes ``HostPolicy.check_fetch`` and dials only addresses the connect-time SSRF
-    guard accepts. A request with ``auth`` goes to the plugin's ``oauth:`` client (``PluginOAuth``) or
-    to a ``requires_auth`` sign-in (``plugin_provider_request``), which attach and redact the token.
-    Failures are rebuilt outside the handler so no frame holding a credential reaches the plugin.
+    guard accepts; ``max_response_bytes`` applies only to plain (non-OAuth) ``_fetch`` requests,
+    not signed or OAuth provider requests. A request with ``auth`` goes to the plugin's ``oauth:``
+    client (``PluginOAuth``) or to a ``requires_auth`` sign-in (``plugin_provider_request``), which
+    attach and redact the token. Failures are rebuilt outside the handler so no frame holding a
+    credential reaches the plugin.
     """
 
     def __init__(
@@ -25,8 +57,11 @@ class PluginHttp:
         home: Callable[[], Path],
         policy: "HostPolicy",
         oauth: "PluginOAuth",
+        *,
+        max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
     ) -> None:
         self._plugin_dir, self._home, self._policy, self._oauth = plugin_dir, home, policy, oauth
+        self._max_response_bytes = max_response_bytes
 
     def request(
         self,
@@ -41,7 +76,13 @@ class PluginHttp:
     ) -> "HttpResponse":
         if auth is None:
             return self._fetch(method, url, headers, json, content, timeout)
-        if self._oauth.declares(auth):
+        from hermes_sdk.services import HttpError
+
+        try:
+            declares_oauth = self._oauth.declares(auth)
+        except ValueError as exc:
+            raise HttpError(str(exc), "refused") from None
+        if declares_oauth:
             return self._oauth.request(
                 auth, method, url, json=json, content=content, headers=headers, timeout=timeout
             )
@@ -69,18 +110,20 @@ class PluginHttp:
         refusal = self._policy.check_fetch(url)
         if refusal is not None:
             raise HttpError(refusal, "refused")
+        limit = self._max_response_bytes
         failure: HttpError
         with _plugin_home_scope(self._home()):
             try:
                 with create_ssrf_safe_client(timeout=timeout, follow_redirects=False) as client:
-                    response = client.request(
+                    with client.stream(
                         method,
                         normalize_url_for_request(url),
                         headers=dict(headers or {}),
                         json=payload,
                         content=content,
-                    )
-                return HttpResponse(response.status_code, dict(response.headers), response.content)
+                    ) as response:
+                        body = _read_bounded_body(response, limit, method=method)
+                        return HttpResponse(response.status_code, dict(response.headers), body)
             except SSRFConnectionBlocked as exc:
                 failure = HttpError(str(exc), "refused")
             except httpx.HTTPError as exc:

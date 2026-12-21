@@ -334,6 +334,9 @@ class _ProbeState:
     def set(self, key, value):
         self._data[key] = value
 
+    def delete(self, key):
+        self._data.pop(key, None)
+
 
 class _InertService:
     def __getattr__(self, name):
@@ -379,7 +382,7 @@ try:
     recorded["sdk"] = declared_capabilities(module)
     if provider_kind:
         from hermes_cli.plugin_sdk import publish_profiles
-        publish_profiles(module, _recording_register_provider)
+        publish_profiles(module, _recording_register_provider, read_secret=lambda _name: None)
 except Exception as exc:
     emit({"error": "import failed: %s" % exc})
     sys.exit(0)

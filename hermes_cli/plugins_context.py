@@ -42,6 +42,17 @@ if TYPE_CHECKING:
     from hermes_sdk.services import ProcessRole
 
 _UNSET = object()
+_PLUGIN_CATEGORY_ROOTS = frozenset({
+    "image_gen", "video_gen", "web", "browser", "tts", "transcription",
+    "memory", "context_engine", "cron_providers", "computer_use", "platforms",
+    "delegation", "secret_sources", "terminal_env", "model-providers", "config_backends",
+})
+_BLOCKED_SECRET_ENV_VARS = frozenset({
+    "HERMES_HOME", "HERMES_PROFILE", "PATH", "HOME", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+})
 
 
 def _facade():
@@ -75,7 +86,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def policy(self) -> HostPolicy:
         """Bind policy checks to the profile owning this plugin."""
         from hermes_cli.plugin_sdk.services import HostPolicy
-        return HostPolicy(lambda: self._manager.owner_home)
+        return HostPolicy(lambda: self._manager.owner_home, self)
 
     @cached_property
     def sessions(self) -> HostSessions:
@@ -135,13 +146,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return get_secret(name)
 
     def set_declared_secret(self, name: str, value: str) -> None:
-        """Save a ``requires_env`` value to this plugin's profile ``.env``. Refuses any other name and
-        a name the administrator pins (``ValueError``)."""
+        """Save a ``requires_env`` value to this plugin's profile ``.env``. Refuses any other name,
+        reserved Hermes/runtime env vars, and names the administrator pins (``ValueError``)."""
         from hermes_cli.config import require_env_writable, save_env_value
         from hermes_cli.plugins_loader import _plugin_home_scope
 
         if not isinstance(value, str):
             raise TypeError("A secret value must be a string")
+        if not isinstance(name, str) or name.strip().upper() in _BLOCKED_SECRET_ENV_VARS:
+            raise ValueError(f"{self.plugin_id}: {name!r} is a reserved Hermes/runtime environment variable")
         if not any(name == (v.get("name") if isinstance(v, dict) else v) for v in self.manifest.requires_env):
             raise ValueError(f"{self.plugin_id}: only names in requires_env can be saved; {name!r} is not one")
         with _plugin_home_scope(self._manager.owner_home):
@@ -159,7 +172,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             value = _facade()._nested_plugin_value(source, segments, _facade()._UNSET)
             if value is not _facade()._UNSET:
                 return value
-        if self.plugin_id in DEFAULT_CONFIG["plugins"] or self.plugin_id in {"entries", "enabled", "disabled"}:
+        # Future mapping-valued ``plugins.*`` keys must stay in DEFAULT_CONFIG["plugins"] to stay fenced here.
+        if (self.plugin_id in DEFAULT_CONFIG["plugins"]
+                or self.plugin_id in {"entries", "enabled", "disabled"}
+                or self.plugin_id in _PLUGIN_CATEGORY_ROOTS):
             return default
         legacy = _facade()._nested_plugin_value(config, ("plugins", self.plugin_id), {})
         if not isinstance(legacy, Mapping):
@@ -186,7 +202,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def set_config(self, key: str, value: Any) -> None:
         """Atomically write one value in this plugin's ``settings`` subtree."""
-        _facade().save_plugin_setting(self.plugin_id, self._segments(key), value)
+        segments = self._segments(key)
+        _facade().save_plugin_setting(self.plugin_id, segments, value)
 
     @cached_property
     def state(self) -> PluginState:
@@ -927,12 +944,16 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, platform: str, factory: TelegramButtons | ApiRoute, key: str,
     ) -> PluginRegistration:
         self.register_platform_handler(platform, factory)
-        entry = (factory, self.manifest.name)
-        factories = self._manager._platform_handler_factories[platform]
+        factories = self._manager._platform_handler_factories[(platform or "").strip().lower()]
+        entry = next(
+            (item for item in reversed(factories) if item[0] is factory and item[1] == self.manifest.name),
+            None,
+        )
 
         def release() -> None:
             factory.retire()
-            self._manager._remove_identity(factories, entry)
+            if entry is not None:
+                self._manager._remove_identity(factories, entry)
 
         return self._track("platform_handler", key, release)
 

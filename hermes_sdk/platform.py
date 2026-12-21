@@ -5,38 +5,69 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass as record
 from typing import TYPE_CHECKING, Literal
 
-from gateway.platform_adapter import (
-    ApprovalCard,
-    Attachment,
-    ButtonPress,
-    ChatInfo,
-    ClarifyCard,
-    Dispatch,
-    Inbound,
-    Media,
-    Outbound,
-    PlatformAdapter,
-    Receipt,
-    ReportFailure,
-    RouteRequest,
-    RouteResponse,
-    VoiceTransport,
-)
 from pydantic import ConfigDict
-from pydantic.dataclasses import dataclass
+from pydantic.dataclasses import dataclass, rebuild_dataclass
 
 from .services import Services
 
 if TYPE_CHECKING:
+    from gateway.platform_adapter import (
+        ApprovalCard,
+        Attachment,
+        ButtonPress,
+        ChatInfo,
+        ClarifyCard,
+        Dispatch,
+        Inbound,
+        Media,
+        Outbound,
+        PlatformAdapter,
+        Receipt,
+        ReportFailure,
+        RouteRequest,
+        RouteResponse,
+        VoiceTransport,
+    )
     from gateway.platforms.plugin import CardAdapter, PluginAdapter
+
+_GATEWAY_ADAPTER_EXPORTS = frozenset({
+    "ApprovalCard",
+    "Attachment",
+    "ButtonPress",
+    "ChatInfo",
+    "ClarifyCard",
+    "Dispatch",
+    "Inbound",
+    "Media",
+    "Outbound",
+    "PlatformAdapter",
+    "Receipt",
+    "ReportFailure",
+    "RouteRequest",
+    "RouteResponse",
+    "VoiceTransport",
+})
+_PLUGIN_ADAPTER_EXPORTS = frozenset({"PluginAdapter", "CardAdapter"})
 
 
 def __getattr__(name: str) -> object:
-    if name not in ("PluginAdapter", "CardAdapter"):
-        raise AttributeError(name)
-    from gateway.platforms import plugin
+    if name in _GATEWAY_ADAPTER_EXPORTS:
+        from gateway import platform_adapter
 
-    return getattr(plugin, name)
+        value = getattr(platform_adapter, name)
+        globals()[name] = value
+        return value
+    if name in _PLUGIN_ADAPTER_EXPORTS:
+        from gateway.platforms import plugin
+
+        value = getattr(plugin, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__})
 
 
 __all__ = [
@@ -90,7 +121,7 @@ class Platform:
     name: str
     label: str
     available: Callable[[], bool] | Callable[[Services], bool]
-    create: Callable[[Services], PlatformAdapter]
+    create: Callable[[Services], "PlatformAdapter"]
     cards: bool = False
     access_policy: bool = False
     streaming_voice: bool = False
@@ -107,8 +138,10 @@ class Platform:
         return callback is self.available or callback is self.create
 
 
-ButtonHandler = Callable[[Services, ButtonPress], str | None | Awaitable[str | None]]
-RouteHandler = Callable[[Services, RouteRequest], RouteResponse | Awaitable[RouteResponse]]
+rebuild_dataclass(Platform, _types_namespace={"PlatformAdapter": object})
+
+ButtonHandler = Callable[[Services, "ButtonPress"], str | None | Awaitable[str | None]]
+RouteHandler = Callable[[Services, "RouteRequest"], "RouteResponse | Awaitable[RouteResponse]"]
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 _PREFIX = re.compile(r"[a-z][a-z0-9-]{3,15}")

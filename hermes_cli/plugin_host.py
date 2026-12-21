@@ -45,7 +45,7 @@ from hermes_cli.plugin_host_wire import (
     decode, encode, is_async_callable, restore, restore_callback_arguments, signature_from,
 )
 from hermes_cli._startup_fast import project_root_str
-from hermes_cli.plugins_loader import PluginHomeMoved
+from hermes_cli.plugins_loader import PluginHomeMoved, _plugin_home_scope
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_sdk.services import ModelHost
@@ -434,14 +434,40 @@ class PluginHost:
         """Run a model-provider profile's overridden method / callable field in the host."""
         from agent.secret_scope import get_secret
         from hermes_cli.plugin_sdk.services import ModelSecrets, ProfileModelHost, model_manifest
+        from hermes_cli.plugins_manifest import manifest_key
+
+        pinned_manifest = None
+        pinned_error: ValueError | None = None
+        pinned_declared: frozenset[str] = frozenset()
+        try:
+            pinned_manifest = model_manifest(Path(plugin_dir))
+            pinned_declared = frozenset(
+                str(entry["name"] if isinstance(entry, dict) else entry)
+                for entry in (*pinned_manifest.requires_env, *pinned_manifest.optional_env)
+                if (entry.get("name") if isinstance(entry, dict) else entry)
+            )
+        except ValueError as exc:
+            pinned_error = exc
+
+        pinned_secrets = ModelSecrets(pinned_manifest, get_secret) if pinned_manifest is not None else None
+        pinned_host = ProfileModelHost(pinned_manifest) if pinned_manifest is not None else None
 
         def read_secret(name: str) -> str | None:
-            return ModelSecrets(model_manifest(Path(plugin_dir)), get_secret).get(name)
+            if pinned_error is not None or pinned_manifest is None or pinned_secrets is None:
+                raise pinned_error or ValueError("Expected a model-provider manifest")
+            if not name or name not in pinned_declared:
+                raise ValueError(f"{manifest_key(pinned_manifest)}: declare {name} in requires_env or optional_env")
+            return pinned_secrets.get(name)
+
+        def require_host() -> ModelHost:
+            if pinned_error is not None or pinned_host is None:
+                raise pinned_error or ValueError("Expected a model-provider manifest")
+            return pinned_host
 
         channel = self.ensure_started()
         ref = -1 - secrets.randbits(128)
         self._host_callables[ref] = _ContinuationRef(read_secret, channel)
-        facts = _model_host_refs(lambda: ProfileModelHost(model_manifest(Path(plugin_dir))))
+        facts = _model_host_refs(require_host)
         self._host_callables.update({fact_ref: _ContinuationRef(fn, channel) for fact_ref, fn in facts.values()})
         try:
             return self._call("profile_call", {"path": plugin_dir, "module_name": module_name, "profile": profile,
@@ -680,7 +706,8 @@ class PluginHost:
         if method == "register_locale_dir" or (method == "register_locale" and not isinstance(
                 args[1] if len(args) > 1 else kwargs.get("source"), dict)):
             raise PluginHostUnsupported(f"ctx.{method}() takes a catalog, not a path, across the plugin host")
-        result = getattr(ctx, method)(*args, **kwargs)
+        with _plugin_home_scope(self._home):
+            result = getattr(ctx, method)(*args, **kwargs)
         return self._encode_for_host(result)
 
     def _serve_session_event(self, params: dict[str, Any]) -> bool:
@@ -711,17 +738,18 @@ class PluginHost:
         facade, method = str(params.get("facade") or ""), str(params.get("method") or "")
         if facade not in HOST_REMOTE_FACADES or method.startswith("_"):
             raise PluginHostUnsupported(f"ctx.{facade}.{method} is not available in the plugin host")
-        target = getattr(getattr(ctx, facade), method)
-        if not callable(target):
-            return self._encode_for_host(target)
-        if params.get("probe"):
-            return {"__method__": True, "async": inspect.iscoroutinefunction(target)}
-        args = decode(params.get("args") or [], self._resolve_ref)
-        kwargs = decode(params.get("kwargs") or {}, self._resolve_ref)
-        result = target(*args, **kwargs)
-        if asyncio.iscoroutine(result):
-            result = _run_on_gateway_loop(result)
-        return self._encode_for_host(result)
+        with _plugin_home_scope(self._home):
+            target = getattr(getattr(ctx, facade), method)
+            if not callable(target):
+                return self._encode_for_host(target)
+            if params.get("probe"):
+                return {"__method__": True, "async": inspect.iscoroutinefunction(target)}
+            args = decode(params.get("args") or [], self._resolve_ref)
+            kwargs = decode(params.get("kwargs") or {}, self._resolve_ref)
+            result = target(*args, **kwargs)
+            if asyncio.iscoroutine(result):
+                result = _run_on_gateway_loop(result)
+            return self._encode_for_host(result)
 
     def _encode_for_host(self, value: Any) -> Any:
         from hermes_cli.plugins_ledger import PluginRegistration

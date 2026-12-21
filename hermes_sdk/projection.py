@@ -5,7 +5,7 @@ from dataclasses import MISSING, dataclass, fields
 from enum import Enum
 from functools import cache
 from inspect import get_annotations
-from ipaddress import IPv4Address, ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from math import isfinite
 from types import MappingProxyType, UnionType
 from typing import Literal, NewType, TypeAlias, TypeGuard, Union, get_args, get_origin, is_typeddict
@@ -68,7 +68,10 @@ class _Copy:
             for key, item in value.items():
                 if not isinstance(key, str):
                     raise TypeError("expected a JSON string key")
-                data[str.__str__(key)] = self.detach(item, depth + 1)
+                plain = str.__str__(key)
+                if plain in data:
+                    raise ValueError(f"duplicate JSON string key: {plain!r}")
+                data[plain] = self.detach(item, depth + 1)
             return data
         if _sequence(value):
             return [self.detach(item, depth + 1) for item in value]
@@ -236,6 +239,29 @@ def _detach_event(event: Event) -> None:
         object.__setattr__(event, name, value)
 
 
+def _ip_locality(address: IPv4Address | IPv6Address) -> Literal["loopback", "private", "remote"] | None:
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if address.is_unspecified:
+        return None
+    if address.is_loopback:
+        return "loopback"
+    if address.is_link_local:
+        return "private"
+    if isinstance(address, IPv4Address):
+        a, b, *_ = address.packed
+        if (
+            a == 10
+            or (a == 172 and 16 <= b <= 31)
+            or (a == 192 and b == 168)
+            or (a == 100 and 64 <= b <= 127)
+        ):
+            return "private"
+    elif address.packed[0] in (252, 253):
+        return "private"
+    return "remote"
+
+
 def route_locality(value: object) -> Literal["loopback", "private", "remote"] | None:
     """Classify HTTP endpoints without resolving names or exposing their addresses."""
     if not isinstance(value, str):
@@ -248,6 +274,8 @@ def route_locality(value: object) -> Literal["loopback", "private", "remote"] | 
     except ValueError:
         return None
     host = host.removesuffix(".")
+    if not host:
+        return None
     if host == "localhost":
         return "loopback"
     if host.endswith((".local", ".lan")) or host == "host.openshell.internal":
@@ -256,15 +284,7 @@ def route_locality(value: object) -> Literal["loopback", "private", "remote"] | 
         address = ip_address(host)
     except ValueError:
         return "remote"
-    if address.is_loopback:
-        return "loopback"
-    if isinstance(address, IPv4Address):
-        a, b, *_ = address.packed
-        if a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168):
-            return "private"
-    elif address.packed[0] in (252, 253):
-        return "private"
-    return "remote"
+    return _ip_locality(address)
 
 
 def local_model_url(value: object) -> str | None:

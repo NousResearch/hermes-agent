@@ -26,14 +26,10 @@ from agent.subagents.effect_fence import has_fence as has_effect_fence, refusal 
 from agent.subagents.progress import delegate_spinner_label
 
 from agent.display import (
-    KawaiiSpinner,
-    build_tool_preview as _build_tool_preview,
-    build_tool_label as _build_tool_label,
-    get_cute_tool_message as _get_cute_tool_message_impl,
-    get_tool_emoji as _get_tool_emoji,
+    KawaiiSpinner, _detect_tool_failure, build_tool_label as _build_tool_label,
+    build_tool_preview as _build_tool_preview, get_cute_tool_message as _get_cute_tool_message_impl,
+    get_tool_emoji as _get_tool_emoji, redact_tool_args_for_display as _redact_tool_args_for_display,
     tool_row_emoji as _tool_row_emoji,
-    redact_tool_args_for_display as _redact_tool_args_for_display,
-    _detect_tool_failure,
 )
 from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
@@ -1995,8 +1991,4 @@ def execute_tool_calls_segmented(agent, assistant_message, messages: list, effec
         _finalize_tool_batch(agent, messages, effective_task_id, total_tools, _budget_for_agent(agent))
 
 
-__all__ = [
-    "execute_tool_calls_concurrent",
-    "execute_tool_calls_segmented",
-    "execute_tool_calls_sequential",
-]
+__all__ = ["execute_tool_calls_concurrent", "execute_tool_calls_segmented", "execute_tool_calls_sequential"]

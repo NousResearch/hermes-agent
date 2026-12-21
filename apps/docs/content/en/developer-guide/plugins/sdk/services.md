@@ -940,9 +940,10 @@ class Services:
     cron: CronService
     mcp: McpService
     host_settings: HostSettings
+    state: StateService = field(default_factory=_unavailable_state, kw_only=True)
 ```
 
-See [`SettingsService`](./services.md#settings-service), [`SecretsService`](./services.md#secrets-service), [`LlmService`](./services.md#llm-service), [`RedactionService`](./services.md#redaction-service), [`PolicyService`](./services.md#policy-service), [`OAuthService`](./services.md#oauth-service), [`SessionReader`](./services.md#session-reader), [`Backends`](./services.md#backends), [`HttpService`](./services.md#http-service), [`ModelFacts`](./models.md#model-facts), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings).
+See [`SettingsService`](./services.md#settings-service), [`SecretsService`](./services.md#secrets-service), [`LlmService`](./services.md#llm-service), [`RedactionService`](./services.md#redaction-service), [`PolicyService`](./services.md#policy-service), [`OAuthService`](./services.md#oauth-service), [`SessionReader`](./services.md#session-reader), [`Backends`](./services.md#backends), [`HttpService`](./services.md#http-service), [`ModelFacts`](./models.md#model-facts), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings), [`StateService`](./services.md#state-service).
 
 ### Services.media [#services-media]
 
@@ -1364,6 +1365,34 @@ SkillInfo(
     enabled: bool,
     path: Path,
 )
+```
+
+## StateService [#state-service]
+
+Read, write and delete durable JSON key/value state owned by this plugin.
+
+`from hermes_sdk import StateService` or `from hermes_sdk.services import StateService`
+
+```python
+class StateService(Protocol): ...
+```
+
+### StateService.get [#state-service-get]
+
+```python
+StateService.get(key: str, default: object = None) -> object
+```
+
+### StateService.set [#state-service-set]
+
+```python
+StateService.set(key: str, value: object) -> None
+```
+
+### StateService.delete [#state-service-delete]
+
+```python
+StateService.delete(key: str) -> None
 ```
 
 ## ToolsService [#tools-service]

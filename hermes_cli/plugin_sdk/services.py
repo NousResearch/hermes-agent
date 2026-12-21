@@ -4,17 +4,20 @@ import asyncio
 import base64
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, get_args
 from urllib.parse import unquote
 
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
     from agent.plugin_llm import PluginLlmStructuredResult
+    from hermes_cli.plugins_context import PluginContext
     from hermes_cli.plugins_manifest import PluginManifest
     from hermes_sdk import NavigationDecision, OAuthResponse, OAuthStatus, Services
     from hermes_sdk.services import (
+        Attachment,
         Choice,
         CronJob,
+        NativeImage,
         PostedMessage,
         SessionHit,
         SessionInfo,
@@ -22,6 +25,9 @@ if TYPE_CHECKING:
         SessionOrigin,
         SessionService,
         SessionUsage,
+        SpeechAudio,
+        SpeechSettings,
+        Transcript,
     )
     from hermes_sdk.services import HostSetting, HttpResponse, McpResult, SkillInfo
     from hermes_sdk.services import Completion, Image
@@ -32,11 +38,26 @@ if TYPE_CHECKING:
 HOST_SETTINGS = ("display.language", "terminal.backend")
 
 
+_Value = TypeVar("_Value")
+
+
 class HostPolicy:
     """Host-only operations. RPC carries plain decisions, never a matcher or config tree."""
 
-    def __init__(self, home: Callable[[], Path]) -> None:
+    def __init__(self, home: Callable[[], Path], ctx: "PluginContext | None" = None) -> None:
         self._home = home
+        self._ctx = ctx
+
+    def _require_ctx(self) -> "PluginContext":
+        if self._ctx is None:
+            raise RuntimeError("HostPolicy requires an owning PluginContext for this operation")
+        return self._ctx
+
+    def _in_owner_home(self, fn: Callable[[], _Value]) -> _Value:
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._home()):
+            return fn()
 
     def version(self) -> str:
         from hermes_cli.version_info import get_version_info
@@ -48,10 +69,53 @@ class HostPolicy:
 
         if not all(key.split(".")):
             raise ValueError("Expected a dotted configuration key")
-        return any(
+        return self._in_owner_home(lambda: any(
             key == pin or key.startswith(pin + ".") or pin.startswith(key + ".")
             for pin in managed_config_keys()
-        )
+        ))
+
+    def data_dir(self) -> str:
+        return self._in_owner_home(lambda: str(self._require_ctx().state.sdk_data_dir))
+
+    def profile_home(self) -> str:
+        from hermes_constants import get_hermes_home
+
+        return self._in_owner_home(lambda: str(get_hermes_home()))
+
+    def media_dir(self, kind: str) -> str:
+        from agent.provider_media import GENERATED_SUBDIR, cache_dir
+        from hermes_sdk.services import MediaKind
+
+        if kind not in get_args(MediaKind):
+            raise ValueError(f"Unknown media kind: {kind}")
+        return self._in_owner_home(lambda: str(cache_dir(f"{GENERATED_SUBDIR}/{kind}")))
+
+    def state_get(self, key: str, default: object = None) -> object:
+        return self._in_owner_home(lambda: self._require_ctx().state.get(key, default))
+
+    def state_set(self, key: str, value: object) -> None:
+        self._in_owner_home(lambda: self._require_ctx().state.set(key, value))
+
+    def state_delete(self, key: str) -> None:
+        self._in_owner_home(lambda: self._require_ctx().state.delete(key))
+
+    def get_config(self, key: str, default: object = None) -> object:
+        return self._in_owner_home(lambda: self._require_ctx().get_config(key, default))
+
+    def set_config(self, key: str, value: object) -> None:
+        self._in_owner_home(lambda: self._require_ctx().set_config(key, value))
+
+    def declared_secret(self, name: str) -> str | None:
+        return self._in_owner_home(lambda: self._require_ctx().declared_secret(name))
+
+    def set_declared_secret(self, name: str, value: str) -> None:
+        self._in_owner_home(lambda: self._require_ctx().set_declared_secret(name, value))
+
+    def secret_location(self) -> str:
+        return self._in_owner_home(lambda: self._require_ctx().secret_location())
+
+    def redact_text(self, text: str) -> str:
+        return self._in_owner_home(lambda: self._require_ctx().redact_text(text, force=True))
 
     def redact_registered(self, text: str) -> str:
         from agent.redact import redact_registered_vault_values
@@ -174,18 +238,62 @@ class HostPolicy:
         return result
 
 
+DISPOSED_ERROR = "plugin activation has been disposed"
+
+
+def _ensure_active(is_disposed: Callable[[], bool] | None) -> Callable[[], None]:
+    def check() -> None:
+        if is_disposed is not None and is_disposed():
+            raise RuntimeError(DISPOSED_ERROR)
+
+    return check
+
+
 class _Settings:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None], scoped: Callable[[], bool]) -> None:
         self._ctx = ctx
+        self._check = check
+        self._scoped = scoped
 
     def get(self, key: str, default: object = None) -> object:
-        return self._ctx.get_config(key, default)
+        self._check()
+        return self._ctx.policy.get_config(key, default) if self._scoped() else self._ctx.get_config(key, default)
 
     def set(self, key: str, value: object) -> None:
-        self._ctx.set_config(key, value)
+        self._check()
+        if self._scoped():
+            self._ctx.policy.set_config(key, value)
+        else:
+            self._ctx.set_config(key, value)
 
     def provider(self, family: str, name: str, key: str, default: object = None) -> object:
+        self._check()
         return self._ctx.provider_setting(family, name, key, default)
+
+
+class _StateAdapter:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None], scoped: Callable[[], bool]) -> None:
+        self._ctx = ctx
+        self._check = check
+        self._scoped = scoped
+
+    def get(self, key: str, default: object = None) -> object:
+        self._check()
+        return self._ctx.policy.state_get(key, default) if self._scoped() else self._ctx.state.get(key, default)
+
+    def set(self, key: str, value: object) -> None:
+        self._check()
+        if self._scoped():
+            self._ctx.policy.state_set(key, value)
+        else:
+            self._ctx.state.set(key, value)
+
+    def delete(self, key: str) -> None:
+        self._check()
+        if self._scoped():
+            self._ctx.policy.state_delete(key)
+        else:
+            self._ctx.state.delete(key)
 
 
 def model_manifest(directory: Path) -> "PluginManifest":
@@ -301,39 +409,87 @@ def process_env(keep: Sequence[str], manifest: "PluginManifest | None") -> dict[
 
 
 class _Secrets:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None], scoped: Callable[[], bool]) -> None:
         self._ctx = ctx
+        self._check = check
+        self._scoped = scoped
 
     def get(self, name: str) -> str | None:
-        return self._ctx.declared_secret(name)
+        self._check()
+        return self._ctx.policy.declared_secret(name) if self._scoped() else self._ctx.declared_secret(name)
 
     def set(self, name: str, value: str) -> None:
-        self._ctx.set_declared_secret(name, value)
+        self._check()
+        if self._scoped():
+            self._ctx.policy.set_declared_secret(name, value)
+        else:
+            self._ctx.set_declared_secret(name, value)
 
     def location(self) -> str:
-        return self._ctx.secret_location()
+        self._check()
+        return self._ctx.policy.secret_location() if self._scoped() else self._ctx.secret_location()
 
 
 class _Redaction:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None], scoped: Callable[[], bool]) -> None:
         self._ctx = ctx
+        self._check = check
+        self._scoped = scoped
 
     def redact(self, text: str) -> str:
-        return self._ctx.redact_text(text, force=True)
+        self._check()
+        return self._ctx.policy.redact_text(text) if self._scoped() else self._ctx.redact_text(text, force=True)
 
     def redact_registered(self, text: str) -> str:
+        self._check()
         return self._ctx.policy.redact_registered(text)
 
 
-class _Mcp:
-    def __init__(self, ctx: "Registrar") -> None:
+class _Policy:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
+
+    def version(self) -> str:
+        self._check()
+        return self._ctx.policy.version()
+
+    def is_managed(self, key: str) -> bool:
+        self._check()
+        return bool(self._ctx.policy.is_managed(key))
+
+    def check_read(self, path: str | Path) -> str | None:
+        self._check()
+        return self._ctx.policy.check_read(path)
+
+    def check_write(self, path: str | Path) -> str | None:
+        self._check()
+        return self._ctx.policy.check_write(path)
+
+    def check_fetch(self, url: str) -> str | None:
+        self._check()
+        return self._ctx.policy.check_fetch(url)
+
+    def check_navigation(self, url: str) -> "NavigationDecision":
+        self._check()
+        return self._ctx.policy.check_navigation(url)
+
+    def cache_path(self, path: str) -> str:
+        self._check()
+        return self._ctx.policy.cache_path(path)
+
+
+class _Mcp:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
 
     def call(
         self, server: str, tool: str, args: Mapping[str, object] | None = None, *, timeout: float = 30.0
     ) -> "McpResult":
         from hermes_sdk.services import McpResult
 
+        self._check()
         answer = self._ctx.call_mcp(server, tool, dict(args or {}), timeout)
         failure = answer.get("error")
         return McpResult(
@@ -346,10 +502,12 @@ class _Mcp:
 
 
 class _HostSettings:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def get(self, key: str) -> "HostSetting":
+        self._check()
         return self._ctx.policy.host_setting(key)
 
 
@@ -362,10 +520,12 @@ def _skills(ctx: "Registrar") -> "tuple[SkillInfo, ...]":
 
 
 class _Tools:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def call(self, name: str, args: Mapping[str, object]) -> object:
+        self._check()
         return self._ctx.call_tool(name, dict(args))
 
 
@@ -407,8 +567,9 @@ def _blocks(inputs: Sequence["str | Image"]) -> list[dict[str, object]]:
 
 
 class _Llm:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def complete(
         self,
@@ -421,6 +582,7 @@ class _Llm:
         temperature: float | None = None,
         timeout: float | None = None,
     ) -> str:
+        self._check()
         return self._ctx.llm.complete(
             _with_images(messages, images),
             max_tokens=max_tokens,
@@ -441,6 +603,7 @@ class _Llm:
         temperature: float | None = None,
         timeout: float | None = None,
     ) -> str:
+        self._check()
         result = await self._ctx.llm.acomplete(
             _with_images(messages, images),
             max_tokens=max_tokens,
@@ -464,6 +627,7 @@ class _Llm:
         temperature: float | None = None,
         timeout: float | None = None,
     ) -> "Completion":
+        self._check()
         result = self._ctx.llm.complete_structured(**_structured_call(
             instructions, inputs, schema, system,
             max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
@@ -483,6 +647,7 @@ class _Llm:
         temperature: float | None = None,
         timeout: float | None = None,
     ) -> "Completion":
+        self._check()
         result = await self._ctx.llm.acomplete_structured(**_structured_call(
             instructions, inputs, schema, system,
             max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
@@ -524,31 +689,38 @@ def _structured_call(
 
 
 class _Models:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def providers(self) -> "tuple[ProviderRow, ...]":
         from hermes_sdk.models import ProviderRow
 
+        self._check()
         return tuple(_rebuilt(ProviderRow, row) for row in self._ctx.models.providers())
 
     def models(self, provider: str) -> tuple[str, ...]:
+        self._check()
         return tuple(str(model) for model in self._ctx.models.models(provider))
 
     def efforts(self, provider: str, model: str) -> tuple[str, ...]:
+        self._check()
         return tuple(str(level) for level in self._ctx.models.efforts(provider, model))
 
     def known(self, provider: str) -> bool:
+        self._check()
         return self._ctx.models.known(provider) is True
 
     def route(self) -> "ModelRoute":
         from hermes_sdk.models import ModelRoute
 
+        self._check()
         return _rebuilt(ModelRoute, self._ctx.models.route())
 
     def account_usage(self, provider: str) -> "AccountUsage | None":
         from hermes_sdk.models import AccountUsage, UsageWindow
 
+        self._check()
         value = self._ctx.models.account_usage(provider)
         if value is None or isinstance(value, AccountUsage):
             return value
@@ -566,16 +738,15 @@ class _Models:
         })
 
 
-_Value = TypeVar("_Value")
-
-
 class _OAuth:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def status(self, client: str) -> "OAuthStatus":
         from hermes_sdk import OAuthStatus
 
+        self._check()
         return _rebuilt(OAuthStatus, self._ctx.oauth.status(client))
 
     def request(
@@ -591,6 +762,7 @@ class _OAuth:
     ) -> "OAuthResponse":
         from hermes_sdk import OAuthResponse
 
+        self._check()
         answer = self._ctx.oauth.request(
             client,
             method,
@@ -607,22 +779,26 @@ class _OAuth:
     ) -> "OAuthStatus":
         from hermes_sdk import OAuthStatus
 
+        self._check()
         status = self._ctx.oauth.sign_in(
             client, open_browser=open_browser, timeout=timeout
         )
         return _rebuilt(OAuthStatus, status)
 
     def sign_out(self, client: str) -> bool:
+        self._check()
         return bool(self._ctx.oauth.sign_out(client))
 
 
 class _Sessions:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def list(self, *, limit: int = 20, offset: int = 0) -> "tuple[SessionInfo, ...]":
         from hermes_sdk.services import SessionInfo
 
+        self._check()
         rows = self._ctx.sessions.list_sessions(limit, offset)
         return tuple(_rebuilt(SessionInfo, row) for row in rows)
 
@@ -631,22 +807,26 @@ class _Sessions:
     ) -> "tuple[SessionMessage, ...]":
         from hermes_sdk.services import SessionMessage
 
+        self._check()
         rows = self._ctx.sessions.transcript(session_id, limit)
         return tuple(_rebuilt(SessionMessage, row) for row in rows)
 
     def usage(self, session_id: str) -> "SessionUsage | None":
         from hermes_sdk.services import SessionUsage
 
+        self._check()
         row = self._ctx.sessions.usage(session_id)
         return None if row is None else _rebuilt(SessionUsage, row)
 
     def search(self, query: str, *, limit: int = 20) -> "tuple[SessionHit, ...]":
         from hermes_sdk.services import SessionHit
 
+        self._check()
         rows = self._ctx.sessions.search(query, limit)
         return tuple(_rebuilt(SessionHit, row) for row in rows)
 
     def delete(self, session_id: str) -> tuple[str, ...]:
+        self._check()
         return tuple(str(removed) for removed in self._ctx.sessions.delete(session_id))
 
 
@@ -656,11 +836,16 @@ def bind_session(
     cwd: Callable[[], str],
     surface: Callable[[], str],
     cron: "Callable[[], CronExecution | None]",
+    *,
+    is_disposed: Callable[[], bool] | None = None,
 ) -> "SessionService":
     """The session a call serves. Chat operations run on the host in the calling context."""
     from hermes_sdk.services import PostedMessage, SessionOrigin, SessionService
 
+    check = _ensure_active(is_disposed)
+
     def identity() -> "tuple[str, SessionOrigin | None]":
+        check()
         answer = ctx.sessions.identity()
         origin = answer.get("origin")
         return str(answer.get("key") or ""), None if origin is None else _rebuilt(SessionOrigin, origin)
@@ -668,17 +853,24 @@ def bind_session(
     def posted(answer: Mapping[str, object]) -> "PostedMessage":
         message_id = answer.get("message_id")
         error = answer.get("error")
+
+        def edit(mid: str, text: str) -> "PostedMessage":
+            check()
+            return posted(ctx.sessions.edit(mid, text, str(answer.get("receipt", ""))))
+
         return PostedMessage(
             bool(answer.get("ok")),
             None if message_id is None else str(message_id),
             None if error is None else str(error),
-            lambda mid, text: posted(ctx.sessions.edit(mid, text, str(answer.get("receipt", "")))),
+            edit,
         )
 
     def post(text: str) -> "PostedMessage":
+        check()
         return posted(ctx.sessions.post(text))
 
     def ask(question: str, choices: "Sequence[Choice]") -> str | None:
+        check()
         offered = [
             {"value": c.value, "label": c.label, "description": c.description}
             for c in choices
@@ -687,6 +879,7 @@ def bind_session(
         return None if answer is None else str(answer)
 
     def inject(text: str) -> bool:
+        check()
         return bool(ctx.sessions.inject(text))
 
     return SessionService(session_id, cwd, surface, cron, identity, post, ask, inject)
@@ -700,10 +893,12 @@ def _cron_job(row: Mapping[str, object]) -> "CronJob":
 
 
 class _Cron:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def list(self) -> "tuple[CronJob, ...]":
+        self._check()
         return tuple(_cron_job(row) for row in self._ctx.cron.list_jobs())
 
     def create(
@@ -716,6 +911,7 @@ class _Cron:
         skills: Sequence[str] = (),
         repeat: int | None = None,
     ) -> "CronJob":
+        self._check()
         return _cron_job(self._ctx.cron.create(
             schedule, prompt, name=name, deliver=deliver, skills=tuple(skills), repeat=repeat,
         ))
@@ -731,24 +927,29 @@ class _Cron:
         skills: Sequence[str] | None = None,
         repeat: int | None = None,
     ) -> "CronJob":
+        self._check()
         return _cron_job(self._ctx.cron.update(
             job_id, name=name, schedule=schedule, prompt=prompt, deliver=deliver,
             skills=None if skills is None else tuple(skills), repeat=repeat,
         ))
 
     def pause(self, job_id: str, *, reason: str | None = None) -> "CronJob":
+        self._check()
         return _cron_job(self._ctx.cron.pause(job_id, reason=reason))
 
     def resume(self, job_id: str) -> "CronJob":
+        self._check()
         return _cron_job(self._ctx.cron.resume(job_id))
 
     def remove(self, job_id: str) -> None:
+        self._check()
         self._ctx.cron.remove(job_id)
 
 
 class _Http:
-    def __init__(self, ctx: "Registrar") -> None:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
+        self._check = check
 
     def request(
         self,
@@ -763,6 +964,7 @@ class _Http:
     ) -> "HttpResponse":
         from hermes_sdk.services import HttpResponse
 
+        self._check()
         answer = self._ctx.http.request(
             method,
             url,
@@ -773,6 +975,81 @@ class _Http:
             timeout=timeout,
         )
         return _rebuilt(HttpResponse, answer)
+
+
+class _Backends:
+    def __init__(self, inner: Any, check: Callable[[], None]) -> None:
+        self._inner = inner
+        self._check = check
+
+    def list(self, family: str):
+        self._check()
+        return self._inner.list(family)
+
+    def selected(self, family: str) -> str:
+        self._check()
+        return self._inner.selected(family)
+
+    def select(self, family: str, name: str, *, now=None) -> None:
+        self._check()
+        self._inner.select(family, name, now=now)
+
+    def section(self, family: str):
+        self._check()
+        return self._inner.section(family)
+
+    def config(self, name: str):
+        self._check()
+        return self._inner.config(name)
+
+    def update_config(self, name: str, change) -> None:
+        self._check()
+        self._inner.update_config(name, change)
+
+
+class _Media:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
+
+    def settings(self) -> "SpeechSettings":
+        self._check()
+        return self._ctx.media.settings()
+
+    def transcribe(self, path: str, *, model: str | None = None) -> "Transcript":
+        self._check()
+        return self._ctx.media.transcribe(path, model=model)
+
+    def transcribe_local(self, path: str, *, model: str | None = None) -> "Transcript":
+        self._check()
+        return self._ctx.media.transcribe_local(path, model=model)
+
+    def synthesize(self, text: str) -> "SpeechAudio":
+        self._check()
+        return self._ctx.media.synthesize(text)
+
+    def stream_pcm(self, text: str, receive: Callable[[bytes, int], bool]) -> bool:
+        self._check()
+        return self._ctx.media.stream_pcm(text, receive)
+
+    def cache(self, kind: Literal["image", "video"], url: str) -> str:
+        self._check()
+        return self._ctx.media.cache(kind, url)
+
+    def save_inbound(
+        self, data: bytes, *, filename: str = "", mime_type: str = "",
+        kind: Literal["image", "video", "audio", "document"] | None = None,
+    ) -> "Attachment":
+        self._check()
+        return self._ctx.media.save_inbound(data, filename=filename, mime_type=mime_type, kind=kind)
+
+    def accepts_images(self) -> bool:
+        self._check()
+        return self._ctx.media.accepts_images()
+
+    async def native_image(self, source: str, question: str) -> "NativeImage":
+        self._check()
+        return await self._ctx.media.native_image(source, question)
 
 
 def _rebuilt(cls: type[_Value], value: object) -> _Value:
@@ -790,21 +1067,77 @@ def _media_dir(kind: str) -> Path:
     return cache_dir(f"{GENERATED_SUBDIR}/{kind}")
 
 
-def bind_services(ctx: "Registrar") -> "Services":
+def bind_services(
+    ctx: "Registrar", *, is_disposed: Callable[[], bool] | None = None
+) -> "Services":
+    from hermes_constants import get_hermes_home
     from hermes_sdk import Services
     from hermes_sdk.services import Profiles
     from .backends import PluginBackends
 
+    check = _ensure_active(is_disposed)
+    use_policy: bool | None = None
+
+    def owner_scoped() -> bool:
+        nonlocal use_policy
+        if use_policy is None:
+            use_policy = ctx.policy.profile_home() is not None
+        return use_policy
+
+    def media() -> _Media:
+        check()
+        return _Media(ctx, check)
+
+    def data_dir() -> Path:
+        check()
+        scoped = ctx.policy.data_dir() if owner_scoped() else None
+        if scoped is not None:
+            return Path(scoped)
+        return Path(getattr(ctx.state, "sdk_data_dir", None) or ctx.state.data_dir)
+
+    def profile_home() -> Path:
+        check()
+        scoped = ctx.policy.profile_home()
+        if scoped is not None:
+            return Path(scoped)
+        fallback = getattr(ctx.state, "profile_home", None)
+        return Path(fallback) if fallback is not None else get_hermes_home()
+
+    def media_dir(kind: str) -> Path:
+        check()
+        scoped = ctx.policy.media_dir(kind) if owner_scoped() else None
+        return _media_dir(kind) if scoped is None else Path(scoped)
+
+    def has_provider(family: str, name: str) -> bool:
+        check()
+        return bool(ctx.has_provider(family, name))
+
+    def inventory():
+        check()
+        return ctx.inventory()
+
     def profiles() -> Profiles:
+        check()
         names, active = ctx.sdk_profiles()
         return Profiles(tuple(names), active)
 
+    def process_role():
+        check()
+        return ctx.process_role()
+
+    def skills() -> "tuple[SkillInfo, ...]":
+        check()
+        return _skills(ctx)
+
     return Services(
-        _Settings(ctx), _Secrets(ctx), _Llm(ctx), _Redaction(ctx), ctx.policy,
-        _OAuth(ctx), _Sessions(ctx), PluginBackends(ctx), _Http(ctx), _Models(ctx),
-        lambda: ctx.media, lambda: Path(ctx.state.data_dir), lambda: Path(ctx.state.profile_home),
-        _media_dir, ctx.has_provider, ctx.inventory,
-        tools=_Tools(ctx), cron=_Cron(ctx), _profiles=profiles,
-        _process_role=ctx.process_role,
-        mcp=_Mcp(ctx), host_settings=_HostSettings(ctx), _skills=lambda: _skills(ctx),
+        _Settings(ctx, check, owner_scoped), _Secrets(ctx, check, owner_scoped), _Llm(ctx, check),
+        _Redaction(ctx, check, owner_scoped), _Policy(ctx, check),
+        _OAuth(ctx, check), _Sessions(ctx, check), _Backends(PluginBackends(ctx), check),
+        _Http(ctx, check), _Models(ctx, check),
+        media, data_dir, profile_home,
+        media_dir, has_provider, inventory,
+        tools=_Tools(ctx, check), cron=_Cron(ctx, check), _profiles=profiles,
+        _process_role=process_role,
+        mcp=_Mcp(ctx, check), host_settings=_HostSettings(ctx, check), _skills=skills,
+        state=_StateAdapter(ctx, check, owner_scoped),
     )

@@ -63,6 +63,9 @@ class Delivery:
         self.field = _TRANSFORM_FIELDS.get(name)
         if held and not any(isinstance(cb, SdkCallback) and cb.hold_stream for cb in self.callbacks):
             self.field = None
+        self.isolate_args = name in ("pre_tool_call", "on_tool_start") and any(
+            isinstance(cb, SdkCallback) for cb in self.callbacks
+        )
 
     def calls(self) -> Iterator[tuple[Callable, dict[str, Any]]]:
         if self.field:
@@ -114,7 +117,7 @@ class Delivery:
         payload = self.payload
         for callback in callbacks:
             if (
-                self.name not in ("pre_tool_call", "on_tool_start")
+                not self.isolate_args
                 or "args" not in payload
                 or isinstance(callback, SdkCallback)
             ):

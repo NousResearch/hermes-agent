@@ -850,9 +850,13 @@ class GatewayAgent:
         return {**pending, **({"reasoning": reasoning} if reasoning else {})}
 
     def _give_back_turn_route(self):
+        """Nothing was admitted: what building this submit consumed (the ``/model --once`` pick, the
+        opening observation) is still owed to the resend."""
         taken, self._taken_turn_route = getattr(self, "_taken_turn_route", None), None
         if taken and self._turn_route is None:
             self._turn_route, self._turn_reasoning = taken
+        if getattr(self, "_taken_observation", False):
+            self._taken_observation, self._observe_computer = False, True
 
     def set_turn_attachments(self, paths):
         """The local files the user attached to the next turn (main's composer / ``--image`` list): the
@@ -907,6 +911,7 @@ class GatewayAgent:
         else:
             self._drain_stale()
             self._taken_turn_route = None
+            self._taken_observation = False
             try:
                 # Inside the try: staging an image is a gateway call, and its failure is a failed turn.
                 # Building the params consumes a ``/model --once`` pick (``_take_turn_route``).
@@ -915,26 +920,23 @@ class GatewayAgent:
                     return self._unadmitted(history, user_message, notice)
                 params = self._submit_params(user_message, persist_user_message, turn_author)
                 if not history and getattr(self, "_observe_computer", False) and not params.get("finite"):
-                    params["observe_computer"] = True
-                    self._observe_computer = False
+                    params["observe_computer"] = self._taken_observation = True
+                    self._observe_computer = False  # spent unless the owner provably never admitted it
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
                 self._state().mark_own(params["submission_id"])
                 receipt = self.connection.call("prompt.submit", **{**params, "session_id": turn.session_id})
             except CallStopped:  # main moved on (a later turn, /new, Ctrl-C's bound) before the submit
-                self._give_back_turn_route()  # nothing was sent: the pick is still owed
-                return self._failed(history, user_message, "Stopped before the prompt was sent; nothing was sent.")
+                return self._unadmitted(history, user_message, "Stopped before the prompt was sent; nothing was sent.",
+                                        failure_reason=None)
             except ClipRefused as exc:  # an attached clip _stage_clip refused to read; nothing was sent
                 return self._unadmitted(history, user_message, f"{exc}; nothing was sent.")
             except GatewayRPCError as exc:
                 # The owner answered and refused: not a lost connection. Only its own site code
                 # (session_busy: send again) is a verdict; any other refusal stays unclassified.
-                busy = str(exc) == "session_busy"
-                if busy:
-                    # Nothing was admitted: the resend carries the pick (the CLI keeps its restore).
-                    self._give_back_turn_route()
-                return self._failed(history, user_message, str(exc),
-                                    failure_reason="session_busy" if busy else None, retryable=busy)
+                if str(exc) == "session_busy":
+                    return self._unadmitted(history, user_message, str(exc), failure_reason="session_busy", retryable=True)
+                return self._failed(history, user_message, str(exc))
             except GatewayClientError as exc:
                 if str(exc) == NOT_SENT:
                     return self._unadmitted(history, user_message, str(exc))
@@ -1453,11 +1455,11 @@ class GatewayAgent:
         self._emit_print(t("cli.voice.stop_phrase_typed"))
         return {**_RESULT_DEFAULTS, "messages": list(history), "voice_stopped": True, "session_id": self.session_id}
 
-    def _unadmitted(self, history, user_message, error):
-        """A turn the owner never saw (a pre-submit notice, or a submit that was never sent): the CLI
+    def _unadmitted(self, history, user_message, error, *, failure_reason="gateway_connection", retryable=False):
+        """A turn the owner definitively did not admit: the CLI
         keeps its local state (no history row, the ``/model --once`` pick and notes) for the resend."""
         self._give_back_turn_route()
-        return {**self._failed(history, user_message, error, failure_reason="gateway_connection"),
+        return {**self._failed(history, user_message, error, failure_reason=failure_reason, retryable=retryable),
                 "messages": history, "admitted": False}
 
     def _failed(self, history, user_message, error, *, failure_reason=None, retryable=False):

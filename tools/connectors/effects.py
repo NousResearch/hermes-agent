@@ -306,9 +306,11 @@ _ADAPTERS: dict[str, Callable[[str, str, Mapping[str, Any]], Optional[Effect]]] 
 # drops it, and connecting, reconnecting or renaming an account forgets it.
 _accounts: dict[tuple[str, str], str] = {}
 _accounts_lock = threading.Lock()
-# Bumped by every forget. A call reports its account only if no forget happened since it started, so
-# a call that began before an account change cannot restore the account the change made obsolete.
-_generation = 0
+# (profile home, connector) -> forgets of that record. With ``_cleared`` it is the invalidation token a
+# call reads at its start (:func:`account_generation`): it reports its account only if neither changed,
+# so a call that began before that record's account change cannot restore the account the change made
+# obsolete, while another connector's change (or another call's report) leaves its report standing.
+_forgets: dict[tuple[str, str], int] = {}
 # Per-connector record versions: bumped whenever a connector's recorded account changes or is
 # forgotten (``_cleared`` when every record is). A card's account is bound to the version it was read
 # at, so an approval pending across an account change (even one back to the same name) is refused.
@@ -326,10 +328,17 @@ def _bump(key: tuple[str, str]) -> None:
     _versions[key] = _versions.get(key, 0) + 1
 
 
-def account_generation() -> int:
-    """The forget count a connector call reads before it runs and hands to :func:`remember_account`."""
+def _forget_token(key: tuple[str, str]) -> tuple[int, int]:
+    """Caller holds ``_accounts_lock``."""
+    return (_cleared, _forgets.get(key, 0))
+
+
+def account_generation(name: str) -> tuple[int, int]:
+    """The invalidation token a call on connector tool *name* reads before it runs and hands to
+    :func:`remember_account`: scoped to this profile's record for that connector, plus the global clear."""
+    parsed = parse_connector_name(name)
     with _accounts_lock:
-        return _generation
+        return _forget_token(_account_key(parsed.connector)) if parsed else (_cleared, 0)
 
 
 def _account_key(connector: str) -> tuple[str, str]:
@@ -340,16 +349,17 @@ def _aliased(arguments: Any) -> bool:
     return isinstance(arguments, Mapping) and arguments.get("connector_alias") is not None
 
 
-def remember_account(name: str, arguments: Any, account: Optional[str], generation: int) -> None:
+def remember_account(name: str, arguments: Any, account: Optional[str], generation: tuple[int, int]) -> None:
     """Record the account the gateway reported a call on this connector ran under. An aliased call
     says nothing about the account an unaliased one runs as, so it is not recorded; nor is a call
-    that started before the last forget (*generation* is :func:`account_generation` at its start)."""
+    that started before this record was last forgotten or every record cleared (*generation* is
+    :func:`account_generation` at its start)."""
     parsed = parse_connector_name(name)
     if parsed is None or _aliased(arguments):
         return
     key = _account_key(parsed.connector)
     with _accounts_lock:
-        if generation != _generation:
+        if generation != _forget_token(key):
             return
         account = account.strip() if isinstance(account, str) and account.strip() else None
         if _accounts.get(key) == account:
@@ -367,9 +377,8 @@ def forget_accounts(connectors: Optional[Iterable[str]] = None) -> None:
     reports. ``None`` (an account change by connection id, connector not yet known) drops every
     record: forgetting too much only asks again, keeping a stale one would grant as the wrong account.
     Called when an account change starts and again when it settles, since a call may report between."""
-    global _generation, _cleared
+    global _cleared
     with _accounts_lock:
-        _generation += 1
         if connectors is None:
             _cleared += 1
             _accounts.clear()
@@ -377,6 +386,7 @@ def forget_accounts(connectors: Optional[Iterable[str]] = None) -> None:
         for connector in connectors:
             key = _account_key(connector)
             _bump(key)
+            _forgets[key] = _forgets.get(key, 0) + 1
             _accounts.pop(key, None)
 
 

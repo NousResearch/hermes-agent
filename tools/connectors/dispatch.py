@@ -18,7 +18,7 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
     from tools.connectors.gateway.bridge import run_remote
 
     partition = partition_calls([{"name": name, "arguments": arguments}])
-    generation = account_generation()
+    generation = account_generation(name)
     entries = run_remote(partition.remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id,
                          task_id=task_id, before_send=approved.account_refusal if approved is not None else None,
                          observe=lambda miss: remember_account(name, arguments, miss.get("account"), generation))

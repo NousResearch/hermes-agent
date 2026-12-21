@@ -27,11 +27,14 @@ from cron.jobs import (
     pause_job,
     resolve_job_ref,
     resume_job,
+    update_job,
 )
 
 # The marker ``resume_all`` matches. Fixed text, not a translated string: a stored reason must keep
 # matching whatever language the user later switches to.
 PAUSE_ALL_REASON = "Paused by pause all (resume all resumes it)"
+# ``paused_at`` of a pause for a run of unknown outcome that ``pause all`` found already in place.
+HELD_BY_PAUSE_ALL = "pause_all_held_at"
 
 
 @dataclass(frozen=True)
@@ -88,14 +91,24 @@ def pause_for_uncertainty(job_id: str, reason: str) -> tuple[dict[str, Any] | No
 
 
 def pause_all() -> PauseAllResult:
-    """Pause every job that would fire, tagging each with :data:`PAUSE_ALL_REASON`."""
+    """Pause every job that would fire, tagging each with :data:`PAUSE_ALL_REASON`.
+
+    A job already held for a run of unknown outcome keeps that pause (its receipt must still find
+    it) and is marked :data:`HELD_BY_PAUSE_ALL` with that pause's ``paused_at``: once the run
+    settles, the receipt hands the job to pause all instead of resuming it. A later resume or
+    pause changes ``paused_at``, so the mark then matches nothing. Other pauses are not touched.
+    """
+    from cron.scheduler_authority import recorded_pauses
     paused = []
     with _jobs_lock():
+        held = recorded_pauses()
         for job in load_jobs():
             # Never None: the record was just read under the same lock.
             if is_job_runnable(job) and not _finished(job) and (
                     updated := pause_job(job["id"], reason=PAUSE_ALL_REASON)) is not None:
                 paused.append(updated)
+            elif (job["id"], job.get("paused_at"), job.get("paused_reason")) in held:
+                update_job(job["id"], {HELD_BY_PAUSE_ALL: job["paused_at"]})
     if paused:
         from cron.scheduler import _notify_provider_jobs_changed
         _notify_provider_jobs_changed()

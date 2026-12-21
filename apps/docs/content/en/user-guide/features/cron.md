@@ -395,9 +395,10 @@ the classic CLI, the TUI and the Desktop composer; in the TUI and Desktop, `paus
 you to the classic CLI or the Routines page). If a job is named `all`, the classic CLI treats bare
 `all` as that job's name, and the TUI and Desktop refuse the single-job command. Use `/cron pause --all`
 and `/cron resume --all` for the whole profile. A run in flight when you pause all cannot
-resume its job afterwards: a pause you made keeps its reason. If Hermes cannot confirm whether such
-a run went through, the job stays paused for review and `resume --all` skips it until the run's
-outcome is known; it then returns to `pause all`'s hold, so the next `resume --all` resumes it.
+resume its job afterwards: a pause you made keeps its reason. If Hermes cannot confirm whether a
+run went through, whether you paused all before or after, the job stays paused for review and
+`resume --all` skips it until the run's outcome is known; it then returns to `pause all`'s hold, so
+the next `resume --all` resumes it. If you resumed that job yourself in the meantime, it stays on.
 
 Unlike [`hermes pause`](#pausing-everything-hermes-pause), which holds every scheduled fire behind
 one switch without touching the jobs, `pause all` marks each job paused, so the jobs show as

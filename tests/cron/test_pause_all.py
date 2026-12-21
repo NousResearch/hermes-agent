@@ -129,6 +129,38 @@ def test_a_fire_in_flight_during_pause_all_cannot_lift_it(tmp_path, monkeypatch)
         assert [j["name"] for j in resume_all().resumed] == ["digest"]
 
 
+def test_pause_all_after_an_unknown_run_holds_the_job_once_it_settles(three_jobs, monkeypatch):
+    """Unknown first, then pause all: resume all skips the job while the run is unknown, and once it
+    settles the job stays paused under pause all, unless the user resumed it meanwhile. The user's
+    own pause is left byte-identical."""
+    import json
+
+    from cron.pause_all import pause_all, resume_all
+    from cron.scheduler_authority import _lift_pause, journal_path, pause_for_unknown
+
+    monkeypatch.setenv("HERMES_HOME", str(three_jobs))
+    unknown = "Canonical cron unknown; no automatic re-execution"
+    with jobs.use_cron_store(three_jobs):
+        ids = {name: jobs.resolve_job_ref(name)["id"] for name in ("digest", "backup", "mine")}
+        mine_before = jobs.get_job(ids["mine"])
+        journals = {}
+        for name in ("digest", "backup"):
+            journals[name] = journal_path(ids[name], f"exec-{name}")
+            journals[name].parent.mkdir(parents=True, exist_ok=True)
+            journals[name].write_text(json.dumps({"params": {"job_id": ids[name]}, "receipt": None}),
+                                      encoding="utf-8")
+            pause_for_unknown(ids[name], f"exec-{name}", unknown)
+        pause_all()
+        assert jobs.get_job(ids["mine"]) == mine_before
+        assert not resume_all().resumed
+        jobs.resume_job(ids["backup"])  # the user resumes one job while its run is still unknown
+        for name in ("digest", "backup"):
+            _lift_pause(ids[name], json.loads(journals[name].read_text(encoding="utf-8"))["pause_recorded"])
+        assert _states(three_jobs) == {"digest": (False, PAUSE_ALL_REASON), "backup": (True, None),
+                                       "mine": (False, "paused from /cron")}
+        assert [j["name"] for j in resume_all().resumed] == ["digest"]
+
+
 def test_one_job_pause_and_resume_keep_extra_tokens(three_jobs):
     """Only a bulk target is strict; ``/cron pause <id> <extra>`` keeps main's first-positional parse."""
     from hermes_cli.cli_cron_lines import cron_command_lines

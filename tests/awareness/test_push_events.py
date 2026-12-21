@@ -214,6 +214,40 @@ def test_pushed_mail_of_an_account_that_cannot_be_read_is_left_to_the_pull(porta
     assert attempts == ["gmail@conn_1"] and reads == [] and list_changes(None, limit=100) == []
 
 
+@pytest.mark.parametrize("how", ["paused", "stopped", "app turned off"])
+def test_mail_pushed_to_a_watch_stopped_mid_read_is_never_fetched(portal, monkeypatch, how):
+    """Any watcher's tick reads every account's events: a Gmail watch paused or stopped, or its app
+    turned off, while that tick is reading its pushed messages has no further message fetched (not
+    merely left out of the queue), though its reader was already resolved for the first one."""
+    from cron.jobs import pause_job
+    from tools.connectors.gateway import config as gateway_config
+
+    from awareness.consent import set_watching
+
+    job = _watch()
+    reads = _mail_reads(monkeypatch)
+    real = pull.connector_read
+    off: set = set()
+    monkeypatch.setattr(gateway_config, "connector_allowed", lambda app: app not in off)
+
+    def read_then_stop(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        answer = real(request, connect_mcp=connect_mcp)
+        if how == "paused":
+            pause_job(job["id"])
+        elif how == "stopped":
+            set_watching(WatchAccount.parse("gmail/work@conn_1"), False)
+        else:
+            off.add("gmail")
+        return answer
+
+    monkeypatch.setattr(pull, "connector_read", read_then_stop)
+    for message_id in ("m1", "m2", "m3"):
+        portal.fake.add("gmail", "conn_1", {"id": message_id})
+    assert push._commit([dict(e) for e in portal.fake.events], frozenset({"gmail@conn_1"})) == 0
+    assert [r[2]["message_id"] for r in reads if r[0] == FETCH] == ["m1"]
+    assert list_changes(None, limit=100) == []
+
+
 def test_a_paused_watch_takes_no_pushed_events(portal):
     from cron.jobs import pause_job
 

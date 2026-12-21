@@ -97,13 +97,16 @@ class _Reads:
     consented account (``pull.account_reader``: its connection resolved and pinned, every read confirmed
     to address it), so a pushed row is the pulled one exactly. A failed or skipped read queues nothing:
     the pull's next tick reads it. One budget (``_MAX_PUSH_READS`` reads, ``_PUSH_READS_SECONDS``) per
-    events read, across its pages and accounts.
+    events read, across its pages and accounts. Every read first rechecks that the account still takes
+    pushed changes (``_committable``): a watch paused or stopped, or its app turned off, while this tick
+    reads (any watcher's tick reads every account's events) has nothing more fetched for it.
 
     Gmail: the push names a message; its detail (headers for the sender check, text, labels) is read by
     that id, never taken from the delivery, exactly as the pull reads it. Calendar: a partial delivery's
     event is read (``<id>:<updated>``, real start/end and status for the filter's window and cancellation)."""
 
-    def __init__(self) -> None:
+    def __init__(self, running: frozenset[str]) -> None:
+        self.running = running
         self.left = _MAX_PUSH_READS
         self.deadline = time.monotonic() + _PUSH_READS_SECONDS
         self._readers: dict[str, Optional[Callable[[str, Mapping[str, Any]], Any]]] = {}
@@ -115,8 +118,10 @@ class _Reads:
         reader = self._readers.get(account.key)
         if reader is None and account.key in self._readers:
             return None  # the account could not be resolved this run: no read spent on it again
-        self.left -= 1
         check_run()
+        if account.key not in _committable(self.running):
+            return None  # paused, stopped or turned off since this tick began: nothing more is read
+        self.left -= 1
         try:
             if reader is None:
                 self._readers[account.key] = None
@@ -523,7 +528,7 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str], reads: Option
     meanwhile takes nothing. Share the read budget across all pages of this events read."""
     watched = _committable(running)
     now = _hermes_now()
-    reads = reads if reads is not None else _Reads()
+    reads = reads if reads is not None else _Reads(running)
     by_account: dict[str, dict[str, Change]] = {}
     revisions: dict[str, list[tuple[dict, str]]] = {}
     for event in events:
@@ -579,7 +584,7 @@ def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
     cursor = stored or "0"
     queued = 0
     client = _client()
-    reads = _Reads()
+    reads = _Reads(running)
     for page in range(_MAX_PAGES):
         check_run()
         try:

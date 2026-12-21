@@ -80,6 +80,32 @@ def test_mixed_output_replays_in_provider_order_with_safe_ids(roundtrip):
     assert [i["call_id"] for i in wire if "call_id" in i] == ["call_a", "call_b", "call_a", "call_b"]
 
 
+def test_resume_partial_batch_keeps_sidecars_and_completed_sibling(agent):
+    transport = ResponsesApiTransport()
+    first, second = _call("call_a"), _call("call_b")
+    first.id, second.id = "fc_a", "fc_b"
+    second.name = "terminal"
+    output = [_reasoning("one"), _message("Checking.", phase="commentary"), first, second]
+    normalized = transport.normalize_response(Item(status="completed", output=output))
+    batch = agent._build_assistant_message(normalized, normalized.finish_reason)
+    # Simulate a legacy composite assistant ID paired with a bare receipt.
+    batch["tool_calls"][0]["id"] = "call_a|fc_a"
+    store = agent.persistence.messages
+    for msg in [{"role": "user", "content": "Start"}, batch,
+                {"role": "tool", "tool_call_id": "call_a", "content": "done"},
+                {"role": "user", "content": "Continue"}]:
+        store.append(agent.session_id, NewMessage.from_live(msg))
+    views = store.read_resume_conversations(agent.session_id)
+    kwargs = transport.build_kwargs(model=agent.model, provider=agent.provider, base_url=agent.base_url,
+                                    is_codex_backend=True, messages=[m.as_openai_message() for m in views.model],
+                                    instructions="Stay concise.")
+    wire = _turn_wire(transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)["input"])
+    assert wire[0]["encrypted_content"] == "one" and wire[1]["phase"] == "commentary"
+    assert [i["call_id"] for i in wire if "call_id" in i] == ["call_a", "call_b", "call_a", "call_b"]
+    assert wire[-2]["output"] == "done" and "UNKNOWN" in wire[-1]["output"]
+    assert len(views.display) == 4
+
+
 def test_split_tool_call_batch_keeps_siblings_at_parent_output_position(agent):
     transport = ResponsesApiTransport()
     batch_args = json.dumps({"calls": [

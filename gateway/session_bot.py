@@ -740,8 +740,7 @@ async def _migrate(authority, actor, home, root):
             continue
         await _admit(authority, actor, home, root, _delivery_id(record['delivery_id']),
                      record['message'], ref, live, entry, author=parse_turn_author(record.get('author')), legacy=record,
-                     notification_category=record.get('notification_category', 'result'),
-                     presentation=record.get('presentation'))
+                     notification_category=record.get('notification_category', 'result'))
 
 
 async def recover_bot_deliveries(authority):

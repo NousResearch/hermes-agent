@@ -675,7 +675,10 @@ describe('bare-id and classic deletes respect the pin journal owner and revision
     setConnection(gatewayB)
     resetSessionPinMirror()
     withoutPinIntent(() => $pinnedSessionIds.set([switchedRoot]))
-    settleRemotePinWrite({ ...row(ownerA), connection_id: 'remote-b', id: 'gateway-b-tip', _lineage_root_id: switchedRoot }, true)
+    settleRemotePinWrite(
+      { ...row(ownerA), connection_id: 'remote-b', id: 'gateway-b-tip', _lineage_root_id: switchedRoot },
+      true
+    )
     expect($unconfirmedPinWrites.get().has(switchedRoot)).toBe(true)
 
     await act(async () => {

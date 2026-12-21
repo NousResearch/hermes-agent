@@ -96,9 +96,7 @@ export function transcriptBackfillAvailable(
  */
 function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMessage[]): Set<number> {
   const storedSubmissions = new Set(
-    olderPage.flatMap(message =>
-      message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []
-    )
+    olderPage.flatMap(message => (message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []))
   )
   const retired = new Set<number>()
 

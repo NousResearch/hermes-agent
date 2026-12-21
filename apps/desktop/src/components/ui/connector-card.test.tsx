@@ -159,12 +159,9 @@ describe('where a mark is read from', () => {
   })
 })
 
-
 describe('a settled connector row', () => {
   it('puts the confirmed check before the connected verdict', () => {
-    const { container } = render(
-      <ConnectorSummary connector={LINEAR} meta="Connected" tone="ok" />
-    )
+    const { container } = render(<ConnectorSummary connector={LINEAR} meta="Connected" tone="ok" />)
 
     const row = container.querySelector('[data-slot="connector-card"]')
     const check = row?.querySelector('[data-pixel-icon="check"]')

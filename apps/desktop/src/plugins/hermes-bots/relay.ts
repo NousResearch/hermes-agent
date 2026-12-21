@@ -558,7 +558,9 @@ async function syncRelayRosters() {
 
     const agentsByConnection = new Map<string, RelayAgentRow[]>()
     // One profiles.list per connection: its routes share a socket and answer one profile set.
-    const firstRoutes = connections.filter((connection, index) => connections.findIndex(other => other.id === connection.id) === index)
+    const firstRoutes = connections.filter(
+      (connection, index) => connections.findIndex(other => other.id === connection.id) === index
+    )
     await Promise.all(
       firstRoutes.map(async connection => {
         const agents = await relayAgentsOn(connection, labels)
@@ -640,7 +642,11 @@ function forgetDepartedRelayRoutes(connections: RelayConnection[]) {
   }
 }
 
-function pinRelayEnvelopes(pending: Map<string, RelayPin>, envelopes: RelayEnvelope[] | undefined, recovering: boolean) {
+function pinRelayEnvelopes(
+  pending: Map<string, RelayPin>,
+  envelopes: RelayEnvelope[] | undefined,
+  recovering: boolean
+) {
   const before = pending.size
 
   for (const envelope of Array.isArray(envelopes) ? envelopes : []) {
@@ -684,7 +690,9 @@ async function drainRelayOutboxes() {
   try {
     const connections = await relayConnections()
 
-    if (generation !== relay.rosterGeneration) {return}
+    if (generation !== relay.rosterGeneration) {
+      return
+    }
 
     const eligible = peerCount(connections) >= 2 ? connections : []
 
@@ -727,7 +735,9 @@ async function drainRelayOutboxes() {
       try {
         const res = await relayOwnedRequest<{ envelopes?: RelayEnvelope[] }>(sender.route, 'bot_relay.outbox.drain')
 
-        if (generation !== relay.rosterGeneration) {return}
+        if (generation !== relay.rosterGeneration) {
+          return
+        }
 
         const pending = pendingRelaysFor(sender)
 
@@ -743,7 +753,9 @@ async function drainRelayOutboxes() {
         }
       } catch {
         // A lost drain response can leave a claim with no further push.
-        if (generation !== relay.rosterGeneration) {return}
+        if (generation !== relay.rosterGeneration) {
+          return
+        }
         drainedRelayRoutes.delete(routeKey)
       }
     }
@@ -768,7 +780,9 @@ async function drainRelayOutboxes() {
 }
 
 function finishRelayDrain(generation: number) {
-  if (generation !== relay.rosterGeneration) {return}
+  if (generation !== relay.rosterGeneration) {
+    return
+  }
 
   relay.drainBusy = false
   if (relay.drainRerun && !relay.disposed) {
@@ -787,7 +801,10 @@ function scheduleRelayFollowUp(connections: RelayConnection[], claimedNew: boole
     return
   }
 
-  if (relay.disposed || (relay.followUpTimer !== null && (!claimedNew || relay.followUpDelayMs === 2 * RELAY_FOLLOW_UP_MIN_MS))) {
+  if (
+    relay.disposed ||
+    (relay.followUpTimer !== null && (!claimedNew || relay.followUpDelayMs === 2 * RELAY_FOLLOW_UP_MIN_MS))
+  ) {
     return
   }
 
@@ -867,7 +884,9 @@ function enqueueRelayDelivery(sender: RelayConnection, envelope: RelayEnvelope, 
 
   relayLanes.set(key, tail)
   void tail.finally(() => {
-    if (generation === relay.rosterGeneration) {relayDeliveriesInLane.delete(inLane)}
+    if (generation === relay.rosterGeneration) {
+      relayDeliveriesInLane.delete(inLane)
+    }
 
     if (relayLanes.get(key) === tail) {
       relayLanes.delete(key)
@@ -914,7 +933,9 @@ async function settleRelayDelivery(
   }
 
   if (res.status !== 'settled' && res.status !== 'failed') {
-    if (res.status === 'ambiguous') {noteBotAttention(attentionKey, 'unknown_execution')}
+    if (res.status === 'ambiguous') {
+      noteBotAttention(attentionKey, 'unknown_execution')
+    }
 
     return
   }
@@ -938,7 +959,9 @@ async function supportsRelayReceipts(route: ProfileRoute) {
   try {
     const owner = await host.requestProfile<{ capabilities?: string[] }>(route, 'runtime.describe', {})
 
-    if (owner?.capabilities?.includes('durable-admission-v1')) {return true}
+    if (owner?.capabilities?.includes('durable-admission-v1')) {
+      return true
+    }
   } catch {
     // A bridge need not expose the canonical owner's describe method.
   }
@@ -972,7 +995,9 @@ async function deliverRelayEnvelope(
 
   const generation = relay.rosterGeneration
   const postReply = async (payload: { error?: string; reason?: string; reply?: string }) => {
-    if (generation !== relay.rosterGeneration) {return}
+    if (generation !== relay.rosterGeneration) {
+      return
+    }
 
     try {
       await host.requestProfile(sender.route, 'bot_relay.reply', {
@@ -1021,10 +1046,16 @@ async function requestRelayReceipt(
 
   // A lost first response or a recovered claim isn't proof of idempotence.
   // The read-only delivery list shipped after the gateway adopted receipt IDs.
-  if (pin.state === 'uncertain' && !await supportsRelayReceipts(route)) {return}
-  if (generation !== relay.rosterGeneration || Date.now() >= pin.expiresAt) {return}
+  if (pin.state === 'uncertain' && !(await supportsRelayReceipts(route))) {
+    return
+  }
+  if (generation !== relay.rosterGeneration || Date.now() >= pin.expiresAt) {
+    return
+  }
 
-  if (pin.state === 'fresh') {pin.state = 'uncertain'}
+  if (pin.state === 'fresh') {
+    pin.state = 'uncertain'
+  }
 
   try {
     const res = await host.requestProfile<RelayDeliverResult>(
@@ -1048,7 +1079,9 @@ async function requestRelayReceipt(
     noteBotAttention(attentionKey, reason || error?.message || error)
 
     // A transport exception can follow a committed admission; never settle it as failure.
-    if (!reason || reason === 'runtime_unavailable') {return}
+    if (!reason || reason === 'runtime_unavailable') {
+      return
+    }
     await postReply({
       error: String(error?.message || error || 'delivery failed'),
       ...(reason

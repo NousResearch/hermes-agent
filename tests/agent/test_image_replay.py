@@ -182,3 +182,38 @@ def test_growing_session_drops_replayed_images_in_sticky_batches(tmp_path):
         assert len(replayed) >= min(3, len(rows))
         previous = rows
     assert rewrites <= -(-10 // 3)
+
+
+def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
+    import copy
+    from agent.image_replay import shorten_attachment_notes
+    from gateway.session_ingress_media import _short_names, native_inputs_root, restore_native_media
+    import hashlib
+
+    _config()
+    name = "dashboard_20261221_072001_b4c8e262_image_15348c.png"
+    retained = native_inputs_root() / hashlib.sha256(_PNG).hexdigest() / name
+    first = retained.parent.parent.parent / "files" / next(_short_names(retained))[0]
+    first.parent.mkdir(exist_ok=True)
+    first.write_bytes(b"another attachment")
+    live, path = _live_turn(tmp_path, name, "read the label")
+    assert path == retained
+    rebuilt = _rebuilt_request(tmp_path, [live])[0]
+    outgoing = copy.deepcopy(live)
+    shorten_attachment_notes([outgoing, rebuilt])
+    assert outgoing["content"] == rebuilt["content"] and str(path) in str(live)
+    hint = outgoing["content"][0]["text"].split("[Image attached at: ")[1].split("]")[0]
+    alias = Path(hint)
+    assert alias.is_absolute() and alias.read_bytes() == _PNG and alias.suffix == ".png"
+    assert len(alias.stem.split("-")) == 4 and first.read_bytes() == b"another attachment"
+    first.unlink()  # an occupied name becoming free must not change a previously published path
+    refs = capture_native_media([tmp_path / name])
+    assert restore_native_media(refs) == [str(path)]
+    note = {"role": "user", "content": f"[If you need a closer look, use vision_analyze with image_url: {path} ~]"}
+    shorten_attachment_notes([note])
+    assert hint in note["content"]
+    alias.unlink()
+    alias.write_bytes(b"replaced")
+    original = copy.deepcopy(live)
+    shorten_attachment_notes([original])
+    assert original == live

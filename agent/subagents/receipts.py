@@ -4,108 +4,187 @@ A parent that only gets prose ("all tests pass") has to choose between trusting 
 32-run panel the re-run took 35% of every delegated task's wall time. The runtime already holds the facts (each
 terminal call's command, exit code and output), so the result carries them and the parent can skip a check that
 passed on the code as the child left it.
+
+One rule decides ``passed``: the shell must prove the check's OWN exit status. ``pytest | tail``, ``pytest || true``
+and ``pytest a; pytest b`` exit 0 whatever the suite did, so those runs are reported as unverified, never as passed.
+The shell reading is the one the verification ledger already uses (``agent.verification_evidence``).
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+from collections import deque
+from itertools import pairwise
 from typing import Any
 
 from agent.subagents.redaction import redact_child_text
+from agent.verification_evidence import _segment_status, _split_shell_segments, _strip_command_prefix
 
 _EDIT_TOOLS = {"patch", "write_file"}
-_MAX_RUNS, _MAX_FILES = 6, 12
-# Commands whose exit code is a verdict on the tree (tests, linters, type checkers, builds).
-_CHECK = re.compile(
-    r"(?<![\w/.-])(pytest|py\.test|tox|nox|vitest|jest|mocha|mypy|pyright|eslint|ctest|tsc)(?![\w-])"
-    r"|-m\s+(pytest|unittest)\b|run_tests\.sh|scripts/check\b|playwright\s+test"
-    r"|\b(npm|pnpm|yarn|bun)\s+(run\s+)?(test|lint|typecheck|check|build)\b"
-    r"|\bcargo\s+(test|check|clippy|build)\b|\bgo\s+(test|vet|build)\b|\bruff\s+(check|format)\b"
-    r"|\bmake\s+(test|check|lint)\b|\b(mvn|gradle\w*|dotnet)\s+test\b")
+_MAX_RUNS, _MAX_FILES, _MAX_PATH = 6, 12, 200
+_RUNNERS = {"pytest", "py.test", "tox", "nox", "vitest", "jest", "mocha", "mypy", "pyright", "eslint", "ctest", "tsc"}
+_SUBCOMMANDS = {  # runner -> the subcommands whose exit code is a verdict on the tree
+    "cargo": {"test", "check", "clippy", "build"}, "go": {"test", "vet", "build"}, "ruff": {"check", "format"},
+    "make": {"test", "check", "lint"}, "mvn": {"test", "verify"}, "gradle": {"test", "check"}, "gradlew": {"test", "check"},
+    "dotnet": {"test", "build"}, "playwright": {"test"},
+    **{pm: frozenset({"test", "lint", "typecheck", "check", "build"}) for pm in ("npm", "pnpm", "yarn", "bun")},
+}
+_LAUNCHERS = {"npx", "uvx", "bunx"}  # `npx vitest` runs vitest
+_INFO_ONLY = {"--version", "--help", "--collect-only", "--co", "--list", "--fixtures"}
+_PYTHON = re.compile(r"^python[\d.]*$")
 _VERDICT = re.compile(r"\d+ (passed|failed|errors?|skipped|deselected)\b|^OK\b|^Ran \d+ tests?|FAILED|All checks passed"
                       r"|Found \d+ errors?|test result:|\d+ problems?\b", re.MULTILINE)
-_BAD = re.compile(r"\b[1-9]\d* (failed|errors?)\b|\bFAILED\b|Traceback \(most recent call last\)")
+# Downgrade only: a verdict line that reports failures overrides a clean exit status, never the other way round.
+_BAD = re.compile(r"\b[1-9]\d* (failed|errors?|failing)\b|\bFAIL(ED)?\b|\b[Ee]rror\b|\bERROR\b|would be reformatted"
+                  r"|Traceback \(most recent call last\)")
 NOTE = ("Recorded by Hermes from the subagent's own tool results (not from its summary). A check marked passed and "
         "current already ran on the files as the subagent left them: rely on it instead of running it again. Run a "
-        "check yourself only when it is missing, failed or stale, or after you change files.")
+        "check yourself only when it is missing, failed, unverified or stale, or after you change files.")
 
 
-def _json(text: Any) -> dict[str, Any]:
+def _json(content: Any) -> dict[str, Any] | None:
+    """The result's leading JSON object, or None. Guard notes are appended after it, compaction replaces it with a
+    stub, and multimodal results arrive as a list of parts: none of those may read as an empty, successful result."""
+    if isinstance(content, list):
+        content = next((p.get("text") for p in content if isinstance(p, dict) and isinstance(p.get("text"), str)), "")
+    if isinstance(content, dict):
+        return content
+    if not isinstance(content, str):
+        return None
     try:
-        value = json.loads(text) if isinstance(text, str) else text
-    except (TypeError, ValueError):
-        return {}
-    return value if isinstance(value, dict) else {}
+        value, _end = json.JSONDecoder().raw_decode(content.lstrip())
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _is_check(tokens: list[str]) -> bool:
+    """True when the segment's command (not an argument to grep, pip or cat) is a test, lint, type or build run."""
+    tokens = _strip_command_prefix(tokens)
+    if tokens[:2] == ["uv", "run"]:
+        tokens = [t for t in tokens[2:] if not t.startswith("-")]
+    while tokens and os.path.basename(tokens[0]) in _LAUNCHERS:
+        tokens = tokens[1:]
+    if not tokens or _INFO_ONLY.intersection(tokens):
+        return False
+    head, rest = os.path.basename(tokens[0]), tokens[1:]
+    if _PYTHON.match(head):
+        return any(a == "-m" and b in ("pytest", "unittest") for a, b in pairwise(rest))
+    if head in _RUNNERS or head == "run_tests.sh" or tokens[0].endswith("scripts/check"):
+        return True
+    words = [t for t in rest if not t.startswith("-")]
+    if head in ("npm", "pnpm", "yarn", "bun") and words[:1] in (["run"], ["exec"]):
+        words = words[1:]
+    return bool(words) and words[0] in _SUBCOMMANDS.get(head, ())
+
+
+def _own_status(command: str, exit_code: int, result: dict[str, Any]) -> tuple[bool, bool | None, str]:
+    """``(is_check, passed, cd_target)``. ``passed`` is None when the shell hid the check's own status."""
+    segments = _split_shell_segments(command)
+    checks = [i for i, s in enumerate(segments) if _is_check(s.tokens)]
+    if not checks:
+        return False, None, ""
+    where = next((s.tokens[1] for s in segments[:checks[0]] if s.tokens[0] == "cd" and len(s.tokens) == 2), "")
+    statuses = [_segment_status(segments, i, exit_code) for i in checks]
+    evidence = result.get("verification_evidence")  # the ledger read this run with PIPESTATUS, which is not kept
+    ledger = evidence.get("status") if isinstance(evidence, dict) else None
+    if len(checks) == 1 and statuses[0] is None and ledger in ("passed", "failed"):
+        return True, ledger == "passed", where
+    if any(statuses) or exit_code != 0:
+        return True, False, where
+    return True, (True if all(s == 0 for s in statuses) else None), where
 
 
 def _verdict_line(output: str) -> str:
     lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
     hit = next((ln for ln in reversed(lines) if _VERDICT.search(ln)), lines[-1] if lines else "")
-    return hit.strip("= ")[:140]
+    return redact_child_text(hit.strip("= "), force=False)[:140]
 
 
-_SETUP = re.compile(r"^(?:cd\s+\S+\s*(?:&&|;)\s*|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+")
+_SETUP = re.compile(r"^(?:cd\s+\S+\s*(?:&&|;)\s*|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+")  # the directory is shown separately
 
 
-def _short_command(command: str) -> str:
-    """Drop the `cd … &&` / `VAR=…` preamble and keep both ends: the runner and the targets at the tail name the check."""
-    command = redact_child_text(_SETUP.sub("", command) or command, force=False)
-    return command if len(command) <= 180 else command[:70] + " … " + command[-105:]
+def _short(text: str, limit: int = 180) -> str:
+    text = redact_child_text(text, force=False)  # before the cut: a token split in half is no longer recognisable
+    return text if len(text) <= limit else text[:limit // 2 - 20] + " … " + text[-(limit // 2 + 15):]
+
+
+def _run(command: str, args: dict[str, Any], result: dict[str, Any] | None) -> dict[str, Any] | None:
+    """One terminal call as a receipt row, or None when it was not a check or has no exit code yet."""
+    exit_code = result.get("exit_code") if result is not None else None
+    if result is not None and type(exit_code) is not int:
+        return None
+    is_check, passed, cd_target = _own_status(command, exit_code or 0, result or {})
+    if not is_check:
+        return None
+    if result is None:  # compacted or spilled: whatever it said is gone, so it proves nothing
+        passed, line = None, "(result no longer readable)"
+    else:
+        line = _verdict_line(str(result.get("output") or ""))
+        if passed is not False and _BAD.search(line):
+            passed = False
+    where = str(args.get("workdir") or cd_target)
+    return {"command": _short(_SETUP.sub("", command) or command), "exit_code": exit_code, "passed": passed, "result": line,
+            **({"cwd": _short(where, _MAX_PATH)} if where else {})}
 
 
 def build_receipts(messages: Any) -> dict[str, Any] | None:
     """``{"runs": [...], "files_changed": [...], "note": ...}`` or None when the child ran no check and changed no file.
 
     A run is ``current`` when no patch/write_file came after it: the tree it judged is the tree the child returned.
-    Background and still-running commands have no exit code and are left out rather than guessed.
+    Background and still-running commands have no exit code and are left out rather than guessed. A result that can
+    no longer be read counts against trust: an unreadable edit makes earlier runs stale, an unreadable check replaces
+    that command's earlier verdict with "unverified".
     """
     if not isinstance(messages, list):
         return None
-    calls: dict[str, tuple[int, str, dict[str, Any]]] = {}
-    runs: dict[str, dict[str, Any]] = {}
+    from agent.message_metadata import TOOL_CALL_UID
+    from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids
+
+    pending: dict[str, deque[tuple[str, dict[str, Any]]]] = {}
+    runs: dict[str, tuple[int, dict[str, Any]]] = {}
     files: list[str] = []
     last_edit = -1
     for index, msg in enumerate(messages):
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "assistant":
-            for call in msg.get("tool_calls") or []:
+            calls = [c for c in msg.get("tool_calls") or [] if isinstance(c, dict)]
+            for call, uid in zip(calls, ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS))):
                 fn = call.get("function") or {}
-                if call.get("id"):
-                    calls[call["id"]] = (index, fn.get("name") or "", _json(fn.get("arguments")))
-        elif msg.get("role") == "tool" and msg.get("tool_call_id") in calls:
-            _at, name, args = calls[msg["tool_call_id"]]
-            result = _json(msg.get("content"))
-            if name in _EDIT_TOOLS and not result.get("error") and result.get("success", True):
+                if key := uid or call.get("id"):  # an id repeated in one response is answered in order
+                    pending.setdefault(key, deque()).append((fn.get("name") or "", _json(fn.get("arguments")) or {}))
+            continue
+        queue = pending.get(msg.get(TOOL_CALL_UID)) or pending.get(msg.get("tool_call_id"))
+        if msg.get("role") != "tool" or not queue:
+            continue
+        name, args = queue.popleft()
+        result = _json(msg.get("content"))
+        if name in _EDIT_TOOLS:
+            if result is None:
+                last_edit = index
+            elif not result.get("error") and result.get("success", True) and not result.get("no_change"):
                 last_edit = index
                 for path in result.get("files_modified") or [args.get("path")]:
                     if isinstance(path, str) and path and path not in files:
                         files.append(path)
-            elif name == "terminal" and type(result.get("exit_code")) is int and not args.get("background"):
-                command = " ".join(str(args.get("command") or "").split())
-                if not _CHECK.search(command):
-                    continue
-                line = _verdict_line(str(result.get("output") or ""))
-                # A pipeline reports its LAST command's status, so `pytest | tail` exits 0 on a red suite: the
-                # verdict line has to agree before the run counts as passed.
-                passed = result["exit_code"] == 0 and not _BAD.search(line)
+        elif name == "terminal" and not args.get("background"):
+            command = " ".join(str(args.get("command") or "").split())
+            if row := _run(command, args, result):
                 runs.pop(command, None)  # keep the latest run of a repeated command, in order
-                runs[command] = {"command": _short_command(command), "exit_code": result["exit_code"],
-                                 "passed": passed, "result": redact_child_text(line, force=False), "_at": index}
+                runs[command] = (index, row)
     if not runs and not files:
         return None
-    every = list(runs.values())
-    for run in every:
-        run["current"] = run.pop("_at") > last_edit
+    every = [{**row, "current": at > last_edit} for at, row in runs.values()]
     # Runs from before the last edit judged a tree that no longer exists: only the newest one is kept, and only when
     # nothing ran afterwards, so the parent sees that the final tree is unchecked.
     kept = [run for run in every if run["current"]][-_MAX_RUNS:] or every[-1:]
-    out: dict[str, Any] = {"runs": kept, "files_changed": files[:_MAX_FILES]}
+    out: dict[str, Any] = {"runs": kept, "files_changed": [f[-_MAX_PATH:] for f in files[:_MAX_FILES]]}
     if len(files) > 1 and all(os.path.isabs(f) for f in files):
         root = os.path.commonpath(files)
         if root not in ("", os.sep):
-            out.update(root=root, files_changed=[os.path.relpath(f, root) for f in files[:_MAX_FILES]])
+            out.update(root=root[-_MAX_PATH:], files_changed=[os.path.relpath(f, root)[-_MAX_PATH:] for f in files[:_MAX_FILES]])
     if len(files) > _MAX_FILES:
         out["files_changed_total"] = len(files)
     if kept:
@@ -123,8 +202,10 @@ def receipt_lines(entry: dict[str, Any]) -> list[str]:
     if runs:
         lines.append("Checks it ran — " + NOTE)
         for run in runs:
-            state = ("passed" if run.get("passed") else "FAILED") + (", current" if run.get("current") else ", STALE (files changed after it)")
-            lines.append(f"  [{state}] exit {run.get('exit_code')}: `{run.get('command')}`" + (f" -> {run['result']}" if run.get("result") else ""))
+            verdict = {True: "passed", False: "FAILED"}.get(run.get("passed"), "UNVERIFIED (its own exit status was not captured)")
+            state = verdict + (", current" if run.get("current") else ", STALE (files changed after it)")
+            where = f" (in {run['cwd']})" if run.get("cwd") else ""
+            lines.append(f"  [{state}] exit {run.get('exit_code')}: `{run.get('command')}`{where}" + (f" -> {run['result']}" if run.get("result") else ""))
     files = receipts.get("files_changed") or []
     if files:
         total = receipts.get("files_changed_total") or len(files)

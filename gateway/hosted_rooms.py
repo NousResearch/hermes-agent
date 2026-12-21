@@ -406,6 +406,13 @@ def list_rooms(
         placement=placement, include_disbanded=include_disbanded, limit=limit, offset=offset)
 
 
+def list_profile_rooms_with_owners(
+    store: Persistence, *, include_disbanded: bool = False
+) -> list[tuple[dict[str, Any], str | None]]:
+    """Return every profile room paired with its recorded owner (or None) in one read-only scan."""
+    return store.hosted_rooms.list_profile_rooms_with_owners(include_disbanded=include_disbanded)
+
+
 def rename_room(
     store: Persistence, *, placement: HostedPlacement, room_id: Any, event_id: Any, name: Any,
     now: float | None = None) -> dict[str, Any]:

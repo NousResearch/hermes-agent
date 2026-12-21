@@ -130,7 +130,12 @@ def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
         creds = auth_codex.resolve_codex_runtime_credentials(read_only=read_only)
     except (AuthError, httpx.HTTPError, OSError) as exc:
         # A refresh the login server cannot answer must not block a working API key (auto).
-        logger.warning("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
+        # The Desktop polls the live-status endpoint every few seconds and a profile with no
+        # ChatGPT sign-in is an expected state there — the status payload already reports it —
+        # so a read-only probe logs a sign-in it cannot use (AuthError) at DEBUG; a broken auth
+        # store (OSError) or a network failure (httpx) still warns, as does a real session attempt.
+        log = logger.debug if read_only and isinstance(exc, AuthError) else logger.warning
+        log("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
         return None
     token = str(creds.get("api_key") or "").strip()
     base = str(creds.get("base_url") or "").strip().rstrip("/")

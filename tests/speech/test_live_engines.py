@@ -580,3 +580,40 @@ def test_a_chatgpt_refresh_the_login_server_cannot_answer_leaves_the_api_key_wor
     assert live.gpt_live_status({})["source"] == "OpenAI API key"
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
     assert dialled == ["https://api.openai.com/v1/live/sessions"] and result["transport"]["sdp"] == "answer"
+
+
+def test_a_status_probe_does_not_warn_per_poll_about_a_missing_sign_in(openai_creds, monkeypatch, caplog):
+    """Regression for #169592: the Desktop polls the live-status endpoint every few seconds and a
+    profile with no ChatGPT sign-in is an expected state there, so the read-only probe stays quiet
+    (DEBUG); a real session attempt still warns."""
+    import logging
+
+    openai_creds.api_key, openai_creds.signed_in = "", False
+    _use_config(monkeypatch, {"voice_chat_mode": "chained"})
+
+    with caplog.at_level(logging.DEBUG, logger="speech.voice.live"):
+        live.gpt_live_status({})
+    assert [r for r in caplog.records if r.levelno == logging.DEBUG
+            and "sign-in is unavailable" in r.getMessage()]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING
+                and "sign-in is unavailable" in r.getMessage()]
+    caplog.clear()
+
+    with caplog.at_level(logging.DEBUG, logger="speech.voice.live"):
+        with pytest.raises(MissingLiveCredential):
+            live.create_webrtc_session("v=0 offer")
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING
+            and "sign-in is unavailable" in r.getMessage()]
+    caplog.clear()
+
+    # An unreadable auth store is a fault, not an absent sign-in: the status probe still warns.
+    from hermes_cli import auth_codex
+
+    def unreadable(**_kw):
+        raise OSError("auth.json unreadable")
+
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", unreadable)
+    with caplog.at_level(logging.DEBUG, logger="speech.voice.live"):
+        live.gpt_live_status({})
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING
+            and "sign-in is unavailable (OSError)" in r.getMessage()]

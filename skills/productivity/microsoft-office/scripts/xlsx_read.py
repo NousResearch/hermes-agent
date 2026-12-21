@@ -4,6 +4,8 @@
 Modes (pick one):
   --sheets     JSON inventory: sheet names, dimensions, row/col counts
   --json       dump one sheet's rows as a JSON array of arrays
+               Array formulas use their text. Data tables have no formula
+               text, so JSON and CSV cells contain their attributes as JSON.
   --csv        dump one sheet as CSV to stdout or --out
   --formulas   JSON list of formula cells {"cell", "formula", "cached"}
   --notes      JSON list of cell notes/comments across sheets
@@ -35,10 +37,19 @@ from datetime import date, datetime, time
 
 from openpyxl import load_workbook
 
+try:
+    from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
+except ImportError:  # openpyxl < 3.1 does not return formula objects.
+    ArrayFormula = DataTableFormula = ()
+
 
 def jsonable(value):
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
+    if isinstance(value, ArrayFormula):
+        return value.text
+    if isinstance(value, DataTableFormula):
+        return json.dumps(dict(value), ensure_ascii=False, separators=(",", ":"))
     return value
 
 

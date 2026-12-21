@@ -171,6 +171,24 @@ def test_read_sheets_json_formulas(workbook, tmp_path):
     assert "Zürich" in text and "Фамилия" in text
 
 
+def test_export_formula_objects(tmp_path):
+    formula = pytest.importorskip("openpyxl.worksheet.formula")
+    book = Workbook()
+    ws = book.active
+    ws["A1"] = formula.ArrayFormula(ref="A1:A2", text="=C1:C2*2")
+    ws["B1"] = formula.DataTableFormula(ref="B1:B2", r1="C1")
+    path = tmp_path / "formulas.xlsx"
+    book.save(path)
+
+    row = json.loads(run("xlsx_read.py", path, "--json").stdout)["rows"][0]
+    assert row[0] == "=C1:C2*2"
+    assert json.loads(row[1]) == {"t": "dataTable", "ref": "B1:B2", "r1": "C1"}
+    out = tmp_path / "formulas.csv"
+    run("xlsx_read.py", path, "--csv", "--out", out)
+    with out.open(encoding="utf-8", newline="") as stream:
+        assert next(csv.reader(stream)) == row
+
+
 def test_csv_roundtrip_nonascii(tmp_path):
     src = tmp_path / "src.csv"
     with open(src, "w", newline="", encoding="utf-8") as fh:

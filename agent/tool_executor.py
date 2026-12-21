@@ -19,6 +19,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 from agent.display import (
@@ -1893,7 +1894,6 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
 
 
 def execute_tool_calls_sequential(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *, finalize: bool = True) -> None:
-    from types import SimpleNamespace
     from agent.terminal_approval_batch import terminal_approval_batch, terminal_approval_runs
     from tools.cronjob_consent import job_proposal_round  # one card for every job the whole message proposes
     with job_proposal_round(assistant_message.tool_calls):
@@ -1976,8 +1976,6 @@ def execute_tool_calls_segmented(agent, assistant_message, messages: list, effec
     boundaries exactly as fully-sequential execution. Turn-end work (budget + /steer) runs
     once here (segments run with ``finalize=False``); each segment executor checks the
     interrupt flag up front, so an interrupt drains later segments with one result per call."""
-    from types import SimpleNamespace
-
     if segments is None:
         segments = plan_tool_execution(agent, assistant_message.tool_calls, effective_task_id)
 

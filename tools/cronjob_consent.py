@@ -31,7 +31,7 @@ from typing import Any, Optional
 from pathlib import Path
 
 from agent.subagent_lifecycle import get_active_subagent_parent
-from approval import context as approval_context, gate, smart
+from approval import context as approval_context, gate, schedule_card, smart
 from cron import jobs as cron_jobs
 from hermes_cli.config import load_config_readonly
 from hermes_constants import get_hermes_home
@@ -321,7 +321,7 @@ def proactive_enabled() -> bool:
 # ---- asking -------------------------------------------------------------------------------------
 
 def _skip_reason(pattern_key: str) -> Optional[str]:
-    return gate.schedule_card_skip_reason(session_key=gate.get_current_session_key(), live=True, pattern_key=pattern_key)
+    return schedule_card.schedule_card_skip_reason(session_key=gate.get_current_session_key(), live=True, pattern_key=pattern_key)
 
 
 def _refuse_unwatched(action: str, name: str) -> None:
@@ -345,7 +345,7 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
         return None
     _refuse_unwatched(action, name)
     # Cards follow ``cron.proactive`` and whether anyone can answer, never ``approvals.mode`` or yolo.
-    result = gate.ask_schedule_card(display_target=display_target, description=description, pattern_key=pattern_key,
+    result = schedule_card.ask_schedule_card(display_target=display_target, description=description, pattern_key=pattern_key,
                                     kind=kind, once_only=once_only, jobs=jobs)
     if result.get("approved"):
         return result

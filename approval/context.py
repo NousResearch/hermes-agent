@@ -133,8 +133,8 @@ def is_unwatched_local_turn() -> bool:
     relayed or background delivery) and nobody holding ``session:approve`` is attached now: a card raised
     there would wait out the whole approval timeout, holding the chat's later messages behind it."""
     try:
-        from gateway.config import Platform
-        from gateway.session_ingress import admitted_live, viewer_turn
+        from gateway.config import Platform  # health: allow PLC0415 -- the gateway package is optional
+        from gateway.session_ingress import admitted_live, viewer_turn  # health: allow PLC0415 -- the gateway package is optional
     except ImportError:  # install without the gateway package: no admission is executing
         return False
     live = admitted_live.get()

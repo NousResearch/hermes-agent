@@ -32,7 +32,7 @@ from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
-from approval.boundary import boundary_facts
+from approval.boundary import card_boundary
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
     _is_gateway_approval_context, _is_interactive_cli, _is_single_query_approval_context,
@@ -173,8 +173,8 @@ def resolve_gateway_approval(session_key: str, choice: str,
 
     *resolve_all* resolves every pending approval (``/approve all``); otherwise the oldest
     (FIFO) or the one matching *request_id*. *reason* is the ``/deny <reason>`` free text,
-    relayed to the agent in the BLOCKED message. *include* (1-based) keeps only those jobs of a batched
-    schedule card. Returns the number resolved.
+    relayed to the agent in the BLOCKED message. *include* (1-based): a batched card's kept jobs.
+    Returns the number resolved.
     """
     # Canonicalize where the answer is stored, not only in ``grant``: coalesced followers
     # (``choice == "once"`` covers only the leader) and the protected-write and elicitation
@@ -253,8 +253,7 @@ def restrict_gateway_approval_text_to_deny(session_key: str, request_id: Optiona
 def approve_gateway_text_requests(session_key: str, choice: str, request_ids: list[str],
                                   include: Optional[list] = None) -> Optional[list[str]]:
     """Settle the authorized selection and return the tier each settled request got
-    (:func:`_settled_choice`), or None if it includes a Deny-only text prompt. *include* (``/approve 1,3``)
-    keeps only those jobs of a batched schedule card; other requests ignore it.
+    (:func:`_settled_choice`), or None if it includes a Deny-only text prompt. *include*: ``/approve 1,3``.
 
     Check the whole selection before settling any so an /approve all refusal is unambiguous.
     """
@@ -376,14 +375,6 @@ def get_pending_gateway_approval(session_key: str) -> dict | None:
         if not queue:
             return None
         return dict(queue[0].data)
-
-
-def pending_gateway_approvals(session_key: str, request_ids) -> list[dict]:
-    """Copies of the pending approvals among ``request_ids``, in order: what a typed ``/approve`` or
-    ``/deny`` is about to answer, so its reply can say what it answered (a job card is not a command)."""
-    with _lock:
-        entries = [_entry_for_request(session_key, rid) for rid in request_ids or ()]
-    return [dict(e.data) for e in entries if e is not None]
 
 
 def approve_session(session_key: str, pattern_key: str):
@@ -1327,8 +1318,7 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
 
 
 def _kind_field(kind: str, jobs: Optional[list] = None) -> dict:
-    """The approval-card fields: absent for a command, so a command approval's payload is unchanged;
-    ``jobs`` only on a batched schedule card."""
+    """The card fields: none for a command (its payload is unchanged), ``jobs`` only on a batched card."""
     return {**({} if kind == "command" else {"kind": kind}), **({"jobs": jobs} if jobs else {})}
 
 
@@ -1389,10 +1379,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                kind: str = "command", jobs: Optional[list] = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
-    ``kind`` picks which card every surface draws (``ApprovalKind``: command, schedule, ...). It is
-    sent only when it is not ``command``, so a command approval's payload is unchanged. ``jobs`` (a
-    batched schedule card) lists ``{index, name, summary}``; an answer may keep only some
-    (``include``: 1-based indices), returned on the approved result.
+    ``kind`` picks the card every surface draws (sent only when not ``command``); ``jobs`` (a batched schedule
+    card) lists ``{index, name, summary}``, and an answer's ``include`` (1-based) rides on the approved result.
 
     ``runs_on`` is the terminal backend the command will execute under (``device`` = the user's own
     computer through the Desktop app); the card names it so an approval never reads as covering the
@@ -1504,9 +1492,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                                             for job in jobs or ()]))
             # Typed rule an expired card may still save for next time (approval/expired_rules.py).
             data.update(rule_proposal_field(pattern_keys, allow_permanent=allow_permanent, kind=spec.noun))
-            # A once-only answer covers this call alone, so it never shares a prompt with a parallel call; nor
-            # does a job card: two cards naming the same job can propose different jobs, and a coalesced
-            # follower would adopt an answer (and a job selection) given to the other card.
+            # A once-only answer covers this call alone, so it never shares a prompt with a parallel call; nor does a
+            # job card (two cards naming one job can list different jobs: a follower would adopt the other's ticks).
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command,
                                                coalesce=not once_only and kind == "command")
             if decision.get("notify_failed"):
@@ -1610,68 +1597,6 @@ def _presence(approval_callback=None) -> tuple:
     return approval_callback, is_cli, is_gateway, is_ask
 
 
-SCHEDULE_PATTERN_KEY = "cron_create"
-_NO_SCHEDULE_CARD_SOURCES = frozenset({"kanban", "oneshot"})
-# Platforms whose turns no one watches: cron runs and the batch runner's prompts.
-_NO_SCHEDULE_CARD_PLATFORMS = frozenset({"cron", "batch"})
-
-
-def schedule_card_skip_reason(*, platform: str | None = None, session_key: str | None = None,
-                              live: bool = False, pattern_key: str = SCHEDULE_PATTERN_KEY) -> str | None:
-    """Why a model-created job would be saved without a "Schedule this job?" card, or None when one is
-    shown. The one answer both the gate (``tools/cronjob_tools.py``) and the proactive prompt line
-    (``agent/system_prompt.py``) read, so the model is never pushed to create jobs where none asks.
-
-    yolo and ``approvals.mode: off`` do not skip it: they waive command prompts, not consent to a job
-    that acts later, unwatched. No card: no one can answer (cron, ``-q`` and
-    other finite turns, kanban workers, unattended platforms including ``api_server``, whose stock
-    OpenAI-compatible clients never answer an ``approval.request``); with *session_key*, the user
-    already allowed *pattern_key* (new jobs; an edit's key is never granted); with *live* (the gate, inside the turn), no surface is bound to ask on.
-    The prompt line is built once per session, so it reads only the session's fixed facts."""
-    platform = platform or _get_session_platform()
-    if platform in _NO_SCHEDULE_CARD_PLATFORMS or platform in approval_context._UNATTENDED_APPROVAL_PLATFORMS \
-            or approval_context._no_user_can_answer() or _launch_source() in _NO_SCHEDULE_CARD_SOURCES:
-        return "nobody can answer an approval here"
-    if session_key is not None and is_approved(session_key, pattern_key):
-        return "the user already allowed new jobs"
-    if live and not _card_answerable():
-        return "nobody can answer an approval here"
-    return None
-
-
-def ask_schedule_card(*, display_target: str, description: str, pattern_key: str, kind: str, once_only: bool,
-                      jobs: list | None) -> dict:
-    """Put one "Schedule this job?" / "Change this job?" card in front of the person and return the gate's
-    result. Not ``_run_approval_gate``: yolo and ``approvals.mode: off`` waive command prompts, not consent
-    to a job that acts later, unwatched; the caller has already checked ``schedule_card_skip_reason``."""
-    approval_callback, is_cli, is_gateway, is_ask = _presence()
-    return _human_decision(
-        _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
-        pattern_keys=[pattern_key], session_key=get_current_session_key(), approval_callback=approval_callback,
-        is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, kind=kind, once_only=once_only, jobs=jobs)
-
-
-def _card_answerable() -> bool:
-    """Whether the gate would put a card in front of someone now, by the branch ``_human_decision`` takes:
-    a gateway/ask context needs a bound notifier (or the CLI panel it falls through to); without one the
-    gate parks a pending approval nobody sees (a gateway ``/background`` task), so no card is shown."""
-    approval_callback, is_cli, is_gateway, is_ask = _presence()
-    if is_gateway or is_ask:
-        return _gateway_notify_cb(get_current_session_key()) is not None or _should_fall_through_to_cli_approval(
-            is_cli=is_cli, approval_callback=approval_callback, notify_cb=None)
-    return is_cli
-
-
-def _launch_source() -> str:
-    """The gateway-frozen launch source of the running session (``kanban``, ``oneshot``, ``cli``...), or ''."""
-    try:
-        from gateway.session_policy import active_policy  # health: allow PLC0415 -- the gateway package is optional
-    except ImportError:  # install without the gateway package
-        return ""
-    policy = active_policy()
-    return policy.source if policy is not None else ""
-
-
 def _run_approval_gate(
     *, pattern_key: str, description: str, display_target: str, approval_callback=None,
     subject: str = "", noun: str = "flagged actions",
@@ -1679,7 +1604,6 @@ def _run_approval_gate(
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
     pattern_keys: list[str] | None = None, require_human: bool = False, effect: dict | None = None, once_only=False,
-    kind: str = "command",
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
@@ -1696,8 +1620,7 @@ def _run_approval_gate(
     (default ``[pattern_key]``) are what a session/always answer persists. ``require_human`` (an
     explicit ``approvals.tools: ask`` rule): neither yolo / mode=off nor an unattended approve-mode
     answers it, nor an automated callback marked ``_is_auto_approve``; only a person does, else it blocks.
-    ``once_only`` skips the session-cache short-circuit and offers neither session nor always. ``kind``
-    names the card the surfaces draw (``schedule`` for a scheduled job; default the command card).
+    ``once_only`` skips the session-cache short-circuit and offers neither session nor always.
     """
     # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
@@ -1755,7 +1678,7 @@ def _run_approval_gate(
     return _human_decision(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
-        approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, kind=kind,
+        approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         effect=effect, once_only=once_only,
     )
 
@@ -1958,36 +1881,8 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         # hardline scan finished still reaches a human.
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
-        runs_on=env_type, boundary=lambda: _boundary_for(env_type, has_host_access),
+        runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
     )
-
-
-def _boundary_for(env_type: str, has_host_access: bool) -> dict:
-    """The card's boundary facts; the terminal config is read only where it holds them (containers),
-    and a user-device route is checked live (the dispatch's own check can be minutes old by now)."""
-    if env_type == "device":
-        return boundary_facts(env_type, live=_device_availability())
-    config = None
-    if env_type == "docker":
-        # health: allow PLC0415 -- tools.terminal_tool imports approval.gate at module scope
-        from tools.terminal_tool import _get_env_config
-        try:
-            config = _get_env_config()
-        except (ValueError, OSError):  # a bad config makes the listed facts unknown, never blocks the card
-            logger.debug("approval: terminal config unreadable for boundary facts", exc_info=True)
-    return boundary_facts(env_type, config, has_host_access=has_host_access)
-
-
-def _device_availability() -> str:
-    """``verified`` while the route of the ``device="user"`` call being guarded is connected and on,
-    ``unavailable`` once it dropped or was withdrawn, ``unknown`` outside such a call."""
-    # health: allow PLC0415 -- tools.user_device pulls in the tool registry; read only for a device card
-    from tools.user_device.routes import current_call
-    held = current_call.get()
-    route = held.route if held is not None else None
-    if route is None:
-        return "unknown"
-    return "verified" if not route.withdrawn and route.connected() else "unavailable"
 
 
 _EXECUTE_CODE_DESCRIPTION = (
@@ -2097,7 +1992,7 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
         pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
-        runs_on=env_type, boundary=lambda: _boundary_for(env_type, has_host_access),
+        runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
     )
 
 

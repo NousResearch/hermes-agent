@@ -837,7 +837,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
           </span>
         )}
       </div>
-      {kind === 'command' && <ApprovalRunsOn boundary={request.boundary} runsOn={request.runsOn} />}
+      <ApprovalRunsOn boundary={request.boundary} runsOn={request.runsOn} />
       {view.body.length > 0 &&
         (view.code ? (
           <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)">

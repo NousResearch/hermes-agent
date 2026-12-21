@@ -315,16 +315,20 @@ function approvalBoundary(raw: unknown): ApprovalBoundary | undefined {
 /** The kind, target, risk and effect an approval payload carries, and for a command the machine
  *  it runs on (live request params, `approval.pending` entries, resume snapshots). Missing or
  *  unknown kinds read as a command, so an older or newer backend never gets a blank card. */
+/** A command card's machine (`runs_on`, a backend's name, never free text: anything else is dropped
+ *  rather than drawn on the card) and the boundary facts for it. */
+function commandFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
+  const runsOn = typeof raw?.runs_on === 'string' && BACKEND_NAME.test(raw.runs_on) ? raw.runs_on : undefined
+  const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
+
+  return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}) }
+}
+
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
   const effect = approvalEffect(raw?.effect)
 
   if (!raw || (raw.kind !== 'access' && raw.kind !== 'network' && !SCHEDULE_KINDS.has(raw.kind))) {
-    // A backend's name, never free text: anything else is dropped rather than drawn on the card.
-    const runsOn = typeof raw?.runs_on === 'string' && BACKEND_NAME.test(raw.runs_on) ? raw.runs_on : undefined
-
-    const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
-
-    return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}), ...(effect ? { effect } : {}) }
+    return { ...commandFields(raw), ...(effect ? { effect } : {}) }
   }
 
   const risk = wireText(raw.risk)

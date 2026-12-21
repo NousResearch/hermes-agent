@@ -10,6 +10,7 @@ import pytest
 
 from approval import context as approval_context
 from approval import gate as mod
+from approval import schedule_card
 from tests.waiting import wait_until
 
 SESSION_KEY = "schedule-never-coalesces"
@@ -38,7 +39,7 @@ def test_two_job_cards_with_one_name_are_two_prompts_and_each_keeps_its_own_sele
     results = {}
 
     def ask(tag, description):
-        results[tag] = mod.ask_schedule_card(display_target='<cronjob_manage> (schedule "Pack")',
+        results[tag] = schedule_card.ask_schedule_card(display_target='<cronjob_manage> (schedule "Pack")',
                                              description=description, pattern_key="cron_create",
                                              kind="schedule", once_only=False, jobs=jobs)
 

@@ -335,7 +335,8 @@ def _cron_guidance(agent: Any) -> Optional[str]:
     toolset selection and the tool's own check, never the built definitions: building them runs dynamic
     schema hooks that load plugins, which a safe-mode worker must never read."""
     from agent.oneshot_footprint import agent_is_oneshot
-    from approval.gate import is_approved, schedule_card_skip_reason
+    from approval.gate import is_approved
+    from approval.schedule_card import schedule_card_skip_reason
     from tools.cronjob_consent import CREATE_KEY, proactive_enabled
     # A side agent (a /background task) runs outside the turn wiring that binds an approval notifier.
     if agent_is_oneshot(agent) or getattr(agent, "side_agent", False) or not proactive_enabled() \
@@ -345,9 +346,9 @@ def _cron_guidance(agent: Any) -> Optional[str]:
     if "cronjob_manage" not in names:
         if "tool_call" not in names:
             return None
-        import model_tools
         from tools import registry as _registry
-        selected = model_tools._select_tool_names(
+        from tools.toolsets import _select_tool_names
+        selected = _select_tool_names(
             getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None), True)
         entry = _registry.registry.get_entry("cronjob_manage") if "cronjob_manage" in selected else None
         if entry is None or (entry.check_fn is not None and not _registry._check_fn_cached(entry.check_fn)):

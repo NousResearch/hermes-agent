@@ -473,7 +473,12 @@ class WebhookCreate(BaseModel):
     deliver_chat_id: Optional[str] = None
     secret: Optional[str] = None  # omit to auto-generate
     # Omitted: new routes are pinned to generic, an edit keeps the stored pin.
-    signature: Optional[Literal["generic", "github", "gitlab", "linear"]] = None
+    signature: Optional[Literal["generic", "github", "gitlab", "linear", "hmac-sha256"]] = None
+    signature_header: Optional[str] = None
+    signature_encoding: Optional[Literal["hex", "base64"]] = None
+    signature_prefix: Optional[str] = None
+    event_type_header: Optional[str] = None
+    event_type_path: Optional[str] = None
 
 class WebhookEnabledToggle(BaseModel):
     enabled: bool

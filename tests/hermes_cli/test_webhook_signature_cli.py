@@ -50,7 +50,7 @@ def _adapter_accepts(route: dict, req) -> bool:
     request = MagicMock()
     request.headers = CIMultiDict(req.header_items())  # aiohttp headers are case-insensitive
     request.match_info = {"route_name": "hook"}
-    return adapter._validate_signature(request, req.data, route["secret"], route.get("signature"))
+    return adapter._validate_signature(request, req.data, route["secret"], route.get("signature"), route_config=route)
 
 
 def test_subscribe_pins_new_route_to_generic_and_test_signs_v2(monkeypatch):
@@ -133,3 +133,24 @@ async def test_webhook_test_default_body_is_distinct_across_runs_and_route_edits
     assert [r1.status, r2.status, r3.status] == [202, 202, 202]
     assert json.loads(req1.data)["message"] == "Hello from hermes webhook test"
     assert json.loads(req1.data)["id"] != json.loads(req2.data)["id"]
+
+
+@pytest.mark.parametrize("extra_args", [
+    {"signature_header": "Plain-Request-Signature"},
+    {"signature_header": "X-Shopify-Hmac-Sha256", "signature_encoding": "base64", "event_type_header": "X-Shopify-Topic"},
+    {"signature_header": "X-Notion-Signature", "signature_prefix": "sha256=", "event_type_path": "event.type"},
+])
+def test_custom_hmac_subscribe_update_and_test_signing(monkeypatch, extra_args):
+    assert webhook_command(_args(signature="hmac-sha256", **extra_args)) is None
+    assert webhook_command(_args(description="updated")) is None  # update keeps custom HMAC pin
+    route = _load_subscriptions()["hook"]
+    assert route["signature"] == "hmac-sha256"
+    assert route["signature_header"] == extra_args["signature_header"]
+    req = _send_test(monkeypatch, "hook")
+    assert _adapter_accepts(route, req)
+
+
+def test_custom_hmac_rejects_missing_or_v1_header():
+    assert webhook_command(_args(signature="hmac-sha256")) == 1
+    assert webhook_command(_args(signature="hmac-sha256", signature_header="X-Webhook-Signature")) == 1
+    assert "hook" not in _load_subscriptions()

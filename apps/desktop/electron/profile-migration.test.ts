@@ -132,7 +132,7 @@ function makeFs(files: Record<string, FileFixture>) {
     return entries
   }
 
-  return { existsSync, readFileSync, statSync, readdirSync }
+  return { existsSync, readFileSync, readFile: readFileSync, stat: statSync, readdir: readdirSync }
 }
 
 function baseDeps(overrides: Record<string, unknown> = {}) {
@@ -144,8 +144,9 @@ function baseDeps(overrides: Record<string, unknown> = {}) {
     profilesRoot: '/home/u/.hermes/profiles',
     existsSync: fs.existsSync,
     readFileSync: fs.readFileSync,
-    statSync: fs.statSync,
-    readdirSync: fs.readdirSync,
+    readFile: fs.readFile,
+    stat: fs.stat,
+    readdir: fs.readdir,
     isHermesProcess: () => true,
     now: () => NOW,
     writeJson: () => {},
@@ -158,9 +159,9 @@ function baseDeps(overrides: Record<string, unknown> = {}) {
 // readLegacyActiveProfile
 // ---------------------------------------------------------------------------
 
-test('readLegacyActiveProfile returns null when file missing', () => {
+test('readLegacyActiveProfile returns null when file missing', async () => {
   assert.equal(
-    readLegacyActiveProfile(
+    await readLegacyActiveProfile(
       '/missing',
       () => {
         throw new Error('ENOENT')
@@ -171,44 +172,38 @@ test('readLegacyActiveProfile returns null when file missing', () => {
   )
 })
 
-test('readLegacyActiveProfile returns trimmed name on success', () => {
+test('readLegacyActiveProfile returns trimmed name on success', async () => {
   assert.equal(
-    readLegacyActiveProfile('/p', () => '  coder  \n' as unknown as string, isValidProfileName),
+    await readLegacyActiveProfile('/p', () => '  coder  \n' as unknown as string, isValidProfileName),
     'coder'
   )
 })
 
-test('readLegacyActiveProfile returns undefined when present but invalid (special chars)', () => {
+test('readLegacyActiveProfile returns undefined when present but invalid (special chars)', async () => {
   assert.equal(
-    readLegacyActiveProfile('/p', () => 'BAD NAME!' as unknown as string, isValidProfileName),
+    await readLegacyActiveProfile('/p', () => 'BAD NAME!' as unknown as string, isValidProfileName),
     undefined
   )
 })
 
-test('readLegacyActiveProfile rejects default as a legacy CLI choice', () => {
+test('readLegacyActiveProfile rejects default as a legacy CLI choice', async () => {
   // "default" matches PROFILE_NAME_RE but is implicit; the explicit guard
   // suppresses it so the heuristic rung still fires.
-  assert.equal(
-    readLegacyActiveProfile('/p', () => 'default' as unknown as string, isValidProfileName),
-    undefined
-  )
+  assert.equal(await readLegacyActiveProfile('/p', () => 'default' as unknown as string, isValidProfileName), undefined)
 })
 
-test('readLegacyActiveProfile returns null for empty/whitespace content', () => {
-  assert.equal(
-    readLegacyActiveProfile('/p', () => '   \n' as unknown as string, isValidProfileName),
-    null
-  )
+test('readLegacyActiveProfile returns null for empty/whitespace content', async () => {
+  assert.equal(await readLegacyActiveProfile('/p', () => '   \n' as unknown as string, isValidProfileName), null)
 })
 
 // ---------------------------------------------------------------------------
 // findRunningGatewayProfiles
 // ---------------------------------------------------------------------------
 
-test('findRunningGatewayProfiles returns [] when no pid files exist', () => {
+test('findRunningGatewayProfiles returns [] when no pid files exist', async () => {
   const fs = makeFs({ '/home/u/.hermes/profiles/coder': { dir: true } })
   assert.deepEqual(
-    findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder'], {
+    await findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder'], {
       ...fs,
       isHermesProcess: () => true
     }),
@@ -216,7 +211,7 @@ test('findRunningGatewayProfiles returns [] when no pid files exist', () => {
   )
 })
 
-test('findRunningGatewayProfiles drops stale (non-hermes) recycled PIDs', () => {
+test('findRunningGatewayProfiles drops stale (non-hermes) recycled PIDs', async () => {
   // Two profiles have pid files, but only coder's pid is a live hermes process.
   // The recycled PID at 5678 belongs to an unrelated process (e.g. Chrome).
   const fs = makeFs({
@@ -229,16 +224,16 @@ test('findRunningGatewayProfiles drops stale (non-hermes) recycled PIDs', () => 
     isHermesProcess: (pid: number) => pid === 1234
   }
 
-  assert.deepEqual(findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder', 'writer'], deps), ['coder'])
+  assert.deepEqual(await findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder', 'writer'], deps), ['coder'])
 })
 
-test('findRunningGatewayProfiles tolerates malformed pid files', () => {
+test('findRunningGatewayProfiles tolerates malformed pid files', async () => {
   const fs = makeFs({
     '/home/u/.hermes/profiles/coder/gateway.pid': { content: '{not json' }
   })
 
   assert.deepEqual(
-    findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder'], {
+    await findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder'], {
       ...fs,
       isHermesProcess: () => true
     }),
@@ -246,7 +241,7 @@ test('findRunningGatewayProfiles tolerates malformed pid files', () => {
   )
 })
 
-test('findRunningGatewayProfiles drops non-integer and non-positive PIDs', () => {
+test('findRunningGatewayProfiles drops non-integer and non-positive PIDs', async () => {
   const fs = makeFs({
     '/home/u/.hermes/profiles/coder/gateway.pid': { content: '{"pid":-1}' },
     '/home/u/.hermes/profiles/writer/gateway.pid': { content: '{"pid":1.5}' },
@@ -254,7 +249,7 @@ test('findRunningGatewayProfiles drops non-integer and non-positive PIDs', () =>
   })
 
   assert.deepEqual(
-    findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder', 'writer', 'extra'], {
+    await findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder', 'writer', 'extra'], {
       ...fs,
       isHermesProcess: () => true
     }),
@@ -262,14 +257,14 @@ test('findRunningGatewayProfiles drops non-integer and non-positive PIDs', () =>
   )
 })
 
-test('findRunningGatewayProfiles preserves order of allProfiles', () => {
+test('findRunningGatewayProfiles preserves order of allProfiles', async () => {
   const fs = makeFs({
     '/home/u/.hermes/profiles/coder/gateway.pid': { content: '{"pid":1}' },
     '/home/u/.hermes/profiles/writer/gateway.pid': { content: '{"pid":2}' }
   })
 
   const deps = { ...fs, isHermesProcess: () => true }
-  assert.deepEqual(findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder', 'writer'], deps), [
+  assert.deepEqual(await findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder', 'writer'], deps), [
     'coder',
     'writer'
   ])
@@ -279,36 +274,36 @@ test('findRunningGatewayProfiles preserves order of allProfiles', () => {
 // scoreStateDb
 // ---------------------------------------------------------------------------
 
-test('scoreStateDb returns null on missing file', () => {
+test('scoreStateDb returns null on missing file', async () => {
   assert.equal(
-    scoreStateDb('/missing', NOW, () => {
+    await scoreStateDb('/missing', NOW, () => {
       throw new Error('ENOENT')
     }),
     null
   )
 })
 
-test('scoreStateDb floors recency weight at 0.1 for ancient files', () => {
-  const ancient = scoreStateDb('/p', NOW, () => ({ size: 10 * 1024 * 1024, mtimeMs: 0 }))
-  const fresh = scoreStateDb('/p', NOW, () => ({ size: 10 * 1024 * 1024, mtimeMs: NOW - 86_400_000 }))
+test('scoreStateDb floors recency weight at 0.1 for ancient files', async () => {
+  const ancient = await scoreStateDb('/p', NOW, () => ({ size: 10 * 1024 * 1024, mtimeMs: 0 }))
+  const fresh = await scoreStateDb('/p', NOW, () => ({ size: 10 * 1024 * 1024, mtimeMs: NOW - 86_400_000 }))
   // Ancient still scores > 0 because recency is floored at 0.1.
   assert.ok(ancient !== null && ancient > 0)
   assert.ok(fresh !== null && fresh > ancient!)
 })
 
-test('scoreStateDb prefers larger DB at similar recency', () => {
+test('scoreStateDb prefers larger DB at similar recency', async () => {
   // 409 MB primary workspace vs 28 MB secondary — primary wins even with a
   // slightly newer mtime on the secondary.
-  const big = scoreStateDb('/big', NOW, () => ({ size: 409 * 1024 * 1024, mtimeMs: NOW - 86_400_000 }))
-  const small = scoreStateDb('/small', NOW, () => ({ size: 28 * 1024 * 1024, mtimeMs: NOW - 60_000 }))
+  const big = await scoreStateDb('/big', NOW, () => ({ size: 409 * 1024 * 1024, mtimeMs: NOW - 86_400_000 }))
+  const small = await scoreStateDb('/small', NOW, () => ({ size: 28 * 1024 * 1024, mtimeMs: NOW - 60_000 }))
   assert.ok(big !== null && small !== null && big > small)
 })
 
-test('scoreStateDb floors size weight at log10(MIN_SIZE) for tiny files', () => {
+test('scoreStateDb floors size weight at log10(MIN_SIZE) for tiny files', async () => {
   // 100 bytes and PROFILE_SCORE_MIN_SIZE_BYTES score the same on the size axis
   // (recency is the same here, so the score is identical).
-  const tiny = scoreStateDb('/tiny', NOW, () => ({ size: 100, mtimeMs: NOW - 86_400_000 }))
-  const min = scoreStateDb('/min', NOW, () => ({ size: PROFILE_SCORE_MIN_SIZE_BYTES, mtimeMs: NOW - 86_400_000 }))
+  const tiny = await scoreStateDb('/tiny', NOW, () => ({ size: 100, mtimeMs: NOW - 86_400_000 }))
+  const min = await scoreStateDb('/min', NOW, () => ({ size: PROFILE_SCORE_MIN_SIZE_BYTES, mtimeMs: NOW - 86_400_000 }))
   assert.equal(tiny, min)
 })
 
@@ -316,86 +311,85 @@ test('scoreStateDb floors size weight at log10(MIN_SIZE) for tiny files', () => 
 // listProfileDirs
 // ---------------------------------------------------------------------------
 
-test('listProfileDirs returns [] for missing profiles root', () => {
+test('listProfileDirs returns [] for missing profiles root', async () => {
   const fs = makeFs({})
-  assert.deepEqual(listProfileDirs(baseDeps({ ...fs })), [])
+  assert.deepEqual(await listProfileDirs(baseDeps({ ...fs })), [])
 })
 
-test('listProfileDirs includes default and any name passing the regex', () => {
+test('listProfileDirs includes default and any name passing the regex', async () => {
   const fs = makeFs({
     '/home/u/.hermes/profiles/default': { dir: true },
     '/home/u/.hermes/profiles/coder': { dir: true },
     '/home/u/.hermes/profiles/writer': { dir: true }
   })
 
-  assert.deepEqual(listProfileDirs(baseDeps({ ...fs })), ['default', 'coder', 'writer'])
+  assert.deepEqual(await listProfileDirs(baseDeps({ ...fs })), ['default', 'coder', 'writer'])
 })
 
-test('listProfileDirs skips files (not directories) and invalid names', () => {
+test('listProfileDirs skips files (not directories) and invalid names', async () => {
   const fs = makeFs({
     '/home/u/.hermes/profiles/default': { dir: true },
     '/home/u/.hermes/profiles/some-file.txt': { dir: false },
     '/home/u/.hermes/profiles/UPPERCASE': { dir: true } // regex rejects
   })
 
-  assert.deepEqual(listProfileDirs(baseDeps({ ...fs })), ['default'])
+  assert.deepEqual(await listProfileDirs(baseDeps({ ...fs })), ['default'])
 })
 
 // ---------------------------------------------------------------------------
 // decideMigration
 // ---------------------------------------------------------------------------
 
-test('decideMigration prefers legacy over everything else', () => {
+test('decideMigration prefers legacy over everything else', async () => {
   const deps = baseDeps()
-  const d = decideMigration('coder', ['writer'], ['coder', 'writer'], deps, () => null)
+  const d = await decideMigration('coder', ['writer'], ['coder', 'writer'], deps, () => null)
   assert.equal(d?._migrated, undefined)
   assert.deepEqual(d, { profile: 'coder' })
 })
 
-test('decideMigration prefers a single running gateway profile', () => {
+test('decideMigration prefers a single running gateway profile', async () => {
   const deps = baseDeps()
-  const d = decideMigration(null, ['coder'], ['coder', 'writer'], deps, () => null)
+  const d = await decideMigration(null, ['coder'], ['coder', 'writer'], deps, () => null)
   assert.equal(d?._migrated, undefined)
   assert.deepEqual(d, { profile: 'coder' })
 })
 
-test('decideMigration falls through to scoring when multiple gateways run', () => {
+test('decideMigration falls through to scoring when multiple gateways run', async () => {
   // When running.length > 1 the heuristic must score the running set, not all
   // profiles, so a stopped profile can't win against two live ones.
   const deps = baseDeps()
 
-  const d = decideMigration(null, ['coder', 'writer'], ['coder', 'writer'], deps, p =>
+  const d = await decideMigration(null, ['coder', 'writer'], ['coder', 'writer'], deps, p =>
     p.endsWith('/writer/state.db') ? 50 : 10
   )
 
   assert.deepEqual(d, { profile: 'writer', _migrated: true })
 })
 
-test('decideMigration returns null when no candidate scores and legacy is invalid', () => {
+test('decideMigration returns null when no candidate scores and legacy is invalid', async () => {
   const deps = baseDeps()
-  assert.equal(
-    decideMigration(undefined, [], ['coder', 'writer'], deps, () => null),
-    null
-  )
+  assert.equal(await decideMigration(undefined, [], ['coder', 'writer'], deps, () => null), null)
 })
 
-test('decideMigration suppresses write when best is default (single-profile fallback)', () => {
+test('decideMigration suppresses write when best is default (single-profile fallback)', async () => {
   // The whole point of the migration is to migrate AWAY from default when a
   // better candidate exists. If 'default' wins the score, the install is
   // default-primary and we leave it alone. Default's DB is $HERMES_HOME/state.db,
   // not profiles/default/state.db.
   const deps = baseDeps()
 
-  const d = decideMigration(null, [], ['default', 'coder'], deps, p => (p.endsWith('/.hermes/state.db') ? 99 : 50))
+  const d = await decideMigration(null, [], ['default', 'coder'], deps, p =>
+    p.endsWith('/.hermes/state.db') ? 99 : 50
+  )
 
   assert.equal(d, null)
 })
 
-test('decideMigration still flags _migrated when legacy is invalid (undefined) but a heuristic wins', () => {
+test('decideMigration still flags _migrated when legacy is invalid (undefined) but a heuristic wins', async () => {
   // legacy === undefined means "file was present but malformed" — fall through to
   // the heuristic and mark as migrated.
   const deps = baseDeps()
-  const d = decideMigration(undefined, [], ['coder'], deps, () => 10)
+  const d = await decideMigration(undefined, [], ['coder'], deps, () => 10)
   assert.deepEqual(d, { profile: 'coder', _migrated: true })
 })
 
@@ -403,7 +397,7 @@ test('decideMigration still flags _migrated when legacy is invalid (undefined) b
 // migrateActiveProfileIfMissing (orchestrator)
 // ---------------------------------------------------------------------------
 
-test('migrateActiveProfileIfMissing is a no-op when a user-selected preference file exists', () => {
+test('migrateActiveProfileIfMissing is a no-op when a user-selected preference file exists', async () => {
   // No `_migrated` flag = explicit user/CLI choice. Even a huge other profile
   // must not steal the pin.
   let written: unknown = null
@@ -422,11 +416,11 @@ test('migrateActiveProfileIfMissing is a no-op when a user-selected preference f
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
   assert.equal(written, null)
 })
 
-test('migrateActiveProfileIfMissing writes legacy choice with no _migrated flag', () => {
+test('migrateActiveProfileIfMissing writes legacy choice with no _migrated flag', async () => {
   let written: unknown = null
 
   const fs = makeFs({
@@ -442,11 +436,11 @@ test('migrateActiveProfileIfMissing writes legacy choice with no _migrated flag'
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), true)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), true)
   assert.deepEqual(written, { profile: 'coder' })
 })
 
-test('migrateActiveProfileIfMissing writes heuristic choice with _migrated=true', () => {
+test('migrateActiveProfileIfMissing writes heuristic choice with _migrated=true', async () => {
   let written: unknown = null
 
   const fs = makeFs({
@@ -461,11 +455,11 @@ test('migrateActiveProfileIfMissing writes heuristic choice with _migrated=true'
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), true)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), true)
   assert.deepEqual(written, { profile: 'writer', _migrated: true })
 })
 
-test('migrateActiveProfileIfMissing is a no-op for single-profile (default-only) installs', () => {
+test('migrateActiveProfileIfMissing is a no-op for single-profile (default-only) installs', async () => {
   // No heuristic candidate can beat 'default', so the orchestrator must NOT
   // write a file — preserves legacy launch behavior for the 99% case.
   // Production default DB is ~/.hermes/state.db, not profiles/default/state.db.
@@ -482,11 +476,11 @@ test('migrateActiveProfileIfMissing is a no-op for single-profile (default-only)
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
   assert.equal(written, null)
 })
 
-test('migrateActiveProfileIfMissing is a no-op when no profiles directory exists', () => {
+test('migrateActiveProfileIfMissing is a no-op when no profiles directory exists', async () => {
   let written: unknown = null
   const fs = makeFs({})
 
@@ -497,11 +491,11 @@ test('migrateActiveProfileIfMissing is a no-op when no profiles directory exists
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
   assert.equal(written, null)
 })
 
-test('migrateActiveProfileIfMissing prefers a single running gateway over heuristics', () => {
+test('migrateActiveProfileIfMissing prefers a single running gateway over heuristics', async () => {
   // running=['coder'] regardless of what the heuristic would score — gateway
   // ownership is the strongest signal we have for the active profile.
   let written: unknown = null
@@ -519,7 +513,7 @@ test('migrateActiveProfileIfMissing prefers a single running gateway over heuris
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), true)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), true)
   assert.deepEqual(written, { profile: 'coder' })
 })
 
@@ -552,14 +546,14 @@ test('withDefaultCandidate always leads with default and dedupes', () => {
   assert.deepEqual(withDefaultCandidate(['default', 'conduit']), ['default', 'conduit'])
 })
 
-test('findRunningGatewayProfiles sees default gateway.pid at hermesHome', () => {
+test('findRunningGatewayProfiles sees default gateway.pid at hermesHome', async () => {
   const fs = makeFs({
     '/home/u/.hermes/gateway.pid': { content: '{"pid":99}' },
     '/home/u/.hermes/profiles/coder/gateway.pid': { content: '{"pid":11}' }
   })
 
   assert.deepEqual(
-    findRunningGatewayProfiles('/home/u/.hermes/profiles', ['default', 'coder'], {
+    await findRunningGatewayProfiles('/home/u/.hermes/profiles', ['default', 'coder'], {
       ...fs,
       hermesHome: '/home/u/.hermes',
       isHermesProcess: pid => pid === 99
@@ -568,7 +562,7 @@ test('findRunningGatewayProfiles sees default gateway.pid at hermesHome', () => 
   )
 })
 
-test('migrateActiveProfileIfMissing does not pin a tiny named profile over a large default DB', () => {
+test('migrateActiveProfileIfMissing does not pin a tiny named profile over a large default DB', async () => {
   // Regression for #100576: first-boot after update listed only
   // ~/.hermes/profiles/<name>, never scored ~/.hermes/state.db, and wrote
   // { profile: named, _migrated: true }.
@@ -587,11 +581,11 @@ test('migrateActiveProfileIfMissing does not pin a tiny named profile over a lar
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
   assert.equal(written, null)
 })
 
-test('migrateActiveProfileIfMissing still pins a named profile that actually beats default', () => {
+test('migrateActiveProfileIfMissing still pins a named profile that actually beats default', async () => {
   let written: unknown = null
 
   const fs = makeFs({
@@ -607,11 +601,11 @@ test('migrateActiveProfileIfMissing still pins a named profile that actually bea
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), true)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), true)
   assert.deepEqual(written, { profile: 'work', _migrated: true })
 })
 
-test('migrateActiveProfileIfMissing does not pin default when only default gateway is running', () => {
+test('migrateActiveProfileIfMissing does not pin default when only default gateway is running', async () => {
   let written: unknown = null
 
   const fs = makeFs({
@@ -627,7 +621,7 @@ test('migrateActiveProfileIfMissing does not pin default when only default gatew
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
   assert.equal(written, null)
 })
 
@@ -642,7 +636,7 @@ test('readExistingPreference treats _migrated as heuristic-owned', () => {
   })
 })
 
-test('migrateActiveProfileIfMissing repairs a pre-existing heuristic pin when default now wins', () => {
+test('migrateActiveProfileIfMissing repairs a pre-existing heuristic pin when default now wins', async () => {
   // Sol P1 / #100576: file already exists with _migrated:true so first-boot
   // skip left affected installs stuck. Re-score and clear.
   let written: unknown = null
@@ -661,11 +655,11 @@ test('migrateActiveProfileIfMissing repairs a pre-existing heuristic pin when de
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), true)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), true)
   assert.deepEqual(written, { profile: null })
 })
 
-test('migrateActiveProfileIfMissing leaves a still-correct heuristic pin alone', () => {
+test('migrateActiveProfileIfMissing leaves a still-correct heuristic pin alone', async () => {
   let written: unknown = null
 
   const fs = makeFs({
@@ -682,6 +676,24 @@ test('migrateActiveProfileIfMissing leaves a still-correct heuristic pin alone',
     }
   })
 
-  assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
+  assert.equal(await migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
   assert.equal(written, null)
+})
+
+test('an explicit preference saved during gateway discovery wins over migration', async () => {
+  const config = '/cfg/active-profile.json'
+  const files = makeFs({ '/home/u/.hermes/profiles/coder/gateway.pid': { content: '{"pid":1234}' } })
+  const writes: unknown[] = []
+  const deps = baseDeps({
+    ...files,
+    isHermesProcess: async () => {
+      await Promise.resolve()
+      Object.assign(deps, makeFs({ [config]: { content: '{"profile":"writer"}' } }))
+      return true
+    },
+    writeJson: (_path: string, payload: unknown) => writes.push(payload)
+  })
+
+  assert.equal(await migrateActiveProfileIfMissing(config, deps), false)
+  assert.deepEqual(writes, [])
 })

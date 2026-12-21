@@ -8149,22 +8149,22 @@ function writeActiveDesktopProfile(name: string | null): string | null {
 //
 // Decision logic lives in profile-migration.ts (pure + unit-tested). This wrapper
 // just wires Electron/Node fs into a MigrationDeps bag and delegates.
-let activeProfileMigrationAttempted = false
+let activeProfileMigration: Promise<boolean> | undefined
 
 function migrateActiveProfileIfMissing() {
-  if (activeProfileMigrationAttempted) {
-    return
+  if (activeProfileMigration) {
+    return activeProfileMigration
   }
 
-  activeProfileMigrationAttempted = true
-  migrateActiveProfileIfMissingPure(DESKTOP_PROFILE_CONFIG_PATH, {
+  activeProfileMigration = migrateActiveProfileIfMissingPure(DESKTOP_PROFILE_CONFIG_PATH, {
     legacyActivePath: path.join(HERMES_HOME, 'active_profile'),
     hermesHome: HERMES_HOME,
     profilesRoot: path.join(HERMES_HOME, 'profiles'),
     existsSync: p => fs.existsSync(p),
     readFileSync: (p, enc) => fs.readFileSync(p, enc),
-    statSync: p => fs.statSync(p),
-    readdirSync: (p, opts) => fs.readdirSync(p, opts as { withFileTypes: true }),
+    readFile: (p, enc) => fs.promises.readFile(p, enc),
+    stat: p => fs.promises.stat(p),
+    readdir: p => fs.promises.readdir(p, { withFileTypes: true }),
     isHermesProcess,
     now: () => Date.now(),
     writeJson: (target, decision) => {
@@ -8176,6 +8176,14 @@ function migrateActiveProfileIfMissing() {
     },
     isValidProfileName: p => PROFILE_NAME_RE.test(p)
   })
+  // Preserve the one-attempt policy even if the atomic write fails. A failed
+  // first start must not permanently poison every later connection attempt.
+  const attempt = activeProfileMigration
+  void attempt.catch(() => {
+    activeProfileMigration = Promise.resolve(false)
+  })
+
+  return attempt
 }
 
 // Sanitize a connection config into the renderer-facing shape. With no
@@ -10962,20 +10970,16 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
     throw error
   }
 
+  // Seed the launch preference before any profile-dependent routing decision.
+  // Concurrent callers share discovery, then recheck shutdown and the connection
+  // together so only one of them starts a backend.
+  await migrateActiveProfileIfMissing()
+  localBackendLifecycle.assertCanStart()
   const existingConnectionPromise = backendConnectionState.getPromise()
 
   if (existingConnectionPromise) {
     return existingConnectionPromise
   }
-
-  // Seed active-profile.json from legacy signals BEFORE the first
-  // profile-dependent read (`primaryBackendIsRemote()` on the next line, then
-  // `primaryProfileKey()` inside the connection IIFE below). Without this,
-  // remote-mode users whose preference file is missing (first boot after
-  // update) resolve primaryProfileKey() to 'default' inside the IIFE, then
-  // the remote branch returns and never runs the migration. Runs once;
-  // no-op when the preference file already exists.
-  migrateActiveProfileIfMissing()
 
   const connectionAttempt = backendConnectionState.startAttempt()
 

@@ -1697,12 +1697,13 @@ def _isolate_computer_use_approval_state(monkeypatch):
     Both symptoms are order-dependent. Teardown-only, so tests that install
     their own callback keep it for their own duration.
     """
-    # Every real module object the test had, not whatever sys.modules holds at teardown (a stub, maybe).
-    # One never imported still holds its import-time default: no callback.
+    # Every real module object the test had, plus the one the package points at now (a test may
+    # re-import it). Never imports: one never imported still holds its default, no callback.
     seen: list = []
     when_imported(monkeypatch, "tools.computer_use.tool", seen.append)
     yield
-    for _cu_tool in seen:
+    current = getattr(sys.modules.get("tools.computer_use"), "tool", None)
+    for _cu_tool in {id(mod): mod for mod in (*seen, current) if mod is not None}.values():
         try:
             _cu_tool.set_approval_callback(None)
         except Exception:

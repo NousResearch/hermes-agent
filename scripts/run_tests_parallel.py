@@ -35,7 +35,10 @@ Usage:
 
 Environment:
     HERMES_TEST_WORKERS  Override worker count (default: every CPU under CI,
-                         at most 8 elsewhere)
+                         elsewhere the machine-wide worker-slot pool that
+                         every local run, vitest too, shares: see
+                         _WORKER_SLOTS; an explicit count caps this run's
+                         share and is still bounded by the pool locally)
     HERMES_TEST_PATHS    Override discovery roots (colon-sep; on Windows
                          ';' also works and drive letters are handled;
                          default: 'tests')
@@ -46,6 +49,7 @@ Exit code: 0 if every file's pytest exited 0; 1 otherwise.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import json
 import math
@@ -116,9 +120,58 @@ def _runner_scratch_root() -> str:
 
 
 def _default_workers() -> int:
-    """Every CPU on a CI runner; at most 8 locally, where several checkouts share one machine."""
+    """Every CPU on a CI runner; locally the whole worker-slot pool, which every run on the
+    machine shares; at most 8 locally without the pool (Windows, or it cannot be opened)."""
+    if _WORKER_SLOTS is not None:
+        return _WORKER_SLOTS[1]
     cpus = os.cpu_count() or 4
     return cpus if os.environ.get("CI") else min(cpus, 8)
+
+
+# The machine-wide worker-slot pool (scripts/worker_slots.py) that vitest runs draw from too:
+# (pool dir, size) when this run takes a slot for every pytest process it starts, else None.
+# A local run alone gets the whole pool; concurrent runs (every checkout, vitest included) split
+# it, file by file, so together they never run more test processes than the pool has slots.
+# -j / HERMES_TEST_WORKERS still cap this run's own share. No pool on CI (one run owns the
+# runner), on Windows (no flock), or for a runner started inside a test (its file holds a slot).
+_WORKER_SLOTS: Optional[tuple[Path, int]] = None
+_slot_wait_noted = threading.Event()
+
+
+def _open_worker_slots() -> Optional[tuple[Path, int]]:
+    if os.environ.get("CI") or os.environ.get("HERMES_TEST_ISOLATION"):
+        return None
+    try:
+        from scripts import worker_slots
+        return worker_slots.open_pool(worker_slots.default_pool_dir()), worker_slots.pool_size()
+    except ImportError:  # Windows: no fcntl
+        return None
+    except OSError as exc:
+        print(f"note: worker-slot pool unavailable ({exc}); running without it", file=sys.stderr)
+        return None
+
+
+@contextlib.contextmanager
+def _worker_slot(label: str):
+    """Hold one pool slot for the life of one pytest process. A killed runner's slots go back
+    with it: they are flock(2)s, released by the kernel when the process exits."""
+    if _WORKER_SLOTS is None:
+        yield
+        return
+    from scripts import worker_slots
+    pool_dir, size = _WORKER_SLOTS
+    started = time.monotonic()
+    fds = worker_slots.acquire(pool_dir, size, 1, f"pid {os.getpid()} ({label})", "", None, report=False)
+    waited = time.monotonic() - started
+    if waited >= worker_slots.REPORT_SECONDS and not _slot_wait_noted.is_set():
+        _slot_wait_noted.set()
+        print(f"note: waited {waited:.0f}s for a worker slot; other test runs hold the pool "
+              f"({pool_dir}):\n{worker_slots.describe_holders(pool_dir, size)}", flush=True)
+    try:
+        yield
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 # Default test discovery roots.
@@ -617,9 +670,10 @@ def _run_one_file(
     orphan onto PID 1. This outer timeout exists only to
     bound a pathologically slow or hung file as a whole.
     """
-    file, rc, output, summary, subproc_wall = _run_one_file_once(
-        file, pytest_args, repo_root, file_timeout
-    )
+    with _worker_slot(os.getcwd()):
+        file, rc, output, summary, subproc_wall = _run_one_file_once(
+            file, pytest_args, repo_root, file_timeout
+        )
     attempt = 0
     # A worker killed by signal (OOM, SIGKILL) or the file timeout is a runaway, not a flake:
     # relaunching it doubles the damage while the first tree is still being reaped.
@@ -628,9 +682,10 @@ def _run_one_file(
     while rc != 0 and attempt < retries:
         attempt += 1
         first_output = output
-        file, rc, output, summary, subproc_wall2 = _run_one_file_once(
-            file, pytest_args, repo_root, file_timeout
-        )
+        with _worker_slot(os.getcwd()):
+            file, rc, output, summary, subproc_wall2 = _run_one_file_once(
+                file, pytest_args, repo_root, file_timeout
+            )
         subproc_wall += subproc_wall2
         if rc == 0:
             output = (
@@ -1468,8 +1523,9 @@ def _prepare_process() -> None:
     run holds a lease on its own for its whole lifetime. A runner copied outside a
     checkout (its own tests) has no pm to lease with.
     """
-    global _TEST_ENV_LEASE
+    global _TEST_ENV_LEASE, _WORKER_SLOTS
     _make_stdio_glyph_safe()
+    _WORKER_SLOTS = _open_worker_slots()
     try:
         from pm.operations import hold_generation
         _TEST_ENV_LEASE = hold_generation(Path(sys.prefix))
@@ -1488,7 +1544,7 @@ def main() -> int:
     )
     parser.add_argument("-j", "--jobs", type=int,
                         default=int(os.environ.get("HERMES_TEST_WORKERS") or _default_workers()),
-                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, <=8 locally)")
+                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, the shared worker-slot pool locally)")
     parser.add_argument(
         "--paths",
         default=os.environ.get("HERMES_TEST_PATHS", ":".join(_DEFAULT_ROOTS)),

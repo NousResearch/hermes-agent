@@ -265,31 +265,33 @@ def _run_one_batch(
 
     rel_args = [_rel_posix(p, repo_root) for p in batch]
     cmd = [sys.executable, "-m", "pytest", *pytest_args, *rel_args]
-    t0 = time.monotonic()
     proc: subprocess.Popen[str] | None = None
     pgid: int | None = None
-    try:
-        proc, pgid = _start_pooled_subprocess(cmd, repo_root, env)
+    # One pool slot per pooled pytest process, as the per-file path takes (run_tests_parallel).
+    with runner_mod._worker_slot(os.getcwd()):
+        t0 = time.monotonic()
         try:
-            output, _ = proc.communicate(timeout=batch_timeout)
-            rc = proc.returncode
-        except subprocess.TimeoutExpired:
-            runner_mod._kill_tree(proc, pgid=pgid)
+            proc, pgid = _start_pooled_subprocess(cmd, repo_root, env)
             try:
-                output, _ = proc.communicate(timeout=10)
+                output, _ = proc.communicate(timeout=batch_timeout)
+                rc = proc.returncode
             except subprocess.TimeoutExpired:
-                output = "(pooled batch timeout exceeded; output unavailable)"
-            rc = 124
-            output = f"(pooled batch {batch_timeout:.0f}s exceeded; process tree SIGKILL'd)\n{output}"
-        except BaseException:
-            runner_mod._kill_tree(proc, pgid=pgid)
-            raise
-        else:
-            runner_mod._kill_tree(proc, pgid=pgid)
-    finally:
-        report = _load_batch_report(report_file)
-        runner_mod._kill_detached_leftovers(temproot)
-        runner_mod._rmtree_force(temproot)
+                runner_mod._kill_tree(proc, pgid=pgid)
+                try:
+                    output, _ = proc.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    output = "(pooled batch timeout exceeded; output unavailable)"
+                rc = 124
+                output = f"(pooled batch {batch_timeout:.0f}s exceeded; process tree SIGKILL'd)\n{output}"
+            except BaseException:
+                runner_mod._kill_tree(proc, pgid=pgid)
+                raise
+            else:
+                runner_mod._kill_tree(proc, pgid=pgid)
+        finally:
+            report = _load_batch_report(report_file)
+            runner_mod._kill_detached_leftovers(temproot)
+            runner_mod._rmtree_force(temproot)
 
     wall = time.monotonic() - t0
     if rc == 5:

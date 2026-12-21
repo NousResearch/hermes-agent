@@ -7,6 +7,7 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import acp
 import pytest
 
 from acp_adapter.gateway_server import GatewayACPAgent
@@ -77,8 +78,7 @@ async def test_close_during_pending_prompt_submit_cancels_late_ack():
     fake = _SlowSubmitClient()
     agent._gateway = fake
     agent._client = AsyncMock(return_value=fake)
-    agent._prepare_submit = AsyncMock(return_value=("rk", "inp-1", ("hello", [])))
-    agent._run_slash = AsyncMock(return_value=(False, "hello"))
+    agent._prepare_submit = AsyncMock(return_value=("rk", "inp-1", ("hello", []), False))
 
     async def fake_cancel(sid: str, aid: str):
         cancelled.append((sid, aid))
@@ -351,7 +351,8 @@ async def test_inprocess_close_waits_for_command_op_before_memory_shutdown():
 async def test_close_clears_pending_cancel_so_reloaded_thread_accepts_next_prompt():
     agent, _ = _make_gateway_agent()
     agent._submitting["s1"] = 1
-    agent._pending_cancels.add("s1")
+    await agent.cancel("s1")
+    waiter = asyncio.create_task(agent._wait_for_cancel("s1"))
 
     # Yield once so close_session enters wait before submitting clears.
     async def _release():
@@ -361,8 +362,54 @@ async def test_close_clears_pending_cancel_so_reloaded_thread_accepts_next_promp
     releaser = asyncio.create_task(_release())
     await agent.close_session("s1")
     await releaser
+    await asyncio.wait_for(waiter, 2)
 
     assert "s1" not in agent._pending_cancels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_receipt", [False, True])
+async def test_close_does_not_carry_queued_cancel_text_into_reopened_session(late_receipt):
+    agent, _ = _make_gateway_agent()
+    submitted, cancel_sent, release_cancel = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    texts = []
+
+    async def complete(admission_id, outcome):
+        await agent._project({"session_id": "s1", "type": "message.complete", "admission_id": admission_id,
+                              "payload": {"outcome": outcome}})
+
+    async def rpc(method, **params):
+        if method == "prompt.submit":
+            texts.append(params["text"])
+            admission_id = "first" if len(texts) == 1 else "second"
+            if admission_id == "first":
+                submitted.set()
+            else:
+                await complete(admission_id, "completed")
+            return {"admission_id": admission_id, "status": "queued"}
+        if method == "prompt.cancel":
+            await complete(params["admission_id"], "cancelled")
+            cancel_sent.set()
+            await release_cancel.wait()
+            return {"status": "terminal", "outcome": "cancelled", "execution_generation": None}
+        assert method == "session.detach"
+        return {"ok": True}
+
+    agent._gateway.rpc = rpc
+    first = asyncio.create_task(agent.prompt([acp.text_block("before close")], "s1"))
+    await asyncio.wait_for(submitted.wait(), 2)
+    stop = asyncio.create_task(agent.cancel("s1"))
+    await asyncio.wait_for(cancel_sent.wait(), 2)
+    assert (await asyncio.wait_for(first, 2)).stop_reason == "cancelled"
+    if not late_receipt:
+        release_cancel.set()
+        await asyncio.wait_for(stop, 2)
+    await asyncio.wait_for(agent.close_session("s1"), 2)
+    await agent._adopt("s1", {"subscription_id": "sub-2", "info": {}}, allow_open=True)
+    release_cancel.set()
+    await asyncio.wait_for(stop, 2)
+    assert (await asyncio.wait_for(agent.prompt([acp.text_block("after reopen")], "s1"), 2)).stop_reason == "end_turn"
+    assert texts == ["before close", "after reopen"]
 
 
 @pytest.mark.asyncio

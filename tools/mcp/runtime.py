@@ -545,6 +545,11 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
         if names is not None:
             selected = [key for key in selected if _key_name(key) in names]
         servers_snapshot = [_store.servers[key] for key in selected]
+        # A baseline's per-project clones own real children: they go down with it, or every
+        # /reload-mcp and config prune would leak one process per project the user visited.
+        from tools.mcp import project_scope  # health: allow PLC0415 -- late: clone registry cycles via manager
+
+        servers_snapshot += project_scope.pop_clones(None if wildcard else set(selected))
         if names is not None:
             selected_status = set(selected)
         elif wildcard:
@@ -583,6 +588,11 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                     _store.scope_keys.pop(key, None)
                 clear_selected_status()
                 _clear_connect_cooldowns(None if wildcard else selected_status)
+                # The tombstones die with the status: this runs right after the deferred
+                # ``servers.pop`` — clear and pop are atomic under the lock, so a post-clear insert
+                # fails the ``is baseline`` check. A re-registered same-named server must be able
+                # to grow clones again (port review finding 1).
+                project_scope._torn_down_baselines.difference_update(selected)
 
         with _store.lock:
             loop = _store.loop

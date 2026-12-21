@@ -38,7 +38,74 @@ def _is_path_redirect(path: Path) -> bool:
     return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
 
-def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
+def _redirect_reason(path: Path, part: str, *, suggest_category_workaround: bool = False) -> str:
+    """Why ``path`` cannot sit on an install path. Names the component and target."""
+    try:
+        dest = str(path.readlink())
+    except OSError:
+        dest = "unknown"
+    if len(dest) > 80:
+        dest = dest[:77] + "..."
+    base = (
+        f"{part} is a symlink to {dest}; refusing to install through it "
+        "so a later uninstall cannot delete files outside the skills directory"
+    )
+    if suggest_category_workaround:
+        return (
+            f"{base}. Omit --category to install the skill directly under skills/, "
+            "or pass --category with a real directory that is not a symlink."
+        )
+    return base
+
+
+def _first_redirect(rel_path: str, skills_dir: Path) -> Optional[str]:
+    """Reason if an existing component of ``rel_path`` under ``skills_dir`` is a symlink.
+
+    Stops at the first missing component — the rest would be created as real
+    directories, which is safe.
+    """
+    target = skills_dir
+    for part in rel_path.split("/"):
+        if not part or part in {".", ".."}:
+            continue
+        target = target / part
+        if _is_path_redirect(target):
+            return _redirect_reason(target, part)
+        if not target.exists():
+            return None
+    return None
+
+
+def avoid_symlinked_category(
+    category: str, *, explicit: bool, skills_dir: Path, skill_name: str = ""
+) -> tuple[str, Optional[str]]:
+    """Drop an auto-derived category whose path is a symlink.
+
+    Official installs (and the Desktop Install button, which cannot pass
+    ``--category``) derive the category from the identifier. A user-created
+    category symlink — ``skills/research`` -> ``~/.agents/skills/research`` —
+    then fails every install into that category. Installing flat under
+    ``skills/<name>`` keeps the skill inside the skills directory.
+
+    Two cases stay unchanged so the path check still refuses cleanly:
+    - An explicit ``--category`` (never silently ignore the user's flag).
+    - A skill that already exists behind the symlink (``skills/<cat>/<name>/SKILL.md``),
+      because installing a second flat copy would break loading with
+      ``Ambiguous skill name``.
+    """
+    if not category or explicit:
+        return category, None
+    reason = _first_redirect(category, skills_dir)
+    if not reason:
+        return category, None
+    if skill_name and (skills_dir / category / skill_name / "SKILL.md").is_file():
+        return category, None
+    return "", reason
+
+
+def _resolve_lock_install_path(
+    install_path: str, skill_name: str, *, explicit_category: bool = False
+) -> Path:
     """Resolve a lock-file install path without allowing escapes from ``SKILLS_DIR``.
 
     Walks component-by-component refusing symlink/junction redirects (which
@@ -53,7 +120,8 @@ def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
     for part in normalized.split("/"):
         target = target / part
         if _is_path_redirect(target):
-            raise ValueError(f"Unsafe install path: {install_path}")
+            reason = _redirect_reason(target, part, suggest_category_workaround=explicit_category)
+            raise ValueError(f"Unsafe install path: {install_path} ({reason})")
     target = target.resolve()
     if target == skills_root or not target.is_relative_to(skills_root):
         raise ValueError(f"Unsafe install path: {install_path}")
@@ -178,14 +246,14 @@ def _check_install_target(install_dir: Path) -> None:
                              f"Use a different --name or install into a subcategory.")
 
 
-def resolve_install_dir(skill_name: str, category: str) -> Path:
+def resolve_install_dir(skill_name: str, category: str, *, explicit_category: bool = False) -> Path:
     """The directory an install of ``skill_name`` into ``category`` replaces."""
     safe_skill_name = _validate_skill_name(skill_name)
     safe_category = _validate_install_parent_path(category) if category else ""
     install_rel_path = f"{safe_category}/{safe_skill_name}" if safe_category else safe_skill_name
     # Same validator the uninstaller uses, so a lock entry can never point at a
     # symlink-redirected target.
-    return _resolve_lock_install_path(install_rel_path, safe_skill_name)
+    return _resolve_lock_install_path(install_rel_path, safe_skill_name, explicit_category=explicit_category)
 
 
 def install_from_quarantine(

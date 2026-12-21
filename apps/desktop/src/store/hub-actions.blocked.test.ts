@@ -16,7 +16,12 @@ vi.mock('@/store/profile', () => ({
   normalizeProfileKey: (v: string | null | undefined) => v || 'default'
 }))
 
-import { HubInstallBlockedError, notifyHubActionFailed, parseInstallBlocked } from './hub-actions'
+import {
+  hubActionFailureDetail,
+  HubInstallBlockedError,
+  notifyHubActionFailed,
+  parseInstallBlocked
+} from './hub-actions'
 import { $notifications, clearNotifications } from './notifications'
 
 beforeEach(() => clearNotifications())
@@ -83,4 +88,44 @@ test('the legacy "Installation blocked:" tail still parses and toasts a plain ex
   const toast = $notifications.get()[0]
   expect(toast?.message).not.toMatch(/--force/)
   expect(toast?.detail).toContain('Installation blocked')
+})
+
+test('a symlink path refusal uses the current run block line and routes through notifyError directly', () => {
+  // Persistent action logs keep earlier runs under the same action name; a stale
+  // block from an older run must not hide the latest run's actual failure.
+  const lines = [
+    '=== skills-install started 2026-10-13 12:00:00 run-old ===',
+    'Installation blocked: Unsafe install path: old-category/old-skill (stale error)',
+    '=== skills-install started 2026-10-13 12:54:18 run-new ===',
+    'Scan provenance: cached; scanner skills-guard-v10; hash sha256:aebcbff6',
+    'Source: official/research/searxng-search; scanned 2026-10-13T12:54:18.754184+00:00; rules: unpinned_pip_install',
+    'Installation blocked: Unsafe install path: research/searxng-search (research is a symlink to ../../.agents/skills/research; refusing to install through it so a later uninstall cannot delete files outside the skills directory)'
+  ]
+
+  const detail = hubActionFailureDetail(lines)
+
+  expect(parseInstallBlocked(lines)).toBeNull()
+  expect(detail).toMatch(/^Unsafe install path: research\/searxng-search/)
+  expect(detail).not.toMatch(/old-category/)
+  expect(detail).not.toMatch(/unpinned_pip_install/)
+  expect(detail).toContain('research is a symlink')
+
+  const logLine = vi.fn()
+  ;(window as { hermesDesktop?: { logLine?: typeof logLine } }).hermesDesktop = { logLine }
+
+  try {
+    notifyHubActionFailed(new Error(detail), 'Skill action failed', 'searxng-search')
+
+    const toast = $notifications.get()[0]
+    const shown = [toast?.title, toast?.message, toast?.detail].filter(Boolean).join('\n')
+
+    expect(shown).toContain('Unsafe install path: research/searxng-search')
+    expect(shown).toContain('research is a symlink')
+    expect(shown).not.toMatch(/old-category/)
+    expect(shown).not.toMatch(/unpinned_pip_install/)
+    expect(toast?.action).toBeUndefined()
+    expect(logLine).toHaveBeenCalledWith(expect.stringContaining('Unsafe install path: research/searxng-search'))
+  } finally {
+    delete (window as { hermesDesktop?: unknown }).hermesDesktop
+  }
 })

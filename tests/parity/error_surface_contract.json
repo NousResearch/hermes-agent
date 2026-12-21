@@ -1,0 +1,880 @@
+{
+  "upstream_sha": "e2b8af9c4b7e994c28311c5417098ab91c233942",
+  "upstream_paths": [
+    "agent/error_surface.py",
+    "storage_errors.py",
+    "agent/turn_failure_copy.py"
+  ],
+  "derivation": "Upstream Python oracle extraction covering turn-result classification, side-effect retry stripping, disk-full precedence, billing, usage-window, free-tier, and auth-error UI descriptors.",
+  "family": "error_surface_contract",
+  "description": "Deterministic error-surface UI descriptor classification, tools_may_have_run side-effect retry suppression, disk-full precedence, billing/free-tier/auth enrichment, and auth-error classification.",
+  "cases": [
+    {
+      "name": "non_dict_string",
+      "kind": "from_result",
+      "result": "boom",
+      "provider": "",
+      "model": "",
+      "expected": null
+    },
+    {
+      "name": "non_dict_null",
+      "kind": "from_result",
+      "result": null,
+      "provider": "",
+      "model": "",
+      "expected": null
+    },
+    {
+      "name": "healthy_completed",
+      "kind": "from_result",
+      "result": {
+        "completed": true,
+        "final_response": "ok"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": null
+    },
+    {
+      "name": "empty_error_and_reason",
+      "kind": "from_result",
+      "result": {
+        "error": "",
+        "failure_reason": "  "
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": null
+    },
+    {
+      "name": "disk_full_enospc_wins_over_auth",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "auth",
+        "error": "OSError: No space left on device"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "disk",
+        "code": "disk_full",
+        "retryable": false,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "disk_full_sqlite_full",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "loop_error",
+        "error": "sqlite3.OperationalError: database or disk is full"
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "disk",
+        "code": "disk_full",
+        "retryable": false,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal"
+      }
+    },
+    {
+      "name": "disk_full_edquot",
+      "kind": "from_result",
+      "result": {
+        "error": "write failed: Disk quota exceeded"
+      },
+      "provider": "",
+      "model": "",
+      "expected": {
+        "layer": "disk",
+        "code": "disk_full",
+        "retryable": false
+      }
+    },
+    {
+      "name": "disk_full_with_tools_may_have_run",
+      "kind": "from_result",
+      "result": {
+        "error": "ENOSPC while writing",
+        "tools_may_have_run": true
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "disk",
+        "code": "disk_full",
+        "retryable": false,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter",
+        "tools_may_have_run": true
+      }
+    },
+    {
+      "name": "billing_block_overrides_rate_limit",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "rate_limit",
+        "error": "429",
+        "billing_block": {
+          "provider": "nous"
+        }
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "billing",
+        "code": "rate_limit",
+        "retryable": false,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal"
+      }
+    },
+    {
+      "name": "billing_reason_only",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "billing",
+        "error": "quota exhausted"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "billing",
+        "code": "billing",
+        "retryable": false,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "billing_unverified_reason",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "billing_unverified",
+        "error": "verify card"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "billing",
+        "code": "billing_unverified",
+        "retryable": false,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "billing_usage_window_with_limit_and_reset",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "billing",
+        "error": "window cap",
+        "usage_window_message": "5-hour window reached",
+        "usage_limit": {
+          "window": "5h",
+          "recommended": [
+            "m-fast"
+          ]
+        },
+        "failure_resets_at": 1797600000
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "billing",
+        "code": "usage_window",
+        "retryable": true,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal",
+        "message": "5-hour window reached",
+        "usage_limit": {
+          "window": "5h",
+          "recommended": [
+            "m-fast"
+          ]
+        },
+        "resets_at": 1797600000.0
+      }
+    },
+    {
+      "name": "billing_usage_window_tools_may_have_run_strips_reset",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "billing",
+        "error": "window cap",
+        "usage_window_message": "5-hour window reached",
+        "failure_resets_at": 1797600000,
+        "tools_may_have_run": true
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "billing",
+        "code": "usage_window",
+        "retryable": false,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal",
+        "message": "5-hour window reached",
+        "tools_may_have_run": true
+      }
+    },
+    {
+      "name": "free_tier_rate_limited_retryable",
+      "kind": "from_result",
+      "result": {
+        "error": "limit",
+        "free_tier": {
+          "kind": "rate_limited",
+          "message": "Try again shortly."
+        }
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "free_tier_rate_limited",
+        "retryable": true,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal",
+        "message": "Try again shortly."
+      }
+    },
+    {
+      "name": "free_tier_at_capacity_retryable",
+      "kind": "from_result",
+      "result": {
+        "error": "busy",
+        "free_tier": {
+          "kind": "at_capacity"
+        }
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "free_tier_at_capacity",
+        "retryable": true,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal"
+      }
+    },
+    {
+      "name": "free_tier_outage_retryable",
+      "kind": "from_result",
+      "result": {
+        "error": "down",
+        "free_tier": {
+          "kind": "outage",
+          "message": "Outage."
+        }
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "free_tier_outage",
+        "retryable": true,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal",
+        "message": "Outage."
+      }
+    },
+    {
+      "name": "free_tier_sign_in_required_non_retryable",
+      "kind": "from_result",
+      "result": {
+        "error": "sign in",
+        "free_tier": {
+          "kind": "sign_in_required",
+          "message": "Sign in to continue."
+        }
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "free_tier_sign_in_required",
+        "retryable": false,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal",
+        "message": "Sign in to continue."
+      }
+    },
+    {
+      "name": "free_tier_retryable_blocked_when_tools_may_have_run",
+      "kind": "from_result",
+      "result": {
+        "error": "busy",
+        "free_tier": {
+          "kind": "outage"
+        },
+        "tools_may_have_run": true
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "free_tier_outage",
+        "retryable": false,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal",
+        "tools_may_have_run": true
+      }
+    },
+    {
+      "name": "auth_oauth_provider",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "auth",
+        "error": "401"
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "auth",
+        "code": "auth",
+        "retryable": false,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal",
+        "auth_kind": "oauth"
+      }
+    },
+    {
+      "name": "auth_api_key_provider",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "auth",
+        "error": "401"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "auth",
+        "code": "auth",
+        "retryable": false,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter",
+        "auth_kind": "api_key",
+        "api_key_env": "OPENROUTER_API_KEY"
+      }
+    },
+    {
+      "name": "auth_permanent_api_key_provider",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "auth_permanent",
+        "error": "revoked"
+      },
+      "provider": "anthropic",
+      "model": "m1",
+      "expected": {
+        "layer": "auth",
+        "code": "auth_permanent",
+        "retryable": false,
+        "provider": "anthropic",
+        "model": "m1",
+        "provider_label": "Anthropic",
+        "auth_kind": "api_key",
+        "api_key_env": "ANTHROPIC_API_KEY"
+      }
+    },
+    {
+      "name": "auth_api_key_upgraded_to_oauth_from_result",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "auth",
+        "error": "401",
+        "auth_kind": "oauth"
+      },
+      "provider": "anthropic",
+      "model": "m1",
+      "expected": {
+        "layer": "auth",
+        "code": "auth",
+        "retryable": false,
+        "provider": "anthropic",
+        "model": "m1",
+        "provider_label": "Anthropic",
+        "auth_kind": "oauth"
+      }
+    },
+    {
+      "name": "auth_primary_auth_failure_overrides_fallback",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "auth",
+        "error": "401",
+        "primary_auth_failure": {
+          "provider": "nous"
+        }
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "auth",
+        "code": "auth",
+        "retryable": false,
+        "provider": "nous",
+        "provider_label": "Nous Portal",
+        "auth_kind": "oauth"
+      }
+    },
+    {
+      "name": "non_auth_layer_omits_auth_kind",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "rate_limit",
+        "error": "429"
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "rate_limit",
+        "retryable": true,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal"
+      }
+    },
+    {
+      "name": "gateway_loop_error_retryable",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "loop_error",
+        "error": "loop broke"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "gateway",
+        "code": "loop_error",
+        "retryable": true,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "gateway_interpreter_shutdown_non_retryable",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "interpreter_shutdown",
+        "error": "exiting"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "gateway",
+        "code": "interpreter_shutdown",
+        "retryable": false,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "endpoint_local_runtime_unavailable",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "local_runtime_unavailable",
+        "error": "down"
+      },
+      "provider": "ollama",
+      "model": "llama3",
+      "expected": {
+        "layer": "endpoint",
+        "code": "local_runtime_unavailable",
+        "retryable": true,
+        "provider": "ollama",
+        "model": "llama3",
+        "provider_label": "ollama"
+      }
+    },
+    {
+      "name": "endpoint_timeout_on_custom_prefix",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "timeout",
+        "error": "timed out"
+      },
+      "provider": "custom:my-vllm",
+      "model": "m1",
+      "expected": {
+        "layer": "endpoint",
+        "code": "timeout",
+        "retryable": true,
+        "provider": "custom:my-vllm",
+        "model": "m1",
+        "provider_label": "custom:my-vllm"
+      }
+    },
+    {
+      "name": "endpoint_ssl_on_ollama_non_retryable",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "ssl_cert_verification",
+        "error": "bad cert"
+      },
+      "provider": "ollama",
+      "model": "m1",
+      "expected": {
+        "layer": "endpoint",
+        "code": "ssl_cert_verification",
+        "retryable": false,
+        "provider": "ollama",
+        "model": "m1",
+        "provider_label": "ollama"
+      }
+    },
+    {
+      "name": "provider_timeout_on_vendor",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "timeout",
+        "error": "timed out"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "timeout",
+        "retryable": true,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "streaming_mid_stream_drop_with_reason",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "server_error",
+        "error": "peer closed connection mid-stream"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "streaming",
+        "code": "server_error",
+        "retryable": true,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "streaming_no_reason_sse_drop",
+      "kind": "from_result",
+      "result": {
+        "error": "incomplete chunked read during SSE"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "streaming",
+        "code": "stream_drop",
+        "retryable": true,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "unknown_no_reason_generic",
+      "kind": "from_result",
+      "result": {
+        "error": "unexpected crash"
+      },
+      "provider": "",
+      "model": "",
+      "expected": {
+        "layer": "provider",
+        "code": "unknown",
+        "retryable": true
+      }
+    },
+    {
+      "name": "data_policy_denied_free_model",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "data_policy_denied",
+        "error": "policy"
+      },
+      "provider": "openrouter",
+      "model": "vendor/model:free",
+      "expected": {
+        "layer": "provider",
+        "code": "data_policy_denied",
+        "retryable": false,
+        "provider": "openrouter",
+        "model": "vendor/model:free",
+        "provider_label": "OpenRouter",
+        "free_model": true
+      }
+    },
+    {
+      "name": "data_policy_denied_paid_model",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "data_policy_denied",
+        "error": "policy"
+      },
+      "provider": "openrouter",
+      "model": "vendor/model",
+      "expected": {
+        "layer": "provider",
+        "code": "data_policy_denied",
+        "retryable": false,
+        "provider": "openrouter",
+        "model": "vendor/model",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "invalid_provider_carries_message",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "invalid_provider",
+        "error": "Unknown provider 'bogus'"
+      },
+      "provider": "",
+      "model": "",
+      "expected": {
+        "layer": "provider",
+        "code": "invalid_provider",
+        "retryable": true,
+        "message": "Unknown provider 'bogus'"
+      }
+    },
+    {
+      "name": "rate_limit_free_plan_limit_upgrade_and_reset",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "rate_limit",
+        "error": "429",
+        "free_plan_limit": {
+          "org_id": "org_123",
+          "billing_url": "https://billing.example.test/upgrade"
+        },
+        "failure_resets_at": 1797600500.5
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "free_plan_limit",
+        "retryable": true,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal",
+        "org_id": "org_123",
+        "billing_url": "https://billing.example.test/upgrade",
+        "resets_at": 1797600500.5
+      }
+    },
+    {
+      "name": "rate_limit_free_plan_tools_may_have_run_strips_reset",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "rate_limit",
+        "error": "429",
+        "free_plan_limit": {
+          "org_id": "org_123",
+          "billing_url": "https://billing.example.test/upgrade"
+        },
+        "failure_resets_at": 1797600500.5,
+        "tools_may_have_run": true
+      },
+      "provider": "nous",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "free_plan_limit",
+        "retryable": false,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal",
+        "org_id": "org_123",
+        "billing_url": "https://billing.example.test/upgrade",
+        "tools_may_have_run": true
+      }
+    },
+    {
+      "name": "failure_retryable_bool_overrides_default",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "context_overflow",
+        "error": "too long",
+        "failure_retryable": true
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "context_overflow",
+        "retryable": true,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "failure_retryable_bool_still_blocked_by_tools_may_have_run",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "timeout",
+        "error": "timed out",
+        "failure_retryable": true,
+        "tools_may_have_run": true
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "timeout",
+        "retryable": false,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter",
+        "tools_may_have_run": true
+      }
+    },
+    {
+      "name": "resets_at_bool_ignored",
+      "kind": "from_result",
+      "result": {
+        "failure_reason": "rate_limit",
+        "error": "429",
+        "failure_resets_at": true
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "rate_limit",
+        "retryable": true,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter"
+      }
+    },
+    {
+      "name": "auth_err_invalid_provider",
+      "kind": "auth_error",
+      "auth_error": {
+        "code": "invalid_provider",
+        "provider": "bogus",
+        "message": "Unknown provider"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "invalid_provider",
+        "retryable": false,
+        "model": "m1",
+        "message": "Unknown provider"
+      }
+    },
+    {
+      "name": "auth_err_no_provider_configured",
+      "kind": "auth_error",
+      "auth_error": {
+        "code": "no_provider_configured",
+        "provider": "nous",
+        "message": "No provider"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "auth",
+        "code": "auth_permanent",
+        "retryable": false,
+        "model": "m1"
+      }
+    },
+    {
+      "name": "auth_err_temporarily_unavailable_maps_to_overloaded",
+      "kind": "auth_error",
+      "auth_error": {
+        "code": "temporarily_unavailable",
+        "provider": "nous",
+        "message": "503"
+      },
+      "provider": "",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "overloaded",
+        "retryable": true,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal"
+      }
+    },
+    {
+      "name": "auth_err_retryable_upstream_blocked_maps_to_overloaded",
+      "kind": "auth_error",
+      "auth_error": {
+        "code": "upstream_blocked",
+        "provider": "nous",
+        "retryable": true,
+        "relogin_required": false,
+        "message": "challenge"
+      },
+      "provider": "",
+      "model": "m1",
+      "expected": {
+        "layer": "provider",
+        "code": "overloaded",
+        "retryable": true,
+        "provider": "nous",
+        "model": "m1",
+        "provider_label": "Nous Portal"
+      }
+    },
+    {
+      "name": "auth_err_permanent_default",
+      "kind": "auth_error",
+      "auth_error": {
+        "code": "token_revoked",
+        "provider": "auto",
+        "retryable": false,
+        "relogin_required": true,
+        "message": "expired"
+      },
+      "provider": "openrouter",
+      "model": "m1",
+      "expected": {
+        "layer": "auth",
+        "code": "auth_permanent",
+        "retryable": false,
+        "provider": "openrouter",
+        "model": "m1",
+        "provider_label": "OpenRouter",
+        "auth_kind": "api_key",
+        "api_key_env": "OPENROUTER_API_KEY"
+      }
+    }
+  ]
+}

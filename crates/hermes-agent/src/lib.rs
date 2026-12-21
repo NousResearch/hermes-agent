@@ -10,6 +10,7 @@ pub mod checkpoints;
 pub mod compressor;
 pub mod delegate;
 pub mod engine;
+pub mod error_surface;
 pub mod hooks;
 pub mod interceptor;
 pub mod observer;

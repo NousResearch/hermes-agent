@@ -1730,8 +1730,9 @@ const fn is_line_break(character: char) -> bool {
 
 /// Active block-scalar tracking for the pre-parse alias scanner.
 struct BlockScalar {
-    /// Indentation of the line that opened the block scalar.
-    header_indent: usize,
+    /// Indentation of the enclosing block collection, or `None` for a
+    /// document-root block scalar with no enclosing collection.
+    header_indent: Option<usize>,
     /// Content indentation once discovered, or the explicit indicator value.
     content_indent: Option<usize>,
 }
@@ -1780,12 +1781,12 @@ fn block_scalar_header(rest: &[u8]) -> Option<BlockScalarHeader> {
 ///
 /// Compact sequence mappings such as `  - description: |` indent the mapping
 /// key at column 4, not at the column of the `-` indicator (2). Each leading
-/// `-` indicator followed by spaces, a tab, or end of line advances the
+/// `-` or `?` indicator followed by spaces, a tab, or end of line advances the
 /// effective indentation to the column where the following node begins.
 fn effective_header_indent(line: &str) -> usize {
     let bytes = line.as_bytes();
     let mut index = bytes.iter().take_while(|&&byte| byte == b' ').count();
-    while bytes.get(index) == Some(&b'-') {
+    while matches!(bytes.get(index), Some(b'-' | b'?')) {
         let next = index + 1;
         match bytes.get(next) {
             None => {
@@ -1854,6 +1855,48 @@ fn reject_merge_key(bytes: &[u8], index: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Parses a YAML tag token beginning at `bytes[index]` (`!`).
+///
+/// Verbatim tags (`!<...>`) consume through the closing `>`, while shorthand
+/// tags consume up to whitespace or a flow delimiter. The second return value
+/// reports whether the token is the YAML merge tag.
+fn scan_tag_token(bytes: &[u8], index: usize) -> (usize, bool) {
+    if bytes.get(index + 1) == Some(&b'<') {
+        let start = index + 2;
+        let mut end = start;
+        while let Some(&byte) = bytes.get(end) {
+            if byte == b'>' {
+                let is_merge = bytes.get(start..end) == Some(&b"tag:yaml.org,2002:merge"[..]);
+                return (end + 1, is_merge);
+            }
+            end += 1;
+        }
+        return (bytes.len(), false);
+    }
+    let mut end = index + 1;
+    while let Some(&byte) = bytes.get(end) {
+        if matches!(
+            byte,
+            b' ' | b'\t' | b'\r' | b'\n' | b',' | b'[' | b']' | b'{' | b'}'
+        ) {
+            break;
+        }
+        end += 1;
+    }
+    let is_merge = bytes.get(index..end) == Some(&b"!!merge"[..]);
+    (end, is_merge)
+}
+
+/// Reports whether `bytes` starts with a YAML document marker at column 0.
+///
+/// A marker is `---` or `...` followed by a space, a tab, or end of line.
+fn is_document_marker(bytes: &[u8]) -> bool {
+    (bytes.starts_with(b"---") || bytes.starts_with(b"..."))
+        && bytes
+            .get(3)
+            .is_none_or(|byte| matches!(*byte, b' ' | b'\t'))
+}
+
 /// Scalar context of the pre-parse alias scanner.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScalarMode {
@@ -1890,6 +1933,21 @@ impl Boundary {
     }
 }
 
+/// Per-line tracking for block-scalar parent indentation.
+#[derive(Default)]
+struct LineContext {
+    /// Effective indentation of the mapping key for the most recent mapping
+    /// colon on the current line.
+    mapping_key_indent: Option<usize>,
+    /// Column of the most recent block sequence or explicit key indicator on
+    /// the current line.
+    last_block_indicator_col: Option<usize>,
+    /// Parent indentation to record when the line ends expecting a block value.
+    pending_value_indent: Option<usize>,
+    /// Whether the line contained a concrete node or collection token.
+    saw_node_token: bool,
+}
+
 /// Mutable state of the pre-parse alias scanner.
 struct AliasScanner {
     /// Active scalar context.
@@ -1906,6 +1964,8 @@ struct AliasScanner {
     plain_continuation: Option<usize>,
     /// Active block scalar, when one has been opened.
     block_scalar: Option<BlockScalar>,
+    /// Parent indentation expected for a block value opened on a later line.
+    pending_block_indent: Option<usize>,
 }
 
 impl Default for AliasScanner {
@@ -1918,6 +1978,7 @@ impl Default for AliasScanner {
             flow_depth: 0,
             plain_continuation: None,
             block_scalar: None,
+            pending_block_indent: None,
         }
     }
 }
@@ -1937,20 +1998,24 @@ impl AliasScanner {
 
     /// Reports whether `line` belongs to the active block scalar body.
     ///
-    /// The first non-blank line after a block-scalar header determines the
-    /// content indentation. When it is not indented past the header's effective
-    /// indentation, the block scalar ends immediately and the line is scanned
-    /// normally.
+    /// Document markers always terminate an active block scalar. Otherwise the
+    /// first non-blank line after a header determines the content indentation;
+    /// when it is not indented past the parent collection indentation, the
+    /// block scalar ends immediately and the line is scanned normally.
     fn skip_block_scalar_line(&mut self, line: &str) -> bool {
         let bytes = line.as_bytes();
+        let document_marker = is_document_marker(bytes);
         let blank = bytes.iter().all(|&byte| matches!(byte, b' ' | b'\t'));
         let line_indent = bytes.iter().take_while(|&&byte| byte == b' ').count();
         let keep = match self.block_scalar.as_mut() {
             None => return false,
+            Some(_) if document_marker => false,
             Some(_) if blank => true,
             Some(active) => match active.content_indent {
                 None => {
-                    let inside = line_indent > active.header_indent;
+                    let inside = active
+                        .header_indent
+                        .is_none_or(|header| line_indent > header);
                     if inside {
                         active.content_indent = Some(line_indent);
                     }
@@ -1978,6 +2043,19 @@ impl AliasScanner {
             return Ok(());
         }
         let line_indent = bytes.iter().take_while(|&&byte| byte == b' ').count();
+        let comment_only = self.scalar != ScalarMode::Single
+            && self.scalar != ScalarMode::Double
+            && bytes
+                .iter()
+                .find(|&&byte| !matches!(byte, b' ' | b'\t'))
+                .is_some_and(|&byte| byte == b'#');
+        if !comment_only
+            && self
+                .pending_block_indent
+                .is_some_and(|pending| line_indent <= pending)
+        {
+            self.pending_block_indent = None;
+        }
         let continuation_base = self.plain_continuation.filter(|&base| line_indent > base);
         if continuation_base.is_none() && self.scalar == ScalarMode::Plain {
             self.scalar = ScalarMode::None;
@@ -1986,15 +2064,21 @@ impl AliasScanner {
         let mut value_base_indent = continuation_base.unwrap_or(line_indent);
         self.plain_continuation = None;
         let header_indent = effective_header_indent(line);
+        let mut line_context = LineContext::default();
         let mut index = 0;
         while index < bytes.len() {
             if self.advance_quote(bytes, &mut index) {
                 continue;
             }
-            if self.handle_unquoted(bytes, index, header_indent, &mut value_base_indent)? {
+            if self.handle_unquoted(
+                bytes,
+                &mut index,
+                header_indent,
+                &mut value_base_indent,
+                &mut line_context,
+            )? {
                 break;
             }
-            index += 1;
         }
         if self.scalar == ScalarMode::Double {
             self.escaped = false;
@@ -2003,6 +2087,13 @@ impl AliasScanner {
         }
         if self.scalar == ScalarMode::Plain {
             self.plain_continuation = Some(value_base_indent);
+        }
+        if self.block_scalar.is_some() || self.scalar != ScalarMode::None {
+            self.pending_block_indent = None;
+        } else if let Some(pending) = line_context.pending_value_indent {
+            self.pending_block_indent = Some(pending);
+        } else if line_context.saw_node_token {
+            self.pending_block_indent = None;
         }
         Ok(())
     }
@@ -2079,6 +2170,7 @@ impl AliasScanner {
         index: usize,
         header_indent: usize,
         value_base_indent: &mut usize,
+        line: &mut LineContext,
     ) {
         self.boundary = Boundary::Delimiter;
         let next = bytes.get(index + 1);
@@ -2088,7 +2180,16 @@ impl AliasScanner {
                 && matches!(next, Some(b'"' | b'\'')));
         if mapping {
             *value_base_indent = header_indent;
+            if self.flow_depth == 0 {
+                line.mapping_key_indent = Some(header_indent);
+                line.pending_value_indent = Some(header_indent);
+            } else {
+                line.pending_value_indent = None;
+            }
+        } else {
+            line.pending_value_indent = None;
         }
+        line.saw_node_token = true;
         self.scalar = if mapping {
             ScalarMode::None
         } else {
@@ -2098,43 +2199,67 @@ impl AliasScanner {
     }
 
     /// Updates block sequence indicator state at `bytes[index]`.
-    fn handle_dash(&mut self, bytes: &[u8], index: usize) {
-        if self.scalar == ScalarMode::Plain || !is_block_sequence_indicator(bytes, index) {
+    fn handle_dash(&mut self, bytes: &[u8], index: usize, line: &mut LineContext) {
+        let structural =
+            self.scalar != ScalarMode::Plain && is_block_sequence_indicator(bytes, index);
+        line.saw_node_token = true;
+        if structural {
+            if self.flow_depth == 0 {
+                line.last_block_indicator_col = Some(index);
+                line.pending_value_indent = Some(index);
+            } else {
+                line.pending_value_indent = None;
+            }
+        } else {
             self.scalar = ScalarMode::Plain;
             self.can_start_quote = false;
+            line.pending_value_indent = None;
         }
         self.boundary = Boundary::Delimiter;
     }
 
     /// Updates explicit key indicator state at `bytes[index]`.
-    fn handle_question(&mut self, bytes: &[u8], index: usize) {
+    fn handle_question(&mut self, bytes: &[u8], index: usize, line: &mut LineContext) {
         let followed_by_space = bytes
             .get(index + 1)
             .is_none_or(|byte| matches!(*byte, b' ' | b'\t'));
         let structural =
             self.flow_depth > 0 || (self.scalar != ScalarMode::Plain && followed_by_space);
+        line.saw_node_token = true;
         if structural {
             self.scalar = ScalarMode::None;
             self.can_start_quote = true;
             self.boundary = Boundary::Delimiter;
+            if self.flow_depth == 0 {
+                line.last_block_indicator_col = Some(index);
+                line.pending_value_indent = Some(index);
+            } else {
+                line.pending_value_indent = None;
+            }
         } else {
             self.scalar = ScalarMode::Plain;
             self.can_start_quote = false;
             self.boundary = Boundary::Content;
+            line.pending_value_indent = None;
         }
     }
 
     /// Opens a block scalar at `bytes[index]` when its header is valid.
-    fn open_block_scalar(&mut self, bytes: &[u8], index: usize, header_indent: usize) -> bool {
+    fn open_block_scalar(&mut self, bytes: &[u8], index: usize, line: &LineContext) -> bool {
         let Some(header) = block_scalar_header(&bytes[index + 1..]) else {
             return false;
         };
+        let parent_indent = line
+            .mapping_key_indent
+            .or(line.last_block_indicator_col)
+            .or(self.pending_block_indent);
         self.scalar = ScalarMode::None;
+        self.pending_block_indent = None;
         self.block_scalar = Some(BlockScalar {
-            header_indent,
+            header_indent: parent_indent,
             content_indent: header
                 .explicit_indent
-                .map(|digit| header_indent.saturating_add(digit)),
+                .map(|digit| parent_indent.map_or(digit, |parent| parent.saturating_add(digit))),
         });
         true
     }
@@ -2156,48 +2281,79 @@ impl AliasScanner {
     fn handle_unquoted(
         &mut self,
         bytes: &[u8],
-        index: usize,
+        index: &mut usize,
         header_indent: usize,
         value_base_indent: &mut usize,
+        line: &mut LineContext,
     ) -> Result<bool, &'static str> {
-        let byte = bytes[index];
+        let byte = bytes[*index];
         match byte {
             b'#' if self.boundary.is_ws() => return Ok(true),
             b'\'' if self.can_start_quote => {
                 self.scalar = ScalarMode::Single;
                 self.boundary = Boundary::Content;
                 self.can_start_quote = false;
+                line.saw_node_token = true;
+                line.pending_value_indent = None;
             }
             b'"' if self.can_start_quote => {
                 self.scalar = ScalarMode::Double;
                 self.boundary = Boundary::Content;
                 self.can_start_quote = false;
+                line.saw_node_token = true;
+                line.pending_value_indent = None;
             }
             b'&' | b'*' if self.boundary.is_delim() => {
-                reject_anchor_or_alias(bytes, index)?;
+                reject_anchor_or_alias(bytes, *index)?;
                 self.start_plain_scalar();
+                line.saw_node_token = true;
+                line.pending_value_indent = None;
             }
-            b'<' if self.boundary.is_delim() && bytes.get(index + 1) == Some(&b'<') => {
-                reject_merge_key(bytes, index)?;
+            b'<' if self.boundary.is_delim() && bytes.get(*index + 1) == Some(&b'<') => {
+                reject_merge_key(bytes, *index)?;
                 self.start_plain_scalar();
+                line.saw_node_token = true;
+                line.pending_value_indent = None;
+            }
+            b'!' if self.boundary.is_delim() && self.can_start_quote => {
+                let (next, merge) = scan_tag_token(bytes, *index);
+                if merge {
+                    return Err("YAML merge keys are not permitted in MCP configuration");
+                }
+                self.scalar = ScalarMode::None;
+                self.can_start_quote = true;
+                self.boundary = Boundary::Delimiter;
+                *index = next;
+                return Ok(false);
             }
             b'|' | b'>'
                 if self.boundary.is_delim() && self.can_start_quote && self.flow_depth == 0 =>
             {
-                if self.open_block_scalar(bytes, index, header_indent) {
+                if self.open_block_scalar(bytes, *index, line) {
                     return Ok(true);
                 }
                 self.start_plain_scalar();
+                line.saw_node_token = true;
+                line.pending_value_indent = None;
             }
-            b':' => self.handle_colon(bytes, index, header_indent, value_base_indent),
-            b'-' => self.handle_dash(bytes, index),
-            b'?' => self.handle_question(bytes, index),
-            b'[' | b'{' | b']' | b'}' | b',' => self.apply_flow_indicator(byte),
+            b':' => self.handle_colon(bytes, *index, header_indent, value_base_indent, line),
+            b'-' => self.handle_dash(bytes, *index, line),
+            b'?' => self.handle_question(bytes, *index, line),
+            b'[' | b'{' | b']' | b'}' | b',' => {
+                self.apply_flow_indicator(byte);
+                line.saw_node_token = true;
+                line.pending_value_indent = None;
+            }
             b' ' | b'\t' | b'\r' | b'\n' => {
                 self.boundary = Boundary::Whitespace;
             }
-            _ => self.start_plain_scalar(),
+            _ => {
+                self.start_plain_scalar();
+                line.saw_node_token = true;
+                line.pending_value_indent = None;
+            }
         }
+        *index += 1;
         Ok(false)
     }
 }
@@ -2210,11 +2366,17 @@ impl AliasScanner {
 /// `:`, so `value#tag` keeps scanning as plain scalar text and cannot hide an
 /// anchor in the remainder of the line.
 ///
-/// YAML block scalars (`|` and `>`) are tracked so quote characters and
-/// comments inside raw block content cannot desynchronize the quote state and
-/// hide anchors or aliases in later lines.
+/// YAML block scalars (`|` and `>`) are tracked with full parent-indentation
+/// context, and node tags are consumed without hiding following anchors, so
+/// quote characters and comments inside raw block content cannot desynchronize
+/// the quote state and hide anchors or aliases in later lines.
 fn reject_yaml_aliases_and_merges(input: &str) -> Result<(), &'static str> {
-    AliasScanner::default().scan(input)
+    let mut scanner = AliasScanner::default();
+    scanner.scan(input)?;
+    if matches!(scanner.scalar, ScalarMode::Single | ScalarMode::Double) || scanner.flow_depth > 0 {
+        return Err("unterminated YAML quoted scalar or flow collection in MCP configuration");
+    }
+    Ok(())
 }
 
 /// Map key type that accepts JSON strings and YAML scalar keys while rejecting
@@ -4687,6 +4849,83 @@ mod tests {
         let (safe_scrubbed, safe_count) = scrub_mcp_env_secrets(safe, "mcp.yaml");
         assert_eq!(safe_count, 0);
         assert_eq!(safe_scrubbed, safe);
+    }
+
+    #[test]
+    fn yaml_block_scalar_attacks_are_rejected_before_deserialization() {
+        let attacks = [
+            "- |\n  \"\n- &a [1, 2]\n- *a\n",
+            "- |\n  \"\n- &a [1, 2]\n- *a\n- |\n  \"\n",
+            "- |2\n  \"\n- &a [1, 2]\n- *a\n",
+            "- - |\n   \"\n  - &a [1, 2]\n  - *a\n",
+            "foo:\n  |\n  \"\nbar: &a [1, 2]\nbaz: *a\n",
+            "-\n  |\n  \"\n- &a [1, 2]\n- *a\n",
+            "foo: !!str |\n  \"\nbar: &a [1, 2]\nbaz: *a\n",
+            "- !!str |\n  \"\n- &a [1, 2]\n- *a\n",
+            "? |\n  \"\n: &a [1, 2]\n",
+            "  - a: |\n      \"\n  - b: &a [1, 2]\n",
+        ];
+        for attack in attacks {
+            assert_eq!(
+                parse_strict_yaml(attack).err(),
+                Some("YAML anchors and aliases are not allowed"),
+                "{attack:?}"
+            );
+            assert_eq!(mcp_env_secret_count(attack, "mcp.yaml"), 1, "{attack:?}");
+        }
+
+        let merge_tag_attacks = [
+            "foo: !!merge [1, 2]\n",
+            "items:\n  - !!merge\n",
+            "!!merge\n",
+        ];
+        for attack in merge_tag_attacks {
+            assert_eq!(
+                parse_strict_yaml(attack).err(),
+                Some("YAML merge keys are not permitted in MCP configuration"),
+                "{attack:?}"
+            );
+            assert_eq!(mcp_env_secret_count(attack, "mcp.yaml"), 1, "{attack:?}");
+        }
+
+        for unterminated in ["foo: \"unterminated\n", "foo: [1, 2\n"] {
+            assert_eq!(
+                parse_strict_yaml(unterminated).err(),
+                Some("unterminated YAML quoted scalar or flow collection in MCP configuration"),
+                "{unterminated:?}"
+            );
+            assert_eq!(
+                mcp_env_secret_count(unterminated, "mcp.yaml"),
+                1,
+                "{unterminated:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn yaml_block_scalars_with_literal_markers_and_quoted_urls_parse_cleanly() {
+        let text = concat!(
+            "items:\n",
+            "  - |\n",
+            "    cmd --flag &other *star\n",
+            "    <<: literal\n",
+            "url: \"https://example.test/path?a=1&b=2#fragment\"\n",
+        );
+        let parsed = parse_strict_yaml(text).unwrap();
+        let object = parsed.as_object().unwrap();
+        assert_eq!(
+            object.get("url").and_then(Value::as_str),
+            Some("https://example.test/path?a=1&b=2#fragment")
+        );
+        let items = object.get("items").and_then(Value::as_array).unwrap();
+        assert_eq!(
+            items.first().and_then(Value::as_str),
+            Some("cmd --flag &other *star\n<<: literal\n")
+        );
+        assert_eq!(mcp_env_secret_count(text, "mcp.yaml"), 0);
+        let (scrubbed, count) = scrub_mcp_env_secrets(text, "mcp.yaml");
+        assert_eq!(count, 0);
+        assert_eq!(scrubbed, text);
     }
 
     #[test]

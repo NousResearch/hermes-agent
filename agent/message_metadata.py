@@ -8,6 +8,13 @@ from contextvars import ContextVar
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
+from agent.client_origin import (
+    CLIENT_ORIGIN_KEY as CLIENT_ORIGIN,
+    COMPACTION_LAST_ORIGIN_KEY as COMPACTION_LAST_ORIGIN,
+    attach_compaction_last_origin,
+    extract_compaction_last_origin,
+    extract_message_origin,
+)
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, MESSAGE_UID,
     RETIRED_DURABLE_ROWS, TOOL_CALL_UID, TOOL_CALL_UIDS, TURN_TOKEN, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
@@ -218,15 +225,22 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
-    """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back) and a live-voice row's spoken transcript,
-    which in-agent compaction reads (session_rules/voice_transcripts.py::user_row_content)."""
+    """``scaffolding_replay_fields`` plus durable stamps (``typed_ask``, ``client_origin``, ``compaction_last_origin``),
+    and a live-voice row's spoken transcript (``previous_message`` must not read a multimodal turn's flattened
+    injected context back; in-agent compaction reads the transcript via session_rules/voice_transcripts.py::user_row_content)."""
     fields = scaffolding_replay_fields(msg)
+    meta_updates: dict[str, Any] = {}
     if (typed := typed_ask_text(msg)) is not None:
-        fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
+        meta_updates[TYPED_ASK] = typed
+    if (origin := extract_message_origin(msg)) is not None:
+        meta_updates[CLIENT_ORIGIN] = origin
+    if (carried := extract_compaction_last_origin(msg)) is not None:
+        meta_updates[COMPACTION_LAST_ORIGIN] = carried
     metadata = msg.get("display_metadata")
     if isinstance(metadata, dict) and isinstance(spoken := metadata.get(VOICE_TRANSCRIPT_METADATA_KEY), str):
-        fields["display_metadata"] = {**fields.get("display_metadata", {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
+        meta_updates[VOICE_TRANSCRIPT_METADATA_KEY] = spoken
+    if meta_updates:
+        fields["display_metadata"] = {**fields.get("display_metadata", {}), **meta_updates}
     return fields
 
 

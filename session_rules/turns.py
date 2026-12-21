@@ -729,7 +729,10 @@ def is_compaction_summary_message(message: Any) -> bool:
 
 # Display metadata that survives projection; other metadata may describe synthetic events and must
 # not look human.
-SUMMARY_CARRIER_DURABLE_DISPLAY_METADATA_KEYS = ("reactions",)
+SUMMARY_CARRIER_DURABLE_DISPLAY_METADATA_KEYS = ("reactions", "client_origin")
+# Display metadata that describes the summarized span and therefore stays on the summary handoff,
+# not on the live human view (a synthetic carry must not look like the sender's own origin).
+SUMMARY_HANDOFF_DISPLAY_METADATA_KEYS = ("compaction_last_origin",)
 
 
 def _handoff_only_content(content: Any) -> Any:
@@ -789,6 +792,14 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
         # kinds are synthetic.
         display_kind = message.get("display_kind")
         candidate = None if display_kind and display_kind != "hidden" else _strip_context_summary_handoff_message(message)
+        carrier_metadata = message.get("display_metadata")
+        if isinstance(carrier_metadata, dict):
+            handoff_metadata = {
+                key: copy.deepcopy(carrier_metadata[key])
+                for key in SUMMARY_HANDOFF_DISPLAY_METADATA_KEYS if key in carrier_metadata
+            }
+            if handoff_metadata:
+                handoff["display_metadata"] = handoff_metadata
         if candidate is None:
             return handoff, None
     elif message.get("display_kind") and message.get("display_kind") != STEER_DISPLAY_KIND:

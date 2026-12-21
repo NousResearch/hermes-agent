@@ -182,6 +182,20 @@ def test_memory_newline_equivalents_match_reopened_budget(store, route):
     assert store.committed_version("memory") == fresh.committed_version("memory")
 
 
+def test_singleton_receipts_use_the_text_that_reloads(store):
+    store.memory_char_limit = 6
+    add = {"action": "add", "content": "tea\r\nhot"}
+    overflow = store.apply_batch("memory", [add])
+    assert "(7 chars)" in overflow["error"] and "by 1 chars" in overflow["error"]
+    store.memory_char_limit = 7
+    assert store.add("memory", "old")["success"]
+    patch = {**add, "action": "patch", "old_text": "old"}
+    result = store.apply_batch("memory", [patch])
+    assert result["patched_entries_after"][1] == "tea\nhot"
+    assert store.apply_batch("memory", [add])["unchanged_operations"] == [1]
+    assert not store.patch("memory", "tea\nhot", "tea\r\nhot")["success"]
+
+
 @pytest.mark.parametrize("route", ["patch", "replace", "batch"])
 def test_edit_to_existing_fact_matches_reload(store, route):
     # Seed fits exactly; the longer edit fits only if the duplicate is removed first.

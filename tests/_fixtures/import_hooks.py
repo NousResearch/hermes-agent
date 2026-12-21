@@ -90,7 +90,8 @@ class _PostImportFinder(importlib.abc.MetaPathFinder):
             try:
                 callback(module)
             except BaseException as exc:
-                failure = failure or exc
+                if failure is None:
+                    failure = exc
         if failure is not None:
             raise failure
 

@@ -894,10 +894,18 @@ def test_cloud_suppresses_stale_registration_and_warns_once(tmp_path, monkeypatc
     monkeypatch.setattr(webapp_access, "_WARNED_CLOUD_REGISTRATIONS", set())
     monkeypatch.setattr(webapp_access, "lan_address", lambda: "192.168.1.50")
 
+    alias = tmp_path / "cloud-home-alias"
+    try:
+        alias.symlink_to(home, target_is_directory=True)
+    except (OSError, NotImplementedError):  # Windows without symlink privilege
+        alias = home / ".." / home.name
+    assert str(alias) != str(home)
+    assert alias.resolve() == home.resolve()
+
     with caplog.at_level(logging.WARNING, logger=webapp_access.logger.name):
         assert webapp_access._registration(home) == {}
         assert webapp_access.sign_in_client(home) is None
-        assert webapp_access.sign_in_client(home / ".") is None
+        assert webapp_access.sign_in_client(alias) is None
         assert webapp_access.registered_lan_origin(home, 9120) is None
         assert webapp_access.sign_in_address(home, "0.0.0.0", 9120, "") == (None, None)
         assert webapp_access.sign_in_address(home, "192.168.1.99", 9120, "") == ("http://192.168.1.99:9120", None)

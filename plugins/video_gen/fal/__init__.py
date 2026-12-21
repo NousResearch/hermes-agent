@@ -769,10 +769,10 @@ class FALVideoGenProvider(VideoGenProvider):
         if krefusal:
             return _fal_error(krefusal[0], krefusal[1], prompt, model=family_id)
         try:
-            remaining = {k: v for k, v in supplied.items() if k not in kling.OPTION_KEYS and k not in creative.owns(family_id)}
-            options = controls.validate(family_id, remaining, refs, duration, requested_resolution, requested_aspect)
-            options.update(creative.visual_options(family_id, supplied, kplan.modality if kplan else base_modality,
-                                                   duration, resolution, end_image_norm))
+            options = controls.visual_options(
+                family_id, {key: value for key, value in supplied.items() if key not in kling.OPTION_KEYS}, refs,
+                kplan.modality if kplan else base_modality, duration, requested_resolution, requested_aspect,
+                end_image_norm, _clamp_duration(family, duration, resolution) if family["durations"] else duration)
         except ValueError as exc:
             return _fal_error(str(exc), "invalid_model_options", prompt, model=family_id)
         # References route to the family's reference-to-video endpoint; anything it cannot honour is refused, never dropped.

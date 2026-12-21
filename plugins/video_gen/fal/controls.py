@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import creative
+
 
 _SEEDANCE = {"seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5"}
 
@@ -54,14 +56,8 @@ def validate(family_id: str, supplied: Any, refs: dict, duration: int | None,
     props = properties(family_id)
     if not isinstance(options, dict) or options.keys() - props.keys():
         raise ValueError(f"Unsupported model_options for {family_id}. Available: {', '.join(props) or 'none'}.")
-    for name, value in options.items():
-        spec = props[name]
-        if "enum" in spec and value not in spec["enum"]:
-            raise ValueError(f"{name} must be one of {', '.join(spec['enum'])}.")
-        if spec["type"] == "boolean" and not isinstance(value, bool):
-            raise ValueError(f"{name} must be a boolean.")
-        if spec["type"] == "integer" and type(value) is not int:
-            raise ValueError(f"{name} must be an integer.")
+    options = {name: value if name == "frame_indices" else creative.check_scalar(name, props[name], value)
+               for name, value in options.items()}
     if family_id == "flux-3" and (refs or "frame_indices" in options):
         _validate_frames(options.get("frame_indices"), refs, duration)
     if not refs and ("task" in options or "seed" in options):
@@ -74,6 +70,14 @@ def validate(family_id: str, supplied: Any, refs: dict, duration: int | None,
         raise ValueError("Editing and extension follow the source framing; omit aspect_ratio.")
     if options.get("draft") and resolution not in (None, "480p"):
         raise ValueError("Draft requires 480p; omit resolution or disable draft.")
+    return options
+
+
+def visual_options(family_id, supplied, refs, modality, duration, resolution, aspect, end_image, resolved_duration):
+    special = properties(family_id)
+    options = validate(family_id, {k: v for k, v in supplied.items() if k in special}, refs, duration, resolution, aspect)
+    options.update(creative.visual_options(family_id, {k: v for k, v in supplied.items() if k not in special},
+                                           modality, resolved_duration, resolution or "720p", end_image))
     return options
 
 

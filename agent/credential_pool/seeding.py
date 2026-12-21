@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import uuid
 from dataclasses import fields, replace
@@ -42,13 +43,18 @@ from agent.credential_pool_selection import seen_in_store
 from agent.credential_sources import adopt_claude_code_login_enabled
 from hermes_cli.auth import (
     PROVIDER_REGISTRY,
+    _auth_store_lock,
+    _global_auth_file_path,
     _load_auth_store,
     _load_provider_state_with_source,
+    _same_path,
     read_credential_pool,
     resolve_provider_base_url,
 )
 from hermes_cli.auth_oauth_grants import (
+    identify_borrowed_pool_rows,
     owned_profile_reads_root_state,
+    read_credential_pool_slice,
     uses_single_use_refresh_grants,
 )
 from hermes_cli.config import get_env_value_prefer_dotenv
@@ -352,7 +358,7 @@ def _seed_minimax_singleton(seed: _Seeder) -> None:
         logger.debug("MiniMax OAuth token seed failed: %s", exc)
 
 
-def _seed_tokens_singleton(seed: _Seeder, auth_store: dict[str, Any]) -> None:
+def _seed_tokens_singleton(seed: _Seeder, auth_store: dict[str, Any], borrowed_ids: Optional[set[str]]) -> None:
     """Codex / xAI: surface the auth.json ``providers.<id>.tokens`` singleton as ``device_code``.
 
     Hermes owns its own Codex auth state and does NOT auto-import
@@ -366,6 +372,10 @@ def _seed_tokens_singleton(seed: _Seeder, auth_store: dict[str, Any]) -> None:
     tokens = state.get("tokens") if isinstance(state, dict) else None
     if not (isinstance(tokens, dict) and tokens.get("access_token")):
         return
+    root = _global_auth_file_path()
+    borrowed = root is not None and source_path is not None and _same_path(root, source_path)
+    if not borrowed and borrowed_ids:
+        seed.entries[:] = [e for e in seed.entries if e.id not in borrowed_ids or e.source != "device_code"]
     if seed.provider == "openai-codex":
         base_url = auth_mod.DEFAULT_CODEX_BASE_URL
         custom_label = str(state.get("label") or "").strip()
@@ -380,9 +390,12 @@ def _seed_tokens_singleton(seed: _Seeder, auth_store: dict[str, Any]) -> None:
         "last_refresh": state.get("last_refresh"),
         "label": custom_label or label_from_token(tokens.get("access_token", ""), "device_code"),
     })
+    if borrowed and borrowed_ids is not None:
+        borrowed_ids.update(e.id for e in seed.entries if e.source == "device_code")
 
 
-def _seed_from_singletons(provider: str, entries: list[PooledCredential]) -> tuple[bool, set[str]]:
+def _seed_from_singletons(provider: str, entries: list[PooledCredential],
+                          borrowed_ids: Optional[set[str]] = None) -> tuple[bool, set[str]]:
     seed = _Seeder(provider, entries)
     auth_store = _load_auth_store()
     if provider == "anthropic":
@@ -398,7 +411,7 @@ def _seed_from_singletons(provider: str, entries: list[PooledCredential]) -> tup
         # this gate the removal is undone on the next load_pool().
         if provider == "openai-codex" and seed.is_suppressed(provider, "device_code"):
             return seed.result
-        _seed_tokens_singleton(seed, auth_store)
+        _seed_tokens_singleton(seed, auth_store, borrowed_ids)
     else:
         _seed_profile_singleton(seed)
     return seed.result
@@ -600,40 +613,61 @@ def _seed_custom_pool(pool_key: str, entries: list[PooledCredential]) -> tuple[b
     return seed.result
 
 
-def hydrate_pool_rows(provider: str, entries: list[PooledCredential], disk_ids: set[str]) -> tuple[bool, Optional[bool]]:
-    """Prepare runtime rows in memory. Only load_pool heals grants or persists the changes."""
+def hydrate_pool_rows(
+    provider: str, entries: list[PooledCredential], disk_ids: set[str], borrowed_ids: Optional[set[str]] = None,
+) -> tuple[bool, Optional[bool]]:
+    """Prepare runtime rows in memory. Only load_pool heals grants or persists the changes.
+
+    Returns ``(changed, owns_provider)``; ``owns_provider`` is None unless the caller passed no ``borrowed_ids``
+    and the provider is single-use with stored rows."""
     if provider.startswith(CUSTOM_POOL_PREFIX):
         changed, sources = _seed_custom_pool(provider, entries)
         return changed | _prune_stale_seeded_entries(entries, sources), None
 
-    changed, sources = _seed_from_singletons(provider, entries)
+    if provider in _TOKENS_SINGLETON_PROVIDERS:
+        changed, sources = _seed_from_singletons(provider, entries, borrowed_ids)
+    else:
+        changed, sources = _seed_from_singletons(provider, entries)
     env_changed, env_sources = _seed_from_env(provider, entries)
     changed |= env_changed
-    owns_provider = _profile_owns_pool_provider(provider) if uses_single_use_refresh_grants(provider) and disk_ids else None
+    owns_provider: Optional[bool] = None
+    if borrowed_ids is None:
+        # A caller that cannot name the borrowed rows (the usage preview) gets the ownership answer instead.
+        owns_provider = _profile_owns_pool_provider(provider) if uses_single_use_refresh_grants(provider) and disk_ids else None
+        borrowed_ids = set(disk_ids) if owns_provider is False else set()
     # Root rows belong to the root's singleton files, invisible here. Only the
     # owner may prune those rows. Env references survive missing env vars (#9331).
-    candidates = entries if owns_provider is not False else [e for e in entries if e.id not in disk_ids]
-    changed |= _prune_stale_seeded_entries(candidates, sources | env_sources, prune_env_sources=False)
-    if owns_provider is False:
-        entries[:] = [e for e in entries if e.id in disk_ids] + candidates
+    if borrowed_ids & disk_ids:
+        borrowed_rows = [e for e in entries if e.id in borrowed_ids]
+        candidates = [e for e in entries if e.id not in borrowed_ids]
+        changed |= _prune_stale_seeded_entries(candidates, sources | env_sources, prune_env_sources=False)
+        entries[:] = borrowed_rows + candidates
+    else:
+        changed |= _prune_stale_seeded_entries(entries, sources | env_sources, prune_env_sources=False)
     changed |= _normalize_pool_priorities(provider, entries)
     return changed, owns_provider
 
 
 def load_pool(provider: str) -> CredentialPool:
     provider = (provider or "").strip().lower()
+    borrowed = False
     if uses_single_use_refresh_grants(provider):
         # One-time heal for installs that forked this grant across profiles
         # before the clone-strip / root write-through existed (#100339).
         auth_mod.heal_forked_single_use_oauth_grants(provider)
-    raw_entries = read_credential_pool(provider)
-    disk_ids = {e.get("id") for e in raw_entries if isinstance(e, dict) and e.get("id")}
+        raw_entries, borrowed = read_credential_pool_slice(provider)
+        if borrowed:
+            raw_entries = identify_borrowed_pool_rows(provider, raw_entries)
+    else:
+        raw_entries = read_credential_pool(provider)
+    disk_ids = set(auth_mod._entry_ids(raw_entries))
     changed = any(
         isinstance(payload, dict) and sanitize_borrowed_credential_payload(payload, provider) != payload
         for payload in raw_entries
     )
     entries = [PooledCredential.from_dict(provider, payload) for payload in raw_entries]
     reordered = _normalize_pool_priorities(provider, list(entries))  # the stored order itself needs fixing
+    borrowed_ids = {entry.id for entry in entries} if borrowed else set()
     raw_needs_auth_normalization = any(
         isinstance(payload, dict)
         and _normalize_pool_auth_type(
@@ -649,23 +683,15 @@ def load_pool(provider: str) -> CredentialPool:
         active_entries = active_pool.get(provider) if isinstance(active_pool, dict) else None
         changed |= bool(active_entries)
 
-    seeded, owns_provider = hydrate_pool_rows(provider, entries, disk_ids)
-    changed |= seeded
+    changed |= hydrate_pool_rows(provider, entries, disk_ids, borrowed_ids)[0]
 
     pool = CredentialPool(provider, entries)
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)
-    pool._store_seen = seen_in_store(raw_entries) if _profile_owns_pool_provider(provider) else None  # rows it owns
+    pool._borrowed_root_ids = borrowed_ids & {entry.id for entry in entries}
+    if not (borrowed or pool._borrowed_root_ids) and _profile_owns_pool_provider(provider):
+        pool._store_seen = seen_in_store(raw_entries)
     if changed:
-        pool._persist_loaded(sorted(disk_ids - {entry.id for entry in entries}), reordered=reordered)
-    # Remember the root's borrowed rows so a later ``add_entry`` in this
-    # profile leaves them out of the profile's own store (#100339).
-    # No disk rows -> nothing borrowed; the ``set()`` default already applies.
-    if uses_single_use_refresh_grants(provider) and disk_ids:
-        # Reuse the pre-persist ownership answer unless _persist() just rewrote
-        # the store (it can give the profile its own rows); nothing else between
-        # the two checks touches auth.json.
-        if changed:
-            owns_provider = _profile_owns_pool_provider(provider)
-        if not owns_provider:
-            pool._borrowed_root_ids = set(disk_ids)
+        with pool._lock, (_auth_store_lock() if borrowed else contextlib.nullcontext()):
+            if not borrowed or not _profile_owns_pool_provider(provider):
+                pool._persist_loaded(sorted(disk_ids - {entry.id for entry in entries}), reordered=reordered)
     return pool

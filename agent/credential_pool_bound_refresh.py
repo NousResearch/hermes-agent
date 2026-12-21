@@ -22,7 +22,7 @@ from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, PooledCredentia
 from agent.credential_pool_selection import persisted_row
 from agent.credential_sources import claude_code_row_off
 from agent.interrupt_compat import _accepts_keyword
-from hermes_cli.auth import _credential_token_pair, read_credential_pool
+from hermes_cli.auth import _credential_token_pair
 
 
 def _is_benched(pool: Any, entry: PooledCredential) -> bool:
@@ -41,7 +41,7 @@ def _find(pool: Any, credential_id: str) -> Optional[PooledCredential]:
 
 def _saved_login(pool: Any, synced: PooledCredential) -> Optional[PooledCredential]:
     """A peer can bench the new login while it is saved; a borrowed row's write keeps that only on disk."""
-    saved = persisted_row(read_credential_pool(pool.provider), synced.id)
+    saved = persisted_row(pool._rows_for_entry(synced), synced.id)
     if not saved:  # removed after the save went through
         _forget_removed_row(pool, synced)
         return None
@@ -56,7 +56,7 @@ def _sync_bound_row(pool: Any, entry: PooledCredential, claude_code_creds: Optio
     """Check membership before even a file rotation can persist the row again."""
     row = {}
     if entry.id in pool._persisted_token_pairs:
-        row = persisted_row(read_credential_pool(pool.provider), entry.id)
+        row = persisted_row(pool._rows_for_entry(entry), entry.id)
         if not row:
             _forget_removed_row(pool, entry)
             return None

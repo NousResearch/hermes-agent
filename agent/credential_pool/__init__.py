@@ -45,9 +45,11 @@ from agent.credential_pool.pool import (
     REFRESHABLE_OAUTH_PROVIDERS,
     CredentialPool,
     _borrowed_single_use_pool_root,
+    _guarded_global_root,
     _pool_owner_lock,
     _profile_owns_pool_provider,
     _singleton_target_for_entry,
+    _store_owns_pool_provider,
     persist_pool_entries,
 )
 from agent.credential_pool.providers import (
@@ -111,6 +113,7 @@ __all__ = [
     "_exhausted_ttl",
     "_exhausted_until",
     "_get_custom_provider_config",
+    "_guarded_global_root",
     "_is_manual_source",
     "_load_auth_store",
     "_load_config_safe",
@@ -124,6 +127,7 @@ __all__ = [
     "_pool_owner_lock",
     "_profile_owns_pool_provider",
     "_singleton_target_for_entry",
+    "_store_owns_pool_provider",
     "credential_pool_entry_serves_endpoint",
     "credential_pool_matches_provider",
     "custom_provider_pool_key_candidates",

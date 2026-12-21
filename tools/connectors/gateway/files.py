@@ -98,6 +98,8 @@ class PreparedCall:
     target: Destination | None = None
     device: Callable[[dict], dict] | None = None
     skipped: tuple[str, ...] = ()
+    # Whether the gateway answered a staging request for the call's files (CallTrace.staging_answered).
+    staged: bool = False
 
 
 @dataclass(frozen=True)
@@ -207,7 +209,8 @@ def prepare(client, plan: PlannedCall, task: str, stack: ExitStack) -> PreparedC
     for index, (source, request) in enumerate(zip(sources, requests, strict=True)):
         with after_gateway_answer(index > 0):  # an earlier input's staging was answered
             _parent(args, source.field)[source.field.path[-1]] = _upload(client, request, source, device)
-    return PreparedCall(replace(plan, arguments=args), target, device, tuple(p for s in sources for p in s.skipped))
+    return PreparedCall(replace(plan, arguments=args), target, device, tuple(p for s in sources for p in s.skipped),
+                        staged=bool(sources))
 
 
 def _failure(exc: Exception, default: str) -> dict:
@@ -284,6 +287,8 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, 
                 results[slot] = _prepare_failure(exc, traces[slot])
         if not runnable:
             return results
+        for slot, call in runnable:
+            traces[slot].staging_answered = call.staged
         remote = client.execute([call.plan for _, call in runnable], before_send=before_send,
                                 traces=[traces[slot] for slot, _ in runnable], **return_to_args())
         for (slot, call), result in zip(runnable, remote or ()):

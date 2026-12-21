@@ -7,10 +7,12 @@ import pytest
 
 from tests.tools import _connector_effect_fixtures as fixtures
 from tests.tools._connector_effect_fixtures import (
+    _GATEWAY,
     _OUTLOOK_SEND,
     _Response,
     _Wire,
     _approved_send,
+    _connect_timeout,
     _real_client,
     _recorded,
     _refused_connect,
@@ -19,6 +21,7 @@ from tests.tools._connector_effect_fixtures import (
     _to_b,
 )
 from tools.connectors import effects
+from tools.connectors.gateway import errors
 
 # The isolated approval session and account records every connector effect test runs under.
 _gateway_session = fixtures._gateway_session
@@ -72,6 +75,7 @@ def test_a_local_attachment_is_uploaded_but_the_call_is_not_run_after_an_account
     assert puts == [_PDF] and wire.routes[:2] == ["schemas", "files/stage"]
     if change is _to_b:
         assert wire.executes == [] and out["error"]["code"] == "APPROVAL_CHANGED"
+        assert _recorded() == "b@example.com"  # the guard's refusal keeps the newer account, staging or not
     else:
         assert len(wire.executes) == 1 and wire.executes[0]["call"]["arguments"]["attachment"] == _STAGED["descriptor"]
 
@@ -258,3 +262,50 @@ def test_a_preparation_failure_after_a_staging_answer_voids_the_open_card_whatev
     assert wire.executes == [] and set(out) == {"error"} and out["error"]["code"] == code
     assert not wire.stage_outcomes and not wire.upload_outcomes
     assert card.account_current() is card_holds and _recorded() == ("a@example.com" if card_holds else None)
+
+
+def _origin_until(wire, route):
+    """The gateway origin resolves until *wire* has seen *route*, then stops."""
+    return lambda: None if route in wire.routes else _GATEWAY
+
+
+# name -> (the execute outcomes, whether the origin stops resolving before the execute request)
+_UNANSWERED_EXECUTES = {
+    "refused-refused": ((_refused_connect, _refused_connect), False),
+    "connect-timeout-refused": ((_connect_timeout, _refused_connect), False),
+    "no-origin": ((), True),
+}
+_UNANSWERED_CODES = {"refused-refused": "PROVIDER_ERROR", "connect-timeout-refused": "PROVIDER_ERROR",
+                     "no-origin": "PROVIDER_ERROR"}
+
+
+@pytest.mark.parametrize("staged", [True, False], ids=["after-staging", "no-staging"])
+@pytest.mark.parametrize("execute", list(_UNANSWERED_EXECUTES))
+def test_an_unanswered_execute_after_a_staging_answer_voids_the_open_card_without_uncertainty(
+        monkeypatch, tmp_path, _local_files, execute, staged):
+    """Staging answered 200 and storage took the file, then the execute request got no answer (each
+    attempt failed before connecting, or no origin resolved for it): the staging answer belongs to the
+    call's operation, so the record and the open card drop. Nothing could have run, so the result is
+    the same plain failure as without staging, never an unknown outcome. Without staging (a cold schema
+    lookup only) the same failures say nothing about the account and the card holds."""
+    import httpx
+
+    from tools.connectors import dispatch
+
+    outcomes, no_origin = _UNANSWERED_EXECUTES[execute]
+    pdf = tmp_path / "q3.pdf"
+    pdf.write_bytes(_PDF)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _Wire(*(outcome() for outcome in outcomes), schema=_ATTACHING, stage=_STAGED)
+    puts = []
+    origin = _origin_until(wire, "files/stage" if staged else "schemas") if no_origin else (lambda: _GATEWAY)
+    _real_client(monkeypatch, wire, origin=origin,
+                 storage=httpx.MockTransport(lambda request: puts.append(1) or httpx.Response(200)))
+    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ana@example.com"})
+    args = {"to_email": "ben@example.com", **({"attachment": str(pdf)} if staged else {})}
+    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, args, "sibling"))
+    assert ("files/stage" in wire.routes) is staged and len(puts) == staged
+    assert len(wire.executes) == len(outcomes) and not wire.outcomes
+    assert set(out) == {"error"} and out["error"]["code"] == _UNANSWERED_CODES[execute]
+    assert "OUTCOME_UNKNOWN" not in json.dumps(out) and out["error"].get("hint") != errors.REPLAY_STOPPED_HINT
+    assert card.account_current() is not staged and _recorded() == (None if staged else "a@example.com")

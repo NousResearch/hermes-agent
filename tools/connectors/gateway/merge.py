@@ -71,6 +71,10 @@ class CallTrace:
     final_unresolved: bool = False
     # REFUSED_SEND or UNANSWERED_SEND when the result says nothing about the account; None otherwise.
     account_unreported: Optional[str] = None
+    # The gateway answered the staging of the call's files before its execute request: account evidence
+    # only, so an execute that then fails unanswered (never connected, no origin) still carries an
+    # answer of the call's operation. It says nothing about whether the call ran.
+    staging_answered: bool = False
 
     @property
     def may_have_run(self) -> bool:

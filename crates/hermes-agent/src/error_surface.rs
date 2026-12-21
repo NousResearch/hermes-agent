@@ -34,6 +34,8 @@ pub const MAX_SURFACE_TEXT_BYTES: usize = 16_384;
 pub const MAX_USAGE_LIMIT_DEPTH: usize = 16;
 /// Maximum node count accepted for a `usage_limit` descriptor.
 pub const MAX_USAGE_LIMIT_NODES: usize = 512;
+/// Maximum aggregate string bytes accepted for a projected `usage_limit`.
+pub const MAX_USAGE_LIMIT_BYTES: usize = 64 * 1024;
 
 /// Disk-full markers inherited from the storage error classification.
 const DISK_FULL_MARKERS: &[&str] = &[
@@ -236,7 +238,7 @@ pub fn build_auth_error_surface(
         let mut surface = base_map(LAYER_PROVIDER, "invalid_provider", false, "", model);
         surface.insert(
             "message".to_owned(),
-            Value::String(capped_text(err.message.clone())),
+            Value::String(capped_owned(&err.message)),
         );
         return Value::Object(surface);
     }
@@ -331,7 +333,7 @@ pub fn build_error_surface_from_result(
     model: &str,
 ) -> Option<Value> {
     let object = result.as_object()?;
-    let error_text = capped_text(stringified(object.get("error")));
+    let error_text = stringified(object.get("error"));
     let reason = stringified(object.get("failure_reason")).trim().to_owned();
     if error_text.is_empty() && reason.is_empty() {
         return None;
@@ -391,15 +393,9 @@ fn billing_surface(
         return base_map(LAYER_BILLING, code, false, provider, model);
     };
     let mut surface = base_map(LAYER_BILLING, "usage_window", true, provider, model);
-    surface.insert(
-        "message".to_owned(),
-        Value::String(capped_text(message.to_owned())),
-    );
-    if let Some(limit) = result
-        .get("usage_limit")
-        .filter(|limit| is_valid_usage_limit(limit))
-    {
-        surface.insert("usage_limit".to_owned(), limit.clone());
+    surface.insert("message".to_owned(), Value::String(capped_owned(message)));
+    if let Some(limit) = result.get("usage_limit").and_then(project_usage_limit) {
+        surface.insert("usage_limit".to_owned(), limit);
     }
     with_limit_details(result, &mut surface);
     surface
@@ -416,7 +412,8 @@ fn free_tier_surface(
         .get("kind")
         .and_then(Value::as_str)
         .filter(|kind| !kind.is_empty())?;
-    let retryable = matches!(kind, "rate_limited" | "at_capacity" | "outage");
+    let kind = capped_owned(kind);
+    let retryable = matches!(kind.as_str(), "rate_limited" | "at_capacity" | "outage");
     let mut surface = base_map(
         LAYER_PROVIDER,
         &format!("free_tier_{kind}"),
@@ -429,10 +426,7 @@ fn free_tier_surface(
         .and_then(Value::as_str)
         .filter(|message| !message.is_empty())
     {
-        surface.insert(
-            "message".to_owned(),
-            Value::String(capped_text(message.to_owned())),
-        );
+        surface.insert("message".to_owned(), Value::String(capped_owned(message)));
     }
     Some(surface)
 }
@@ -512,9 +506,10 @@ fn with_limit_details(result: &Map<String, Value>, surface: &mut Map<String, Val
             Value::String("free_plan_limit".to_owned()),
         );
         let org_id = match plan.get("org_id") {
-            Some(Value::String(text)) => Value::String(capped_text(text.clone())),
-            Some(other) => other.clone(),
-            None => Value::Null,
+            None | Some(Value::Null | Value::Object(_) | Value::Array(_)) => Value::Null,
+            Some(Value::Bool(flag)) => Value::Bool(*flag),
+            Some(Value::Number(number)) => Value::Number(number.clone()),
+            Some(Value::String(text)) => Value::String(capped_owned(text)),
         };
         surface.insert("org_id".to_owned(), org_id);
         if let Some(Value::String(url)) = plan.get("billing_url")
@@ -555,18 +550,15 @@ fn base_map(
 ) -> Map<String, Value> {
     let mut surface = Map::new();
     surface.insert("layer".to_owned(), Value::String(layer.to_owned()));
-    surface.insert(
-        "code".to_owned(),
-        Value::String(capped_text(code.to_owned())),
-    );
+    surface.insert("code".to_owned(), Value::String(capped_owned(code)));
     surface.insert("retryable".to_owned(), Value::Bool(retryable));
     if !provider.is_empty() {
-        let capped_provider = capped_text(provider.to_owned());
+        let capped_provider = capped_owned(provider);
         let meta = provider_meta(&capped_provider);
         surface.insert("provider".to_owned(), Value::String(capped_provider));
         surface.insert(
             "provider_label".to_owned(),
-            Value::String(capped_text(meta.label)),
+            Value::String(capped_owned(&meta.label)),
         );
         if layer == LAYER_AUTH {
             surface.insert(
@@ -582,43 +574,76 @@ fn base_map(
         }
     }
     if !model.is_empty() {
-        surface.insert(
-            "model".to_owned(),
-            Value::String(capped_text(model.to_owned())),
-        );
+        surface.insert("model".to_owned(), Value::String(capped_owned(model)));
     }
     surface
 }
 
 // ----------------------------------------------------------------- helpers
 
-/// Return whether `value` is a usage-limit object within both budgets.
-fn is_valid_usage_limit(value: &Value) -> bool {
+/// Validate and project a `usage_limit` descriptor for surfacing.
+///
+/// Returns `None` when `value` is not an object, exceeds the depth or node
+/// budgets, or its string values exceed the aggregate
+/// [`MAX_USAGE_LIMIT_BYTES`] budget. Every projected string value and object
+/// key is capped to [`MAX_SURFACE_TEXT_BYTES`] before allocation.
+#[must_use]
+pub fn project_usage_limit(value: &Value) -> Option<Value> {
     if !value.is_object() {
-        return false;
+        return None;
     }
-    let mut nodes = 0usize;
-    within_usage_budget(value, 1, &mut nodes)
+    let mut nodes = 0_usize;
+    let mut bytes = 0_usize;
+    project_usage_value(value, 1, &mut nodes, &mut bytes)
 }
 
-/// Walk `value` tracking nesting depth and node count against the budgets.
-fn within_usage_budget(value: &Value, depth: usize, nodes: &mut usize) -> bool {
+/// Recursively project one usage-limit node within the depth, node, and byte
+/// budgets.
+fn project_usage_value(
+    value: &Value,
+    depth: usize,
+    nodes: &mut usize,
+    bytes: &mut usize,
+) -> Option<Value> {
     if depth > MAX_USAGE_LIMIT_DEPTH {
-        return false;
+        return None;
     }
-    *nodes += 1;
+    *nodes = nodes.saturating_add(1);
     if *nodes > MAX_USAGE_LIMIT_NODES {
-        return false;
+        return None;
     }
     match value {
-        Value::Object(fields) => fields
-            .values()
-            .all(|child| within_usage_budget(child, depth + 1, nodes)),
-        Value::Array(items) => items
-            .iter()
-            .all(|child| within_usage_budget(child, depth + 1, nodes)),
-        _ => true,
+        Value::Null => Some(Value::Null),
+        Value::Bool(flag) => Some(Value::Bool(*flag)),
+        Value::Number(number) => Some(Value::Number(number.clone())),
+        Value::String(text) => project_usage_string(text, bytes).map(Value::String),
+        Value::Array(items) => {
+            let mut projected = Vec::new();
+            for item in items {
+                projected.push(project_usage_value(item, depth + 1, nodes, bytes)?);
+            }
+            Some(Value::Array(projected))
+        }
+        Value::Object(fields) => {
+            let mut projected = Map::new();
+            for (key, child) in fields {
+                let projected_child = project_usage_value(child, depth + 1, nodes, bytes)?;
+                projected.insert(capped_owned(key), projected_child);
+            }
+            Some(Value::Object(projected))
+        }
     }
+}
+
+/// Cap one projected string value and charge its bytes to the aggregate budget.
+fn project_usage_string(text: &str, bytes: &mut usize) -> Option<String> {
+    let end = capped_boundary(text);
+    let capped = &text[..end];
+    *bytes = bytes.saturating_add(capped.len());
+    if *bytes > MAX_USAGE_LIMIT_BYTES {
+        return None;
+    }
+    Some(capped.to_owned())
 }
 
 /// Extract a finite JSON number, rejecting booleans and non-numbers.
@@ -641,12 +666,61 @@ fn json_truthy(value: Option<&Value>) -> bool {
     }
 }
 
+/// Fixed-budget JSON writer that stops serialization at the surface-text cap.
+struct BoundedSurfaceWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl BoundedSurfaceWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(limit.min(1024)),
+            limit,
+        }
+    }
+}
+
+impl std::io::Write for BoundedSurfaceWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let remaining = self.limit.saturating_sub(self.bytes.len());
+        if remaining == 0 && !buf.is_empty() {
+            return Err(std::io::Error::other("error surface text limit exceeded"));
+        }
+        let take = remaining.min(buf.len());
+        self.bytes.extend_from_slice(&buf[..take]);
+        if take < buf.len() {
+            return Err(std::io::Error::other("error surface text limit exceeded"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Stringify an optional result field, treating null and absence as empty.
+///
+/// The result is bounded to [`MAX_SURFACE_TEXT_BYTES`] before allocation:
+/// strings are sliced first and non-string values are serialized through a
+/// capped writer that aborts once the budget would be exceeded.
 fn stringified(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(other) => other.to_string(),
+        Some(Value::String(text)) => text[..capped_boundary(text)].to_owned(),
+        Some(other) => {
+            let mut writer = BoundedSurfaceWriter::new(MAX_SURFACE_TEXT_BYTES);
+            let _ = serde_json::to_writer(&mut writer, other);
+            let text = match std::str::from_utf8(&writer.bytes) {
+                Ok(text) => text,
+                Err(error) => {
+                    let prefix = &writer.bytes[..error.valid_up_to()];
+                    std::str::from_utf8(prefix).unwrap_or_default()
+                }
+            };
+            capped_owned(text)
+        }
     }
 }
 
@@ -662,11 +736,9 @@ fn capped_boundary(text: &str) -> usize {
     end
 }
 
-/// Cap `text` to the surface-text budget on a UTF-8 character boundary.
-fn capped_text(mut text: String) -> String {
-    let end = capped_boundary(&text);
-    text.truncate(end);
-    text
+/// Clone the prefix of `text` within the surface-text budget.
+fn capped_owned(text: &str) -> String {
+    text[..capped_boundary(text)].to_owned()
 }
 
 #[cfg(test)]
@@ -687,6 +759,7 @@ mod tests {
         assert_eq!(MAX_SURFACE_TEXT_BYTES, 16_384);
         assert_eq!(MAX_USAGE_LIMIT_DEPTH, 16);
         assert_eq!(MAX_USAGE_LIMIT_NODES, 512);
+        assert_eq!(MAX_USAGE_LIMIT_BYTES, 65_536);
     }
 
     #[test]
@@ -1435,5 +1508,160 @@ mod tests {
                 "{result}"
             );
         }
+    }
+
+    #[test]
+    fn usage_limit_projection_caps_nested_strings_and_aggregate_bytes() {
+        let oversized = "x".repeat(MAX_SURFACE_TEXT_BYTES * 2);
+        let capped = "x".repeat(MAX_SURFACE_TEXT_BYTES);
+        let limit = json!({
+            "window": oversized.clone(),
+            "nested": {
+                "label": oversized.clone(),
+                "items": [oversized.clone()]
+            }
+        });
+        let projected = project_usage_limit(&limit);
+        assert_eq!(
+            projected
+                .as_ref()
+                .and_then(|value| value.get("window"))
+                .and_then(Value::as_str),
+            Some(capped.as_str())
+        );
+        assert_eq!(
+            projected
+                .as_ref()
+                .and_then(|value| value.get("nested"))
+                .and_then(|nested| nested.get("label"))
+                .and_then(Value::as_str),
+            Some(capped.as_str())
+        );
+        assert_eq!(
+            projected
+                .as_ref()
+                .and_then(|value| value.get("nested"))
+                .and_then(|nested| nested.get("items"))
+                .and_then(Value::as_array)
+                .and_then(|items| items.first())
+                .and_then(Value::as_str),
+            Some(capped.as_str())
+        );
+
+        let result = json!({
+            "failure_reason": "billing",
+            "error": "cap",
+            "usage_window_message": "window reached",
+            "usage_limit": limit
+        });
+        let surface = build_error_surface_from_result(&result, "nous", "m1");
+        assert_eq!(
+            surface
+                .as_ref()
+                .and_then(|surface| surface.get("usage_limit"))
+                .and_then(|limit| limit.get("window"))
+                .and_then(Value::as_str),
+            Some(capped.as_str())
+        );
+
+        let aggregate_limit = json!({
+            "a": oversized.clone(),
+            "b": oversized.clone(),
+            "c": oversized.clone(),
+            "d": oversized.clone(),
+            "e": oversized
+        });
+        assert!(project_usage_limit(&aggregate_limit).is_none());
+        let aggregate_result = json!({
+            "failure_reason": "billing",
+            "error": "cap",
+            "usage_window_message": "window reached",
+            "usage_limit": aggregate_limit
+        });
+        let aggregate_surface = build_error_surface_from_result(&aggregate_result, "nous", "m1");
+        assert!(
+            aggregate_surface
+                .as_ref()
+                .is_some_and(|surface| surface.get("usage_limit").is_none())
+        );
+    }
+
+    #[test]
+    fn huge_non_string_error_is_bounded_before_display() {
+        let huge = json!({"blob": "z".repeat(1024 * 1024)});
+        let text = stringified(Some(&huge));
+        assert_eq!(text.len(), MAX_SURFACE_TEXT_BYTES);
+        assert!(text.starts_with("{\"blob\":\""));
+        assert!(text.is_char_boundary(text.len()));
+
+        let huge_unicode = json!({"blob": "\u{20ac}".repeat(MAX_SURFACE_TEXT_BYTES)});
+        let unicode_text = stringified(Some(&huge_unicode));
+        assert!(unicode_text.len() <= MAX_SURFACE_TEXT_BYTES);
+        assert!(std::str::from_utf8(unicode_text.as_bytes()).is_ok());
+
+        let result = json!({ "error": huge });
+        assert_eq!(
+            build_error_surface_from_result(&result, "nous", "m1"),
+            Some(json!({
+                "layer": "provider",
+                "code": "unknown",
+                "retryable": true,
+                "provider": "nous",
+                "model": "m1",
+                "provider_label": "Nous Portal"
+            }))
+        );
+    }
+
+    #[test]
+    fn free_plan_org_id_rejects_non_scalar_values() {
+        for (org_id, expected) in [
+            (json!(true), json!(true)),
+            (json!(42), json!(42)),
+            (json!(null), json!(null)),
+            (json!("org_1"), json!("org_1")),
+        ] {
+            let result = json!({
+                "failure_reason": "rate_limit",
+                "error": "429",
+                "free_plan_limit": { "org_id": org_id }
+            });
+            let surface = build_error_surface_from_result(&result, "nous", "m1");
+            assert_eq!(
+                surface.as_ref().and_then(|surface| surface.get("org_id")),
+                Some(&expected)
+            );
+        }
+
+        for org_id in [json!({"nested": "secret"}), json!(["org_1", "org_2"])] {
+            let result = json!({
+                "failure_reason": "rate_limit",
+                "error": "429",
+                "free_plan_limit": { "org_id": org_id }
+            });
+            let surface = build_error_surface_from_result(&result, "nous", "m1");
+            assert_eq!(
+                surface.as_ref().and_then(|surface| surface.get("org_id")),
+                Some(&Value::Null)
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_free_tier_kind_is_capped_before_formatting_code() {
+        let result = json!({
+            "error": "busy",
+            "free_tier": {
+                "kind": "x".repeat(MAX_SURFACE_TEXT_BYTES * 2),
+                "message": "busy"
+            }
+        });
+        let surface = build_error_surface_from_result(&result, "nous", "m1");
+        let code = surface
+            .as_ref()
+            .and_then(|surface| surface.get("code"))
+            .and_then(Value::as_str);
+        assert_eq!(code.map(str::len), Some(MAX_SURFACE_TEXT_BYTES));
+        assert!(code.is_some_and(|code| code.starts_with("free_tier_")));
     }
 }

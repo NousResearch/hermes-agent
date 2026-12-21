@@ -11,8 +11,12 @@
 export const DEFAULT_TERMINAL_BACKGROUND = "#000000";
 export const DEFAULT_TERMINAL_FOREGROUND = "#f0e6d2";
 
-export function buildTerminalTheme(background: string, foreground: string) {
-  return {
+export function buildTerminalTheme(
+  background: string,
+  foreground: string,
+  ansi?: Record<string, string>,
+) {
+  const theme: Record<string, string> = {
     background,
     foreground,
     cursor: foreground,
@@ -20,6 +24,25 @@ export function buildTerminalTheme(background: string, foreground: string) {
     selectionBackground:
       foreground.length === 7 ? `${foreground}44` : foreground,
   };
+  if (ansi) {
+    theme.black = ansi.background ?? background;
+    theme.red = ansi.number ?? ansi.keyword ?? foreground;
+    theme.green = ansi.string ?? foreground;
+    theme.yellow = ansi.operator ?? foreground;
+    theme.blue = ansi.function ?? foreground;
+    theme.magenta = ansi.variable ?? foreground;
+    theme.cyan = ansi.keyword ?? foreground;
+    theme.white = ansi.foreground ?? foreground;
+    theme.brightBlack = ansi.comment ?? foreground;
+    theme.brightRed = ansi.number ?? foreground;
+    theme.brightGreen = ansi.string ?? foreground;
+    theme.brightYellow = ansi.operator ?? foreground;
+    theme.brightBlue = ansi.function ?? foreground;
+    theme.brightMagenta = ansi.variable ?? foreground;
+    theme.brightCyan = ansi.keyword ?? foreground;
+    theme.brightWhite = ansi.foreground ?? foreground;
+  }
+  return theme;
 }
 
 /**

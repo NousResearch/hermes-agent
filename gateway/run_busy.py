@@ -33,6 +33,15 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run_turn_runner import TurnRunner
 
 
+def busy_text_only(event: MessageEvent) -> bool:
+    return event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
+
+
+def needs_compression_guard(mode: str, event: MessageEvent) -> bool:
+    """An accepted text steer bypasses next-turn admission, including during compression."""
+    return mode == "interrupt" or (mode == "steer" and busy_text_only(event) and not event.get_command())
+
+
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
 
@@ -958,7 +967,7 @@ class GatewayBusySessionMixin:
     async def _resolve_busy_steer_or_redirect(
         self, event: MessageEvent, session_key: str, effective_mode: str, running_agent: Any
     ) -> GatewayRunner._BusySteerOutcome:
-        """Apply interrupt->queue demotions, then attempt steer (steer mode) or redirect (interrupt mode)."""
+        """Apply queue demotions before attempting a live steer or redirect."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         # Steer injects mid-run via running_agent.steer(), falling back to queue (nothing lost) when
         # the agent isn't running yet, lacks steer(), or the payload is empty. Interrupt is demoted
@@ -967,17 +976,15 @@ class GatewayBusySessionMixin:
             effective_mode == "interrupt" and self._agent_has_active_subagents(running_agent)
         )
         if demoted_for_subagents:
-            effective_mode = self._demote_interrupt(session_key, "the running agent has active subagents (#30170)")
+            effective_mode = self._demote_busy_mode(session_key, effective_mode, "the running agent has active subagents (#30170)")
         demoted_for_compression = (
-            effective_mode == "interrupt" and await self._session_has_compression_in_flight(session_key)
+            needs_compression_guard(effective_mode, event) and await self._session_has_compression_in_flight(session_key)
         )
         if demoted_for_compression:
-            effective_mode = self._demote_interrupt(session_key, "context compression is in flight (#56391)")
+            effective_mode = self._demote_busy_mode(session_key, effective_mode, "context compression is in flight")
         steered = redirected = False
         agent_live = running_agent is not None and running_agent is not _AGENT_PENDING_SENTINEL
-        plain_text = (
-            event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
-        )
+        plain_text = busy_text_only(event)
         if effective_mode == "steer":
             steer_text = await self._prepare_busy_steer_text(event)
             # Steerable: plain text, OR every attachment is voice media folded into steer_text.
@@ -1010,8 +1017,8 @@ class GatewayBusySessionMixin:
         )
 
     @staticmethod
-    def _demote_interrupt(session_key: str, why: str) -> str:
-        logger.info("Demoting busy_input_mode 'interrupt' to 'queue' for session %s because %s", session_key, why)
+    def _demote_busy_mode(session_key: str, mode: str, why: str) -> str:
+        logger.info("Demoting busy_input_mode '%s' to 'queue' for session %s because %s", mode, session_key, why)
         return "queue"
 
     def _try_agent_verb(

@@ -24,6 +24,7 @@ from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
+from gateway.run_busy import busy_text_only, needs_compression_guard
 from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
@@ -763,15 +764,11 @@ class GatewayInboundMixin(
                 self._enqueue_fifo(_quick_key, event, adapter)
         return True
 
-    @staticmethod
-    def _hm_text_only(event: MessageEvent) -> bool:
-        return event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
-
     def _hm_busy_steer(self, event: MessageEvent, running_agent: Any, _quick_key: str) -> None:
         """Steer mode: inject text mid-run via ``agent.steer()``, else fall back to queue semantics."""
         steer_text = (event.text or "").strip()
         steered = False
-        if self._hm_text_only(event) and steer_text and hasattr(running_agent, "steer"):
+        if busy_text_only(event) and steer_text and hasattr(running_agent, "steer"):
             try:
                 steered = self._steer_running_agent(running_agent, self._steer_text_with_origin(steer_text, event))
             except Exception as exc:
@@ -790,7 +787,7 @@ class GatewayInboundMixin(
         # Text-only corrections redirect the live turn (preserving displayed context) when the
         # runtime supports it; media/voice and older runtimes use the interrupt path below.
         _can_redirect = getattr(running_agent, "_supports_active_turn_redirect", False) is True
-        if self._hm_text_only(event) and _can_redirect and hasattr(running_agent, "redirect"):
+        if busy_text_only(event) and _can_redirect and hasattr(running_agent, "redirect"):
             if self._redirect_active_turn(running_agent, (event.text or "").strip(), _quick_key, event):
                 logger.debug("PRIORITY redirect for session %s", _quick_key)
                 return
@@ -816,7 +813,7 @@ class GatewayInboundMixin(
         superseded = self._clarify_takeover(event, _quick_key)
         mode = "interrupt" if superseded else self._effective_busy_input_mode(source)
         if (mode == "interrupt" and not superseded and not getattr(event, "internal", False)
-                and not event.get_command() and (self._hm_text_only(event) or event.message_type == MessageType.VOICE)
+                and not event.get_command() and (busy_text_only(event) or event.message_type == MessageType.VOICE)
                 and self._hm_in_telegram_grace(event, source, _quick_key)):
             return False  # leave the just-started turn running; the caller admits this follow-up
         state = self._peek_session_state(_quick_key)
@@ -878,21 +875,22 @@ class GatewayInboundMixin(
             logger.debug("PRIORITY queue follow-up for session %s", _quick_key)
             self._queue_or_replace_pending_event(_quick_key, event)
             return None
-        if effective_busy_input_mode == "steer":
-            self._hm_busy_steer(event, running_agent, _quick_key)
-            return None
         # Subagent protection: an interrupt cascades through ``_active_children`` and aborts
         # in-flight delegate_task work (/stop reached its handler above — still an escape hatch).
         # Compression protection: an interrupt would start a new turn on the pre-rotation parent
         # while compression rotates the id away, forking orphaned siblings.
-        if self._agent_has_active_subagents(running_agent):
+        if effective_busy_input_mode == "interrupt" and self._agent_has_active_subagents(running_agent):
             _demote = "because the running agent has active subagents (#30170)"
-        elif await self._session_has_compression_in_flight(_quick_key):
+        elif (needs_compression_guard(effective_busy_input_mode, event)
+              and await self._session_has_compression_in_flight(_quick_key)):
             _demote = "because context compression is in flight (#56391)"
+        elif effective_busy_input_mode == "steer":
+            self._hm_busy_steer(event, running_agent, _quick_key)
+            return None
         else:
             await self._hm_busy_interrupt(event, source, running_agent, _quick_key)
             return None
-        logger.info("PRIORITY interrupt demoted to queue for session %s %s", _quick_key, _demote)
+        logger.info("PRIORITY %s demoted to queue for session %s %s", effective_busy_input_mode, _quick_key, _demote)
         self._queue_or_replace_pending_event(_quick_key, event)
         return None
 

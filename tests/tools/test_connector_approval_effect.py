@@ -42,6 +42,10 @@ def _gateway_session(monkeypatch):
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
     monkeypatch.setattr(effects, "_accounts", {})
+    # An Always answer below must not outlive its test in this worker's in-memory allowlist.
+    monkeypatch.setattr(approval, "_permanent_approved", set())
+    monkeypatch.setattr(approval, "_permanent_approved_by_home", {})
+    monkeypatch.setattr(approval, "_permanent_baseline_by_home", {})
     yield
     approval.clear_session(SESSION)
 
@@ -322,6 +326,130 @@ def test_parallel_once_only_calls_each_get_their_own_decision():
             approval.resolve_gateway_approval(SESSION, "deny", request_id=card["request_id"])
 
 
+_MAIL = _PreToolCallDirective(action="approve", message="Sending mail needs your OK", rule_key="mail")
+
+
+def _effect(args=_ANA) -> effects.Effect:
+    effect = effects.effect_summary(_SEND, args)
+    assert effect is not None
+    return effect
+
+
+def _grant_key(args=_ANA):
+    return f"plugin_rule:mail#{_effect(args).fingerprint()}"
+
+
+def _reset_same_name():
+    """Reconnect: the record is forgotten, then the next call reports the same account again."""
+    effects.forget_accounts(["gmail"])
+    _remember(_SEND, {}, "a@example.com")
+
+
+class _Cards:
+    """Gateway cards that stay open until the test answers them, and the result of each call."""
+
+    def __init__(self):
+        self.cards, self.results, self.seen = [], {}, threading.Condition()
+        self.threads = []
+
+    def notify(self, data):
+        with self.seen:
+            self.cards.append(data)
+            self.seen.notify_all()
+
+    def call(self, label, args=_ANA):
+        def run():
+            outcome = _resolve_block_from_details(_MAIL, _SEND, args=args)
+            with self.seen:
+                self.results[label] = outcome
+                self.seen.notify_all()
+        thread = threading.Thread(target=run)
+        self.threads.append(thread)
+        thread.start()
+
+    def wait(self, predicate):
+        with self.seen:
+            assert self.seen.wait_for(predicate, timeout=10)
+
+
+@pytest.fixture
+def open_cards():
+    cards = _Cards()
+    approval.register_gateway_notify(SESSION, cards.notify)
+    yield cards
+    approval.unregister_gateway_notify(SESSION)
+    for card in cards.cards:
+        approval.resolve_gateway_approval(SESSION, "deny", request_id=card["request_id"])
+    for thread in cards.threads:
+        thread.join(timeout=10)
+
+
+def test_a_call_read_against_a_new_account_record_does_not_join_the_old_card(open_cards):
+    _remember(_SEND, {}, "a@example.com")
+    open_cards.call("old")
+    open_cards.wait(lambda: len(open_cards.cards) == 1)
+    _reset_same_name()
+    open_cards.call("new")
+    # Same tool, recipients and account name, but a different account record: its own card.
+    open_cards.wait(lambda: len(open_cards.cards) == 2)
+    old, new = open_cards.cards
+    assert old["request_id"] != new["request_id"] and old["pattern_key"] == new["pattern_key"]
+    approval.resolve_gateway_approval(SESSION, "session", request_id=old["request_id"])
+    open_cards.wait(lambda: "old" in open_cards.results)
+    assert "changed before the answer arrived" in open_cards.results["old"]
+    assert "new" not in open_cards.results and approval.has_pending_request(SESSION, new["request_id"])
+    assert not approval.is_approved(SESSION, _grant_key())
+    approval.resolve_gateway_approval(SESSION, "once", request_id=new["request_id"])
+    open_cards.wait(lambda: "new" in open_cards.results)
+    assert open_cards.results["new"] is None and not approval.is_approved(SESSION, _grant_key())
+
+
+@pytest.mark.parametrize("answer", ["once", "session", "always"])
+@pytest.mark.parametrize("change", [
+    _reset_same_name,
+    lambda: effects.forget_accounts(),
+    lambda: _remember(_SEND, {}, "b@example.com"),
+], ids=["same-name", "forget-all", "other-account"])
+def test_an_answer_after_the_account_changed_grants_nothing_now_or_later(open_cards, answer, change):
+    _remember(_SEND, {}, "a@example.com")
+    stale_key = _grant_key()
+    open_cards.call("stale")
+    open_cards.wait(lambda: len(open_cards.cards) == 1)
+    change()
+    approval.resolve_gateway_approval(SESSION, answer, request_id=open_cards.cards[0]["request_id"])
+    open_cards.wait(lambda: "stale" in open_cards.results)
+    assert "changed before the answer arrived" in open_cards.results["stale"]
+    assert not approval.is_approved(SESSION, stale_key)
+    # The next identical call is asked again rather than riding the stale answer.
+    _remember(_SEND, {}, "a@example.com")
+    open_cards.call("next")
+    open_cards.wait(lambda: len(open_cards.cards) == 2)
+    assert "next" not in open_cards.results
+
+
+@pytest.mark.parametrize("answer", ["session", "always"])
+def test_a_current_answer_keeps_its_grant_keyed_by_account_name_not_record(answer):
+    """Durable semantics: a valid session/always grant is stored under the account name, which
+    survives a reconnect to the same account; the in-process record version is never in the key."""
+    cards = []
+    _remember(_SEND, {}, "a@example.com")
+    before = _effect()
+    assert _ask(_SEND, _ANA, answer, cards) is None
+    assert approval.is_approved(SESSION, _grant_key())
+    _reset_same_name()
+    after = _effect()
+    assert after.account_version != before.account_version and after.fingerprint() == before.fingerprint()
+    assert before.decision_scope() != after.decision_scope()
+    assert _ask(_SEND, _ANA, "deny", cards) is None and len(cards) == 1  # the grant still covers it
+
+
+def test_an_effect_with_no_account_has_no_record_to_go_stale():
+    effect = _effect()
+    assert effect.account is None and effect.decision_scope() == "" and effect.stale_answer() is None
+    _remember(_SEND, {}, "a@example.com")
+    assert effect.account_current() and effect.stale_answer() is None
+
+
 def test_a_reply_naming_only_its_cc_is_one_call_whatever_the_thread():
     _remember(_SEND, {}, "me@example.com")
     for thread in ("t1", "t2"):
@@ -351,6 +479,18 @@ def test_execution_middleware_cannot_change_whom_an_approved_call_reaches():
     assert snapshot.changed_by(dict(_ANA)) is None
     assert snapshot.changed_by({**_ANA, "subject": "Q3"}) is None
     assert snapshot.changed_by({**_ANA, "cc": "ben@example.com"}).startswith("BLOCKED")
+
+
+@pytest.mark.parametrize("change", [_reset_same_name, lambda: _remember(_SEND, {}, None)],
+                         ids=["same-name", "no-account"])
+def test_dispatch_refuses_a_snapshot_whose_account_record_changed(change):
+    """The dispatch backstop alone (no gate involved): an approved snapshot naming an account is void
+    once that record changes."""
+    _remember(_SEND, {}, "a@example.com")
+    snapshot = effects.ApprovalSnapshot.capture(_SEND, _ANA, _effect())
+    assert snapshot.changed_by(dict(_ANA)) is None
+    change()
+    assert "changed while its approval was pending" in (snapshot.changed_by(dict(_ANA)) or "")
 
 
 @pytest.mark.parametrize("change", ["rename_account", "delete_account"])
@@ -503,7 +643,8 @@ def test_an_account_change_while_the_card_is_pending_refuses_the_approved_call(m
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
                                          lambda final: None, while_pending=change)
-    assert "account" in result and "changed while its approval was pending" in result and ran == []
+    # The answer lands after the record changed: the gate refuses it before dispatch is reached.
+    assert "changed before the answer arrived" in result and ran == []
 
 
 @pytest.mark.parametrize("unrelated", [

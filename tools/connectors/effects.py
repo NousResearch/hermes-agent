@@ -106,6 +106,34 @@ class Effect:
         draft, reply or account would share one key, so the grant is one call."""
         return self.complete and bool(self.recipients) and self.account is not None
 
+    def decision_scope(self) -> str:
+        """What, besides :meth:`fingerprint`, a pending decision must share to cover this call: the
+        account record the card read the account from ("" when it named none). In-process only
+        (versions restart with the process): it scopes a waiting card, never a stored grant, whose key
+        stays :meth:`fingerprint` so a valid session or always grant keeps covering the account by name."""
+        if self.account is None or self.account_version is None:
+            return ""
+        return f"\x00account-record:{self.account_version[0]}.{self.account_version[1]}"
+
+    def account_current(self) -> bool:
+        """Whether the account this effect named is still the connector's account record it was read
+        from. An effect naming no account names nothing that can go stale."""
+        if self.account is None:
+            return True
+        key = _account_key(self.connector)
+        with _accounts_lock:
+            return _accounts.get(key) == self.account and _account_version(key) == self.account_version
+
+    def stale_answer(self) -> Optional[str]:
+        """The refusal for an answer that lands after the account this card named changed, or None.
+        The approval gate reads it before persisting anything, so a stale answer covers neither this
+        call nor, as a session or always rule, any later one."""
+        if self.account_current():
+            return None
+        return ("BLOCKED: the approval for this action was given on a card naming an account that changed "
+                "before the answer arrived. The user has NOT consented to it as the current account, and no "
+                "session or always rule was saved. Do NOT retry without telling the user.")
+
 
 def _display(value: Any) -> Optional[str]:
     return redact_approval_display(value, force=True) if isinstance(value, str) else None

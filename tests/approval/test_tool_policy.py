@@ -271,6 +271,8 @@ _MCP_STOCK = (
     (f"approvals:\n  note: \"abc\nx: 1\"\n  tools:\n    {_TOOL}: deny\n" + _TYPO, False),  # quoted over lines
     (f"  approvals:\n    tools:\n      {_TOOL}: deny\n" + _TYPO, False),           # indented root
     (f"approvals:\r\n  tools:\r\n    {_TOOL}: deny\r\n" + _TYPO, False),           # CRLF
+    # Only Tool Search's ``tools`` block and ``mcp_servers`` clear a ``tools`` key, not a custom top-level name.
+    (f"my_plugin:\n  tools:\n    {_TOOL}: deny\n" + _TYPO, False),
     # ...while ordinary MCP and Tool Search layouts keep running.
     (_MCP_STOCK + _TYPO, True),
 ])

@@ -476,6 +476,16 @@ class TestDenyRulesSurviveUnreadableConfig:
         for result in self._verdict("ls -la"):
             assert result["approved"] is True
 
+    @pytest.mark.parametrize("text", (
+        "my_plugin:\n  tools:\n    terminal: deny\n",
+        '"my_plugin":\n  settings:\n    tools:\n      terminal: deny\n',
+    ))
+    def test_unparseable_config_with_tools_under_a_custom_top_level_key_blocks(self, config_file, text):
+        """Only the Tool Search ``tools`` block and ``mcp_servers`` clear a ``tools`` key."""
+        config_file.write_text(text + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
     def test_unparseable_config_with_a_full_stock_layout_stays_usable(self, config_file):
         config_file.write_text(
             "---\napprovals:\n  mode: manual\nagent:\n  system_prompt: |\n    Use tools: sparingly, don't [guess.\n"

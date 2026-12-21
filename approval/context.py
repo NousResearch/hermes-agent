@@ -396,8 +396,10 @@ def _get_approval_config() -> dict:
 # double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key followed by a comment are missed.
 _DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?deny["']?\s*:""")
 # The same for ``tools``, also a stock top-level key (Tool Search) and an MCP server's include list: a hit
-# is cleared only when it provably sits under another top-level key (:func:`_may_declare_tool_rules`).
+# is cleared only when it provably sits under one of those two top-level keys (:func:`_may_declare_tool_rules`).
 _TOOLS_KEY_RE = re.compile(r"""(?<![\w-])["']?tools["']?\s*:""")
+# The only top-level keys whose ``tools`` keys are cleared: Tool Search's own block and the MCP server map.
+_STOCK_TOOLS_PARENTS = frozenset({"tools", "mcp_servers"})
 # Every YAML line break (1.1 included), so the line view below is the parser's.
 _LINE_BREAK_RE = re.compile(r"\r\n?|[\x85\u2028\u2029]")
 # A plain top-level mapping key: unquoted or simply quoted, no escapes, tags, ``?`` or anchors.
@@ -414,11 +416,10 @@ _BLOCK_SCALAR_RE = re.compile(r"(?:^\s*(?:-\s+)?|:\s+)[|>][-+]?\s*$")
 
 def _may_declare_tool_rules(text: str) -> bool:
     """Whether raw config text could declare ``approvals.tools``. Every ``tools`` key the plain key check
-    finds counts unless the line view proves it belongs to another top-level key (``tools:`` itself for Tool
-    Search, ``mcp_servers:`` for an MCP server's list); comment lines and block-scalar text are no keys.
-    Anything the line view cannot settle counts: a key split from its colon (``? tools`` / ``:``), a
-    top-level key that is not a plain name (escaped ``"appr\\x6fvals"``, tagged, explicit ``?``, a root
-    indented under nothing), a name containing ``approvals``, and every
+    finds counts unless the line view proves it sits under the top-level ``tools`` (Tool Search) or
+    ``mcp_servers`` key; comment lines and block-scalar text are no keys. Anything the line view cannot
+    settle counts: a key split from its colon (``? tools`` / ``:``), a hit under any other top-level key or
+    one that is not a plain name (escaped, tagged, explicit ``?``, a root indented under nothing), and every
     hit after a tab indent, an open flow collection or an unclosed quote, where the scan stops (so no later
     line reads as a comment or a block scalar); an anchor anywhere counts every hit. A block scalar's text
     is the lines indented at least as far as its first line, which must sit deeper than the header's key
@@ -456,8 +457,8 @@ def _may_declare_tool_rules(text: str) -> bool:
             return last_hit >= index  # a tab (or other) indent: the nesting is unknown from here on
         if indent == 0:
             key = _TOP_KEY_RE.match(line)
-            top_key = key.group(2).lower() if key else None
-        if index in hit_lines and (top_key is None or "approvals" in top_key):
+            top_key = key.group(2) if key else None
+        if index in hit_lines and top_key not in _STOCK_TOOLS_PARENTS:
             return True
         bare = _QUOTED_SCALAR_RE.sub('""', line)
         if _STRAY_QUOTE_RE.search(_COMMENT_RE.sub("", bare.replace('""', ""))):

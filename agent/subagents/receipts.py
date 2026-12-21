@@ -22,6 +22,7 @@ from agent.subagents.redaction import redact_child_text
 from agent.verification_evidence import _split_shell_segments, _strip_command_prefix
 
 _EDIT_TOOLS = {"patch", "write_file"}
+_OPAQUE_TOOLS = {"execute_code", "delegate_task"}  # can write files through calls this transcript never shows
 _MAX_RUNS, _MAX_FILES, _MAX_PATH = 6, 12, 200
 _RUNNERS = {"pytest", "py.test", "tox", "nox", "vitest", "jest", "mocha", "mypy", "pyright", "eslint", "ctest", "tsc"}
 _SUBCOMMANDS = {  # runner -> the subcommands whose exit code is a verdict on the tree
@@ -31,6 +32,7 @@ _SUBCOMMANDS = {  # runner -> the subcommands whose exit code is a verdict on th
     **{pm: frozenset({"test", "lint", "typecheck", "check", "build"}) for pm in ("npm", "pnpm", "yarn", "bun")},
 }
 _LAUNCHERS = {"npx", "uvx", "bunx"}  # `npx vitest` runs vitest
+_SHELLS = {"bash", "sh", "zsh"}  # `bash scripts/run_tests.sh` runs the script; `bash -c ...` is not read
 _PACKAGE_MANAGERS = ("npm", "pnpm", "yarn", "bun")
 _UV_RUN_FLAGS = {"--frozen", "--locked", "--no-sync", "--no-project", "--isolated", "--offline", "--active", "-q", "--quiet",
                  "--all-extras", "--dev", "--no-dev", "--"}
@@ -78,6 +80,8 @@ def _is_check(tokens: list[str]) -> bool:
             return False  # an option that takes a value (`--with pytest`): what follows is not known to be the command
     while tokens and (os.path.basename(tokens[0]) in _LAUNCHERS or (tokens[0] in _PACKAGE_MANAGERS and tokens[1:2] == ["exec"])):
         tokens = tokens[2 if tokens[1:2] == ["exec"] else 1:]
+    if len(tokens) > 1 and tokens[0] in _SHELLS and not tokens[1].startswith("-"):
+        tokens = tokens[1:]
     if not tokens or _INFO_ONLY.intersection(tokens):
         return False
     head, rest = os.path.basename(tokens[0]), tokens[1:]
@@ -219,6 +223,7 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
     """``{"runs": [...], "files_changed": [...], "note": ...}`` or None when the child ran no check and changed no file.
 
     A run is ``current`` when no patch/write_file came after it: the tree it judged is the tree the child returned.
+    execute_code and delegate_task count as edits too, since what they wrote is not in this transcript.
     Background and still-running commands have no exit code and are left out rather than guessed. A result that can
     no longer be read counts against trust: an unreadable or unanswered edit makes earlier runs stale, an unreadable
     check replaces that command's earlier verdict with "unverified".
@@ -232,7 +237,9 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
     last_edit = -1
     for record in _paired(messages):
         name, args, result = record["name"], record["args"], record["result"]
-        if name in _EDIT_TOOLS:
+        if name in _OPAQUE_TOOLS:
+            last_edit = record["at"]
+        elif name in _EDIT_TOOLS:
             changed, paths = _edited(record)
             last_edit = record["at"] if changed else last_edit
             files += [path for path in paths if path not in files]
@@ -260,6 +267,23 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
     return out
 
 
+def mark_shared_workspace(results: list[dict[str, Any]]) -> None:
+    """Children of one batch share the parent's workspace unless each got its own worktree. When another child of
+    the batch changed files there, no child's check is known to have judged the combined files: none stays current."""
+    def changed(entry: dict[str, Any]) -> bool:
+        checks = entry.get("checks")
+        return isinstance(checks, dict) and bool(checks.get("files_changed")) and not entry.get("worktree")
+
+    editors = [i for i, entry in enumerate(results) if isinstance(entry, dict) and changed(entry)]
+    for i, entry in enumerate(results):
+        checks = entry.get("checks") if isinstance(entry, dict) else None
+        if not isinstance(checks, dict) or entry.get("worktree") or not any(j != i for j in editors):
+            continue
+        checks["sibling_edits"] = True
+        for run in checks.get("runs") or []:
+            run["current"] = False
+
+
 def receipt_lines(entry: dict[str, Any]) -> list[str]:
     """Notice lines for one child's receipts (the async path renders text; the joined path returns the dict)."""
     receipts = entry.get("checks")
@@ -271,7 +295,8 @@ def receipt_lines(entry: dict[str, Any]) -> list[str]:
         lines.append("Checks it ran — " + NOTE)
         for run in runs:
             verdict = {True: "passed", False: "FAILED"}.get(run.get("passed"), "UNVERIFIED (its own exit status was not captured)")
-            state = verdict + (", current" if run.get("current") else ", STALE (files changed after it)")
+            stale = "another subagent in this batch changed files in the same workspace" if receipts.get("sibling_edits") else "files changed after it"
+            state = verdict + (", current" if run.get("current") else f", STALE ({stale})")
             where = f" (in {run['cwd']})" if run.get("cwd") else ""
             lines.append(f"  [{state}] exit {run.get('exit_code')}: `{run.get('command')}`{where}" + (f" -> {run['result']}" if run.get("result") else ""))
     files = receipts.get("files_changed") or []

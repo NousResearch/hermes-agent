@@ -41,4 +41,17 @@ describe('turnController.recordMessageDelta — first delta paints immediately',
 
     expect(getTurnState().streaming).toBe('two')
   })
+
+  it('keeps the immediate paint for the first visible words, past blank lines and reasoning', () => {
+    turnController.recordMessageDelta({ text: '\n\n' })
+    turnController.recordMessageDelta({ text: 'Hi' })
+
+    expect(getTurnState().streaming).toBe('Hi')
+
+    turnController.flushStreamingSegment()
+    turnController.recordMessageDelta({ text: '<think>plan' })
+    turnController.recordMessageDelta({ text: '</think>Answer' })
+
+    expect(getTurnState().streaming).toBe('Answer')
+  })
 })

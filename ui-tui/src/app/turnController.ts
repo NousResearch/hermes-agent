@@ -180,6 +180,8 @@ const clear = (t: Timer): null => {
 
 class TurnController {
   bufRef = ''
+  // Whether this turn/segment's visible text has painted yet (the first visible delta skips the batch timer).
+  private visibleShown = false
   interrupted = false
   sealedInterrupt: null | SealedInterrupt = null
   lastStatusNote = ''
@@ -834,16 +836,20 @@ class TurnController {
     // fragment), which on every tick discarded everything streamed so far
     // — visible as overlapping coloured text and lost prose under
     // `display.final_response_markdown: render`.
-    const first = !this.bufRef
+    if (!this.bufRef) {
+      this.visibleShown = false
+    }
+
     this.bufRef += text
 
     if (!getUiState().streaming) {
       return
     }
 
-    // First delta of a turn/segment paints now (one commit with the
-    // endReasoningPhase patch above → Ink's leading-edge frame); later deltas batch.
-    if (first) {
+    // The first VISIBLE words of a turn/segment paint now (one commit with the
+    // endReasoningPhase patch above → Ink's leading-edge frame); leading blank
+    // lines or reasoning never use that up, and later deltas batch.
+    if (!this.visibleShown && this.visibleStream()) {
       this.paintStreaming()
     } else {
       this.scheduleStreaming()
@@ -1095,10 +1101,16 @@ class TurnController {
     this.streamTimer = setTimeout(() => this.paintStreaming(), this.streamDelay)
   }
 
+  private visibleStream() {
+    const raw = this.bufRef.trimStart()
+
+    return hasReasoningTag(raw) ? splitReasoning(raw).text : raw
+  }
+
   private paintStreaming() {
     this.streamTimer = clear(this.streamTimer)
-    const raw = this.bufRef.trimStart()
-    const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw
+    const visible = this.visibleStream()
+    this.visibleShown = Boolean(visible)
     patchTurnState({ streaming: boundedLiveRenderText(visible) })
   }
 

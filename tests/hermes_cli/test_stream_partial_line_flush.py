@@ -118,6 +118,34 @@ class TestLogicalLineStreaming:
         cli._on_thinking("")
         assert cli._spinner_text == ""
 
+    def test_agent_thread_end_wakes_the_turn_monitor(self):
+        """The reply's last line prints when the agent thread ends, not at the monitor's next poll;
+        the wake never reaches the user's typed input."""
+        import queue
+        import threading
+        import time
+        from cli import HermesCLI
+
+        class NoPollQueue(queue.Queue):  # only a put can wake the monitor before 5 s
+            def get(self, block=True, timeout=None):
+                return super().get(block, 5.0)
+
+        cli = HermesCLI.__new__(HermesCLI)
+        cli._interrupt_queue, cli._pending_input = NoPollQueue(), queue.Queue()
+        cli.agent, cli._voice_mode, cli._clarify_state, cli._clarify_freetext = None, False, None, None
+        cli._invalidate = lambda *a, **kw: None
+        finished = threading.Event()
+        cli._chat_run_agent = lambda turn, message: finished.wait(5)
+        worker = threading.Thread(target=cli._chat_run_agent_then_wake, args=(None, "hi"), daemon=True)
+        worker.start()
+        threading.Timer(0.05, finished.set).start()
+        started = time.monotonic()
+        assert cli._chat_monitor_agent_thread(object(), worker) is None
+        assert time.monotonic() - started < 2.5 and not worker.is_alive()
+        cli._interrupt_queue.put("next")
+        cli._drain_interrupt_queue_to_pending_input()
+        assert list(cli._pending_input.queue) == ["next"]
+
     def test_first_token_reaches_the_spinner_at_once(self, cli_stub):
         """The first words show while the line is still short, painted past the repaint throttle."""
         cli, _emitted = cli_stub

@@ -40,22 +40,24 @@ _MARKER_RE = re.compile(r"^\[screenshot(?: detail=(?P<detail>low|high|auto))?\]$
 # Only the generated media notes on the final send copy change. Authored paths, stored hints,
 # pixels, history ownership and the API's retry digest all keep their original representation.
 _ATTACHMENT_LOCATION = re.compile(
-    r"(?P<label>\[Image attached at: |(?P<timed>\[(?:Audio|Video) attached at: |\[Video frames from )|"
+    r"(?m)^(?P<label>\[Image attached at: |(?P<timed>\[(?:Audio|Video) attached at: |\[Video frames from )|"
     r"\[The user attached (?:an audio file|a video) at: |\[User attached file: |"
     r"\[User sent (?:audio|an image|a video|a file): |\[Shared attachment\] file: |"
     r"\[If you need a closer look, use vision_analyze with image_url: |"
     r"\[Examine it with the vision_analyze tool using image_url: |"
-    r"\[The user sent an image but [^\n]*?vision_analyze using image_url: |"
+    r"\[The user (?:sent|attached) an image but [^\n]*?vision_analyze using image_url: |"
     r"\[The user (?:sent|attached) [^\n]*? saved at: |"
-    r"(?<=look at it yourself with )vision_analyze using image_url: |"
     r"\[(?:Replied-to )?(?:image|audio|video|document) '[^\n]*?' saved at: |"
     r"\[(?:audio|video) omitted: [^\n]*?; file at |"
     r"\[voice message could not be transcribed automatically; the audio is available at: )"
-    r"(?P<root>[^\r\n\x00]{1,1024}?[/\\]native-inputs)[/\\](?P<digest>[a-f0-9]{64})[/\\]"
-    r"(?P<name>[^/\\\r\n\x00]{1,255}?)"
+    r"(?P<location>(?P<root>[^\r\n\x00]{1,1024}?[/\\]native-inputs)[/\\](?P<digest>[a-f0-9]{64})[/\\]"
+    r"(?P<name>[^/\\\r\n\x00]{1,255}?))"
     # Only timed media carries metadata after a pipe. A pipe in a filename is not a delimiter.
     r"(?=(?(timed) \| (?:\d+ frames? in order,|(?:[0-9.m]+s|length unknown)\])|"
-    r"(?: ~\]|\](?:\n|$)|\. Its | instead of asking |\n|$)))")
+    r"(?: ~\]|\](?:\n|$)|\. Its |\n|$)))"
+    # A steering note repeats the identical location as a tool argument on this line.
+    r"(?:(?P<repeat>\. Its content is not inlined here: look at it yourself with "
+    r"vision_analyze using image_url: )(?P=location)(?= instead of asking ))?")
 
 
 def _shorten_note(text: str) -> str:
@@ -75,7 +77,7 @@ def _shorten_note(text: str) -> str:
                     # The native frame label is also the host video reader's file handle.
                     if match['label'] == '[Video frames from ' and shown != str(alias):
                         return match[0]
-                    return match['label'] + shown
+                    return match['label'] + shown + (match['repeat'] + shown if match['repeat'] else '')
         except (OSError, ValueError, RuntimeError):
             pass
         return match[0]

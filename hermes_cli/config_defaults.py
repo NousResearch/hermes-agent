@@ -1051,7 +1051,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # NeuTTS/KittenTTS 2000).
     "tts": {
         # "edge" (free) | "elevenlabs" (premium) | "openai" | "xai" | "minimax" | "mistral" |
-        # "gemini" | "deepinfra" | "neutts" (local) | "kittentts" (local) | "piper" (local)
+        # "gemini" | "deepinfra" | "gradium" | "neutts" (local) | "kittentts" (local) | "piper" (local)
         "provider": "edge",
         # Seconds a local engine (Piper, KittenTTS) stays loaded after the last speech toggle
         # turns off, so a quick re-activation (wake word, voice-chat restart) skips the reload.
@@ -1126,6 +1126,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "model": "",  # empty = first tts-tagged model from the live catalog
             "voice": "default",
             # optional "base_url" key overrides DEEPINFRA_BASE_URL for TTS only
+        },
+        "gradium": {
+            "voice_id": "Bla6SbVMczYnOhfK",  # Marlowe (en-US); library at docs.gradium.ai/guides/voices
+            "model": "",  # empty = latest production model ("default")
+            "pronunciation_id": "",  # optional Gradium Studio pronunciation dictionary
+            # "json_config": {"padding_bonus": 0, "temp": 0.7},  # speed/temperature tuning
+            # "base_url": "https://api.gradium.ai/api",  # override for EU/US residency pinning
         },
     },
 

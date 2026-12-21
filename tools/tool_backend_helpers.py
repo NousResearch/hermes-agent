@@ -208,6 +208,7 @@ _AUDIO_PROVIDER_ORIGINS: dict[str, str] = {
     "deepinfra": "https://api.deepinfra.com",
     "elevenlabs": "https://api.elevenlabs.io",
     "gemini": "https://generativelanguage.googleapis.com",
+    "gradium": "https://api.gradium.ai",
     "groq": "https://api.groq.com",
     "mistral": "https://api.mistral.ai",
     "openai-api": "https://api.openai.com",

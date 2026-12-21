@@ -50,6 +50,7 @@ PROVIDER_MAX_TEXT_LENGTH: dict[str, int] = {
     "xai": 15000,         # https://docs.x.ai/developers/model-capabilities/audio/text-to-speech
     "minimax": 10000,     # https://platform.minimax.io/docs/api-reference/speech-t2a-http (sync)
     "mistral": 4000,      # conservative; no published per-request cap
+    "gradium": 1500,      # free-plan per-request cap; raise via tts.gradium.max_text_length
     "gemini": 32000,      # 32k-token context window; char cap is conservative
     "elevenlabs": 10000,  # fallback when model-aware lookup can't resolve (multilingual_v2)
     "neutts": 2000,       # local model, quality falls off on long text

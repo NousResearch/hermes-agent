@@ -2504,6 +2504,7 @@ cli:
     failed: "引导失败：{error}"
     queued: "⏩ 引导已排队——将在下一次工具调用后送达：{preview}"
     rejected_empty: "引导已拒绝（内容为空）。"
+    unconfirmed: "无法确认该调整是否已送达；为避免重复未重新发送。如需取回文本，请按上方向键。"
     no_agent_queued: "没有正在运行的代理；已排为下一回合：{preview}"
   title:
     session_id: "会话 ID：{session_id}"

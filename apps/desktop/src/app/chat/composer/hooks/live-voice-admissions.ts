@@ -6,7 +6,8 @@ import type { GatewayRequester } from '@/app/contrib/types'
 import type { ClientSessionState } from '@/app/types'
 import { type ChatMessage, chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
 import { assistantTurnKey, markAssistantIdSpoken, resolveSpokenReply } from '@/lib/spoken-reply'
-import { $sessionStates } from '@/store/session-states'
+import { requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
+import { $sessionStates, knownOwnerForSession } from '@/store/session-states'
 
 /** Where a turn begins: the last message on screen when its `message.start` arrived. `rowId` is that
  *  message's durable row, learned as soon as it is bound, so the boundary survives the chat being
@@ -30,9 +31,17 @@ export interface TurnWindow {
   through: null | TurnAnchor
 }
 
+/** Where a live request's admission lives: the session its submit went to (a fresh draft's is the
+ *  one the send created) and that session's owner route as the submit path resolved it once acked.
+ *  It travels with the request: its receipt reads, cancels and Retries all go this way. */
+export interface AdmissionRoute {
+  owner: SessionOwnerScope
+  sessionId: string
+}
+
 /** What a live delegation's submit came back with: refused (`false`), or the owner admission it got
- *  (null: accepted by a gateway whose ack names none). */
-export type LiveAdmission = false | { admissionId: null | string }
+ *  (null: accepted by a gateway whose ack names none) and, when known, the route it lives on. */
+export type LiveAdmission = false | { admissionId: null | string; route?: AdmissionRoute }
 
 /** Where `admission`'s turn stands among the session's observed `starts`. */
 export function admissionTurn(
@@ -151,26 +160,45 @@ export function watchTurnStarts(sessionId: string, starts: TurnStart[]): () => v
   })
 }
 
-/** Send under a fresh `submission_id` and resolve the owner admission it got (the receipt names the
- *  submission it was sent under); `false` when the send was refused. */
-export async function sendForAdmission(send: (submissionId: string) => Promise<boolean | void>): Promise<LiveAdmission> {
+/** Send under a fresh `submission_id` and resolve the owner admission it got (the ack names the
+ *  submission it was sent under and the session it went to); `false` when the send was refused. The
+ *  route is resolved at the ack, by the resolver the submit path used (knownOwnerForSession): an
+ *  exact route learned during the submit wins over whatever was known before it, and nothing that
+ *  happens after the ack moves it. */
+export async function sendForAdmission(
+  send: (submissionId: string) => Promise<boolean | void>,
+  sessionAtSend?: null | string
+): Promise<LiveAdmission> {
   const submissionId = randomUuid()
   let admissionId: null | string = null
+  let route: AdmissionRoute | undefined
 
-  const stop = observeCanonicalAdmissions((admission, _status, submission) => {
+  // Resolved at the ack itself: what the submit does after it (journal retirement) may move the
+  // chat's owner, and the admission stays where it was acked.
+  const stop = observeCanonicalAdmissions((admission, _status, submission, session) => {
+    const sessionId = session ?? sessionAtSend
+
     if (submission === submissionId) {
       admissionId = admission
+      route = sessionId ? { owner: knownOwnerForSession(sessionId), sessionId } : undefined
     }
   })
 
   const accepted = await send(submissionId).finally(stop)
 
-  return accepted === true ? { admissionId } : false
+  // A send that ends refused keeps nothing it saw.
+  if (accepted !== true) {
+    return false
+  }
+
+  return admissionId && route ? { admissionId, route } : { admissionId }
 }
 
-/** A live call's owner-admission plumbing for chat `sessionId`: the turn starts it records while the
- *  call is up (`active`), and each request's receipt read (`prompt.receipt`) and cancel
- *  (`prompt.cancel`; a started admission is interrupted in the same call). */
+/** A live call's owner-admission plumbing for chat `sessionId`: each request's send (`send`), the
+ *  turn starts the call records while it is up (`active`), and each request's receipt read
+ *  (`prompt.receipt`) and cancel (`prompt.cancel`; a started admission is interrupted in the same
+ *  call), both on the route that request carries. No route (no gateway, a refused or unadmitted
+ *  send): no receipt read or cancel at all. */
 export function useLiveVoiceAdmissions(
   sessionId: null | string | undefined,
   requestGateway: GatewayRequester | undefined,
@@ -186,27 +214,27 @@ export function useLiveVoiceAdmissions(
     return active && sessionId ? watchTurnStarts(sessionId, starts) : undefined
   }, [active, sessionId])
 
-  const cancelAdmission = (admissionId: string) =>
-    requestGateway && sessionId
-      ? requestGateway('prompt.cancel', { admission_id: admissionId, session_id: sessionId })
+  const send = (deliver: (submissionId: string) => Promise<boolean | void>) => sendForAdmission(deliver, sessionId)
+
+  const requestOn = (route: AdmissionRoute | undefined, admissionId: string, method: 'prompt.cancel' | 'prompt.receipt') =>
+    requestGateway && route
+      ? requestForSessionProfile<unknown>(route.owner, (rpc, params) => requestGateway(rpc, params), method, {
+          admission_id: admissionId,
+          session_id: route.sessionId
+        })
       : undefined
 
+  const cancelAdmission = (admissionId: string, route?: AdmissionRoute) => requestOn(route, admissionId, 'prompt.cancel')
+
   /** The owner's receipt status of `admissionId`, null when it cannot be read. */
-  const admissionStatus = async (admissionId: string): Promise<null | string> => {
-    if (!requestGateway || !sessionId) {
-      return null
-    }
-
-    const receipt = await requestGateway('prompt.receipt', { admission_id: admissionId, session_id: sessionId }).catch(
-      () => null
-    )
-
+  const admissionStatus = async (admissionId: string, route?: AdmissionRoute): Promise<null | string> => {
+    const receipt = await (requestOn(route, admissionId, 'prompt.receipt') ?? Promise.resolve(null)).catch(() => null)
     const status = (receipt as null | { status?: unknown })?.status
 
     return typeof status === 'string' ? status : null
   }
 
-  return { admissionStatus, cancelAdmission, turnStarts: () => turnStartsRef.current }
+  return { admissionStatus, cancelAdmission, send, turnStarts: () => turnStartsRef.current }
 }
 
 // A voice aside or steer row joins the running turn; any other user row starts a turn.

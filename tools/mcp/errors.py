@@ -242,8 +242,10 @@ def _make_http_rejection_recorder(sink: dict):
         rid = _tools_call_id(response.request) if (statuses is not None or rejections is not None) else None
         if statuses is not None and rid is not None:
             statuses[rid] = response.status_code
-        if response.status_code < 400:
-            if rejections is not None and rid is not None:
+        # A session-termination DELETE is best effort and runs during teardown, after the request that
+        # failed: its answer (often 405) must not replace that request's rejection.
+        if response.status_code < 400 or response.request.method == "DELETE":
+            if response.status_code < 400 and rejections is not None and rid is not None:
                 rejections.pop(rid, None)  # last leg wins, as with the status above
             return
         body = ""

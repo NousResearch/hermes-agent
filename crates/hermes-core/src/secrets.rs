@@ -67,6 +67,15 @@ const KNOWN_ENV_SECRET_KEYS: &[&str] = &[
     "TELEGRAM_ALLOWED_CHATS",
 ];
 
+/// Return whether `key` names a process-environment secret understood by the
+/// built-in secret redactor. Comparisons are ASCII case-insensitive.
+#[must_use]
+pub fn is_known_env_secret_key(key: &str) -> bool {
+    KNOWN_ENV_SECRET_KEYS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(key))
+}
+
 /// Environment keys that can be supplied by an owner-readable `<KEY>_FILE`
 /// mount rather than a literal secret environment variable.
 pub const FILE_BACKED_ENV_KEYS: &[&str] = &[

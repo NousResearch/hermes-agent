@@ -1306,6 +1306,18 @@ pub struct McpServerConfig {
     /// Environment key whose scoped secret supplies the HTTP bearer or stdio credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bearer_token_env: Option<String>,
+    /// Environment values for stdio transports, preferably profile-secret placeholders.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// HTTP header values, with credentials represented by profile-secret placeholders.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// Authentication style advertised by the server configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+    /// Human-readable server description with no credential values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Optional SHA-256 description pin per tool name to block MCP rug-pull attacks.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pinned_tool_hashes: BTreeMap<String, String>,
@@ -1330,6 +1342,10 @@ impl Default for McpServerConfig {
             args: Vec::new(),
             url: None,
             bearer_token_env: None,
+            env: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            auth: None,
+            description: None,
             pinned_tool_hashes: BTreeMap::new(),
             require_pinned_tools: false,
             allowed_tools: Vec::new(),

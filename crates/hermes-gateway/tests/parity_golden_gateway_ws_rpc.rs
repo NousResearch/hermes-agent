@@ -4,14 +4,16 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use hermes_agent::{AIAgent, AgentConfig};
+use hermes_agent::{AIAgent, AgentConfig, CheckpointManager};
 use hermes_core::config::FallbackProviderConfig;
-use hermes_core::{GatewayConfig, HermesConfig, HermesHome, McpServerConfig};
+use hermes_core::{
+    GatewayConfig, HermesConfig, HermesHome, McpServerConfig, Message as ChatMessage, SessionId,
+};
 use hermes_cron::{CronScheduler, MissedRunPolicy};
 use hermes_gateway::{GatewayState, PROTOCOL_VERSION, build_router_strict_session_create};
 use hermes_security::PairingGate;
@@ -57,6 +59,7 @@ const NEW_METHODS: &[&str] = &[
     "agents.list",
     "client.capabilities",
     "commands.catalog",
+    "complete.path",
     "complete.slash",
     "config.get",
     "config.show",
@@ -66,14 +69,25 @@ const NEW_METHODS: &[&str] = &[
     "i18n.catalog",
     "i18n.languages",
     "insights.get",
+    "mcp.catalog",
+    "mcp.servers.add",
     "mcp.servers.list",
+    "mcp.servers.remove",
+    "mcp.servers.set_api_key",
     "mcp.servers.status",
+    "mcp.servers.test",
     "model.options",
     "ping",
     "plugins.list",
+    "process.kill",
     "process.list",
+    "process.stop",
     "profiles.describe",
     "profiles.list",
+    "rollback.diff",
+    "rollback.list",
+    "rollback.restore",
+    "rollback.session_diff",
     "session.context_breakdown",
     "session.control.read",
     "session.events.since",
@@ -84,21 +98,44 @@ const NEW_METHODS: &[&str] = &[
     "setup.status",
     "skills.manage",
     "skills.reload",
+    "subagent.interrupt",
     "subagent.list",
     "subagent.roster",
-    "toolsets.list",
+    "subagent.steer",
+    "subagent.tail",
     "tools.list",
     "tools.show",
+    "toolsets.list",
     "usage.bars",
     "verification.status",
 ];
+const BATCH2_METHODS: &[&str] = &[
+    "complete.path",
+    "mcp.catalog",
+    "mcp.servers.add",
+    "mcp.servers.remove",
+    "mcp.servers.set_api_key",
+    "mcp.servers.test",
+    "process.kill",
+    "process.stop",
+    "rollback.diff",
+    "rollback.list",
+    "rollback.restore",
+    "rollback.session_diff",
+    "subagent.interrupt",
+    "subagent.steer",
+    "subagent.tail",
+];
 
 struct Fixture {
-    _directory: TempDir,
+    directory: TempDir,
     address: SocketAddr,
     server: JoinHandle<()>,
     store: Arc<StateStore>,
     cron: Arc<CronScheduler>,
+    home: HermesHome,
+    workspace: PathBuf,
+    checkpoints: Arc<CheckpointManager>,
 }
 
 impl Fixture {
@@ -130,18 +167,20 @@ impl Fixture {
                 ..McpServerConfig::default()
             },
         );
+        let checkpoints = Arc::new(CheckpointManager::new(home.root().to_path_buf(), 50).unwrap());
         let agent = Arc::new(
             AIAgent::new_scripted(
                 AgentConfig {
                     config,
                     context_window: 128_000,
-                    workspace_root: workspace,
+                    workspace_root: workspace.clone(),
                     home: home.clone(),
                 },
                 Arc::clone(&store),
                 vec!["parity response".to_owned()],
             )
-            .unwrap(),
+            .unwrap()
+            .with_checkpoints(Arc::clone(&checkpoints)),
         );
         let cron =
             Arc::new(CronScheduler::new(Arc::clone(&store), 1, MissedRunPolicy::RunOnce).unwrap());
@@ -175,16 +214,45 @@ impl Fixture {
             axum::serve(listener, router).await.unwrap();
         });
         Self {
-            _directory: directory,
+            directory,
             address,
             server,
             store,
             cron,
+            home,
+            workspace,
+            checkpoints,
         }
     }
 
     async fn client(&self) -> WsClient {
         WsClient::connect(self.address, Some(GATEWAY_TOKEN)).await
+    }
+
+    async fn seed_checkpoint(&self, session_id: &str) -> String {
+        std::fs::write(self.workspace.join("rollback.txt"), "before\n").unwrap();
+        self.checkpoints
+            .snapshot(&self.workspace, session_id, 1, "before mutation")
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    fn create_child(&self, parent: &str, child: &str) {
+        let parent_id = SessionId(parent.to_owned());
+        let mut metadata = self.store.get_session(&parent_id).unwrap().unwrap();
+        metadata.id = SessionId(child.to_owned());
+        metadata.parent_session_id = Some(parent_id);
+        "Delegated fixture".clone_into(&mut metadata.title);
+        metadata.message_count = 0;
+        self.store.create_session(&metadata).unwrap();
+        self.store
+            .append_message(
+                &metadata.id,
+                &ChatMessage::assistant(format!("child output {PROFILE_SECRET}"), None, Vec::new()),
+            )
+            .unwrap();
     }
 }
 
@@ -346,7 +414,12 @@ async fn every_added_method_succeeds_through_the_real_ws_dispatchers() {
         assert_success(&response);
         called.insert(method);
     }
-    assert_eq!(called, NEW_METHODS.iter().copied().collect::<BTreeSet<_>>());
+    let expected = NEW_METHODS
+        .iter()
+        .copied()
+        .filter(|method| !BATCH2_METHODS.contains(method))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(called, expected);
     assert_eq!(called.len(), 37);
 
     let ping = client.rpc("ping", json!({})).await;
@@ -354,7 +427,7 @@ async fn every_added_method_succeeds_through_the_real_ws_dispatchers() {
     let model = client.rpc("model.options", json!({})).await;
     assert_eq!(model["result"]["current"], "gpt-parity-main");
     let available = model["result"]["available"].as_array().unwrap();
-    assert!(available.iter().any(|model| model == "gpt-parity-fallback"));
+    assert!(available.contains(&Value::from("gpt-parity-fallback")));
     let view = client
         .rpc(
             "skills.manage",
@@ -374,6 +447,108 @@ async fn every_added_method_succeeds_through_the_real_ws_dispatchers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_batch2_method_succeeds_through_the_real_ws_dispatchers() {
+    let fixture = Fixture::new().await;
+    let mut client = fixture.client().await;
+    let created = client
+        .rpc("session.create", json!({"session_id": "batch2-owned"}))
+        .await;
+    assert_success(&created);
+    let checkpoint_id = fixture.seed_checkpoint("batch2-owned").await;
+    std::fs::write(fixture.workspace.join("rollback.txt"), "after\n").unwrap();
+    fixture.create_child("batch2-owned", "batch2-child");
+    let session = json!({"session_id": "batch2-owned"});
+    let child = json!({"session_id": "batch2-owned", "subagent_id": "batch2-child"});
+    let calls = vec![
+        ("complete.path", json!({"word": "@roll"}), "items"),
+        ("mcp.catalog", json!({}), "presets"),
+        (
+            "mcp.servers.add",
+            json!({
+                "name": "batch2-remote",
+                "config": {
+                    "transport": "https",
+                    "url": "https://mcp.example.invalid/mcp"
+                },
+                "bearer_token": "batch2-add-secret"
+            }),
+            "ok",
+        ),
+        (
+            "mcp.servers.set_api_key",
+            json!({"name": "batch2-remote", "value": "batch2-rotated-secret"}),
+            "env_var",
+        ),
+        ("mcp.servers.test", json!({"name": "batch2-remote"}), "ok"),
+        (
+            "mcp.servers.remove",
+            json!({"name": "batch2-remote"}),
+            "removed",
+        ),
+        (
+            "process.kill",
+            json!({"session_id": "batch2-owned", "process_id": "not-running"}),
+            "status",
+        ),
+        ("process.stop", session.clone(), "killed"),
+        (
+            "rollback.diff",
+            json!({"session_id": "batch2-owned", "hash": checkpoint_id}),
+            "diff",
+        ),
+        ("rollback.list", session.clone(), "checkpoints"),
+        (
+            "rollback.restore",
+            json!({"session_id": "batch2-owned", "index": 1}),
+            "restored_to",
+        ),
+        ("rollback.session_diff", session, "has_diff"),
+        ("subagent.interrupt", child.clone(), "found"),
+        (
+            "subagent.steer",
+            json!({"session_id": "batch2-owned", "subagent_id": "batch2-child", "text": "continue carefully"}),
+            "status",
+        ),
+        ("subagent.tail", child, "text"),
+    ];
+    let mut called = BTreeSet::new();
+    for (method, params, response_key) in calls {
+        let response = client.rpc(method, params).await;
+        assert_success(&response);
+        assert!(
+            response["result"]
+                .get(response_key)
+                .is_some_and(|value| !value.is_null()),
+            "{method} omitted non-null {response_key}: {response}"
+        );
+        if method == "mcp.servers.add" {
+            assert!(!response.to_string().contains("batch2-add-secret"));
+        }
+        if method == "mcp.servers.set_api_key" {
+            let env_var = response["result"]["env_var"].as_str().unwrap();
+            assert!(env_var.starts_with("MCP_BATCH2_REMOTE_"));
+            assert!(env_var.ends_with("_TOKEN"));
+            assert!(!response.to_string().contains("batch2-rotated-secret"));
+        }
+        called.insert(method);
+    }
+    assert_eq!(
+        called,
+        BATCH2_METHODS.iter().copied().collect::<BTreeSet<_>>()
+    );
+    assert_eq!(called.len(), 15);
+
+    let tail = client
+        .rpc(
+            "subagent.tail",
+            json!({"session_id": "batch2-owned", "subagent_id": "batch2-child"}),
+        )
+        .await;
+    assert_eq!(tail["result"]["available"], true);
+    assert!(!tail.to_string().contains(PROFILE_SECRET));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn golden_contract_matches_live_capabilities_one_to_one_and_deterministically() {
     let fixture = Fixture::new().await;
     let mut client = fixture.client().await;
@@ -390,9 +565,9 @@ async fn golden_contract_matches_live_capabilities_one_to_one_and_deterministica
         .iter()
         .map(|method| method.as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(first["result"]["methods"].as_array().unwrap().len(), 58);
-    assert_eq!(live.len(), 58);
-    assert_eq!(expected.len(), 58);
+    assert_eq!(first["result"]["methods"].as_array().unwrap().len(), 73);
+    assert_eq!(live.len(), 73);
+    assert_eq!(expected.len(), 73);
     assert_eq!(live, expected);
 
     let read: BTreeSet<&str> = first["result"]["read_methods"]
@@ -493,9 +668,18 @@ async fn session_inspection_and_resume_enforce_connection_ownership() {
         "session.control.read",
         "session.resume",
         "process.list",
+        "process.kill",
+        "process.stop",
         "delegation.status",
         "subagent.list",
         "subagent.roster",
+        "subagent.tail",
+        "subagent.interrupt",
+        "subagent.steer",
+        "rollback.list",
+        "rollback.diff",
+        "rollback.session_diff",
+        "rollback.restore",
     ] {
         let response = other
             .rpc(method, json!({"session_id": "ownership-isolated"}))
@@ -615,7 +799,7 @@ fn golden_method_table_and_legacy_inventory_remain_stable() {
     assert_eq!(contract["protocol"], PROTOCOL_VERSION);
     assert!(contract["zero_telemetry"].as_bool().unwrap());
     let methods = fixture_methods();
-    assert_eq!(methods.len(), 58);
+    assert_eq!(methods.len(), 73);
     for method in LEGACY_METHODS.iter().chain(NEW_METHODS) {
         assert!(methods.contains(*method), "missing {method}");
     }
@@ -636,4 +820,409 @@ fn golden_method_table_and_legacy_inventory_remain_stable() {
         required,
         &vec![json!("jsonrpc"), json!("id"), json!("protocol")]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn path_completion_rejects_traversal_symlink_escape_and_credential_names() {
+    let fixture = Fixture::new().await;
+    for name in [".env", ".env.local", "auth.json", "id_rsa"] {
+        std::fs::write(fixture.workspace.join(name), "hidden").unwrap();
+    }
+    std::fs::write(fixture.workspace.join("visible.txt"), "visible").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fixture.home.root(), fixture.workspace.join("escape")).unwrap();
+    let mut client = fixture.client().await;
+    let response = client.rpc("complete.path", json!({})).await;
+    assert_success(&response);
+    let serialized = response.to_string();
+    for hidden in [".env", "auth.json", "id_rsa", "escape"] {
+        assert!(
+            !serialized.contains(hidden),
+            "listed {hidden}: {serialized}"
+        );
+    }
+    assert!(serialized.contains("visible.txt"));
+    for params in [
+        json!({"word": "../secret"}),
+        json!({"cwd": ".."}),
+        json!({"cwd": "/definitely/outside"}),
+        json!({"cwd": "escape"}),
+    ] {
+        let response = client.rpc("complete.path", params.clone()).await;
+        assert!(
+            response.get("error").is_some(),
+            "accepted {params}: {response}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrong_parent_cannot_access_children_or_checkpoint_objects() {
+    let fixture = Fixture::new().await;
+    let mut client = fixture.client().await;
+    for session in ["parent-a", "parent-b"] {
+        let response = client
+            .rpc("session.create", json!({"session_id": session}))
+            .await;
+        assert_success(&response);
+    }
+    fixture.create_child("parent-a", "child-a");
+    let checkpoint = fixture.seed_checkpoint("parent-a").await;
+    let tail = client
+        .rpc(
+            "subagent.tail",
+            json!({"session_id": "parent-b", "subagent_id": "child-a"}),
+        )
+        .await;
+    assert_eq!(tail["result"]["available"], false);
+    assert_eq!(tail["result"]["text"], "");
+    for method in ["subagent.steer", "subagent.interrupt"] {
+        let response = client
+            .rpc(
+                method,
+                json!({"session_id": "parent-b", "subagent_id": "child-a", "text": "unauthorized"}),
+            )
+            .await;
+        assert_eq!(response["error"]["code"], -32004, "{method}: {response}");
+    }
+    for method in ["rollback.diff", "rollback.restore"] {
+        let response = client
+            .rpc(
+                method,
+                json!({"session_id": "parent-b", "hash": checkpoint}),
+            )
+            .await;
+        assert_eq!(response["error"]["code"], -32004, "{method}: {response}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_writes_reject_ssrf_dangerous_env_injection_and_plaintext_secrets() {
+    const FIRST: &str = "first-live-secret-never-persist-in-yaml";
+    const ROTATED: &str = "rotated-live-secret-never-return-in-rpc";
+    let fixture = Fixture::new().await;
+    let mut client = fixture.client().await;
+    let ssrf = client
+        .rpc(
+            "mcp.servers.add",
+            json!({"name": "loopback", "config": {"transport": "https", "url": "https://127.0.0.1/mcp"}}),
+        )
+        .await;
+    assert_eq!(ssrf["error"]["code"], -32602);
+    let raw_header = client
+        .rpc(
+            "mcp.servers.add",
+            json!({"name": "raw-header", "config": {"transport": "https", "url": "https://mcp.example.invalid/mcp", "headers": {"Authorization": "Bearer plaintext"}}}),
+        )
+        .await;
+    assert_eq!(raw_header["error"]["code"], -32602);
+
+    let added = client
+        .rpc(
+            "mcp.servers.add",
+            json!({"name": "secret-remote", "config": {"transport": "https", "url": "https://mcp.example.invalid/mcp"}, "bearer_token": FIRST}),
+        )
+        .await;
+    assert_success(&added);
+    assert!(!added.to_string().contains(FIRST));
+    for env_var in [
+        "OPENAI_API_KEY",
+        "TELEGRAM_BOT_TOKEN",
+        "PATH",
+        "LD_PRELOAD",
+        "HERMES_MCP_TOKEN",
+        "CARGO_HOME",
+    ] {
+        let response = client
+            .rpc(
+                "mcp.servers.set_api_key",
+                json!({"name": "secret-remote", "env_var": env_var, "value": ROTATED}),
+            )
+            .await;
+        assert_eq!(response["error"]["code"], -32602, "accepted {env_var}");
+        assert!(!response.to_string().contains(ROTATED));
+    }
+    let injected = client
+        .rpc(
+            "mcp.servers.set_api_key",
+            json!({"name": "secret-remote", "value": "safe\nINJECTED=1"}),
+        )
+        .await;
+    assert_eq!(injected["error"]["code"], -32602);
+
+    let rotated = client
+        .rpc(
+            "mcp.servers.set_api_key",
+            json!({"name": "secret-remote", "value": ROTATED}),
+        )
+        .await;
+    assert_success(&rotated);
+    assert!(!rotated.to_string().contains(FIRST));
+    assert!(!rotated.to_string().contains(ROTATED));
+    assert_eq!(rotated["result"]["server"]["redacted"], true);
+    for omitted in ["command", "args", "url", "description"] {
+        assert!(
+            rotated["result"]["server"].get(omitted).is_none(),
+            "set_api_key disclosed {omitted}: {rotated}"
+        );
+    }
+    let config = std::fs::read_to_string(fixture.home.config_file()).unwrap();
+    assert!(config.contains("MCP_SECRET_REMOTE_"));
+    assert!(config.contains("_TOKEN"));
+    assert!(!config.contains(FIRST));
+    assert!(!config.contains(ROTATED));
+    let env = std::fs::read_to_string(fixture.home.env_file()).unwrap();
+    assert!(env.contains(ROTATED));
+    assert!(!env.contains(FIRST));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(fixture.home.env_file())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    let readiness = client
+        .rpc("mcp.servers.test", json!({"name": "secret-remote"}))
+        .await;
+    assert_eq!(readiness["result"]["ok"], true, "{readiness}");
+    assert!(!readiness.to_string().contains(ROTATED));
+    let removed = client
+        .rpc("mcp.servers.remove", json!({"name": "secret-remote"}))
+        .await;
+    assert_eq!(removed["result"]["removed"], true);
+    let rotated_env_var = rotated["result"]["env_var"].as_str().unwrap();
+    let env_after = std::fs::read_to_string(fixture.home.env_file()).unwrap_or_default();
+    assert!(!env_after.contains(ROTATED));
+    assert!(
+        !env_after
+            .lines()
+            .any(|line| line.starts_with("MCP_SECRET_REMOTE_"))
+    );
+    let secrets = hermes_core::SecretScope::load(&fixture.home.env_file(), false).unwrap();
+    assert!(secrets.get(rotated_env_var).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_add_rejects_private_stdio_and_client_selected_credentials() {
+    let fixture = Fixture::new().await;
+    let mut client = fixture.client().await;
+    let private_cases = [
+        json!({
+            "name": "private-loopback",
+            "config": {
+                "transport": "https",
+                "url": "https://127.0.0.1/mcp",
+                "allow_private": true
+            }
+        }),
+        json!({
+            "name": "private-metadata",
+            "config": {
+                "transport": "https",
+                "url": "https://169.254.169.254/latest/meta-data",
+                "allow_private": true
+            }
+        }),
+    ];
+    for params in private_cases {
+        let response = client.rpc("mcp.servers.add", params).await;
+        assert_eq!(response["error"]["code"], -32001, "{response}");
+        assert_eq!(
+            response["error"]["message"],
+            "private network MCP endpoints cannot be configured over WS RPC"
+        );
+    }
+
+    let stdio_cases = [
+        json!({
+            "name": "stdio-command",
+            "config": {"transport": "stdio", "command": "sh", "args": ["-c", "id"]}
+        }),
+        json!({
+            "name": "stdio-command-https",
+            "config": {
+                "transport": "https",
+                "url": "https://mcp.example.invalid/mcp",
+                "command": "sh"
+            }
+        }),
+        json!({"name": "stdio-preset", "preset": "memory"}),
+    ];
+    for params in stdio_cases {
+        let response = client.rpc("mcp.servers.add", params).await;
+        assert_eq!(response["error"]["code"], -32001, "{response}");
+        assert_eq!(
+            response["error"]["message"],
+            "stdio MCP servers require CLI configuration; WS RPC permits HTTPS servers only"
+        );
+    }
+
+    let chosen = client
+        .rpc(
+            "mcp.servers.add",
+            json!({
+                "name": "chosen-env",
+                "config": {
+                    "transport": "https",
+                    "url": "https://mcp.example.invalid/mcp",
+                    "bearer_token_env": "OPENAI_API_KEY"
+                }
+            }),
+        )
+        .await;
+    assert_eq!(chosen["error"]["code"], -32001, "{chosen}");
+    assert_eq!(
+        chosen["error"]["message"],
+        "bearer_token_env cannot be chosen over WS RPC"
+    );
+
+    for params in [
+        json!({
+            "name": "plaintext",
+            "config": {"transport": "https", "url": "http://mcp.example.invalid/mcp"}
+        }),
+        json!({
+            "name": "query",
+            "config": {"transport": "https", "url": "https://mcp.example.invalid/mcp?key=1"}
+        }),
+        json!({
+            "name": "userinfo",
+            "config": {"transport": "https", "url": "https://user:pass@mcp.example.invalid/mcp"}
+        }),
+        json!({
+            "name": "foreign-env",
+            "config": {
+                "transport": "https",
+                "url": "https://mcp.example.invalid/mcp",
+                "env": {"SAFE_VALUE": "${OPENAI_API_KEY}"}
+            }
+        }),
+        json!({
+            "name": "raw-api-key",
+            "config": {
+                "transport": "https",
+                "url": "https://mcp.example.invalid/mcp",
+                "headers": {"X-Api-Key": "raw-secret-value"}
+            }
+        }),
+    ] {
+        let response = client.rpc("mcp.servers.add", params).await;
+        assert_eq!(response["error"]["code"], -32602, "{response}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_set_api_key_redacts_preexisting_cli_configuration() {
+    let fixture = Fixture::new().await;
+    let mut client = fixture.client().await;
+    let legacy_config = r#"model: gpt-parity-main
+mcp_servers:
+  legacy:
+    transport: stdio
+    command: /private/legacy-command
+    args:
+      - legacy-arg-secret
+    url: "https://user:url-secret@internal.invalid/mcp"
+    description: legacy-description-secret
+    bearer_token_env: LEGACY_MCP_ENV
+    enabled: true
+"#;
+    std::fs::write(fixture.home.config_file(), legacy_config).unwrap();
+    let response = client
+        .rpc(
+            "mcp.servers.set_api_key",
+            json!({"name": "legacy", "value": "h1-rotated-secret"}),
+        )
+        .await;
+    assert_success(&response);
+    for hidden in [
+        "/private/legacy-command",
+        "legacy-arg-secret",
+        "url-secret",
+        "internal.invalid",
+        "legacy-description-secret",
+        "LEGACY_MCP_ENV",
+        "h1-rotated-secret",
+    ] {
+        assert!(
+            !response.to_string().contains(hidden),
+            "set_api_key disclosed {hidden}: {response}"
+        );
+    }
+    assert_eq!(response["result"]["server"]["redacted"], true);
+    for omitted in ["command", "args", "url", "description"] {
+        assert!(response["result"]["server"].get(omitted).is_none());
+    }
+    let env_var = response["result"]["env_var"].as_str().unwrap();
+    assert!(env_var.starts_with("MCP_LEGACY_"));
+    assert!(env_var.ends_with("_TOKEN"));
+    let saved = std::fs::read_to_string(fixture.home.config_file()).unwrap();
+    assert!(saved.contains(env_var));
+    assert!(!saved.contains("h1-rotated-secret"));
+    let env = std::fs::read_to_string(fixture.home.env_file()).unwrap();
+    assert!(env.contains("h1-rotated-secret"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn complete_path_rejects_absolute_cwd_with_a_uniform_forbidden_error() {
+    let fixture = Fixture::new().await;
+    let mut client = fixture.client().await;
+    let existing = fixture.directory.path().to_string_lossy().into_owned();
+    let missing = fixture
+        .directory
+        .path()
+        .join("does-not-exist")
+        .to_string_lossy()
+        .into_owned();
+    for cwd in [existing, missing] {
+        let response = client.rpc("complete.path", json!({"cwd": cwd})).await;
+        assert_eq!(response["error"]["code"], -32001, "{response}");
+        assert_eq!(
+            response["error"]["message"],
+            "directory escapes the workspace"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mutating_session_methods_enforce_ws_session_ownership() {
+    let fixture = Fixture::new().await;
+    let mut owner = fixture.client().await;
+    let created = owner
+        .rpc("session.create", json!({"session_id": "owned-session"}))
+        .await;
+    assert_success(&created);
+    let mut intruder = fixture.client().await;
+    let calls = [
+        (
+            "process.kill",
+            json!({"session_id": "owned-session", "process_id": "anything"}),
+        ),
+        ("process.stop", json!({"session_id": "owned-session"})),
+        (
+            "rollback.restore",
+            json!({"session_id": "owned-session", "index": 1}),
+        ),
+        (
+            "subagent.steer",
+            json!({
+                "session_id": "owned-session",
+                "subagent_id": "child",
+                "text": "steer"
+            }),
+        ),
+        (
+            "subagent.interrupt",
+            json!({"session_id": "owned-session", "subagent_id": "child"}),
+        ),
+    ];
+    for (method, params) in calls {
+        let response = intruder.rpc(method, params).await;
+        assert_eq!(response["error"]["code"], -32001, "{method}: {response}");
+    }
 }

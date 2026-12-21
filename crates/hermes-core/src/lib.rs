@@ -42,7 +42,8 @@ pub use safe_continuation::{
 };
 pub use secrets::{
     FILE_BACKED_ENV_KEYS, LocalSecretStore, LocalSecretStoreProvider, ScopeBoundSecretStore,
-    SecretLevel, SecretScope, SecretStore, SecretStoreProvider, read_file_backed_secret,
+    SecretLevel, SecretScope, SecretStore, SecretStoreProvider, is_known_env_secret_key,
+    read_file_backed_secret,
 };
 pub use subagent_schema::{
     MAX_OUTPUT_SCHEMA_BYTES, MAX_OUTPUT_SCHEMA_DEPTH, MAX_OUTPUT_SCHEMA_KEY_BYTES,

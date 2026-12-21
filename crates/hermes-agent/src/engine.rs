@@ -44,7 +44,7 @@ use hermes_tools::trait_def::{SubagentCallback, ToolContext, ToolResult};
 use time::OffsetDateTime;
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::checkpoints::{CheckpointInfo, CheckpointManager};
+use crate::checkpoints::{CheckpointDiff, CheckpointInfo, CheckpointManager};
 use crate::compressor::{
     COMPRESSION_TASK_ID, CompressionOutcome, ContextCompressor, prune_old_tool_results,
     tag_compression_task_note,
@@ -994,6 +994,121 @@ impl AIAgent {
     #[must_use]
     pub fn delegation_status_snapshot(&self) -> serde_json::Value {
         self.delegations.status_snapshot()
+    }
+
+    /// List checkpoints owned by one session, or `None` when checkpointing is disabled.
+    pub async fn list_checkpoints(
+        &self,
+        session_id: &SessionId,
+    ) -> HermesResult<Option<Vec<CheckpointInfo>>> {
+        let Some(checkpoints) = self.checkpoints.as_ref() else {
+            return Ok(None);
+        };
+        checkpoints
+            .list(&self.config.workspace_root, session_id.as_str())
+            .await
+            .map(Some)
+    }
+
+    /// Return a bounded diff from one session-owned checkpoint to the working tree.
+    pub async fn checkpoint_diff(
+        &self,
+        session_id: &SessionId,
+        checkpoint_id: &str,
+    ) -> HermesResult<CheckpointDiff> {
+        let checkpoints = self.checkpoints.as_ref().ok_or_else(|| {
+            HermesError::Validation("checkpoint manager is not configured".to_owned())
+        })?;
+        checkpoints
+            .diff(
+                &self.config.workspace_root,
+                session_id.as_str(),
+                checkpoint_id,
+            )
+            .await
+    }
+
+    /// Return cumulative changes since the session's earliest retained checkpoint.
+    pub async fn checkpoint_session_diff(
+        &self,
+        session_id: &SessionId,
+    ) -> HermesResult<Option<CheckpointDiff>> {
+        let checkpoints = self.checkpoints.as_ref().ok_or_else(|| {
+            HermesError::Validation("checkpoint manager is not configured".to_owned())
+        })?;
+        checkpoints
+            .session_diff(&self.config.workspace_root, session_id.as_str())
+            .await
+    }
+
+    /// Restore a checkpoint through the active-turn and lineage rollback guard.
+    pub async fn rollback_checkpoint_by_id(
+        &self,
+        session_id: &SessionId,
+        checkpoint_id: &str,
+    ) -> HermesResult<CheckpointInfo> {
+        self.rollback_checkpoint(session_id, checkpoint_id).await
+    }
+
+    /// Terminate one managed process only when it belongs to `session_id`.
+    pub fn kill_session_process(
+        &self,
+        session_id: &SessionId,
+        process_id: &str,
+    ) -> HermesResult<bool> {
+        if process_id.is_empty()
+            || process_id.len() > 256
+            || process_id.chars().any(char::is_control)
+        {
+            return Err(HermesError::Validation(
+                "process id must be 1..=256 bytes without control characters".to_owned(),
+            ));
+        }
+        self.bg_processes
+            .kill_for_session(process_id, session_id.as_str())
+    }
+
+    /// Terminate every managed process owned by `session_id` and return the kill count.
+    pub fn stop_session_processes(&self, session_id: &SessionId) -> HermesResult<usize> {
+        let processes = self.bg_processes.list_for_session(session_id.as_str());
+        let mut killed = 0_usize;
+        for process in processes {
+            if self
+                .bg_processes
+                .kill_for_session(&process.id, session_id.as_str())?
+            {
+                killed = killed.saturating_add(1);
+            }
+        }
+        Ok(killed)
+    }
+
+    /// Cancel a child delegation after verifying its durable direct-parent lineage.
+    pub fn cancel_delegated_child(
+        &self,
+        parent_session_id: &SessionId,
+        child_session_id: &str,
+    ) -> HermesResult<bool> {
+        if child_session_id.is_empty()
+            || child_session_id.len() > 128
+            || !child_session_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        {
+            return Ok(false);
+        }
+        let child = SessionId(child_session_id.to_owned());
+        let owned = self
+            .store
+            .get_session(&child)?
+            .and_then(|metadata| metadata.parent_session_id)
+            .is_some_and(|parent| parent == *parent_session_id);
+        if !owned {
+            return Ok(false);
+        }
+        Ok(self
+            .delegations
+            .cancel_child(parent_session_id, &child, "delegated child interrupted"))
     }
 
     /// Compact `session_id`'s transcript on demand, bypassing automatic token

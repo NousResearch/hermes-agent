@@ -2,7 +2,8 @@
 //!
 //! Each canonicalized workspace root receives an isolated bare shadow repository under
 //! `<hermes_home>/checkpoints/store/<repo_hash>`. The workspace's own `.git` directory
-//! and index are never modified or created, and `.env` / `.env.*` files as well as
+//! and index are never modified or created, and credential material (dotenv files,
+//! shell envrc files, SSH/AWS/Kube config, secret stores, and key material) as well as
 //! `.gitignore`-d user artifacts are excluded from snapshots and left untouched by rollback.
 
 #![forbid(unsafe_code)]
@@ -29,14 +30,16 @@ use uuid::Uuid;
 pub const DEFAULT_MAX_CHECKPOINTS: usize = 50;
 /// Hard upper bound for `max_checkpoints` accepted by [`CheckpointManager::new`].
 const MAX_CHECKPOINTS_LIMIT: usize = 500;
-/// Maximum number of staged workspace files accepted in a single snapshot or rollback.
+/// Maximum number of staged workspace files accepted in a single tree capture.
 const MAX_WORKSPACE_FILES: usize = 10_000;
 /// Default wall-clock timeout applied to every shadow-git subprocess.
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Grace period spent draining subprocess pipes or reaping a terminated child.
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-/// Maximum stdout or stderr bytes buffered per shadow-git subprocess (256 KiB).
+/// Default maximum stdout or stderr bytes buffered per shadow-git subprocess (256 KiB).
 const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024;
+/// Maximum `git ls-files -z` output bytes for a full workspace listing (4 MiB).
+const MAX_LS_FILES_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum characters retained in a redacted git stderr excerpt.
 const MAX_STDERR_CHARS: usize = 512;
 /// Maximum byte length allowed for a checkpoint identifier.
@@ -51,14 +54,93 @@ const REPO_HASH_LEN: usize = 32;
 const MAX_SUMMARY_CHARS: usize = 256;
 /// Reference namespace prefix storing session checkpoints inside a bare shadow repo.
 const REF_PREFIX: &str = "refs/hermes/checkpoints";
+/// Maximum serialized byte budget shared by checkpoint diff statistics and patch text.
+const MAX_DIFF_OUTPUT_BYTES: usize = 64 * 1024;
+/// Maximum byte budget for the checkpoint diff stat section.
+const MAX_DIFF_STAT_BYTES: usize = 16 * 1024;
+/// Maximum byte budget for the checkpoint patch section.
+const MAX_DIFF_PATCH_BYTES: usize = MAX_DIFF_OUTPUT_BYTES - MAX_DIFF_STAT_BYTES;
 
-/// Pathspecs excluding `.env` and `.env.*` files at the root and in nested directories.
+/// Read-only patch output for one checkpoint and the current working tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointDiff {
+    /// Concise per-file change statistics.
+    pub stat: String,
+    /// Unified diff patch text.
+    pub diff: String,
+    /// Whether either output section was truncated to its byte budget.
+    pub truncated: bool,
+}
+
+/// Pathspecs excluding Git metadata and credential material at every workspace depth.
 const STAGE_PATHSPECS: &[&str] = &[
     ".",
-    ":(exclude).env",
-    ":(exclude).env.*",
-    ":(exclude)*/.env",
-    ":(exclude)*/.env.*",
+    ":(icase,exclude).env",
+    ":(icase,glob,exclude).env.*",
+    ":(icase,exclude).envrc",
+    ":(icase,glob,exclude).env-*",
+    ":(icase,glob,exclude)**/.env",
+    ":(icase,glob,exclude)**/.env.*",
+    ":(icase,glob,exclude)**/.envrc",
+    ":(icase,glob,exclude)**/.env-*",
+    ":(icase,exclude).git",
+    ":(icase,glob,exclude).git/**",
+    ":(icase,glob,exclude)**/.git",
+    ":(icase,glob,exclude)**/.git/**",
+    ":(icase,exclude).ssh",
+    ":(icase,glob,exclude).ssh/**",
+    ":(icase,glob,exclude)**/.ssh",
+    ":(icase,glob,exclude)**/.ssh/**",
+    ":(icase,exclude).aws",
+    ":(icase,glob,exclude).aws/**",
+    ":(icase,glob,exclude)**/.aws",
+    ":(icase,glob,exclude)**/.aws/**",
+    ":(icase,exclude).kube",
+    ":(icase,glob,exclude).kube/**",
+    ":(icase,glob,exclude)**/.kube",
+    ":(icase,glob,exclude)**/.kube/**",
+    ":(icase,exclude)secrets",
+    ":(icase,glob,exclude)secrets/**",
+    ":(icase,glob,exclude)**/secrets",
+    ":(icase,glob,exclude)**/secrets/**",
+    ":(icase,exclude).npmrc",
+    ":(icase,glob,exclude)**/.npmrc",
+    ":(icase,exclude).netrc",
+    ":(icase,glob,exclude)**/.netrc",
+    ":(icase,exclude)_netrc",
+    ":(icase,glob,exclude)**/_netrc",
+    ":(icase,exclude).pgpass",
+    ":(icase,glob,exclude)**/.pgpass",
+    ":(icase,exclude).pypirc",
+    ":(icase,glob,exclude)**/.pypirc",
+    ":(icase,exclude).git-credentials",
+    ":(icase,glob,exclude)**/.git-credentials",
+    ":(icase,exclude)auth.json",
+    ":(icase,glob,exclude)**/auth.json",
+    ":(icase,exclude)kubeconfig",
+    ":(icase,glob,exclude)**/kubeconfig",
+    ":(icase,glob,exclude)*.kubeconfig",
+    ":(icase,glob,exclude)**/*.kubeconfig",
+    ":(icase,glob,exclude)id_rsa*",
+    ":(icase,glob,exclude)**/id_rsa*",
+    ":(icase,glob,exclude)id_ed25519*",
+    ":(icase,glob,exclude)**/id_ed25519*",
+    ":(icase,glob,exclude)id_ecdsa*",
+    ":(icase,glob,exclude)**/id_ecdsa*",
+    ":(icase,glob,exclude)id_dsa*",
+    ":(icase,glob,exclude)**/id_dsa*",
+    ":(icase,glob,exclude)*.pem",
+    ":(icase,glob,exclude)**/*.pem",
+    ":(icase,glob,exclude)*.key",
+    ":(icase,glob,exclude)**/*.key",
+    ":(icase,glob,exclude)*.p12",
+    ":(icase,glob,exclude)**/*.p12",
+    ":(icase,glob,exclude)*.pfx",
+    ":(icase,glob,exclude)**/*.pfx",
+    ":(icase,glob,exclude)*.tfstate",
+    ":(icase,glob,exclude)**/*.tfstate",
+    ":(icase,glob,exclude)*.tfvars",
+    ":(icase,glob,exclude)**/*.tfvars",
 ];
 
 #[cfg(windows)]
@@ -369,17 +451,103 @@ impl CheckpointManager {
         Ok(entries.into_iter().map(|entry| entry.info).collect())
     }
 
+    /// Render the diff from one session-owned checkpoint to the working tree.
+    ///
+    /// The method never changes workspace files, refs, the workspace's own Git state, or
+    /// checkpoint metadata. Current contents are captured through a self-cleaning temporary
+    /// index, and Git compares tree objects without a shell using the snapshot path exclusions.
+    pub async fn diff(
+        &self,
+        workspace: &Path,
+        session_id: &str,
+        checkpoint_id: &str,
+    ) -> HermesResult<CheckpointDiff> {
+        validate_diff_session_id(session_id)?;
+        validate_checkpoint_id(checkpoint_id)?;
+        let sanitized_session = sanitize_session_id(session_id)?;
+        let _guard = self.lock.lock().await;
+        let workspace_canon = validate_workspace(workspace)?;
+        let Some(shadow_dir) = self.existing_shadow_dir(&workspace_canon)? else {
+            return Err(HermesError::NotFound(
+                "checkpoint not found for session".to_owned(),
+            ));
+        };
+        let git = resolve_git_binary()?;
+        let entries = list_locked(
+            &git,
+            &shadow_dir,
+            &workspace_canon,
+            session_id,
+            &sanitized_session,
+        )
+        .await?;
+        let commit = entries
+            .iter()
+            .find(|entry| entry.info.id == checkpoint_id)
+            .map(|entry| entry.info.commit.clone())
+            .ok_or_else(|| HermesError::NotFound("checkpoint not found for session".to_owned()))?;
+        render_checkpoint_diff(
+            &git,
+            &shadow_dir,
+            &workspace_canon,
+            &commit,
+            self.max_workspace_files,
+        )
+        .await
+    }
+
+    /// Render cumulative changes since the session's earliest retained checkpoint.
+    ///
+    /// Returns `Ok(None)` when no checkpoint exists. The output is bounded and
+    /// excludes dotenv files exactly like [`Self::diff`].
+    pub async fn session_diff(
+        &self,
+        workspace: &Path,
+        session_id: &str,
+    ) -> HermesResult<Option<CheckpointDiff>> {
+        validate_diff_session_id(session_id)?;
+        let sanitized_session = sanitize_session_id(session_id)?;
+        let _guard = self.lock.lock().await;
+        let workspace_canon = validate_workspace(workspace)?;
+        let Some(shadow_dir) = self.existing_shadow_dir(&workspace_canon)? else {
+            return Ok(None);
+        };
+        let git = resolve_git_binary()?;
+        let entries = list_locked(
+            &git,
+            &shadow_dir,
+            &workspace_canon,
+            session_id,
+            &sanitized_session,
+        )
+        .await?;
+        let Some(earliest) = entries.last() else {
+            return Ok(None);
+        };
+        render_checkpoint_diff(
+            &git,
+            &shadow_dir,
+            &workspace_canon,
+            &earliest.info.commit,
+            self.max_workspace_files,
+        )
+        .await
+        .map(Some)
+    }
+
     /// Restore `workspace` to a prior checkpoint belonging to `session_id`.
     ///
     /// `checkpoint_id` is strictly validated (1..=64 ASCII alphanumeric, `-`, or `_`
     /// characters, not starting with `-`) and must exist inside `session_id`'s ref
     /// namespace; cross-session identifiers and arbitrary git refspecs are rejected.
     ///
-    /// Tracked files are restored via `git checkout --force <commit> -- .` (skipped
-    /// when the target checkpoint tree is empty). Files added after the checkpoint are
-    /// removed only when reported by `git diff --no-renames --name-only --diff-filter=A -z`
-    /// against the current non-ignored working tree. Destructive `git clean -fdx` is
-    /// never invoked, leaving `.git`, `.env` / `.env.*`, and ignored artifacts untouched.
+    /// Tracked files are restored via `git checkout --force <commit> --` with the
+    /// same credential-excluding pathspecs used for capture (skipped when the target
+    /// checkpoint tree is empty). Files added after the checkpoint are removed only
+    /// when reported by `git diff --no-renames --name-only --diff-filter=A -z` against
+    /// the current non-ignored working tree, and protected credential paths are never
+    /// removed. Destructive `git clean -fdx` is never invoked, leaving `.git`, credential
+    /// files, and ignored artifacts untouched.
     ///
     /// # Caller Invariant (`0b3996702cf`)
     ///
@@ -466,6 +634,8 @@ impl CheckpointManager {
         .await?;
         if !tree_entries.is_empty() {
             let index_guard = IndexFileGuard::new(&shadow_dir);
+            let mut checkout_args = os_args(&["checkout", "--force", &target.info.commit, "--"]);
+            checkout_args.extend(STAGE_PATHSPECS.iter().copied().map(OsString::from));
             let _ = run_git(
                 &GitInvocation {
                     binary: &git,
@@ -473,7 +643,7 @@ impl CheckpointManager {
                     workspace: Some(&workspace_canon),
                     cwd: &workspace_canon,
                     index_file: Some(index_guard.path()),
-                    args: os_args(&["checkout", "--force", &target.info.commit, "--", "."]),
+                    args: checkout_args,
                 },
                 "checkout",
             )
@@ -603,6 +773,60 @@ impl CheckpointManager {
     }
 }
 
+async fn render_checkpoint_diff(
+    git: &Path,
+    shadow_dir: &Path,
+    workspace_canon: &Path,
+    commit: &str,
+    max_workspace_files: usize,
+) -> HermesResult<CheckpointDiff> {
+    if !is_valid_oid(commit) {
+        return Err(HermesError::Tool(
+            "stored checkpoint references an invalid object identifier".to_owned(),
+        ));
+    }
+    let current_tree =
+        stage_workspace_tree(git, shadow_dir, workspace_canon, max_workspace_files).await?;
+    let invocation = |stat: bool| {
+        let mut args = os_args(&["diff", "--no-ext-diff", "--no-textconv"]);
+        if stat {
+            args.push(OsString::from("--stat"));
+        }
+        args.push(OsString::from(commit));
+        args.push(OsString::from(current_tree.as_str()));
+        args.push(OsString::from("--"));
+        args.extend(STAGE_PATHSPECS.iter().copied().map(OsString::from));
+        GitInvocation {
+            binary: git,
+            shadow_dir,
+            workspace: Some(workspace_canon),
+            cwd: workspace_canon,
+            index_file: None,
+            args,
+        }
+    };
+    let (stat_bytes, stat_capped) =
+        run_git_capped(&invocation(true), "diff --stat", MAX_GIT_OUTPUT_BYTES).await?;
+    let (diff_bytes, diff_capped) =
+        run_git_capped(&invocation(false), "diff", MAX_GIT_OUTPUT_BYTES).await?;
+    let (stat, stat_text_capped) = redacted_bounded_utf8(&stat_bytes, MAX_DIFF_STAT_BYTES);
+    let (diff, diff_text_capped) = redacted_bounded_utf8(&diff_bytes, MAX_DIFF_PATCH_BYTES);
+    Ok(CheckpointDiff {
+        stat,
+        diff,
+        truncated: stat_capped || diff_capped || stat_text_capped || diff_text_capped,
+    })
+}
+
+/// Redact credential shapes before truncating so a boundary-straddling secret
+/// can never survive as a partial value in the rendered diff.
+fn redacted_bounded_utf8(bytes: &[u8], maximum: usize) -> (String, bool) {
+    let raw = String::from_utf8_lossy(bytes);
+    let redacted = Redactor::redact_text(&raw, None);
+    let boundary = redacted.floor_char_boundary(redacted.len().min(maximum));
+    (redacted[..boundary].to_owned(), boundary < redacted.len())
+}
+
 /// Format a concise user-facing command hint for restoring `info`.
 pub fn undo_hint(info: &CheckpointInfo) -> String {
     format!(
@@ -634,7 +858,7 @@ async fn stage_workspace_tree(
     )
     .await?;
 
-    let listed = run_git(
+    let (listed, ls_files_exceeded) = run_git_capped(
         &GitInvocation {
             binary: git,
             shadow_dir,
@@ -644,8 +868,14 @@ async fn stage_workspace_tree(
             args: os_args(&["ls-files", "-z"]),
         },
         "ls-files",
+        MAX_LS_FILES_OUTPUT_BYTES,
     )
     .await?;
+    if ls_files_exceeded {
+        return Err(HermesError::Tool(format!(
+            "git ls-files stdout exceeded limit ({MAX_LS_FILES_OUTPUT_BYTES} bytes)"
+        )));
+    }
     let file_count = listed
         .split(|&byte| byte == 0)
         .filter(|entry| !entry.is_empty())
@@ -858,19 +1088,21 @@ fn build_git_command(inv: &GitInvocation<'_>) -> Command {
     cmd
 }
 
-async fn read_pipe_bounded<R>(pipe: R, max_bytes: usize) -> std::io::Result<(Vec<u8>, bool)>
+async fn read_pipe_bounded<R>(mut pipe: R, max_bytes: usize) -> std::io::Result<(Vec<u8>, bool)>
 where
     R: AsyncRead + Unpin,
 {
-    let limit = u64::try_from(max_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    let mut limited = pipe.take(limit);
-    let mut buf = Vec::new();
-    limited.read_to_end(&mut buf).await?;
-    let exceeded = buf.len() > max_bytes;
-    if exceeded {
-        buf.truncate(max_bytes);
+    let mut buf = Vec::with_capacity(max_bytes.min(8192));
+    let mut chunk = [0_u8; 8192];
+    let mut exceeded = false;
+    loop {
+        let read = pipe.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        let retained = max_bytes.saturating_sub(buf.len()).min(read);
+        buf.extend_from_slice(&chunk[..retained]);
+        exceeded |= read > retained;
     }
     Ok((buf, exceeded))
 }
@@ -898,6 +1130,20 @@ async fn drain_pipe_task(
 }
 
 async fn run_git(inv: &GitInvocation<'_>, label: &str) -> HermesResult<Vec<u8>> {
+    let (bytes, exceeded) = run_git_capped(inv, label, MAX_GIT_OUTPUT_BYTES).await?;
+    if exceeded {
+        return Err(HermesError::Tool(format!(
+            "git {label} stdout exceeded limit ({MAX_GIT_OUTPUT_BYTES} bytes)"
+        )));
+    }
+    Ok(bytes)
+}
+
+async fn run_git_capped(
+    inv: &GitInvocation<'_>,
+    label: &str,
+    maximum: usize,
+) -> HermesResult<(Vec<u8>, bool)> {
     let mut child = build_git_command(inv).spawn().map_err(|error| {
         HermesError::Tool(format!("failed executing git {label}: {}", error.kind()))
     })?;
@@ -912,7 +1158,7 @@ async fn run_git(inv: &GitInvocation<'_>, label: &str) -> HermesResult<Vec<u8>> 
         .take()
         .ok_or_else(|| HermesError::Tool("git subprocess produced no stderr pipe".to_owned()))?;
 
-    let stdout_task = tokio::spawn(read_pipe_bounded(stdout_pipe, MAX_GIT_OUTPUT_BYTES));
+    let stdout_task = tokio::spawn(read_pipe_bounded(stdout_pipe, maximum));
     let stderr_task = tokio::spawn(read_pipe_bounded(stderr_pipe, MAX_GIT_OUTPUT_BYTES));
 
     let status = match tokio::time::timeout(GIT_TIMEOUT, child.wait()).await {
@@ -950,11 +1196,6 @@ async fn run_git(inv: &GitInvocation<'_>, label: &str) -> HermesResult<Vec<u8>> 
     let (stdout_bytes, stdout_exceeded) = stdout_res?;
     let (stderr_bytes, _stderr_exceeded) = stderr_res?;
 
-    if stdout_exceeded {
-        return Err(HermesError::Tool(format!(
-            "git {label} stdout exceeded limit ({MAX_GIT_OUTPUT_BYTES} bytes)"
-        )));
-    }
     if !status.success() {
         let raw = String::from_utf8_lossy(&stderr_bytes);
         let redacted = Redactor::redact_text(raw.trim(), None);
@@ -963,7 +1204,7 @@ async fn run_git(inv: &GitInvocation<'_>, label: &str) -> HermesResult<Vec<u8>> 
             "git {label} exited with status {status}: {clean}"
         )));
     }
-    Ok(stdout_bytes)
+    Ok((stdout_bytes, stdout_exceeded))
 }
 
 #[cfg(unix)]
@@ -1102,6 +1343,21 @@ fn workspace_repo_hash(workspace_canon: &Path) -> String {
     digest.get(..REPO_HASH_LEN).unwrap_or(&digest).to_owned()
 }
 
+fn validate_diff_session_id(session_id: &str) -> HermesResult<()> {
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || session_id.eq_ignore_ascii_case("current")
+        || !session_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(HermesError::Validation(
+            "session id must be 1..=128 ASCII alphanumeric, '-', '_', or '.' characters".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn sanitize_session_id(session_id: &str) -> HermesResult<String> {
     if session_id.trim().is_empty() {
         return Err(HermesError::Validation(
@@ -1188,28 +1444,63 @@ fn parse_nul_paths(bytes: &[u8]) -> HermesResult<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn is_env_file_name(name: &OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|text| text == ".env" || text.starts_with(".env."))
+fn protected_credential_component(name: &str) -> bool {
+    const DIRECTORIES: &[&str] = &[".git", ".ssh", ".aws", ".kube", "secrets"];
+    const FILES: &[&str] = &[
+        ".npmrc",
+        ".netrc",
+        "_netrc",
+        ".pgpass",
+        ".pypirc",
+        ".git-credentials",
+        "auth.json",
+        "kubeconfig",
+    ];
+    const PREFIXES: &[&str] = &["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
+    const SUFFIXES: &[&str] = &[
+        ".kubeconfig",
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".tfstate",
+        ".tfvars",
+    ];
+
+    let folded = name.to_ascii_lowercase();
+    DIRECTORIES.contains(&folded.as_str())
+        || FILES.contains(&folded.as_str())
+        || folded == ".env"
+        || folded.starts_with(".env.")
+        || folded == ".envrc"
+        || folded.starts_with(".env-")
+        || PREFIXES.iter().any(|prefix| folded.starts_with(prefix))
+        || SUFFIXES.iter().any(|suffix| folded.ends_with(suffix))
+}
+
+/// Return whether any component of `rel` names credential material that must
+/// never be staged, diffed, restored, or deleted by checkpoint operations.
+fn is_protected_credential_path(rel: &Path) -> bool {
+    rel.components().any(|component| match component {
+        Component::Normal(part) => part.to_str().is_none_or(protected_credential_component),
+        Component::Prefix(_) | Component::RootDir | Component::CurDir | Component::ParentDir => {
+            true
+        }
+    })
 }
 
 fn is_unsafe_or_protected_rel_path(rel: &Path) -> bool {
     let mut saw_normal = false;
     for component in rel.components() {
         match component {
-            Component::Normal(part) => {
-                saw_normal = true;
-                if part == OsStr::new(".git") {
-                    return true;
-                }
-            }
+            Component::Normal(_) => saw_normal = true,
             Component::Prefix(_)
             | Component::RootDir
             | Component::CurDir
             | Component::ParentDir => return true,
         }
     }
-    !saw_normal || rel.file_name().is_some_and(is_env_file_name)
+    !saw_normal || is_protected_credential_path(rel)
 }
 
 fn remove_workspace_file_safely(workspace: &Path, rel: &Path) -> HermesResult<()> {
@@ -1395,15 +1686,23 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
         let workspace = temp.path().join("workspace");
+        let nested = workspace.join("nested");
         fs::create_dir_all(workspace.join("sub")).unwrap();
+        fs::create_dir_all(&nested).unwrap();
         fs::write(workspace.join(".gitignore"), "*.log\n").unwrap();
         fs::write(workspace.join("a.txt"), "v1").unwrap();
         fs::write(workspace.join("sub").join("keep.txt"), "keep").unwrap();
         fs::write(workspace.join(".env"), "TOKEN=one").unwrap();
+        fs::write(workspace.join(".ENV.production"), "CASE_TOKEN=one").unwrap();
+        fs::write(nested.join("keep.txt"), "nested-keep").unwrap();
         fs::write(workspace.join("before.log"), "keep-before").unwrap();
 
         let _ = run_test_git(&git, &workspace, &["init", "--quiet"]);
         let git_head_before = fs::read_to_string(workspace.join(".git").join("HEAD")).unwrap();
+        let _ = run_test_git(&git, &nested, &["init", "--quiet"]);
+        let _ = run_test_git(&git, &nested, &["add", "keep.txt"]);
+        let _ = run_test_git(&git, &nested, &["commit", "--quiet", "-m", "init"]);
+        let nested_commit_before = run_test_git(&git, &nested, &["rev-parse", "HEAD"]);
 
         let manager = CheckpointManager::new(home, 10).unwrap();
         let cp1 = manager
@@ -1414,6 +1713,7 @@ mod tests {
 
         fs::write(workspace.join("a.txt"), "v2").unwrap();
         fs::write(workspace.join(".env"), "TOKEN=two").unwrap();
+        fs::write(workspace.join(".ENV.production"), "CASE_TOKEN=two").unwrap();
         fs::remove_file(workspace.join("sub").join("keep.txt")).unwrap();
         fs::write(workspace.join("added.txt"), "temp").unwrap();
         fs::write(workspace.join("sub").join("added2.txt"), "temp2").unwrap();
@@ -1461,6 +1761,10 @@ mod tests {
             "TOKEN=two"
         );
         assert_eq!(
+            fs::read_to_string(workspace.join(".ENV.production")).unwrap(),
+            "CASE_TOKEN=two"
+        );
+        assert_eq!(
             fs::read_to_string(workspace.join("before.log")).unwrap(),
             "keep-before"
         );
@@ -1471,6 +1775,14 @@ mod tests {
         assert_eq!(
             fs::read_to_string(workspace.join(".git").join("HEAD")).unwrap(),
             git_head_before
+        );
+        assert_eq!(
+            run_test_git(&git, &nested, &["rev-parse", "HEAD"]),
+            nested_commit_before
+        );
+        assert_eq!(
+            fs::read_to_string(nested.join("keep.txt")).unwrap(),
+            "nested-keep"
         );
     }
 
@@ -1561,5 +1873,216 @@ mod tests {
         assert!(CheckpointManager::new(link_home, 5).is_err());
         let manager = CheckpointManager::new(real_home, 5).unwrap();
         assert!(manager.snapshot(&link_ws, "sess-1", 1, "x").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn diff_is_session_scoped_bounded_and_excludes_dotenv() {
+        let Ok(_) = resolve_git_binary() else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let manager = CheckpointManager::new(temp.path().join("home"), 10).unwrap();
+        let workspace = temp.path().join("workspace");
+        fs::create_dir_all(workspace.join("nested")).unwrap();
+        fs::write(workspace.join("a.txt"), "before\n").unwrap();
+        fs::write(workspace.join(".env"), "ROOT_SECRET=never-render\n").unwrap();
+        fs::write(
+            workspace.join("nested").join(".env.local"),
+            "NESTED_SECRET=never-render\n",
+        )
+        .unwrap();
+        let checkpoint = manager
+            .snapshot(&workspace, "sess-1", 1, "base")
+            .await
+            .unwrap()
+            .unwrap();
+
+        fs::write(workspace.join("a.txt"), "after\n").unwrap();
+        fs::write(workspace.join("added.txt"), "new-file-contents\n").unwrap();
+        fs::write(workspace.join(".env"), "ROOT_SECRET=rotated\n").unwrap();
+        fs::write(workspace.join(".ENV.local"), "CASE_SECRET=never-render\n").unwrap();
+        let rendered = manager
+            .diff(&workspace, "sess-1", &checkpoint.id)
+            .await
+            .unwrap();
+        assert!(rendered.diff.contains("after"));
+        assert!(rendered.diff.contains("new-file-contents"));
+        assert!(rendered.stat.contains("added.txt"));
+        assert!(!rendered.diff.contains("never-render"));
+        assert!(!rendered.stat.contains(".env"));
+        assert!(!rendered.stat.contains(".ENV"));
+        assert!(!rendered.truncated);
+        let cumulative = manager
+            .session_diff(&workspace, "sess-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cumulative, rendered);
+        assert!(
+            manager
+                .session_diff(&workspace, "sess-2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            manager
+                .diff(&workspace, "sess-2", &checkpoint.id)
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .diff(&workspace, "../sess-1", &checkpoint.id)
+                .await
+                .is_err()
+        );
+        assert!(manager.diff(&workspace, "sess-1", "HEAD~1").await.is_err());
+
+        fs::write(
+            workspace.join("a.txt"),
+            format!("{}\n", "x".repeat(100_000)),
+        )
+        .unwrap();
+        let truncated = manager
+            .diff(&workspace, "sess-1", &checkpoint.id)
+            .await
+            .unwrap();
+        assert!(truncated.truncated);
+        assert!(truncated.stat.len() + truncated.diff.len() <= MAX_DIFF_OUTPUT_BYTES);
+    }
+
+    fn write_fixture(workspace: &Path, relative: &str, contents: &str) {
+        let path = workspace.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    #[tokio::test]
+    async fn checkpoint_diffs_exclude_credential_files_at_every_depth() {
+        let Ok(_) = resolve_git_binary() else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let manager = CheckpointManager::new(temp.path().join("home"), 10).unwrap();
+        let workspace = temp.path().join("workspace");
+        fs::create_dir_all(workspace.join("nested").join(".ssh")).unwrap();
+        fs::write(workspace.join("tracked.txt"), "before\n").unwrap();
+        let credentials = [
+            ".npmrc",
+            "kubeconfig",
+            ".envrc",
+            "id_rsa",
+            "nested/.npmrc",
+            "nested/kubeconfig",
+            "nested/.envrc",
+            "nested/.ssh/id_rsa",
+        ];
+        for relative in credentials {
+            write_fixture(&workspace, relative, "credential-before\n");
+        }
+        let checkpoint = manager
+            .snapshot(&workspace, "sess-credentials", 1, "base")
+            .await
+            .unwrap()
+            .unwrap();
+        fs::write(workspace.join("tracked.txt"), "after\n").unwrap();
+        for relative in credentials {
+            write_fixture(&workspace, relative, "credential-after\n");
+        }
+        let rendered = manager
+            .diff(&workspace, "sess-credentials", &checkpoint.id)
+            .await
+            .unwrap();
+        let cumulative = manager
+            .session_diff(&workspace, "sess-credentials")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(rendered.diff.contains("after"));
+        for output in [&rendered, &cumulative] {
+            assert!(!output.diff.contains("credential-after"));
+            assert!(!output.diff.contains("credential-before"));
+            for relative in credentials {
+                let name = Path::new(relative)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                assert!(
+                    !output.stat.contains(&name),
+                    "diff stat listed credential {relative}: {}",
+                    output.stat
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rollback_never_overwrites_or_deletes_credential_files() {
+        let Ok(_) = resolve_git_binary() else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let manager = CheckpointManager::new(temp.path().join("home"), 10).unwrap();
+        let workspace = temp.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("tracked.txt"), "before\n").unwrap();
+        let existing = [".npmrc", "kubeconfig", ".envrc", "id_rsa"];
+        for relative in existing {
+            write_fixture(&workspace, relative, "credential-v1\n");
+        }
+        let checkpoint = manager
+            .snapshot(&workspace, "sess-credentials", 1, "base")
+            .await
+            .unwrap()
+            .unwrap();
+        fs::write(workspace.join("tracked.txt"), "after\n").unwrap();
+        for relative in existing {
+            write_fixture(&workspace, relative, "credential-v2\n");
+        }
+        let added = [
+            ".env-extra",
+            "secrets/kubeconfig",
+            "nested/.envrc",
+            "nested/.ssh/id_rsa",
+        ];
+        for relative in added {
+            write_fixture(&workspace, relative, "post-checkpoint\n");
+        }
+        let _ = manager
+            .rollback(&workspace, "sess-credentials", &checkpoint.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(workspace.join("tracked.txt")).unwrap(),
+            "before\n"
+        );
+        for relative in existing {
+            assert_eq!(
+                fs::read_to_string(workspace.join(relative)).unwrap(),
+                "credential-v2\n",
+                "rollback overwrote {relative}"
+            );
+        }
+        for relative in added {
+            assert_eq!(
+                fs::read_to_string(workspace.join(relative)).unwrap(),
+                "post-checkpoint\n",
+                "rollback deleted {relative}"
+            );
+        }
+    }
+
+    #[test]
+    fn diff_redaction_precedes_byte_truncation() {
+        let secret = format!("sk-{}", "a".repeat(80));
+        let raw = format!("prefix {secret} suffix");
+        let (bounded, truncated) = redacted_bounded_utf8(raw.as_bytes(), 20);
+        assert!(truncated);
+        assert!(!bounded.contains("sk-"));
+        assert!(!bounded.contains("aaaaaaaa"));
     }
 }

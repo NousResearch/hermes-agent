@@ -1,5 +1,7 @@
 //! Bounded upstream WebSocket JSON-RPC methods with strict ownership and redaction.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,9 +19,10 @@ use crate::server::{
     ws_rpc_error, ws_rpc_result,
 };
 
-const INVALID_PARAMS: i64 = -32602;
+pub(crate) const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
-const NOT_FOUND: i64 = -32004;
+pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const NOT_FOUND: i64 = -32004;
 const MAX_CATALOG_ENTRIES: usize = 512;
 const MAX_MCP_ENTRIES: usize = 256;
 const MAX_PROFILE_ENTRIES: usize = 1_000;
@@ -64,6 +67,7 @@ const READ_METHODS: &[&str] = &[
     "agents.list",
     "client.capabilities",
     "commands.catalog",
+    "complete.path",
     "complete.slash",
     "config.get",
     "config.show",
@@ -72,6 +76,7 @@ const READ_METHODS: &[&str] = &[
     "i18n.catalog",
     "i18n.languages",
     "insights.get",
+    "mcp.catalog",
     "mcp.servers.list",
     "mcp.servers.status",
     "model.options",
@@ -80,6 +85,9 @@ const READ_METHODS: &[&str] = &[
     "process.list",
     "profiles.describe",
     "profiles.list",
+    "rollback.diff",
+    "rollback.list",
+    "rollback.session_diff",
     "session.context_breakdown",
     "session.control.read",
     "session.events.since",
@@ -89,17 +97,27 @@ const READ_METHODS: &[&str] = &[
     "setup.status",
     "subagent.list",
     "subagent.roster",
-    "toolsets.list",
+    "subagent.tail",
     "tools.list",
     "tools.show",
+    "toolsets.list",
     "usage.bars",
     "verification.status",
 ];
 const WRITE_METHODS: &[&str] = &[
     "cron.manage",
+    "mcp.servers.add",
+    "mcp.servers.remove",
+    "mcp.servers.set_api_key",
+    "mcp.servers.test",
+    "process.kill",
+    "process.stop",
+    "rollback.restore",
     "session.resume",
     "skills.manage",
     "skills.reload",
+    "subagent.interrupt",
+    "subagent.steer",
 ];
 const EXCLUDED_SURFACES: &[&str] = &["shared_metrics", "billing", "free_tier", "shell.exec"];
 const SUPPORTED_CLIENT_CAPABILITIES: &[&str] = &[
@@ -115,7 +133,7 @@ const SUPPORTED_LOCALES: &[&str] = &[
     "zh-hant",
 ];
 
-type RpcResult = Result<Value, (i64, String)>;
+pub(crate) type RpcResult = Result<Value, (i64, String)>;
 
 pub(crate) fn is_ws_rpc_read_method(method: &str) -> bool {
     READ_METHODS.contains(&method)
@@ -123,6 +141,13 @@ pub(crate) fn is_ws_rpc_read_method(method: &str) -> bool {
 
 pub(crate) fn is_ws_rpc_write_method(method: &str) -> bool {
     WRITE_METHODS.contains(&method)
+}
+
+pub(crate) fn is_async_ws_rpc_read_method(method: &str) -> bool {
+    matches!(
+        method,
+        "rollback.list" | "rollback.diff" | "rollback.session_diff"
+    )
 }
 
 fn supported_methods() -> Vec<&'static str> {
@@ -141,7 +166,7 @@ fn response_id(value: &Value) -> Value {
     value.get("id").cloned().unwrap_or(Value::Null)
 }
 
-fn redacted_text(state: &RuntimeState, text: &str) -> String {
+pub(crate) fn redacted_text(state: &RuntimeState, text: &str) -> String {
     let redacted = Redactor::redact_text(text, state.secrets());
     if let Some(scope) = state.agent.profile_secrets() {
         Redactor::redact_text(&redacted, Some(scope.as_ref()))
@@ -169,7 +194,7 @@ fn finish_response(state: &RuntimeState, id: Value, result: RpcResult) -> Value 
     }
 }
 
-fn internal_error(error: &HermesError) -> (i64, String) {
+pub(crate) fn internal_error(error: &HermesError) -> (i64, String) {
     match error {
         HermesError::Validation(_) | HermesError::Protocol(_) => {
             (INVALID_PARAMS, "Invalid request".to_owned())
@@ -180,7 +205,7 @@ fn internal_error(error: &HermesError) -> (i64, String) {
     }
 }
 
-fn invalid(message: impl Into<String>) -> (i64, String) {
+pub(crate) fn invalid(message: impl Into<String>) -> (i64, String) {
     (INVALID_PARAMS, message.into())
 }
 
@@ -190,7 +215,7 @@ fn params_object(params: &Value) -> Result<&Map<String, Value>, (i64, String)> {
         .ok_or_else(|| invalid("params must be an object"))
 }
 
-fn bounded_string<'a>(
+pub(crate) fn bounded_string<'a>(
     params: &'a Map<String, Value>,
     key: &str,
     maximum: usize,
@@ -272,7 +297,7 @@ fn requested_session(
     Ok(Some(SessionId(id.to_owned())))
 }
 
-fn required_session(params: &Map<String, Value>) -> Result<SessionId, (i64, String)> {
+pub(crate) fn required_session(params: &Map<String, Value>) -> Result<SessionId, (i64, String)> {
     requested_session(params, true)?.ok_or_else(|| invalid("session_id is required"))
 }
 
@@ -280,7 +305,7 @@ fn visible_session(state: &RuntimeState, conn_id: u64, session_id: &str) -> bool
     crate::server::ensure_ws_session_access(state, conn_id, session_id).is_ok()
 }
 
-fn stored_session(
+pub(crate) fn stored_session(
     state: &RuntimeState,
     session_id: &SessionId,
 ) -> Result<SessionMetadata, (i64, String)> {
@@ -561,6 +586,7 @@ fn capabilities(state: &RuntimeState) -> Value {
             {"surface": "subscription.*", "reason": "hosted subscriptions are not exposed"},
             {"surface": "shell.exec", "reason": "raw shell execution is not exposed over WS RPC"},
             {"surface": "cli.exec", "reason": "raw CLI execution is not exposed over WS RPC"},
+            {"surface": "mcp.servers.oauth.*", "reason": "interactive browser OAuth loopback flow is not exposed over headless WS RPC"},
         ],
     })
 }
@@ -1609,7 +1635,7 @@ fn dispatch_ws_rpc_read_sessions(
         })),
         "mcp.servers.list" | "mcp.servers.status" => {
             let only = bounded_string(object, "name", 128)?;
-            let config = state.agent.hermes_config().cloned().unwrap_or_default();
+            let config = crate::ws_rpc_ops::config_for_read(state)?;
             if let Some(name) = only
                 && !config.mcp_servers.contains_key(name)
             {
@@ -1701,7 +1727,8 @@ fn dispatch_ws_rpc_read_sessions(
         }
         "usage.bars" => usage_bars(state, conn_id, object),
         "insights.get" => insights(state, conn_id),
-        _ => Ok(Value::Null),
+        _ => crate::ws_rpc_ops::dispatch_read(method, object, state, conn_id)
+            .unwrap_or(Ok(Value::Null)),
     }
 }
 
@@ -1725,6 +1752,34 @@ pub(crate) fn handle_ws_rpc_read(
     Some(finish_response(state, id, result))
 }
 
+pub(crate) async fn handle_ws_rpc_read_async(
+    value: &Value,
+    state: &Arc<RuntimeState>,
+    conn_id: u64,
+) -> Option<Value> {
+    let method = value.get("method")?.as_str()?;
+    if !is_async_ws_rpc_read_method(method) {
+        return None;
+    }
+    let id = response_id(value);
+    let empty_params = json!({});
+    let params = value.get("params").unwrap_or(&empty_params);
+    let result = async {
+        ensure_ws_request_ownership(method, params, state, conn_id)?;
+        let object = params_object(params)?;
+        crate::ws_rpc_ops::dispatch_async_read(method, object, state, conn_id)
+            .await
+            .unwrap_or_else(|| {
+                Err((
+                    INTERNAL_ERROR,
+                    "asynchronous read method is unavailable".to_owned(),
+                ))
+            })
+    }
+    .await;
+    Some(finish_response(state, id, result))
+}
+
 pub(crate) async fn handle_ws_rpc_write(
     value: &Value,
     state: &Arc<RuntimeState>,
@@ -1745,7 +1800,9 @@ pub(crate) async fn handle_ws_rpc_write(
             "skills.reload" => skills_manage(state, object, true).await,
             "session.resume" => resume_session(state, connection, required_session(object)?).await,
             "cron.manage" => cron_manage(state, object).await,
-            _ => Ok(Value::Null),
+            _ => crate::ws_rpc_ops::dispatch_write(method, object, state, connection.conn_id)
+                .await
+                .unwrap_or_else(|| Err((METHOD_NOT_FOUND, "Method not found".to_owned()))),
         }
     }
     .await;

@@ -614,6 +614,28 @@ impl DelegateRegistry {
             .count()
     }
 
+    pub(crate) fn cancel_child(
+        &self,
+        parent_session_id: &SessionId,
+        child_session_id: &SessionId,
+        reason: &str,
+    ) -> bool {
+        let token = {
+            let running = lock_unpoisoned(&self.running);
+            running.get(parent_session_id).and_then(|children| {
+                children
+                    .values()
+                    .find(|active| active.child_session_id == *child_session_id)
+                    .map(|active| active.token.clone())
+            })
+        };
+        let Some(token) = token else {
+            return false;
+        };
+        let descendants = self.cancel_for_parent(child_session_id, reason);
+        token.cancel(reason.to_owned()) || descendants > 0
+    }
+
     pub(crate) fn status_snapshot(&self) -> Value {
         let running = lock_unpoisoned(&self.running);
         let mut delegations = Vec::new();

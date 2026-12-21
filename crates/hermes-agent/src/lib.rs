@@ -18,7 +18,9 @@ pub mod prompt;
 pub mod trajectory;
 pub mod turn_policy;
 
-pub use checkpoints::{CheckpointInfo, CheckpointManager, DEFAULT_MAX_CHECKPOINTS, undo_hint};
+pub use checkpoints::{
+    CheckpointDiff, CheckpointInfo, CheckpointManager, DEFAULT_MAX_CHECKPOINTS, undo_hint,
+};
 pub use compressor::{
     CHILD_BRIEF_CLOSE, CHILD_BRIEF_OPEN, COMPRESSION_TASK_ID, CompressionDeadline,
     CompressionOutcome, ContextCompressor, MAX_CHILD_BRIEF_CHARS, MAX_HARD_CEILING,

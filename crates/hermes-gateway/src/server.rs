@@ -23,7 +23,8 @@ use axum::routing::{get, post};
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt, stream};
 use hermes_agent::{
-    AIAgent, ApprovalHandler, ApprovalRequest, TurnTraceGuard, current_turn_trace, scope_turn_trace,
+    AIAgent, ApprovalHandler, ApprovalRequest, CheckpointDiff, CheckpointInfo, TurnTraceGuard,
+    current_turn_trace, scope_turn_trace,
 };
 use hermes_core::{
     AgentEvent, ApprovalAudience, ApprovalChoice, ApprovalMode, GatewayConfig, HermesConfig,
@@ -1825,6 +1826,69 @@ pub(crate) trait GatewayAgent: Send + Sync {
         ))
     }
 
+    /// List session checkpoints, or `None` when the backend does not checkpoint.
+    async fn list_checkpoints(
+        &self,
+        _session_id: &SessionId,
+    ) -> HermesResult<Option<Vec<CheckpointInfo>>> {
+        Ok(None)
+    }
+
+    /// Return a bounded checkpoint diff without mutating the workspace.
+    async fn checkpoint_diff(
+        &self,
+        _session_id: &SessionId,
+        _checkpoint_id: &str,
+    ) -> HermesResult<CheckpointDiff> {
+        Err(HermesError::Validation(
+            "checkpoint diffs are not supported by this backend".to_owned(),
+        ))
+    }
+
+    /// Return cumulative changes since the session's earliest checkpoint.
+    async fn checkpoint_session_diff(
+        &self,
+        _session_id: &SessionId,
+    ) -> HermesResult<Option<CheckpointDiff>> {
+        Err(HermesError::Validation(
+            "checkpoint diffs are not supported by this backend".to_owned(),
+        ))
+    }
+
+    /// Restore one checkpoint through the backend's rollback guard.
+    async fn rollback_checkpoint_by_id(
+        &self,
+        _session_id: &SessionId,
+        _checkpoint_id: &str,
+    ) -> HermesResult<CheckpointInfo> {
+        Err(HermesError::Validation(
+            "checkpoint rollback is not supported by this backend".to_owned(),
+        ))
+    }
+
+    /// Kill one process only if the session owns it.
+    fn kill_session_process(
+        &self,
+        _session_id: &SessionId,
+        _process_id: &str,
+    ) -> HermesResult<bool> {
+        Ok(false)
+    }
+
+    /// Kill all processes owned by one session.
+    fn stop_session_processes(&self, _session_id: &SessionId) -> HermesResult<usize> {
+        Ok(0)
+    }
+
+    /// Cancel one child after verifying its direct-parent lineage.
+    fn cancel_delegated_child(
+        &self,
+        _parent_session_id: &SessionId,
+        _child_session_id: &str,
+    ) -> HermesResult<bool> {
+        Ok(false)
+    }
+
     /// Return the authoritative workspace root this backend executes tools in.
     ///
     /// The dashboard files API confines every read and write under this root.
@@ -2096,6 +2160,52 @@ impl GatewayAgent for AIAgent {
             before_messages: outcome.before_messages,
             after_messages: outcome.after_messages,
         })
+    }
+
+    async fn list_checkpoints(
+        &self,
+        session_id: &SessionId,
+    ) -> HermesResult<Option<Vec<CheckpointInfo>>> {
+        AIAgent::list_checkpoints(self, session_id).await
+    }
+
+    async fn checkpoint_diff(
+        &self,
+        session_id: &SessionId,
+        checkpoint_id: &str,
+    ) -> HermesResult<CheckpointDiff> {
+        AIAgent::checkpoint_diff(self, session_id, checkpoint_id).await
+    }
+
+    async fn checkpoint_session_diff(
+        &self,
+        session_id: &SessionId,
+    ) -> HermesResult<Option<CheckpointDiff>> {
+        AIAgent::checkpoint_session_diff(self, session_id).await
+    }
+
+    async fn rollback_checkpoint_by_id(
+        &self,
+        session_id: &SessionId,
+        checkpoint_id: &str,
+    ) -> HermesResult<CheckpointInfo> {
+        AIAgent::rollback_checkpoint_by_id(self, session_id, checkpoint_id).await
+    }
+
+    fn kill_session_process(&self, session_id: &SessionId, process_id: &str) -> HermesResult<bool> {
+        AIAgent::kill_session_process(self, session_id, process_id)
+    }
+
+    fn stop_session_processes(&self, session_id: &SessionId) -> HermesResult<usize> {
+        AIAgent::stop_session_processes(self, session_id)
+    }
+
+    fn cancel_delegated_child(
+        &self,
+        parent_session_id: &SessionId,
+        child_session_id: &str,
+    ) -> HermesResult<bool> {
+        AIAgent::cancel_delegated_child(self, parent_session_id, child_session_id)
     }
 
     async fn rollback_latest_checkpoint(
@@ -4252,6 +4362,10 @@ fn dispatch_ws_read(
         }
         return true;
     };
+    let asynchronous = value
+        .get("method")
+        .and_then(Value::as_str)
+        .is_some_and(crate::ws_rpc::is_async_ws_rpc_read_method);
     let value = value.clone();
     let state = Arc::clone(state);
     let outgoing = outgoing.clone();
@@ -4266,6 +4380,17 @@ fn dispatch_ws_read(
         };
         let mut shutdown = state.shutdown.clone();
         let send_timeout = state.stream_send_timeout;
+        if asynchronous {
+            let _running_permit = running_permit;
+            let _global_read_permit = global_read_permit;
+            if let Some(response) =
+                crate::ws_rpc::handle_ws_rpc_read_async(&value, &state, conn_id).await
+            {
+                let _ =
+                    send_bounded(&outgoing, ws_text(&response), &mut shutdown, send_timeout).await;
+            }
+            return;
+        }
         match tokio::task::spawn_blocking(move || {
             let _running_permit = running_permit;
             let _global_read_permit = global_read_permit;
@@ -4645,9 +4770,18 @@ pub(crate) fn ensure_ws_request_ownership(
             | "session.events.stats"
             | "session.control.read"
             | "process.list"
+            | "process.kill"
+            | "process.stop"
             | "delegation.status"
             | "subagent.list"
             | "subagent.roster"
+            | "subagent.tail"
+            | "subagent.interrupt"
+            | "subagent.steer"
+            | "rollback.list"
+            | "rollback.diff"
+            | "rollback.session_diff"
+            | "rollback.restore"
             | "turn.send"
             | "turn.steer"
             | "turn.cancel"
@@ -4717,6 +4851,11 @@ async fn handle_ws_request(
             | "turn.cancel"
             | "prompt.submit"
             | "detached.deliver"
+            | "process.kill"
+            | "process.stop"
+            | "rollback.restore"
+            | "subagent.steer"
+            | "subagent.interrupt"
     ) && let Some(session_id) = optional_session(&params)
         && let Err((code, message)) = connection.claim(&session_id)
     {

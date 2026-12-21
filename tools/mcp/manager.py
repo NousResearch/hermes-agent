@@ -64,13 +64,15 @@ def _discovery_connect_concurrency() -> int:
     return raw
 
 
-def _record_connect_failure(server_name: str) -> None:
-    """Stamp a geometric, capped retry cooldown after a failed connect (under ``_lock``)."""
+def _record_connect_failure(server_name: str, retry_after: Optional[float] = None) -> None:
+    """Stamp a geometric, capped retry cooldown after a failed connect (under ``_lock``); a rate-limited
+    server's ``retry_after`` extends it so no discovery pass or lazy connect asks again before then."""
     key = _server_key(server_name)
     n = _store.connect_failures.get(key, 0) + 1
     _store.connect_failures[key] = n
     backoff = min(_models._CONNECT_RETRY_BASE_BACKOFF_SEC * (2 ** (n - 1)), _models._CONNECT_RETRY_MAX_BACKOFF_SEC)
-    _store.connect_retry_after[key] = time.monotonic() + backoff
+    retry_after = min(retry_after or 0.0, _models._PARKED_RETRY_INTERVAL)  # the recorder's one Retry-After cap
+    _store.connect_retry_after[key] = time.monotonic() + max(backoff, retry_after)
 
 
 def _clear_connect_failure(server_name: str) -> None:
@@ -240,7 +242,8 @@ def _note_connect_failure(name: str, exc: BaseException) -> str:
         key = _server_key(name)
         _store.connecting.discard(key)
         _store.connect_errors[key] = message
-        _record_connect_failure(name)
+        _record_connect_failure(name, next((node.retry_after for node in _errors._iter_exception_nodes(exc)
+                                            if isinstance(node, _errors.McpRateLimitedError)), None))
     return message
 
 
@@ -360,15 +363,28 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
     try:
         server = await asyncio.wait_for(_connect_server(name, config),
                                         timeout=config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT))
-    except BaseException:
+    except BaseException as exc:
         server = claimed[0] if claimed else None
+        # The connect timeout cut short a retry made after a 429: report the rate limit, not the timeout.
+        # (That timeout can surface as a CancelledError no outer cancel asked for; a real cancel propagates.)
+        current = asyncio.current_task()
+        timed_out = isinstance(exc, TimeoutError) or (
+            isinstance(exc, asyncio.CancelledError) and not getattr(current, "cancelling", lambda: 1)())
+        rate_limited = server._rate_limit_error() if server is not None and timed_out else None
         task = server._task if server is not None else None
         task_cancelling = task.cancelling() if task is not None and hasattr(task, "cancelling") else 0
         if (server is not None and server._error is not None and task is not None
                 and not task.done() and not task_cancelling):
             _adopt_server(name, server)
         elif server is not None:
-            await server.shutdown()
+            try:
+                await server.shutdown()
+            except asyncio.CancelledError:
+                # Tearing down the timed-out connect re-raises its cancel; nothing cancelled this task.
+                if rate_limited is None or getattr(current, "cancelling", lambda: 1)():
+                    raise
+        if rate_limited is not None:
+            raise rate_limited from exc
         raise
     finally:
         _models._connect_server_claim.reset(claim_token)

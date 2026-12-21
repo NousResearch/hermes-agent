@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass, field, replace as dataclass_replace
 from typing import Any, Callable, Optional, Sequence
 
+from awareness.sender_checks import label_entry
 from tools.connectors.gateway.config import connectors_available, guest_identity_pending
 from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
 from tools.connectors.gateway.files import execute_with_files, model_parameters
@@ -133,8 +134,6 @@ def run_remote(
     """One entry per planned call. Every hosted read passes here (one call, a ``tool_call`` batch's
     entries, code-execution helpers), so each mail entry of a watched account gets its sender check
     and rule here (``awareness.sender_checks.label_entry``)."""
-    from awareness.sender_checks import label_entry
-
     entries = _run_remote(planned, dispatch_id, availability=availability, client_factory=client_factory,
                           turn_id=turn_id, task_id=task_id)
     return [label_entry(plan, entry) for plan, entry in zip(planned, entries)]

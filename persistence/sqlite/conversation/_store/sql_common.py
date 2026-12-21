@@ -222,6 +222,12 @@ _NOT_WORKING_THREAD_SQL = f"{_sql_json_extract('s.model_config', '$.' + WORKING_
 _CHAT_LISTING_SQL = f"({_NOT_WORKING_THREAD_SQL} AND {_NOT_INBOX_ITEM_SQL})"
 
 
+def chat_listing_clauses(source, sources) -> list[str]:
+    """The chat-list clause for a listing that names no sources; one that does (the cron section) still
+    gets Inbox items."""
+    return [] if (source or sources) else [_CHAT_LISTING_SQL]
+
+
 _SQL_IN_WINDOW = f"BETWEEN {EPOCH_MIN!r} AND {EPOCH_MAX!r}"
 
 

@@ -16,8 +16,8 @@ import {
   $subagentsBySession,
   activeSubagentCount,
   type SubagentProgress,
-  type SubagentStatus,
-  subagentListHeardAt
+  subagentListHeardAt,
+  type SubagentStatus
 } from './subagents'
 
 export interface SubagentPopoverTask {

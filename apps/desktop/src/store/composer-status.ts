@@ -506,7 +506,10 @@ function ownedCompressionTip(
       return false
     }
     if (!row.connection_id) {
-      return sameSessionOwner(owner, row.profile)
+      // Legacy metadata describes the profile only. The two runtime owners
+      // must still match in full before any row can be retired.
+      const profile = typeof owner === 'string' ? owner : (owner?.targetProfile ?? owner?.profile)
+      return sameSessionOwner(profile, row.profile)
     }
     const route = sessionOwnerRouteFromRow({ connection_id: row.connection_id, profile: row.profile ?? 'default' })
     return route && sessionOwnerMatchesRoute(owner, route)

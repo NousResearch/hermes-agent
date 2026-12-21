@@ -140,31 +140,47 @@ def _replaced_by(account: WatchAccount) -> list[WatchAccount]:
 def stop_watching(account: WatchAccount, *, report: bool = False) -> Any:
     """Withdraw consent, drop the account's pending work and its job, and the shared awareness jobs
     when it was the last watched account; True when anything changed. With ``report``:
-    ``(changed, what the Portal answered)`` (``awareness.push.withdraw_owed``)."""
+    ``(changed, what the Portal answered)`` (``awareness.push.withdraw_owed``; with several entries
+    withdrawn, the least settled answer).
+
+    The "no" can withdraw several entries (``set_watching`` also matches by label: a legacy ``gmail``
+    beside ``gmail@conn_1``, two connections sharing a name); each one it actually removed, read from
+    the watch list before and after under the lock, ends its watch, owes its unwatch, and has its
+    state and job cleaned up, unless the user watched it again meanwhile."""
     from cron.jobs import remove_job
 
     from awareness.consent import set_watching
     from awareness.pipeline import ensure_retry_job, remove_pipeline_jobs
+    from awareness.push import CLEANUP_PENDING
     from awareness.queue import end_watch_generation, retire_account
 
     with watch_change_lock():
         account = _stored(account) or account
+        before = watched_accounts()
         # The user's "no" first, then the unwatch it owes the Portal, both under the lock that
         # retry_withdrawals reads them under: a retry can never find it watched and drop the unwatch.
         changed = set_watching(account, False)
-        owed = owe_withdrawal(account)
+        kept = {a.key for a in watched_accounts()}
+        stopped = [a for a in before if a.key not in kept] or [account]
+        owed = [a for a in stopped if owe_withdrawal(a)]
         if changed:  # with the "no", before the Portal is asked: a watch begun before it keeps nothing
-            end_watch_generation(account.key)
-    portal = withdraw_owed(account) if owed else WITHDRAWN
-    removed = False
+            for gone in stopped:
+                end_watch_generation(gone.key)
+    answers = {withdraw_owed(a) for a in owed}
+    portal = next((s for s in (UNCONFIRMED, CLEANUP_PENDING) if s in answers), WITHDRAWN)
+    removed = cleaned = False
     # The local cleanup under the same owner as the choice, rechecked after the Portal answered: a watch
     # turned back on meanwhile owns its mirror state, cursor and job, and this stop removes none of them.
     with watch_change_lock():
-        if _stored(account) is None:
-            forget_mirror(account.key)
-            retire_account(account.key)  # its cursor too: watching it again starts from a fresh baseline
-            job = watcher_job(account)
-            removed = bool(job) and remove_job(job["id"])
+        for gone in stopped:
+            if _stored(gone) is not None:
+                continue
+            cleaned = True
+            forget_mirror(gone.key)
+            retire_account(gone.key)  # its cursor too: watching it again starts from a fresh baseline
+            job = watcher_job(gone)
+            removed = (bool(job) and remove_job(job["id"])) or removed
+        if cleaned:
             if not watched_accounts() and not outstanding():
                 remove_pipeline_jobs()  # else the Awareness tick keeps retrying until the Portal settles
             elif portal == UNCONFIRMED:

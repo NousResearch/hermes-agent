@@ -884,6 +884,52 @@ def test_a_watch_turned_back_on_while_a_stop_waits_for_the_portal_keeps_its_job_
         assert current
 
 
+@pytest.mark.parametrize("case", ["legacy beside id", "duplicate labels", "duplicate labels, one watched again"])
+def test_a_stop_matching_several_entries_ends_and_cleans_up_each_one_it_removed(portal, portal_rows, case):
+    """A plain stop matches by label too, so one "no" can withdraw several entries: each one it removed
+    ends its watch (a run begun in it keeps nothing), owes its unwatch and loses its job, cursor and
+    mirror; an entry the user watches again while the stop waits for the Portal keeps all of them."""
+    from awareness.consent import set_watching
+    from awareness.queue import watch_generation
+    from awareness.watch_jobs import ensure_watcher_job, watcher_job
+
+    portal_rows.append({"connector": "gmail", "connectionId": "conn_4", "alias": "work"})
+    if case == "legacy beside id":
+        ids, stop = ["gmail@conn_1"], WatchAccount.parse("gmail@conn_1")
+        legacy = WatchAccount.parse("gmail")
+    else:
+        ids, stop, legacy = ["gmail/work@conn_1", "gmail/work@conn_4"], WatchAccount.parse("gmail/work"), None
+    for entry in ids:
+        start_watching(WatchAccount.parse(entry))
+    if legacy is not None:
+        set_watching(legacy, True)
+        ensure_watcher_job(legacy)
+    entries = [WatchAccount.parse(e) for e in ids] + ([legacy] if legacy else [])
+    for entry in entries:
+        commit_tick(entry.key, [], "7")
+    began = {e.key: watch_generation(e.key) for e in entries}
+    again = WatchAccount.parse("gmail/work@conn_4") if case.endswith("watched again") else None
+    real = portal.fake.request
+
+    def rewatch_during_delete(method, url, **kw):
+        answer = real(method, url, **kw)
+        if again is not None and method == "DELETE" and "conn_1" in url:
+            start_watching(again)
+            commit_tick(again.key, [], "42")
+        return answer
+
+    portal.fake.request = rewatch_during_delete
+    assert stop_watching(stop, report=True) == (True, push.WITHDRAWN)
+    assert [a.key for a in watched_accounts()] == ([again.key] if again else [])
+    for entry in entries:
+        with pull.current_watch(entry.key, began[entry.key]) as current:
+            assert not current  # its watch ended at the "no", watched again or not
+        kept = again is not None and entry.key == again.key
+        assert (watcher_job(entry) is not None, read_cursor(entry.key), push.mirrored_since(entry) is not None) == (
+            (True, "42", True) if kept else (False, None, False))
+    assert portal.fake.watched == ({"conn_4"} if again else set())
+
+
 def test_an_older_stops_delete_never_lands_after_a_newer_watchs_put(portal):
     """Requests about one connection go to the Portal one at a time, each re-reading the choice just
     before it is sent. Both orders end with the Portal holding the user's latest choice: a re-watch

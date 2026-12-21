@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Mapping, Optional
 
+from agent.retry_utils import parse_retry_after_seconds
 from tools.connectors.turn import CARD, LINK, SIDE
 
 __all__ = [
@@ -175,7 +176,6 @@ def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, A
     code = f"HTTP_{status}"
     message = ""
     request_id = None
-    retry_after_ms: Optional[float] = None
     if isinstance(body, Mapping):
         envelope = body.get("error")
         if isinstance(envelope, Mapping):
@@ -189,8 +189,6 @@ def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, A
         raw_request_id = body.get("requestId")
         if raw_request_id is not None:
             request_id = str(raw_request_id)
-        if isinstance(body.get("retryAfterMs"), (int, float)):
-            retry_after_ms = float(body["retryAfterMs"])
     elif body:
         message = str(body)[:500]
     if not message:
@@ -203,8 +201,12 @@ def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, A
     if status == 409:
         return IdempotencyConflict(message, code=code, status=status, request_id=request_id)
     if status == 429:
-        header = (headers or {}).get("Retry-After") if headers else None
-        retry_after = float(header) if header not in (None, "") else (retry_after_ms or 1000.0) / 1000.0
+        # A bad delay must not turn an answered request into a local preparation failure.
+        retry_after = parse_retry_after_seconds(headers)
+        if retry_after is None:
+            raw_ms = body.get("retryAfterMs") if isinstance(body, Mapping) else None
+            milliseconds = parse_retry_after_seconds(raw_ms) if isinstance(raw_ms, (int, float)) else None
+            retry_after = (milliseconds or 1000.0) / 1000.0
         return RateLimited(message, retry_after=retry_after, code=code, status=status, request_id=request_id)
     return ToolGatewayError(message, retryable=status >= 500, code=code, status=status, request_id=request_id)
 

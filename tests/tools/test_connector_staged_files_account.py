@@ -116,6 +116,8 @@ def test_a_device_transfer_is_closed_when_the_staged_call_is_refused(monkeypatch
 _STAGE_REJECTED = _Response(400, {"error": {"code": "FILE_TYPE_NOT_ALLOWED", "message": "not accepted"}})
 _NOT_LISTED = _Response(200, {"schemas": {}, "notFound": ["OUTLOOK_OUTLOOK_SEND_EMAIL", "OUTLOOK_SEND_EMAIL"]})
 _UNSAID = _Response(200, {"schemas": {}, "notFound": []})
+_DATED = _Response(429, {}, {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"})
+_MALFORMED = _Response(429, {"retryAfterMs": 2500}, {"Retry-After": "later"})
 # name -> (the call's extra arguments, given the local pdf path; the stage route's outcomes; whether the open
 # card still holds; the code the sibling's result reports; the schema route's outcomes, if not the schema)
 _PREPARATIONS = {
@@ -127,6 +129,8 @@ _PREPARATIONS = {
                      "TRANSPORT_ERROR"),
     # Staging answered: an answered gateway failure keeps invalidating, as an answered send does.
     "stage-answered": (lambda pdf: {"attachment": str(pdf)}, (_STAGE_REJECTED,), False, "FILE_TYPE_NOT_ALLOWED"),
+    "stage-date": (lambda pdf: {"attachment": str(pdf)}, (_DATED,), False, "HTTP_429"),
+    "schema-malformed-header": (lambda pdf: {"attachment": str(pdf)}, (), False, "HTTP_429", (_MALFORMED,)),
     "stage-malformed": (lambda pdf: {"attachment": str(pdf)}, (_Response(200, {}),), False, "INVALID_RESPONSE"),
     "stage-mismatched": (lambda pdf: {"attachment": str(pdf)},
                          (_Response(200, {**_STAGED, "manifestSha256": "0" * 64}),), False, "FILE_CHECKSUM_MISMATCH"),
@@ -161,5 +165,8 @@ def test_a_sibling_whose_preparation_fails_voids_the_open_card_only_on_a_gateway
     out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, args, "sibling", approved=snapshot))
     assert wire.executes == [] and not guarded  # nothing was runnable, so no execute was guarded or sent
     assert set(out) == {"error"} and out["error"]["code"] == code
+    if code == "HTTP_429":
+        delay = "" if preparation == "stage-date" else " after 2.5 seconds"
+        assert out["error"]["hint"] == f"Temporary failure. Retry the call once{delay}."
     assert card.account_current() is card_holds and _recorded() == ("a@example.com" if card_holds else None)
     assert (snapshot.account_refusal() is None) is card_holds

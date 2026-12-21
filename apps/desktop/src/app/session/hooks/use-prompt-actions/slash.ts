@@ -36,7 +36,15 @@ import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
-import { setPetScale } from '@/store/pet-gallery'
+import { $petInfo } from '@/store/pet'
+import {
+  $petGallery,
+  $petGalleryError,
+  adoptPet,
+  findKnownGalleryPet,
+  setPetEnabled,
+  setPetScale
+} from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
   $activeGatewayProfile,
@@ -216,6 +224,71 @@ function openPetGenerator(arg: string): void {
   if (concept) {
     $petGenInput.set(concept)
   }
+}
+
+const PET_TOGGLE_COPY = {
+  hideFallback: 'Could not hide pet.',
+  noneAvailable: 'No installed pet to show — use /pet list to pick one.',
+  showFallback: 'Could not show pet.'
+} as const
+
+async function runPetOffCommand(requestGateway: GatewayRequest, render: (text: string) => Promise<void>): Promise<void> {
+  const ok = await setPetEnabled(requestGateway, false, {
+    fallback: PET_TOGGLE_COPY.hideFallback,
+    noneAvailable: PET_TOGGLE_COPY.noneAvailable
+  })
+
+  await render(ok ? 'pet hidden' : $petGalleryError.get() || PET_TOGGLE_COPY.hideFallback)
+}
+
+async function runPetToggleCommand(
+  requestGateway: GatewayRequest,
+  render: (text: string) => Promise<void>
+): Promise<void> {
+  const currentlyEnabled = $petGallery.get()?.enabled ?? $petInfo.get().enabled
+  const nextEnabled = !currentlyEnabled
+  const fallback = nextEnabled ? PET_TOGGLE_COPY.showFallback : PET_TOGGLE_COPY.hideFallback
+  const ok = await setPetEnabled(requestGateway, nextEnabled, {
+    fallback,
+    noneAvailable: PET_TOGGLE_COPY.noneAvailable
+  })
+
+  if (!ok) {
+    await render($petGalleryError.get() || fallback)
+
+    return
+  }
+
+  if (!nextEnabled) {
+    await render('pet hidden')
+
+    return
+  }
+
+  const activeName = $petInfo.get().displayName || $petGallery.get()?.active || $petInfo.get().slug
+
+  await render(activeName ? `pet on (${activeName})` : 'pet on')
+}
+
+async function runPetSlugCommand(
+  requestGateway: GatewayRequest,
+  slug: string,
+  render: (text: string) => Promise<void>
+): Promise<void> {
+  // Validate `/pet <slug>` against the cached or local-only gallery first so an
+  // unknown slug fails cleanly without triggering a petdex fetch or download.
+  const match = await findKnownGalleryPet(requestGateway, slug, `Could not look up "${slug}".`)
+
+  if (!match) {
+    await render($petGalleryError.get() || `Unknown pet "${slug}". Use /pet list to see available pets.`)
+
+    return
+  }
+
+  const ok = await adoptPet(requestGateway, match.slug, `Could not adopt "${match.slug}".`)
+  const label = match.displayName || match.slug
+
+  await render(ok ? `pet: ${label} is out` : $petGalleryError.get() || `Could not adopt "${match.slug}".`)
 }
 
 function dispatchDisplayText(dispatch: CommandDispatch, message: string): string | undefined {
@@ -1549,13 +1622,19 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
         hatch: async ({ arg }) => openPetGenerator(arg),
         pet: async ctx => {
-          const [sub = '', rawValue = ''] = ctx.arg.trim().split(/\s+/)
+          const trimmed = ctx.arg.trim()
+          const [sub = '', rawValue = ''] = trimmed.split(/\s+/)
           const lower = sub.toLowerCase()
+          const renderNotice = async (text: string) => {
+            const resolved = await withSlashOutput(ctx)
+
+            resolved?.render(text)
+          }
 
           // `/pet hatch <description>` opens the pet generator overlay (the desktop's multi-step
           // generate→pick→hatch→adopt flow); `/pet hatch a cyber fox` lands on the composer step prefilled.
           if (lower === 'hatch') {
-            return openPetGenerator(ctx.arg.trim().slice(sub.length))
+            return openPetGenerator(trimmed.slice(sub.length))
           }
 
           if (lower === 'list' || lower === 'gallery' || lower === 'browse' || lower === 'all') {
@@ -1570,8 +1649,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             const value = Number(rawValue)
 
             if (!rawValue || Number.isNaN(value)) {
-              const resolved = await withSlashOutput(ctx)
-              resolved?.render('usage: /pet scale <factor>  (e.g. /pet scale 0.5)')
+              await renderNotice('usage: /pet scale <factor>  (e.g. /pet scale 0.5)')
 
               return
             }
@@ -1581,7 +1659,15 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          await runExec(ctx)
+          if (lower === 'off') {
+            return runPetOffCommand(requestGateway, renderNotice)
+          }
+
+          if (!lower || lower === 'toggle') {
+            return runPetToggleCommand(requestGateway, renderNotice)
+          }
+
+          return runPetSlugCommand(requestGateway, sub, renderNotice)
         },
         // /browser connect|disconnect manages the live CDP connection on the
         // gateway host, mirroring the TUI's browser.manage RPC. It mutates

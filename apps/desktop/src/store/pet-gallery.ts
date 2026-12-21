@@ -343,41 +343,103 @@ export function adoptPet(request: GatewayRequest, slug: string, fallback: string
   })
 }
 
+async function loadLocalGallerySnapshot(request: GatewayRequest, fallback: string): Promise<PetGallery | null> {
+  const cached = $petGallery.get()
+
+  if (cached) {
+    return cached
+  }
+
+  const owner = petProfile()
+
+  try {
+    const local = await petRpc<PetGallery>(request, 'pet.gallery', { localOnly: true }, owner)
+
+    if (local && stillShown(owner)) {
+      $petGallery.set(local)
+      $petGalleryStatus.set('ready')
+      $petGalleryError.set(null)
+    }
+
+    return local ?? null
+  } catch (e) {
+    if (isMissingRpcMethod(e)) {
+      $petGalleryStatus.set('stale')
+    } else {
+      $petGalleryError.set(e instanceof Error ? e.message : fallback)
+    }
+
+    return null
+  }
+}
+
+/**
+ * Look up a pet by slug from the cached or local-only gallery without
+ * triggering a remote petdex manifest fetch or download.
+ */
+export async function findKnownGalleryPet(
+  request: GatewayRequest,
+  slug: string,
+  fallback: string
+): Promise<GalleryPet | null> {
+  const needle = slug.trim().toLowerCase()
+
+  if (!needle) {
+    return null
+  }
+
+  const gallery = await loadLocalGallerySnapshot(request, fallback)
+
+  if (!gallery) {
+    return null
+  }
+
+  return gallery.pets.find(p => p.slug.toLowerCase() === needle) ?? null
+}
+
 /**
  * Turn the floating mascot on/off. On enable, activates the current pet (or the
  * first installed one). Returns false without firing if there's nothing to show.
  */
-export function setPetEnabled(
+export async function setPetEnabled(
   request: GatewayRequest,
   on: boolean,
   copy: { noneAvailable: string; fallback: string }
 ): Promise<boolean> {
   const gallery = $petGallery.get()
 
-  if (!on && !(gallery?.enabled ?? false)) {
-    return Promise.resolve(true)
-  }
+  if (!on) {
+    // Allow disabling on cold start when `$petInfo` shows an active pet even
+    // if the picker gallery hasn't been opened yet.
+    const currentlyEnabled = gallery ? gallery.enabled : $petInfo.get().enabled
 
-  let slug = gallery?.active || ''
-
-  if (on) {
-    slug = slug || gallery?.pets.find(p => p.installed)?.slug || ''
-
-    if (!slug) {
-      $petGalleryError.set(copy.noneAvailable)
-
-      return Promise.resolve(false)
+    if (!currentlyEnabled) {
+      return true
     }
-  }
 
-  return mutate(on ? TOGGLE_ON : TOGGLE_OFF, copy.fallback, request, async () => {
-    if (on) {
-      await petRpc(request, 'pet.select', { slug })
-    } else {
+    return mutate(TOGGLE_OFF, copy.fallback, request, async () => {
       await petRpc(request, 'pet.disable')
-    }
+      patchGallery(g => ({ ...g, enabled: false }))
+    })
+  }
 
-    patchGallery(g => ({ ...g, enabled: on, active: on ? slug : g.active }))
+  const resolvedGallery = gallery ?? (await loadLocalGallerySnapshot(request, copy.fallback))
+
+  if (!resolvedGallery) {
+    return false
+  }
+
+  const slug = resolvedGallery.active || resolvedGallery.pets.find(p => p.installed)?.slug || ''
+
+  if (!slug) {
+    $petGalleryError.set(copy.noneAvailable)
+
+    return false
+  }
+
+  return mutate(TOGGLE_ON, copy.fallback, request, async () => {
+    await petRpc(request, 'pet.select', { slug })
+    patchGallery(g => ({ ...g, enabled: true, active: slug }))
   })
 }
 

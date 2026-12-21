@@ -260,6 +260,83 @@ def test_watching_again_clears_a_dead_stops_mark_before_its_move_so_a_crash_mid_
     assert [a.key for a in watched_accounts()] == ["gmail@conn_1"] and read_cursor("gmail@conn_1") == "11"
 
 
+def test_a_legacy_watcher_never_moves_into_a_separate_grant_nor_revives_it_during_its_stop(monkeypatch):
+    """A bare legacy "gmail" and gmail@conn_1 are two grants. The legacy watcher resolves to conn_1:
+    it never merges into it; and while an exact stop of conn_1 waits on the Portal, the same lookup
+    must not move the legacy grant INTO the stopped key, which would hand conn_1 a grant again."""
+    from awareness import watch_jobs
+    from awareness.push import WITHDRAWN
+
+    addressed = _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    monkeypatch.setattr(watch_jobs, "mirror_watch", lambda account, on: None)
+    monkeypatch.setattr(watch_jobs, "ensure_mirrored", lambda account: None)
+    legacy, stopped = WatchAccount.parse("gmail"), WatchAccount.parse("gmail@conn_1")
+    for account in (legacy, stopped):
+        set_watching(account, True)
+        ensure_watcher_job(account)
+    commit_tick(legacy.key, [], "10")
+    legacy_job = watcher_job(legacy)
+
+    assert run_watch_job(legacy_job, legacy.key) == (True, "")  # separate grants: nothing merges
+    assert [a.key for a in watched_accounts()] == ["gmail", "gmail@conn_1"] and addressed == []
+
+    ticks: list[tuple[bool, str]] = []
+
+    def portal_answers_while_the_legacy_watcher_ticks(account):
+        ticks.append(run_watch_job(legacy_job, legacy.key))
+        return WITHDRAWN
+
+    monkeypatch.setattr(watch_jobs, "owe_withdrawal", lambda account: True)
+    monkeypatch.setattr(watch_jobs, "withdraw_owed", portal_answers_while_the_legacy_watcher_ticks)
+    assert stop_watching(stopped, exact=True) is True
+
+    assert ticks == [(True, "")] and addressed == []
+    assert [a.key for a in watched_accounts()] == ["gmail"]
+    assert watcher_job(stopped) is None and read_cursor(stopped.key) is None and read_cursor(legacy.key) == "10"
+
+
+def test_a_stop_finishing_during_a_lookup_with_nothing_to_move_is_not_lost_to_a_read(monkeypatch):
+    from awareness import watch_jobs
+
+    addressed = _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    account = WatchAccount.parse("gmail/work@conn_1")
+    set_watching(account, True)
+    job = ensure_watcher_job(account)
+    commit_tick(account.key, [], "10")
+
+    def lookup_while_the_user_stops(acct):
+        stop_watching(acct, exact=True)
+        return acct, None  # nothing to re-key
+
+    monkeypatch.setattr(watch_jobs, "resolve_for_tick", lookup_while_the_user_stops)
+
+    assert run_watch_job(job, account.key) == (True, "")
+    assert addressed == [] and watched_accounts() == []
+
+
+def test_a_new_watch_keeps_a_stop_s_mark_through_its_replacement_lookups(monkeypatch):
+    """An exact stop of conn_1 is still asking the Portal (its mark stands) when the user watches conn_1
+    again. The mark is cleared with the regrant itself, never before the replacement lookups (I/O)
+    run: until then a legacy watcher resolving into conn_1 must still be refused."""
+    from awareness import watch_jobs
+    from awareness.queue import read_state, write_state
+
+    _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    monkeypatch.setattr(watch_jobs, "mirror_watch", lambda account, on: None)
+    write_state(watch_jobs._STOPPING + "gmail@conn_1", "1")
+    seen: list[object] = []
+
+    def replacement_lookup(account):
+        seen.append(read_state(watch_jobs._STOPPING + "gmail@conn_1") is not None)
+        return []
+
+    monkeypatch.setattr(watch_jobs, "_replaced_by", replacement_lookup)
+    start_watching(WatchAccount.parse("gmail/work@conn_1"))
+
+    assert seen == [True] and read_state(watch_jobs._STOPPING + "gmail@conn_1") is None
+    assert [a.key for a in watched_accounts()] == ["gmail@conn_1"]
+
+
 def test_a_move_waits_while_a_triage_or_wake_holds_the_rows(monkeypatch):
     from awareness.queue import Change, ChangeState, StateChange, set_states
 

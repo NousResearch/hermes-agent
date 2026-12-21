@@ -63,10 +63,39 @@ def _stored(account: WatchAccount) -> Optional[WatchAccount]:
     return legacy[0] if len(legacy) == 1 else None
 
 
-def _move(old: WatchAccount, new: WatchAccount) -> None:
-    """Move a watch from key ``old`` to ``new``: rows, then the job, then consent. Each step is
-    idempotent and the order is recoverable: a run interrupted part way is finished by the next
-    tick, which finds the watch under either key through :func:`_stored`."""
+def _held(key: str) -> bool:
+    return any(a.key == key for a in watched_accounts())
+
+
+def _movable(old: WatchAccount, new: WatchAccount) -> bool:
+    """The one rule every move obeys, read under the watch-change lock: a move carries ONE watch the
+    user holds now. Neither key may be marked stopping (the user's "no" to it stands until its stop's
+    cleanup or a new watch of it), and the grant must be held by exactly one side: the source (a move
+    starting, or one interrupted before its consent step) or the destination (one interrupted after
+    it). Neither: the grant was withdrawn, maybe while the account was being looked up. Both: two
+    separate grants, never merged by a move."""
+    if any(read_state(_STOPPING + key) is not None for key in {old.key, new.key}):
+        return False
+    if old.key == new.key:
+        return _held(old.key)
+    return _held(old.key) != _held(new.key)
+
+
+def _move(old: WatchAccount, new: WatchAccount) -> bool:
+    """Move a watch from key ``old`` to ``new``: rows, then the job, then consent; False (nothing
+    touched) when :func:`_movable` refuses it. Checked and done under the watch-change lock, so no
+    stop or watch lands between the check and the move. Each step is idempotent and the order is
+    recoverable: a run interrupted part way is finished by the next tick, which finds the watch under
+    either key through :func:`_stored`."""
+    with watch_change_lock():
+        if not _movable(old, new):
+            logger.info("Watch move %s -> %s refused: no single held grant to carry", old.key, new.key)
+            return False
+        _move_unchecked(old, new)
+    return True
+
+
+def _move_unchecked(old: WatchAccount, new: WatchAccount) -> None:
     from cron.jobs import remove_job, update_job
 
     from awareness.consent import rekey
@@ -112,12 +141,13 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
     from awareness.consent import set_watching
 
     with watch_change_lock():
-        # The user's new choice ends any earlier stop of this key first: a stop that died before its
-        # cleanup left its mark, and a move into this key interrupted below must still be finished by
-        # the next tick, which refuses a key still marked stopping.
-        delete_state(_STOPPING + account.key)
         stored = _stored(account)
         if stored is not None and stored.key != account.key and account.connection_id:
+            # The user's new choice of this key ends any earlier stop of it, in the same lock as the
+            # move it starts (a stop that died before its cleanup left its mark; a move into this key
+            # interrupted below must still be finished by the next tick). Never earlier: until this
+            # lock the key's stop, still asking the Portal, owns it.
+            delete_state(_STOPPING + account.key)
             _move(stored, account)
         elif stored is not None:
             account = stored
@@ -259,9 +289,11 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
                 return True, ""
             # Finish a move a crash interrupted, toward the connection id whichever side already has it.
             if account.connection_id and not stored.connection_id:
-                _move(stored, account)
+                if not _move(stored, account):
+                    return True, ""
             else:
-                _move(account, stored)
+                if not _move(account, stored):
+                    return True, ""
                 account = stored
         else:
             account = stored  # the consent entry carries the account's name; the job's key alone does not
@@ -319,16 +351,19 @@ def _resolved(job: dict[str, Any], account: WatchAccount) -> Optional[WatchAccou
     from awareness.queue import has_rows_in_flight
 
     resolved, store = resolve_for_tick(account)
-    if store is None:
-        return resolved
     with watch_change_lock():
-        if (not any(a.key == account.key for a in watched_accounts())
-                or read_state(_STOPPING + account.key) is not None):
+        # Also with nothing to move: a stop that finished during the lookup is never lost to a read.
+        if not _held(account.key) or read_state(_STOPPING + account.key) is not None:
             logger.info("Watcher %s: stopped while it was resolved, skipping", account.key)
             return None
+        if store is None:
+            return resolved
         if store.key != account.key and has_rows_in_flight(account.key):
             return WatchAccount(key=account.key, app=account.app, account=resolved.account)
-        _move(account, store)
+        if not _move(account, store):
+            # Into a key being stopped, or onto a separate grant of the same account: nothing moves,
+            # and this watcher reads nothing this tick (the destination's own watcher reads it).
+            return None
     if store.key != account.key:
         # Saved before its id was known, or reconnected under a new id: the gateway can push it now.
         forget_mirror(account.key)

@@ -149,3 +149,21 @@ def test_a_mention_is_not_a_request_even_when_the_review_passes_it(cron_store, m
             "action": "create", "schedule": "in 3h", "name": "Tax return: file before flight",
             "prompt": "Remind the user to file the tax return before the flight."}))
     assert len(asked) == 1 and result["declined"] is True and not cron_store.load_jobs()
+
+
+def test_a_turn_no_review_could_approve_pays_for_no_review(cron_store, monkeypatch):
+    """Three proposals on "I'm flying to Lisbon Thursday" (nobody asked) make no aux call: the code half of
+    an APPROVE fails on the turn alone. A real ask (every message the code accepts) still gets its review."""
+    from agent import auxiliary_client
+    from approval.smart import _could_approve
+    calls = []
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: calls.append(1))
+    _asking(monkeypatch, "deny")
+    with _user_said("I'm flying to Lisbon Thursday"):
+        for name in ("Pack", "Check in", "Taxi"):
+            registry.dispatch("cronjob_manage", {"action": "create", "schedule": "in 3h", "name": name,
+                                                 "prompt": f"Remind the user: {name}."})
+    assert calls == []
+    for message in ("remind me tomorrow at 9 to call the bank", "Thanks! Remind me Friday at 9.",
+                    "I'm busy now but remind me tonight", "明天提醒我打电话", "Could you remind me in 2 hours?"):
+        assert _could_approve(message), message

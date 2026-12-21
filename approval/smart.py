@@ -374,12 +374,25 @@ def _quoted_request(answer: str, user_message: str) -> bool:
                                for cs in clauses)
 
 
+def _could_approve(user_message: str) -> bool:
+    """The code-side half of an APPROVE, checked before any model call: nothing in the turn negates,
+    takes back or hedges, and some clause of it asks Hermes for something at a time. ``_quoted_request``
+    needs both, so a turn failing here (a trip mentioned, nobody asking) could never pass the review."""
+    message = _normalized(user_message)
+    if _NEGATED.search(message) or _SUPERSEDED.search(message):
+        return False
+    return any(_clause_asks(c.strip(" ,:-\"'")) for c in _CLAUSE_END.split(message))
+
+
 def smart_job_review(user_message: str, job: str) -> str:
     """Whether the person's own message asked for *job* (the record as it will be saved, as text):
     'approve' | 'deny' | 'escalate'. Same aux task, timeout and thinking-off rule as the command
     guardian; any failure (no aux model, timeout, empty answer) is 'escalate', so the caller asks on a
     card instead of saving silently."""
     started = time.monotonic()
+    if not _could_approve(user_message):  # no clear ask this turn: the card, without paying for a review
+        logger.info("Smart job review: no request the review could approve in the turn; escalating")
+        return "escalate"
     try:
         from agent.auxiliary_client import _get_task_timeout, call_llm  # health: allow PLC0415 -- same lazy aux-client import as _smart_approve: the gate stays light
 

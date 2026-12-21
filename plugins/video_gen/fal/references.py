@@ -1,13 +1,14 @@
 """Reference-to-video inputs for the FAL video families.
 
 A family listed in :data:`REFERENCE_SPECS` has a reference-to-video endpoint: ``generate()`` routes there when the
-caller passes reference images, videos or audio clips. Each spec records the endpoint's own field names (sent on
-direct ``FAL_KEY`` calls) and two sets of per-kind limits:
+caller passes reference images, videos or audio clips. Each spec records the endpoint's own field names and its
+per-kind limits (``direct``): the endpoint's ``maxItems`` in fal's live OpenAPI schema, or the count its field
+description states.
 
-* ``direct``: the endpoint's ``maxItems`` in fal's live OpenAPI schema, or the count its field description states.
-* ``managed``: what the Nous tool gateway's rule for that endpoint admits. The gateway's public field names are the
-  tool's (``reference_image_urls`` / ``reference_audio_urls``); it maps them to the endpoint's own fields. An endpoint
-  without a gateway rule, or a kind the rule does not take, has no entry, so the route refuses it rather than dropping it.
+Both routes send the endpoint's own field names and get the same limits. The Nous tool gateway forwards a managed fal
+submit body as sent (it renames only the tool's legacy public spellings, and an endpoint's own spelling wins over
+them), bills fal's exact billable units at finalize, and admits any endpoint fal publishes a positive price for. A spec
+whose endpoint fal does not price sets ``managed_unavailable``: the managed route takes no references there and says why.
 
 Managed capabilities that depend on a gateway deploy sit behind :data:`MANAGED_ROLLOUT` switches (listed under "Managed
 rollout switches" in the video provider developer guide): while a switch is off, the managed route neither advertises
@@ -24,7 +25,7 @@ from typing import Any, Optional
 from agent.video_gen_provider import prepare_media_batch
 
 KINDS = ("image", "video", "audio")
-# Tool-surface argument names, which are also the managed gateway's public field names.
+# Tool-surface argument names (also the managed gateway's legacy public names, which it maps to an endpoint's own).
 TOOL_KEYS = {"image": "reference_image_urls", "video": "reference_video_urls", "audio": "reference_audio_urls"}
 CAPABILITY_KEYS = {"image": "max_reference_images", "video": "max_reference_videos", "audio": "max_reference_audios"}
 _WAN_KEYS = TOOL_KEYS  # Wan, HappyWan and MiniMax H3 use the same names as the tool surface
@@ -39,14 +40,18 @@ MANAGED_ROLLOUT: dict[str, bool] = {
     # end_image_url beside start_image_url), both in the production tool gateway deploy of hermes-portal 68f46a52b.
     "happy_wan_reference_audio": True,
     "kling_45_end_frame": True,
-    # Off: the gateway rule for xai/grok-imagine-video/v1.5/reference-to-video exists, but no Portal price row yet.
-    "grok_15_reference_billing": False,
+    # Live: hermes-portal#2765 admits every fal endpoint with a positive price (first-request pricing writes the row);
+    # fal prices xai/grok-imagine-video/v1.5/reference-to-video at $0.01/s.
+    "grok_15_reference_billing": True,
 }
 _ROLLOUT_REASONS = {
     "happy_wan_reference_audio": "reference audio is not available on the Nous managed route yet (it waits on a gateway update)",
     "kling_45_end_frame": "an end frame is not available on the Nous managed route yet (it waits on a gateway update)",
     "grok_15_reference_billing": "reference-to-video is not enabled for billing on the Nous managed route yet",
 }
+# fal publishes no price for these reference endpoints, so the gateway refuses them before billing (FAL_PRICE_UNKNOWN).
+_UNPRICED = ("fal publishes no price for this reference-to-video endpoint, so the Nous managed route refuses it. Pick a "
+             "priced tier, or set FAL_KEY and select FAL in `hermes tools` to run it on direct FAL")
 
 
 def rollout_enabled(key: Optional[str]) -> bool:
@@ -62,61 +67,58 @@ class RefSpec:
     endpoint: str
     keys: dict[str, str]
     direct: dict[str, int]
-    managed: dict[str, int] = field(default_factory=dict)
     min_images: int = 0  # the endpoint requires at least this many reference images
     min_videos: int = 0  # ... or reference videos
     max_total: Optional[int] = None  # cap on images + videos + audio together
     audio_needs_visual: bool = False  # audio references need at least one image or video reference
+    managed_unavailable: Optional[str] = None  # why the managed route takes no references here (None = same as direct)
     managed_rollout: dict[str, str] = field(default_factory=dict)  # managed kind ("*" = every kind) -> MANAGED_ROLLOUT key
     overrides: dict[str, Any] = field(default_factory=dict)  # family catalog keys that differ on this endpoint
 
 
-def _h3_max(endpoint: str) -> RefSpec:  # fal's H3 Max tiers: no gateway rule yet, so direct FAL only
+def _h3_max(endpoint: str) -> RefSpec:  # the gateway always sets prompt_expansion_mode="balanced" here
     return RefSpec(endpoint, _WAN_KEYS, {"image": 9, "video": 3, "audio": 3}, max_total=12)
 
 
-def _seedance_20(endpoint: str) -> RefSpec:  # no gateway rule yet, so direct FAL only
-    return RefSpec(endpoint, _SEEDANCE_KEYS, {"image": 9, "video": 3, "audio": 3}, max_total=12, audio_needs_visual=True)
+def _seedance_20(endpoint: str, **kwargs: Any) -> RefSpec:
+    return RefSpec(endpoint, _SEEDANCE_KEYS, {"image": 9, "video": 3, "audio": 3}, max_total=12, audio_needs_visual=True, **kwargs)
 
 
 def _happy_wan(endpoint: str) -> RefSpec:
-    # Managed audio: owned PCM WAV uploads with an explicit duration (hermes-portal#2746). Reference video stays
-    # direct-only on every family: the gateway cannot bound the input seconds fal bills for it.
-    return RefSpec(endpoint, _WAN_KEYS, {"image": 50, "video": 10, "audio": 10}, {"image": 50, "audio": 10},
-                   managed_rollout={"audio": "happy_wan_reference_audio"})
+    # Managed audio: owned PCM WAV uploads with an explicit duration (hermes-portal#2746).
+    return RefSpec(endpoint, _WAN_KEYS, {"image": 50, "video": 10, "audio": 10}, managed_rollout={"audio": "happy_wan_reference_audio"})
 
 
 REFERENCE_SPECS: dict[str, RefSpec] = {
-    "flux-3": RefSpec("blackforestlabs/flux-3/keyframes-to-video", {"image": "keyframes"}, {"image": 10}, {"image": 10}, min_images=1),
-    # Kling O3: fal's schema publishes no maxItems; 7 is the bound the gateway rule enforces for every Kling O3 tier.
-    "kling-o3": RefSpec("fal-ai/kling-video/o3/standard/reference-to-video", _IMAGE_URLS, {"image": 7}, {"image": 7}),
-    "wan-3.0": RefSpec("alibaba/wan-3.0/reference-to-video", _WAN_KEYS, {"image": 10, "video": 5, "audio": 5}, {"image": 10}),
-    "wan-3.0-prime": RefSpec("alibaba/wan-3.0-prime/reference-to-video", _WAN_KEYS, {"image": 10, "video": 5, "audio": 5},
-                             {"image": 10}),
-    # Wan 2.6: 1-3 reference videos (required, per the field description), no images or audio; 5 or 10 s. No gateway rule.
+    "flux-3": RefSpec("blackforestlabs/flux-3/keyframes-to-video", {"image": "keyframes"}, {"image": 10}, min_images=1),
+    # Kling O3: fal's schema publishes no maxItems; 7 is the bound the gateway rule enforced for every Kling O3 tier.
+    "kling-o3": RefSpec("fal-ai/kling-video/o3/standard/reference-to-video", _IMAGE_URLS, {"image": 7}),
+    "wan-3.0": RefSpec("alibaba/wan-3.0/reference-to-video", _WAN_KEYS, {"image": 10, "video": 5, "audio": 5}),
+    "wan-3.0-prime": RefSpec("alibaba/wan-3.0-prime/reference-to-video", _WAN_KEYS, {"image": 10, "video": 5, "audio": 5}),
+    # Wan 2.6: 1-3 reference videos (required, per the field description), no images or audio; 5 or 10 s.
     "wan-2.6": RefSpec("wan/v2.6/reference-to-video", {"video": "video_urls"}, {"video": 3}, min_videos=1,
                        overrides={"durations": (5, 10), "duration_enum": (5, 10)}),
     "happy-wan": _happy_wan("alibaba/happy-wan/reference-to-video"),
     "happy-wan-prime": _happy_wan("alibaba/happy-wan/prime/reference-to-video"),
-    "minimax-h3": RefSpec("minimax/h3/reference-to-video", _WAN_KEYS, {"image": 9, "video": 3, "audio": 3}, {"image": 9}, max_total=12),
+    "minimax-h3": RefSpec("minimax/h3/reference-to-video", _WAN_KEYS, {"image": 9, "video": 3, "audio": 3}, max_total=12),
     "minimax-h3-max": _h3_max("minimax/h3-max/reference-to-video"),
     "minimax-h3-max-turbo": _h3_max("minimax/h3-max-turbo/reference-to-video"),
-    # Grok: 1-7 images (required), 480p or 720p. 1.5's gateway rule exists but its Portal price row does not yet.
-    "grok-imagine-1.5": RefSpec("xai/grok-imagine-video/v1.5/reference-to-video", _REFERENCE_IMAGE_URLS, {"image": 7}, {"image": 7},
-                                min_images=1, managed_rollout={"*": "grok_15_reference_billing"},
-                                overrides={"resolutions": ("480p", "720p")}),
-    "grok-imagine": RefSpec("xai/grok-imagine-video/reference-to-video", _REFERENCE_IMAGE_URLS, {"image": 7}, {"image": 7}, min_images=1,
+    # Grok: 1-7 images (required), 480p or 720p.
+    "grok-imagine-1.5": RefSpec("xai/grok-imagine-video/v1.5/reference-to-video", _REFERENCE_IMAGE_URLS, {"image": 7}, min_images=1,
+                                managed_rollout={"*": "grok_15_reference_billing"}, overrides={"resolutions": ("480p", "720p")}),
+    "grok-imagine": RefSpec("xai/grok-imagine-video/reference-to-video", _REFERENCE_IMAGE_URLS, {"image": 7}, min_images=1,
                             overrides={"resolutions": ("480p", "720p"), "durations": (1, 10)}),
     "gemini-omni-flash": RefSpec("google/gemini-omni-flash/v1.1/reference-to-video", {"image": "image_urls", "video": "reference_video_urls"},
-                                 {"image": 10, "video": 3}, {"image": 10}),
+                                 {"image": 10, "video": 3}),
     # Happy Horse: the field description says 1-9 images (no maxItems in the schema); at least one is required.
-    "happy-horse": RefSpec("alibaba/happy-horse/v1.1/reference-to-video", _IMAGE_URLS, {"image": 9}, {"image": 9}, min_images=1),
-    "seedance-2.0": _seedance_20("bytedance/seedance-2.0/reference-to-video"),
+    "happy-horse": RefSpec("alibaba/happy-horse/v1.1/reference-to-video", _IMAGE_URLS, {"image": 9}, min_images=1),
+    "seedance-2.0": _seedance_20("bytedance/seedance-2.0/reference-to-video", managed_unavailable=_UNPRICED),
     "seedance-2.0-mini": _seedance_20("bytedance/seedance-2.0/mini/reference-to-video"),
     "seedance-2.0-fast": _seedance_20("bytedance/seedance-2.0/fast/reference-to-video"),
-    # Seedance 2.5 publishes counts only in its field descriptions: 30 images, 10 videos, 10 clips, 50 files in all.
+    # Seedance 2.5 publishes counts only in its field descriptions: 30 images, 10 videos, 10 clips, 50 files in all. Its
+    # reference endpoint takes `seed` and 480p-4k, which the family's text/image endpoints do not.
     "seedance-2.5": RefSpec("bytedance/seedance-2.5/reference-to-video", _SEEDANCE_KEYS, {"image": 30, "video": 10, "audio": 10},
-                            max_total=50),
+                            max_total=50, overrides={"seed": True, "resolutions": ("480p", "720p", "1080p", "4k")}),
 }
 
 
@@ -131,26 +133,57 @@ def limits(family_id: str, *, managed: bool) -> dict[str, int]:
         return {}
     if not managed:
         return dict(spec.direct)
-    return {kind: n for kind, n in spec.managed.items() if rollout_enabled(_rollout_key(spec, kind))}
+    if spec.managed_unavailable:
+        return {}
+    return {kind: n for kind, n in spec.direct.items() if rollout_enabled(_rollout_key(spec, kind))}
 
 
 def pending_reason(family_id: str, kind: str, *, managed: bool) -> Optional[str]:
-    """Why a kind the managed gateway rule has is not offered yet (its rollout switch is off), else None."""
+    """Why a kind the endpoint takes is not offered on the managed route (unpriced endpoint, or its rollout switch is
+    off), else None."""
     spec = REFERENCE_SPECS.get(family_id)
-    key = _rollout_key(spec, kind) if spec and managed and kind in spec.managed else None
+    if not (spec and managed and kind in spec.direct):
+        return None
+    if spec.managed_unavailable:
+        return spec.managed_unavailable
+    key = _rollout_key(spec, kind)
     return rollout_reason(key) if key and not rollout_enabled(key) else None
+
+
+# Reference-endpoint overrides restated under capabilities() names, so a caller can widen the tool surface for
+# reference jobs (Seedance 2.5 references take `seed` and 1080p/4k; its text/image endpoints do not).
+_OVERRIDE_CAPS = {"resolutions": ("resolutions", list), "seed": ("supports_seed", bool), "durations": ("durations", list)}
+
+
+def reference_overrides(family_id: str, *, managed: bool) -> dict[str, Any]:
+    """The family's capabilities that differ on its reference endpoint (empty when the route takes no references)."""
+    spec = REFERENCE_SPECS.get(family_id)
+    if spec is None or not limits(family_id, managed=managed):
+        return {}
+    out: dict[str, Any] = {}
+    for key, value in spec.overrides.items():
+        if key in _OVERRIDE_CAPS:
+            name, cast = _OVERRIDE_CAPS[key]
+            if name == "durations":
+                out.update(min_duration=min(value), max_duration=max(value))
+            else:
+                out[name] = cast(value)
+    return out
 
 
 def capability_fields(family_id: str, *, managed: bool) -> dict[str, Any]:
     """``max_reference_images`` / ``_videos`` / ``_audios`` (0 when unsupported), ``min_reference_images`` /
-    ``min_reference_videos``, and ``unsupported_reasons`` for kinds held back by a managed rollout switch."""
+    ``min_reference_videos``, ``reference_overrides`` (capabilities that differ on the reference endpoint) and
+    ``unsupported_reasons`` for kinds the managed route holds back."""
     caps = limits(family_id, managed=managed)
     spec = REFERENCE_SPECS.get(family_id)
     reasons = {TOOL_KEYS[k]: r for k in KINDS if (r := pending_reason(family_id, k, managed=managed))}
+    overrides = reference_overrides(family_id, managed=managed)
     return {**{CAPABILITY_KEYS[k]: caps.get(k, 0) for k in KINDS},
             **({"reference_audio_requires_pcm_wav": True} if managed and caps.get("audio") else {}),
             "min_reference_images": spec.min_images if spec and caps.get("image") else 0,
             "min_reference_videos": spec.min_videos if spec and caps.get("video") else 0,
+            **({"reference_overrides": overrides} if overrides else {}),
             **({"unsupported_reasons": reasons} if reasons else {})}
 
 
@@ -170,7 +203,8 @@ def refusal(family_id: str, refs: dict[str, list[str]], *, managed: bool, image_
         if not allowed:
             reason = pending_reason(family_id, kind, managed=managed)
             if reason:
-                return f"FAL family {family_id}: {TOOL_KEYS[kind]} — {reason}.", "reference_pending_rollout"
+                held = "reference_unsupported" if REFERENCE_SPECS[family_id].managed_unavailable else "reference_pending_rollout"
+                return f"FAL family {family_id}: {TOOL_KEYS[kind]} — {reason}.", held
             takes = ", ".join(families_taking(kind, managed=managed, catalog=catalog)) or "none"
             return (f"FAL family {family_id} does not take {TOOL_KEYS[kind]} on {route}. Leave it out, or pick a family that "
                     f"does in `hermes tools` → Video Generation: {takes}.", "reference_unsupported")
@@ -269,8 +303,10 @@ def prepare(refs: dict[str, list[str]], *, managed: bool, task_id: Optional[str]
 
 
 def payload_fields(family_id: str, refs: dict[str, list[str]], *, managed: bool) -> dict[str, list[str]]:
-    """The reference lists under the route's field names: the gateway's public names, or the endpoint's own."""
-    keys = TOOL_KEYS if managed else REFERENCE_SPECS[family_id].keys
+    """The reference lists under the endpoint's own field names, on both routes: the managed gateway forwards them as
+    sent (its legacy renames apply only to the tool's public spellings). ``managed`` is kept for callers."""
+    del managed
+    keys = REFERENCE_SPECS[family_id].keys
     return {keys[kind]: list(items) for kind, items in refs.items()}
 
 

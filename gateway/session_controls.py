@@ -1212,21 +1212,32 @@ class AuthorityConnection:
         from gateway.session_queue_hold import hold, store_hold
         generation = params.get('execution_generation')
         hold_queue = params.get('hold_queue') is True
-        queued = {}
+        store_task = None
+
+        def arm_hold():
+            nonlocal store_task
+            queued = hold(self.authority, ref, generation)
+            if queued:
+                # Start the ordered hold write as a tracked mutation in the same loop step as hold()
+                # so caller cancellation or wait_for_hold_stop errors never drop the durable hold.
+                from gateway.session_runtime_workers import track_mutation
+                store_task = track_mutation(self.authority, store_hold(self.authority, ref, queued))
+
         if interrupt_managed(self.authority, self.actor, ref, generation):
             handle = self.authority._handle(ref)
             if hold_queue:
-                queued = hold(self.authority, ref, generation)
+                arm_hold()
+        elif hold_queue:
+            try:
+                handle = await self.authority.interrupt(self.actor, ref, generation, on_stopped=arm_hold)
+            except BaseException:
+                if store_task is not None:
+                    await asyncio.shield(store_task)
+                raise
         else:
-            # ``hold_queue``: arm the hold synchronously in the same loop step Stop is accepted,
-            # before ``authority.interrupt`` awaits ``wait_for_hold_stop``, so no drain can claim
-            # the next row during that yield.
-            handle = await self.authority.interrupt(
-                self.actor, ref, generation,
-                on_stopped=(lambda: queued.update(hold(self.authority, ref, generation))) if hold_queue else None,
-            )
+            handle = await self.authority.interrupt(self.actor, ref, generation)
         result = asdict(handle)
-        if hold_queue and queued and not await store_hold(self.authority, ref, queued):
+        if store_task is not None and not await asyncio.shield(store_task):
             result['hold_stored'] = False
         # A person can also stop without parking anything (explicit false). Send now, rewind and
         # other internal interrupts omit the flag. Idle replays can still match the last generation.

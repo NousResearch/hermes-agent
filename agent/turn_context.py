@@ -22,7 +22,7 @@ from agent.iteration_budget import IterationBudget
 from agent.wire_projection import project_tool_calls
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
-from session_rules.machinery_kind import effective_machinery_kind
+from session_rules.machinery_kind import effective_machinery_kind, is_plugin_notice
 from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
     stamp_message_uid,
@@ -254,6 +254,8 @@ def _maybe_title_session_at_turn_start(
             if isinstance(msg, dict) and msg.get("role") == "user":
                 user_text = flatten_message_text(msg.get("content")).strip()
                 metadata = msg.get("display_metadata")
+                if is_plugin_notice(msg.get("display_kind"), metadata):
+                    return  # a machine notice is never a session's name: the session list would show it
                 if isinstance(metadata, dict) and isinstance(metadata.get("title_preview"), str):
                     title_preview = metadata["title_preview"]
                 break

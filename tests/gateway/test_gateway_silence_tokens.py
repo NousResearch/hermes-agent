@@ -284,7 +284,7 @@ _PLUGIN_NOTICE = {PLUGIN_NOTICE_METADATA_KEY: True}
 async def test_a_hidden_turn_may_end_silent_only_as_a_plugin_notice(monkeypatch, tmp_path, marked):
     """``hidden`` alone also types a person's widget send, which must still get the visible fallback; the
     stored row keeps ``hidden`` either way."""
-    from gateway.session_display import display_turn_scope
+    from gateway.session_display import PLUGIN_DISPLAY_METADATA, display_turn_scope
 
     runner = _runner(monkeypatch, tmp_path)
     runner._run_agent = AsyncMock(return_value={
@@ -292,11 +292,13 @@ async def test_a_hidden_turn_may_end_silent_only_as_a_plugin_notice(monkeypatch,
         "api_calls": 1, "failed": False,
         "messages": [{"role": "user", "content": "side chatter"}, {"role": "assistant", "content": "[SILENT]"}],
     })
-    monkeypatch.setattr("gateway.run_turn.persisted_user_metadata_for_event",
-                        lambda _event: dict(_PLUGIN_NOTICE) if marked else {})
-    event = _event()
+    # The marker is derived by the real writer: a host-built plugin event with the hidden opt-in, versus a
+    # composer's person-triggered hidden send committed at admission.
+    event = _event(internal=marked)
+    if marked:
+        event.metadata.update({"hermes_plugin_injection": True, PLUGIN_DISPLAY_METADATA: "hidden"})
 
-    with display_turn_scope(event.message_id, {"kind": "hidden"}):
+    with display_turn_scope(event.message_id, {} if marked else {"kind": "hidden"}):
         response = await runner._handle_message_with_agent(
             event, _source(), "agent:main:telegram:group:-1001:12345", 1)
 
@@ -334,20 +336,24 @@ async def test_queued_first_response_of_a_hidden_turn_follows_its_own_marker(mar
 @pytest.mark.asyncio
 @pytest.mark.parametrize("marked", [True, False], ids=["plugin-notice", "widget-send"])
 async def test_queued_followup_is_classified_by_its_own_row_not_the_openers(monkeypatch, tmp_path, marked):
-    from gateway.session_display import display_turn_scope
+    from gateway.session_display import PLUGIN_DISPLAY_METADATA, display_turn_scope
 
     runner, turn_ctx = _queued_followup_scaffold(monkeypatch, tmp_path)
-    monkeypatch.setattr("gateway.run_turn.display_metadata_for_event",
-                        lambda _event: dict(_PLUGIN_NOTICE) if marked else {})
-    pending_event = SimpleNamespace(source=_source(), message_id="43", channel_prompt=None,
-                                    message_type=None, internal=False, metadata={}, reply_expected=None)
+    # Through the real writer: a host-built plugin event with the hidden opt-in, versus a composer's hidden
+    # send committed at admission.
+    pending_event = SimpleNamespace(
+        source=_source(), message_id="43", channel_prompt=None, message_type=None, internal=marked,
+        reply_expected=None,
+        metadata={"hermes_plugin_injection": True, PLUGIN_DISPLAY_METADATA: "hidden"} if marked else {})
 
-    with display_turn_scope(pending_event.message_id, {"kind": "hidden"}):
+    with display_turn_scope(pending_event.message_id, {} if marked else {"kind": "hidden"}):
         merged = await gateway_run.GatewayRunner._run_agent_queued_followup(
             runner, turn_ctx, adapter=None, pending="hi again", pending_event=pending_event,
             response="resp", result={"interrupted": True, "messages": []}, stream_task=None)
 
-    assert runner._run_agent.await_args.kwargs["persist_user_display_kind"] == "hidden"
+    sent = runner._run_agent.await_args.kwargs
+    assert sent["persist_user_display_kind"] == "hidden"
+    assert (PLUGIN_NOTICE_METADATA_KEY in (sent["persist_user_display_metadata"] or {})) is marked
     assert merged["queued_terminal_display_kind"] == ("internal_notification" if marked else "hidden")
 
 

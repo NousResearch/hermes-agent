@@ -14,6 +14,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway import session_queue_hold
 from gateway.session_contract import SessionRef
+from gateway.session_display import HIDDEN, PLUGIN_DISPLAY_METADATA, admit_display, plugin_identity
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import AdmissionHold, GateRefusal
 from persistence.core.errors import AuthorityRefusal
@@ -410,10 +411,32 @@ def automation_display_metadata(metadata):
 # classic resolver (802fd5782f3, fd4e277c849). They are accepted and not persisted (a sibling set in the
 # fingerprint would make the same completion's retry a new identity); execute_admission re-stamps the
 # proof at execution from the target the pre-claim check validated, and the turn's resolver reads it.
+# PLUGIN_DISPLAY_METADATA is a plugin producer's private hidden opt-in: it is not stored as metadata but
+# committed as the row's top-level ``display_v1`` (``automation_display_v1``).
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card',
+    PLUGIN_DISPLAY_METADATA})
+
+
+def automation_display_v1(metadata, identity):
+    """The top-level ``display_v1`` a plugin producer's hidden opt-in commits, ``{}`` without one. Committed
+    through ``admit_display`` like a Desktop composer's hidden send, never inside the automation descriptor
+    and never as a card kind. Only the plugin producer's own identity may carry it."""
+    if PLUGIN_DISPLAY_METADATA not in metadata:
+        return {}
+    if metadata[PLUGIN_DISPLAY_METADATA] != HIDDEN or not plugin_identity(identity):
+        raise AuthorityRefusal('invalid_params')
+    return admit_display({'display_kind': HIDDEN})
+
+
+def check_automation_display(payload):
+    """A committed automation row's optional top-level ``display_v1``: exactly the hidden presentation, and
+    only on a plugin producer's row. Anything else is refused without relaxing the rest of the row's checks."""
+    if 'display_v1' in payload and (payload['display_v1'] != {'kind': HIDDEN}
+                                    or not plugin_identity(_descriptor(payload).get('identity'))):
+        raise AuthorityRefusal('permission_denied')
 
 
 def admission_display(payload):
@@ -534,10 +557,12 @@ def snapshot_automation(authority, adapter, event, identity):
         raise AuthorityRefusal('invalid_params')
     notification = (automation_notification_metadata(event.metadata) | automation_display_metadata(event.metadata)
                     | _tick_metadata(event.metadata))
+    display = automation_display_v1(event.metadata, identity)
     entry = _owner(runner, event, authority)
     from gateway.session_detached import detached_route_of
     if event.source.platform == Platform.LOCAL or detached_route_of(event.source):
-        return snapshot_local_automation(authority, adapter, event, identity, entry)
+        payload, entry = snapshot_local_automation(authority, adapter, event, identity, entry)
+        return {**payload, **display}, entry
     from gateway.session_envelope import restore_native
     owner = authority.logical_owner(entry.session_id)
     envelope = wake_route_envelope(authority, entry, event.metadata.get('requester_user_id'))
@@ -574,7 +599,7 @@ def snapshot_automation(authority, adapter, event, identity):
     identities = event.metadata.get('automation_identities')
     if identities:
         envelope['automation']['identities'] = sorted(set(identities))
-    return {'text': event.text, 'native_text_v1': envelope}, entry
+    return {'text': event.text, 'native_text_v1': envelope, **display}, entry
 
 
 # The producers whose admission identity (a JSON list ``[type, producer id, incarnation]``: a
@@ -638,6 +663,7 @@ def check_automation_route(runner, payload, session_id, available_source, adapte
     authority = active_authority(runner)
     if authority is None:  # a late preflight for a profile this runtime no longer serves
         raise AuthorityRefusal('not_found')
+    check_automation_display(payload)
     entry = _owner(runner, event, authority)
     if (entry.session_id != session_id
             or envelope['automation']['owner'] != authority.logical_owner(session_id)
@@ -706,11 +732,12 @@ def check_local_automation(authority, ref, row, *, route=None):
     from gateway.session_detached import own_detached_key, route_entry
     # Admitted while its chat was elsewhere: the conversation's own key, whichever route it is on now.
     admitted = descriptor.get('route') if own_detached_key(descriptor.get('route'), ref.session_id) else route
-    if (not route or not admitted or set(payload) != {'text', 'local_automation_v1'}
+    if (not route or not admitted or set(payload) - {'display_v1'} != {'text', 'local_automation_v1'}
             or row['principal_id'] != 'automation:' + admitted
             or descriptor['owner'] != ref.session_id or descriptor['route'] != admitted
             or descriptor['identity'] != row['request_id']):
         raise AuthorityRefusal('permission_denied')
+    check_automation_display(payload)
     entry = route_entry(authority, route)
     if (entry is None or entry.suspended or (entry.session_id != descriptor['target']
             and authority_persistence(authority).lineage.tip(descriptor['target']) != entry.session_id)):

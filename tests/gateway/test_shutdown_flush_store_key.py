@@ -20,7 +20,9 @@ import pytest
 from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionStore
+from gateway.session_display import HIDDEN, PLUGIN_DISPLAY_METADATA
 from gateway.shutdown_flush import recover_gateway_pending
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 from tests.fixtures.storage_read import transcript_rows
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.restart_test_helpers import make_restart_runner, make_restart_source
@@ -41,6 +43,24 @@ def home(tmp_path, monkeypatch):
 def _event(text: str) -> MessageEvent:
     return MessageEvent(text=text, message_type=MessageType.TEXT, message_id=text,
                         source=make_restart_source(chat_id="900", chat_type="group", thread_id="900"))
+
+
+def _plugin_event(text: str, *, hidden: bool) -> MessageEvent:
+    """An internal plugin injection as the standalone host builds it, with or without the hidden opt-in."""
+    metadata = {"hermes_plugin_injection": True, "hermes_plugin_id": "p"}
+    if hidden:
+        metadata[PLUGIN_DISPLAY_METADATA] = HIDDEN
+    event = _event(text)
+    event.internal = True
+    event.metadata = metadata
+    return event
+
+
+def _next_boot_rows(root, routed_key: str):
+    """Recover the spool the way the next boot does; return the session's full transcript rows."""
+    store = _boot_store(root, routed_key)
+    recover_gateway_pending(SimpleNamespace(config=store.config, session_store=store))
+    return transcript_rows(store._persistence_for_key(routed_key), "sid-900")
 
 
 def _boot_store(root, routed_key: str):
@@ -103,6 +123,50 @@ async def test_runner_shutdown_flush_replays_queue_head_and_fifo_tail(home):
 
     assert _next_boot(home, STORE_KEY) == (2, ["head", "tail"])
     assert not list(home.glob("pending_messages/*.json"))
+
+
+def _seed_slot(adapter, runner, where: str, event: MessageEvent) -> None:
+    if where == "adapter-slot":
+        adapter._pending_messages[ADAPTER_KEY] = event
+    else:
+        runner._session_state(ADAPTER_KEY).conversation.queued_events.append(event)
+
+
+async def _shutdown(adapter, runner, where: str) -> None:
+    if where == "adapter-slot":
+        await adapter.cancel_background_tasks()
+    else:
+        with patch("gateway.status.remove_pid_file"), patch("gateway.status.publish_runtime_status"):
+            await runner.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["adapter-slot", "runner-fifo-tail"])
+async def test_hidden_plugin_notice_recovers_as_a_hidden_marked_row(home, where):
+    """A hidden plugin notice spooled at shutdown comes back as machinery, not a visible user bubble."""
+    runner, adapter, _store = _wire(home, STORE_KEY)
+    _seed_slot(adapter, runner, where, _plugin_event("plugin says hi", hidden=True))
+
+    await _shutdown(adapter, runner, where)
+
+    [row] = _next_boot_rows(home, STORE_KEY)
+    assert (row["role"], row["content"], row["display_kind"]) == ("user", "plugin says hi", HIDDEN)
+    assert row["display_metadata"] == {PLUGIN_NOTICE_METADATA_KEY: True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["adapter-slot", "runner-fifo-tail"])
+async def test_plain_plugin_event_recovers_as_an_ordinary_user_row(home, where):
+    """A plugin event without the hidden opt-in keeps today's visible, unmarked recovery."""
+    runner, adapter, _store = _wire(home, STORE_KEY)
+    _seed_slot(adapter, runner, where, _plugin_event("plugin says hi", hidden=False))
+
+    await _shutdown(adapter, runner, where)
+
+    [row] = _next_boot_rows(home, STORE_KEY)
+    assert (row["role"], row["content"]) == ("user", "plugin says hi")
+    assert not row["display_kind"]
+    assert not row["display_metadata"]
 
 
 @pytest.mark.asyncio

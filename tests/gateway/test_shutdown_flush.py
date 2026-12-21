@@ -309,6 +309,63 @@ def test_flushed_overflow_is_replayed_by_recover_pending_to_db(tmp_path, monkeyp
     assert list(flush_dir.glob("*.json")) == []
 
 
+def _plugin_event(text, *, hidden):
+    event = _overflow_event(text)
+    event.internal = True
+    event.metadata = {"hermes_plugin_injection": True}
+    if hidden:
+        event.metadata["hermes_plugin_display_kind"] = "hidden"
+    return event
+
+
+def test_hidden_flag_is_written_only_for_a_hidden_plugin_event(tmp_path, monkeypatch):
+    flush_dir = _make_flush_dir(tmp_path)
+    monkeypatch.setattr("gateway.shutdown_flush._get_flush_dir", lambda: flush_dir)
+    flush_pending_to_file({"k-hidden": _plugin_event("quiet", hidden=True)})
+    flush_pending_to_file({"k-plain": _plugin_event("loud", hidden=False)})
+    flush_overflow_to_file({"k-tail": [_plugin_event("quiet tail", hidden=True)]})
+    flush_pending_to_file({"k-str": "text", "k-user": _overflow_event("hi")})
+
+    payloads = {p["session_key"]: p for p in
+                (json.loads(f.read_text(encoding="utf-8")) for f in flush_dir.glob("*.json"))}
+
+    assert payloads["k-hidden"]["hidden_plugin_notice"] is True
+    assert payloads["k-tail"]["hidden_plugin_notice"] is True
+    assert all("hidden_plugin_notice" not in payloads[k] for k in ("k-plain", "k-str", "k-user"))
+
+
+def test_a_dict_value_cannot_supply_the_hidden_flag(tmp_path, monkeypatch):
+    flush_dir = _make_flush_dir(tmp_path)
+    monkeypatch.setattr("gateway.shutdown_flush._get_flush_dir", lambda: flush_dir)
+    flush_pending_to_file({"k": {"text": "x", "hidden_plugin_notice": True}})
+
+    [payload] = (json.loads(f.read_text(encoding="utf-8")) for f in flush_dir.glob("*.json"))
+
+    assert "hidden_plugin_notice" not in payload
+
+
+@pytest.mark.parametrize("flag", [True, False, 1, "true", None])
+def test_recovery_hides_the_row_only_for_a_literal_true_flag(tmp_path, monkeypatch, flag):
+    flush_dir = _make_flush_dir(tmp_path)
+    monkeypatch.setattr("gateway.shutdown_flush._get_flush_dir", lambda: flush_dir)
+    ts = int(time.time())
+    (flush_dir / "p.json").write_text(json.dumps({
+        "session_key": "k", "ts": ts, "hidden_plugin_notice": flag,
+        "data": {"text": "note", "session_id": "sid"},
+    }), encoding="utf-8")
+    store = MagicMock()
+
+    assert recover_pending_to_db(store) == 1
+
+    [(session_id, message)] = [c.args for c in store.messages.append.call_args_list]
+    assert session_id == "sid"
+    if flag is True:
+        assert message == NewMessage(role="user", content="note", timestamp=ts, display_kind="hidden",
+                                     display_metadata={"plugin_notice": True})
+    else:
+        assert message == NewMessage(role="user", content="note", timestamp=ts)
+
+
 def test_flush_overflow_noop_on_empty():
     assert flush_overflow_to_file({}) == 0
     assert flush_overflow_to_file({"k": []}) == 0

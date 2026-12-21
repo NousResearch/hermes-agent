@@ -284,7 +284,9 @@ def _run_worker_turns(agent, frame, history):
         from agent.reply_quote import with_reply_context
         from gateway.reply_delivery import managed_reply_kwargs
         from gateway.session_display import worker_display_kwargs
-        display = {**worker_display_kwargs(), **managed_reply_kwargs(frame)}
+        # A plugin notice's committed hidden presentation outlives its automation kind, which only a
+        # plugin producer's row can carry beside it; the effective kind still classifies it as machinery.
+        display = {**managed_reply_kwargs(frame), **worker_display_kwargs()}
         author = frame.get('turn_author')
         # HADESK-838: frame the quote for the model only; the managed worker's row keeps frame['text'].
         model_text = with_reply_context(

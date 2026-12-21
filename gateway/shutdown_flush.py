@@ -22,8 +22,11 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
+from gateway.response_filters import hidden_plugin_event
+from gateway.session_display import HIDDEN
 from hermes_dir_acl import make_user_dir
 from persistence.core.errors import PersistenceError
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +88,10 @@ def _flush_value(flush_dir: Path, kind: str, session_key: str, value: Any, **ext
         source = _source_dict(value)
         if source is not None:
             extra["source"] = source
-        _write_payload(flush_dir, {"session_key": session_key, **extra, "data": serialised})
+        # Outside ``data`` so a legacy dict value cannot supply it: recovery restores a hidden plugin
+        # notice as machinery, not as a visible user row.
+        notice = {"hidden_plugin_notice": True} if hidden_plugin_event(value) else {}
+        _write_payload(flush_dir, {"session_key": session_key, **extra, **notice, "data": serialised})
         return True
     except Exception as exc:
         logger.debug("Failed to flush %s message for %s: %s", kind, session_key, exc)
@@ -495,8 +501,11 @@ def _recover_one_payload(persistence, path: Path, payload: dict[str, Any], *,
                        "session_key-to-id resolution failed. "
                        "The message text is preserved in %s", session_key, path)
         return False
-    target.messages.append(session_id, NewMessage(role="user", content=text,
-                                                  timestamp=payload.get("ts", int(time.time()))))
+    notice = payload.get("hidden_plugin_notice") is True
+    target.messages.append(session_id, NewMessage(
+        role="user", content=text, timestamp=payload.get("ts", int(time.time())),
+        display_kind=HIDDEN if notice else None,
+        display_metadata={PLUGIN_NOTICE_METADATA_KEY: True} if notice else None))
     return True
 
 

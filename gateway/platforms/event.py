@@ -345,6 +345,13 @@ class MessageEvent:
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
             self.message_id = str(latest_message_id)
 
+    def can_absorb(self, other: "MessageEvent") -> bool:
+        """False when merging *other* into this pending event would mix a hidden plugin notice with
+        visible input (either way round): the merged turn would persist a person's words hidden and
+        silent, so the incoming event takes the slot instead."""
+        from gateway.response_filters import hidden_plugin_event
+        return hidden_plugin_event(self) == hidden_plugin_event(other)
+
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single
         actor: ``user_id`` "" exports none, so a narrowed approval binds to approvers and admins only

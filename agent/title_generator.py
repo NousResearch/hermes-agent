@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 from agent.auxiliary_client import call_llm
 from agent.context_compressor import LEGACY_SUMMARY_PREFIX
 from agent.delegation_context import is_dispatcher_owned_worker_context
+from session_rules.machinery_kind import is_plugin_notice
 from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger(__name__)
@@ -869,6 +870,8 @@ def _is_real_user_turn(message: Any) -> bool:
         return False
     content = message.get("content")
     metadata = message.get("display_metadata")
+    if is_plugin_notice(message.get("display_kind"), metadata):
+        return False
     preview = metadata.get("title_preview") if isinstance(metadata, dict) else None
     return is_titleable_user_message(content if isinstance(content, str) else flatten_message_text(content), preview)
 

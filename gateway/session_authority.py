@@ -583,10 +583,10 @@ class SessionAuthority:
         text = payload.get('text')
         if text is None:
             text = payload.get('native_text_v1', {}).get('event', {}).get('text', '')
-        from gateway.session_queued_controls import queued_controls
+        from gateway.session_queued_controls import public_pending_text, queued_controls
         # The automation descriptor ``session_automation.admission_display`` reads its card from.
         automation = bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
-        return PendingAdmission(**vars(self._receipt(row)), input_id=row['request_id'], text=text,
+        return PendingAdmission(**vars(self._receipt(row)), input_id=row['request_id'], text=public_pending_text(payload, text),
                                 controls=queued_controls(self, row), steering=row['outcome'] == STEERING,
                                 client=(payload.get('surface_v1') or {}).get('client'), automation=automation,
                                 display_kind=(payload.get('display_v1') or {}).get('kind'),

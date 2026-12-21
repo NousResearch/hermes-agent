@@ -19,6 +19,7 @@ from agent.managed_worker import (
     ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, accept_result, activity_interval, encode_frame, read_frame,
 )
 from approval import preapproved
+from gateway.session_display import HIDDEN, plugin_notice_payload
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
 
@@ -108,7 +109,9 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         **({'preapproved': True} if preapproved.is_active(live.route) else {}),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
-        **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
+        **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {}),
+        # Derived here from the committed row (plugin producer + hidden display): the child cannot see either.
+        **({'plugin_notice_v1': True} if plugin_notice_payload(row['payload']) else {})})
     from gateway.session_worker_construct import construct_inputs
     request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
@@ -172,7 +175,8 @@ def worker_turn_scope(frame):
         yield
         return
     from gateway.response_filters import MACHINERY_DISPLAY_KINDS
-    flags = {k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1', 'automation_kind')} if isinstance(turn, dict) else None
+    flags = ({k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1', 'automation_kind', 'plugin_notice_v1')}
+             if isinstance(turn, dict) else None)
     if (isinstance(turn, dict) and 'automation_kind' in turn
             and (not isinstance(turn['automation_kind'], str) or turn['automation_kind'] not in MACHINERY_DISPLAY_KINDS)):
         raise ValueError('invalid_managed_worker_bootstrap')
@@ -186,6 +190,10 @@ def worker_turn_scope(frame):
         display = restore_display(turn['display_v1']) if 'display_v1' in turn else None
     except AuthorityRefusal as exc:
         raise ValueError('invalid_managed_worker_bootstrap') from exc
+    plugin_notice = 'plugin_notice_v1' in turn
+    # The marker rides only a hidden presentation: it never stands alone.
+    if plugin_notice and (turn['plugin_notice_v1'] is not True or (display or {}).get('kind') != HIDDEN):
+        raise ValueError('invalid_managed_worker_bootstrap')
     if turn['yolo']:
         from approval.gate import enable_session_yolo
         enable_session_yolo(frame['route'])
@@ -193,7 +201,7 @@ def worker_turn_scope(frame):
         preapproved.enable(frame['route'])
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
             surface_turn_scope(surface), \
-            display_turn_scope(frame['scope']['execution_id'], display):
+            display_turn_scope(frame['scope']['execution_id'], display, plugin_notice=plugin_notice):
         from agent.reply_delivery import reply_admission
         token = reply_admission.set(frame['scope']['execution_id'].removeprefix('admission-worker:'))
         try:

@@ -316,6 +316,43 @@ async def test_base_adapter_queues_non_control_plugin_text_for_exact_session():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("human", [
+    MessageEvent(text="typed"),
+    MessageEvent(text="look", message_type=MessageType.PHOTO, media_urls=["a.jpg"], media_types=["image/jpeg"]),
+], ids=["text", "photo"])
+async def test_a_hidden_plugin_notice_and_a_persons_pending_message_never_replace_each_other_silently(human):
+    """Through the real adapter path with no session queue: a notice finding a person's message in the
+    slot is not admitted (the caller may retry), so the person's message is never displaced. The reverse
+    is the documented trade-off: a person's message takes a waiting notice's place."""
+    from gateway.session_display import PLUGIN_DISPLAY_METADATA
+
+    adapter = _RoutingAdapter()
+    adapter.set_message_handler(AsyncMock())
+    source = _entry().origin
+    session_key = build_session_key(source)
+    adapter._active_sessions[session_key] = asyncio.Event()
+    human.source = source
+
+    def notice():
+        return MessageEvent(text="notice", source=source, internal=True, allow_gateway_control=False, metadata={
+            "gateway_session_key": session_key, "hermes_plugin_injection": True,
+            "hermes_plugin_id": "notify-plugin", PLUGIN_DISPLAY_METADATA: "hidden"})
+
+    adapter._pending_messages[session_key] = human
+    refused = notice()
+    await adapter.handle_message(refused)
+    assert adapter._pending_messages[session_key] is human and refused._gateway_accepted is not True
+    assert human.text in ("typed", "look")  # nothing was appended to it either
+
+    del adapter._pending_messages[session_key]
+    waiting = notice()
+    await adapter.handle_message(waiting)
+    assert adapter._pending_messages[session_key] is waiting
+    await adapter.handle_message(human)
+    assert adapter._pending_messages[session_key] is human and waiting.text == "notice"
+
+
+@pytest.mark.asyncio
 async def test_base_adapter_rejects_derived_session_mismatch():
     adapter = _RoutingAdapter()
     adapter.set_message_handler(AsyncMock())
@@ -482,3 +519,100 @@ async def test_under_a_session_authority_injection_enters_the_durable_fifo(monke
     assert await runner._dispatch_plugin_message_injection(
         session_key=entry.session_key, content="again", plugin_id="notify-plugin") is False
     adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_opt_in_reaches_the_authority_admission_and_a_refusal_stays_a_refusal(monkeypatch):
+    import gateway.session_authorities as authorities
+    from gateway.session_display import PLUGIN_DISPLAY_METADATA
+    from persistence.core.errors import AuthorityRefusal
+
+    adapter = SimpleNamespace(handle_message=AsyncMock())
+    entry = _entry()
+    runner = _runner(entry, adapter)
+    authority = SimpleNamespace(admit_automation=AsyncMock())
+    monkeypatch.setattr(authorities, "active_authority", lambda _runner: authority)
+
+    assert await runner._dispatch_plugin_message_injection(
+        session_key=entry.session_key, content="wake", plugin_id="notify-plugin", display_kind="hidden") is True
+    event = authority.admit_automation.await_args.args[1]
+    assert event.metadata == {"gateway_session_key": entry.session_key, "gateway_session_id": entry.session_id,
+                              PLUGIN_DISPLAY_METADATA: "hidden"}
+
+    authority.admit_automation.side_effect = AuthorityRefusal("invalid_params")
+    assert await runner._dispatch_plugin_message_injection(
+        session_key=entry.session_key, content="again", plugin_id="notify-plugin", display_kind="hidden") is False
+    adapter.handle_message.assert_not_awaited()  # never falls back to the in-process lane
+
+
+@pytest.mark.parametrize("path", ["keyed", "origin"])
+@pytest.mark.asyncio
+async def test_standalone_messaging_stamps_a_hidden_plugin_event_as_machinery(monkeypatch, path):
+    """No authority: the host-built event carries the private opt-in, so its row is hidden and marked; the
+    same keys on an event no host built as internal, and a default injection, are neither."""
+    import gateway.session_authorities as authorities
+    from gateway.response_filters import display_kind_for_event, display_metadata_for_event
+    from gateway.session_display import PLUGIN_DISPLAY_METADATA
+    from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
+
+    monkeypatch.setattr(authorities, "active_authority", lambda _runner: None)
+    adapter = SimpleNamespace(handle_message=AsyncMock())
+    entry = _entry()
+    runner = _runner(entry, adapter)
+    runner._delivery_adapter_for = lambda _source: adapter
+    runner._session_key_for_source = lambda _source: entry.session_key
+
+    async def inject(**kwargs):
+        if path == "keyed":
+            return await runner._dispatch_plugin_message_injection(
+                session_key=entry.session_key, content="wake", plugin_id="notify-plugin", **kwargs)
+        return await runner._dispatch_plugin_origin_injection(
+            source=entry.origin, content="wake", plugin_id="notify-plugin", **kwargs)
+
+    assert await inject(display_kind="hidden") is True
+    assert await inject() is True
+    hidden, default = (call.args[0] for call in adapter.handle_message.await_args_list)
+    assert hidden.metadata[PLUGIN_DISPLAY_METADATA] == "hidden"
+    assert PLUGIN_DISPLAY_METADATA not in default.metadata
+    assert (display_kind_for_event(hidden), display_metadata_for_event(hidden)) == (
+        "hidden", {PLUGIN_NOTICE_METADATA_KEY: True})
+    assert display_kind_for_event(default) == "internal_notification"
+    assert PLUGIN_NOTICE_METADATA_KEY not in display_metadata_for_event(default)
+
+    human = MessageEvent(text="x", source=entry.origin, metadata=dict(hidden.metadata))  # not internal: ignored
+    forged = MessageEvent(text="x", source=entry.origin, internal=True, metadata={PLUGIN_DISPLAY_METADATA: "hidden"})
+    for event in (human, forged):
+        assert display_kind_for_event(event) != "hidden"
+        assert PLUGIN_NOTICE_METADATA_KEY not in display_metadata_for_event(event)
+
+
+def test_a_hidden_plugin_notice_never_merges_with_visible_text_or_media():
+    """A merged turn would persist a person's words hidden and silent: the slot is taken instead."""
+    from gateway.platforms.base import merge_pending_message_event
+    from gateway.session_display import PLUGIN_DISPLAY_METADATA
+
+    def notice():
+        return MessageEvent(text="notice", internal=True, allow_gateway_control=False, metadata={
+            "hermes_plugin_injection": True, "hermes_plugin_id": "p", PLUGIN_DISPLAY_METADATA: "hidden"})
+
+    for incoming in (MessageEvent(text="typed"), MessageEvent(text="look", message_type=MessageType.PHOTO,
+                                                              media_urls=["a.jpg"], media_types=["image/jpeg"])):
+        pending = {"k": notice()}
+        merge_pending_message_event(pending, "k", incoming, merge_text=True)
+        assert pending["k"] is incoming and pending["k"].text != "notice typed"
+    pending = {"k": MessageEvent(text="typed")}
+    merge_pending_message_event(pending, "k", notice(), merge_text=True)
+    assert pending["k"].text == "notice"
+    pending = {"k": notice()}
+    merge_pending_message_event(pending, "k", notice(), merge_text=True)  # two notices still coalesce
+    assert pending["k"].text == "notice\nnotice"
+
+
+@pytest.mark.parametrize("bad", ["visible", "", 0])
+def test_the_scheduler_refuses_a_forwarded_display_kind_other_than_hidden(bad):
+    runner = _runner(_entry())
+    runner._gateway_loop = MagicMock(is_closed=MagicMock(return_value=False))
+
+    assert runner._schedule_plugin_message_injection(
+        session_key="key", content="wake up", plugin_id="notify-plugin", display_kind=bad) is False
+    assert runner._background_tasks == set()

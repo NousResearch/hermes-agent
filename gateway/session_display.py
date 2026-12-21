@@ -8,10 +8,18 @@ was admitted, and bound to that admission's own event, never to a later turn on 
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
+import json
 
 from persistence.core.errors import AuthorityRefusal
+from session_rules.automation import automation_descriptor
+from session_rules.machinery_kind import HIDDEN_DISPLAY_KIND, PLUGIN_NOTICE_METADATA_KEY
 
-HIDDEN = 'hidden'
+HIDDEN = HIDDEN_DISPLAY_KIND
+# First element of the identity a plugin's FIFO admission carries (gateway/run_plugin_injection.py).
+PLUGIN_PRODUCER = 'plugin'
+# Host-private opt-in on a plugin's injected event (``inject_message(display_kind="hidden")``): never a client
+# field, read only from an internal event the host built.
+PLUGIN_DISPLAY_METADATA = 'hermes_plugin_display_kind'
 _TITLE_PREVIEW_LIMIT = 1000
 _SUBMIT_FIELDS = ('display_kind', 'title_preview', 'reply_to')
 _display_turn: ContextVar[tuple | None] = ContextVar('display_turn', default=None)
@@ -59,9 +67,37 @@ def restore_display(committed):
     return committed
 
 
+def plugin_identity(identity):
+    """True when *identity* (a producer's admission identity, a JSON list) names the plugin producer."""
+    try:
+        parts = json.loads(identity) if isinstance(identity, str) else None
+    except ValueError:
+        return False
+    return isinstance(parts, list) and parts[:1] == [PLUGIN_PRODUCER]
+
+
+def plugin_notice_payload(payload):
+    """True for an admitted plugin notice: a plugin producer's automation row whose top-level ``display_v1``
+    is hidden. Derived from the committed row alone, so a Desktop composer's own hidden send (no automation
+    descriptor) never qualifies."""
+    return (payload.get('display_v1') or {}).get('kind') == HIDDEN and plugin_identity(
+        automation_descriptor(payload).get('identity'))
+
+
+def display_binding_id(row):
+    """The event id ``admission_display`` matches for the row's turn, read from the copy its restorer uses:
+    a native automation row's envelope event (``restore_native``), a local one's descriptor identity
+    (``restore_local_automation``), every other input's admission id."""
+    payload = row['payload']
+    envelope = payload.get('native_text_v1') or {}
+    if 'automation' in envelope:
+        return envelope['event']['message_id']
+    return automation_descriptor(payload).get('identity') or row['admission_id']
+
+
 @contextmanager
-def display_turn_scope(admission_id, committed):
-    token = _display_turn.set((admission_id, committed) if committed else None)
+def display_turn_scope(admission_id, committed, *, plugin_notice=False):
+    token = _display_turn.set((admission_id, committed, plugin_notice) if committed else None)
     try:
         yield
     finally:
@@ -100,12 +136,20 @@ def admission_display(event):
     return bound[1]
 
 
+def admission_plugin_notice(event):
+    """True when the admission ``event`` executes is a plugin notice (``plugin_notice_payload``): its user
+    row carries the server-owned marker. False for any other event, as ``admission_display``."""
+    bound = _display_turn.get()
+    return bool(bound is not None and event is not None and getattr(event, 'message_id', None) == bound[0]
+                and bound[2])
+
+
 def worker_display_kwargs():
     """``run_conversation`` persistence kwargs of the managed child's single admitted turn."""
     bound = _display_turn.get()
     committed = bound[1] if bound is not None else {}
-    return {**({'persist_user_display_kind': HIDDEN} if committed.get('kind') == HIDDEN else {}),
-            **({'persist_user_display_metadata': {
-                **({'title_preview': committed['title_preview']} if committed.get('title_preview') else {}),
+    metadata = {**({'title_preview': committed['title_preview']} if committed.get('title_preview') else {}),
                 **({'reply_to': committed['reply_to']} if committed.get('reply_to') else {}),
-            }} if committed.get('title_preview') or committed.get('reply_to') else {})}
+                **({PLUGIN_NOTICE_METADATA_KEY: True} if bound is not None and bound[2] else {})}
+    return {**({'persist_user_display_kind': HIDDEN} if committed.get('kind') == HIDDEN else {}),
+            **({'persist_user_display_metadata': metadata} if metadata else {})}

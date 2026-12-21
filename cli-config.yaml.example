@@ -1866,6 +1866,16 @@ stt:
 #     # wake_names: ["Jarvis"]   # extra 1-2 word names; the bot's name is included
 #     # discord_text_mirror: false  # true = also post answers to the bound text channel
 
+# Fish Audio Realtime in Desktop. Add your Fish Audio API key in Settings → Voice → Conversation.
+# For manual setup, set FISH_REALTIME_API_KEY in the profile's .env with tokens:mint and realtime:write.
+# Select explicitly. Fish bills connected time, even on mute, up to 30 minutes per call.
+# voice:
+#   voice_chat_mode: fish-live
+#   fish_live:
+#     voice: ""           # 32 lowercase hex characters, blank uses Reese
+#     language: auto      # or a language tag such as en-GB
+#     instructions: ""    # extra guidance for Fish Audio Realtime
+
 # Text-to-speech. Only the deepinfra block is documented here — the
 # remaining providers (edge, openai, xai, minimax, mistral, gemini,
 # elevenlabs, neutts, kittentts, piper) inherit sensible defaults from

@@ -76,6 +76,7 @@ export const PAGE_SCOPED_PARAMS = [
   'page',
   'field',
   'setting',
+  'voiceAccess',
   'key',
   'aux',
   'session',

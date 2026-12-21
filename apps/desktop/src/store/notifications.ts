@@ -1,7 +1,9 @@
 import { type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import type { OwnerScope } from '@/api/client'
 import { translateNow } from '@/i18n'
+import { apiKeysTarget, fishAccessTarget } from '@/lib/api-keys-target'
 import { sshAttachMessage } from '@/lib/boot-copy'
 import { offerCloudSignInRefusal } from '@/lib/browser-transport'
 import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
@@ -156,7 +158,6 @@ export function diskFullNotificationKey(connectionId?: null | string, profile?: 
 export const DISK_FULL_NOTIFICATION_TTL_MS = 30_000
 
 /** Settings deep links the summariser can attach to a toast. */
-const KEYS_ROUTE = (envKey: string) => `/settings?tab=keys&key=${encodeURIComponent(envKey)}`
 const GATEWAY_SETTINGS_ROUTE = '/settings?tab=gateway'
 const MAINTENANCE_ROUTE = '/command-center?section=maintenance'
 const COMPRESSION_MODEL_ROUTE = '/settings?tab=config:model&aux=compression'
@@ -175,10 +176,16 @@ export const RECOVERY_ACTIONS = {
     label: translateNow('notifications.actions.restartHermes'),
     onClick: requestBackendRestart
   }),
-  openKeys: (envKey: string): NotificationAction => ({
-    label: translateNow('notifications.actions.openKeys'),
-    onClick: () => requestRoute(KEYS_ROUTE(envKey))
-  }),
+  openKeys: (envKey: string, owner?: OwnerScope): NotificationAction => {
+    const fish = envKey === 'FISH_REALTIME_API_KEY'
+
+    return {
+      label: fish
+        ? translateNow('composer.voiceEngineFishLiveNeedsKey')
+        : translateNow('notifications.actions.openKeys'),
+      onClick: () => requestRoute(fish ? fishAccessTarget(owner) : apiKeysTarget(envKey, owner))
+    }
+  },
   openGateways: (): NotificationAction => ({
     label: translateNow('notifications.actions.openGateways'),
     onClick: () => requestRoute(GATEWAY_SETTINGS_ROUTE)
@@ -377,10 +384,9 @@ function isLaunchCredentialsRefusal(error: unknown): boolean {
 const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/
 
 // The backend's refusal of a vendor API key (`speech/voice/live_auth.py::KeyRejected`, sent as
-// `{kind: 'api_key_rejected', message, key}`): its sentence already names the vendor and the key
-// the call used, so it is shown whole and its Keys action opens that key, never a summary guessed
-// from the vendor's wording. `key` is a `voice.*` config path when the key lives in config.yaml.
-function apiKeyRejection(text: string) {
+// `{kind: 'api_key_rejected', message, key}`): preserve its explanation and use the key to open
+// the right setup screen. `key` is a `voice.*` config path when the key lives in config.yaml.
+function apiKeyRejection(text: string, owner?: OwnerScope) {
   const detail = objectDetail(text)
 
   if (detail?.kind !== 'api_key_rejected' || typeof detail.message !== 'string' || !detail.message.trim()) {
@@ -390,7 +396,7 @@ function apiKeyRejection(text: string) {
   const key = typeof detail.key === 'string' && ENV_KEY_RE.test(detail.key) ? detail.key : undefined
 
   return {
-    action: key ? RECOVERY_ACTIONS.openKeys(key) : undefined,
+    action: key ? RECOVERY_ACTIONS.openKeys(key, owner) : undefined,
     category: 'api_key_rejected' as const,
     message: detail.message.trim()
   }
@@ -416,7 +422,8 @@ function jsonStringDetail(text: string): string | undefined {
 // rethrow) can reuse the same IPC-unwrapping + summarizing as notifyError.
 export function readableError(
   error: unknown,
-  fallback: string
+  fallback: string,
+  keyOwner?: OwnerScope
 ): { message: string; detail?: string; action?: NotificationAction; category: ErrorToastCategory } {
   const staleRewind = staleRewindRefusal(error)
 
@@ -470,7 +477,7 @@ export function readableError(
     }
   }
 
-  const keyRejection = apiKeyRejection(cleaned)
+  const keyRejection = apiKeyRejection(cleaned, keyOwner)
 
   if (keyRejection) {
     return keyRejection
@@ -557,7 +564,7 @@ function logErrorToDesktopLog(error: unknown, fallback: string): void {
 export function notifyError(
   error: unknown,
   fallback: string,
-  options: { action?: NotificationAction; id?: string } = {}
+  options: { action?: NotificationAction; id?: string; keyOwner?: OwnerScope } = {}
 ): string {
   // A refused Nous login stands as its sign-in prompt (Desktop's arrives as an IPC message, the
   // Webapp's typed): the toast is that prompt, never a second one beside it.
@@ -567,7 +574,7 @@ export function notifyError(
     return cloudSignInNoticeId(refusal.connectionId)
   }
 
-  const readable = readableError(error, fallback)
+  const readable = readableError(error, fallback, options.keyOwner)
   logErrorToDesktopLog(error, fallback)
 
   const category: ErrorToastCategory =

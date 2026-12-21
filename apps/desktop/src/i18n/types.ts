@@ -568,6 +568,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       liveEndedConnectionLost: string
       liveEndedClosed: string
       liveEndedSessionLimit: string
+      liveEndedSpendLimit: string
       liveCallAgain: string
       liveError: string
       liveDelegationFailed: string
@@ -3251,6 +3252,24 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceEngineElevenLabsLive: string
     voiceEngineElevenLabsLiveNeedsKey: string
     voiceEngineElevenLabsLiveShort: string
+    voiceEngineFishLive: string
+    voiceEngineFishLiveNeedsKey: string
+    voiceEngineFishLiveShort: string
+    voiceAccessFishKey: string
+    voiceAccessFishSaved: string
+    voiceAccessFishCall: string
+    voiceFishPricing: string
+    voiceFishCheck: string
+    voiceFishCheckSave: string
+    voiceFishChecking: string
+    voiceFishReady: string
+    voiceFishChange: string
+    voiceFishHelp: string
+    voiceFishClassic: string
+    voiceFishInvalid: string
+    voiceFishUnavailable: string
+    voiceFishWriteFailed: string
+    voiceFishMissing: (access: 'calls' | 'tokens' | 'both') => string
     voiceEngineGrokLiveShort: string
     voiceEngineSignIn: (account: string) => string
     voiceDictation: string

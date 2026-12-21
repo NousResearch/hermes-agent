@@ -3,9 +3,9 @@ import { atom } from 'nanostores'
 
 import type { OwnerScope, ProfileScope } from '@/api/client'
 import {
+  AUTO_LIVE_ENGINE_MODES,
   fetchVoiceLiveStatus,
   isLiveEngineMode,
-  LIVE_ENGINE_MODES,
   LIVE_ENGINE_SIGN_IN,
   type LiveAuthMode,
   type LiveEngineMode,
@@ -29,7 +29,7 @@ import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding
  */
 export const $voiceLiveStatus = atom<null | VoiceLiveStatus>(null)
 
-// Bumped by every mode write: a fetch issued before the write reads the old
+// Bumped by every mode or credential write: a fetch issued before the write reads the old
 // mode, so it must neither be joined nor allowed to publish afterwards.
 let writeEpoch = 0
 
@@ -72,6 +72,13 @@ export async function refreshVoiceLiveStatus(): Promise<null | VoiceLiveStatus> 
   return flight.promise
 }
 
+/** Refresh the composer's own status after a credential change, bypassing pre-save reads. */
+export function liveCredentialsChanged(): void {
+  writeEpoch += 1
+  clearLiveGrants()
+  void refreshVoiceLiveStatus().catch(() => undefined)
+}
+
 /**
  * Start an engine's subscription sign-in for `scope` (the agent whose settings are open; the
  * talked-to profile otherwise). Once the flow closes, drop prewarmed grants (one minted on the
@@ -107,7 +114,7 @@ export function autoFallbackMode(
   status: null | VoiceLiveStatus,
   refused: readonly LiveEngineMode[]
 ): Exclude<VoiceChatMode, 'auto'> {
-  return LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
+  return AUTO_LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
 }
 
 /** The live engine a conversation starts on now, or null for Voice Chat: the engine the backend

@@ -4,13 +4,14 @@ import { hermesApi } from '@/hermes'
 import type { LiveEngineMode, LiveHistoryMessage } from './voice-live'
 
 /**
- * Session grants for the WebSocket live engines (Grok Voice, Gemini Live, ElevenLabs):
+ * Session grants for the WebSocket live engines:
  * the short-lived token + server-built setup that `POST
  * /api/audio/voice-live/session` mints. Minting is the one network round trip
  * a call start waits on besides the vendor handshake, and it bills nothing, so
  * the composer prewarms it when the voice button shows or is hovered and the
- * call takes the ready grant. A grant is single-use and is dropped once it is
- * older than the vendor lets a fresh token open a session.
+ * call takes the ready grant for engines with a TTL below. Fish mints only
+ * at call time. A grant is single-use and is dropped once it is older than
+ * the vendor lets a fresh token open a session.
  *
  * GPT-Live has nothing to prewarm: its session is created from the call's own
  * WebRTC offer, and creating it starts billing.

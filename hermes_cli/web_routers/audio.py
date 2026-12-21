@@ -192,6 +192,22 @@ async def get_voice_live_status(profile: Optional[str] = None):
     return {"ok": True, **result}
 
 
+@router.post("/api/audio/voice-live/fish/check")
+async def check_fish_voice_access(request: Request, profile: Optional[str] = None):
+    """Explicit read-only check. Do not let validation errors echo an incoming secret."""
+    from speech.voice.fish_live import check_fish_access
+
+    invalid = HTTPException(status_code=400, detail="Invalid Fish Audio access check")
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        raise invalid from None
+    if not isinstance(body, dict) or body.keys() - {"key"} or not isinstance(body.get("key", ""), str):
+        raise invalid
+    result = await _run_config_scoped(profile, lambda: check_fish_access(key=body.get("key")))
+    return {"ok": True, **result}
+
+
 @router.post("/api/audio/voice-live/session")
 async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: Optional[str] = None):
     """Open a session on one live voice engine with the profile's credentials.
@@ -201,8 +217,9 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     persona and hand-off tools locked into it server-side. Grok Voice mints a short-lived client
     secret and returns the server-built ``session_update`` (persona + tools), which the renderer
     sends verbatim on connect; the secret itself does not lock it. ElevenLabs Realtime mints its
-    secret with the whole session (persona + tools) and returns the same ``session_update``. Every
-    answer carries ``greeting`` (``voice.greeting``).
+    secret with the whole session (persona + tools) and returns the same ``session_update``. Fish
+    Realtime mints a single-use token scoped to realtime with a session time limit. Its persona and
+    tools travel in ``session_update``. Every answer carries ``greeting`` (``voice.greeting``).
     """
     from speech.voice.live_auth import KeyRejected
     from speech.voice.live_engines import LiveSessionRequest, create_live_session

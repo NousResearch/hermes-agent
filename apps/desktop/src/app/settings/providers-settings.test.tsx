@@ -748,6 +748,25 @@ describe('ProvidersSettings', () => {
     await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
   })
 
+  it('opens the Gemini key field even when the requested alias is hidden', async () => {
+    $shellChoice.set(true)
+    Element.prototype.scrollIntoView = vi.fn()
+    getEnvVars.mockResolvedValue({
+      GOOGLE_API_KEY: keyVar({ provider: 'gemini', provider_label: 'Gemini', provider_primary: true }),
+      GEMINI_API_KEY: keyVar({ provider: 'gemini', provider_label: 'Gemini' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&pview=keys&key=GEMINI_API_KEY']}>
+        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
+      </MemoryRouter>
+    )
+
+    await waitFor(() => expect(window.document.activeElement?.id).toBe('provider-key-Gemini'))
+    expect(window.document.activeElement?.querySelectorAll('input')).toHaveLength(1)
+  })
+
   it('offers a Local / custom endpoint entry in the API-keys tab that opens the custom-endpoint flow', async () => {
     // Regression: the composer pill and the providers "have an API key"
     // affordance both dead-end on the env-var-driven key catalog, which never

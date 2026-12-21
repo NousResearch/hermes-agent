@@ -742,6 +742,11 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/env',
   'PUT /api/env',
   'POST /api/env/reveal',
+  // Keep live calls on the same profile as the credentials saved and checked in Voice settings.
+  'GET /api/audio/voice-live/status',
+  'POST /api/audio/voice-live/fish/check',
+  'POST /api/audio/voice-live/session',
+  'POST /api/audio/voice-live/release',
   'GET /api/model/auxiliary',
   'GET /api/model/info',
   'GET /api/model/moa',

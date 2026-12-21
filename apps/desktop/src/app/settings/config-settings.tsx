@@ -107,7 +107,8 @@ const VOICE_MODE_LABELS = {
   'gpt-live': 'GPT-Live',
   'grok-live': 'Grok Voice',
   'gemini-live': 'Gemini Live',
-  'elevenlabs-live': 'ElevenLabs Realtime'
+  'elevenlabs-live': 'ElevenLabs Realtime',
+  'fish-live': 'Fish Audio Realtime'
 }
 
 export function ConfigSettings({
@@ -911,7 +912,12 @@ function ConfigSettingsInner({
 
   // An agent page names its primary rows the way its design draws them.
   const agentRowCopy = (key: string) =>
-    compactAgent ? { descriptionOverride: agentRows[key]?.[1], labelOverride: agentRows[key]?.[0] } : {}
+    compactAgent
+      ? {
+          descriptionOverride: key === 'voice.voice_chat_mode' ? agentCopy.voiceModeDescription : agentRows[key]?.[1],
+          labelOverride: agentRows[key]?.[0]
+        }
+      : {}
 
   const renderField = ([key, field]: [string, ConfigFieldSchema]) => (
     <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`} key={key}>
@@ -944,24 +950,19 @@ function ConfigSettingsInner({
         />
       ) : (
         <HostGatedConfigField
+          {...agentRowCopy(key)}
           descriptionExtra={
             key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key)) ? (
               <MemoryConnect profile={scopeProfile} provider={String(getNested(config, key))} />
+            ) : key === 'voice.voice_chat_mode' && field.options?.includes('fish-live') ? (
+              <span>{t.composer.voiceFishPricing}</span>
             ) : undefined
-          }
-          descriptionOverride={
-            compactAgent && key === 'voice.voice_chat_mode'
-              ? agentCopy.voiceModeDescription
-              : compactAgent
-                ? agentRows[key]?.[1]
-                : undefined
           }
           enumOptions={
             key === 'tts.elevenlabs.voice_id'
               ? enumOptionsFor(key, getNested(config, key), config, elevenLabsVoiceOptions ?? undefined)
               : enumOptionsFor(key, getNested(config, key), config, undefined, field.options)
           }
-          labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
           onChange={value => updateConfig(setConfigField(config, key, value))}
           optionLabels={
             key === 'tts.elevenlabs.voice_id'

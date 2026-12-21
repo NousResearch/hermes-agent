@@ -53,7 +53,7 @@ export const zhHantChat = {
     voiceEngineGeminiLive: 'Gemini Live（全雙工，委託給 Hermes）',
     voiceEngineLiveNeedsKey: 'GPT-Live：登入 Nous 或 ChatGPT，或新增 OpenAI API 金鑰',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live：新增 Gemini API 金鑰',
-    voiceEngineNotInNous: 'GPT-Live 可使用你的 Nous 帳戶（付費權限）、ChatGPT 登入或 OpenAI 金鑰；其他即時語音使用你自己的 xAI、Google 或 ElevenLabs 帳戶。語音轉文字 + Hermes 語音可用 Nous。',
+    voiceEngineNotInNous: 'GPT-Live 可使用你的 Nous 帳戶（付費權限）、ChatGPT 登入或 OpenAI 金鑰；其他即時語音使用你自己的 xAI、Google、ElevenLabs 或 Fish Audio 帳戶。語音轉文字 + Hermes 語音可用 Nous。',
     voiceAccessDescription: '即時語音使用你的訂閱登入、你自己的 API 金鑰或（GPT-Live）你的 Nous 帳戶。自動模式下先用你自己的訂閱，再用 API 金鑰，最後用 Nous 額度，前一項無法接通時才用下一項。',
     voiceAccessUse: engine => `${engine} 使用`,
     voiceAccessAuto: '先訂閱，再 API 金鑰',
@@ -93,6 +93,29 @@ export const zhHantChat = {
     voiceEngineElevenLabsLive: 'ElevenLabs Realtime（全雙工，委託給 Hermes）',
     voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime：新增 ElevenLabs API 金鑰',
     voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineFishLive: 'Fish Audio Realtime（$1.20/小時，最長 30 分鐘，最高 $0.60）',
+    voiceEngineFishLiveNeedsKey: '連接 Fish Audio',
+    voiceEngineFishLiveShort: 'Fish Audio Realtime',
+    voiceAccessFishKey: 'Fish Audio Realtime API 金鑰',
+    voiceAccessFishSaved: '尚未檢查',
+    voiceAccessFishCall: 'Fish 會接收麥克風音訊和最近的聊天訊息。',
+    voiceFishPricing: 'Fish Audio Realtime 收費為 $1.20/小時，靜音時也計費。每次通話最長 30 分鐘，費用最高為 $0.60。',
+    voiceFishCheck: '檢查存取權限',
+    voiceFishCheckSave: '檢查並儲存',
+    voiceFishChecking: '正在檢查…',
+    voiceFishReady: '可以通話',
+    voiceFishChange: '更換金鑰',
+    voiceFishHelp: '貼上你的 Fish Audio API 金鑰。Hermes 會在儲存前驗證金鑰。',
+    voiceFishClassic: '此 API 金鑰無法發起通話。請在 Fish Audio 中建立新金鑰，並允許 Realtime 通話和建立臨時權杖。',
+    voiceFishInvalid: 'Fish Audio 拒絕了此金鑰。請確認金鑰已啟用，然後再試一次。',
+    voiceFishUnavailable: '無法檢查存取權限。請在能連線至 Fish Audio 後再試一次。',
+    voiceFishWriteFailed: '無法更新金鑰。請檢查此代理程式的金鑰設定。',
+    voiceFishMissing: access =>
+      access === 'calls'
+        ? '請在 Fish Audio 中允許 Realtime 通話。'
+        : access === 'tokens'
+          ? '請在 Fish Audio 中允許建立臨時權杖。'
+          : '請在 Fish Audio 中允許 Realtime 通話和建立臨時權杖。',
     voiceEngineGrokLiveShort: 'Grok Voice',
     voiceEngineSignIn: account => `使用 ${account} 登入`,
     voiceDictation: '語音聽寫',

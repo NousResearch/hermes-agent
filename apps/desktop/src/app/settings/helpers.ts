@@ -471,6 +471,11 @@ export function enumOptionsFor(
 ): string[] | undefined {
   let opts = dynamicOptions ?? (key === 'display.personality' ? personalityOptions(config) : ENUM_OPTIONS[key])
 
+  // Desktop and the gateway update independently. Only offer live engines both can start.
+  if (key === 'voice.voice_chat_mode' && opts && schemaOptions?.length) {
+    opts = opts.filter(mode => schemaOptions.includes(mode))
+  }
+
   // Merge command providers and plugin-registered providers from the backend
   // schema, keeping built-ins first (#136485).
   if (!dynamicOptions && opts && (key === 'tts.provider' || key === 'stt.provider')) {

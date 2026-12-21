@@ -8,7 +8,7 @@ import type { RealtimeSocketEngine } from './realtime-socket-vendors'
 import type { VoiceLiveHandlers } from './voice-live'
 import { clearLiveGrants } from './voice-live-grant'
 
-// What the realtime-socket adapter (Grok Voice, ElevenLabs) puts on the wire: the
+// What the realtime-socket adapter (Grok Voice, ElevenLabs, Fish) puts on the wire: the
 // server-built session.update verbatim (that is where the delegation policy and
 // tools travel), the greeting, completed tool calls turned into Hermes
 // delegations, and Hermes' reply spoken one sentence per response.
@@ -81,6 +81,9 @@ async function connect(h = handlers(), engine: RealtimeSocketEngine = 'grok-live
   await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
   const socket = FakeSocket.instances[0]
   socket.open()
+  if (engine === 'fish-live') {
+    socket.receive({ type: 'session.updated' })
+  }
   await started
 
   return { h, session, socket }
@@ -271,6 +274,30 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'hermesDesktop')
   Reflect.deleteProperty(window.navigator, 'mediaDevices')
 })
+
+it.each(['grok-live', 'elevenlabs-live', 'fish-live'] as const)(
+  '%s keeps the caller’s words across a noise-only turn, reserving the tool fallback for Fish',
+  async engine => {
+    installApi('')
+    const { session, socket } = await connect(handlers(), engine)
+    try {
+      const turn = (item_id: string, transcript: string) => {
+        socket.receive({ item_id, type: 'input_audio_buffer.speech_started' })
+        socket.receive({ item_id, type: 'input_audio_buffer.speech_stopped' })
+        expect(session.userWordsSettled()).toBe(false)
+        socket.receive({ item_id, transcript, type: 'conversation.item.input_audio_transcription.completed' })
+      }
+
+      turn('words', 'Find my train.')
+      expect(session.userWordsSettled()).toBe(true)
+      turn('noise', '')
+      expect(session.userWordsSettled()).toBe(engine !== 'fish-live')
+      expect(session.contextWindow()).toEqual([expect.objectContaining({ speaker: 'user', text: 'Find my train. ' })])
+    } finally {
+      session.close()
+    }
+  }
+)
 
 describe('RealtimeSocketLiveSession (Grok Voice)', () => {
   it('ignores inherited and non-string event names before handling a valid event', async () => {
@@ -967,6 +994,190 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     await vi.waitFor(() => expect(settled).toBe(true), { timeout: 1_000 })
     await started
     expect(session.connected).toBe(false)
+  })
+})
+
+describe('RealtimeSocketLiveSession (Fish Audio Realtime)', () => {
+  function expectReadout(socket: FakeSocket, text: string) {
+    expect(socket.sent.at(-2)).toMatchObject({
+      item: { content: [{ text: expect.stringContaining(JSON.stringify(text)) }], role: 'system' },
+      type: 'conversation.item.create'
+    })
+    expect(socket.sent.at(-1)).toMatchObject({ response: { tool_choice: 'none' }, type: 'response.create' })
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    installApi('')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('buffers the first words until Fish accepts the Hermes persona and tools', async () => {
+    const rig = micRig()
+    vi.stubGlobal('AudioContext', rig.FakeAudioContext)
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: rig.getUserMedia }
+    })
+    const session = new RealtimeSocketLiveSession('fish-live', handlers())
+    const started = session.start([])
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    socket.receive({ type: 'session.created' })
+    rig.hear(0.3, 0.3)
+    expect(socket.sent).toEqual([SESSION_UPDATE])
+    socket.receive({ type: 'session.updated' })
+    await started
+    expect(sentPeaks(socket)[0]).toBeGreaterThan(0)
+    session.close()
+  })
+
+  it('closes the default session when Fish rejects the update', async () => {
+    const session = new RealtimeSocketLiveSession('fish-live', handlers())
+    const started = session.start([])
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
+    const socket = FakeSocket.instances[0]
+    socket.open()
+    socket.receive({ error: { message: 'Unknown voice' }, type: 'error' })
+    await expect(started).rejects.toThrow('Unknown voice')
+    expect(socket.readyState).toBe(3)
+    expect(session.connected).toBe(false)
+  })
+
+  it.each([
+    [4002, 'spend_limit'],
+    [1012, 'connection_lost']
+  ] as const)('keeps the explicit close reason for %i even at the call cap', async (code, reason) => {
+    const { socket, h } = await connect(handlers(), 'fish-live')
+    vi.advanceTimersByTime(1_800_000)
+    socket.onclose?.({ code })
+    expect(h.onClosed).toHaveBeenCalledWith(reason, expect.any(Number))
+  })
+
+  it('holds a result through the tool continuation and a minute of speech, then sends it once', async () => {
+    const { session, socket } = await connect(handlers(), 'fish-live')
+    const creates = () => socket.sent.filter(event => event.type === 'response.create')
+    socket.receive({ response: { id: 'resp_task' }, type: 'response.created' })
+    // The completed call arrived on output_item.done, with no copy on response.done.
+    finishCall(socket, { args: { request: 'Find my train.' }, callId: 'task', name: 'ask_hermes' })
+    session.speak('task', 'It leaves at noon.')
+    vi.advanceTimersByTime(3_000) // Longer than the acknowledgement timeout for a client-created turn.
+    expect(creates()).toHaveLength(0)
+    socket.receive({ response: { id: 'auto' }, type: 'response.created' })
+    socket.receive({ delta: 'Checking.', type: 'response.output_audio_transcript.delta' })
+    vi.advanceTimersByTime(60_000)
+    session.speak('task', 'Platform six.')
+    expect(creates()).toHaveLength(0)
+    socket.receive({ response: { id: 'auto', status: 'completed' }, type: 'response.done' })
+    expect(creates()).toHaveLength(1)
+    expectReadout(socket, 'It leaves at noon.')
+    socket.receive({ response: { id: 'first' }, type: 'response.created' })
+    socket.receive({ response: { id: 'first', status: 'completed' }, type: 'response.done' })
+    expect(creates()).toHaveLength(2)
+    expectReadout(socket, 'Platform six.')
+    session.close()
+  })
+
+  it('reads a queued result once if Fish never starts its tool continuation', async () => {
+    const { session, socket } = await connect(handlers(), 'fish-live')
+    const creates = () => socket.sent.filter(event => event.type === 'response.create')
+    socket.receive({ response: { id: 'resp_task' }, type: 'response.created' })
+    finishCall(socket, { args: { request: 'Find my train.' }, callId: 'task', name: 'ask_hermes' })
+    vi.advanceTimersByTime(3_000)
+    session.speak('task', 'It leaves at noon.')
+    vi.advanceTimersByTime(5_999)
+    expect(creates()).toHaveLength(0)
+    vi.advanceTimersByTime(1)
+    expect(creates()).toHaveLength(1)
+    expectReadout(socket, 'It leaves at noon.')
+    vi.advanceTimersByTime(10_000)
+    expect(creates()).toHaveLength(1)
+    session.close()
+  })
+
+  it('drops queued speech and releases a pending Fish continuation when the caller interrupts', async () => {
+    const { session, socket } = await connect(handlers(), 'fish-live')
+    socket.receive({ response: { id: 'resp_task' }, type: 'response.created' })
+    finishCall(socket, { args: { request: 'Find my train.' }, callId: 'task', name: 'ask_hermes' })
+    session.speak('task', 'Old answer.')
+    socket.receive({ item_id: 'interrupt', type: 'input_audio_buffer.speech_started' })
+    socket.receive({ item_id: 'interrupt', type: 'input_audio_buffer.speech_stopped' })
+    vi.advanceTimersByTime(3_000)
+    session.speak('new', 'New answer.')
+    const creates = socket.sent.filter(event => event.type === 'response.create')
+    expect(creates).toHaveLength(1)
+    expectReadout(socket, 'New answer.')
+    expect(JSON.stringify(socket.sent)).not.toContain('Old answer.')
+    session.close()
+  })
+
+  it('cancels the original delegation immediately even while the caller transcript is pending', async () => {
+    const { session, socket, h } = await connect(handlers(), 'fish-live')
+    const clock = playbackClock()
+    clock.install()
+    socket.receive({ response: { id: 'resp_task' }, type: 'response.created' })
+    finishCall(socket, { args: { request: 'Find my train.' }, callId: 'task', name: 'ask_hermes' })
+    socket.receive({ response: { id: 'ack' }, type: 'response.created' })
+    socket.receive({ delta: ONE_SECOND, item_id: 'ack_audio', type: 'response.output_audio.delta' })
+    clock.now = 0.52
+    socket.receive({ item_id: 'u2', type: 'input_audio_buffer.speech_started' })
+    expect(socket.sent.at(-1)).toMatchObject({
+      audio_end_ms: 500,
+      item_id: 'ack_audio',
+      type: 'conversation.item.truncate'
+    })
+    socket.receive({ response: { id: 'ack', status: 'cancelled' }, type: 'response.done' })
+    socket.receive({ item_id: 'u2', type: 'input_audio_buffer.speech_stopped' })
+    socket.receive({ response: { id: 'resp_cancel' }, type: 'response.created' })
+    finishCall(socket, { args: {}, callId: 'cancel', name: 'cancel_hermes' })
+    expect(h.onDelegation).toHaveBeenLastCalledWith('task', [], { action: 'cancel' })
+    expect(session.activeDelegationId).toBeNull()
+    expect(socket.sent.at(-1)).toMatchObject({ item: { call_id: 'cancel', output: '{"status":"cancelled"}' } })
+    socket.receive({
+      item_id: 'u2',
+      transcript: 'Cancel that.',
+      type: 'conversation.item.input_audio_transcription.completed'
+    })
+    vi.advanceTimersByTime(500)
+    expect(h.onDelegation).toHaveBeenCalledTimes(2)
+    session.close()
+  })
+
+  it('falls back to tool arguments after a timeout or failure without giving late words to the next turn', async () => {
+    const { session, socket, h } = await connect(handlers(), 'fish-live')
+    const ask = (id: string) => {
+      socket.receive({ item_id: id, type: 'input_audio_buffer.speech_started' })
+      socket.receive({ item_id: id, type: 'input_audio_buffer.speech_stopped' })
+      socket.receive({ response: { id: `resp_${id}` }, type: 'response.created' })
+      finishCall(socket, { args: { request: `Request ${id}` }, callId: id, name: 'ask_hermes' })
+    }
+
+    ask('one')
+    expect(h.onDelegation).not.toHaveBeenCalled()
+    expect(socket.sent.at(-1)).toMatchObject({ item: { call_id: 'one', type: 'function_call_output' } })
+    vi.advanceTimersByTime(500)
+    expect(h.onDelegation).toHaveBeenCalledWith('one', [], { action: 'ask', request: 'Request one' })
+    ask('two')
+    socket.receive({
+      item_id: 'one',
+      transcript: 'First request',
+      type: 'conversation.item.input_audio_transcription.completed'
+    })
+    expect(h.onDelegation).toHaveBeenCalledTimes(1)
+    socket.receive({ item_id: 'two', type: 'conversation.item.input_audio_transcription.failed' })
+    expect(h.onDelegation).toHaveBeenCalledWith('two', [], { action: 'ask', request: 'Request two' })
+    ask('three')
+    socket.receive({ item_id: 'three', transcript: '', type: 'conversation.item.input_audio_transcription.completed' })
+    expect(h.onDelegation).toHaveBeenCalledWith('three', [], { action: 'ask', request: 'Request three' })
+    expect(session.userWordsSettled()).toBe(false)
+    ask('four')
+    session.close()
+    vi.advanceTimersByTime(500)
+    expect(h.onDelegation).toHaveBeenCalledTimes(3)
   })
 })
 

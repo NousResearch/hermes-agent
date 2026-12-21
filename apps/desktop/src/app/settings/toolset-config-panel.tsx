@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
-import { SETTINGS_ROUTE } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -17,6 +16,7 @@ import {
   setEnvVar
 } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { apiKeysTarget } from '@/lib/api-keys-target'
 import { Check, Loader2, Save, Terminal } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { upsertDesktopActionTask } from '@/store/activity'
@@ -34,7 +34,7 @@ import type {
 import { EnvVarActionsMenu, EnvVarActionsTrigger, EnvVarContextMenu } from './env-var-actions-menu'
 import { prettyName } from './helpers'
 import { Pill } from './primitives'
-import { type SettingsOwner, useSettingsOwner } from './profile-scope'
+import { useSettingsOwner } from './profile-scope'
 import { ToolsetPostSetupAction, useToolsetOAuth } from './toolset-oauth'
 import { VoiceProviderFields } from './voice-provider-fields'
 
@@ -68,23 +68,6 @@ function useOptionalNavigate(): null | ReturnType<typeof useNavigate> {
   } catch {
     return null
   }
-}
-
-/** Settings → API Keys for the key's owner. A pinned agent page carries its agent and machine, so the
- *  link lands on that agent's keys instead of the window's active agent's. */
-function apiKeysTarget(key: string, owner: SettingsOwner | undefined): string {
-  const query = new URLSearchParams({ tab: 'keys', key })
-
-  if (owner) {
-    query.set('agentProfile', owner.profile)
-    query.set('panel', 'settings')
-
-    if (owner.connectionId) {
-      query.set('connection', owner.connectionId)
-    }
-  }
-
-  return `${SETTINGS_ROUTE}?${query}`
 }
 
 function providerConfigured(provider: ToolProvider, envState: Record<string, boolean>): boolean {

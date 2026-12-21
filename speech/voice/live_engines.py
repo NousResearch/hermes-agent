@@ -3,7 +3,7 @@
 ``voice.voice_chat_mode`` picks how the Desktop voice conversation is wired:
 
 * ``chained`` — STT → Hermes turn → TTS;
-* ``gpt-live`` / ``grok-live`` / ``gemini-live`` / ``elevenlabs-live`` — one full-duplex vendor
+* ``gpt-live`` / ``grok-live`` / ``gemini-live`` / ``elevenlabs-live`` / ``fish-live`` — one full-duplex vendor
   voice model (the "mouth") holds the conversation and delegates real work to Hermes (the "brain");
 * ``auto`` (the default for new configs) — the first engine in ``AUTO_ORDER`` whose credential
   resolves for the talked-to profile, else ``chained``.
@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from speech.voice import elevenlabs_live, gemini_live, grok_live, live
+from speech.voice import elevenlabs_live, fish_live, gemini_live, grok_live, live
 from speech.voice.live_policy import greeting_text, voice_section
 
 CHAINED_MODE = "chained"
@@ -68,6 +68,10 @@ def _elevenlabs_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> 
     return elevenlabs_live.create_elevenlabs_session(voice, req.history)
 
 
+def _fish_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> dict[str, Any]:
+    return fish_live.create_fish_session(voice, req.history)
+
+
 LIVE_ENGINES: dict[str, LiveEngine] = {
     engine.mode: engine
     for engine in (
@@ -79,10 +83,11 @@ LIVE_ENGINES: dict[str, LiveEngine] = {
                    gemini_live.resolve_gemini_live_status, _gemini_live_session),
         LiveEngine("elevenlabs-live", frozenset({"elevenlabs", "elevenlabslive", "eleven-live", "11labs"}),
                    elevenlabs_live.elevenlabs_live_status, _elevenlabs_live_session),
+        LiveEngine("fish-live", frozenset({"fish", "fishlive", "fish-realtime"}),
+                   fish_live.fish_live_status, _fish_live_session),
     )
 }
-# Auto picks the first engine the profile can start. ElevenLabs is opt-in only: its key is the
-# one many profiles already hold for TTS/STT, and auto must not start billing call minutes on it.
+# ElevenLabs and Fish require explicit selection before billing live calls.
 # GPT-Live goes first and is ready on a Nous account with paid access alone (``live_auth``: Nous
 # credits last under ``voice.gpt_live.auth: auto``), so signing in to Nous makes calls live.
 AUTO_ORDER = ("gpt-live", "grok-live", "gemini-live")

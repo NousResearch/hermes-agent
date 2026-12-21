@@ -566,6 +566,9 @@ export const arSettings = {
       'voice.elevenlabsLive.model': 'نموذج ElevenLabs Realtime',
       'voice.elevenlabsLive.voice': 'صوت ElevenLabs Realtime',
       'voice.elevenlabsLive.instructions': 'شخصية ElevenLabs Realtime',
+      'voice.fishLive.voice': 'معرّف صوت Fish Audio Realtime',
+      'voice.fishLive.language': 'لغة Fish Audio Realtime',
+      'voice.fishLive.instructions': 'شخصية Fish Audio Realtime',
       'voice.geminiLive.model': 'نموذج Gemini Live',
       'voice.geminiLive.voice': 'صوت Gemini Live',
       'voice.geminiLive.instructions': 'شخصية Gemini Live',
@@ -636,7 +639,7 @@ export const arSettings = {
         'جمل إضافية لشخصية الصوت المباشر (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
       'voice.gptLive.voice': 'الصوت المستخدم في وضع GPT-Live. تُقبل معرّفات الأصوات المخصصة.',
       'voice.voiceChatMode':
-        'يختار «تلقائي» أول صوت مباشر أدناه يمكنه البدء (GPT-Live ثم Grok Voice ثم Gemini Live)، وإلا فالوضع المتسلسل. يحوّل الوضع المتسلسل كلامك إلى نص لـ Hermes ثم يقرأ الرد بصوت عالٍ عبر المزوّدين أدناه. تتحدث GPT-Live وGrok Voice وGemini Live عبر نموذج صوت مباشر واحد يسلّم المهام الفعلية إلى Hermes. يعمل GPT-Live بتسجيل دخول ChatGPT أو بمفتاح OpenAI API (0.05 دولار للدقيقة لطبقة الصوت)، وGrok Voice بتسجيل دخول SuperGrok / X Premium+ أو بمفتاح xAI API، وGemini Live بمفتاح Gemini API؛ وتحدد الحسابات أدناه ما يستخدمه كل منها. لا يُستخدم ElevenLabs Realtime إلا إذا اخترته: يعمل بمفتاح ElevenLabs API ورصيد خطتك (0.08 دولار للدقيقة إضافةً إلى رموز النموذج).',
+        'يختار «تلقائي» أول صوت مباشر أدناه يمكنه البدء (GPT-Live ثم Grok Voice ثم Gemini Live)، وإلا فالوضع المتسلسل. يحوّل الوضع المتسلسل كلامك إلى نص لـ Hermes ثم يقرأ الرد بصوت عالٍ عبر المزوّدين أدناه. تتحدث GPT-Live وGrok Voice وGemini Live عبر نموذج صوت مباشر واحد يسلّم المهام الفعلية إلى Hermes. يعمل GPT-Live بتسجيل دخول ChatGPT أو بمفتاح OpenAI API (0.05 دولار للدقيقة لطبقة الصوت)، وGrok Voice بتسجيل دخول SuperGrok / X Premium+ أو بمفتاح xAI API، وGemini Live بمفتاح Gemini API؛ وتحدد الحسابات أدناه ما يستخدمه كل منها. لا يُستخدم ElevenLabs Realtime إلا إذا اخترته: يعمل بمفتاح ElevenLabs API ورصيد خطتك (0.08 دولار للدقيقة إضافةً إلى رموز النموذج). لا يُستخدم Fish Audio Realtime إلا عند اختياره.',
       model: 'يستخدم في المحادثات الجديدة ما لم تختر نموذجاً مختلفاً من محرر الرسائل.',
       modelContextLength: 'اتركه 0 لاستخدام نافذة السياق المكتشفة للنموذج المحدد.',
       fallbackProviders: 'إدخالات احتياطية بصيغة provider:model لتجربتها إذا فشل النموذج الافتراضي.',
@@ -675,6 +678,9 @@ export const arSettings = {
       'voice.elevenlabsLive.model': 'نموذج ElevenLabs Realtime: ‏Mini الأسرع والأرخص، وMax يفكّر قبل أن يجيب.',
       'voice.elevenlabsLive.voice': 'الصوت لوضع ElevenLabs Realtime (اسم صوت من ElevenLabs Realtime).',
       'voice.elevenlabsLive.instructions': 'جمل إضافية لشخصية صوت ElevenLabs (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
+      'voice.fishLive.voice': 'اترك الحقل فارغًا لاستخدام الصوت الافتراضي Reese. لاختيار صوت آخر، أدخل معرّف الصوت المكوّن من 32 خانة سداسية عشرية بأحرف صغيرة.',
+      'voice.fishLive.language': 'استخدم auto أو وسم لغة BCP 47 مثل ar-SA. اقتصر تقييم Realtime1-Mini على الإنجليزية.',
+      'voice.fishLive.instructions': 'صِف النبرة وسرعة الكلام المطلوبتين في مكالمات Fish Audio Realtime.',
       'voice.geminiLive.model': 'نموذج الصوت الأصلي لـ Gemini Live المستخدم في المحادثة الصوتية المباشرة.',
       'voice.geminiLive.voice': 'الصوت المستخدم لوضع Gemini Live.',
       'voice.geminiLive.instructions':

@@ -1,6 +1,7 @@
 import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { resolveOwnerNow } from '@/api/client'
 import { useI18n } from '@/i18n'
 import { sanitizeTextForSpeech } from '@/lib/speech-text'
 import {
@@ -92,18 +93,21 @@ interface VoiceLiveConversationOptions {
 }
 
 /** Our own machine reasons a live call can end with, each with i18n copy. */
-const LIVE_ENDED_COPY: Record<string, 'liveEndedClosed' | 'liveEndedConnectionLost' | 'liveEndedSessionLimit'> = {
+type LiveEndKey = 'liveEndedClosed' | 'liveEndedConnectionLost' | 'liveEndedSessionLimit' | 'liveEndedSpendLimit'
+
+const LIVE_ENDED_COPY: Record<string, LiveEndKey> = {
   '': 'liveEndedClosed',
   closed: 'liveEndedClosed',
   connection_lost: 'liveEndedConnectionLost',
-  session_limit: 'liveEndedSessionLimit'
+  session_limit: 'liveEndedSessionLimit',
+  spend_limit: 'liveEndedSpendLimit'
 }
 
 /** Ends the service caused, after which "Call again" starts a fresh call. */
 export const RECONNECTABLE_LIVE_ENDS = new Set(['closed', 'connection_lost', 'session_limit'])
 
 /**
- * Body of the session-end toast. `connection_lost`, `closed` and `session_limit`
+ * Body of the session-end toast. Connection, session length and spend limits
  * are our own machine reasons (`lib/voice-live.ts`, `lib/realtime-socket-live.ts`)
  * and get i18n copy; so does a blank reason, which has no wording of its own. Any
  * other reason is server-sent and unbounded, so it passes through verbatim
@@ -112,7 +116,7 @@ export const RECONNECTABLE_LIVE_ENDS = new Set(['closed', 'connection_lost', 'se
 export function liveEndedMessage(
   reason: string,
   usageSeconds: null | number,
-  copy: { liveEndedClosed: string; liveEndedConnectionLost: string; liveEndedSessionLimit: string }
+  copy: Record<LiveEndKey, string>
 ): string {
   const raw = reason?.trim() ?? ''
   const key = LIVE_ENDED_COPY[raw]
@@ -122,8 +126,7 @@ export function liveEndedMessage(
 }
 
 /**
- * Live voice conversation engine (GPT-Live, Grok Voice or Gemini Live, from
- * `LIVE_ENGINES`) — same public shape as `useVoiceConversation` so the
+ * Live voice conversation engine from `LIVE_ENGINES`. Same public shape as `useVoiceConversation` so the
  * composer can mount either from `voice.voice_chat_mode`. Hanging up closes
  * the vendor session only: a delegated Hermes turn still running finishes in
  * the chat.
@@ -536,6 +539,32 @@ export function useVoiceLiveConversation({
         : { heard, owned }
     }
 
+    /** A tool's restatement can stand in for a request. Only the caller's own words can
+     *  answer a pending card, so leave the card and the blocked task intact without them. */
+    const delegationForTurn = (context: LiveTranscriptFragment[], options?: VoiceLiveDelegationOptions) => {
+      const { heard, owned } = heardForDelegation(context)
+      const settled = session.userWordsSettled?.()
+
+      if (
+        settled !== undefined &&
+        (!settled || !heard.prompt) &&
+        options?.action !== 'cancel' &&
+        latest.current.voicePrompts?.pending()
+      ) {
+        return null
+      }
+
+      const { prompt, restatement } = delegationTurn(heard, options?.request, settled === true)
+
+      return {
+        heard,
+        heardPrompt: withoutTaskStatus(prompt, options?.action),
+        owned,
+        restatement,
+        utterance: options?.utterance ?? utteranceIdRef.current
+      }
+    }
+
     /** A callback from this call, dropped once the call is no longer the current one (hung up, or
      *  replaced by a newer call) before it touches shared state or schedules work. */
     const whileCurrent =
@@ -632,7 +661,7 @@ export function useVoiceLiveConversation({
             ...(reconnect && RECONNECTABLE_LIVE_ENDS.has(reason)
               ? { action: { label: voiceCopy.liveCallAgain, onClick: reconnect } }
               : {}),
-            kind: 'warning',
+            kind: sessionMode === 'fish-live' && reason === 'session_limit' ? 'info' : 'warning',
             message: liveEndedMessage(reason, usageSeconds, voiceCopy),
             title: voiceCopy.liveEnded
           })
@@ -644,16 +673,13 @@ export function useVoiceLiveConversation({
           return
         }
 
-        const utterance = options?.utterance ?? utteranceIdRef.current
-        const { heard, owned } = heardForDelegation(context)
+        const turn = delegationForTurn(context, options)
 
-        // The chat shows what the user said, never the voice's rewrite of it (that reaches the model).
-        const { prompt: said, restatement } = delegationTurn(
-          heard,
-          options?.request,
-          session.userWordsSettled?.() === true
-        )
-        const heardPrompt = withoutTaskStatus(said, options?.action)
+        if (!turn) {
+          return
+        }
+
+        const { heard, heardPrompt, owned, restatement, utterance } = turn
 
         const ignored =
           options?.action === 'aside'
@@ -791,6 +817,8 @@ export function useVoiceLiveConversation({
     }
 
     const sessionMode = modeRef.current
+    // The repair link belongs to this call, even if the user switches agents before clicking it.
+    const keyOwner = resolveOwnerNow(ownerRef.current)
     const session = LIVE_ENGINES[sessionMode].create(handlers, ownerRef.current)
 
     sessionRef.current = session
@@ -829,7 +857,9 @@ export function useVoiceLiveConversation({
       // Only a mic DOMException gets the recorder's copy: this catch also
       // takes non-mic start failures ('GPT-Live session already started',
       // 'Missing local SDP offer', API errors) — those keep their own message.
-      notifyError(error instanceof DOMException ? micError(error, voiceCopy) : error, voiceCopy.couldNotStartSession)
+      notifyError(error instanceof DOMException ? micError(error, voiceCopy) : error, voiceCopy.couldNotStartSession, {
+        keyOwner
+      })
       setStatus('idle')
       latest.current.onFatalError?.()
     }

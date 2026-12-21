@@ -352,7 +352,8 @@ export const zhOverrides = {
       liveEnded: '实时语音会话已结束',
       liveEndedConnectionLost: '实时语音会话连接已断开。',
       liveEndedClosed: '实时语音会话已被服务端关闭。',
-      liveEndedSessionLimit: '实时语音通话已达到服务的 10 分钟上限。',
+      liveEndedSessionLimit: '实时语音通话已达到时长上限。',
+      liveEndedSpendLimit: 'Fish Audio 密钥已达到消费上限，通话已结束。',
       liveCallAgain: '重新通话',
       liveError: '实时语音',
       liveDelegationFailed: '无法将请求交给 Hermes',
@@ -1083,6 +1084,11 @@ export const zhOverrides = {
           voice: 'ElevenLabs Realtime 语音',
           instructions: 'ElevenLabs Realtime 人设'
         },
+        fishLive: {
+          voice: 'Fish Audio Realtime 音色 ID',
+          language: 'Fish Audio Realtime 语言',
+          instructions: 'Fish Audio Realtime 角色'
+        },
         geminiLive: {
           model: 'Gemini Live 模型',
           voice: 'Gemini Live 音色',
@@ -1269,7 +1275,7 @@ export const zhOverrides = {
         conciseResponses: '回复会被朗读时，要求用几句简短、适合口语的话作答（不用表格或代码块）。关闭后口述按键入处理。',
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
-          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1.1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。 Auto 下 gpt-live 先使用登录，再使用密钥，最后使用 Nous 额度（有付费权限的 Nous 账户，按秒计费），其他方式无法接通时也会改用它。',
+          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1.1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。 Auto 下 gpt-live 先使用登录，再使用密钥，最后使用 Nous 额度（有付费权限的 Nous 账户，按秒计费），其他方式无法接通时也会改用它。只有手动选择时才会使用 Fish Audio Realtime。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
@@ -1284,6 +1290,11 @@ export const zhOverrides = {
           model: 'ElevenLabs Realtime 模型：Mini 最快最便宜，Max 会先推理再回答。',
           voice: 'ElevenLabs Realtime 模式的语音（ElevenLabs Realtime 语音名称）。',
           instructions: '为 ElevenLabs 语音人设追加的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
+        },
+        fishLive: {
+          voice: '留空即可使用默认音色 Reese。如需使用其他音色，请输入对应的音色 ID，由 32 位小写十六进制字符组成。',
+          language: '使用 auto 或 zh-CN 等 BCP 47 语言标签。Realtime1-Mini 目前仅在英语环境下做过评估。',
+          instructions: '描述 Fish Audio Realtime 通话中希望使用的语气和语速。'
         },
         geminiLive: {
           model: '用于全双工语音聊天的 Gemini Live 原生音频模型。',
@@ -3617,7 +3628,7 @@ export const zhOverrides = {
     voiceEngineLiveNeedsKey: 'GPT-Live：登录 Nous 或 ChatGPT，或添加 OpenAI API 密钥',
     voiceEngineGeminiLive: 'Gemini Live（全双工，委托给 Hermes）',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live：添加 Gemini API 密钥',
-    voiceEngineNotInNous: 'GPT-Live 可使用你的 Nous 账户（付费权限）、ChatGPT 登录或 OpenAI 密钥；其他实时语音使用你自己的 xAI、Google 或 ElevenLabs 账户。语音转文字 + Hermes 语音可用 Nous。',
+    voiceEngineNotInNous: 'GPT-Live 可使用你的 Nous 账户（付费权限）、ChatGPT 登录或 OpenAI 密钥；其他实时语音使用你自己的 xAI、Google、ElevenLabs 或 Fish Audio 账户。语音转文字 + Hermes 语音可用 Nous。',
     voiceAccessDescription: '实时语音使用你的订阅登录、你自己的 API 密钥或（GPT-Live）你的 Nous 账户。自动模式下先用你自己的订阅，再用 API 密钥，最后用 Nous 额度，前一项无法接通时才用下一项。',
     voiceAccessUse: engine => `${engine} 使用`,
     voiceAccessAuto: '先订阅，再 API 密钥',
@@ -3654,6 +3665,29 @@ export const zhOverrides = {
     voiceEngineElevenLabsLive: 'ElevenLabs Realtime（全双工，委托给 Hermes）',
     voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime：添加 ElevenLabs API 密钥',
     voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineFishLive: 'Fish Audio Realtime（$1.20/小时，最长 30 分钟，最高 $0.60）',
+    voiceEngineFishLiveNeedsKey: '连接 Fish Audio',
+    voiceEngineFishLiveShort: 'Fish Audio Realtime',
+    voiceAccessFishKey: 'Fish Audio Realtime API 密钥',
+    voiceAccessFishSaved: '尚未检查',
+    voiceAccessFishCall: 'Fish 会接收麦克风音频和最近的聊天消息。',
+    voiceFishPricing: 'Fish Audio Realtime 收费为 $1.20/小时，静音时也计费。每次通话最长 30 分钟，费用最高为 $0.60。',
+    voiceFishCheck: '检查访问权限',
+    voiceFishCheckSave: '检查并保存',
+    voiceFishChecking: '正在检查…',
+    voiceFishReady: '可以通话',
+    voiceFishChange: '更换密钥',
+    voiceFishHelp: '粘贴你的 Fish Audio API 密钥。Hermes 会在保存前验证密钥。',
+    voiceFishClassic: '此 API 密钥无法发起通话。请在 Fish Audio 中创建新密钥，并允许 Realtime 通话和创建临时令牌。',
+    voiceFishInvalid: 'Fish Audio 拒绝了此密钥。请确认密钥已启用，然后重试。',
+    voiceFishUnavailable: '无法检查访问权限。请在能连接到 Fish Audio 后重试。',
+    voiceFishWriteFailed: '无法更新密钥。请检查此智能体的密钥设置。',
+    voiceFishMissing: access =>
+      access === 'calls'
+        ? '请在 Fish Audio 中允许 Realtime 通话。'
+        : access === 'tokens'
+          ? '请在 Fish Audio 中允许创建临时令牌。'
+          : '请在 Fish Audio 中允许 Realtime 通话和创建临时令牌。',
     voiceEngineGrokLiveShort: 'Grok Voice',
     voiceEngineSignIn: account => `使用 ${account} 登录`,
     voiceDictation: '语音听写',

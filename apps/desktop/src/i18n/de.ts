@@ -566,7 +566,8 @@ export const deOverrides = {
       liveEnded: 'Live-Sprach-Session beendet',
       liveEndedConnectionLost: 'Die Live-Sprach-Session hat die Verbindung verloren.',
       liveEndedClosed: 'Die Live-Sprach-Session wurde vom Dienst geschlossen.',
-      liveEndedSessionLimit: 'Der Live-Sprachanruf hat das 10-Minuten-Limit des Dienstes erreicht.',
+      liveEndedSessionLimit: 'Der Live-Sprachanruf hat sein Zeitlimit erreicht.',
+      liveEndedSpendLimit: 'Der Anruf wurde beendet, weil dein Fish Audio-Schlüssel sein Ausgabenlimit erreicht hat.',
       liveCallAgain: 'Erneut anrufen',
       liveError: 'Live-Sprache',
       liveDelegationFailed: 'Anfrage konnte nicht an Hermes übergeben werden',
@@ -1359,6 +1360,11 @@ export const deOverrides = {
           voice: 'ElevenLabs Realtime-Stimme',
           instructions: 'ElevenLabs Realtime-Persona'
         },
+        fishLive: {
+          voice: 'Fish Audio Realtime – Stimm-ID',
+          language: 'Fish Audio Realtime – Sprache',
+          instructions: 'Fish Audio Realtime – Persona'
+        },
         geminiLive: {
           model: 'Gemini-Live-Modell',
           voice: 'Gemini-Live-Stimme',
@@ -1547,7 +1553,7 @@ export const deOverrides = {
         conciseResponses: 'Bittet um wenige kurze, sprechbare Sätze (keine Tabellen oder Codeblöcke), wenn die Antwort vorgelesen wird. Ausschalten, um Diktat wie getippte Eingabe zu behandeln.',
         autoTts: 'Assistentenantworten automatisch vorlesen.',
         voiceChatMode:
-          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1.1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können.',
+          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1.1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können. Fish Audio Realtime wird nur verwendet, wenn du es auswählst.',
         gptLive: {
           voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
           instructions:
@@ -1563,6 +1569,11 @@ export const deOverrides = {
           model: 'ElevenLabs-Realtime-Modell: Mini ist am schnellsten und günstigsten, Max denkt vor der Antwort nach.',
           voice: 'Stimme für den ElevenLabs-Realtime-Modus (ein ElevenLabs-Realtime-Stimmenname).',
           instructions: 'Zusätzliche Sätze für die ElevenLabs-Persona (Ton, Tempo, Sprache). Hermes behält seinen eigenen Systemprompt.'
+        },
+        fishLive: {
+          voice: 'Lass das Feld für die Standardstimme Reese leer. Für eine andere Stimme gib die Stimm-ID mit 32 Hexadezimalzeichen in Kleinschreibung ein.',
+          language: 'Verwende auto oder einen BCP-47-Sprachcode wie de-DE. Realtime1-Mini wurde nur auf Englisch getestet.',
+          instructions: 'Beschreibe Tonfall und Sprechtempo für Fish Audio Realtime-Anrufe.'
         },
         geminiLive: {
           model: 'Natives Gemini-Live-Audiomodell für den Vollduplex-Sprachchat.',
@@ -4170,7 +4181,7 @@ export const deOverrides = {
     voiceEngineLiveNeedsKey: 'GPT-Live: bei Nous oder ChatGPT anmelden oder einen OpenAI-API-Schlüssel hinzufügen',
     voiceEngineGeminiLive: 'Gemini Live (Vollduplex, delegiert an Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: einen Gemini-API-Schlüssel hinzufügen',
-    voiceEngineNotInNous: 'GPT-Live läuft über dein Nous-Konto (bezahlter Zugang), deine ChatGPT-Anmeldung oder einen OpenAI-Schlüssel; die anderen Live-Stimmen laufen über dein eigenes xAI-, Google- oder ElevenLabs-Konto. Spracherkennung + Hermes-Stimme funktioniert mit Nous.',
+    voiceEngineNotInNous: 'GPT-Live läuft über dein Nous-Konto (bezahlter Zugang), deine ChatGPT-Anmeldung oder einen OpenAI-Schlüssel; die anderen Live-Stimmen laufen über dein eigenes xAI-, Google-, ElevenLabs- oder Fish Audio-Konto. Spracherkennung + Hermes-Stimme funktioniert mit Nous.',
     voiceAccessDescription: 'Live-Stimmen laufen über deine Abo-Anmeldung, deinen eigenen API-Schlüssel oder (GPT-Live) dein Nous-Konto. Unter Auto kommt zuerst deine eigene Anmeldung, dann dein API-Schlüssel, dann das Nous-Guthaben – jeweils, wenn das vorherige den Anruf nicht übernehmen kann.',
     voiceAccessUse: engine => `${engine} läuft über`,
     voiceAccessAuto: 'Erst Abo, dann API-Schlüssel',
@@ -4208,6 +4219,29 @@ export const deOverrides = {
     voiceEngineElevenLabsLive: 'ElevenLabs Realtime (Vollduplex, delegiert an Hermes)',
     voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: einen ElevenLabs-API-Schlüssel hinzufügen',
     voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineFishLive: 'Fish Audio Realtime (1,20 $/Std., bis zu 30 Min., max. 0,60 $)',
+    voiceEngineFishLiveNeedsKey: 'Fish Audio verbinden',
+    voiceEngineFishLiveShort: 'Fish Audio Realtime',
+    voiceAccessFishKey: 'API-Schlüssel für Fish Audio Realtime',
+    voiceAccessFishSaved: 'Noch nicht geprüft',
+    voiceAccessFishCall: 'Fish erhält dein Mikrofonaudio und die letzten Chatnachrichten.',
+    voiceFishPricing: 'Fish Audio Realtime kostet 1,20 $/Std., auch bei Gesprächspausen. Jeder Anruf dauert höchstens 30 Minuten und kostet maximal 0,60 $.',
+    voiceFishCheck: 'Zugriff prüfen',
+    voiceFishCheckSave: 'Prüfen und speichern',
+    voiceFishChecking: 'Prüfung läuft…',
+    voiceFishReady: 'Bereit für Anrufe',
+    voiceFishChange: 'Schlüssel ändern',
+    voiceFishHelp: 'Füge deinen Fish Audio-API-Schlüssel ein. Hermes prüft ihn vor dem Speichern.',
+    voiceFishClassic: 'Mit diesem API-Schlüssel sind keine Anrufe möglich. Erstelle in Fish Audio einen neuen Schlüssel und erlaube Realtime-Anrufe und das Erstellen temporärer Tokens.',
+    voiceFishInvalid: 'Fish Audio hat diesen Schlüssel abgelehnt. Prüfe, ob er aktiv ist, und versuche es erneut.',
+    voiceFishUnavailable: 'Zugriff konnte nicht geprüft werden. Versuche es erneut, sobald Fish Audio erreichbar ist.',
+    voiceFishWriteFailed: 'Schlüssel konnte nicht aktualisiert werden. Prüfe die Schlüsseleinstellungen dieses Agenten.',
+    voiceFishMissing: access =>
+      access === 'calls'
+        ? 'Erlaube Realtime-Anrufe in Fish Audio.'
+        : access === 'tokens'
+          ? 'Erlaube in Fish Audio das Erstellen temporärer Tokens.'
+          : 'Erlaube in Fish Audio Realtime-Anrufe und das Erstellen temporärer Tokens.',
     voiceEngineGrokLiveShort: 'Grok Voice',
     voiceEngineSignIn: account => `Mit ${account} anmelden`,
     voiceDictation: 'Sprachdiktat',

@@ -44,6 +44,7 @@ const { $desktopOnboarding } = await import('@/store/onboarding')
 const {
   $voiceLiveStatus,
   autoFallbackMode,
+  liveCredentialsChanged,
   liveEngineToStart,
   configuredVoiceChatMode,
   engineStatusFor,
@@ -116,6 +117,18 @@ describe('setVoiceChatMode', () => {
 })
 
 describe('refreshVoiceLiveStatus', () => {
+  it('drops prepared grants and ignores a late status from before a key was saved', async () => {
+    clearGrants.mockClear()
+    const before = refreshVoiceLiveStatus()
+    liveCredentialsChanged()
+    expect(clearGrants).toHaveBeenCalledOnce()
+    expect(fetches).toHaveLength(2)
+    fetches[1].resolve(status('elevenlabs-live'))
+    fetches[0].resolve(status('chained'))
+    await before
+    expect($voiceLiveStatus.get()?.mode).toBe('elevenlabs-live')
+  })
+
   it('does not let the previous profile publish its status after a switch', async () => {
     const previous = refreshVoiceLiveStatus()
     route.profile = 'home'
@@ -203,6 +216,13 @@ describe('autoFallbackMode', () => {
     source: null,
     voice: ''
   }
+
+  it.each(['fish-live', 'elevenlabs-live'] as const)('keeps %s opt-in after Auto exhausts its choices', mode => {
+    const engines = { 'grok-live': ready, [mode]: ready }
+
+    expect(autoFallbackMode(status('grok-live', { engines, selected: 'auto' }), ['grok-live'])).toBe('chained')
+    expect(liveEngineToStart(status(mode, { engines }))).toBe(mode)
+  })
 
   it('moves Auto onto the next engine that can start, GPT-Live on Nous credits included', () => {
     expect(

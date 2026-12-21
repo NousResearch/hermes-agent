@@ -963,6 +963,23 @@ test('resolveProfileApiRequest keeps eligible local REST on the primary backend'
   )
 })
 
+test('resolveProfileApiRequest keeps Fish key checks and live calls on the profile that saved the key', () => {
+  for (const [requestMethod, path] of [
+    ['PUT', '/api/env'],
+    ['GET', '/api/audio/voice-live/status'],
+    ['POST', '/api/audio/voice-live/fish/check'],
+    ['POST', '/api/audio/voice-live/session'],
+    ['POST', '/api/audio/voice-live/release']
+  ]) {
+    for (const primaryProfile of ['iris', 'default']) {
+      assert.deepEqual(resolveProfileApiRequest('iris', path, { primaryProfile, requestMethod }), {
+        backendProfile: null,
+        requestPath: `${path}?profile=iris`
+      })
+    }
+  }
+})
+
 test('resolveProfileApiRequest scopes read-only session probes without spawning a profile backend', () => {
   assert.deepEqual(
     resolveProfileApiRequest('iris', '/api/sessions/stored-session?include_compacted=true', {

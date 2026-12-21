@@ -287,7 +287,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra', 'gemini'],
   // How the desktop voice conversation is wired — speech/voice/live.py owns the
   // full-duplex live branches (speech/voice/live_engines.py, delegating to Hermes).
-  'voice.voice_chat_mode': ['auto', 'chained', 'gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'],
+  'voice.voice_chat_mode': ['auto', 'chained', 'gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live', 'fish-live'],
   'voice.elevenlabs_live.model': ['eleven_realtime_v1_mini', 'eleven_realtime_v1_max'],
   'voice.gemini_live.model': [
     'gemini-3.8-live',
@@ -520,6 +520,11 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
       voice: 'ElevenLabs Realtime Voice',
       instructions: 'ElevenLabs Realtime Persona'
     },
+    fishLive: {
+      voice: 'Fish Audio Realtime Voice ID',
+      language: 'Fish Audio Realtime Language',
+      instructions: 'Fish Audio Realtime Persona'
+    },
     geminiLive: {
       model: 'Gemini Live Model',
       voice: 'Gemini Live Voice',
@@ -719,7 +724,7 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
       'When this app is connected to a remote Hermes backend, it calls the speech-to-text and text-to-speech providers itself with that backend\'s settings and key, instead of passing audio through the backend. Off relays all audio through the backend.',
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
-      'Auto picks the first live voice below that can start (GPT-Live, then Grok Voice, then Gemini Live; a Nous sign-in with paid access makes GPT-Live ready), else Chained. Chained turns your speech into text for Hermes, then reads the reply aloud with the providers below. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to Hermes. GPT-Live runs on a ChatGPT sign-in, an OpenAI API key ($0.05 per minute for the voice layer) or a Nous account with paid access (its credits, billed per second; used last, when neither of the others is set up or can take the call), Grok Voice on a SuperGrok / X Premium+ sign-in or an xAI API key, and Gemini Live on a Gemini API key; the accounts below choose which one each uses. ElevenLabs Realtime is picked only when you choose it: it uses your ElevenLabs API key and plan credits ($0.08 per minute plus model tokens).',
+      'Auto tries GPT-Live, Grok Voice, then Gemini Live. If none can start, Chained transcribes your speech for Hermes and reads the reply aloud. GPT-Live uses your ChatGPT sign-in, OpenAI API key ($0.05 per minute for voice), then paid Nous credits billed per second. Grok Voice uses your SuperGrok or X Premium+ sign-in or xAI key. Gemini Live uses a Gemini API key. Select ElevenLabs Realtime or Fish Audio Realtime explicitly to use them. ElevenLabs bills $0.08 per minute plus model tokens.',
     greeting: 'The live voice says a short hello ("Hey, what can I do?") as soon as a call connects.',
     instructions:
       'How Hermes should talk with you in every voice conversation, in your own words (language, detail, pronunciation). Sent with each spoken turn and added to the persona of every live voice; typed messages never see them.',
@@ -740,6 +745,11 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
       model: 'ElevenLabs Realtime model: Mini is the fastest and cheapest, Max reasons before it answers.',
       voice: 'Voice for ElevenLabs Realtime mode (an ElevenLabs Realtime voice name).',
       instructions: 'Extra sentences for the ElevenLabs voice persona (tone, pace, language). Hermes keeps its own system prompt.'
+    },
+    fishLive: {
+      voice: 'Leave blank to use Reese or enter a Fish voice ID with 32 lowercase hexadecimal characters.',
+      language: 'Use auto or a BCP 47 tag such as en-US. Realtime1-Mini has been evaluated only in English.',
+      instructions: 'Describe the tone and pace you want for Fish Audio Realtime calls.'
     },
     geminiLive: {
       model: 'Gemini Live native-audio model used for full-duplex voice chat.',
@@ -885,6 +895,9 @@ export const SECTIONS: DesktopConfigSection[] = [
       'voice.elevenlabs_live.model',
       'voice.elevenlabs_live.voice',
       'voice.elevenlabs_live.instructions',
+      'voice.fish_live.voice',
+      'voice.fish_live.language',
+      'voice.fish_live.instructions',
       'tts.provider',
       'stt.enabled',
       'stt.echo_transcripts',

@@ -77,6 +77,16 @@ describe('live session grants', () => {
     expect(api).toHaveBeenCalledTimes(3)
   })
 
+  it('mints a Fish token only when the user starts a call', async () => {
+    const api = installApi()
+    prewarmLiveGrant('fish-live', null, [])
+    expect(api).not.toHaveBeenCalled()
+
+    await takeLiveGrant('fish-live', null, [])
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(api.mock.calls[0][0]).toMatchObject({ body: { engine: 'fish-live' } })
+  })
+
   it('never prewarms GPT-Live: its session is the call itself', () => {
     const api = installApi()
     prewarmLiveGrant('gpt-live', null, [])

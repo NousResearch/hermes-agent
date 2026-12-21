@@ -269,7 +269,8 @@ export const jaOverrides = {
       liveEnded: 'ライブ音声セッションが終了しました',
       liveEndedConnectionLost: 'ライブ音声セッションの接続が切れました。',
       liveEndedClosed: 'ライブ音声セッションはサービス側で終了されました。',
-      liveEndedSessionLimit: 'ライブ音声通話がサービスの 10 分間の上限に達しました。',
+      liveEndedSessionLimit: 'ライブ音声通話が制限時間に達しました。',
+      liveEndedSpendLimit: 'Fish Audio キーの利用上限額に達したため、通話が終了しました。',
       liveCallAgain: 'もう一度かける',
       liveError: 'ライブ音声',
       liveDelegationFailed: 'リクエストを Hermes に渡せませんでした',
@@ -887,6 +888,11 @@ export const jaOverrides = {
           voice: 'ElevenLabs Realtime 音声',
           instructions: 'ElevenLabs Realtime ペルソナ'
         },
+        fishLive: {
+          voice: 'Fish Audio Realtime の音声 ID',
+          language: 'Fish Audio Realtime の言語',
+          instructions: 'Fish Audio Realtime のペルソナ'
+        },
         geminiLive: {
           model: 'Gemini Live モデル',
           voice: 'Gemini Live 音声',
@@ -1016,7 +1022,7 @@ export const jaOverrides = {
         'ライブ音声ペルソナに追加する文（口調、速さ、言語）。Hermes は独自のシステムプロンプトを維持します。',
       'voice.gptLive.voice': 'GPT-Live モードの音声。カスタム音声 ID も使えます。',
       'voice.voiceChatMode':
-        '「自動」は、下のライブ音声のうち開始できる最初のもの（GPT-Live、次に Grok Voice、次に Gemini Live）を選び、どれも使えなければチェーン方式にします。チェーン方式は話した内容を文字にして Hermes に渡し、返答を下のプロバイダーで読み上げます。GPT-Live、Grok Voice、Gemini Live は 1 つのライブ音声モデルと会話し、実際の作業は Hermes に任せます。GPT-Live は ChatGPT のサインインか OpenAI API キー（音声レイヤーは 1 分あたり $0.05）、Grok Voice は SuperGrok / X Premium+ のサインインか xAI API キー、Gemini Live は Gemini API キーで動作し、どれを使うかは下のアカウント欄で選べます。ElevenLabs Realtime は自分で選んだときだけ使われ、ElevenLabs API キーとプランのクレジット（1 分あたり $0.08 とモデルのトークン）を使います。',
+        '「自動」は、下のライブ音声のうち開始できる最初のもの（GPT-Live、次に Grok Voice、次に Gemini Live）を選び、どれも使えなければチェーン方式にします。チェーン方式は話した内容を文字にして Hermes に渡し、返答を下のプロバイダーで読み上げます。GPT-Live、Grok Voice、Gemini Live は 1 つのライブ音声モデルと会話し、実際の作業は Hermes に任せます。GPT-Live は ChatGPT のサインインか OpenAI API キー（音声レイヤーは 1 分あたり $0.05）、Grok Voice は SuperGrok / X Premium+ のサインインか xAI API キー、Gemini Live は Gemini API キーで動作し、どれを使うかは下のアカウント欄で選べます。ElevenLabs Realtime は自分で選んだときだけ使われ、ElevenLabs API キーとプランのクレジット（1 分あたり $0.08 とモデルのトークン）を使います。Fish Audio Realtime は自分で選んだ場合にのみ使用されます。',
       model: 'コンポーザーで別のモデルを選ばない限り、新しいチャットで使用されます。',
       modelContextLength: '0 のままにすると、選択したモデルから検出されたコンテキストウィンドウを使用します。',
       fallbackProviders: 'デフォルトモデルが失敗したときに試す provider:model 形式のバックアップです。',
@@ -1084,6 +1090,11 @@ export const jaOverrides = {
           model: 'ElevenLabs Realtime モデル：Mini は最速で最安、Max は答える前に推論します。',
           voice: 'ElevenLabs Realtime モードの音声（ElevenLabs Realtime の音声名）。',
           instructions: 'ElevenLabs 音声ペルソナに追加する文（口調、速さ、言語）。Hermes は独自のシステムプロンプトを維持します。'
+        },
+        fishLive: {
+          voice: '空欄にすると既定の音声 Reese を使用します。別の音声を使うには、音声 ID を小文字の 16 進数 32 桁で入力してください。',
+          language: 'auto または ja-JP などの BCP 47 言語タグを指定します。Realtime1-Mini は英語でのみ評価されています。',
+          instructions: 'Fish Audio Realtime の通話で希望する口調や話す速さを指定します。'
         },
         geminiLive: {
           model: 'フルデュプレックス音声チャットで使用する Gemini Live ネイティブ音声モデル。',
@@ -2756,7 +2767,7 @@ export const jaOverrides = {
     voiceEngineGeminiLive: 'Gemini Live（フルデュプレックス、Hermes に委任）',
     voiceEngineLiveNeedsKey: 'GPT-Live: Nous か ChatGPT にサインインするか、OpenAI API キーを追加してください',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: Gemini API キーを追加してください',
-    voiceEngineNotInNous: 'GPT-Live は Nous アカウント（有料アクセス）、ChatGPT へのサインイン、または OpenAI キーで動作します。その他のライブ音声はご自身の xAI・Google・ElevenLabs アカウントで動作します。音声認識 + Hermes の音声は Nous で使えます。',
+    voiceEngineNotInNous: 'GPT-Live は Nous アカウント（有料アクセス）、ChatGPT へのサインイン、または OpenAI キーで動作します。その他のライブ音声はご自身の xAI・Google・ElevenLabs・Fish Audio アカウントで動作します。音声認識 + Hermes の音声は Nous で使えます。',
     voiceAccessDescription: 'ライブ音声はサブスクリプションのサインイン、ご自身の API キー、または（GPT-Live）Nous アカウントで動作します。自動では、まずご自身のサインイン、次に API キー、最後に Nous クレジットを使い、前のものが通話を受けられないときに次へ移ります。',
     voiceAccessUse: engine => `${engine} の接続方法`,
     voiceAccessAuto: 'サブスクリプション優先、次に API キー',
@@ -2797,6 +2808,29 @@ export const jaOverrides = {
     voiceEngineElevenLabsLive: 'ElevenLabs Realtime（フルデュプレックス、Hermes に委任）',
     voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: ElevenLabs API キーを追加してください',
     voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineFishLive: 'Fish Audio Realtime（$1.20/時間、最長30分、上限$0.60）',
+    voiceEngineFishLiveNeedsKey: 'Fish Audio に接続',
+    voiceEngineFishLiveShort: 'Fish Audio Realtime',
+    voiceAccessFishKey: 'Fish Audio Realtime の API キー',
+    voiceAccessFishSaved: '未確認',
+    voiceAccessFishCall: 'マイク音声と直近のチャットメッセージが Fish に送信されます。',
+    voiceFishPricing: 'Fish Audio Realtime の料金は無音時も含めて $1.20/時間です。通話は最長30分で、1回あたりの上限は $0.60 です。',
+    voiceFishCheck: 'アクセスを確認',
+    voiceFishCheckSave: '確認して保存',
+    voiceFishChecking: '確認中…',
+    voiceFishReady: '通話可能',
+    voiceFishChange: 'キーを変更',
+    voiceFishHelp: 'Fish Audio の API キーを貼り付けてください。保存する前に Hermes がキーを確認します。',
+    voiceFishClassic: 'この API キーでは通話を開始できません。Fish Audio で新しいキーを作成し、Realtime 通話と一時トークンの作成を許可してください。',
+    voiceFishInvalid: 'Fish Audio がこのキーを拒否しました。キーが有効か確認して、もう一度お試しください。',
+    voiceFishUnavailable: 'アクセスを確認できませんでした。Fish Audio に接続できるようになってから、もう一度お試しください。',
+    voiceFishWriteFailed: 'キーを更新できませんでした。このエージェントのキー設定を確認してください。',
+    voiceFishMissing: access =>
+      access === 'calls'
+        ? 'Fish Audio で Realtime 通話を許可してください。'
+        : access === 'tokens'
+          ? 'Fish Audio で一時トークンの作成を許可してください。'
+          : 'Fish Audio で Realtime 通話と一時トークンの作成を許可してください。',
     voiceEngineGrokLiveShort: 'Grok Voice',
     voiceEngineSignIn: account => `${account} でサインイン`,
     voiceDictation: '音声口述',

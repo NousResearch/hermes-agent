@@ -10,6 +10,7 @@ import { $routeRequest } from '@/store/recovery-requests'
 import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
 
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from './scope'
 import { VoiceEngineRows } from './voice-engine-rows'
 import { VoiceMenu } from './voice-menu'
 
@@ -79,10 +80,12 @@ describe('VoiceMenu wake-word feedback (HADESK-85)', () => {
 })
 
 describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
-  it("opens each missing engine's own vendor key card, and says only GPT-Live can run on Nous credits", () => {
+  it("opens each missing engine's setup for the composer's agent, and says only GPT-Live can run on Nous credits", () => {
     $voiceLiveStatus.set({
       available: false,
       engines: {
+        'elevenlabs-live': { available: false, model: '', reason: 'no key', source: null, voice: '' },
+        'fish-live': { available: false, model: 'realtime-1-mini', reason: 'no key', source: null, voice: '' },
         'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Kore' },
         'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', source: null, voice: 'marin' },
         'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no xAI API key', source: null, voice: 'ara' }
@@ -98,7 +101,9 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
       <I18nProvider configClient={null} initialLocale="en">
         <DropdownMenu open>
           <DropdownMenuContent>
-            <VoiceEngineRows disabled={false} />
+            <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'remote', profile: 'studio' }}>
+              <VoiceEngineRows disabled={false} />
+            </ComposerScopeProvider>
           </DropdownMenuContent>
         </DropdownMenu>
       </I18nProvider>
@@ -114,6 +119,22 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
     }
 
     expect(opened('Grok Voice: sign in or add an xAI API key')).toEqual(['/settings', 'providers', 'keys', 'XAI_API_KEY'])
+    expect(opened('ElevenLabs Realtime: add an ElevenLabs API key')).toEqual([
+      '/settings',
+      'keys',
+      null,
+      'ELEVENLABS_API_KEY'
+    ])
+    expect($routeRequest.get()?.path).toContain('agentProfile=studio&panel=settings&connection=remote')
+    expect(opened('Connect Fish Audio')).toEqual(['/settings', 'config:voice', null, null])
+    expect(Object.fromEntries(new URL($routeRequest.get()!.path, 'app://hermes').searchParams)).toEqual({
+      agentProfile: 'studio',
+      connection: 'remote',
+      page: 'conversation',
+      panel: 'settings',
+      tab: 'config:voice',
+      voiceAccess: 'fish-live'
+    })
     expect(opened('GPT-Live: sign in to Nous or ChatGPT, or add an OpenAI API key')).toEqual([
       '/settings',
       'providers',
@@ -190,5 +211,7 @@ describe('VoiceEngineRows engine family', () => {
     expect(disabled(/^GPT-Live/)).toBe(true)
     expect(disabled(/^Grok Voice \(/)).toBe(false)
     expect(disabled(/^Gemini Live/)).toBe(false)
+    // An older gateway doesn't know Fish and would reject that mode.
+    expect(screen.queryByRole('menuitemradio', { name: /^Fish Audio Realtime/ })).toBeNull()
   })
 })

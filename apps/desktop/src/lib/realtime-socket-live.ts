@@ -26,11 +26,11 @@ import { takeLiveGrant } from './voice-live-grant'
 
 /**
  * The OpenAI-Realtime-shaped WebSocket engines as the voice of Hermes: Grok
- * Voice (xAI) and ElevenLabs Realtime, one transport and one row per vendor.
+ * Voice, ElevenLabs and Fish Audio Realtime, one transport and one row per vendor.
  *
  * The gateway mints a short-lived client secret and builds the
  * `session.update` (persona, the shared ask/steer/cancel hand-off tools, VAD,
- * audio formats) — `speech/voice/grok_live.py` / `elevenlabs_live.py`, via
+ * audio formats) — under `speech/voice/`, via
  * `voice-live-grant.ts` so a prewarmed grant is used when there is one. This
  * module owns the transport: the WebSocket (the token rides the subprotocol:
  * browsers cannot set upgrade headers), PCM16 mic frames, 24 kHz PCM16
@@ -40,7 +40,8 @@ import { takeLiveGrant } from './voice-live-grant'
  * Hermes' streamed reply is spoken sentence by sentence, one response at a
  * time. xAI takes the exact text as a `force_message` (no second model pass).
  * ElevenLabs has no such item, so each sentence goes to the model as
- * `<system>`-tagged user text asking it to say the line word for word.
+ * `<system>`-tagged user text asking it to say the line word for word. Fish
+ * accepts per-response instructions with tool calls disabled for that line.
  * Grok salvaged from #163685 (Jaaneek) and #111940 (pswong661-eng).
  *
  * Collaborators, one job each: `realtime-socket-vendors.ts` (the per-vendor
@@ -124,6 +125,18 @@ function errorText(event: RealtimeServerEvent, label: string): string {
   return typeof message === 'string' ? message : JSON.stringify(detail)
 }
 
+function serverEvent(data: unknown): null | RealtimeServerEvent {
+  if (typeof data !== 'string') {
+    return null
+  }
+
+  try {
+    return JSON.parse(data) as RealtimeServerEvent
+  } catch {
+    return null
+  }
+}
+
 export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   private readonly engine: RealtimeSocketEngine
   private readonly vendor: RealtimeSocketVendor
@@ -140,6 +153,10 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   private mic: null | RealtimeMic = null
   /** The user spoke and their words have not transcribed yet (a tool call now would precede them). */
   private userWordsPending = false
+  /** Fish answers after the last tool output. Its responses are strictly sequential. */
+  private awaitingToolContinuation = false
+  /** Fish transcribes in the background, sometimes after the voice has already called a tool. */
+  private pendingTranscript: { item: string; timer?: number; dispatch?: () => void } | null = null
   private talkOverTimer: number | undefined = undefined
   private abortHandshake: (() => void) | null = null
   private keepAliveTimer: number | undefined = undefined
@@ -252,13 +269,10 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
         reject(new Error(`${this.vendor.label} call closed while connecting.`))
       }
 
-      // Attached before open: the server can send events during the handshake.
-      socket.onmessage = event => this.handleRaw(event.data)
-      socket.onopen = () => {
+      const ready = () => {
         opened = true
         this.abortHandshake = null
         globalThis.clearTimeout(timer)
-        this.send(sessionUpdate)
         this.startKeepAlive()
 
         for (const frame of this.pendingFrames) {
@@ -267,6 +281,36 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
         this.pendingFrames = []
         resolve()
+      }
+
+      socket.onopen = () => {
+        this.send(sessionUpdate)
+        if (!this.vendor.waitForSessionUpdate) {
+          ready()
+        }
+      }
+      socket.onmessage = message => {
+        const event = serverEvent(message.data)
+
+        if (typeof event?.type !== 'string' || !Object.hasOwn(this.eventHandlers, event.type)) {
+          return
+        }
+
+        // Fish opens with a default session. A rejected update must not leave the caller
+        // talking to that session without the Hermes persona or hand-off tools.
+        if (!opened && this.vendor.waitForSessionUpdate) {
+          if (event.type === 'error') {
+            reject(new Error(errorText(event, this.vendor.label)))
+          }
+
+          if (event.type !== 'session.updated') {
+            return
+          }
+
+          ready()
+        }
+
+        this.eventHandlers[event.type]?.(event)
       }
       socket.onerror = () => {
         if (!opened) {
@@ -283,7 +327,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
           return
         }
 
-        this.finish(closeReason(event.code ?? 0, Date.now() - this.startedAt, this.vendor.sessionLimitMs))
+        this.finish(closeReason(event.code ?? 0, Date.now() - this.startedAt, this.vendor))
       }
     })
   }
@@ -320,6 +364,11 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
   private readonly eventHandlers: Readonly<Record<string, (event: RealtimeServerEvent) => void>> = {
     'conversation.item.input_audio_transcription.completed': event => this.onUserTranscript(event),
+    'conversation.item.input_audio_transcription.failed': event => {
+      if (this.pendingTranscript?.item === event.item_id) {
+        this.releaseTranscript()
+      }
+    },
     // xAI's cumulative live hypothesis (grok-transcribe); display only, the `completed` text is the words.
     'conversation.item.input_audio_transcription.updated': event => {
       if (typeof event.transcript === 'string') {
@@ -327,7 +376,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       }
     },
     error: event => this.handlers.onError(errorText(event, this.vendor.label), false),
-    'input_audio_buffer.speech_started': () => this.onUserSpeechStarted(),
+    'input_audio_buffer.speech_started': event => this.onUserSpeechStarted(event.item_id),
     'input_audio_buffer.speech_stopped': () => this.onUserSpeechStopped(),
     'response.audio.delta': event => this.onAudio(event),
     'response.audio_transcript.delta': event => this.onAssistantTranscript(event),
@@ -339,26 +388,6 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     'response.output_audio.delta': event => this.onAudio(event),
     'response.output_audio_transcript.delta': event => this.onAssistantTranscript(event),
     'session.updated': () => this.onConfigured()
-  }
-
-  private handleRaw(data: unknown): void {
-    if (typeof data !== 'string') {
-      return
-    }
-
-    let event: RealtimeServerEvent
-
-    try {
-      event = JSON.parse(data) as RealtimeServerEvent
-    } catch {
-      return
-    }
-
-    const type = event?.type
-
-    if (typeof type === 'string' && Object.hasOwn(this.eventHandlers, type)) {
-      this.eventHandlers[type]?.(event)
-    }
   }
 
   private onConfigured(): void {
@@ -374,14 +403,39 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   }
 
   private onUserTranscript(event: RealtimeServerEvent): void {
+    // A late transcript of a request already handed off via its tool arguments must never
+    // be filed as the user's next request or as their answer to an approval card.
+    if (
+      this.vendor.transcriptWaitMs &&
+      event.item_id &&
+      this.userSpeechAt &&
+      event.item_id !== this.pendingTranscript?.item
+    ) {
+      return
+    }
+
     // Interim results repeat the same utterance; only the final one counts.
     if (event.status !== 'in_progress') {
-      this.userWordsPending = false
-      this.pushTranscript('user', event.transcript, {
-        ...(event.item_id ? { item: event.item_id } : {}),
-        startMs: this.userSpeechAt || Date.now()
-      })
+      // Fish can complete a very short turn with no words. Its tool arguments remain a
+      // fallback for a request, never evidence of what the caller said to an approval card.
+      this.userWordsPending =
+        Boolean(this.vendor.transcriptWaitMs) && (typeof event.transcript !== 'string' || !event.transcript.trim())
+      if (!this.userWordsPending) {
+        this.pushTranscript('user', event.transcript, {
+          ...(event.item_id ? { item: event.item_id } : {}),
+          startMs: this.userSpeechAt || Date.now()
+        })
+      }
+
+      this.releaseTranscript()
     }
+  }
+
+  private releaseTranscript(): void {
+    const pending = this.pendingTranscript
+    this.pendingTranscript = null
+    window.clearTimeout(pending?.timer)
+    pending?.dispatch?.()
   }
 
   /** Whether everything the user said is in `contextWindow()` (xAI transcribes before it answers). */
@@ -455,7 +509,11 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     const responseId = String(event.response?.id ?? '')
     // Tool calls first: a hand-off's follow-up turn then queues behind this response's release.
     this.toolCalls.responseDone(responseId, String(event.response?.status ?? ''), event.response?.output)
-    this.turns.responseDone(responseId)
+    // A completed output_item may already have triggered our tool output. Do not
+    // depend on the terminal event repeating the whole list of calls.
+    const continues = this.awaitingToolContinuation && event.response?.status === 'completed'
+    this.awaitingToolContinuation = false
+    this.turns.responseDone(responseId, continues)
   }
 
   /** Silence the voice the moment the mic hears the user over it; the server confirms (or not). */
@@ -466,8 +524,11 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     }
   }
 
-  private onUserSpeechStarted(): void {
+  private onUserSpeechStarted(item?: string): void {
     window.clearTimeout(this.talkOverTimer)
+    this.awaitingToolContinuation = false
+    this.releaseTranscript()
+    this.pendingTranscript = this.vendor.transcriptWaitMs && item ? { item } : null
     this.userWordsPending = true
     this.userSpeechAt = Date.now()
     this.turns.userSpeechStarted()
@@ -522,17 +583,30 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     // grab the top three from Hacker News.") or confirm the change ("Going with 8pm."). One that
     // already said it gets no second turn: with nothing left to say, Grok narrated the tool's
     // status instead ("Steering toward one recommendation, just a moment.").
-    if (this.turns.responseWords() < SPOKEN_ACK_MIN_WORDS) {
+    if (!this.vendor.autoContinueTools && this.turns.responseWords() < SPOKEN_ACK_MIN_WORDS) {
       this.turns.requestResponse()
     }
 
-    this.handlers.onDelegation(delegationId, this.contextWindow(), {
-      action: tool.action,
-      ...(request ? { request } : {})
-    })
+    const dispatch = () => {
+      void this.handlers.onDelegation(delegationId, this.contextWindow(), {
+        action: tool.action,
+        ...(request ? { request } : {})
+      })
+    }
+
+    // Acknowledge the tool immediately above. Give only the hand-off a short chance to use
+    // the caller's exact words. Never delay a cancellation, or reorder two calls.
+    if (this.pendingTranscript && !this.pendingTranscript.dispatch && tool.action !== 'cancel') {
+      this.pendingTranscript.dispatch = dispatch
+      this.pendingTranscript.timer = window.setTimeout(() => this.releaseTranscript(), this.vendor.transcriptWaitMs)
+    } else {
+      this.releaseTranscript()
+      dispatch()
+    }
   }
 
   private toolOutput(callId: string, output: Record<string, unknown>): void {
+    this.awaitingToolContinuation = Boolean(this.vendor.autoContinueTools)
     this.send({
       item: { call_id: callId, output: JSON.stringify(output), type: 'function_call_output' },
       type: 'conversation.item.create'
@@ -553,7 +627,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     const pcm = float32ToPcm16(frame)
     const b64 = base64FromBytes(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength))
 
-    if (this.socket?.readyState === WS_OPEN) {
+    if (this.socket?.readyState === WS_OPEN && (!this.vendor.waitForSessionUpdate || this.configured)) {
       this.send({ audio: b64, type: 'input_audio_buffer.append' })
     } else if (this.pendingFrames.length < PENDING_FRAME_LIMIT) {
       this.pendingFrames.push(b64)
@@ -626,6 +700,8 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
   private teardown(): void {
     this.turns.dispose()
+    window.clearTimeout(this.pendingTranscript?.timer)
+    this.pendingTranscript = null
     window.clearInterval(this.keepAliveTimer)
     window.clearTimeout(this.talkOverTimer)
     this.playback.close()
@@ -641,6 +717,9 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
     if (socket) {
       socket.onclose = null
+      socket.onmessage = null
+      socket.onopen = null
+      socket.onerror = null
 
       try {
         socket.close(1000, 'closed')

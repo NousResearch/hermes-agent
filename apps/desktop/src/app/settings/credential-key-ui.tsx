@@ -211,7 +211,7 @@ function StoredKeyValue({
   )
 }
 
-function CredentialDocsLink({ href }: { href: string }) {
+export function CredentialDocsLink({ href }: { href: string }) {
   const { t } = useI18n()
 
   return (
@@ -511,6 +511,10 @@ export function credentialRowLabel(varKey: string, info: EnvVarInfo): string {
   // prettifying it merges MY_X_API_KEY / MY_X_TOKEN / MY_X into one label (or blanks `_TOKEN`).
   if (info.category === 'custom') {
     return varKey
+  }
+
+  if (varKey === 'FISH_REALTIME_API_KEY') {
+    return translateNow('composer.voiceEngineFishLiveShort')
   }
 
   if (isKeyVar(varKey, info)) {

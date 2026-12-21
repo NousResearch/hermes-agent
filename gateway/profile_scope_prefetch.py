@@ -189,12 +189,17 @@ def authorize_under(profile_home: Path, check: Any, *, hydrate_secrets: bool = T
 
 def authorization_scope_ready(profile_home: Any) -> bool:
     """Whether a synchronous bind of *profile_home* pulls no source: no home, off the loop, prepared by the
-    enclosing body, or loaded (or needing no pull) in the loader."""
+    enclosing body, or loaded (or needing no pull) in the loader. An attempted-but-unloaded home (a
+    warning-only command helper kept retryable in-process, #166299) still runs its helper on hydrate, so
+    it is NOT settled here: the async entries prepare it off the loop first and the sync authorize path
+    binds that prepared snapshot instead of hydrating inline on the event loop (#170910)."""
     if profile_home is None or not _on_loop():
         return True
-    from hermes_cli.env_loader import secret_sources_ready
+    from hermes_cli.env_loader import secret_sources_ready, secret_sources_retry_pending
     home = Path(profile_home)
-    return prepared_for(home) is not None or secret_sources_ready(home)
+    return prepared_for(home) is not None or (
+        secret_sources_ready(home) and not secret_sources_retry_pending(home)
+    )
 
 
 def _on_loop() -> bool:

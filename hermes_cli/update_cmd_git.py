@@ -699,16 +699,28 @@ def _refuse_early_upstream_broken(
     git_cmd, broken, *, auto_stash_ref, gw_input_fn, pre_sync_sha, moved_from_sha,
     rollback_branch, _windows_gateway_resume,
 ) -> NoReturn:
+    from hermes_cli import update_cmd_commit as _commit
     from hermes_cli.update_cmd import (
-        _clear_pending_autostash, _record_stop as _cmd_record_stop,
+        _clear_pending_autostash, _git_run as _cmd_git_run, _m, _record_stop as _cmd_record_stop,
         _resume_paused_gateways_at_exit, _roll_back_broken_update, _upstream_broken_header,
     )
     stop = getattr(broken, "stop_class", None)
-    if stop and moved_from_sha is None:
+    stayed_detached = False
+    if stop and rollback_branch == "HEAD" and moved_from_sha and moved_from_sha == pre_sync_sha:
+        root = _m().PROJECT_ROOT
+        with suppress(subprocess.SubprocessError, OSError):
+            stayed_detached = (
+                _cmd_git_run(git_cmd, ["symbolic-ref", "-q", "HEAD"], root).returncode == 1
+                and _git_stdout(git_cmd, ["rev-parse", "-q", "--verify", "HEAD^{commit}"], root) == moved_from_sha
+            )
+    if stop and (moved_from_sha is None or stayed_detached):
         print(broken.error)
         try:
             _restore_or_park_autostash(git_cmd, auto_stash_ref, gw_input_fn, _windows_gateway_resume)
         finally:
+            if stayed_detached:
+                with suppress(subprocess.SubprocessError, OSError):
+                    _commit.disarm_commit_obligations()
             # record_stop_reason is last-write-wins: set the compatibility stop even if stash restore exits.
             _cmd_record_stop(stop)
             _resume_paused_gateways_at_exit(_windows_gateway_resume, None)

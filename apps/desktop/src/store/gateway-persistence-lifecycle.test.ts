@@ -190,6 +190,8 @@ it('lets the This device retry timer, not repeated focus or wake, redial a refus
 })
 
 it('keeps the active route on its remote while This device fails and another remote opens', async () => {
+  // Keep the jittered local retry out of the zero-time flushes below.
+  vi.spyOn(Math, 'random').mockReturnValue(0.9)
   const second: HermesConnection = {
     ...descriptor(),
     connectionId: 'ssh-second',

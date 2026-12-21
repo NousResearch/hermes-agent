@@ -237,7 +237,9 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
     Every request about one connection (this PUT, an unwatch's DELETE) is sent by one owner at a time,
     across processes (:func:`_portal_owner`), and each re-reads the saved choice right before it goes:
     the Portal sees them in the order of the choices, so an older stop's DELETE can never land after a
-    newer watch's PUT, nor the reverse."""
+    newer watch's PUT, nor the reverse. The intent is saved only once this request is the owner: the
+    in-flight mark and the marker are per connection, so an earlier request's answer settling them
+    must never erase the intent of one still waiting its turn (nothing is sent before then)."""
     from awareness.consent import watch_change_lock
 
     if not on:
@@ -245,18 +247,16 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
         return None
     if account.app not in _PUSHED or not account.connection_id:
         return None  # the Portal pushes only these apps' changes; any other is pulled or checked in on
-    with watch_change_lock():
-        if not _consented(account):
-            return None
-        prior = read_state(_mirrored_key(account.key))
-        write_state(_mirrored_key(account.key), _MAYBE)  # may reach the gateway from here on
-        # Durable until reconciled (a crash included): it keeps the retry job alive (``outstanding``),
-        # and a retry finding it no longer consented owes the unwatch (``retry_withdrawals``).
-        write_state(_IN_FLIGHT + account.connection_id, account.key)
     with _portal_owner(account.connection_id):
         with watch_change_lock():
-            current = _consented(account)  # stopped while this waited its turn: nothing is sent
-        mode, taken = _put_watch(account) if current else (None, False)
+            if not _consented(account):
+                return None  # stopped before (or while) this waited its turn: nothing is sent
+            prior = read_state(_mirrored_key(account.key))
+            write_state(_mirrored_key(account.key), _MAYBE)  # may reach the gateway from here on
+            # Durable until reconciled (a crash included): it keeps the retry job alive (``outstanding``),
+            # and a retry finding it no longer consented owes the unwatch (``retry_withdrawals``).
+            write_state(_IN_FLIGHT + account.connection_id, account.key)
+        mode, taken = _put_watch(account)
         return _reconcile_watch(account, prior, mode, taken)
 
 

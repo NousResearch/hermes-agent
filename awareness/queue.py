@@ -40,6 +40,7 @@ __all__ = [
     "commit_tick",
     "count_changes_since",
     "delete_state",
+    "detail_progress_key",
     "drain_changes",
     "event_series_key",
     "events_since",
@@ -736,6 +737,13 @@ def resume_key(account: str) -> str:
     return f"resume:{account}"
 
 
+def detail_progress_key(account: str) -> str:
+    """The awareness_state key of the items a cut-short tick already read in full past its cursor
+    (``awareness.pull``): kept with the cursor and watch they were read at, so the next tick reads on
+    past them when the cursor could not move (a Gmail history record bigger than the detail budget)."""
+    return f"detail_progress:{account}"
+
+
 def read_cursor(account: str) -> Optional[str]:
     with _transaction() as conn:
         row = conn.execute("SELECT cursor FROM awareness_cursors WHERE account=?", (account,)).fetchone()
@@ -1160,7 +1168,7 @@ def rekey_account(old: str, new: str) -> None:
             conn.execute("DELETE FROM awareness_state WHERE key=?", (event_series_key(new),))
             conn.execute("UPDATE awareness_state SET key=? WHERE key=?", (event_series_key(new), event_series_key(old)))
         conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?)", (event_starts_key(old), event_series_key(old)))
-        for key in (resume_key, moved_out_key, window_slice_key):
+        for key in (resume_key, moved_out_key, window_slice_key, detail_progress_key):
             conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (key(new), key(old)))
             conn.execute("DELETE FROM awareness_state WHERE key=?", (key(old),))
         for prefix in (_WATCH_SINCE, "checkin_through:"):
@@ -1193,8 +1201,9 @@ def retire_account(account: str) -> int:
     with _transaction() as conn:
         cur = conn.execute("DELETE FROM awareness_changes WHERE account=? AND state IN "
                            "('new', 'drained', 'wake', 'digest')", (account,))
-        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?)",
-                     (resume_key(account), moved_out_key(account), window_slice_key(account)))
+        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?, ?)",
+                     (resume_key(account), moved_out_key(account), window_slice_key(account),
+                      detail_progress_key(account)))
         # Its place in the feed too: watching it again starts from a fresh baseline, never from where
         # an earlier watch left off (whatever arrived while it was not watched is not the user's to see).
         conn.execute("DELETE FROM awareness_cursors WHERE account=?", (account,))

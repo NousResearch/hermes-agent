@@ -260,6 +260,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       node: (
         <SessionControlSections
           displaySessionId={displaySessionId}
+          draftKey={storedSessionId ?? displaySessionId ?? undefined}
           entry={controlEntry}
           onSubmit={onSubmit}
           sessionBusy={busy}

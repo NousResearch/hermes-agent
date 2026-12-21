@@ -33,9 +33,12 @@ vi.mock('@/store/goals', async importOriginal => {
 import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 import { I18nProvider } from '@/i18n'
 import { clearQueuedPrompts, getQueuedPrompts } from '@/store/composer-queue'
+import { $goalDialogDrafts } from '@/store/goal-editor-drafts'
 import { $goalsBySession } from '@/store/goals'
 import { setLiveWorkRosterRoutes } from '@/store/live-work-roster'
 import {
+  $gatewayState,
+  $selectedStoredSessionId,
   $sessionResumeRequest,
   forgetSessionOwnerHintsForSession,
   requestSessionResume,
@@ -156,6 +159,9 @@ function expectGoalActionsDisabled(disabled: boolean) {
 describe('ComposerStatusStack session-control UI', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    $gatewayState.set('open')
+    $goalDialogDrafts.set({})
+    $selectedStoredSessionId.set(null)
     $goalsBySession.set({})
     $sessionControlBySession.set({})
     $todosBySession.set({})
@@ -845,5 +851,89 @@ describe('ComposerStatusStack session-control UI', () => {
     // No "this cannot be undone" confirm stands between the user and a dead goal.
     await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.clear', undefined))
     expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('keeps an open goal editor and its unsaved text across a dropped connection and runtime rebind', async () => {
+    const title = 'Ship the release'
+    const entry = mockEntry({ snapshot: sampleSnapshot({ goal: sampleGoal({ title }) }) })
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': entry })
+    const view = renderStack('rt-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+    const typed = `${title} before the drop`
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox')
+    fireEvent.change(editor, { target: { value: typed } })
+    editor.setSelectionRange(5, 12)
+    fireEvent.select(editor)
+
+    // The connection drops: Save waits, editing goes on.
+    act(() => $gatewayState.set('closed'))
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+    expect(screen.getByText('Updates and sending paused')).toBeTruthy()
+    const offlineText = `${typed} and offline`
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: offlineText } })
+
+    // Recovery unbinds the chat's runtime (the card unmounts), then rebinds it under a new runtime id.
+    view.rerender(
+      <MemoryRouter initialEntries={['/settings']}>
+        <I18nProvider configClient={null} initialLocale="en">
+          <ComposerStatusStack queue={null} sessionId={null} />
+        </I18nProvider>
+      </MemoryRouter>
+    )
+    expect(screen.queryByRole('textbox')).toBeNull()
+    act(() => {
+      $sessionControlBySession.set({ 'rt-2': entry })
+      $gatewayState.set('open')
+    })
+    view.rerender(
+      <MemoryRouter initialEntries={['/settings']}>
+        <I18nProvider configClient={null} initialLocale="en">
+          <ComposerStatusStack queue={null} sessionId="rt-2" />
+        </I18nProvider>
+      </MemoryRouter>
+    )
+
+    const reopened = screen.getByRole<HTMLTextAreaElement>('textbox')
+    expect(reopened.value).toBe(offlineText)
+    expect(document.activeElement).toBe(reopened)
+    // Nothing was sent on its own across the outage or the reconnect.
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+
+    mockRunSessionControlAction.mockResolvedValueOnce({ type: 'exec' })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(mockRunSessionControlAction).toHaveBeenCalledWith('rt-2', 'goal.edit', {
+        expected_title: title,
+        text: offlineText
+      })
+    )
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
+    expect($goalDialogDrafts.get()).toEqual({})
+  })
+
+  it('keeps an open Add criterion dialog across a card remount and drops it on Cancel', () => {
+    $selectedStoredSessionId.set('stored-goal')
+    $sessionControlBySession.set({ 'rt-1': mockEntry() })
+    const view = renderStack('rt-1')
+    fireEvent.click(screen.getByRole('button', { name: /goal active/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add criterion' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Docs updated' } })
+
+    act(() => $sessionControlBySession.set({ 'rt-1': mockEntry({ snapshot: null, loading: true }) }))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    act(() => $sessionControlBySession.set({ 'rt-2': mockEntry() }))
+    view.rerender(
+      <MemoryRouter initialEntries={['/settings']}>
+        <I18nProvider configClient={null} initialLocale="en">
+          <ComposerStatusStack queue={null} sessionId="rt-2" />
+        </I18nProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Docs updated')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect($goalDialogDrafts.get()).toEqual({})
   })
 })

@@ -14,6 +14,8 @@ export interface SessionControlSectionsProps {
   /** Shown session id; preserves local card state across preview-to-bound
    *  for the same session while resetting it when switching sessions. */
   displaySessionId: string | null
+  /** The chat's stored session id: open goal dialogs outlive a runtime rebind under it. */
+  draftKey?: string
   entry: SessionControlEntry
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   /** A turn is running: a goal is never stale while it is being worked. */
@@ -24,6 +26,7 @@ export interface SessionControlSectionsProps {
 
 export const SessionControlSections = memo(function SessionControlSections({
   displaySessionId,
+  draftKey,
   entry,
   onSubmit,
   sessionBusy = false,
@@ -91,6 +94,7 @@ export const SessionControlSections = memo(function SessionControlSections({
       {snapshot?.goal && (
         <SessionControlGoalSection
           disabled={!sessionId || Boolean(entry.pendingAction)}
+          draftKey={draftKey ?? displaySessionId ?? ''}
           goal={snapshot.goal}
           key={displaySessionId}
           onFeedback={handleFeedback}

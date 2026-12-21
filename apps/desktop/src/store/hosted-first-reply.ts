@@ -3,8 +3,8 @@
  *
  * Portal launches a hosted agent's Webapp with the boolean query marker `hermes_launch=1` when its
  * first-use funnel is enabled. Off unless the bundle was built with the deploy switch
- * (`hostedReceiptDeployed`). Only on `https://<single-label>.agents.nousresearch.com` does this
- * module act on it:
+ * (`hostedReceiptDeployed`). Only on `https://<single-label>.agents.nousresearch.com` (production)
+ * or `https://<single-label>.agents.staging-nousresearch.com` (staging) does this module act on it:
  *
  * - `consumeHostedLaunchMarker()` (boot, before the router mounts) strips the marker from the
  *   address bar with `history.replaceState` (path, other params and the HashRouter hash kept) and
@@ -22,7 +22,8 @@
  * The request is a CORS-simple POST. The browser adds this tab's `Origin`; the body is the fixed
  * text/plain `first_reply`; `credentials: 'include'` carries Portal's own cookies so Portal resolves
  * the account from its HttpOnly cookie. No referrer, no redirects, no identifiers or message
- * content. Portal answers 204 with an exact-origin ACAO. Self-hosted, local Webapp and native
+ * content. It goes to the Portal of the tab's own zone (`hostedReceiptEndpoint`). Portal answers 204
+ * with an exact-origin ACAO. Self-hosted, local Webapp and native
  * Desktop never arm, so they never ask or send.
  */
 
@@ -33,7 +34,12 @@ import { isBrowserHostedDesktop } from '@/lib/platform'
 import { dismissNotification, notify } from './notifications'
 
 export const HOSTED_LAUNCH_PARAM = 'hermes_launch'
-export const HOSTED_FIRST_REPLY_ENDPOINT = 'https://portal.nousresearch.com/api/first-use/reply'
+/** Portal's receipt route per hosted zone: a tab only ever reports to its own environment's Portal. */
+export const HOSTED_FIRST_REPLY_ENDPOINTS = {
+  'agents.nousresearch.com': 'https://portal.nousresearch.com/api/first-use/reply',
+  'agents.staging-nousresearch.com': 'https://portal.staging-nousresearch.com/api/first-use/reply'
+} as const
+type HostedZone = keyof typeof HOSTED_FIRST_REPLY_ENDPOINTS
 export const HOSTED_FIRST_REPLY_BODY = 'first_reply'
 export const HOSTED_LAUNCH_TTL_MS = 24 * 60 * 60 * 1000
 export const HOSTED_RECEIPT_NOTICE_ID = 'hosted-first-reply-permission'
@@ -49,7 +55,7 @@ export function hostedReceiptDeployed(): boolean {
   return import.meta.env.VITE_HOSTED_FIRST_REPLY_RECEIPT === '1'
 }
 const ADMISSIONS_CAP = 64
-const HOSTED_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.agents\.nousresearch\.com$/
+const HOSTED_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(agents\.(?:staging-)?nousresearch\.com)$/
 
 interface PrivacyNavigator {
   doNotTrack?: null | string
@@ -63,9 +69,23 @@ const earlyCompletions = new Set<string>()
 /** A qualifying reply happened and waits on the user's answer. */
 let replyAwaitingAnswer = false
 
-/** Exactly `https://<one DNS label>.agents.nousresearch.com` on the default port. */
+/**
+ * Portal's receipt endpoint for exactly `https://<one DNS label>.agents.nousresearch.com` (production)
+ * or `https://<one DNS label>.agents.staging-nousresearch.com` (staging) on the default port, else
+ * `null`. Production tabs never report to staging Portal and vice versa.
+ */
+export function hostedReceiptEndpoint(location: Pick<Location, 'hostname' | 'port' | 'protocol'>): null | string {
+  if (location.protocol !== 'https:' || location.port !== '') {
+    return null
+  }
+
+  const zone = HOSTED_HOST.exec(location.hostname.toLowerCase())?.[1] as HostedZone | undefined
+
+  return zone ? HOSTED_FIRST_REPLY_ENDPOINTS[zone] : null
+}
+
 export function isHostedAgentOrigin(location: Pick<Location, 'hostname' | 'port' | 'protocol'>): boolean {
-  return location.protocol === 'https:' && location.port === '' && HOSTED_HOST.test(location.hostname.toLowerCase())
+  return hostedReceiptEndpoint(location) !== null
 }
 
 /**
@@ -186,8 +206,13 @@ export function consumeHostedLaunchMarker(now = Date.now()): boolean {
 
 function sendReceipt(): void {
   disarm()
+  const endpoint = hostedReceiptEndpoint(window.location)
 
-  void fetch(HOSTED_FIRST_REPLY_ENDPOINT, {
+  if (!endpoint) {
+    return
+  }
+
+  void fetch(endpoint, {
     body: HOSTED_FIRST_REPLY_BODY,
     cache: 'no-store',
     credentials: 'include',

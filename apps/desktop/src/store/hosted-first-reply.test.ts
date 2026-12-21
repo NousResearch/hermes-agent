@@ -17,7 +17,8 @@ import {
   answerHostedReceipt,
   consumeHostedLaunchMarker,
   HOSTED_FIRST_REPLY_BODY,
-  HOSTED_FIRST_REPLY_ENDPOINT,
+  HOSTED_FIRST_REPLY_ENDPOINTS,
+  hostedReceiptEndpoint,
   HOSTED_LAUNCH_TTL_MS,
   HOSTED_RECEIPT_NOTICE_ID,
   isHostedAgentOrigin,
@@ -84,9 +85,25 @@ describe('isHostedAgentOrigin', () => {
     ['https://alpha.agents.nousresearch.com:8443', false],
     ['https://alpha.agents.nousresearch.com.evil.test', false],
     ['https://portal.nousresearch.com', false],
+    ['https://alpha.agents.staging-nousresearch.com', true],
+    ['https://a.b.agents.staging-nousresearch.com', false],
+    ['https://alpha.agents.staging-nousresearch.com.evil.test', false],
     ['http://127.0.0.1:9119', false]
   ])('%s -> %s', (url: string, expected: boolean) => {
     expect(isHostedAgentOrigin(new URL(url))).toBe(expected)
+  })
+})
+
+describe('hostedReceiptEndpoint', () => {
+  it('pairs each hosted zone with its own Portal and nothing else', () => {
+    expect(hostedReceiptEndpoint(new URL('https://alpha.agents.nousresearch.com'))).toBe(
+      'https://portal.nousresearch.com/api/first-use/reply'
+    )
+    expect(hostedReceiptEndpoint(new URL('https://alpha.agents.staging-nousresearch.com'))).toBe(
+      'https://portal.staging-nousresearch.com/api/first-use/reply'
+    )
+    expect(hostedReceiptEndpoint(new URL('https://alpha.agents.staging.nousresearch.com'))).toBeNull()
+    expect(hostedReceiptEndpoint(new URL('https://alpha.example.com'))).toBeNull()
   })
 })
 
@@ -181,7 +198,7 @@ describe('hosted first-reply receipt', () => {
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
 
-    expect(url).toBe(HOSTED_FIRST_REPLY_ENDPOINT)
+    expect(url).toBe(HOSTED_FIRST_REPLY_ENDPOINTS['agents.nousresearch.com'])
     expect(init).toMatchObject({
       body: HOSTED_FIRST_REPLY_BODY,
       credentials: 'include',

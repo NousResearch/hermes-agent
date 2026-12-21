@@ -1097,7 +1097,8 @@ launch Portal started got its first successful answer. The rules:
   `hermes_launch` from the address bar and does nothing else.
 
 - **Where it applies:** only a browser tab on
-  `https://<single-label>.agents.nousresearch.com` that Portal opened with the
+  `https://<single-label>.agents.nousresearch.com` (or the staging zone
+  `agents.staging-nousresearch.com`) that Portal opened with the
   query marker `hermes_launch=1`. Portal adds the marker only when its
   first-use funnel is on. Self-hosted and local Webapps, native Desktop and
   other hosts never ask and never send.
@@ -1119,8 +1120,11 @@ launch Portal started got its first successful answer. The rules:
   Only **Allow** sends. **No thanks** or dismissing the notice disarms the tab:
   nothing is sent and it doesn't ask again. The answer is not stored outside
   the tab.
-- **Request:** one CORS-simple `POST` to
-  `https://portal.nousresearch.com/api/first-use/reply`. The browser adds the
+- **Request:** one CORS-simple `POST` to the Portal of the tab's own
+  environment: `https://portal.nousresearch.com/api/first-use/reply` from
+  `*.agents.nousresearch.com` (production), or
+  `https://portal.staging-nousresearch.com/api/first-use/reply` from
+  `*.agents.staging-nousresearch.com` (staging). The browser adds the
   tab's `Origin`. The body is always the `text/plain` string `first_reply`.
   `credentials: 'include'` sends Portal's own cookies, so Portal can identify
   the account from its HttpOnly cookie. The request also uses

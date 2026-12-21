@@ -470,3 +470,45 @@ def test_live_delegation_owners_are_the_active_rows_stamps(backend, scope_a, sco
     assert sorted(coord.list_active_delegation_owners(), key=repr) == sorted(
         [RecordedOwner(4242, 777), RecordedOwner(4242, 1), RecordedOwner(4242, 2), RecordedOwner(0, None)], key=repr)
     assert backend.open(scope_b).coordination.list_active_delegation_owners() == ()
+
+
+def test_corrupt_json_columns_do_not_abort_ledger_reads(backend, backend_name, scope_a, clock):
+    # CONTRACT: one undecodable JSON column must not abort the replay, orphan sweep, admitted reopen, inflight sweep or a record read; those readers decode it as an empty object, as list_finished_delegations already does.
+    if backend_name != "sqlite":
+        return  # only the SQLite ledger stores raw JSON text that can be corrupted in place
+    coord = backend.open(scope_a).coordination
+    done = dispatch(coord, "d-done")
+    complete(coord, done)
+    delivered = dispatch(coord, "d-delivered")
+    complete(coord, delivered)
+    assert coord.claim_delivery(delegation_id=delivered, claim_id="owner")
+    assert coord.complete_delivery(delegation_id=delivered, claim_id="owner")
+    running = dispatch(coord, "d-running")
+
+    def corrupt(column: str, did: DelegationId) -> None:
+        backend.session_db(scope_a)._execute_write(
+            lambda conn: conn.execute(
+                f"UPDATE async_delegations SET {column}=? WHERE delegation_id=?", ("{bad", did)))
+
+    corrupt("event_json", done)
+    corrupt("result_json", done)
+    corrupt("event_json", delivered)
+    corrupt("task_json", running)
+    corrupt("result_json", running)
+
+    replayed = coord.take_replayable_completions()
+    assert [item.delegation_id for item in replayed] == [done]
+    assert replayed[0].event == {}
+
+    clock[0] += 61
+    assert [item.delegation_id for item in coord.list_orphan_completion_offers(
+        now=clock[0], dead_owners=DEAD)] == [done]
+    assert coord.get_admitted_completion(delegation_id=delivered).event == {}
+
+    assert coord.get_delegation(delegation_id=done).result == {}
+    (inflight,) = coord.list_inflight_delegations()
+    assert (inflight.delegation_id, inflight.task, inflight.result) == (running, {}, {})
+
+    finished = {row.delegation_id: row for row in coord.list_finished_delegations(origin_ui_session_id="ui-1")}
+    assert finished[done].result == {}
+    assert finished[delivered].result == {"status": "completed"}

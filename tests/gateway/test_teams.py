@@ -7,6 +7,7 @@ import threading
 import types
 from base64 import urlsafe_b64encode
 from collections import deque
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1628,33 +1629,47 @@ async def test_long_non_ascii_command_keeps_button_data_small():
 @pytest.mark.anyio
 async def test_shortened_card_preview_says_where_the_full_command_is():
     """Teams rebuilds its card from ``prompt.command``; a cut preview must still carry the shared notice."""
-    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
-    adapter._app, adapter._send_card = object(), AsyncMock()
-    adapter.send = AsyncMock(return_value=MagicMock(success=True, raw_response=None))  # the full command
-    texts = []
-    module = sys.modules[TeamsAdapter.__module__]
-    with patch.object(module, "ExecuteAction", lambda **kw: kw), \
-            patch.object(module, "TextBlock", lambda text="", **kw: texts.append(text)):
-        await adapter.send_exec_approval(chat_id="c1", command="echo " + "C" * 5000, session_key="s1")
-    card_text = " ".join(texts)
+    card = TeamsCardCapture()
+    card.adapter.send = AsyncMock(return_value=MagicMock(success=True, raw_response=None))  # the full command
+    with card.recording():
+        await card.adapter.send_exec_approval(chat_id="c1", command="echo " + "C" * 5000, session_key="s1")
+    card_text = " ".join(card.texts)
     assert "Preview shortened" in card_text and "5005" in card_text
 
 
 _AUDIENCE = "Who can answer: Alice, a listed approver or an admin."
 
 
-async def _teams_card(**kwargs):
-    """The text blocks and button actions of the Adaptive Card ``send_exec_approval`` builds."""
-    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
-    adapter._app, adapter._send_card = object(), AsyncMock()
-    texts, buttons = [], []
-    module = sys.modules[TeamsAdapter.__module__]
-    with patch.object(module, "ExecuteAction", lambda **kw: buttons.append(kw) or kw), \
-            patch.object(module, "TextBlock", lambda text="", **kw: texts.append(text) or text):
-        result = await adapter.send_exec_approval(chat_id="c1", command="rm -rf build", session_key="s1",
-                                                  description="recursive delete", **kwargs)
+class TeamsCardCapture:
+    """A TeamsAdapter whose Adaptive Card is recorded instead of sent: the TextBlock texts and the
+    ExecuteAction button kwargs, in card order. Shared with tests/gateway/test_shared_approval_audience.py."""
+
+    def __init__(self):
+        self.adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+        self.adapter._app, self.adapter._send_card = object(), AsyncMock()
+        self.texts: list = []
+        self.buttons: list = []
+
+    @property
+    def actions(self) -> list:
+        return [button["data"]["hermes_action"] for button in self.buttons]
+
+    @contextmanager
+    def recording(self):
+        module = sys.modules[TeamsAdapter.__module__]
+        with patch.object(module, "ExecuteAction", lambda **kw: self.buttons.append(kw) or kw), \
+                patch.object(module, "TextBlock", lambda text="", **kw: self.texts.append(text) or text):
+            yield self
+
+
+async def _teams_card(**kwargs) -> TeamsCardCapture:
+    """What the Adaptive Card ``send_exec_approval`` builds for one prompt."""
+    card = TeamsCardCapture()
+    with card.recording():
+        result = await card.adapter.send_exec_approval(chat_id="c1", command="rm -rf build", session_key="s1",
+                                                       description="recursive delete", **kwargs)
     assert result.success
-    return texts, [b["data"]["hermes_action"] for b in buttons]
+    return card
 
 
 @pytest.mark.anyio
@@ -1668,18 +1683,18 @@ async def test_shared_chat_card_names_who_can_answer_after_the_deadline(allow_pe
     must still reach it, after the deadline as on every other card, with the shared-chat choice set."""
     from gateway.platforms.base_exec_approval import approval_timeout_seconds, format_approval_deadline_line
 
-    texts, offered = await _teams_card(audience=_AUDIENCE, allow_permanent=allow_permanent)
-    assert offered == actions
+    card = await _teams_card(audience=_AUDIENCE, allow_permanent=allow_permanent)
+    assert card.actions == actions
     deadline = format_approval_deadline_line(approval_timeout_seconds())
-    assert texts.count(_AUDIENCE) == 1 and texts.index(_AUDIENCE) == texts.index(deadline) + 1
+    assert card.texts.count(_AUDIENCE) == 1 and card.texts.index(_AUDIENCE) == card.texts.index(deadline) + 1
     # Negative control: a direct or default chat (no audience) gets no extra line.
-    plain, _ = await _teams_card(allow_permanent=allow_permanent)
-    assert plain == [t for t in texts if t != _AUDIENCE]
+    plain = await _teams_card(allow_permanent=allow_permanent)
+    assert plain.texts == [t for t in card.texts if t != _AUDIENCE]
 
 
 @pytest.mark.anyio
 async def test_smart_denied_card_keeps_the_audience_before_the_smart_deny_line():
-    texts, _ = await _teams_card(audience=_AUDIENCE, smart_denied=True)
-    # The smart-deny line stays last, right after the audience, as in the shared text.
-    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
-    assert texts[-2:] == [_AUDIENCE, adapter._EA_SMART_DENY_LINE.strip()]
+    card = await _teams_card(audience=_AUDIENCE, smart_denied=True)
+    # The smart-deny line stays last, right after the audience, as in the shared text; the line is the
+    # adapter's own _EA_SMART_DENY_LINE (a property: it reads display.language per render).
+    assert card.texts[-2:] == [_AUDIENCE, card.adapter._EA_SMART_DENY_LINE.strip()]

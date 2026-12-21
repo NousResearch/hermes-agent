@@ -256,16 +256,37 @@ def test_cutting_text_prompt_keeps_the_audience_line_when_the_command_is_shorten
     assert AUDIENCE in text
 
 
+def _render_via_turn_runner(adapter, chat_id: str, session_key: str, approval_data: dict, monkeypatch) -> None:
+    """Drive ``TurnRunner._render_approval_sync`` for one pending approval on *adapter*, running the
+    scheduled sends on a private loop (no gateway loop, no timeout notice)."""
+    from gateway import run_turn_runner_approval_settle
+    from gateway.run_turn_runner import TurnRunner
+
+    monkeypatch.setattr(run_turn_runner_approval_settle, "register_timeout_notice", lambda *_a, **_k: None)
+    loop = asyncio.new_event_loop()
+    turn = object.__new__(TurnRunner)
+    turn._ctx = SimpleNamespace(_status_adapter=adapter, _status_chat_id=chat_id, session_key=session_key,
+                                _status_thread_metadata=None, _run_still_current=lambda: True)
+
+    def schedule(coro, _message):
+        done = concurrent.futures.Future()
+        done.set_result(loop.run_until_complete(coro))
+        return done
+    turn._schedule = schedule
+    turn._close_native_stream_boundary = lambda *_a, **_k: True
+    try:
+        turn._render_approval_sync({"command": "rm -rf build", "description": "recursive delete", **approval_data})
+    finally:
+        loop.close()
+
+
 @pytest.mark.parametrize("card_ok", [True, False], ids=["card", "text-fallback"])
 def test_turn_runner_passes_the_audience_to_the_card_and_the_text_fallback(card_ok, monkeypatch):
     """The audience pinned on the pending request reaches ``send_exec_approval`` and, when the card fails,
     the plain-text prompt."""
-    from gateway import run_turn_runner_approval_settle
     from gateway.platforms.base import SendResult
-    from gateway.run_turn_runner import TurnRunner
 
     _write_approvals(approvers=[])
-    monkeypatch.setattr(run_turn_runner_approval_settle, "register_timeout_notice", lambda *_a, **_k: None)
     entry = _pending("sess-turn")
 
     class Cards:
@@ -284,22 +305,7 @@ def test_turn_runner_passes_the_audience_to_the_card_and_the_text_fallback(card_
             return SendResult(success=True, message_id="text")
 
     adapter = Cards()
-    loop = asyncio.new_event_loop()
-    turn = object.__new__(TurnRunner)
-    turn._ctx = SimpleNamespace(_status_adapter=adapter, _status_chat_id="-100group", session_key="sess-turn",
-                                _status_thread_metadata=None, _run_still_current=lambda: True)
-
-    def schedule(coro, _message):
-        done = concurrent.futures.Future()
-        done.set_result(loop.run_until_complete(coro))
-        return done
-    turn._schedule = schedule
-    turn._close_native_stream_boundary = lambda *_a, **_k: True
-    try:
-        turn._render_approval_sync({"command": "rm -rf build", "description": "recursive delete",
-                                    "request_id": entry.data["request_id"]})
-    finally:
-        loop.close()
+    _render_via_turn_runner(adapter, "-100group", "sess-turn", {"request_id": entry.data["request_id"]}, monkeypatch)
 
     assert [card.get("audience") for card in adapter.cards] == [AUDIENCE]
     if card_ok:
@@ -312,40 +318,15 @@ def test_turn_runner_passes_the_audience_to_the_card_and_the_text_fallback(card_
 def test_turn_runner_teams_card_shows_the_audience_and_the_shared_chat_choices(keeps_always, monkeypatch):
     """End to end through Teams' own renderer, which builds its Adaptive Card from the prompt fields
     and never reads the shared text: the pinned audience line and the shared chat's choice set both land."""
-    import sys
-    from unittest.mock import patch
-
-    from gateway import run_turn_runner_approval_settle
-    from gateway.run_turn_runner import TurnRunner
-    from tests.gateway.test_teams import TeamsAdapter, _make_config  # installs the Teams SDK stand-in
+    from tests.gateway.test_teams import TeamsCardCapture  # installs the Teams SDK stand-in
 
     _write_approvals(approvers=[], **({} if keeps_always else {"shared_chat_always": False}))
-    monkeypatch.setattr(run_turn_runner_approval_settle, "register_timeout_notice", lambda *_a, **_k: None)
     entry = _pending("sess-teams", allow_permanent=keeps_always)
-    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
-    adapter._app, adapter._send_card = object(), AsyncMock()
-    texts, buttons = [], []
-    module = sys.modules[TeamsAdapter.__module__]
-    loop = asyncio.new_event_loop()
-    turn = object.__new__(TurnRunner)
-    turn._ctx = SimpleNamespace(_status_adapter=adapter, _status_chat_id="19:group@thread.v2", session_key="sess-teams",
-                                _status_thread_metadata=None, _run_still_current=lambda: True)
+    card = TeamsCardCapture()
+    with card.recording():
+        _render_via_turn_runner(card.adapter, "19:group@thread.v2", "sess-teams",
+                                {"request_id": entry.data["request_id"], "allow_permanent": keeps_always}, monkeypatch)
 
-    def schedule(coro, _message):
-        done = concurrent.futures.Future()
-        done.set_result(loop.run_until_complete(coro))
-        return done
-    turn._schedule = schedule
-    turn._close_native_stream_boundary = lambda *_a, **_k: True
-    try:
-        with patch.object(module, "ExecuteAction", lambda **kw: buttons.append(kw) or kw), \
-                patch.object(module, "TextBlock", lambda text="", **kw: texts.append(text) or text):
-            turn._render_approval_sync({"command": "rm -rf build", "description": "recursive delete",
-                                        "request_id": entry.data["request_id"], "allow_permanent": keeps_always})
-    finally:
-        loop.close()
-
-    assert adapter._send_card.await_count == 1
-    assert AUDIENCE in texts
-    offered = [b["data"]["hermes_action"] for b in buttons]
-    assert ("approve_always" in offered) is keeps_always and "approve_once" in offered and "deny" in offered
+    assert card.adapter._send_card.await_count == 1
+    assert AUDIENCE in card.texts
+    assert ("approve_always" in card.actions) is keeps_always and {"approve_once", "deny"} <= set(card.actions)

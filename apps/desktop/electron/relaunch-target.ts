@@ -197,9 +197,11 @@ function validateRollback(rollback: RelaunchRollback): void {
   }
 }
 
-// A successful exec replaces the shell before the EXIT trap runs; bash skips EXIT traps on
-// failed exec unless execfail is enabled, whereas dash runs them directly.
-function rollbackSnippet(rollback: RelaunchRollback): string {
+// Launch the target under a bounded supervisor (up to ~60 s) instead of exec'ing over the shell
+// so both failed exec (126/127) and immediate nonzero exit before startup cleanup restore the
+// backup. Once the replacement removes the backup or exits 0, the supervisor exits without
+// signalling the replacement. Reads /proc/<pid>/stat because kill -0 succeeds on unreaped zombies.
+function supervisedRollbackLaunch(rollback: RelaunchRollback): string {
   const backup = shellQuote(rollback.backup)
   const current = shellQuote(rollback.current)
   const remove = rollback.removeOnRestore ? shellQuote(rollback.removeOnRestore) : null
@@ -212,8 +214,33 @@ function rollbackSnippet(rollback: RelaunchRollback): string {
     `    ${pathPrefix} mv -f -- ${backup} ${current} || return${removeLine}`,
     '  fi',
     '}',
-    '[ -n "${BASH_VERSION-}" ] && shopt -s execfail 2>/dev/null || :',
-    'trap _hermes_rb EXIT'
+    '"$0" "$@" &',
+    '_child=$!',
+    '_m=0',
+    'while [ $_m -lt 1200 ]; do',
+    `  if [ ! -e ${backup} ] && [ ! -L ${backup} ]; then`,
+    '    exit 0',
+    '  fi',
+    '  if read -r _st <"/proc/$_child/stat" 2>/dev/null; then',
+    '    case ${_st##*\\) } in',
+    '      Z* | X*) _dead=1 ;;',
+    '      *) _dead=0 ;;',
+    '    esac',
+    '  else',
+    '    _dead=1',
+    '  fi',
+    '  if [ "$_dead" = 1 ]; then',
+    '    wait "$_child" 2>/dev/null',
+    '    _rc=$?',
+    `    if [ $_rc -ne 0 ] && { [ -e ${backup} ] || [ -L ${backup} ]; }; then`,
+    '      _hermes_rb',
+    '    fi',
+    '    exit $_rc',
+    '  fi',
+    `  ${pathPrefix} sleep 0.05`,
+    '  _m=$((_m + 1))',
+    'done',
+    'exit 0'
   ].join('\n')
 }
 
@@ -368,7 +395,7 @@ export function spawnRelaunch(
 
   // This pid, not the shell's $PPID: if this process dies before the shell starts, $PPID is already the new parent.
   const script = rollback
-    ? `pp=${process.pid}\n${EXEC_AFTER_EXIT_PREP}\n${rollbackSnippet(rollback)}\nexec "$0" "$@"`
+    ? `pp=${process.pid}\n${EXEC_AFTER_EXIT_PREP}\n${supervisedRollbackLaunch(rollback)}`
     : `pp=${process.pid}\n${EXEC_AFTER_EXIT_PREP}\nexec "$0" "$@"`
   const child = spawn(shell.file, [...shell.args, '-c', script, target, ...args], {
     detached: true,

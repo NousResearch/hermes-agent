@@ -40,6 +40,20 @@ it('Settings drops a terminally rejected login without selecting its replacement
   expect(deps.post.mock.calls[0][1].login_id).toBe('native:A')
 })
 
+it('reopens Settings for retry after the native store throws', async () => {
+  const { logins, deps } = setup()
+  logins.dial(url, 'first')
+  deps.clear.mockImplementationOnce(() => { throw new Error('gateway connections store is busy') })
+  await expect(logins.logout(url, deps)).rejects.toThrow('store is busy')
+  expect(logins.connected(url, false)).toBe(true)
+  expect(() => logins.dial(url, 'late')).toThrow()
+  deps.load.mockReturnValue({ ...tokens, loginId: 'native:B' })
+  expect(logins.connected(url, false)).toBe(false)
+  deps.load.mockReturnValue(tokens)
+  await expect(logins.logout(url, deps)).resolves.toMatchObject({ connected: false })
+  expect(logins.connected(url, false)).toBe(false)
+})
+
 it('blocks reconnect while cleanup leaves the original credentials and permits retry', async () => {
   const { logins, deps } = setup()
   logins.dial(url, 'first')

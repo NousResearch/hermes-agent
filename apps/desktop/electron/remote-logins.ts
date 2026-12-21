@@ -66,7 +66,7 @@ export class RemoteLogins {
     const tokens = slot?.tokens
     const fallback = slot?.usedCookie && nativeLoginKey(this.cache.load(key) ?? tokens) === nativeLoginKey(tokens)
     if (!cloud && slot) {
-      slot.ended = true
+      Object.assign(slot, { ended: true, retryCleanup: true })
       this.closeChats(slot.id)
     }
     const revoke = async () => {

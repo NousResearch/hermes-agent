@@ -261,6 +261,10 @@ def _retire_agent(cli) -> None:
 class CLIAgentSetupMixin:
     """Agent construction + session-resume display methods for ``HermesCLI``."""
 
+    # Initialized by HermesCLI.__init__ (cli.py); declared here so scoped type
+    # checks that analyze this mixin without the composed class resolve it.
+    _session_db: Any
+
     def _ensure_runtime_credentials(self, *, allow_fallback: bool = True) -> bool:
         """Re-resolve provider credentials before agent use so key rotation / token
         refresh are picked up without restarting the CLI. Explicit model switches disable fallback.

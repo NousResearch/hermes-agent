@@ -625,7 +625,9 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> bool:
 
     # Only listed levels the request builder's entry clamp also keeps: one it remaps (a model's
     # declared or catalog list lacks it) would go out as the rejected level again.
-    entry = chat_endpoint_efforts(agent.model, agent.base_url)
+    from agent.reasoning_params import reasoning_route_provider
+
+    entry = chat_endpoint_efforts(agent.model, agent.base_url, reasoning_route_provider(agent))
     levels = tuple(lv for lv in rejection_listed_efforts(str(api_error)) if lv in entry)
     clamped = clamp_config_to_levels(sent, levels)
     if clamped is not None and clamped is not sent:

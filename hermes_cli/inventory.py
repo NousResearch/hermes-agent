@@ -654,16 +654,17 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
-    model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then."""
+    model's explicit declaration (config, managed catalog, or discovered custom endpoint), present only then."""
     from agent.codex_service_tiers import (
         daybreak_offered, extended_context_window, persistent_offered, ultrafast_offered,
     )
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
+    from hermes_cli.models_discovered_efforts import discovered_route_efforts
 
-    def _explicit_efforts(slug: str, model: str, base_url: str | None) -> tuple[str, ...]:
+    def _explicit_efforts(slug: str, model: str, base_url: str | None, discovered: dict) -> tuple[str, ...]:
         try:
-            return explicit_route_efforts(slug, model, base_url, metadata_config)
+            return explicit_route_efforts(slug, model, base_url, metadata_config, discovered=discovered)
         except Exception:  # the picker must never break on a catalog read
             logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
             return ()
@@ -687,6 +688,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
             continue
         caps: dict[str, dict[str, Any]] = {}
         read_reasoning_catalog = _reasoning_catalog_reader(slug.lower())
+        discovered = discovered_route_efforts(slug, row.get("api_url") or "", metadata_config)
         for model in row.get("models") or []:
             reasoning = True
             if get_model_capabilities is not None and slug:
@@ -709,7 +711,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
             if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["persistent_reasoning"] = True
-            if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"))):
+            if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"), discovered)):
                 # The model's own declared levels (#164122): the same answer the entry clamp uses.
                 entry["reasoning_efforts"] = list(levels)
 

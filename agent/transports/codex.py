@@ -397,7 +397,7 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
         # for a ``custom:`` entry that merely points at api.openai.com or its residency hosts.
         declared = None
         if not (is_codex_backend or _is_public_openai_responses_origin(base_url)):
-            declared = _profile_declared_efforts(params.get("provider"), model, base_url)
+            declared = _profile_declared_efforts(params.get("reasoning_provider") or params.get("provider"), model, base_url)
         supported = declared if declared is not None else _codex_efforts_for_route(
             model, base_url, is_codex_backend=is_codex_backend)
         if not supported:
@@ -614,13 +614,12 @@ def _profile_declared_efforts(provider: Any, model: Optional[str], base_url: Any
     discovery.
     """
     try:
-        from agent.reasoning_effort import declared_route_efforts
+        from agent.reasoning_effort import explicit_route_efforts
         from providers import get_provider_profile
 
-        # The user's per-model ``reasoning_efforts`` for THIS route (base_url, else provider name)
-        # outranks any profile's generic vocabulary (#164122).
-        if user_declared := declared_route_efforts(str(provider or ""), model, str(base_url or "") or None):
-            return user_declared
+        # Explicit and discovered route vocabularies outrank a profile's generic vocabulary.
+        if explicit := explicit_route_efforts(str(provider or ""), model, str(base_url or "") or None):
+            return explicit
         name = str(provider or "").strip().lower()
         declared = None
         if base_url:

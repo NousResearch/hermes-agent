@@ -52,6 +52,7 @@ from hermes_cli.models_catalog_static import (
     _SILENT_DEFAULT_PROVIDERS,
     _xai_finalize_catalog,
     static_catalog_providers)
+from hermes_cli.models_discovered_efforts import catalog_cache_fields, catalog_models
 from hermes_cli.models_reasoning_caps import (
     _OPENROUTER_CATALOG_URL,
     _seed_reasoning_caps)
@@ -2346,13 +2347,7 @@ def probe_api_models(
             continue
         if _neg_key is not None:
             _probe_neg_cache.pop(_neg_key, None)
-        from hermes_cli.chat_catalog import note_catalog_item
-
-        probed = []
-        for item in data.get("data", []):
-            if isinstance(item, dict) and note_catalog_item(item):
-                continue
-            probed.append(item.get("id", ""))
+        probed = catalog_models(data.get("data", []))
         return _probe_result(
             probed, url, candidate_base.rstrip("/"),
             alternate_base if alternate_base != candidate_base else normalized, is_fallback)
@@ -2575,7 +2570,8 @@ def cached_fetch_api_models(
         return _chat_catalog_rows(rows)
 
     def _entry(live, at=None):
-        return {**_cache_entry(fp, live, at), "native_catalog": isinstance(live, _NativePickerModelList)}
+        return {**_cache_entry(fp, live, at), "native_catalog": isinstance(live, _NativePickerModelList),
+                **catalog_cache_fields(live)}
 
     def _live():
         if fetch_models is not None:
@@ -2583,7 +2579,7 @@ def cached_fetch_api_models(
         from agent.command_token_source import materialize_probe_api_key
         return fetch_api_models(materialize_probe_api_key(api_key), base_url, timeout=timeout, api_mode=api_mode, headers=headers)
 
-    normalized_url = str(base_url or "").strip().rstrip("/").lower()
+    normalized_url = normalize_route_base_url(str(base_url or "").strip().rstrip("/"))
     if not normalized_url:  # nothing to key the cache on
         return None if cache_only else _chat_catalog_rows(_live())
 

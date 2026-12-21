@@ -296,7 +296,8 @@ def declared_reasoning_efforts(
     """User-declared per-model effort vocabulary from config.yaml, or ``()`` when unset.
 
     Mirrors ``agent.image_routing._supports_vision_override``: the live route (``base_url``)
-    wins, else the named route (``provider``), then ``providers.<name>.models.<model>`` and the
+    wins, with the named route (``provider``) disambiguating shared endpoints, then
+    ``providers.<name>.models.<model>`` and the
     legacy ``custom_providers[].models.<model>`` are one normalized list. An explicit
     ``reasoning_efforts: [...]`` is the only source here; absent/unreadable config stays ``()``
     so every caller keeps its current behavior. ``config`` is a caller's already-loaded snapshot
@@ -314,14 +315,15 @@ def declared_reasoning_efforts(
             from hermes_cli.config_providers import _entries_for_route
 
             entries = list(_entries_for_route(base_url, entries, cfg))
-        elif provider and provider.strip().lower() != "custom":
+        if provider and provider.strip().lower() != "custom":
             from hermes_cli.providers import custom_provider_aliases
 
             wanted = custom_provider_aliases(provider, "")
-            entries = [
+            named = [
                 e for e in entries
                 if custom_provider_aliases(str(e.get("name") or ""), str(e.get("provider_key") or "")) & wanted
             ]
+            entries = named or (entries if base_url else [])
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -349,19 +351,27 @@ def declared_route_efforts(
 
 def explicit_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
-    config: Optional[dict[str, Any]] = None,
+    config: Optional[dict[str, Any]] = None, *,
+    discovered: Optional[dict[str, tuple[str, ...]]] = None,
 ) -> tuple[str, ...]:
-    """The levels a route's model EXPLICITLY declares: the user's per-model ``reasoning_efforts``,
-    else the managed local catalog's chat-template list; ``()`` when neither names any (the route
-    then takes the generic vocabulary). The entry clamp and the Desktop/``/reasoning`` level menus
-    read this one answer, so a menu never offers a level the wire would remap."""
+    """The user's per-model vocabulary, then the managed local catalog, then discovered levels.
+
+    ``()`` means unknown (generic vocabulary). The picker and entry clamp read the same answer.
+    A picker can supply the cached discovery snapshot once per provider row.
+    """
     declared = declared_route_efforts(provider, model, base_url, config)
     if declared:
         return declared
     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
     local = managed_reasoning_efforts(provider or "", base_url or "", model or "")
-    # llama-server turns thinking off for ``none`` itself, so a chat template never sees that level.
-    return ("none", *local) if local else ()
+    if local:
+        return ("none", *local)
+    if discovered is None:
+        from hermes_cli.models_discovered_efforts import discovered_route_efforts
+
+        discovered = discovered_route_efforts(provider or "", base_url or "", config)
+    levels = discovered.get(model or "", ())
+    return levels if not levels or "none" in levels else ("none", *levels)
 
 
 def offered_effort_levels(
@@ -386,8 +396,8 @@ def route_supported_efforts(
     base_url: Optional[str] = None,
 ) -> tuple[str, ...]:
     """Levels the (provider, model) route's ENTRY clamp accepts: a user-declared per-model
-    ``reasoning_efforts`` list, else the Codex/OpenAI Responses set per model generation, the
-    levels a managed local model's chat template accepts, else the widest OpenAI-compatible
+    ``reasoning_efforts`` list, the per-generation Codex set on Codex routes, a managed local
+    model's template levels or a custom endpoint's discovered levels, else the widest OpenAI-compatible
     vocabulary (narrower providers clamp again downstream, never upward). On the Codex app-server
     runtime ``ultra`` is codex's own harness mode, accepted wherever the model's ladder reaches
     ``max`` (codex runs it at ``max``; a model without ``max`` rejects it), so it is sent verbatim
@@ -408,11 +418,17 @@ def route_supported_efforts(
     return OPENAI_COMPAT_WIRE_EFFORTS
 
 
-def chat_endpoint_efforts(model: Optional[str], base_url: Optional[str]) -> tuple[str, ...]:
-    """Levels an OpenAI-compatible chat request to ``base_url`` may carry for ``model``. The endpoint
-    decides, whatever provider name the route carries: the managed local server answers with the
-    levels the model's chat template accepts, every other endpoint with the OpenAI-compatible set."""
-    return route_supported_efforts("custom", model, "chat_completions", base_url)
+def chat_endpoint_efforts(model: Optional[str], base_url: Optional[str],
+                          provider: Optional[str] = None) -> tuple[str, ...]:
+    """Chat wire levels, using the named route to disambiguate endpoints shared by tenants."""
+    explicit = explicit_route_efforts(provider or "custom", model, base_url)
+    if explicit:
+        return explicit
+    # The managed server can be reached through an alias; recognize its URL as before.
+    from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
+
+    local = managed_reasoning_efforts("custom", base_url or "", model or "")
+    return ("none", *local) if local else OPENAI_COMPAT_WIRE_EFFORTS
 
 
 def route_effort_overrides(
@@ -548,10 +564,11 @@ def clamp_reasoning_config(
     return {**reasoning_config, "effort": clamped} if clamped != effort else reasoning_config
 
 
-def clamp_chat_reasoning(reasoning_config: Optional[dict], model: Optional[str], base_url: Optional[str]) -> Optional[dict]:
+def clamp_chat_reasoning(reasoning_config: Optional[dict], model: Optional[str], base_url: Optional[str],
+                         provider: Optional[str] = None) -> Optional[dict]:
     """``reasoning_config`` as an OpenAI-compatible chat request to ``base_url`` may carry it for
     ``model``: the entry clamp of the main transport and of auxiliary calls."""
-    return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url),
+    return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url, provider),
                                   route_effort_overrides("custom", model, base_url))
 
 

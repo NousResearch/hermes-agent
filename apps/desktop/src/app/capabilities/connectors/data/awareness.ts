@@ -6,7 +6,7 @@ import { normalizeProfileKey } from '@/store/profile'
 
 import type { AccountRow, ConnectorCardModel, ConnectorWayHosted } from '../types'
 
-import { awarenessStatus, ConnectorRpcError, setAwarenessWatch } from './rpc'
+import { awarenessStatus, connectorOwner, ConnectorRpcError, setAwarenessWatch } from './rpc'
 
 /**
  * Awareness for one profile: which accounts Hermes may watch (the switch on each app's page) and
@@ -77,16 +77,19 @@ const CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 const generations = new Map<string, number>()
 
 export async function refreshAwareness(scope: ProfileScope): Promise<void> {
-  const key = awarenessKey(scope)
+  // A bare profile names the machine the window's requests go to NOW: resolved once, so the reply of
+  // machine A is stored under A even when the window moved to machine B before it answered.
+  const owner = connectorOwner(scope)
+  const key = awarenessKey(owner)
   const generation = (generations.get(key) ?? 0) + 1
 
   generations.set(key, generation)
-  patch(scope, { loading: true })
+  patch(owner, { loading: true })
 
   let change: Partial<AwarenessState>
 
   try {
-    change = { error: null, loading: false, status: asStatus(await awarenessStatus(scope)) }
+    change = { error: null, loading: false, status: asStatus(await awarenessStatus(owner)) }
   } catch (cause) {
     change = isUnknownMethod(cause)
       ? { error: null, loading: false, status: null }
@@ -94,7 +97,7 @@ export async function refreshAwareness(scope: ProfileScope): Promise<void> {
   }
 
   if (generations.get(key) === generation) {
-    patch(scope, change)
+    patch(owner, change)
   }
 }
 
@@ -154,19 +157,22 @@ export async function setWatching(
   on: boolean,
   { exact = false }: { exact?: boolean } = {}
 ): Promise<AwarenessWrite> {
-  const pending = awarenessFor($awareness.get(), scope).pending
+  // One machine and profile for the whole write: the call, its pending mark and its clear, the stop
+  // state and the re-read all stay with the machine that took it, wherever the window is by then.
+  const owner = connectorOwner(scope)
+  const pending = awarenessFor($awareness.get(), owner).pending
 
   if (pending.includes(target)) {
     return { message: 'busy', ok: false }
   }
 
-  patch(scope, { pending: [...pending, target] })
+  patch(owner, { pending: [...pending, target] })
 
   try {
-    const result = await setAwarenessWatch(scope, target, on, exact && !on)
-    const { [target]: _cleared, ...stops } = awarenessFor($awareness.get(), scope).stops
+    const result = await setAwarenessWatch(owner, target, on, exact && !on)
+    const { [target]: _cleared, ...stops } = awarenessFor($awareness.get(), owner).stops
 
-    patch(scope, {
+    patch(owner, {
       stops: !on && result.portal === 'cleanup_pending' ? { ...stops, [target]: 'cleanup_pending' } : stops
     })
 
@@ -174,8 +180,8 @@ export async function setWatching(
   } catch (cause) {
     return { message: messageOf(cause), ok: false }
   } finally {
-    patch(scope, { pending: awarenessFor($awareness.get(), scope).pending.filter(item => item !== target) })
-    await refreshAwareness(scope)
+    patch(owner, { pending: awarenessFor($awareness.get(), owner).pending.filter(item => item !== target) })
+    await refreshAwareness(owner)
   }
 }
 

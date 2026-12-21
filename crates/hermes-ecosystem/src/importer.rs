@@ -46,6 +46,8 @@ const REDACTED_ENV_VALUE: &str = "${REDACTED_SECRET}";
 const MAX_TOML_INLINE_DEPTH: usize = 32;
 /// Maximum nesting depth accepted while parsing JSON/YAML MCP configuration.
 const MAX_MCP_PARSE_DEPTH: usize = 64;
+/// Refusal returned when YAML flow collection nesting exceeds the depth budget.
+const FLOW_DEPTH_ERROR: &str = "YAML flow collection exceeds maximum nesting depth";
 /// Maximum number of nodes accepted while parsing JSON/YAML MCP configuration.
 const MAX_MCP_PARSE_NODES: usize = 65_536;
 /// Collision-checked sentinel opener used while protecting `${VAR}`
@@ -1777,33 +1779,40 @@ fn block_scalar_header(rest: &[u8]) -> Option<BlockScalarHeader> {
     }
 }
 
-/// Computes the effective indentation of a YAML node header line.
+/// Computes the column of the first mapping-key token after leading structural
+/// `-`, `?`, or `:` indicators on a YAML line.
 ///
-/// Compact sequence mappings such as `  - description: |` indent the mapping
-/// key at column 4, not at the column of the `-` indicator (2). Each leading
-/// `-` or `?` indicator followed by spaces, a tab, or end of line advances the
-/// effective indentation to the column where the following node begins.
-fn effective_header_indent(line: &str) -> usize {
+/// Compact sequence and explicit-key mappings such as `  - key: |`, `? key: |`,
+/// and `: key: |` place the mapping key after their leading indicators, while
+/// `: |`, `? |`, and `- |` have no key before the block scalar marker and keep
+/// that leading indicator's column. Block scalar markers and comments do not
+/// count as keys.
+fn first_key_column(line: &str) -> Option<usize> {
     let bytes = line.as_bytes();
     let mut index = bytes.iter().take_while(|&&byte| byte == b' ').count();
-    while matches!(bytes.get(index), Some(b'-' | b'?')) {
-        let next = index + 1;
-        match bytes.get(next) {
-            None => {
-                index = next;
-                break;
-            }
-            Some(b' ' | b'\t') => {
-                let mut after = next;
-                while matches!(bytes.get(after), Some(b' ' | b'\t')) {
-                    after += 1;
+    let mut leading_indicator_col = None;
+    loop {
+        match bytes.get(index) {
+            Some(b'-' | b'?' | b':') => match bytes.get(index + 1) {
+                None => return leading_indicator_col.or(Some(index)),
+                Some(b' ' | b'\t') => {
+                    leading_indicator_col = Some(index);
+                    let mut after = index + 1;
+                    while matches!(bytes.get(after), Some(b' ' | b'\t')) {
+                        after += 1;
+                    }
+                    index = after;
                 }
-                index = after;
-            }
+                Some(_) => break,
+            },
             Some(_) => break,
+            None => return leading_indicator_col,
         }
     }
-    index
+    match bytes.get(index) {
+        None | Some(b'|' | b'>' | b'#') => leading_indicator_col,
+        Some(_) => Some(index),
+    }
 }
 
 /// Reports whether a `:` followed by `next` is a YAML mapping delimiter.
@@ -1936,6 +1945,9 @@ impl Boundary {
 /// Per-line tracking for block-scalar parent indentation.
 #[derive(Default)]
 struct LineContext {
+    /// Column of the first mapping-key token after leading structural
+    /// `-`, `?`, or `:` indicators on the current line.
+    first_key_col: Option<usize>,
     /// Effective indentation of the mapping key for the most recent mapping
     /// colon on the current line.
     mapping_key_indent: Option<usize>,
@@ -2063,20 +2075,16 @@ impl AliasScanner {
         self.can_start_quote = continuation_base.is_none();
         let mut value_base_indent = continuation_base.unwrap_or(line_indent);
         self.plain_continuation = None;
-        let header_indent = effective_header_indent(line);
-        let mut line_context = LineContext::default();
+        let mut line_context = LineContext {
+            first_key_col: first_key_column(line),
+            ..LineContext::default()
+        };
         let mut index = 0;
         while index < bytes.len() {
             if self.advance_quote(bytes, &mut index) {
                 continue;
             }
-            if self.handle_unquoted(
-                bytes,
-                &mut index,
-                header_indent,
-                &mut value_base_indent,
-                &mut line_context,
-            )? {
+            if self.handle_unquoted(bytes, &mut index, &mut value_base_indent, &mut line_context)? {
                 break;
             }
         }
@@ -2136,12 +2144,18 @@ impl AliasScanner {
     }
 
     /// Updates flow nesting and scalar state for a flow indicator byte.
-    const fn apply_flow_indicator(&mut self, byte: u8) {
+    const fn apply_flow_indicator(&mut self, byte: u8) -> Result<(), &'static str> {
+        if self.flow_depth > MAX_MCP_PARSE_DEPTH {
+            return Err(FLOW_DEPTH_ERROR);
+        }
         let structural = match byte {
             b'[' | b'{' => {
                 let structural = self.can_start_quote || self.flow_depth > 0;
                 if structural {
                     self.flow_depth = self.flow_depth.saturating_add(1);
+                    if self.flow_depth > MAX_MCP_PARSE_DEPTH {
+                        return Err(FLOW_DEPTH_ERROR);
+                    }
                 }
                 structural
             }
@@ -2161,6 +2175,7 @@ impl AliasScanner {
         };
         self.can_start_quote = structural;
         self.boundary = Boundary::Delimiter;
+        Ok(())
     }
 
     /// Updates mapping colon state at `bytes[index]`.
@@ -2168,7 +2183,6 @@ impl AliasScanner {
         &mut self,
         bytes: &[u8],
         index: usize,
-        header_indent: usize,
         value_base_indent: &mut usize,
         line: &mut LineContext,
     ) {
@@ -2179,10 +2193,11 @@ impl AliasScanner {
                 && self.scalar != ScalarMode::Plain
                 && matches!(next, Some(b'"' | b'\'')));
         if mapping {
-            *value_base_indent = header_indent;
+            let key_col = line.first_key_col.unwrap_or(index);
+            *value_base_indent = key_col;
             if self.flow_depth == 0 {
-                line.mapping_key_indent = Some(header_indent);
-                line.pending_value_indent = Some(header_indent);
+                line.mapping_key_indent = Some(key_col);
+                line.pending_value_indent = Some(key_col);
             } else {
                 line.pending_value_indent = None;
             }
@@ -2282,7 +2297,6 @@ impl AliasScanner {
         &mut self,
         bytes: &[u8],
         index: &mut usize,
-        header_indent: usize,
         value_base_indent: &mut usize,
         line: &mut LineContext,
     ) -> Result<bool, &'static str> {
@@ -2336,11 +2350,11 @@ impl AliasScanner {
                 line.saw_node_token = true;
                 line.pending_value_indent = None;
             }
-            b':' => self.handle_colon(bytes, *index, header_indent, value_base_indent, line),
+            b':' => self.handle_colon(bytes, *index, value_base_indent, line),
             b'-' => self.handle_dash(bytes, *index, line),
             b'?' => self.handle_question(bytes, *index, line),
             b'[' | b'{' | b']' | b'}' | b',' => {
-                self.apply_flow_indicator(byte);
+                self.apply_flow_indicator(byte)?;
                 line.saw_node_token = true;
                 line.pending_value_indent = None;
             }
@@ -5033,5 +5047,112 @@ mod tests {
         let (safe_scrubbed, safe_count) = scrub_mcp_env_secrets(&safe_json, ".mcp.json");
         assert_eq!(safe_count, 0);
         assert_eq!(safe_scrubbed, safe_json);
+    }
+
+    #[test]
+    fn yaml_block_scalar_parent_columns_follow_leading_indicators() {
+        for (line, expected_key_col) in [
+            (": |", Some(0)),
+            (": key: |", Some(2)),
+            ("? key: |", Some(2)),
+            ("? |", Some(0)),
+            ("- |", Some(0)),
+            ("  - key: |", Some(4)),
+        ] {
+            assert_eq!(
+                first_key_column(line),
+                expected_key_col,
+                "first key column for {line:?}"
+            );
+        }
+
+        for (line, expected_header) in [
+            (": |", Some(0)),
+            (": key: |", Some(2)),
+            ("? key: |", Some(2)),
+            ("? |", Some(0)),
+            ("- |", Some(0)),
+            ("  - key: |", Some(4)),
+        ] {
+            let mut scanner = AliasScanner::default();
+            assert!(scanner.scan(line).is_ok(), "{line:?}");
+            let actual = scanner.block_scalar.and_then(|block| block.header_indent);
+            assert_eq!(actual, expected_header, "block scalar parent for {line:?}");
+        }
+    }
+
+    #[test]
+    fn compact_explicit_key_block_scalar_scoping_is_enforced() {
+        let valid = "? key: |\n    &a x: 1\n    &b y: *a\n";
+        assert!(
+            reject_yaml_aliases_and_merges(valid).is_ok(),
+            "valid compact explicit-key block scalar rejected: {:?}",
+            reject_yaml_aliases_and_merges(valid).err()
+        );
+
+        let valid_sequence = "items:\n  - key: |\n      &a x: 1\n      &b y: *a\n";
+        assert!(
+            parse_strict_yaml(valid_sequence).is_ok(),
+            "valid compact mapping block scalar rejected: {:?}",
+            parse_strict_yaml(valid_sequence).err()
+        );
+        assert_eq!(mcp_env_secret_count(valid_sequence, "mcp.yaml"), 0);
+
+        let post_block = "? key: |\n    &a x: 1\n  &a [1, 2]\n";
+        assert_eq!(
+            parse_strict_yaml(post_block).err(),
+            Some("YAML anchors and aliases are not allowed"),
+            "{post_block:?}"
+        );
+        assert_eq!(mcp_env_secret_count(post_block, "mcp.yaml"), 1);
+
+        let colon_block = ": |\n  \"\nbar: &a [1, 2]\n";
+        assert_eq!(
+            parse_strict_yaml(colon_block).err(),
+            Some("YAML anchors and aliases are not allowed"),
+            "{colon_block:?}"
+        );
+        assert_eq!(mcp_env_secret_count(colon_block, "mcp.yaml"), 1);
+
+        let colon_mapping = ": key: |\n  &a x: 1\n  &b y: *a\n";
+        assert_eq!(
+            parse_strict_yaml(colon_mapping).err(),
+            Some("YAML anchors and aliases are not allowed"),
+            "{colon_mapping:?}"
+        );
+        assert_eq!(mcp_env_secret_count(colon_mapping, "mcp.yaml"), 1);
+    }
+
+    #[test]
+    fn yaml_verbatim_merge_tag_is_rejected() {
+        assert!(scan_tag_token(b"!!merge [1]", 0).1);
+        assert!(scan_tag_token(b"!<tag:yaml.org,2002:merge> [1]", 0).1);
+        for attack in ["foo: !!merge [1, 2]\n", "foo: !<tag:yaml.org,2002:merge>\n"] {
+            assert_eq!(
+                parse_strict_yaml(attack).err(),
+                Some("YAML merge keys are not permitted in MCP configuration"),
+                "{attack:?}"
+            );
+            assert_eq!(mcp_env_secret_count(attack, "mcp.yaml"), 1);
+        }
+    }
+
+    #[test]
+    fn yaml_flow_collection_depth_is_rejected_before_deserialization() {
+        let exact = format!(
+            "{}1{}",
+            "[".repeat(MAX_MCP_PARSE_DEPTH),
+            "]".repeat(MAX_MCP_PARSE_DEPTH)
+        );
+        assert!(reject_yaml_aliases_and_merges(&exact).is_ok());
+
+        let over_depth = MAX_MCP_PARSE_DEPTH + 1;
+        let over = format!("{}1{}", "[".repeat(over_depth), "]".repeat(over_depth));
+        assert_eq!(
+            parse_strict_yaml(&over).err(),
+            Some(FLOW_DEPTH_ERROR),
+            "depth {over_depth}"
+        );
+        assert_eq!(mcp_env_secret_count(&over, "mcp.yaml"), 1);
     }
 }

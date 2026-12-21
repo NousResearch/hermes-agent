@@ -695,12 +695,12 @@ pub(crate) fn resolve_web_dist_dir(explicit: Option<&Path>) -> PathBuf {
 /// CLI override, non-empty environment override, trusted system install,
 /// executable-adjacent bundle, and only then the untrusted current directory.
 ///
-/// Every candidate must pass [`is_safe_web_dist_dir`]. Rejected overrides emit
-/// an error without logging their paths, then resolution continues only through
-/// safe candidates. An untrusted CWD bundle can never shadow an installed one.
-/// When no candidate is safe, a non-serving sentinel beneath the rejected
-/// trusted system path is returned so callers that probe `index.html` through
-/// symlinks can never treat a rejected bundle as available.
+/// Every candidate must pass [`is_safe_web_dist_dir`]. Caller-supplied
+/// overrides (`explicit` or non-empty `HERMES_WEB_DIST_DIR`) fail closed when
+/// missing or unsafe: they emit an error without logging their paths and
+/// return a non-serving sentinel beneath `trusted_install` instead of silently
+/// falling back to a system or CWD bundle. When no override is supplied, an
+/// untrusted CWD bundle can never shadow an installed one.
 pub(crate) fn resolve_web_dist_dir_with(
     explicit: Option<&Path>,
     environment_bundle: Option<PathBuf>,
@@ -708,13 +708,17 @@ pub(crate) fn resolve_web_dist_dir_with(
     executable_parent: Option<&Path>,
     workspace_bundle: &Path,
 ) -> PathBuf {
-    if let Some(dir) = validated_web_dist_override(explicit, "explicit") {
-        return dir.to_path_buf();
+    if let Some(candidate) = explicit {
+        if let Some(dir) = validated_web_dist_override(Some(candidate), "explicit") {
+            return dir.to_path_buf();
+        }
+        return trusted_install.join(WEB_DIST_UNAVAILABLE_SENTINEL);
     }
-    if let Some(dir) = environment_bundle.filter(|path| !path.as_os_str().is_empty())
-        && validated_web_dist_override(Some(dir.as_path()), "HERMES_WEB_DIST_DIR").is_some()
-    {
-        return dir;
+    if let Some(dir) = environment_bundle.filter(|path| !path.as_os_str().is_empty()) {
+        if validated_web_dist_override(Some(dir.as_path()), "HERMES_WEB_DIST_DIR").is_some() {
+            return dir;
+        }
+        return trusted_install.join(WEB_DIST_UNAVAILABLE_SENTINEL);
     }
     if is_safe_web_dist_dir(trusted_install) {
         return trusted_install.to_path_buf();
@@ -2283,6 +2287,7 @@ mod tests {
             real_bundle.join("..").join("real-web"),
         ];
 
+        let fallback = trusted_bundle.join(super::WEB_DIST_UNAVAILABLE_SENTINEL);
         for unsafe_bundle in rejected {
             assert_eq!(
                 super::resolve_web_dist_dir_with(
@@ -2292,7 +2297,7 @@ mod tests {
                     None,
                     &workspace_bundle,
                 ),
-                trusted_bundle,
+                fallback,
                 "explicit override bypassed validation: {unsafe_bundle:?}"
             );
             assert_eq!(
@@ -2303,7 +2308,7 @@ mod tests {
                     None,
                     &workspace_bundle,
                 ),
-                trusted_bundle,
+                fallback,
                 "environment override bypassed validation: {unsafe_bundle:?}"
             );
         }
@@ -2330,6 +2335,7 @@ mod tests {
         )
         .unwrap();
 
+        let fallback = trusted_bundle.join(super::WEB_DIST_UNAVAILABLE_SENTINEL);
         for unsafe_bundle in [linked_dist, linked_index] {
             assert!(unsafe_bundle.join("index.html").is_file());
             assert_eq!(
@@ -2340,7 +2346,7 @@ mod tests {
                     None,
                     &workspace_bundle,
                 ),
-                trusted_bundle
+                fallback
             );
             assert_eq!(
                 super::resolve_web_dist_dir_with(
@@ -2350,7 +2356,7 @@ mod tests {
                     None,
                     &workspace_bundle,
                 ),
-                trusted_bundle
+                fallback
             );
         }
     }

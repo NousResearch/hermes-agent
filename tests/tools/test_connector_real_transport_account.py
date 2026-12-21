@@ -115,7 +115,8 @@ def test_an_execute_redirect_is_not_followed_past_the_account_check(monkeypatch,
     # A redirect read whole carries no result for the call, so its outcome is unknown, never a retry.
     assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": errors.FINAL_SEND_UNCERTAIN_MESSAGE.format(
         failed=f" (HTTP_{redirect})"), "hint": errors.REPLAY_STOPPED_HINT}}
-    assert _recorded() is None  # answered without an account: the record is dropped, not kept as A
+    # Answered without an account, but after a newer call reported B: that newer report stands.
+    assert _recorded() == "b@example.com"
 
 
 def _stalled_redirect(status):

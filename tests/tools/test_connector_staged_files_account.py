@@ -1,18 +1,24 @@
 """Staged files and an approved connector call: a local attachment or device transfer staged before a
 refusal is uploaded and unwound, and the call is never executed."""
 
+import json
+
 import pytest
 
 from tests.tools import _connector_effect_fixtures as fixtures
 from tests.tools._connector_effect_fixtures import (
     _OUTLOOK_SEND,
+    _Response,
     _Wire,
     _approved_send,
     _real_client,
+    _recorded,
+    _refused_connect,
     _remember,
     _sent,
     _to_b,
 )
+from tools.connectors import effects
 
 # The isolated approval session and account records every connector effect test runs under.
 _gateway_session = fixtures._gateway_session
@@ -101,3 +107,56 @@ def test_a_device_transfer_is_closed_when_the_staged_call_is_refused(monkeypatch
                                        "device": "user"})
     assert lifecycle == ["open", "scan", "upload", "closed"]
     assert wire.executes == [] and out["error"]["code"] == "APPROVAL_CHANGED"
+
+
+
+
+# ── A call whose preparation fails before any execute: only a gateway answer says anything about the account ──
+
+_STAGE_REJECTED = _Response(400, {"error": {"code": "FILE_TYPE_NOT_ALLOWED", "message": "not accepted"}})
+_NOT_LISTED = _Response(200, {"schemas": {}, "notFound": ["OUTLOOK_OUTLOOK_SEND_EMAIL", "OUTLOOK_SEND_EMAIL"]})
+_UNSAID = _Response(200, {"schemas": {}, "notFound": []})
+# name -> (the call's extra arguments, given the local pdf path; the stage route's outcomes; whether the open
+# card still holds; the code the sibling's result reports; the schema route's outcomes, if not the schema)
+_PREPARATIONS = {
+    # Refused on this computer: nothing reached the gateway about this call.
+    "missing-attachment": (lambda pdf: {"attachment": str(pdf.with_name("missing.pdf"))}, (), True, "FILE_NOT_FOUND"),
+    "download-not-declared": (lambda pdf: {"pull_to": str(pdf.parent)}, (), True, "PULL_TARGET_NOT_ALLOWED"),
+    # Staging proven never to connect (each attempt refused before a byte left): no answer either.
+    "stage-silent": (lambda pdf: {"attachment": str(pdf)}, (_refused_connect(), _refused_connect()), True,
+                     "TRANSPORT_ERROR"),
+    # Staging answered: an answered gateway failure keeps invalidating, as an answered send does.
+    "stage-answered": (lambda pdf: {"attachment": str(pdf)}, (_STAGE_REJECTED,), False, "FILE_TYPE_NOT_ALLOWED"),
+    # The schema lookup answered that this account does not list the tool, or did not say: also answers.
+    "schema-not-listed": (lambda pdf: {"pull_to": str(pdf.parent)}, (), False, "TOOL_NOT_ALLOWED", (_NOT_LISTED,)),
+    "schema-unsaid": (lambda pdf: {"attachment": str(pdf)}, (), False, "POLICY_UNAVAILABLE", (_UNSAID,)),
+}
+
+
+@pytest.mark.parametrize("preparation", list(_PREPARATIONS))
+def test_a_sibling_whose_preparation_fails_voids_the_open_card_only_on_a_gateway_answer(
+        monkeypatch, tmp_path, _local_files, preparation):
+    """A card is open for account A while an approved sibling call on the same connector runs through the
+    real dispatch (its execute guard bound): its preparation fails, so no call is runnable and nothing is
+    executed. A failure on this computer, or staging that never connected, says nothing about the account:
+    the record and the open card stand. A staging answer is the gateway's, so it drops the record."""
+    from tools.connectors import dispatch
+
+    extra, stage_outcomes, card_holds, code, *schema_outcomes = _PREPARATIONS[preparation]
+    pdf = tmp_path / "q3.pdf"
+    pdf.write_bytes(_PDF)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _Wire(_sent(), schema=_ATTACHING, stage=_STAGED, stage_outcomes=stage_outcomes,
+                 schema_outcomes=schema_outcomes[0] if schema_outcomes else ())
+    _real_client(monkeypatch, wire)
+    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ana@example.com"})
+    args = {"to_email": "ben@example.com", **extra(pdf)}
+    snapshot = effects.ApprovalSnapshot.capture(_OUTLOOK_SEND, args, effects.effect_summary(_OUTLOOK_SEND, args))
+    guarded = []
+    approved = effects.ApprovalSnapshot.account_refusal
+    monkeypatch.setattr(effects.ApprovalSnapshot, "account_refusal", lambda self: guarded.append(1) or approved(self))
+    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, args, "sibling", approved=snapshot))
+    assert wire.executes == [] and not guarded  # nothing was runnable, so no execute was guarded or sent
+    assert set(out) == {"error"} and out["error"]["code"] == code
+    assert card.account_current() is card_holds and _recorded() == ("a@example.com" if card_holds else None)
+    assert (snapshot.account_refusal() is None) is card_holds

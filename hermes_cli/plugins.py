@@ -302,6 +302,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._discovered: bool = False
         # Set once a sweep has finished: ``_discovered`` flips when one starts (re-entrancy guard).
         self._sweep_finished: bool = False
+        # A delivery waited the full budget for this manager's sweep once: its later deliveries stop waiting.
+        self._sweep_wait_abandoned: bool = False
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
         # before the first.
         self.tree_signature: Optional[tuple] = None
@@ -1147,14 +1149,13 @@ _delivery_join_abandoned = False
 # Below the default per-plugin load deadline (10 s): a register() that joins a helper thread which fires a hook
 # gets its answer late, not a timed-out plugin. A first sweep normally takes well under a second.
 _DELIVERY_SWEEP_WAIT_SECONDS = 5.0
-_delivery_sweep_wait_abandoned = False
 
 
 def _delivery_manager() -> PluginManager:
     """Active manager, lazily discovering if it never ran — delivery must not depend on WHICH
     surface imported us (dashboards/TUI/cron never import model_tools: #50776, #64178).
     ``getattr`` default ``True`` leaves test doubles untouched."""
-    global _delivery_join_abandoned, _delivery_sweep_wait_abandoned
+    global _delivery_join_abandoned
     manager = get_plugin_manager()
     # ``_discovered`` flips when a scan STARTS (re-entrancy guard), so an in-flight background scan
     # must be joined first or a hook fired during startup sees a half-loaded registry. A scan still
@@ -1163,14 +1164,16 @@ def _delivery_manager() -> PluginManager:
         _delivery_join_abandoned = _join_background_discovery()
     if not getattr(manager, "_discovered", True):
         manager.discover_and_load()
-    elif not (getattr(manager, "_sweep_finished", True) or _delivery_sweep_wait_abandoned or in_plugin_load_worker()):
+    elif not (getattr(manager, "_sweep_finished", True) or manager._sweep_wait_abandoned or in_plugin_load_worker()):
         # A sweep another thread's hook started is still in flight: wait for its lock instead of reading the
-        # half-loaded registry and dropping this delivery. Bounded, and given up for good after one miss, like
-        # the background join: a register() that never returns costs one wait, not every later hook.
-        if manager._discovery_lock.acquire(timeout=_DELIVERY_SWEEP_WAIT_SECONDS):
-            manager._discovery_lock.release()
+        # half-loaded registry and dropping this delivery. Bounded, and given up for good on THIS manager after
+        # one miss (each profile has its own): a register() that never returns costs one wait, not every hook.
+        if not manager._discovery_lock.acquire(timeout=_DELIVERY_SWEEP_WAIT_SECONDS):
+            manager._sweep_wait_abandoned = True
         else:
-            _delivery_sweep_wait_abandoned = True
+            manager._discovery_lock.release()
+            if not manager._discovered:  # that sweep failed and un-cached itself: run our own
+                manager.discover_and_load()
     return manager
 
 
@@ -1191,7 +1194,10 @@ def invoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
 async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     """:func:`invoke_hook` for callers on an event loop: ``async def`` callbacks are awaited
     there instead of bridged through a helper thread (see ``PluginManager.ainvoke_hook``)."""
-    return await _delivery_manager().ainvoke_hook(hook_name, **kwargs)
+    # A first sweep still in flight is waited for off the loop: the wait is a blocking lock acquire.
+    settled = getattr(get_plugin_manager(), "_sweep_finished", True)
+    manager = _delivery_manager() if settled else await asyncio.to_thread(_delivery_manager)
+    return await manager.ainvoke_hook(hook_name, **kwargs)
 
 
 def render_system_prompt_sections(session_info: Mapping[str, Any]) -> list[RenderedPluginSystemPromptSection]:

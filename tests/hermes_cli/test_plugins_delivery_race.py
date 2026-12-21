@@ -4,8 +4,10 @@
 the sweep, read the still-empty registry, and conclude no plugin listens. Invariant: that delivery waits for the sweep,
 for a bounded time, and a sweep that never ends costs one wait rather than every later hook.
 """
+import asyncio
 import sys
 import threading
+import time
 
 import pytest
 
@@ -27,13 +29,12 @@ def held_sweep(monkeypatch):
 
     monkeypatch.setattr(plugins_mod, "get_plugin_manager", lambda: manager)
     monkeypatch.setattr(PluginManager, "_discover_and_load_inner", _inner)
-    monkeypatch.setattr(plugins_mod, "_delivery_sweep_wait_abandoned", False)
     results: dict[str, bool] = {}
     threads = {name: threading.Thread(target=lambda n=name: results.__setitem__(n, plugins_mod.has_hook("llm_http_response")))
                for name in ("sweeping", "waiting")}
     threads["sweeping"].start()
     assert started.wait(timeout=10)
-    yield threads, results, release
+    yield threads, results, release, manager
     release.set()
     for thread in threads.values():
         if thread.ident is not None:
@@ -41,7 +42,7 @@ def held_sweep(monkeypatch):
 
 
 def test_a_delivery_during_another_threads_first_sweep_waits_for_it(held_sweep):
-    threads, results, release = held_sweep
+    threads, results, release, _manager = held_sweep
     threads["waiting"].start()
     # Either the delivery already returned (the bug) or it is parked in _delivery_manager on the sweep's lock.
     wait_until(lambda: not threads["waiting"].is_alive() or getattr(
@@ -53,10 +54,26 @@ def test_a_delivery_during_another_threads_first_sweep_waits_for_it(held_sweep):
     assert results == {"sweeping": True, "waiting": True}
 
 
-def test_a_sweep_that_never_ends_costs_one_bounded_wait(held_sweep, monkeypatch):
-    threads, results, _release = held_sweep
-    monkeypatch.setattr(plugins_mod, "_DELIVERY_SWEEP_WAIT_SECONDS", 0.2)
-    threads["waiting"].start()
-    threads["waiting"].join(timeout=10)
-    assert not threads["waiting"].is_alive() and results == {"waiting": False}
-    assert plugins_mod._delivery_sweep_wait_abandoned is True  # later hooks stop waiting, as with a hung background scan
+def test_a_sweep_that_never_ends_costs_that_manager_one_bounded_wait_off_the_event_loop(held_sweep, monkeypatch):
+    _threads, _results, _release, manager = held_sweep
+    monkeypatch.setattr(plugins_mod, "_DELIVERY_SWEEP_WAIT_SECONDS", 1.0)
+    gaps: list[float] = []
+
+    async def deliver_while_ticking():
+        async def tick():
+            while True:
+                before = time.monotonic()
+                await asyncio.sleep(0)  # yield only: each pass measures how long the loop was held
+                gaps.append(time.monotonic() - before)
+        ticker = asyncio.ensure_future(tick())
+        try:
+            return await asyncio.wait_for(plugins_mod.ainvoke_hook("llm_http_response"), timeout=10)
+        finally:
+            ticker.cancel()
+
+    assert asyncio.run(deliver_while_ticking()) == []  # returned while the sweep is still held
+    assert max(gaps) < 0.5, f"the event loop stalled for {max(gaps):.2f}s behind the sweep"
+    assert manager._sweep_wait_abandoned is True  # this manager's later hooks stop waiting...
+    began = time.monotonic()
+    assert plugins_mod.has_hook("llm_http_response") is False and time.monotonic() - began < 0.5
+    assert PluginManager()._sweep_wait_abandoned is False  # ...and another profile's manager still waits

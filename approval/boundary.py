@@ -61,7 +61,9 @@ def host_cwd(path: str | None, *, live: Any = None):
     *live* is the sandbox already serving the call, if any. Its captured plan (``mount_plan``, set
     by ``DockerEnvironment._mount_args``) is what that container binds, so the card lists it instead
     of re-planning *path*: a folder renamed mid-turn resolves to None while the live container still
-    binds it writable (at ``/host-cwd`` when a volume owns ``/workspace``). *path* is the cold plan."""
+    binds it writable (at ``/host-cwd`` when a volume owns ``/workspace``). An attached container
+    whose inspected binds do not match its plan (``UNVERIFIED_MOUNTS``) lists its mounts as unknown.
+    *path* is the cold plan."""
     tokens = _host_cwd_override.set(path), _live_plan_override.set(getattr(live, "mount_plan", None))
     try:
         yield
@@ -140,7 +142,8 @@ def _extra_args(config: dict) -> _ExtraArgs:
 def _docker_mounts(config: dict, extra: _ExtraArgs) -> tuple[tuple[tuple[str, bool], ...], int] | None:
     """``(container target, read-only)`` per mount, host paths left out (they are the user's; the card
     needs the scope), and how many of them are the automatic read-only ones at the end; None when the
-    card cannot list them (a ``docker_extra_args`` flag it cannot read). Explicit and writable mounts lead:
+    card cannot list them (a ``docker_extra_args`` flag it cannot read, or an attached container whose
+    inspected binds do not match its plan). Explicit and writable mounts lead:
     the host cwd bind, ``docker_volumes``, the ``docker_extra_args`` binds and the persistent
     sandbox's ``/root`` and ``/workspace`` (``container_persistent``, on by default); then the
     credential/skills mounts (plus the cache dirs when persistent) the backend adds on its own. Where
@@ -152,9 +155,11 @@ def _docker_mounts(config: dict, extra: _ExtraArgs) -> tuple[tuple[tuple[str, bo
     # health: allow PLC0415 -- credential_files pulls in hermes_cli.config and agent; read only for a docker card
     from terminal_backends.credential_files import readonly_mount_targets
     # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
-    from terminal_backends.docker import DockerMountPlan, _volume_spec_parts, plan_docker_mounts
+    from terminal_backends.docker import UNVERIFIED_MOUNTS, DockerMountPlan, _volume_spec_parts, plan_docker_mounts
     persistent = config.get("container_persistent", True)
     pinned, plan = _host_cwd_override.get(), _live_plan_override.get()
+    if plan == UNVERIFIED_MOUNTS:
+        return None
     if not isinstance(plan, DockerMountPlan):  # cold: the plan a new container gets for the pinned dir
         plan = plan_docker_mounts(config.get("docker_volumes"), None if pinned is _UNPINNED else pinned,
                                   bool(config.get("docker_mount_cwd_to_workspace")), assume_cwd_bind=pinned is _UNPINNED)

@@ -626,6 +626,10 @@ _HOST_CWD_FALLBACK_MOUNTS = ("/host-cwd", "/host-cwd-2", "/host-cwd-3")
 # order) before a fresh container is started instead. It bounds the number of inspections, not the
 # total time; a candidate past the cap is not tried even if it would pass.
 _REUSE_CANDIDATE_LIMIT = 5
+# DockerEnvironment.mount_plan of an attached container whose inspected mounts do not match the plan
+# this process proposed (an explicit shared key admits the first creator's binds): the approval card
+# lists its mounts as unknown rather than this process's plan.
+UNVERIFIED_MOUNTS = "unverified"
 
 
 def _volume_spec_parts(spec: str) -> tuple[str, str, str] | None:
@@ -637,6 +641,33 @@ def _volume_spec_parts(spec: str) -> tuple[str, str, str] | None:
     if not match:
         return None
     return match.group("host"), match.group("container"), match.group("mode") or ""
+
+
+def _requested_mount_targets(run_args: list[str]) -> dict[str, bool] | None:
+    """``{container target: writable}`` of the ``-v`` / ``--volume`` / ``--mount`` binds in *run_args*
+    (tmpfs left out, as ``docker inspect .Mounts`` lists none for ``--tmpfs``); None when one of them
+    cannot be read."""
+    targets: dict[str, bool] = {}
+    args = list(run_args)
+    for i, arg in enumerate(args):
+        flag, eq, value = arg.partition("=")
+        if flag not in ("-v", "--volume", "--mount"):
+            continue
+        value = value if eq else (args[i + 1] if i + 1 < len(args) else "")
+        if flag != "--mount":
+            parts = _volume_spec_parts(value)
+            if parts is None:
+                return None
+            targets[parts[1].rstrip("/") or "/"] = "ro" not in parts[2].split(",")
+            continue
+        fields = dict(f.partition("=")[::2] for f in value.split(","))
+        if fields.get("type") == "tmpfs":
+            continue
+        target = fields.get("target") or fields.get("dst") or fields.get("destination")
+        if not target:
+            return None
+        targets[target.rstrip("/") or "/"] = not any(fields.get(k, "false") in ("", "1", "true") for k in ("readonly", "ro"))
+    return targets
 
 
 def _split_volume_spec(spec: str) -> tuple[str, str] | None:
@@ -877,6 +908,7 @@ class DockerEnvironment(BaseEnvironment):
         if not reused:
             self._container_id = self._docker_run(cwd)
         else:  # it never stopped, so no teardown stripped what it left
+            self.mount_plan = self._attached_mount_plan()
             strip_sandbox_privileges(self._docker_exe, self._container_id)
         reclaim_sandbox_files(self._docker_exe, self._container_id, self._sandbox_mounts)
 
@@ -961,7 +993,9 @@ class DockerEnvironment(BaseEnvironment):
         is the drive shape, not a username.
         """
         plan = plan_docker_mounts(volumes, host_cwd, auto_mount_cwd, log=True)
-        self.mount_plan = plan  # what this container binds: the approval card lists a live sandbox from it
+        # What a container started from these args binds: the approval card lists a live sandbox from it
+        # (an attached one only while its inspected mounts agree: _attached_mount_plan).
+        self.mount_plan = self._planned_mounts = plan
         volume_args = list(plan.volume_args)
         workspace_explicitly_mounted = plan.workspace_explicitly_mounted
         host_cwd_abs, existing_mount, refusal, bind_target = (
@@ -1260,8 +1294,11 @@ class DockerEnvironment(BaseEnvironment):
                 logger.info("Recovery: restarted container %s", cid[:12])
             else:
                 logger.warning("Recovery: failed to start container %s: %s", cid[:12], err)
+            if self._container_id:
+                self.mount_plan = self._attached_mount_plan()
 
         if not self._container_id:
+            self.mount_plan = getattr(self, "_planned_mounts", None)  # a fresh one replays the saved run args
             if not self._image:
                 logger.error("Recovery: no saved image name, cannot recreate container")
                 return False
@@ -1352,6 +1389,8 @@ class DockerEnvironment(BaseEnvironment):
         result = _docker_query(
             [self._docker_exe, "inspect", "--format", "{{json .Mounts}}", container_id], timeout=10,
             fail="docker inspect Mounts failed: %s", nonzero="docker inspect Mounts returned %d: %s")
+        # The reuse decision's inspection, kept for _attached_mount_plan (no second inspect).
+        self._inspected_mounts = (container_id, result.stdout if result is not None else None)
         requested: dict[tuple[str, str], bool] = {}
         # The automatic cwd bind is no user request: judge it like any bind, so a path swapped for a
         # link into a home since the env was built is refused on recovery too.
@@ -1363,6 +1402,26 @@ class DockerEnvironment(BaseEnvironment):
                 requested[(_host_path_key(match.group("host")), match.group("container").rstrip("/"))] = writable
         return cwd_bind_refusal(
             result.stdout if result is not None else None, ("/workspace", *_HOST_CWD_FALLBACK_MOUNTS), requested)
+
+    def _attached_mount_plan(self) -> DockerMountPlan | str:
+        """The plan to list for the attached ``self._container_id``: this process's own when the
+        container's inspected mounts (from the reuse check) have the same container targets with the
+        same writability as these run args ask for, else :data:`UNVERIFIED_MOUNTS`. Explicit sharing
+        omits the environment fingerprint, so the first creator's binds can differ; the container is
+        still shared, only the card stops presenting this plan as its binds. Host sources are not
+        compared (the card shows none); tmpfs and Docker-managed volumes no run arg names hold no host files."""
+        cid, mounts_json = getattr(self, "_inspected_mounts", (None, None))
+        if cid != self._container_id or mounts_json is None:
+            return UNVERIFIED_MOUNTS
+        if (expected := _requested_mount_targets(getattr(self, "_all_run_args", None) or [])) is None:
+            return UNVERIFIED_MOUNTS
+        try:
+            actual = {m["Destination"].rstrip("/") or "/": (m.get("Type"), bool(m["RW"]))
+                      for m in json.loads(mounts_json) if m.get("Type") != "tmpfs"}
+        except (TypeError, ValueError, KeyError, AttributeError):
+            return UNVERIFIED_MOUNTS
+        actual = {dest: rw for dest, (kind, rw) in actual.items() if kind != "volume" or dest in expected}
+        return getattr(self, "_planned_mounts", UNVERIFIED_MOUNTS) if actual == expected else UNVERIFIED_MOUNTS
 
     def _container_network_mode(self, container_id: str) -> Optional[str]:
         """``HostConfig.NetworkMode`` of a container, or ``None`` when inspection fails (callers

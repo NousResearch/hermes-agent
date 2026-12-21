@@ -5,15 +5,24 @@
 //!
 //! - `signature` is a pure-Rust SHA-1 digest over the lexically sorted token,
 //!   timestamp, and nonce, compared with [`Redactor::constant_time_eq`];
-//! - timestamps are bounded to [`WEIXIN_MAX_CLOCK_SKEW_SECS`] seconds;
-//! - XML callbacks are size-bounded and reject `DOCTYPE`/`ENTITY` declarations
-//!   before a small, allocation-bounded element parser runs;
-//! - `openid` values use a strict bounded ASCII grammar;
+//! - encrypted callbacks verify a `msg_signature` over the sorted token,
+//!   timestamp, nonce, and `<Encrypt>` payload; plain XML callbacks must be
+//!   enabled explicitly with [`WeixinConfig::with_plaintext_webhook`];
+//! - timestamps are bounded to [`WEIXIN_MAX_CLOCK_SKEW_SECS`] seconds, verified
+//!   callbacks are deduplicated through a bounded replay cache, and callback
+//!   XML is scanned by a depth-tracking parser that skips comments and CDATA
+//!   without smuggling and rejects `DOCTYPE`/`ENTITY` declarations;
+//! - `openid` values use a strict bounded ASCII grammar, and envelopes are
+//!   bound to the configured account `ToUserName` when set;
 //! - the bridge/API base is SSRF-validated, resolved, and address-pinned with
-//!   redirects disabled; the app secret and access token are [`Zeroizing`];
+//!   redirects disabled; the app secret and access token are [`Zeroizing`],
+//!   and fetched tokens are cached with a single-flight refresh;
 //! - inbound senders are admitted only through a [`PairingGate`].
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult};
@@ -21,6 +30,7 @@ use hermes_gateway::{InboundMessage, IntoPairingGate, OutboundMessage, PlatformA
 use hermes_security::{Redactor, SsrfPolicy};
 use reqwest::header::HeaderValue;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use url::Url;
 use zeroize::Zeroizing;
@@ -42,13 +52,37 @@ pub const DEFAULT_WEIXIN_API_BASE: &str = "https://api.weixin.qq.com";
 pub const WEIXIN_MAX_MESSAGE_CHARS: usize = 2_048;
 
 /// Maximum accepted callback clock skew, in seconds.
-pub const WEIXIN_MAX_CLOCK_SKEW_SECS: i64 = 3_600;
+pub const WEIXIN_MAX_CLOCK_SKEW_SECS: i64 = 300;
 
 /// Maximum openid or account identifier length, in bytes.
 pub const WEIXIN_MAX_ID_BYTES: usize = 128;
 
 /// Maximum callback XML size, in bytes.
 pub const WEIXIN_MAX_WEBHOOK_BYTES: usize = 64 * 1024;
+
+/// Maximum verified callback digests retained for replay defense.
+const MAX_REPLAY_CACHE_ENTRIES: usize = 4_096;
+
+/// How long a verified callback digest blocks replays (twice the skew window).
+const REPLAY_CACHE_TTL: Duration = Duration::from_secs(600);
+
+/// Provider errcodes indicating an expired or invalid access token.
+const EXPIRED_TOKEN_ERRCODES: [i64; 3] = [40001, 40014, 42001];
+
+/// Safety margin subtracted from an advertised token lifetime, in seconds.
+const TOKEN_EXPIRY_MARGIN_SECS: i64 = 60;
+
+/// Default cached token lifetime when the provider omits `expires_in`, in seconds.
+const DEFAULT_TOKEN_LIFETIME_SECS: i64 = 7_200;
+
+/// Bounds of a cached token lifetime, in seconds.
+const TOKEN_LIFETIME_BOUNDS_SECS: (i64, i64) = (60, 7_200);
+
+/// Maximum relay events parsed from one JSON payload.
+const MAX_INBOUND_EVENTS: usize = 256;
+
+/// Maximum relay text size, in bytes.
+const MAX_INBOUND_TEXT_BYTES: usize = 64 * 1024;
 
 /// Maximum outbound text length accepted for one message, in bytes.
 const MAX_OUTBOUND_BYTES: usize = 256 * 1024;
@@ -61,6 +95,15 @@ const MAX_SECRET_CHARS: usize = 1_024;
 
 /// Maximum signature length, in characters.
 const MAX_SIGNATURE_CHARS: usize = 512;
+
+/// Maximum encrypted-message length, in characters.
+const MAX_ENCRYPTED_CHARS: usize = 32 * 1024;
+
+/// Maximum XML element name length, in bytes.
+const MAX_XML_NAME_BYTES: usize = 64;
+
+/// Maximum XML element nesting depth accepted by the callback scanner.
+const MAX_XML_DEPTH: usize = 16;
 
 /// Configuration for the Weixin adapter.
 ///
@@ -80,6 +123,10 @@ pub struct WeixinConfig {
     access_token: Option<Zeroizing<String>>,
     /// Whether private/loopback destinations are allowed (tests only).
     allow_private: bool,
+    /// Optional Official Account original id enforced on callbacks.
+    account_id: Option<String>,
+    /// Whether plain XML callbacks are accepted (legacy migration only).
+    allow_plaintext_webhook: bool,
 }
 
 impl WeixinConfig {
@@ -120,6 +167,8 @@ impl WeixinConfig {
             callback_token,
             access_token: None,
             allow_private,
+            account_id: None,
+            allow_plaintext_webhook: false,
         })
     }
 
@@ -130,9 +179,41 @@ impl WeixinConfig {
     }
 
     /// Set whether private/loopback destinations are allowed.
-    #[must_use]
-    pub fn with_private_access(mut self, allow_private: bool) -> Self {
+    ///
+    /// Toggling back to `false` fails closed: the stored API base URL is
+    /// re-validated against the new policy before the change is kept.
+    ///
+    /// # Errors
+    /// Returns a validation or security refusal when the stored API base URL
+    /// is not allowed under the new private-access policy.
+    pub fn with_private_access(mut self, allow_private: bool) -> HermesResult<Self> {
         self.allow_private = allow_private;
+        self.api_base = normalize_api_base(&self.api_base, allow_private)?;
+        Ok(self)
+    }
+
+    /// Bind callbacks to a specific Official Account original id.
+    ///
+    /// When set, callback envelopes must carry this id as `ToUserName`.
+    ///
+    /// # Errors
+    /// Returns a validation refusal when the account id is not a bounded
+    /// identifier.
+    pub fn with_account_id(mut self, account_id: impl Into<String>) -> HermesResult<Self> {
+        let account_id = account_id.into();
+        let validated = validate_weixin_account_id(&account_id)?;
+        self.account_id = Some(validated.to_owned());
+        Ok(self)
+    }
+
+    /// Set whether plain (unencrypted) XML callbacks are accepted.
+    ///
+    /// Encrypted callbacks with a verified `msg_signature` are always allowed;
+    /// plain XML callbacks are rejected with a security refusal unless this is
+    /// enabled explicitly for legacy migration.
+    #[must_use]
+    pub fn with_plaintext_webhook(mut self, allow: bool) -> Self {
+        self.allow_plaintext_webhook = allow;
         self
     }
 
@@ -158,6 +239,16 @@ impl WeixinConfig {
         self.allow_private
     }
 
+    /// Configured Official Account original id, when callbacks are bound.
+    pub fn account_id(&self) -> Option<&str> {
+        self.account_id.as_deref()
+    }
+
+    /// Whether plain XML callbacks are accepted.
+    pub fn allow_plaintext_webhook(&self) -> bool {
+        self.allow_plaintext_webhook
+    }
+
     /// Whether an API access token was supplied directly.
     pub fn has_access_token(&self) -> bool {
         self.access_token.is_some()
@@ -174,6 +265,8 @@ impl fmt::Debug for WeixinConfig {
             .field("callback_token", &"[REDACTED]")
             .field("access_token", &"[REDACTED]")
             .field("allow_private", &self.allow_private)
+            .field("account_id", &self.account_id)
+            .field("allow_plaintext_webhook", &self.allow_plaintext_webhook)
             .finish()
     }
 }
@@ -319,7 +412,7 @@ fn timestamp_is_fresh(raw: &str, now: OffsetDateTime) -> bool {
     let Some(seconds) = parse_timestamp_secs(raw) else {
         return false;
     };
-    let difference = (seconds - now.unix_timestamp()).unsigned_abs();
+    let difference = seconds.abs_diff(now.unix_timestamp());
     difference <= u64::try_from(WEIXIN_MAX_CLOCK_SKEW_SECS).unwrap_or(u64::MAX)
 }
 
@@ -406,6 +499,21 @@ fn callback_signature(token: &str, timestamp: &str, nonce: &str) -> String {
     hex::encode(sha1_digest(parts.concat().as_bytes()))
 }
 
+/// Compute the sorted Weixin encrypted-callback signature as lowercase SHA-1 hex.
+///
+/// The digest covers the token, timestamp, nonce, and encrypted payload, so a
+/// tampered `<Encrypt>` value breaks the signature.
+fn encrypted_callback_signature(
+    token: &str,
+    timestamp: &str,
+    nonce: &str,
+    encrypt: &str,
+) -> String {
+    let mut parts = [token, timestamp, nonce, encrypt];
+    parts.sort_unstable();
+    hex::encode(sha1_digest(parts.concat().as_bytes()))
+}
+
 /// Reject XML declarations that can enable external entity expansion.
 fn reject_unsafe_xml(xml: &str) -> HermesResult<()> {
     let upper = xml.to_ascii_uppercase();
@@ -417,20 +525,173 @@ fn reject_unsafe_xml(xml: &str) -> HermesResult<()> {
     Ok(())
 }
 
-/// Extract the first simple XML element value, including CDATA content.
-fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
+/// Callback XML tags whose duplication is rejected to prevent value smuggling.
+const PROTECTED_XML_TAGS: [&str; 8] = [
+    "Encrypt",
+    "ToUserName",
+    "FromUserName",
+    "MsgType",
+    "Content",
+    "MsgId",
+    "CreateTime",
+    "EventKey",
+];
+
+/// Build a validation error for malformed callback XML.
+fn malformed_xml(message: &str) -> HermesError {
+    HermesError::Validation(message.to_owned())
+}
+
+/// Advance past one markup section, returning the text after its terminator.
+fn skip_marker<'a>(rest: &'a str, terminator: &str) -> HermesResult<&'a str> {
+    let end = rest
+        .find(terminator)
+        .ok_or_else(|| malformed_xml("weixin callback XML has an unterminated markup section"))?;
+    Ok(&rest[end + terminator.len()..])
+}
+
+/// Parse `<name>` without attributes, returning the element name and remainder.
+fn parse_open_tag(rest: &str) -> HermesResult<(String, &str)> {
+    let after_bracket = rest
+        .strip_prefix('<')
+        .ok_or_else(|| malformed_xml("weixin callback XML element is malformed"))?;
+    let name_end = after_bracket
+        .find('>')
+        .ok_or_else(|| malformed_xml("weixin callback XML element is unterminated"))?;
+    let name = &after_bracket[..name_end];
+    if name.is_empty()
+        || name.len() > MAX_XML_NAME_BYTES
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Err(malformed_xml("weixin callback XML element name is invalid"));
+    }
+    Ok((name.to_owned(), &after_bracket[name_end + 1..]))
+}
+
+/// Scan one element, returning its raw content and the text after its close tag.
+///
+/// CDATA sections, comments, processing instructions, and nested child
+/// elements are consumed without terminating the scan, so a literal close tag
+/// inside CDATA cannot truncate a value and a nested element cannot smuggle
+/// content into a sibling.
+fn scan_element<'a>(rest: &'a str, tag: &str, depth: usize) -> HermesResult<(String, &'a str)> {
+    if depth > MAX_XML_DEPTH {
+        return Err(malformed_xml(
+            "weixin callback XML nests elements too deeply",
+        ));
+    }
     let close = format!("</{tag}>");
-    let start = xml.find(&open)?.saturating_add(open.len());
-    let rest = xml.get(start..)?;
-    let end = rest.find(&close)?;
-    let value = rest.get(..end)?.trim();
-    let value = value
+    let mut consumed = 0;
+    loop {
+        let Some(offset) = rest[consumed..].find('<') else {
+            return Err(malformed_xml("weixin callback XML element is unterminated"));
+        };
+        let at = &rest[consumed + offset..];
+        if let Some(after) = at.strip_prefix(&close) {
+            return Ok((rest[..consumed + offset].to_owned(), after));
+        }
+        if at.starts_with("</") {
+            return Err(malformed_xml(
+                "weixin callback XML close tags are mismatched",
+            ));
+        }
+        let after_marker = at
+            .strip_prefix("<!--")
+            .map(|after| skip_marker(after, "-->"))
+            .or_else(|| {
+                at.strip_prefix("<![CDATA[")
+                    .map(|after| skip_marker(after, "]]>"))
+            })
+            .or_else(|| at.strip_prefix("<?").map(|after| skip_marker(after, "?>")))
+            .transpose()?;
+        if let Some(after) = after_marker {
+            consumed = rest.len() - after.len();
+            continue;
+        }
+        let (name, after_open) = parse_open_tag(at)?;
+        let (_, after_nested) = scan_element(after_open, &name, depth + 1)?;
+        consumed = rest.len() - after_nested.len();
+    }
+}
+
+/// Extract the direct-child elements of the `<xml>` root as `(tag, value)` pairs.
+///
+/// Requires a single `<xml>` root after optional whitespace, comments, and an
+/// `<?xml ...?>` declaration; ignores stray text between children; preserves
+/// CDATA content verbatim; and rejects duplicates of [`PROTECTED_XML_TAGS`],
+/// mismatched close tags, and trailing content after the root.
+fn scan_xml_children(xml: &str) -> HermesResult<Vec<(String, String)>> {
+    let mut rest = xml.trim_start();
+    loop {
+        let after = rest
+            .strip_prefix("<?")
+            .map(|after| skip_marker(after, "?>"))
+            .or_else(|| {
+                rest.strip_prefix("<!--")
+                    .map(|after| skip_marker(after, "-->"))
+            })
+            .transpose()?;
+        match after {
+            Some(skip) => rest = skip.trim_start(),
+            None => break,
+        }
+    }
+    let mut rest = rest
+        .strip_prefix("<xml>")
+        .ok_or_else(|| malformed_xml("weixin callback XML must start with an <xml> root"))?;
+    let mut children: Vec<(String, String)> = Vec::new();
+    loop {
+        let Some(offset) = rest.find('<') else {
+            return Err(malformed_xml("weixin callback XML root is unterminated"));
+        };
+        rest = &rest[offset..];
+        if let Some(after) = rest.strip_prefix("</xml>") {
+            if !after.trim_start().is_empty() {
+                return Err(malformed_xml("weixin callback XML has trailing content"));
+            }
+            return Ok(children);
+        }
+        if let Some(after) = rest.strip_prefix("<!--") {
+            rest = skip_marker(after, "-->")?;
+            continue;
+        }
+        let (name, after_open) = parse_open_tag(rest)?;
+        if PROTECTED_XML_TAGS.contains(&name.as_str())
+            && children.iter().any(|(tag, _)| tag == &name)
+        {
+            return Err(HermesError::Validation(format!(
+                "weixin callback XML contains duplicate <{name}> elements"
+            )));
+        }
+        let (value, after_close) = scan_element(after_open, &name, 1)?;
+        children.push((name, value));
+        rest = after_close;
+    }
+}
+
+/// Unwrap a full CDATA section from a scanned element value.
+///
+/// Returns the value and whether it was CDATA-encoded; entity decoding must
+/// not run on CDATA content.
+fn cdata_value(raw: &str) -> (&str, bool) {
+    let trimmed = raw.trim();
+    match trimmed
         .strip_prefix("<![CDATA[")
         .and_then(|inner| inner.strip_suffix("]]>"))
-        .unwrap_or(value)
-        .trim();
-    Some(decode_xml_text(value))
+    {
+        Some(inner) => (inner.trim(), true),
+        None => (trimmed, false),
+    }
+}
+
+/// Find the first scanned value for `tag`.
+fn xml_child<'a>(children: &'a [(String, String)], tag: &str) -> Option<&'a str> {
+    children
+        .iter()
+        .find(|(name, _)| name == tag)
+        .map(|(_, value)| value.as_str())
 }
 
 /// Decode the five XML entities used by Official Account callbacks.
@@ -442,23 +703,86 @@ fn decode_xml_text(raw: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Parse one inbound message from simple XML tags.
-fn message_from_xml(xml: &str) -> Option<InboundMessage> {
-    let message_type = extract_xml_tag(xml, "MsgType")?;
-    let sender = extract_xml_tag(xml, "FromUserName")?;
+/// A parsed encrypted Weixin callback envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeixinEncryptedEnvelope {
+    /// Receiving Official Account original id (`ToUserName`).
+    pub to_user_name: String,
+    /// Encrypted message payload.
+    pub encrypt: String,
+}
+
+/// Parse a bounded encrypted Weixin callback envelope.
+///
+/// Missing, empty, oversized, or control-bearing `<Encrypt>` values and
+/// `DOCTYPE`/`ENTITY` declarations fail closed. No recursive entity expansion
+/// is possible.
+///
+/// # Errors
+/// Returns a validation refusal for malformed, unsafe, or oversized bodies.
+pub fn parse_encrypted_envelope(body: &[u8]) -> HermesResult<WeixinEncryptedEnvelope> {
+    let children = scan_inbound_children(body)?;
+    let encrypt = xml_child(&children, "Encrypt")
+        .map(|raw| cdata_value(raw).0)
+        .filter(|value| !value.is_empty() && value.len() <= MAX_ENCRYPTED_CHARS)
+        .ok_or_else(|| {
+            HermesError::Validation("weixin callback envelope is missing Encrypt".to_owned())
+        })?
+        .to_owned();
+    if encrypt.chars().any(char::is_control) {
+        return Err(HermesError::Validation(
+            "weixin encrypted payload must not contain control characters".to_owned(),
+        ));
+    }
+    let to_user_name = xml_child(&children, "ToUserName")
+        .map_or_default(|raw| cdata_value(raw).0)
+        .to_owned();
+    Ok(WeixinEncryptedEnvelope {
+        to_user_name,
+        encrypt,
+    })
+}
+
+/// Bounds-check and scan one XML callback body into its child elements.
+fn scan_inbound_children(body: &[u8]) -> HermesResult<Vec<(String, String)>> {
+    if body.len() > WEIXIN_MAX_WEBHOOK_BYTES {
+        return Err(HermesError::Validation(format!(
+            "weixin callback body must be at most {WEIXIN_MAX_WEBHOOK_BYTES} bytes"
+        )));
+    }
+    let xml = std::str::from_utf8(body)
+        .map_err(|_| HermesError::Validation("weixin callback body is not UTF-8".to_owned()))?;
+    reject_unsafe_xml(xml)?;
+    scan_xml_children(xml)
+}
+
+/// Decode one scanned child value, leaving CDATA content verbatim.
+fn decoded_child(children: &[(String, String)], tag: &str) -> Option<String> {
+    let (value, was_cdata) = cdata_value(xml_child(children, tag)?);
+    Some(if was_cdata {
+        value.to_owned()
+    } else {
+        decode_xml_text(value)
+    })
+}
+
+/// Parse one inbound message from scanned child elements.
+fn message_from_children(children: &[(String, String)]) -> Option<InboundMessage> {
+    let message_type = decoded_child(children, "MsgType")?;
+    let sender = decoded_child(children, "FromUserName")?;
     let sender = validate_weixin_openid(&sender).ok()?;
-    let account = extract_xml_tag(xml, "ToUserName")?;
+    let account = decoded_child(children, "ToUserName")?;
     let account = validate_weixin_account_id(&account).ok()?;
     let text = match message_type.as_str() {
-        "text" => extract_xml_tag(xml, "Content"),
-        "event" => extract_xml_tag(xml, "EventKey"),
+        "text" => decoded_child(children, "Content"),
+        "event" => decoded_child(children, "EventKey"),
         _ => None,
     }?;
     let text = text.trim();
     if text.is_empty() {
         return None;
     }
-    let create_time = extract_xml_tag(xml, "CreateTime")
+    let create_time = decoded_child(children, "CreateTime")
         .and_then(|value| value.parse::<i64>().ok())
         .and_then(|value| OffsetDateTime::from_unix_timestamp(value).ok())
         .unwrap_or_else(OffsetDateTime::now_utc);
@@ -475,16 +799,86 @@ fn message_from_xml(xml: &str) -> Option<InboundMessage> {
 ///
 /// `DOCTYPE`/`ENTITY` declarations, oversized bodies, non-UTF-8 input, and
 /// malformed envelopes fail closed. No recursive entity expansion is possible.
+///
+/// # Errors
+/// Returns a validation refusal for malformed, unsafe, or oversized bodies.
 pub fn parse_inbound_xml(body: &[u8]) -> HermesResult<Vec<InboundMessage>> {
-    if body.len() > WEIXIN_MAX_WEBHOOK_BYTES {
-        return Err(HermesError::Validation(format!(
-            "weixin callback body must be at most {WEIXIN_MAX_WEBHOOK_BYTES} bytes"
-        )));
+    let children = scan_inbound_children(body)?;
+    Ok(message_from_children(&children).into_iter().collect())
+}
+
+/// A provider access token cached with its expiry.
+struct CachedAccessToken {
+    /// Token value, zeroized on drop.
+    token: Zeroizing<String>,
+    /// Instant after which the token must be refreshed.
+    expires_at: Instant,
+}
+
+impl CachedAccessToken {
+    /// Whether the token is still usable at `now`.
+    fn is_valid(&self, now: Instant) -> bool {
+        now < self.expires_at
     }
-    let xml = std::str::from_utf8(body)
-        .map_err(|_| HermesError::Validation("weixin callback body is not UTF-8".to_owned()))?;
-    reject_unsafe_xml(xml)?;
-    Ok(message_from_xml(xml).into_iter().collect())
+}
+
+/// Bounded TTL cache of verified callback digests for replay defense.
+struct ReplayCache {
+    /// Verified digests with their recording time.
+    seen: HashMap<[u8; 32], Instant>,
+}
+
+impl ReplayCache {
+    /// Record a digest, evicting expired and oldest entries beyond capacity.
+    fn record(&mut self, digest: [u8; 32]) {
+        let now = Instant::now();
+        self.seen
+            .retain(|_, recorded| now.saturating_duration_since(*recorded) < REPLAY_CACHE_TTL);
+        while self.seen.len() >= MAX_REPLAY_CACHE_ENTRIES {
+            let Some(oldest) = self
+                .seen
+                .iter()
+                .min_by_key(|(_, recorded)| **recorded)
+                .map(|(digest, _)| *digest)
+            else {
+                break;
+            };
+            self.seen.remove(&oldest);
+        }
+        self.seen.insert(digest, now);
+    }
+
+    /// Whether a digest was recorded and is still inside the TTL.
+    fn contains(&self, digest: &[u8; 32]) -> bool {
+        self.seen.get(digest).is_some_and(|recorded| {
+            Instant::now().saturating_duration_since(*recorded) < REPLAY_CACHE_TTL
+        })
+    }
+}
+
+/// SHA-256 replay digest over the normalized fields of a verified callback.
+///
+/// Each field is length-prefixed so distinct tuples cannot collide by
+/// concatenation.
+fn replay_digest(timestamp: &str, nonce: &str, signature: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for part in [timestamp, nonce, signature] {
+        hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let mut digest = [0_u8; 32];
+    digest.copy_from_slice(&hasher.finalize());
+    digest
+}
+
+/// Lock the replay cache, recovering from lock poisoning.
+fn lock_replay_cache(cache: &Mutex<ReplayCache>) -> std::sync::MutexGuard<'_, ReplayCache> {
+    cache.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a provider errcode indicates an expired or invalid access token.
+fn is_expired_token_errcode(code: i64) -> bool {
+    EXPIRED_TOKEN_ERRCODES.contains(&code)
 }
 
 /// Weixin adapter implementing [`PlatformAdapter`].
@@ -494,6 +888,12 @@ pub struct WeixinAdapter {
     config: WeixinConfig,
     /// Inbound sender authorization.
     auth: PairingAuth,
+    /// Verified callback replay digests.
+    replay_cache: Arc<Mutex<ReplayCache>>,
+    /// Cached API access token with expiry.
+    token_cache: Arc<tokio::sync::RwLock<Option<CachedAccessToken>>>,
+    /// Single-flight lock serializing token refreshes.
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl WeixinAdapter {
@@ -514,6 +914,11 @@ impl WeixinAdapter {
         Ok(Self {
             config,
             auth: PairingAuth::new(pairing)?,
+            replay_cache: Arc::new(Mutex::new(ReplayCache {
+                seen: HashMap::new(),
+            })),
+            token_cache: Arc::new(tokio::sync::RwLock::new(None)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
@@ -522,7 +927,39 @@ impl WeixinAdapter {
         &self.config
     }
 
+    /// Record a verified callback, returning false when it is a replay.
+    fn accept_callback(&self, timestamp: &str, nonce: &str, signature: &str) -> bool {
+        let digest = replay_digest(timestamp, nonce, signature);
+        let mut cache = lock_replay_cache(&self.replay_cache);
+        if cache.contains(&digest) {
+            return false;
+        }
+        cache.record(digest);
+        true
+    }
+
+    /// Enforce an envelope recipient against the configured account.
+    fn bind_to_account(&self, to_user_name: &str) -> HermesResult<()> {
+        let account = to_user_name.trim();
+        if validate_weixin_account_id(account).is_err() {
+            return Err(HermesError::Security(
+                "weixin callback envelope has an invalid ToUserName".to_owned(),
+            ));
+        }
+        if let Some(configured) = self.config.account_id.as_ref()
+            && account != configured
+        {
+            return Err(HermesError::Security(
+                "weixin callback envelope is bound to a different account".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Verify a Weixin callback signature at an explicit clock value.
+    ///
+    /// Verification also rejects nonces containing control characters and
+    /// replays of an already-verified `(timestamp, nonce, signature)` tuple.
     pub fn verify_webhook_signature_at(
         &self,
         timestamp: &str,
@@ -532,17 +969,21 @@ impl WeixinAdapter {
     ) -> bool {
         let signature = signature.trim();
         let nonce = nonce.trim();
+        let timestamp = timestamp.trim();
         if signature.is_empty()
             || signature.len() > MAX_SIGNATURE_CHARS
             || nonce.is_empty()
             || nonce.len() > MAX_SIGNATURE_CHARS
+            || nonce.chars().any(char::is_control)
             || !timestamp_is_fresh(timestamp, now)
         {
             return false;
         }
-        let expected =
-            callback_signature(self.config.callback_token.as_str(), timestamp.trim(), nonce);
-        Redactor::constant_time_eq(expected.as_bytes(), signature.as_bytes())
+        let expected = callback_signature(self.config.callback_token.as_str(), timestamp, nonce);
+        if !Redactor::constant_time_eq(expected.as_bytes(), signature.as_bytes()) {
+            return false;
+        }
+        self.accept_callback(timestamp, nonce, signature)
     }
 
     /// Verify a Weixin callback signature using the current clock.
@@ -555,7 +996,124 @@ impl WeixinAdapter {
         self.verify_webhook_signature(timestamp, nonce, signature)
     }
 
+    /// Verify an encrypted-callback `msg_signature` at an explicit clock value.
+    ///
+    /// The signature covers the sorted token, timestamp, nonce, and encrypted
+    /// payload; replays of an already-verified tuple are rejected.
+    pub fn verify_encrypted_webhook_signature_at(
+        &self,
+        timestamp: &str,
+        nonce: &str,
+        encrypt: &str,
+        signature: &str,
+        now: OffsetDateTime,
+    ) -> bool {
+        let signature = signature.trim();
+        let nonce = nonce.trim();
+        let timestamp = timestamp.trim();
+        if signature.is_empty()
+            || signature.len() > MAX_SIGNATURE_CHARS
+            || nonce.is_empty()
+            || nonce.len() > MAX_SIGNATURE_CHARS
+            || nonce.chars().any(char::is_control)
+            || encrypt.is_empty()
+            || !timestamp_is_fresh(timestamp, now)
+        {
+            return false;
+        }
+        let expected = encrypted_callback_signature(
+            self.config.callback_token.as_str(),
+            timestamp,
+            nonce,
+            encrypt,
+        );
+        if !Redactor::constant_time_eq(expected.as_bytes(), signature.as_bytes()) {
+            return false;
+        }
+        self.accept_callback(timestamp, nonce, signature)
+    }
+
+    /// Verify an encrypted-callback `msg_signature` using the current clock.
+    pub fn verify_encrypted_webhook_signature(
+        &self,
+        timestamp: &str,
+        nonce: &str,
+        encrypt: &str,
+        signature: &str,
+    ) -> bool {
+        self.verify_encrypted_webhook_signature_at(
+            timestamp,
+            nonce,
+            encrypt,
+            signature,
+            OffsetDateTime::now_utc(),
+        )
+    }
+
+    /// Verify and parse an encrypted callback body at an explicit clock value.
+    ///
+    /// The `msg_signature` must cover `<Encrypt>`, the timestamp must be
+    /// inside [`WEIXIN_MAX_CLOCK_SKEW_SECS`], the callback must not be a
+    /// replay, and `ToUserName` must match the configured account when bound.
+    ///
+    /// # Errors
+    /// Returns a security refusal for signature, replay, or binding failures
+    /// and a validation refusal for malformed bodies.
+    pub fn verify_and_parse_encrypted_webhook_at(
+        &self,
+        body: &[u8],
+        timestamp: &str,
+        nonce: &str,
+        signature: &str,
+        now: OffsetDateTime,
+    ) -> HermesResult<WeixinEncryptedEnvelope> {
+        let envelope = parse_encrypted_envelope(body)?;
+        if !self.verify_encrypted_webhook_signature_at(
+            timestamp,
+            nonce,
+            &envelope.encrypt,
+            signature,
+            now,
+        ) {
+            return Err(HermesError::Security(
+                "weixin encrypted callback signature verification failed".to_owned(),
+            ));
+        }
+        self.bind_to_account(&envelope.to_user_name)?;
+        Ok(envelope)
+    }
+
+    /// Verify and parse an encrypted callback body using the current clock.
+    ///
+    /// # Errors
+    /// See [`WeixinAdapter::verify_and_parse_encrypted_webhook_at`].
+    pub fn verify_and_parse_encrypted_webhook(
+        &self,
+        body: &[u8],
+        timestamp: &str,
+        nonce: &str,
+        signature: &str,
+    ) -> HermesResult<WeixinEncryptedEnvelope> {
+        self.verify_and_parse_encrypted_webhook_at(
+            body,
+            timestamp,
+            nonce,
+            signature,
+            OffsetDateTime::now_utc(),
+        )
+    }
+
     /// Verify and parse an XML callback body.
+    ///
+    /// Plain XML callbacks are rejected unless explicitly enabled through
+    /// [`WeixinConfig::with_plaintext_webhook`] for legacy migration; the
+    /// callback must carry a fresh verified signature, must not be a replay,
+    /// and its `ToUserName` must match the configured account when bound.
+    ///
+    /// # Errors
+    /// Returns a security refusal when plain callbacks are disabled or the
+    /// signature, replay, or account-binding check fails, and a validation
+    /// refusal for malformed bodies.
     pub fn verify_and_parse_webhook_xml_at(
         &self,
         body: &[u8],
@@ -564,15 +1122,26 @@ impl WeixinAdapter {
         signature: &str,
         now: OffsetDateTime,
     ) -> HermesResult<Vec<InboundMessage>> {
+        if !self.config.allow_plaintext_webhook {
+            return Err(HermesError::Security(
+                "weixin plaintext XML callbacks are disabled; enable them explicitly or use encrypted callbacks"
+                    .to_owned(),
+            ));
+        }
         if !self.verify_webhook_signature_at(timestamp, nonce, signature, now) {
             return Err(HermesError::Security(
                 "weixin callback signature verification failed".to_owned(),
             ));
         }
-        parse_inbound_xml(body)
+        let children = scan_inbound_children(body)?;
+        self.bind_to_account(xml_child(&children, "ToUserName").unwrap_or_default())?;
+        Ok(message_from_children(&children).into_iter().collect())
     }
 
     /// Verify and parse an XML callback using the current clock.
+    ///
+    /// # Errors
+    /// See [`WeixinAdapter::verify_and_parse_webhook_xml_at`].
     pub fn verify_and_parse_webhook_xml(
         &self,
         body: &[u8],
@@ -590,9 +1159,21 @@ impl WeixinAdapter {
     }
 
     /// Parse bounded JSON callbacks used by local relays.
+    ///
+    /// This parser performs no signature verification and assumes the payload
+    /// arrives from an authenticated upstream relay. Arrays are capped at
+    /// [`MAX_INBOUND_EVENTS`] entries and text at [`MAX_INBOUND_TEXT_BYTES`].
+    ///
+    /// # Errors
+    /// Returns a validation refusal when a relay array exceeds the cap.
     pub fn parse_inbound_events(&self, payload: &Value) -> HermesResult<Vec<InboundMessage>> {
         let mut messages = Vec::new();
         if let Some(items) = payload.as_array() {
+            if items.len() > MAX_INBOUND_EVENTS {
+                return Err(HermesError::Validation(format!(
+                    "weixin relay payload must contain at most {MAX_INBOUND_EVENTS} events"
+                )));
+            }
             for item in items {
                 if let Some(message) = message_from_value(item) {
                     messages.push(message);
@@ -651,6 +1232,9 @@ impl WeixinAdapter {
     }
 
     /// Send text to a validated Weixin `openid`.
+    ///
+    /// The access token is reused from cache while valid, and an
+    /// expired-token errcode triggers exactly one refresh and retry per send.
     pub async fn send_message(&self, openid: &str, text: &str) -> HermesResult<()> {
         let openid = validate_weixin_openid(openid)?;
         if text.len() > MAX_OUTBOUND_BYTES {
@@ -671,38 +1255,49 @@ impl WeixinAdapter {
             return Ok(());
         }
         let base = normalize_api_base(&self.config.api_base, self.config.allow_private)?;
-        let access_token = match self.config.access_token.as_ref() {
-            Some(token) => Zeroizing::new(token.as_str().to_owned()),
-            None => self.fetch_access_token(&base).await?,
-        };
-        let endpoint = build_send_url(&base, access_token.as_str())?;
-        let (url, addrs) =
-            resolve_and_validate(endpoint.as_str(), self.config.allow_private).await?;
-        let client = pinned_http_client(url.domain(), &addrs)?;
+        let mut access_token = self.cached_access_token(&base).await?;
+        let mut url = build_send_url(&base, access_token.as_str())?;
+        let (resolved, addrs) =
+            resolve_and_validate(url.as_str(), self.config.allow_private).await?;
+        let client = pinned_http_client(resolved.domain(), &addrs)?;
+        let mut refreshed = false;
         for chunk in &chunks {
             let payload = serde_json::json!({
                 "touser": openid,
                 "msgtype": "text",
                 "text": { "content": chunk.as_str() },
             });
-            let response = client
-                .post(url.as_str())
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|error| {
-                    weixin_transport_error(error, &self.config, access_token.as_str())
-                })?;
-            let status = response.status();
-            if !status.is_success() {
-                let body = read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await;
-                let preview = scrub_weixin_error(&body, &self.config, access_token.as_str());
-                return Err(HermesError::Provider(format!(
-                    "weixin message send returned HTTP {status}: {preview}"
-                )));
-            }
-            let body = read_error_body_bounded(response, MAX_APPLICATION_BODY_BYTES).await;
-            if let Some(code) = application_error_code(&body, "errcode") {
+            loop {
+                let response = client
+                    .post(url.as_str())
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|error| {
+                        weixin_transport_error(error, &self.config, access_token.as_str())
+                    })?;
+                let status = response.status();
+                if !status.is_success() {
+                    let body = read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await;
+                    let preview = scrub_weixin_error(&body, &self.config, access_token.as_str());
+                    return Err(HermesError::Provider(format!(
+                        "weixin message send returned HTTP {status}: {preview}"
+                    )));
+                }
+                let body = read_error_body_bounded(response, MAX_APPLICATION_BODY_BYTES).await;
+                let Some(code) = application_error_code(&body, "errcode") else {
+                    break;
+                };
+                if is_expired_token_errcode(code)
+                    && self.config.access_token.is_none()
+                    && !refreshed
+                {
+                    refreshed = true;
+                    self.invalidate_cached_token().await;
+                    access_token = self.cached_access_token(&base).await?;
+                    url = build_send_url(&base, access_token.as_str())?;
+                    continue;
+                }
                 return Err(HermesError::Provider(format!(
                     "weixin message send returned application errcode {code}"
                 )));
@@ -716,8 +1311,51 @@ impl WeixinAdapter {
         self.send_message(openid, text).await
     }
 
+    /// Return a valid access token, refreshing the shared cache when needed.
+    ///
+    /// A directly configured token always wins; otherwise a cached token is
+    /// reused while valid, and refreshes are serialized through a single-flight
+    /// lock so concurrent sends cannot exhaust the daily token quota.
+    async fn cached_access_token(&self, base: &str) -> HermesResult<Zeroizing<String>> {
+        if let Some(token) = self.config.access_token.as_ref() {
+            return Ok(Zeroizing::new(token.as_str().to_owned()));
+        }
+        if let Some(token) = self.valid_cached_token().await {
+            return Ok(token);
+        }
+        let _refresh = self.refresh_lock.lock().await;
+        if let Some(token) = self.valid_cached_token().await {
+            return Ok(token);
+        }
+        let (token, lifetime) = self.fetch_access_token(base).await?;
+        let cached = CachedAccessToken {
+            token: token.clone(),
+            expires_at: Instant::now() + Duration::from_secs(lifetime),
+        };
+        *self.token_cache.write().await = Some(cached);
+        Ok(token)
+    }
+
+    /// Clone the cached token when it is still valid.
+    async fn valid_cached_token(&self) -> Option<Zeroizing<String>> {
+        let cache = self.token_cache.read().await;
+        let cached = cache.as_ref()?;
+        cached
+            .is_valid(Instant::now())
+            .then(|| Zeroizing::new(cached.token.as_str().to_owned()))
+    }
+
+    /// Drop the cached token so the next send refreshes it.
+    async fn invalidate_cached_token(&self) {
+        *self.token_cache.write().await = None;
+    }
+
     /// Exchange app credentials for an Official Account access token.
-    async fn fetch_access_token(&self, base: &str) -> HermesResult<Zeroizing<String>> {
+    ///
+    /// Returns the token and its effective lifetime in seconds: the response's
+    /// `expires_in` minus a safety margin, clamped to sane bounds, with a
+    /// default when the field is absent.
+    async fn fetch_access_token(&self, base: &str) -> HermesResult<(Zeroizing<String>, u64)> {
         let endpoint = build_token_url(base, &self.config.app_id, self.config.app_secret.as_str())?;
         let (url, addrs) =
             resolve_and_validate(endpoint.as_str(), self.config.allow_private).await?;
@@ -728,14 +1366,14 @@ impl WeixinAdapter {
                 weixin_transport_error(error, &self.config, empty_token.as_str())
             })?;
         let status = response.status();
-        let body = read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await;
+        let body = Zeroizing::new(read_error_body_bounded(response, MAX_ERROR_BODY_BYTES).await);
         if !status.is_success() {
-            let preview = scrub_weixin_error(&body, &self.config, empty_token.as_str());
+            let preview = scrub_weixin_error(body.as_str(), &self.config, empty_token.as_str());
             return Err(HermesError::Provider(format!(
                 "weixin access token returned HTTP {status}: {preview}"
             )));
         }
-        let parsed = serde_json::from_str::<Value>(&body).map_err(|_| {
+        let parsed = serde_json::from_str::<Value>(body.as_str()).map_err(|_| {
             HermesError::Provider("weixin access token response was not valid JSON".to_owned())
         })?;
         if parsed
@@ -754,7 +1392,15 @@ impl WeixinAdapter {
                 HermesError::Provider("weixin access token response omitted the token".to_owned())
             })?;
         let token = validate_header_secret("weixin access token", token)?;
-        Ok(Zeroizing::new(token))
+        let advertised = parsed
+            .get("expires_in")
+            .and_then(Value::as_i64)
+            .filter(|secs| *secs > 0)
+            .unwrap_or(DEFAULT_TOKEN_LIFETIME_SECS);
+        let lifetime = advertised
+            .saturating_sub(TOKEN_EXPIRY_MARGIN_SECS)
+            .clamp(TOKEN_LIFETIME_BOUNDS_SECS.0, TOKEN_LIFETIME_BOUNDS_SECS.1);
+        Ok((Zeroizing::new(token), u64::try_from(lifetime).unwrap_or(60)))
     }
 }
 
@@ -806,7 +1452,7 @@ fn message_from_value(payload: &Value) -> Option<InboundMessage> {
     }
     .and_then(Value::as_str)
     .map(str::trim)
-    .filter(|value| !value.is_empty())?;
+    .filter(|value| !value.is_empty() && value.len() <= MAX_INBOUND_TEXT_BYTES)?;
     let timestamp = payload
         .get("CreateTime")
         .or_else(|| payload.get("create_time"))
@@ -872,6 +1518,9 @@ fn weixin_transport_error(
 }
 
 /// Scrub app and callback credentials from a bounded error preview.
+///
+/// Both the raw secret and its percent-encoded form are redacted, so a query
+/// string echoing the app secret cannot leak it in encoded shape.
 fn scrub_weixin_error(raw: &str, config: &WeixinConfig, access_token: &str) -> String {
     let mut stripped = raw.to_owned();
     for secret in [
@@ -881,6 +1530,11 @@ fn scrub_weixin_error(raw: &str, config: &WeixinConfig, access_token: &str) -> S
     ] {
         if !secret.is_empty() {
             stripped = stripped.replace(secret, "[REDACTED]");
+            let percent_encoded: String =
+                url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+            if !percent_encoded.is_empty() {
+                stripped = stripped.replace(&percent_encoded, "[REDACTED]");
+            }
         }
     }
     scrub_error_preview(&stripped, "")
@@ -905,13 +1559,16 @@ mod tests {
     }
 
     /// Adapter with valid public defaults for parsing and pairing tests.
+    ///
+    /// Plain XML callback tests explicitly opt in to legacy plain mode.
     fn default_adapter() -> WeixinAdapter {
         let config = WeixinConfig::new(
             "wx_test_app",
             test_secret("app-secret"),
             test_secret("callback"),
         )
-        .unwrap();
+        .unwrap()
+        .with_plaintext_webhook(true);
         WeixinAdapter::new(config, test_secret("pairing")).unwrap()
     }
 
@@ -933,6 +1590,120 @@ mod tests {
     /// Generate a signature for tests without exposing production internals.
     fn signature_for(adapter: &WeixinAdapter, timestamp: &str, nonce: &str) -> String {
         callback_signature(adapter.config.callback_token.as_str(), timestamp, nonce)
+    }
+
+    /// Generate an encrypted-callback signature for tests.
+    fn encrypted_signature_for(
+        adapter: &WeixinAdapter,
+        timestamp: &str,
+        nonce: &str,
+        encrypt: &str,
+    ) -> String {
+        encrypted_callback_signature(
+            adapter.config.callback_token.as_str(),
+            timestamp,
+            nonce,
+            encrypt,
+        )
+    }
+
+    /// Mock Weixin API that counts token-endpoint hits.
+    ///
+    /// When `expire_first_token` is set, the first issued token is rejected by
+    /// the message endpoint with errcode 40001 so the refresh path runs.
+    struct TokenServer {
+        /// Bound loopback address of the server.
+        address: std::net::SocketAddr,
+        /// Token-endpoint hits recorded so far.
+        token_hits: Arc<std::sync::Mutex<u32>>,
+    }
+
+    impl TokenServer {
+        /// Spawn the mock on a random loopback port.
+        async fn spawn(expire_first_token: bool) -> Self {
+            let token_hits: Arc<std::sync::Mutex<u32>> = Arc::new(std::sync::Mutex::new(0));
+            let hits = token_hits.clone();
+            let app = axum::Router::new()
+                .route(
+                    "/cgi-bin/token",
+                    axum::routing::get(move || {
+                        let hits = hits.clone();
+                        async move {
+                            let count = {
+                                let mut hits =
+                                    hits.lock().expect("token hit counter is not poisoned");
+                                *hits += 1;
+                                *hits
+                            };
+                            let token = if expire_first_token && count == 1 {
+                                "mock-stale-token"
+                            } else {
+                                "mock-fresh-token"
+                            };
+                            let body = serde_json::json!({
+                                "access_token": token,
+                                "expires_in": 7_200,
+                            });
+                            (StatusCode::OK, body.to_string())
+                        }
+                    }),
+                )
+                .route(
+                    "/cgi-bin/message/custom/send",
+                    axum::routing::post(|uri: axum::http::Uri| async move {
+                        if uri
+                            .query()
+                            .is_some_and(|query| query.contains("mock-stale-token"))
+                        {
+                            (
+                                StatusCode::OK,
+                                "{\"errcode\":40001,\"errmsg\":\"invalid credential\"}".to_owned(),
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                "{\"errcode\":0,\"errmsg\":\"ok\"}".to_owned(),
+                            )
+                        }
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("token mock binds a loopback port");
+            let address = listener
+                .local_addr()
+                .expect("token mock reports its address");
+            tokio::spawn(async move {
+                axum::serve(listener, app)
+                    .await
+                    .expect("token mock serves until the test ends");
+            });
+            Self {
+                address,
+                token_hits,
+            }
+        }
+
+        /// Token-endpoint hits recorded so far.
+        fn token_hits(&self) -> u32 {
+            *self
+                .token_hits
+                .lock()
+                .expect("token hit counter is not poisoned")
+        }
+    }
+
+    /// Loopback adapter that fetches tokens instead of using a static one.
+    fn fetching_adapter(address: &std::net::SocketAddr) -> WeixinAdapter {
+        let config = WeixinConfig::new_with_private_access(
+            format!("http://127.0.0.1:{}", address.port()),
+            "wx_test_app",
+            test_secret("app-secret"),
+            test_secret("callback"),
+            true,
+        )
+        .unwrap();
+        WeixinAdapter::new(config, test_secret("pairing")).unwrap()
     }
 
     #[test]
@@ -1026,17 +1797,18 @@ mod tests {
     }
 
     #[test]
-    fn signatures_accept_fresh_and_reject_tampered_or_stale() {
+    fn signatures_accept_fresh_and_reject_tampered_stale_or_replayed() {
         let adapter = default_adapter();
         let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
         let timestamp = now.unix_timestamp().to_string();
         let nonce = "nonce-1";
         let signature = signature_for(&adapter, &timestamp, nonce);
         assert!(adapter.verify_webhook_signature_at(&timestamp, nonce, &signature, now));
+        let signature_nonce2 = signature_for(&adapter, &timestamp, "nonce-2");
         assert!(adapter.verify_webhook_signature_at(
             &timestamp,
-            nonce,
-            &format!(" {signature} "),
+            "nonce-2",
+            &format!(" {signature_nonce2} "),
             now
         ));
         assert!(!adapter.verify_webhook_signature_at(&timestamp, nonce, "", now));
@@ -1045,12 +1817,21 @@ mod tests {
         let replacement = if first == b'0' { '1' } else { '0' };
         let tampered = format!("{replacement}{}", &signature[1..]);
         assert!(!adapter.verify_webhook_signature_at(&timestamp, nonce, &tampered, now));
+        let control_nonce = "bad\nnonce";
+        let control_signature = signature_for(&adapter, &timestamp, control_nonce);
+        assert!(!adapter.verify_webhook_signature_at(
+            &timestamp,
+            control_nonce,
+            &control_signature,
+            now
+        ));
         let stale = (now.unix_timestamp() - WEIXIN_MAX_CLOCK_SKEW_SECS - 1).to_string();
         let stale_signature = signature_for(&adapter, &stale, nonce);
         assert!(!adapter.verify_webhook_signature_at(&stale, nonce, &stale_signature, now));
         let future = (now.unix_timestamp() + WEIXIN_MAX_CLOCK_SKEW_SECS + 1).to_string();
         let future_signature = signature_for(&adapter, &future, nonce);
         assert!(!adapter.verify_webhook_signature_at(&future, nonce, &future_signature, now));
+        assert!(!adapter.verify_webhook_signature_at(&timestamp, nonce, &signature, now));
     }
 
     #[test]
@@ -1254,5 +2035,346 @@ mod tests {
             pairs.get("access_token").map(String::as_str),
             Some("tok+/=")
         );
+    }
+
+    #[test]
+    fn encrypted_callbacks_verify_signatures_replay_and_binding() {
+        let adapter = default_adapter();
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let timestamp = now.unix_timestamp().to_string();
+        let encrypt = "ciphertext-value";
+        let body = format!(
+            "<xml><ToUserName><![CDATA[gh_abc123]]></ToUserName><Encrypt><![CDATA[{encrypt}]]></Encrypt></xml>"
+        );
+        let signature = encrypted_signature_for(&adapter, &timestamp, "nonce-1", encrypt);
+        let envelope = adapter
+            .verify_and_parse_encrypted_webhook_at(
+                body.as_bytes(),
+                &timestamp,
+                "nonce-1",
+                &signature,
+                now,
+            )
+            .unwrap();
+        assert_eq!(envelope.to_user_name, "gh_abc123");
+        assert_eq!(envelope.encrypt, encrypt);
+        let replayed = adapter
+            .verify_and_parse_encrypted_webhook_at(
+                body.as_bytes(),
+                &timestamp,
+                "nonce-1",
+                &signature,
+                now,
+            )
+            .unwrap_err();
+        assert!(matches!(replayed, HermesError::Security(_)), "{replayed}");
+        let tampered = body.replace(encrypt, "tampered");
+        let error = adapter
+            .verify_and_parse_encrypted_webhook_at(
+                tampered.as_bytes(),
+                &timestamp,
+                "nonce-2",
+                &signature,
+                now,
+            )
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        let stale = (now.unix_timestamp() - WEIXIN_MAX_CLOCK_SKEW_SECS - 1).to_string();
+        let stale_signature = encrypted_signature_for(&adapter, &stale, "nonce-3", encrypt);
+        let error = adapter
+            .verify_and_parse_encrypted_webhook_at(
+                body.as_bytes(),
+                &stale,
+                "nonce-3",
+                &stale_signature,
+                now,
+            )
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        let bound = WeixinAdapter::new(
+            WeixinConfig::new(
+                "wx_test_app",
+                test_secret("app-secret"),
+                test_secret("callback"),
+            )
+            .unwrap()
+            .with_account_id("gh_expected")
+            .unwrap(),
+            test_secret("pairing"),
+        )
+        .unwrap();
+        let bound_signature = encrypted_signature_for(&bound, &timestamp, "nonce-4", encrypt);
+        let error = bound
+            .verify_and_parse_encrypted_webhook_at(
+                body.as_bytes(),
+                &timestamp,
+                "nonce-4",
+                &bound_signature,
+                now,
+            )
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        assert!(error.to_string().contains("different account"), "{error}");
+        let matching =
+            format!("<xml><ToUserName>gh_expected</ToUserName><Encrypt>{encrypt}</Encrypt></xml>");
+        let matching_signature = encrypted_signature_for(&bound, &timestamp, "nonce-5", encrypt);
+        let envelope = bound
+            .verify_and_parse_encrypted_webhook_at(
+                matching.as_bytes(),
+                &timestamp,
+                "nonce-5",
+                &matching_signature,
+                now,
+            )
+            .unwrap();
+        assert_eq!(envelope.to_user_name, "gh_expected");
+        let anonymous = format!("<xml><Encrypt>{encrypt}</Encrypt></xml>");
+        let anonymous_signature = encrypted_signature_for(&adapter, &timestamp, "nonce-6", encrypt);
+        let error = adapter
+            .verify_and_parse_encrypted_webhook_at(
+                anonymous.as_bytes(),
+                &timestamp,
+                "nonce-6",
+                &anonymous_signature,
+                now,
+            )
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        assert!(error.to_string().contains("invalid ToUserName"), "{error}");
+        for bad in [
+            "<xml></xml>".to_owned(),
+            "<xml><Encrypt></Encrypt></xml>".to_owned(),
+            format!(
+                "<xml><Encrypt>{}</Encrypt></xml>",
+                "x".repeat(MAX_ENCRYPTED_CHARS + 1)
+            ),
+            "<xml><Encrypt>ctrl\u{1}char</Encrypt></xml>".to_owned(),
+            "<xml><Encrypt>a</Encrypt><Encrypt>b</Encrypt></xml>".to_owned(),
+        ] {
+            let error = parse_encrypted_envelope(bad.as_bytes()).unwrap_err();
+            assert!(
+                matches!(error, HermesError::Validation(_)),
+                "{bad}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn plaintext_xml_callbacks_require_explicit_opt_in() {
+        let config = WeixinConfig::new(
+            "wx_test_app",
+            test_secret("app-secret"),
+            test_secret("callback"),
+        )
+        .unwrap();
+        let adapter = WeixinAdapter::new(config, test_secret("pairing")).unwrap();
+        assert!(!adapter.config().allow_plaintext_webhook());
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let timestamp = now.unix_timestamp().to_string();
+        let signature = signature_for(&adapter, &timestamp, "nonce-1");
+        let body = "<xml><ToUserName>gh_abc123</ToUserName><FromUserName>openid_1</FromUserName><CreateTime>1700000000</CreateTime><MsgType>text</MsgType><Content>hello</Content></xml>";
+        let error = adapter
+            .verify_and_parse_webhook_xml_at(
+                body.as_bytes(),
+                &timestamp,
+                "nonce-1",
+                &signature,
+                now,
+            )
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        assert!(error.to_string().contains("plaintext"), "{error}");
+        let legacy = WeixinAdapter::new(
+            WeixinConfig::new(
+                "wx_test_app",
+                test_secret("app-secret"),
+                test_secret("callback"),
+            )
+            .unwrap()
+            .with_plaintext_webhook(true),
+            test_secret("pairing"),
+        )
+        .unwrap();
+        let messages = legacy
+            .verify_and_parse_webhook_xml_at(
+                body.as_bytes(),
+                &timestamp,
+                "nonce-1",
+                &signature,
+                now,
+            )
+            .unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].sender_id, "openid_1");
+        let replayed = legacy
+            .verify_and_parse_webhook_xml_at(
+                body.as_bytes(),
+                &timestamp,
+                "nonce-1",
+                &signature,
+                now,
+            )
+            .unwrap_err();
+        assert!(matches!(replayed, HermesError::Security(_)), "{replayed}");
+        let cross_tenant = legacy
+            .config()
+            .clone()
+            .with_account_id("gh_expected")
+            .unwrap();
+        assert_eq!(cross_tenant.account_id(), Some("gh_expected"));
+        let bound_adapter = WeixinAdapter::new(cross_tenant, test_secret("pairing")).unwrap();
+        let signature = signature_for(&bound_adapter, &timestamp, "nonce-2");
+        let error = bound_adapter
+            .verify_and_parse_webhook_xml_at(
+                body.as_bytes(),
+                &timestamp,
+                "nonce-2",
+                &signature,
+                now,
+            )
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        assert!(error.to_string().contains("different account"), "{error}");
+    }
+
+    #[test]
+    fn xml_scanner_rejects_smuggling_and_duplicates() {
+        let base = "<xml><ToUserName>gh_abc</ToUserName>";
+        let tail = "<MsgType>text</MsgType></xml>";
+        let comments = format!("{base}<!-- <FromUserName>spoof</FromUserName> -->{tail}");
+        let children = scan_xml_children(&comments).unwrap();
+        assert_eq!(xml_child(&children, "FromUserName"), None);
+        for hijack in [
+            format!(
+                "{base}<Content><![CDATA[<FromUserName>spoof</FromUserName>]]></Content>{tail}"
+            ),
+            format!("{base}<Content><FromUserName>spoof</FromUserName></Content>{tail}"),
+        ] {
+            let children = scan_xml_children(&hijack).unwrap();
+            assert_eq!(xml_child(&children, "FromUserName"), None, "{hijack}");
+        }
+        let literal = format!("{base}<Content><![CDATA[a</Content>b]]></Content>{tail}");
+        let children = scan_xml_children(&literal).unwrap();
+        assert_eq!(
+            xml_child(&children, "Content").map(|raw| cdata_value(raw).0),
+            Some("a</Content>b")
+        );
+        let cdata_entities = format!("{base}<Content><![CDATA[a &lt; b]]></Content>{tail}");
+        let children = scan_xml_children(&cdata_entities).unwrap();
+        assert_eq!(
+            xml_child(&children, "Content").map(|raw| cdata_value(raw).0),
+            Some("a &lt; b")
+        );
+        let decoded = message_from_children(
+            &scan_xml_children(&format!(
+                "{base}<FromUserName>openid_1</FromUserName><Content>p &lt; q</Content>{tail}"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(decoded.text, "p < q");
+        for duplicate in [
+            format!("{base}<Encrypt>a</Encrypt><Encrypt>b</Encrypt></xml>"),
+            format!(
+                "{base}<FromUserName>openid_1</FromUserName><FromUserName>openid_2</FromUserName>{tail}"
+            ),
+        ] {
+            let error = scan_xml_children(&duplicate).unwrap_err();
+            assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        }
+        let declared = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n{comments}");
+        assert!(scan_xml_children(&declared).is_ok());
+        for malformed in [
+            "<xml><!-- unterminated".to_owned(),
+            "<xml><Content>a</b></Content></xml>".to_owned(),
+            "<xml><Content>a</Content></xml>tail".to_owned(),
+            format!("<xml>{}x{}</xml>", "<a>".repeat(20), "</a>".repeat(20)),
+            "<data/>".to_owned(),
+        ] {
+            assert!(
+                scan_xml_children(&malformed).is_err(),
+                "XML accepted: {malformed}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn consecutive_sends_fetch_the_access_token_once() {
+        let server = TokenServer::spawn(false).await;
+        let adapter = fetching_adapter(&server.address);
+        adapter
+            .send_message("openid_1", "first body")
+            .await
+            .unwrap();
+        adapter
+            .send_message("openid_1", "second body")
+            .await
+            .unwrap();
+        assert_eq!(server.token_hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn expired_token_errcode_refreshes_once_and_retries() {
+        let server = TokenServer::spawn(true).await;
+        let adapter = fetching_adapter(&server.address);
+        adapter.send_message("openid_1", "hello").await.unwrap();
+        assert_eq!(server.token_hits(), 2);
+        adapter.send_message("openid_1", "again").await.unwrap();
+        assert_eq!(server.token_hits(), 2);
+    }
+
+    #[test]
+    fn relay_parsing_is_bounded_and_scrubs_percent_encoded_secrets() {
+        let adapter = default_adapter();
+        let events: Vec<Value> = (0..=MAX_INBOUND_EVENTS)
+            .map(|index| {
+                serde_json::json!({
+                    "ToUserName": "gh_abc123",
+                    "FromUserName": "openid_1",
+                    "MsgType": "text",
+                    "Content": index,
+                })
+            })
+            .collect();
+        let error = adapter
+            .parse_inbound_events(&Value::Array(events))
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        let oversized = "x".repeat(MAX_INBOUND_TEXT_BYTES + 1);
+        let messages = adapter
+            .parse_inbound_events(&serde_json::json!({
+                "ToUserName": "gh_abc123",
+                "FromUserName": "openid_1",
+                "MsgType": "text",
+                "Content": oversized,
+            }))
+            .unwrap();
+        assert_eq!(messages.len(), 0);
+        let secret = "sec+/=&part";
+        let config = WeixinConfig::new("wx_test_app", secret, test_secret("callback")).unwrap();
+        let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+        assert_ne!(secret, encoded);
+        let raw = format!("upstream echoed {secret} and {encoded}");
+        let scrubbed = scrub_weixin_error(&raw, &config, "");
+        assert!(!scrubbed.contains(secret), "{scrubbed}");
+        assert!(!scrubbed.contains(&encoded), "{scrubbed}");
+        let loopback = WeixinConfig::new_with_private_access(
+            "http://127.0.0.1:8080",
+            "wx_test_app",
+            test_secret("app-secret"),
+            test_secret("callback"),
+            true,
+        )
+        .unwrap();
+        assert!(loopback.allows_private_targets());
+        assert!(loopback.clone().with_private_access(false).is_err());
+        let account = WeixinConfig::new(
+            "wx_test_app",
+            test_secret("app-secret"),
+            test_secret("callback"),
+        )
+        .unwrap();
+        assert_eq!(account.account_id(), None);
+        assert!(account.with_account_id("../bad").is_err());
     }
 }

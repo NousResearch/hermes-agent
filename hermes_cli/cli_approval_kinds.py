@@ -46,16 +46,12 @@ class ApprovalCard:
     body_is_description: bool
     truncated_key: str
     batch_title_key: str = ""  # the title when the card lists several jobs
+    # A batched card's own outcome and timeout wording ("the jobs were not created"); {} = as single.
+    batch_keys: Mapping[str, str] = MappingProxyType({})
 
     def subject(self, command: str, description: str) -> tuple[str, str]:
         """``(body, footnote)``: the text the panel must always show, and the text it may trim."""
         return (description, "") if self.body_is_description else (command, description)
-
-    def prints_body_first(self, body: str) -> bool:
-        """True when the whole body goes to scrollback before the panel: a description body (a job and
-        its gate script) longer than a few lines may not fit the panel, and the user must be able to
-        read all of it before allowing it."""
-        return self.body_is_description and (body.count("\n") >= 4 or len(body) > 400)
 
     def choices(self, choices: list[str]) -> list[str]:
         """The offered choices this card shows: a description body has no "show full command"."""
@@ -66,9 +62,13 @@ class ApprovalCard:
         key = self.choice_keys.get(choice)
         return t(key) if key else choice
 
-    def outcome_label(self, result) -> str:
+    def outcome_label(self, result, batch: bool = False) -> str:
         key = self.outcome_keys.get(result)
+        key = self.batch_keys.get(key, key) if batch and key else key
         return t(key) if key else str(result)
+
+    def timeout_label(self, batch: bool = False) -> str:
+        return t(self.batch_keys.get(self.timeout_key, self.timeout_key) if batch else self.timeout_key)
 
 
 _CARDS = {
@@ -94,11 +94,13 @@ _CARDS = {
             "always": "cli.tui.approval_schedule_always"}),
         outcome_keys=MappingProxyType({**_COMMAND_OUTCOME_KEYS, "deny": "cli.approval.schedule_outcome_deny"}),
         body_is_description=True,
-        truncated_key="cli.tui.approval_schedule_truncated"),
+        truncated_key="cli.tui.approval_schedule_truncated",
+        batch_keys=MappingProxyType({"cli.approval.schedule_outcome_deny": "cli.approval.schedule_outcome_deny_batch",
+                                     "cli.approval.schedule_timeout": "cli.approval.schedule_timeout_batch"})),
 }
 # An edit of an existing job: the schedule card with its own title and "not changed" outcomes.
 _CARDS["schedule_edit"] = replace(
-    _CARDS["schedule"], title_key="cli.tui.approval_title_schedule_edit", batch_title_key="",
+    _CARDS["schedule"], title_key="cli.tui.approval_title_schedule_edit", batch_title_key="", batch_keys={},
     timeout_key="cli.approval.schedule_edit_timeout",
     outcome_keys=MappingProxyType({**_COMMAND_OUTCOME_KEYS, "deny": "cli.approval.schedule_edit_outcome_deny"}))
 

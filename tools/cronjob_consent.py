@@ -83,8 +83,9 @@ def approval_jitter(job: dict[str, Any]) -> str:
     seconds = int(job.get("jitter_seconds") or 0)
     if seconds <= 0:
         return ""
-    amount = (f"{seconds // 3600}h{f' {seconds % 3600 // 60}m' if seconds % 3600 >= 60 else ''}" if seconds >= 3600
-              else f"{seconds // 60}m" if seconds >= 60 else f"{seconds}s")
+    minutes = -(-seconds // 60)  # rounded UP: an upper bound never understates the delay (119 s is "2m")
+    amount = (f"{seconds}s" if seconds < 60 else f"{minutes}m" if minutes < 60
+              else f"{minutes // 60}h" + (f" {minutes % 60}m" if minutes % 60 else ""))
     return f", each run starts up to {amount} late"
 
 
@@ -263,8 +264,9 @@ def tool_reach(job: dict[str, Any]) -> ToolReach:
         return ToolReach(True, (), (), (), False)
     names = tuple(t for t in toolsets if t != _NO_MCP)
     servers = enabled_mcp_server_names(load_config_readonly())
+    # An explicit [] runs with no tools at all, MCP servers included (the scheduler skips the MCP merge).
     return ToolReach(False, names, tuple(sorted(set(names) - set(READ_ONLY_TOOLSETS))),
-                     tuple(sorted(set(names) & servers)), _NO_MCP not in toolsets and bool(servers))
+                     tuple(sorted(set(names) & servers)), bool(toolsets) and _NO_MCP not in toolsets and bool(servers))
 
 
 def outward_reasons(job: dict[str, Any]) -> list[str]:
@@ -516,8 +518,10 @@ EDIT_CARD_FIELDS = (
     ("failure_deliver", "failure notices to", lambda j: delivery_shown(j, "failure_deliver")),
     ("attach_to_session", "copied into the chat's history", lambda j: "" if j.get("attach_to_session") is None
      else str(j["attach_to_session"])),
-    ("monitor", "monitor", lambda j: j.get("monitor_script") or j.get("monitor_url") or ""),
-    ("script", "script", lambda j: j.get("script") or ""),
+    # The code itself, as the create card shows it: an edit adding check.py must not show only its name.
+    ("monitor", "monitor", lambda j: _script_shown(j, "monitor_script") if j.get("monitor_script")
+     else j.get("monitor_url") or ""),
+    ("script", "script", lambda j: _script_shown(j) if j.get("script") else ""),
     # Exact names, not _toolsets_shown's words: a change between two read-only sets must still ask.
     ("enabled_toolsets", "tools", lambda j: "" if j.get("enabled_toolsets") is None
      else ", ".join(sorted(j["enabled_toolsets"])) or "none"),

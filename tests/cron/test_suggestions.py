@@ -105,6 +105,26 @@ class TestStore:
             job_spec={"prompt": "p", "schedule": "0 9 * * *", "name": "Asked", "deliver": "origin"}))
         assert asked is not None and asked["title"] == "Asked"
 
+    @pytest.mark.parametrize("content, expected", [
+        (None, "on"),  # no config.yaml at all: the default stays on
+        ("cron: [unterminated\n", "unavailable"),  # unreadable, nothing good kept: never "on" by default
+    ])
+    def test_an_unreadable_config_without_a_good_copy_offers_nothing(self, tmp_path, content, expected):
+        """Review of 8c316c53: a config.yaml that cannot be parsed, with no last good copy, read as "no
+        cron section" and so as the default "on"; nothing proactive may be offered until it resolves."""
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        import cron.suggestions as suggestions_mod
+        home = tmp_path / "broken"
+        home.mkdir()
+        if content is not None:
+            (home / "config.yaml").write_text(content)
+        token = set_hermes_home_override(home)
+        try:
+            assert suggestions_mod.suggestion_policy() == expected
+            assert (_add(suggestions_mod, key="x") is None) is (expected != "on")
+        finally:
+            reset_hermes_home_override(token)
+
     def test_add_and_list_pending(self, store):
         rec = _add(store)
         assert rec is not None

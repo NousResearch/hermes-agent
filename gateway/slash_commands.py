@@ -199,9 +199,21 @@ def _all_job_cards(cards: list) -> bool:
     return bool(cards) and all(is_schedule_kind(str(card.get("kind") or "command")) for card in cards)
 
 
-def _job_selection(args: list[str]) -> Optional[list[int]]:
-    """The 1-based jobs ``/approve 1,3`` / ``/approve 1 3`` keeps, or None when it names none."""
-    numbers = [int(n) for arg in args for n in arg.split(",") if n.strip().isdigit()]
+_JOB_NUMBERS = re.compile(r"\d+(?:,\d+)*,?")
+
+
+def _job_selection(args: list[str]) -> Optional[list[int]] | str:
+    """The 1-based jobs ``/approve 1,3`` / ``/approve 1 3`` keeps, None when it names none, or the first
+    malformed argument (``1-2``, ``-1``, ``1,x``): that selects nothing, never "every job"."""
+    numbers = []
+    for arg in args:
+        if arg in _APPROVE_CHOICE_BY_ARG or arg == "all":
+            continue
+        if not _JOB_NUMBERS.fullmatch(arg):
+            if re.search(r"[\d,-]", arg):  # meant as job numbers, but not readable as them
+                return arg
+            continue
+        numbers += [int(n) for n in arg.split(",") if n]
     return sorted(set(numbers)) if numbers else None
 
 
@@ -1551,10 +1563,10 @@ class GatewaySlashCommandsMixin(
         # the card keeps every job, and the reply names them (a Desktop viewer may have unticked some).
         cards = pending_gateway_approvals(session_key, request_ids)
         include = _job_selection(args)
+        if isinstance(include, str) or (include is not None and "all" in args):  # nothing is answered
+            return t("gateway.approve.no_such_jobs", numbers=include if isinstance(include, str) else " ".join(args))
         if include is not None:
-            job_cards = [card for card in cards if card.get("jobs")]
-            if len(job_cards) > 1:  # numbers name the jobs of ONE card: never every pending card's
-                return t("gateway.approve.jobs_need_one_card", count=len(job_cards))
+            job_cards = [card for card in cards if card.get("jobs")]  # one card: numbers never go with "all"
             total = len(job_cards[0]["jobs"]) if job_cards else 0
             missing = [i for i in include if not 1 <= i <= total]
             if missing or not total:

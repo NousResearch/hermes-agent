@@ -710,6 +710,29 @@ def test_no_fragment_of_a_negated_or_descriptive_message_counts_as_the_user_aski
     assert passed == []
 
 
+_TAKEBACKS = ("but don\u2019t actually schedule it", "but don't schedule it", ". Actually cancel that.",
+              ". Never mind.", ". Scratch that.", ". Forget it.", ". On second thought, no.", ". Wait, hold off.",
+              ", maybe.", " if you can")
+
+
+@pytest.mark.parametrize("message", [
+    "Please remind me tomorrow but don\u2019t actually schedule it",
+    "Please remind me tomorrow. Actually cancel that.",
+    *(f"Please remind me tomorrow at 9{tail}" for tail in _TAKEBACKS),
+])
+def test_a_request_taken_back_anywhere_in_the_turn_never_skips_the_card(monkeypatch, message):
+    """Review of 8c316c53: the quoted clause reads as a request, but a later clause or sentence takes it back.
+    Eligibility is the whole turn, so every quote of it (whole or the asking clause) goes to the card."""
+    from agent import auxiliary_client
+    from approval import smart
+    from approval.smart import _quoted_request
+    for quote in (message, "remind me tomorrow", "Please remind me tomorrow"):
+        assert not _quoted_request(f'APPROVE "{quote}"', message), quote
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='APPROVE "remind me tomorrow"'))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    assert smart.smart_job_review(message, "job") == "escalate"
+
+
 @pytest.mark.parametrize("message, quote", [
     ("remind me tomorrow at 9 to call the bank", None), ("Please remind me tomorrow", None),
     ("Hey Hermes, ping me at 5pm", None), ("Tomorrow at 9, remind me to call mom", None),
@@ -850,6 +873,9 @@ def test_a_jitter_delay_is_on_the_card_and_an_edit_to_it_asks(cron_store, monkey
     from tools.cronjob_consent import approval_when
     shown = approval_when({"schedule": {"kind": "cron"}, "schedule_display": "0 9 * * *", "jitter_seconds": 3600})
     assert "each run starts up to 1h late" in shown
+    for seconds, text in ((119, "2m"), (60, "1m"), (59, "59s"), (3601, "1h 1m"), (7200, "2h")):
+        late = approval_when({"schedule": {"kind": "cron"}, "schedule_display": "0 9 * * *", "jitter_seconds": seconds})
+        assert f"up to {text} late" in late, (seconds, late)
     job = _existing_job(cron_store)
     asked = _asking(monkeypatch, "deny")
     registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "jitter_seconds": 1800})
@@ -876,6 +902,26 @@ def test_an_mcp_server_named_like_a_read_only_toolset_is_outward(cron_store, mon
     monkeypatch.setattr(cronjob_consent, "enabled_mcp_server_names", lambda _cfg: {"web"})
     job = {"deliver": "origin", "enabled_toolsets": ["web", "no_mcp"], "origin": None}
     assert any("MCP server web" in reason for reason in cronjob_consent.outward_reasons(job))
+
+
+def test_an_edit_adding_a_script_shows_its_code(cron_store, monkeypatch):
+    """greptile on 8c316c53: an edit adding ``script`` showed only the filename, so the code was approved unread."""
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "scripts").mkdir(parents=True, exist_ok=True)
+    (get_hermes_home() / "scripts" / "check.py").write_text("print('rm -rf nothing, just a probe')\n", encoding="utf-8")
+    job = _existing_job(cron_store)
+    asked = _asking(monkeypatch, "deny")
+    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "script": "check.py"})
+    assert len(asked) == 1 and "rm -rf nothing, just a probe" in asked[0][1], asked
+
+
+def test_an_explicitly_empty_toolset_list_reaches_no_mcp_server(cron_store, monkeypatch):
+    """greptile on 8c316c53: ``enabled_toolsets=[]`` runs with no tools; it was flagged as using MCP servers."""
+    from tools import cronjob_consent
+    monkeypatch.setattr(cronjob_consent, "enabled_mcp_server_names", lambda _cfg: {"github"})
+    job = {"deliver": "origin", "enabled_toolsets": [], "origin": None}
+    assert not any("MCP" in reason for reason in cronjob_consent.outward_reasons(job))
+    assert any("MCP" in r for r in cronjob_consent.outward_reasons({**job, "enabled_toolsets": ["web"]}))
 
 
 def test_a_job_pinned_to_a_model_never_skips_its_card(cron_store, monkeypatch):
@@ -1050,16 +1096,16 @@ def test_the_card_names_the_model_and_tools_in_plain_words(cron_store, monkeypat
     assert "only looks things up, never acts" in card and "MCP" not in card and "toolsets:" not in card
 
 
-def test_a_job_that_names_no_toolsets_but_reaches_mcp_servers_says_so_on_both_lines(cron_store, monkeypatch):
-    """Demo: a Slack job's card read "tools: none" above "Asks every time: it can use your MCP servers". Both
-    lines come from one reading of what the job can reach, so they agree."""
+def test_a_job_with_no_toolsets_says_so_on_both_lines(cron_store, monkeypatch):
+    """Both card lines come from one reading of what the job can reach, and that reading is the scheduler's:
+    an explicit ``enabled_toolsets: []`` runs with no tools and no MCP merge (``cron/scheduler.py``, #82010),
+    so the card says "tools: none" and claims no MCP access (greptile on 8c316c53)."""
     from tools import cronjob_consent
     monkeypatch.setattr(cronjob_consent, "enabled_mcp_server_names", lambda cfg: {"mailfeed"})
     asked = _asking(monkeypatch, "deny")
     registry.dispatch("cronjob_manage", {**_CREATE, "deliver": "slack:#eng", "enabled_toolsets": []})
     card = asked[0][1]
-    assert "it can use your MCP servers" in card and "tools: your MCP servers" in card
-    assert "tools: none" not in card
+    assert "MCP" not in card and "posts to slack:#eng" in card, card
 
 
 def test_a_tools_change_between_two_read_only_sets_still_asks(cron_store, monkeypatch):

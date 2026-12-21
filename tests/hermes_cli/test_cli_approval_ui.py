@@ -153,6 +153,30 @@ class TestCliApprovalUi:
         assert t("cli.tui.approval_schedule_truncated") in rendered
         assert any(job in line for line in printed), printed
 
+    def test_a_batched_card_that_fits_shows_its_jobs_once_and_a_deny_says_jobs(self):
+        """Live CLI run on 8c316c53: a three-job card (over 4 lines) was printed above the panel and again
+        inside it, and its deny summary said "the job was not created". Shown once; the summary is plural."""
+        import shutil as _shutil
+
+        rows = [{"index": i, "name": n, "summary": f'"{n}" (once, Wed Dec 23 0{i}:00 PST): remind the user.'}
+                for i, n in enumerate(("Taxi", "Check-in", "Pack"), 1)]
+        description = "\n".join(["Schedule these 3 jobs:", *(f"{r['index']}. {r['summary']}" for r in rows),
+                                 'Why: you said "flying Thursday"'])
+        printed, summaries = [], []
+        cli = _make_cli_stub()
+        cli._persist_prompt_summary = lambda *a: summaries.append(a)
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((200, 50))), \
+                patch("cli._cprint", side_effect=printed.append):
+            thread = threading.Thread(target=cli._approval_callback, args=("<cronjob_manage>", description),
+                                      kwargs={"kind": "schedule", "jobs": rows}, daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert "Check-in" in rendered and not any("Check-in" in line for line in printed), printed
+        assert summaries and summaries[-1][-1] == t("cli.approval.schedule_outcome_deny_batch"), summaries
+
     def test_a_resize_never_claims_an_unprinted_job_was_printed_above(self):
         """The job fit when the card opened (so nothing went to scrollback); a later shrink cuts it,
         and the panel must not say "full job printed above" (PR #158289 review)."""

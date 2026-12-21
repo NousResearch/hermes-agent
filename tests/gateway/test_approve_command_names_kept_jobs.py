@@ -80,8 +80,9 @@ def test_typed_approve_with_numbers_refuses_while_two_job_cards_wait(monkeypatch
     """BearHuddleston P2: ``/approve all 3`` applied job 3 to every card, settling a 2-job card with none."""
     runner, first = _job_card(monkeypatch)
     _r, second = _job_card(monkeypatch, "r2", [{"index": i, "name": f"B{i}", "summary": "x"} for i in range(1, 5)])
-    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve all 3")))
-    assert first.result is None and second.result is None and "2 cards are waiting" in reply, reply
+    for typed in ("/approve 3", "/approve all 3"):  # the oldest card lacks job 3; numbers never answer "all"
+        reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, typed)))
+        assert first.result is None and second.result is None and "nothing was answered" in reply, (typed, reply)
 
 
 @pytest.mark.parametrize("answer", [{"include": ["1", "3"]}, {"include": "1,3"}, {"include": [True]}])
@@ -102,3 +103,33 @@ def test_an_app_answer_naming_a_job_the_card_lacks_settles_nothing(monkeypatch):
         resolve_checked(gate, key, "once", request_id="r1", include=[1, 3])
     assert entry.result is None
     assert resolve_checked(gate, key, "once", request_id="r1", include=[2]) == 1 and entry.include == [2]
+
+
+@pytest.mark.parametrize("typed", ["/approve 1-2", "/approve -1", "/approve 1,x", "/approve all 2", "/approve 2,,",
+                                   "/approve 2,"])
+def test_a_malformed_or_all_wide_job_selection_answers_nothing(monkeypatch, typed):
+    """Review of 8c316c53: ``1-2`` read as no numbers and so approved every job; ``1,x`` kept job 1."""
+    runner, entry = _job_card(monkeypatch)
+    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, typed)))
+    if typed == "/approve 2,":  # a trailing comma is still job 2
+        assert entry.result == "once" and entry.include == [2], reply
+    else:
+        assert entry.result is None and "nothing was answered" in reply, reply
+
+
+def test_an_app_selection_is_checked_and_settled_on_the_same_card(monkeypatch):
+    """Review of 8c316c53: the oldest card was checked, then "the oldest" was resolved again; and a
+    selection with ``all`` answered every card with one card's numbers."""
+    from approval import gate
+    from tui_gateway.contracts.approval_answer import resolve_checked
+    runner, first = _job_card(monkeypatch)
+    _r, second = _job_card(monkeypatch, "r2", [{"index": i, "name": f"B{i}", "summary": "x"} for i in range(1, 5)])
+    key = runner._session_key_for_source(_event(ADMIN, "").source)
+    with pytest.raises(ValueError):
+        resolve_checked(gate, key, "once", resolve_all=True, include=[1])
+    assert first.result is None and second.result is None
+    real = gate.resolve_gateway_approval
+    seen = []
+    monkeypatch.setattr(gate, "resolve_gateway_approval", lambda *a, **k: seen.append(k.get("request_id")) or real(*a, **k))
+    assert resolve_checked(gate, key, "once", include=[2]) == 1  # no request id: the oldest, pinned by its id
+    assert seen == ["r1"] and first.include == [2] and second.result is None

@@ -1260,11 +1260,10 @@ class CLIModalMixin:
                 "body_printed": False,
                 "response_queue": response_queue,
                 **({"jobs": batch, "kept": kept} if batch else {})}
-            # The panel's row budget can cut a long job (a short pane cuts even one long line): decide
-            # from that same budget, so scrollback holds all of it. ``body_printed`` records it, because
-            # a resize re-lays the panel and only a printed job may be called "printed above".
-            if card.prints_body_first(subject) or (card.body_is_description and approval_panel_layout(
-                    state, _approval_panel_rows()).body_cut):
+            # The job goes to scrollback only when the panel's row budget cuts it (a short pane cuts even one
+            # long line), so it is shown once, never above the panel and again inside it. ``body_printed``
+            # records it, because a resize re-lays the panel and only a printed job may be "printed above".
+            if card.body_is_description and approval_panel_layout(state, _approval_panel_rows()).body_cut:
                 _cprint(f"\n{subject}\n")
                 state["body_printed"] = True
             # Published only now, so no paint sees the panel before ``body_printed`` is settled.
@@ -1284,11 +1283,11 @@ class CLIModalMixin:
             self._approval_deadline = 0
             self._paint_now()
             if result is _TIMED_OUT:
-                _cprint(f"\n{_DIM}  {t(card.timeout_key)}{_RST}")
+                _cprint(f"\n{_DIM}  {card.timeout_label(bool(batch))}{_RST}")
                 self._persist_prompt_summary(
                     card.icon, t(card.label_key), subject, t("cli.approval.timed_out_no_response"))
                 return "timeout"
-            self._persist_prompt_summary(card.icon, t(card.label_key), subject, card.outcome_label(result))
+            self._persist_prompt_summary(card.icon, t(card.label_key), subject, card.outcome_label(result, bool(batch)))
             return result
 
     def _approval_choices(self, command: str, *, allow_permanent: bool = True,

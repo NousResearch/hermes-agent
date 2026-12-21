@@ -315,6 +315,13 @@ _NEGATED = re.compile(
     r"\b(?:do\s+not|dont|never|no|not|nor|stop|cancel|without|nothing|none|nobody|neither|no\s+longer"
     r"|nicht|kein\w*|pas|jamais|nunca|не|нет)\b|\w+n't\b|不要|别|不用|没|しないで|ないで|하지\s?마",
     re.IGNORECASE)
+# Anywhere in the turn, these take back or hedge a request ("... Actually cancel that.", "... but don't
+# actually schedule it", "maybe"): the whole turn is then no clear ask, however well a quoted clause reads.
+_SUPERSEDED = re.compile(
+    r"\b(?:cancel\w*|never\s*mind|forget\s+(?:it|that|about)|scratch\s+that|ignore\s+(?:that|this|it)|undo"
+    r"|on\s+second\s+thought|actually|instead|rather|wait|hold\s+off|maybe|perhaps|might|not\s+sure|unless|if\s+"
+    r"|don't\s+bother|no\s+need|annul\w*|olvida|annule\w*|vergiss)\b|算了|取消|やめ|취소",
+    re.IGNORECASE)
 # Clause ends: sentence punctuation, a line break, or "but" (which starts a new thought).
 _CLAUSE_END = re.compile(r"[.!?;\n。！？；]+|\s+but\s+", re.IGNORECASE)
 _APOSTROPHES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u2032": "'", "`": "'", "\u00b4": "'",
@@ -356,6 +363,10 @@ def _quoted_request(answer: str, user_message: str) -> bool:
     if quote is None:
         return False
     words, message = quote.group(1).strip(), _normalized(user_message)
+    # Whole-turn eligibility first: any negation, cancellation or hedge anywhere in what the user said this
+    # turn makes it ambiguous, so the job goes to the card whatever clause the review quoted.
+    if _NEGATED.search(message) or _SUPERSEDED.search(message):
+        return False
     spans = [m.start() for m in re.finditer(re.escape(words), message)] if len(words) >= 3 else []
     clauses = [_clauses_around(message, i, i + len(words)) for i in spans]
     # Every place the quote occurs: no clause it touches is negated, and one of them asks.

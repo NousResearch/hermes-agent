@@ -160,14 +160,14 @@ function assistantMultiReasoningMessage(texts: string[]): ThreadMessage {
   } as ThreadMessage
 }
 
-function assistantSeparatedReasoningMessage(): ThreadMessage {
+function assistantSeparatedReasoningMessage(laterThought = 'Streaming second thought.'): ThreadMessage {
   return {
     id: 'assistant-reasoning-separated-1',
     role: 'assistant',
     content: [
       { type: 'reasoning', text: ' Complete first thought.', status: { type: 'complete' } },
       { type: 'text', text: 'Interim answer.' },
-      { type: 'reasoning', text: ' Streaming second thought.', status: { type: 'running' } }
+      { type: 'reasoning', text: ` ${laterThought}`, status: { type: 'running' } }
     ],
     status: { type: 'running' },
     createdAt,
@@ -815,6 +815,45 @@ describe('assistant-ui streaming renderer', () => {
     expect(reasoningParts.length).toBe(2)
     expect(reasoningParts[0]?.textContent).toBe('First thought.')
     expect(reasoningParts[1]?.textContent).toBe('Second thought.')
+  })
+
+  it('copies the complete collapsed reasoning group without opening it', async () => {
+    const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) }
+    vi.stubGlobal('navigator', { ...navigator, clipboard })
+    const first = `First thought. ${'detail '.repeat(40)}end.`
+    const second = 'Second **thought**.'
+    const { container } = render(
+      <SettledMessageHarness message={assistantMultiReasoningMessage([`<think>${first}</think>`, second])} />
+    )
+    const row = container.querySelector<HTMLElement>('[data-slot="aui_thinking-disclosure"]')!
+    const toggle = within(row).getByRole('button', { name: /thought/i, expanded: false })
+
+    fireEvent.click(within(row).getByRole('button', { name: en.assistant.tool.copyContent }))
+
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(`${first}\n\n${second}`))
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(row.querySelector('[data-slot="aui_thinking-body"]')).toBeNull()
+  })
+
+  it('copies only the selected reasoning group, including tokens streamed since it mounted', async () => {
+    const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) }
+    vi.stubGlobal('navigator', { ...navigator, clipboard })
+    const { container, rerender } = render(<RunningMessageHarness message={assistantSeparatedReasoningMessage()} />)
+    const rows = () => container.querySelectorAll<HTMLElement>('[data-slot="aui_thinking-disclosure"]')
+    expect(rows()).toHaveLength(2)
+
+    fireEvent.click(within(rows()[0]).getByRole('button', { name: en.assistant.tool.copyContent }))
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith('Complete first thought.'))
+    expect(rows()[0].querySelector('button')?.getAttribute('aria-expanded')).toBe('false')
+
+    rerender(
+      <RunningMessageHarness message={assistantSeparatedReasoningMessage('Streaming second thought. New tokens.')} />
+    )
+    await waitFor(() => expect(rows()[1].textContent).toContain('New tokens.'))
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: en.assistant.tool.copyContent }))
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenLastCalledWith('Streaming second thought. New tokens.'))
+    expect(clipboard.writeText).toHaveBeenCalledTimes(2)
+    expect(rows()[1].querySelector('button')?.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('does not reopen an earlier completed thinking group when a later group is running', () => {

@@ -8,8 +8,8 @@ import json
 
 import pytest
 
-from tests.tools import test_connector_approval_effect as effect_tests
-from tests.tools.test_connector_approval_effect import (
+from tests.tools import _connector_effect_fixtures as fixtures
+from tests.tools._connector_effect_fixtures import (
     _GATEWAY,
     _OUTLOOK_SEND,
     _PROVEN_FIRSTS,
@@ -28,7 +28,7 @@ from tests.tools.test_connector_approval_effect import (
 )
 
 # The same isolated approval session and account records every connector effect test runs under.
-_gateway_session = effect_tests._gateway_session
+_gateway_session = fixtures._gateway_session
 
 _LINK = "https://connect.test/synthetic-link"
 _EXPIRED = _Response(409, {"code": "CONNECTION_EXPIRED", "message": "Reconnect outlook, then retry the call.",
@@ -283,20 +283,20 @@ _MALFORMED_200 = _Response(200, "<html>truncated proxy page")  # a 2xx whose bod
 # transmission may have run the call: everything before it was proven never to connect, or was a 429
 # the gateway refused the request with.
 _UNRESOLVED_FINALS = {
-    "refused-then-lost-200": ((effect_tests._refused_connect, _lost_200), False, "TRANSPORT_ERROR"),
-    "connect-timeout-then-read-timeout": ((effect_tests._connect_timeout, _read_timeout), False, "TRANSPORT_ERROR"),
-    "connect-timeout-then-reset": ((effect_tests._connect_timeout, _reset), False, "TRANSPORT_ERROR"),
+    "refused-then-lost-200": ((fixtures._refused_connect, _lost_200), False, "TRANSPORT_ERROR"),
+    "connect-timeout-then-read-timeout": ((fixtures._connect_timeout, _read_timeout), False, "TRANSPORT_ERROR"),
+    "connect-timeout-then-reset": ((fixtures._connect_timeout, _reset), False, "TRANSPORT_ERROR"),
     "429-then-lost-200": ((lambda: _RATE_LIMITED, _lost_200), False, "TRANSPORT_ERROR"),
-    "refused-then-malformed-200": ((effect_tests._refused_connect, lambda: _MALFORMED_200), False, "INVALID_RESPONSE"),
+    "refused-then-malformed-200": ((fixtures._refused_connect, lambda: _MALFORMED_200), False, "INVALID_RESPONSE"),
     "malformed-single-200": ((lambda: _MALFORMED_200,), False, "INVALID_RESPONSE"),
-    "legacy-refused-then-lost-200": ((effect_tests._refused_connect, _lost_200), True, "TRANSPORT_ERROR"),
-    "legacy-connect-timeout-then-read-timeout": ((effect_tests._connect_timeout, _read_timeout), True,
+    "legacy-refused-then-lost-200": ((fixtures._refused_connect, _lost_200), True, "TRANSPORT_ERROR"),
+    "legacy-connect-timeout-then-read-timeout": ((fixtures._connect_timeout, _read_timeout), True,
                                                  "TRANSPORT_ERROR"),
-    "legacy-connect-timeout-then-reset": ((effect_tests._connect_timeout, _reset), True, "TRANSPORT_ERROR"),
-    "legacy-refused-then-malformed-200": ((effect_tests._refused_connect, lambda: _MALFORMED_200), True,
+    "legacy-connect-timeout-then-reset": ((fixtures._connect_timeout, _reset), True, "TRANSPORT_ERROR"),
+    "legacy-refused-then-malformed-200": ((fixtures._refused_connect, lambda: _MALFORMED_200), True,
                                           "INVALID_RESPONSE"),
     "legacy-malformed-200": ((lambda: _MALFORMED_200,), True, "INVALID_RESPONSE"),
-    "legacy-refused-then-missing-slot": ((effect_tests._refused_connect, lambda: _EMPTY_LEGACY), True,
+    "legacy-refused-then-missing-slot": ((fixtures._refused_connect, lambda: _EMPTY_LEGACY), True,
                                          "PROVIDER_ERROR"),
 }
 
@@ -408,29 +408,29 @@ def _answer(response):
 # gateway page, the gateway's own PROVIDER_TIMEOUT or GATEWAY_ERROR (single-call or per legacy slot),
 # a route-level 5xx, or a redirect. Everything before it was proven never to connect or was a 429.
 _OUTCOME_MISSING = {
-    "refused-then-proxy-504": ((effect_tests._refused_connect, _answer(_PROXY_504)), False, "HTTP_504", None),
-    "connect-timeout-then-provider-timeout": ((effect_tests._connect_timeout, _answer(_PROVIDER_TIMEOUT)), False,
+    "refused-then-proxy-504": ((fixtures._refused_connect, _answer(_PROXY_504)), False, "HTTP_504", None),
+    "connect-timeout-then-provider-timeout": ((fixtures._connect_timeout, _answer(_PROVIDER_TIMEOUT)), False,
                                               "PROVIDER_TIMEOUT", None),
     "429-then-proxy-504": ((_answer(_RATE_LIMITED), _answer(_PROXY_504)), False, "HTTP_504", None),
     "proxy-504-then-proxy-504": ((_answer(_PROXY_504), _answer(_PROXY_504)), False, "HTTP_504", None),
-    "refused-then-proxy-502": ((effect_tests._refused_connect, _answer(_PROXY_502)), False, "HTTP_502", None),
-    "refused-then-exhausted-503": ((effect_tests._refused_connect, _answer(_EXHAUSTED_5XX)), False, "UNAVAILABLE",
+    "refused-then-proxy-502": ((fixtures._refused_connect, _answer(_PROXY_502)), False, "HTTP_502", None),
+    "refused-then-exhausted-503": ((fixtures._refused_connect, _answer(_EXHAUSTED_5XX)), False, "UNAVAILABLE",
                                    None),
     "lone-route-500": ((_answer(_ROUTE_500),), False, "INTERNAL", None),
     "lone-gateway-error": ((_answer(_GATEWAY_FAILED),), False, "GATEWAY_ERROR", None),
     "refused-then-500-spelling-transport": (
-        (effect_tests._refused_connect, _answer(_Response(500, {"error": {"code": "TRANSPORT_ERROR",
+        (fixtures._refused_connect, _answer(_Response(500, {"error": {"code": "TRANSPORT_ERROR",
                                                                           "message": "upstream sent junk"}}))),
         False, "TRANSPORT_ERROR", None),
     "lone-whole-redirect": ((_answer(_REDIRECT),), False, "MOVED", None),
-    "legacy-refused-then-proxy-504": ((effect_tests._refused_connect, _answer(_PROXY_504)), True, "HTTP_504", None),
-    "legacy-connect-timeout-then-slot-timeout": ((effect_tests._connect_timeout, _answer(_LEGACY_TIMEOUT)), True,
+    "legacy-refused-then-proxy-504": ((fixtures._refused_connect, _answer(_PROXY_504)), True, "HTTP_504", None),
+    "legacy-connect-timeout-then-slot-timeout": ((fixtures._connect_timeout, _answer(_LEGACY_TIMEOUT)), True,
                                                  "PROVIDER_TIMEOUT", None),
     "legacy-lone-slot-timeout-reporting-b": ((_answer(_legacy_failure(dict(_LEGACY_TIMEOUT._body["results"][0]["error"]),
                                                                       account="b@example.com")),),
                                              True, "PROVIDER_TIMEOUT", "b@example.com"),
-    "legacy-refused-then-proxy-502": ((effect_tests._refused_connect, _answer(_PROXY_502)), True, "HTTP_502", None),
-    "legacy-refused-then-route-500": ((effect_tests._refused_connect, _answer(_ROUTE_500)), True, "INTERNAL", None),
+    "legacy-refused-then-proxy-502": ((fixtures._refused_connect, _answer(_PROXY_502)), True, "HTTP_502", None),
+    "legacy-refused-then-route-500": ((fixtures._refused_connect, _answer(_ROUTE_500)), True, "INTERNAL", None),
     "legacy-lone-slot-gateway-error": ((_answer(_LEGACY_GATEWAY_FAILED),), True, "GATEWAY_ERROR", None),
     "legacy-lone-whole-redirect": ((_answer(_REDIRECT),), True, "MOVED", None),
 }
@@ -496,7 +496,7 @@ def test_a_whole_answer_that_settles_the_call_keeps_its_own_guidance(monkeypatch
     or rate limit, the policy check failing before the call ran, or a 4xx refusing the request (spelling
     a transport-looking code included) says how the call ended. Its own message and hint stand."""
     answer, legacy, error = _SETTLED[case]
-    wire, out = _send_through(monkeypatch, [effect_tests._refused_connect, _answer(answer)], legacy)
+    wire, out = _send_through(monkeypatch, [fixtures._refused_connect, _answer(answer)], legacy)
     assert len(wire.executes) == 2 and len(wire.outcomes) == 1 and wire.keys == [wire.keys[0]] * 2
     assert out == {"error": error}
     assert _recorded() is None  # an answered failure naming no account drops the record
@@ -519,18 +519,18 @@ def _raising(name):
 
 # (outcomes, the exception the request raises or None when it returns, earlier, final)
 @pytest.mark.parametrize(("outcomes", "raises", "earlier", "final"), [
-    ((effect_tests._refused_connect, _lost_200), "ToolGatewayError", False, True),
-    ((effect_tests._connect_timeout, _read_timeout), "ToolGatewayError", False, True),
+    ((fixtures._refused_connect, _lost_200), "ToolGatewayError", False, True),
+    ((fixtures._connect_timeout, _read_timeout), "ToolGatewayError", False, True),
     ((lambda: _RATE_LIMITED, _lost_200), "ToolGatewayError", False, True),
     ((lambda: _MALFORMED_200,), "ToolGatewayError", False, True),
-    ((effect_tests._refused_connect, effect_tests._refused_connect), "GatewayNoResponse", False, False),
+    ((fixtures._refused_connect, fixtures._refused_connect), "GatewayNoResponse", False, False),
     ((_read_timeout, _lost_200), "ToolGatewayError", True, True),  # prior uncertainty stays, the final adds its own
     ((_read_timeout, lambda: _EXPIRED), None, True, False),        # a settling answer: only the earlier send
-    ((effect_tests._refused_connect, lambda: _EXPIRED), None, False, False),
-    ((effect_tests._refused_connect, lambda: _PROXY_504), "ToolGatewayError", False, True),  # whole, no outcome
-    ((effect_tests._connect_timeout, lambda: _PROVIDER_TIMEOUT), None, False, True),      # returned, no outcome
+    ((fixtures._refused_connect, lambda: _EXPIRED), None, False, False),
+    ((fixtures._refused_connect, lambda: _PROXY_504), "ToolGatewayError", False, True),  # whole, no outcome
+    ((fixtures._connect_timeout, lambda: _PROVIDER_TIMEOUT), None, False, True),      # returned, no outcome
     ((lambda: _REDIRECT,), "ToolGatewayError", False, True),
-    ((effect_tests._refused_connect, lambda: _INVALID_ARGUMENTS), None, False, False),
+    ((fixtures._refused_connect, lambda: _INVALID_ARGUMENTS), None, False, False),
 ], ids=["refused-lost-200", "connect-timeout-read-timeout", "429-lost-200", "malformed-200", "two-refused",
         "read-timeout-lost-200", "read-timeout-expired", "refused-expired", "refused-proxy-504",
         "connect-timeout-provider-timeout", "whole-redirect", "refused-product-rejection"])

@@ -109,13 +109,25 @@ interface ScopeState {
   pendingWrites: Map<string, boolean>
   /** False once this scope's backend refused `kinds` (it lists runs only). */
   messages: boolean
+  /** Each listed profile's last good list: a refresh re-reads only the profiles it names, and a
+   *  profile whose read failed keeps what it last showed instead of dropping to nothing. */
+  lists: Map<string, InboxListResponse>
 }
 
-let state: ScopeState = { scope: '', settled: null, pendingWrites: new Map(), messages: true }
+const freshState = (scope: string): ScopeState => ({
+  lists: new Map(),
+  messages: true,
+  pendingWrites: new Map(),
+  scope,
+  settled: null
+})
+
+let state: ScopeState = freshState('')
 // Only one window per app raises new-result alerts; peers just mirror the list.
 let announces = true
 let inFlight: null | Promise<void> = null
-let rerunRequested = false
+// What the next fetch re-reads: every listed profile, or only these (a change notice names them).
+let wanted: 'all' | null | Set<string> = null
 
 interface InboxScope {
   connectionId: null | string
@@ -141,7 +153,7 @@ function enterScope(scope: string): void {
     return
   }
 
-  state = { scope, settled: null, pendingWrites: new Map(), messages: true }
+  state = freshState(scope)
   $inboxItems.set([])
   $inboxUnreadCount.set(0)
   $inboxLoaded.set(false)
@@ -268,46 +280,55 @@ function rosterKey(): string {
     .join('\u0000')
 }
 
-/** Every other profile's messages (its runs stay its own Inbox's). One that fails is skipped. */
-async function listOthers(connectionId: null | string, active: string): Promise<InboxListResponse> {
-  const others = otherProfiles(active)
+/** Another profile's messages (its runs stay its own Inbox's), tagged with that profile. */
+async function listMessagesOf(connectionId: null | string, name: string): Promise<InboxListResponse> {
+  const response = await requestGatewayForAgent<InboxListResponse>(connectionId, name, 'inbox.list', {
+    kinds: ['message'],
+    // The same window its unread_count is counted over, so every counted unread is listed.
+    limit: INBOX_LIST_LIMIT
+  })
 
-  const lists = await Promise.all(
-    others.map(name =>
-      requestGatewayForAgent<InboxListResponse>(connectionId, name, 'inbox.list', {
-        kinds: ['message'],
-        // The same window its unread_count is counted over, so every counted unread is listed.
-        limit: INBOX_LIST_LIMIT
-      }).then(
-        response => ({ ...response, items: (response.items ?? []).map(item => ({ ...item, profile: name })) }),
-        () => ({ items: [], unread_count: 0 })
-      )
-    )
-  )
-
-  return {
-    items: lists.flatMap(list => list.items),
-    unread_count: lists.reduce((sum, list) => sum + (list.unread_count ?? 0), 0)
-  }
+  return { ...response, items: (response.items ?? []).map(item => ({ ...item, profile: name })) }
 }
 
-async function fetchOnce(): Promise<void> {
+/** The profiles this Inbox lists: the active one, and every other one's messages. */
+const listedProfiles = (active: string): string[] => (state.messages ? [active, ...otherProfiles(active)] : [active])
+
+async function fetchOnce(only: 'all' | Set<string>): Promise<void> {
   const { connectionId, profile, scope } = currentScope()
 
   enterScope(scope)
+  const cache = state.lists
+  const wants = (name: string) => only === 'all' || only.has(name) || !cache.has(name)
 
   try {
-    const active = await listActive(connectionId, profile)
-    const others = state.messages ? await listOthers(connectionId, profile) : { items: [], unread_count: 0 }
-
-    const response = {
-      items: [...active.items, ...others.items].sort((a, b) => b.delivered_at - a.delivered_at),
-      unread_count: (active.unread_count ?? 0) + others.unread_count
+    if (wants(profile)) {
+      cache.set(profile, await listActive(connectionId, profile))
     }
 
-    if (isLive(scope)) {
-      commit(response)
+    // Only the profiles asked for (or never read in this scope); one that fails keeps its last list.
+    const others = state.messages ? otherProfiles(profile).filter(wants) : []
+    const lists = await Promise.all(others.map(name => listMessagesOf(connectionId, name).catch(() => null)))
+
+    others.forEach((name, index) => {
+      const list = lists[index]
+
+      if (list) {
+        cache.set(name, list)
+      }
+    })
+
+    if (!isLive(scope)) {
+      return
     }
+
+    // A profile no longer on the roster drops out; the rest show their last good list.
+    const shown = listedProfiles(profile).flatMap(name => cache.get(name) ?? [])
+
+    commit({
+      items: shown.flatMap(list => list.items ?? []).sort((a, b) => b.delivered_at - a.delivered_at),
+      unread_count: shown.reduce((sum, list) => sum + (list.unread_count ?? 0), 0)
+    })
   } catch (error) {
     if (!isLive(scope)) {
       return
@@ -324,22 +345,24 @@ async function fetchOnce(): Promise<void> {
   }
 }
 
-/** Fetch the active scope's inbox. Coalesced: calls during an in-flight fetch
- *  collapse into ONE follow-up fetch, so a burst of change ticks costs two
- *  requests at most. */
-export function refreshInbox(): Promise<void> {
-  if (inFlight) {
-    rerunRequested = true
+/** Fetch the active scope's inbox: every listed profile, or only `profiles` (the ones a change
+ *  notice named). Coalesced: calls during an in-flight fetch collapse into ONE follow-up fetch of
+ *  everything they asked for, so a burst of change ticks costs two reads per profile at most. */
+export function refreshInbox(profiles?: Iterable<string>): Promise<void> {
+  wanted = wanted === 'all' || !profiles ? 'all' : new Set([...(wanted ?? []), ...profiles])
 
+  if (inFlight) {
     return inFlight
   }
 
   inFlight = (async () => {
     try {
-      do {
-        rerunRequested = false
-        await fetchOnce()
-      } while (rerunRequested)
+      while (wanted) {
+        const only = wanted
+
+        wanted = null
+        await fetchOnce(only)
+      }
     } finally {
       inFlight = null
     }
@@ -412,9 +435,9 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
 
   const open = () => $gatewayState.get() === 'open'
 
-  const refreshIfOpen = () => {
+  const refreshIfOpen = (profiles?: Iterable<string>) => {
     if (open()) {
-      void refreshInbox()
+      void refreshInbox(profiles)
     }
   }
 
@@ -425,24 +448,34 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     }
 
     if (open() && !$changeEventsAvailable.get()) {
-      pollTimer = setInterval(refreshIfOpen, BACKSTOP_POLL_MS)
+      pollTimer = setInterval(() => refreshIfOpen(), BACKSTOP_POLL_MS)
     }
   }
+
+  // The profiles the ticks of one coalescing window named: only those are read again.
+  let ticked = new Set<string>()
 
   const onTick = (tick: number) => {
     const scope = currentScope()
     const notice = sessionsChangeNoticeForTick(tick)
     // The Inbox lists every profile's messages, so a change in any of them is its change too.
-    const listed = state.messages ? [scope.profile, ...otherProfiles(scope.profile)] : [scope.profile]
+    const changed = listedProfiles(scope.profile).filter(profile =>
+      sessionsNoticeMatchesOwner(notice, scope.connectionId, profile)
+    )
 
-    if (!listed.some(profile => sessionsNoticeMatchesOwner(notice, scope.connectionId, profile))) {
+    if (changed.length === 0) {
       return
     }
 
+    changed.forEach(profile => ticked.add(profile))
+
     if (tickTimer === null) {
       tickTimer = setTimeout(() => {
+        const profiles = ticked
+
         tickTimer = null
-        refreshIfOpen()
+        ticked = new Set()
+        refreshIfOpen(profiles)
       }, TICK_COALESCE_MS)
     }
   }
@@ -493,9 +526,9 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
 
 /** @internal Tests: forget scope, baseline and in-flight bookkeeping. */
 export function _resetInboxForTests(): void {
-  state = { scope: '', settled: null, pendingWrites: new Map(), messages: true }
+  state = freshState('')
   inFlight = null
-  rerunRequested = false
+  wanted = null
   announces = true
   $inboxItems.set([])
   $inboxUnreadCount.set(0)

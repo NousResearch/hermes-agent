@@ -340,4 +340,51 @@ describe('inbox store', () => {
       vi.useRealTimers()
     }
   })
+
+  it("re-reads only the profile a change names, and a profile whose read fails keeps what it showed", async () => {
+    vi.useFakeTimers()
+
+    try {
+      $profiles.set([{ name: 'default' }, { name: 'weatherbot' }, { name: 'notesbot' }])
+      const routine = item('wb-chat', { kind: 'message', message_id: 7, record_id: 'r2' })
+      let weatherbotDown = false
+      requestGatewayForAgent.mockImplementation(async (_connection, profile) => {
+        if (profile === 'weatherbot' && weatherbotDown) {
+          throw new Error('socket hang up')
+        }
+
+        return profile === 'weatherbot' ? { items: [routine], unread_count: 1 } : { items: [], unread_count: 0 }
+      })
+      const stop = watchInbox({ announce: false })
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect($inboxUnreadCount.get()).toBe(1)
+      requestGatewayForAgent.mockClear()
+
+      const tickFor = (profiles: string[]) => {
+        const tick = $sessionsChangeTick.get() + 1
+
+        $sessionsChangeNotice.set({ changes: null, connectionId: 'local', fullRefresh: false, profiles, tick })
+        $sessionsChangeTick.set(tick)
+      }
+
+      // A burst of changes in weatherbot alone: one read of weatherbot, none of the others.
+      tickFor(['weatherbot'])
+      tickFor(['weatherbot'])
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(requestGatewayForAgent.mock.calls.map(call => call[1])).toEqual(['weatherbot'])
+
+      // Its next read fails: its message and unread count stay instead of dropping to zero.
+      weatherbotDown = true
+      requestGatewayForAgent.mockClear()
+      tickFor(['weatherbot'])
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(requestGatewayForAgent.mock.calls.map(call => call[1])).toEqual(['weatherbot'])
+      expect($inboxItems.get().map(entry => [entry.profile, entry.session_id])).toEqual([['weatherbot', 'wb-chat']])
+      expect($inboxUnreadCount.get()).toBe(1)
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -265,6 +265,30 @@ class TestBuildSkillsSystemPrompt:
 
 
 
+    def test_skill_edit_during_scan_does_not_persist_old_description(self, monkeypatch, tmp_path):
+        from agent import prompt_builder as pb
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        skill = tmp_path / "skills" / "guide" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\ndescription: Old guide\n---\n", encoding="utf-8")
+
+        # Schedule a real edit after parsing, before the disk cache is written.
+        def edit_after_parse(frame, event, arg):
+            if event == "return" and frame.f_code is pb._parse_skill_file.__code__:
+                skill.write_text("---\ndescription: Updated guide\n---\n", encoding="utf-8")
+
+        previous = sys.getprofile()
+        try:
+            sys.setprofile(edit_after_parse)
+            assert "Old guide" in build_skills_system_prompt()
+        finally:
+            sys.setprofile(previous)
+
+        pb.clear_skills_system_prompt_cache()  # leave disk intact, like a fresh process
+        assert "Updated guide" in build_skills_system_prompt()
+        assert pb._load_skills_snapshot(skill.parents[1]) is not None
+
     def test_deduplicates_skills(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         cat_dir = tmp_path / "skills" / "tools"

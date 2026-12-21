@@ -1096,7 +1096,7 @@ _SKILLS_PROMPT_CACHE_LOCK = threading.Lock()
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
 # duplicate-name resolution; v5 stores descriptions clipped at a word boundary. Older snapshots are rebuilt.
 # ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
-_SKILLS_SNAPSHOT_VERSION = 5
+_SKILLS_SNAPSHOT_VERSION = 6  # Discard older snapshots that may pair stale rows with newer files.
 
 
 def _skills_prompt_snapshot_path() -> Path:
@@ -1513,11 +1513,14 @@ def _build_skills_system_prompt_inner(
             skills_by_category.setdefault(category, []).append((name, desc))
     if snapshot is None:  # persist for fast cold-start reuse (best-effort)
         try:
-            atomic_json_write(_skills_prompt_snapshot_path(), {
-                "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),
-                "manifest": _build_skills_manifest(skills_dir),
-                "skills": [entry for entry, _ in candidates],
-            })
+            # Don't label earlier reads with a newer file manifest. Matching
+            # endpoints can't detect a directory swapped out and back mid-scan.
+            if manifest == _build_skills_manifest(skills_dir):
+                atomic_json_write(_skills_prompt_snapshot_path(), {
+                    "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),
+                    "manifest": manifest,
+                    "skills": [entry for entry, _ in candidates],
+                })
         except Exception as e:
             logger.debug("Could not write skills prompt snapshot: %s", e)
 

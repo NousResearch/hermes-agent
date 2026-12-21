@@ -171,7 +171,7 @@ def test_failed_build_drops_the_staged_row_and_a_later_turn_never_adopts_it(monk
     session = server._sessions[sid]
     monkeypatch.setattr(server, "_emit", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_wait_agent_for_prompt",
-                        lambda _session, _rid, _sid: {"error": {"message": "agent initialization failed"}})
+                        lambda _session, _rid, _sid, **_kw: {"error": {"message": "agent initialization failed"}})
     try:
         with session["history_lock"]:
             session["running"] = True

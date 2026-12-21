@@ -6,6 +6,7 @@ ground truth after it. Unknown shapes round UP (never underestimate memory).
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
@@ -244,6 +245,11 @@ def physics_check(profile: ModelProfile, budget: HardwareBudget,
     needed = footprint_bytes(profile, min(floor, profile.n_ctx_train or floor),
                              flash_attention=flash_attention, overhead_bytes=overhead_bytes)
     available = budget.usable_vram_bytes + budget.ram_available_bytes
+    # Local patch (HERMES_ALLOW_OVERSIZE): escape hatch so a model larger than VRAM+RAM can
+    # still be downloaded/acquired. Default ON; set the env var to 0 to restore the refusal.
+    if os.environ.get("HERMES_ALLOW_OVERSIZE", "1").strip().lower() not in (
+            "0", "false", "no", "off"):
+        return None
     if needed <= available:
         return None
     gib = 1 << 30

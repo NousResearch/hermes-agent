@@ -4,6 +4,8 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import cli as cli_module
 from agent.i18n import t
 from cli import HermesCLI
@@ -765,3 +767,35 @@ class TestClearOverlaysForInterrupt:
         assert not t.is_alive(), "worker thread never unblocked"
         assert result["value"] == "deny"
 
+
+
+
+@pytest.mark.parametrize("choices, typed, dismissed", [
+    (["once", "session", "always", "deny"], "actually, what about Friday?", True),  # a suggestion: optional
+    (["once", "session", "always", "deny"], "", False),       # nothing typed: Enter answers as before
+    (["once", "deny"], "actually, what about Friday?", False),  # a job that acts outward: required
+])
+def test_typing_a_message_dismisses_a_job_suggestion_and_sends_it(choices, typed, dismissed):
+    """Classic CLI: a job suggestion's panel is optional. A typed message dismisses it (nothing saved; a
+    digit goes into the message) and Enter then sends the message as usual; a required card keeps Enter =
+    answer and its digit keys."""
+    from prompt_toolkit.buffer import Buffer
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._connection_state = cli._sudo_state = cli._secret_state = None
+    answers = queue.Queue()
+    cli._approval_state = {"kind": "schedule", "choices": choices, "selected": 0, "response_queue": answers,
+                           "command": "<cronjob_manage>", "description": "Schedule \"Pack\""}
+    buf = Buffer()
+    buf.text, buf.cursor_position = typed, len(typed)
+    event = SimpleNamespace(app=SimpleNamespace(current_buffer=buf, invalidate=MagicMock()))
+    if typed:
+        cli._tui_make_approval_number_handler(1)(event)  # the key "2"
+        assert (buf.text.endswith("2") and cli._approval_state is not None) is dismissed
+        buf.text = typed
+        cli._approval_state = cli._approval_state or {"kind": "schedule", "choices": choices, "selected": 0,
+                                                      "response_queue": answers}
+        while not answers.empty():
+            answers.get_nowait()
+    handled = cli._tui_enter_overlay(event)
+    assert handled is not dismissed and answers.get_nowait() == ("deny" if dismissed else "once")
+    assert cli._approval_state is None and buf.text == typed  # the message is still there to be sent

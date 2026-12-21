@@ -1,0 +1,154 @@
+"""A turn's job suggestion never holds the turn (review of 88efed60, finding 1).
+
+Before: ``finish`` asked the turn-end card inside ``run_conversation``, so the reply and the chat waited up
+to ``approvals.timeout`` for a suggestion nobody asked for. Now a messaging chat's turn returns at once and
+its card is shown under the delivered reply, answerable across later turns; where the card cannot outlive
+the turn (a local viewer), the reply is on screen before the card and new input dismisses it.
+"""
+
+import contextvars
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+import model_tools  # discovery registers cronjob_manage
+from tests.tools.cronjob_approval_support import _CREATE, _in_turn, cron_store_env
+from tests.waiting import wait_until
+
+_TWO = [{**_CREATE, "name": "Check-in", "schedule": "in 3h", "repeat": None},
+        {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}]
+
+
+@pytest.fixture
+def chat(tmp_path, monkeypatch):
+    """A messaging chat's turn: the notifier publishes the after-turn transport and the reply hook."""
+    from approval import gate
+    from approval.context import reset_current_session_key, set_current_session_key
+    yield_from = cron_store_env(tmp_path, monkeypatch)
+    store = next(yield_from)
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    shown, hooks = [], []
+
+    def notify(_data):
+        raise AssertionError("a suggestion is never shown through the finished turn's own notifier")
+    notify.background_notify = shown.append
+    notify.after_reply = lambda callback: hooks.append(callback) or True
+
+    def turn(*creates, session="sess-chat"):
+        gate.register_gateway_notify("chat", notify)
+        token = set_current_session_key("chat")
+        try:
+            return _in_turn(*creates, session=session)
+        finally:  # the turn ends: its notifier goes, as the gateway's turn runner does
+            reset_current_session_key(token)
+            gate.unregister_gateway_notify("chat")
+    yield SimpleNamespace(store=store, shown=shown, hooks=hooks, turn=turn)
+    gate.clear_session("chat")
+    next(yield_from, None)
+
+
+def _note(session="sess-chat"):
+    from cron.session_notes import pop_session_notes
+    return wait_until(lambda: pop_session_notes(session), what="the note for the model's next turn")
+
+
+def test_a_messaging_turn_returns_first_and_its_card_lands_under_the_reply(chat):
+    from approval import gate
+    results = chat.turn(*_TWO)
+    assert all(r.get("proposed") for r in results)
+    # The turn returned with nothing shown: the card waits for the reply's delivery, not the other way round.
+    assert chat.shown == [] and len(chat.hooks) == 1 and chat.store.load_jobs() == []
+    chat.hooks[0]()  # the reply went out
+    card = wait_until(lambda: chat.shown and chat.shown[0], what="the card under the reply")
+    assert [job["name"] for job in card["jobs"]] == ["Check-in", "Pack"]
+    assert gate.resolve_gateway_approval("chat", "once", request_id=card["request_id"], include=[2]) == 1
+    note = _note()
+    assert [j["name"] for j in chat.store.load_jobs()] == ["Pack"]
+    assert 'saved "Pack"' in note and 'left out "Check-in"' in note
+
+
+def test_a_later_suggestion_waits_behind_the_open_one_so_a_typed_selection_names_one_card(chat):
+    from approval import gate
+    chat.turn(*_TWO)
+    chat.turn({**_CREATE, "name": "Water plants", "schedule": "in 7h", "repeat": None})
+    for hook in chat.hooks:
+        hook()
+    first = wait_until(lambda: chat.shown and chat.shown[0], what="the first card")
+    assert len(chat.shown) == 1 and len(gate.list_gateway_approvals("chat")) == 1
+    gate.resolve_gateway_approval("chat", "deny", request_id=first["request_id"])
+    second = wait_until(lambda: len(chat.shown) > 1 and chat.shown[1], what="the next card, once the first settled")
+    assert "Water plants" in second["description"] and chat.store.load_jobs() == []
+
+
+@pytest.mark.parametrize("ending, said", [
+    ("timeout", "did not answer the schedule card in time"),
+    ("reset_open", "Nobody could answer the schedule card"),
+    ("reset_before", "reset before the card"),
+])
+def test_a_card_nobody_answers_saves_nothing_and_says_why(chat, monkeypatch, ending, said):
+    from approval import context as approval_context, gate
+    monkeypatch.setattr(approval_context, "_get_approval_timeout", lambda: 1 if ending == "timeout" else 300)
+    chat.turn(*_TWO)
+    if ending == "reset_before":  # the chat was reset (/new, a disconnect) before the reply went out
+        gate.clear_session("chat")
+    chat.hooks[0]()
+    if ending == "reset_open":
+        wait_until(lambda: chat.shown, what="the card")
+        gate.clear_session("chat")
+    assert said in _note() and chat.store.load_jobs() == []
+
+
+def test_where_the_card_cannot_outlive_the_turn_the_reply_comes_first_and_new_input_dismisses_it(
+        tmp_path, monkeypatch):
+    """A local viewer's prompts ride the turn's own stream: the card stays at the turn's end, after the reply
+    is on screen, and the person's next message withdraws it (never an allow, never a deny), while a required
+    approval waiting beside it stays open."""
+    from approval import gate
+    from approval.context import reset_current_session_key, set_current_session_key
+    from approval.gateway_wait import _ApprovalEntry
+    from gateway.session_busy_controls import dismiss_job_suggestions
+    from tools.cronjob_turn_proposals import turn_job_proposals
+    from tools.registry import registry
+    gen = cron_store_env(tmp_path, monkeypatch)
+    store = next(gen)
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    order, cards = [], []
+
+    def notify(data):  # no ``background_notify``: nothing outlives this turn
+        order.append("card")
+        cards.append(data)
+    agent = SimpleNamespace(session_id="sess-local", _has_stream_consumers=lambda: True,
+                            _interim_content_was_streamed=lambda _text: False,
+                            _fire_stream_delta=lambda text: order.append(("reply", text)))
+    required = _ApprovalEntry({"command": "rm -rf /srv/data", "request_id": "cmd"})
+    gate.register_gateway_notify("chat", notify)
+    done = threading.Event()
+
+    def turn():
+        token = set_current_session_key("chat")
+        try:
+            with turn_job_proposals(agent) as proposals:
+                for create in _TWO:
+                    registry.dispatch("cronjob_manage", create)
+                proposals.result = {"completed": True, "final_response": "Here is your trip plan."}
+        finally:
+            reset_current_session_key(token)
+            done.set()
+    threading.Thread(target=contextvars.copy_context().run, args=(turn,), daemon=True).start()
+    try:
+        card = wait_until(lambda: cards and cards[0], what="the turn-end card")
+        assert order == [("reply", "Here is your trip plan."), "card"]  # the answer is on screen first
+        gate._gateway_queues["chat"].append(required)
+        live = SimpleNamespace(controls=SimpleNamespace(pending={card["request_id"]: ("chat", {}), "cmd": ("chat", {})}))
+        assert dismiss_job_suggestions(SimpleNamespace(sessions={"s": live}), SimpleNamespace(session_id="s")) == 1
+        assert done.wait(10), "the turn still waits on a dismissed suggestion"
+        assert gate.list_gateway_approvals("chat") == [required.data] and required.result is None
+        from cron.session_notes import pop_session_notes
+        assert "sent a new message" in pop_session_notes("sess-local") and store.load_jobs() == []
+    finally:
+        gate.unregister_gateway_notify("chat")
+        gate.clear_session("chat")
+        next(gen, None)

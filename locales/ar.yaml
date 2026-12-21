@@ -113,6 +113,7 @@ gateway:
     kept_jobs: "تم الإبقاء على كل المهام ({count}): {names}."
     kept_some_jobs: "تم الإبقاء على {kept} من {total} مهام: {names}."
     no_such_jobs: "لا تحتوي البطاقة على المهام {numbers}؛ لم يُرسل أي رد."
+    suggestion_waiting: "لا يزال اقتراح مهام بانتظار الرد: /approve jobs (أو /approve 1,3) يحتفظ بالمهام، و/deny jobs يرفضه."
     once_singular: "✅ تمت الموافقة على الأمر. الوكيل يستأنف..."
     once_plural: "✅ تمت الموافقة على الأوامر ({count} أوامر). الوكيل يستأنف..."
     session_singular: "✅ تمت الموافقة على الأمر (النمط مُوافق عليه لهذه الجلسة). الوكيل يستأنف..."

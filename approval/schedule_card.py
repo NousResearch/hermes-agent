@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from approval import context as approval_context
 from approval.context import _get_session_platform, _should_fall_through_to_cli_approval, get_current_session_key
-from approval.gate import _ACTION_GATE, _entry_for_request, _gateway_notify_cb, _human_decision, _lock, _presence, is_approved
+from approval.gate import (_ACTION_GATE, _entry_for_request, _gateway_notify_cb, _gateway_queues, _human_decision,
+                           _lock, _presence, is_approved, withdraw_gateway_approval)
 
 
 def pending_gateway_approvals(session_key: str, request_ids) -> list[dict]:
@@ -20,6 +21,47 @@ def pending_gateway_approvals(session_key: str, request_ids) -> list[dict]:
 
 
 SCHEDULE_PATTERN_KEY = "cron_create"
+# The withdrawal cause when the person typed a new message instead of answering a suggestion card.
+DISMISSED_BY_INPUT = "the user sent a new message instead of answering"
+
+
+def is_optional_card(data: dict) -> bool:
+    """A card for jobs Hermes suggested (``cron_create``, the key "Allow new jobs" may grant): answering it
+    is optional. A command card, a job that acts outward (its own once-only key) and an edit are required:
+    they are never dismissed by new input and never take a typed ``/approve`` meant for another card."""
+    return str(data.get("kind") or "") == "schedule" and data.get("pattern_key") == SCHEDULE_PATTERN_KEY
+
+
+def has_required_approval(session_key: str) -> bool:
+    """Something other than an optional suggestion waits for an answer in *session_key*."""
+    with _lock:
+        return any(not is_optional_card(e.data) for e in _gateway_queues.get(session_key, []))
+
+
+def dismiss_optional_cards(session_key: str, request_ids=None, cause: str = DISMISSED_BY_INPUT) -> int:
+    """Withdraw the suggestion cards waiting in *session_key* (those among *request_ids* when given): the
+    person moved on. A withdrawal, never a deny or an allow, so nothing is saved, and a required approval
+    among *request_ids* stays exactly as it was."""
+    with _lock:
+        ids = [e.data.get("request_id") for e in _gateway_queues.get(session_key, []) if is_optional_card(e.data)
+               and (request_ids is None or e.data.get("request_id") in request_ids)]
+    return sum(withdraw_gateway_approval(session_key, rid, cause) for rid in ids if rid)
+
+
+def typed_answer_targets(session_key: str, *, jobs: bool, resolve_all: bool) -> list[str]:
+    """The request ids a typed ``/approve`` / ``/deny`` (or a bare yes/no) answers, oldest first. With
+    *jobs* (job numbers or the word ``jobs``) only the suggestion and cards listing jobs. Otherwise required
+    approvals only while any waits, so a suggestion left open from an earlier turn never takes an answer
+    meant for the command a running turn is blocked on; the suggestion is the target only when nothing
+    else waits."""
+    with _lock:
+        entries = list(_gateway_queues.get(session_key, []))
+    optional = [e for e in entries if is_optional_card(e.data)]
+    required = [e for e in entries if not is_optional_card(e.data)]
+    picked = [e for e in entries if e in optional or e.data.get("jobs")] if jobs else (required or optional)
+    return [str(e.data.get("request_id")) for e in (picked if resolve_all else picked[:1])]
+
+
 _NO_SCHEDULE_CARD_SOURCES = frozenset({"kanban", "oneshot"})
 # Platforms whose turns no one watches: cron runs and the batch runner's prompts.
 _NO_SCHEDULE_CARD_PLATFORMS = frozenset({"cron", "batch"})

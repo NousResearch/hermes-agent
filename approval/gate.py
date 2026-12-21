@@ -357,9 +357,11 @@ def has_blocking_approval(session_key: str) -> bool:
 
 
 def pending_gateway_approval_count() -> int:
-    """Unresolved gateway approvals across every session — a backend blocked on one is not idle."""
+    """Unresolved gateway approvals across every session — a backend blocked on one is not idle. A job
+    suggestion left open after its turn blocks no work, so it never holds a restart."""
+    from approval.schedule_card import is_optional_card  # health: allow PLC0415 -- schedule_card imports this module
     with _lock:
-        return sum(len(queue) for queue in _gateway_queues.values())
+        return sum(1 for queue in _gateway_queues.values() for e in queue if not is_optional_card(e.data))
 
 
 def get_pending_gateway_approval(session_key: str) -> dict | None:

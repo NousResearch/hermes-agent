@@ -1123,8 +1123,8 @@ class SessionAuthority:
             session_queue_hold.retire(self, request.ref, request.request_id, committed=created)  # an edit's successor
             if created and _trace is not None and row is not None:
                 park_turn_trace(row['admission_id'], _trace.mark('admitted'))
-            if resumes_hold and created:
-                await accept_person_input(self, actor, request, stops=stops, kept=kept)
+            if created:  # new input from the person: it lifts a held queue, and it dismisses a job suggestion
+                await accept_person_input(self, actor, request, stops=stops, kept=kept, resumed=bool(resumes_hold))
             return self._admitted(request.ref, None, row)
 
         def refused(exc):  # in the write's tracked task, as ``admitted``: a cancelled caller still retires it

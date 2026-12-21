@@ -399,6 +399,9 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
         "cancelled": "Nobody could answer the schedule card (nobody is in this chat to approve it right now); nothing "
                      "was saved. Do not retry it: say what you would schedule, and the user can ask for it.",
     }.get(result.get("outcome"), "The schedule card was not approved; nothing was saved. Do not retry it.")
+    if result.get("outcome") == "cancelled" and schedule_card.DISMISSED_BY_INPUT in str(result.get("message") or ""):
+        message = ("The user sent a new message instead of answering the schedule card, so it was dismissed and "
+                   "nothing was saved. Do not retry it; offer it again only if they ask.")
     deny_reason = result.get("deny_reason")
     if deny_reason:  # ``/deny <reason>``: the user's own words, so the model can adapt instead of guessing
         message += f' Reason given by the user: "{deny_reason}".'

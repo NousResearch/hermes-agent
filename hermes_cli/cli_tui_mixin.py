@@ -47,7 +47,7 @@ from prompt_toolkit.widgets import TextArea
 from typing import Optional
 
 from hermes_cli import cli_enter_burst as _enter_burst
-from hermes_cli.cli_approval_kinds import approval_card, approval_choice_label as _approval_choice_label
+from hermes_cli.cli_approval_kinds import approval_card, approval_choice_label as _approval_choice_label, typing_past_suggestion
 from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPUT_ENTER_WINDOW_S
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
@@ -1239,6 +1239,9 @@ class CLITuiMixin:
     def _tui_make_approval_number_handler(self, idx):
         def handler(event):
             state = self._approval_state
+            buf = getattr(event.app, "current_buffer", None)
+            if typing_past_suggestion(state, getattr(buf, "text", "")):  # a digit of the message being typed
+                return buf.insert_text(str((idx + 1) % 10))
             if state and state.get("jobs"):
                 # A batched schedule card: 1-9 keep or drop that job of the page shown, 0 turns the page
                 # (a card can list more jobs than there are digits); Enter answers.
@@ -1516,9 +1519,14 @@ class CLITuiMixin:
             event.app.invalidate()
             return True
         if self._approval_state:
-            self._handle_approval_selection()
+            dismissed = typing_past_suggestion(self._approval_state, buf.text)
+            if dismissed:  # the suggestion is dismissed, and the message below goes out like any other
+                self._approval_state["response_queue"].put("deny")
+                self._approval_state = None
+            else:
+                self._handle_approval_selection()
             event.app.invalidate()
-            return True
+            return not dismissed
         if self._slash_confirm_state:
             # Typed choice wins over the highlighted one.
             text = buf.text.strip()

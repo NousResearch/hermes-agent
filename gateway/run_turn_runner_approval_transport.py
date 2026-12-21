@@ -40,10 +40,22 @@ def approval_transport(turn):
             raise RuntimeError("Approval notification unavailable: no chat can show this prompt")
         presenter._render_approval_sync(data, background=True)
 
+    generation, route = getattr(ctx, "run_generation", None), ctx.session_key or ""
+
+    def after_reply(callback) -> bool:
+        """Run *callback* once this turn's reply is delivered (the adapter's post-delivery slot, the one
+        a usage-limit offer uses), so a card raised for the finished turn lands under its answer."""
+        register = getattr(origin._status_adapter, "register_post_delivery_callback", None)
+        if not route or not callable(register):
+            return False
+        register(route, callback, generation=generation)
+        return True
+
     # Only a chat platform can show a prompt once the turn is gone. API/webhook runs answer through
     # their own run, and a local viewer's prompts ride the turn's canonical stream: publishing no
     # transport there makes a later child request fail closed instead of parking where nobody looks.
     platform = getattr(getattr(ctx.source, "platform", None), "value", "")
     if str(platform or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
         notify.background_notify = background_notify
+        notify.after_reply = after_reply
     return notify

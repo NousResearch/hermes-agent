@@ -155,3 +155,35 @@ def test_a_command_approval_keeps_its_open_grammar(monkeypatch):
     entry.data["kind"] = "command"
     asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve please")))
     assert entry.result == "once"
+
+
+def test_a_suggestion_left_open_never_takes_an_answer_meant_for_a_required_approval(monkeypatch):
+    """A messaging chat's job suggestion stays open across turns; a later turn then blocks on a command.
+    A bare ``/approve`` / ``/deny`` (or a typed yes) answers the command, never the suggestion, and says the
+    suggestion still waits; job numbers or ``jobs`` answer the suggestion and leave the command open."""
+    from tests.gateway.test_approval_answer_slash_gate import _raise_approval
+    runner, suggestion = _job_card(monkeypatch)
+    suggestion.data["pattern_key"] = "cron_create"  # Hermes's own suggestion: an optional card
+    key = runner._session_key_for_source(_event(ADMIN, "").source)
+    command = _raise_approval(key, "telegram")
+    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve")))
+    assert command.result == "once" and suggestion.result is None, reply
+    assert "/approve jobs" in reply, reply
+    command = _raise_approval(key, "telegram")
+    reply = asyncio.run(runner._handle_approve_command(_event(ADMIN, "/approve 2")))
+    assert suggestion.result == "once" and suggestion.include == [2] and command.result is None, reply
+    runner, suggestion = _job_card(monkeypatch, "r3")
+    suggestion.data["pattern_key"] = "cron_create"
+    asyncio.run(runner._handle_deny_command(_event(ADMIN, "/deny jobs not now")))
+    assert suggestion.result == "deny" and suggestion.reason == "not now" and command.result is None
+
+
+def test_ordinary_text_is_never_eaten_by_a_suggestion_alone(monkeypatch):
+    """With only a suggestion open, a conversational "yes" sent while the next turn runs is that turn's
+    input, not the card's answer (the card has its buttons and ``/approve jobs``)."""
+    runner, suggestion = _job_card(monkeypatch)
+    suggestion.data["pattern_key"] = "cron_create"
+    event = _event(ADMIN, "yes")
+    assert event.allow_gateway_control
+    asyncio.run(runner._route_plaintext_approval_while_busy(event, runner._session_key_for_source(event.source)))
+    assert suggestion.result is None

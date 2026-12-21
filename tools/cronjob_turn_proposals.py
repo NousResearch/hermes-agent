@@ -10,6 +10,14 @@ the card waited is not saved), and queues one note for the model's next turn
 (``cron/session_notes.py``). An interrupted turn shows no card: its proposals are dropped, and the note
 says so. Jobs the user asked for (the review) and jobs that act outward (their own card) keep their
 timing in ``tools/cronjob_consent.py``.
+
+The card is a suggestion, so it never holds the turn that made it. Where the chat's owner can show a
+card after the turn (a messaging chat: the turn's notifier publishes ``background_notify``), the turn
+returns at once and the card is shown under the delivered reply (``after_reply``), answerable across
+later turns until it is answered or times out; one waits behind another, so a typed ``/approve 1,3``
+always names one card. Elsewhere (a local viewer's prompts ride the turn's own stream and cannot
+outlive it) the card stays at the turn's end, after the reply is on screen, and any new input from the
+person withdraws it (``approval.schedule_card.dismiss_optional_cards``): nothing saved, nothing typed lost.
 """
 
 from __future__ import annotations
@@ -18,6 +26,7 @@ import contextlib
 import contextvars
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
@@ -56,7 +65,7 @@ def turn_job_proposals(agent: Any) -> Iterator[TurnProposals]:
         result = turn.result if isinstance(turn.result, dict) else {}
         try:
             finish(turn, str(getattr(agent, "session_id", "") or ""),
-                   interrupted=not result or bool(result.get("interrupted") or result.get("failed")))
+                   interrupted=not result or bool(result.get("interrupted") or result.get("failed")), agent=agent)
         except Exception:  # the turn's reply must still return; the proposals are lost, and logged
             logger.exception("cronjob turn-end card failed: %s", _names(turn.proposals))
 
@@ -153,7 +162,7 @@ def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
     return (set(include) if include is not None else set(range(1, len(jobs) + 1))), ""
 
 
-def finish(turn: TurnProposals, session_id: str, interrupted: bool) -> None:
+def finish(turn: TurnProposals, session_id: str, interrupted: bool, agent: Any = None) -> None:
     """End of turn: one card for every deferred proposal, then one note for the next turn."""
     from cron.session_notes import add_session_note  # health: allow PLC0415 -- cron.jobs loads at first use
     proposals, turn.proposals = turn.proposals, []
@@ -164,6 +173,15 @@ def finish(turn: TurnProposals, session_id: str, interrupted: bool) -> None:
         add_session_note(session_id, f"[Schedule] The turn was interrupted before its card was shown, so the jobs "
                                      f"you proposed were dropped and nothing was saved: {_names(proposals)}.")
         return
+    if _defer_past_turn(proposals, session_id):
+        return
+    _show_reply_first(agent, turn.result)
+    _settle(proposals, session_id)
+
+
+def _settle(proposals: list[_Proposal], session_id: str) -> None:
+    """Show the card, save the kept jobs, and queue the one note that tells the model how it was answered."""
+    from cron.session_notes import add_session_note  # health: allow PLC0415 -- cron.jobs loads at first use
     kept, refusal = _ask(proposals)
     saved, left, failed = [], [], []  # by position: two identical proposals are still two jobs
     for i, p in enumerate(proposals, 1):
@@ -178,3 +196,113 @@ def finish(turn: TurnProposals, session_id: str, interrupted: bool) -> None:
         add_session_note(session_id, f"[Schedule] Nothing you proposed was saved ({_names(proposals)}): {refusal}.")
     else:
         add_session_note(session_id, f"[Schedule] The user answered the card for the jobs you proposed: {note}.")
+
+
+def _show_reply_first(agent: Any, result: Any) -> None:
+    """Before a turn-end card on a surface that cannot show it later: put the turn's reply on screen first.
+    A streamed reply already is; one that was not streamed goes out through the same stream now, so the
+    viewer reads the answer before the card (the turn's completion then carries the same text)."""
+    final = result.get("final_response") if isinstance(result, dict) else None
+    if (agent is None or not isinstance(final, str) or not final.strip() or result.get("response_previewed")
+            or getattr(agent, "_hold_stream", False) or getattr(agent, "_hold_silence_reply", False) is True):
+        return
+    try:
+        if not agent._has_stream_consumers() or agent._interim_content_was_streamed(final):
+            return
+        agent._fire_stream_delta(final)
+    except Exception:  # the card still follows; the reply arrives with the turn's completion
+        logger.debug("could not show the reply before the turn-end card", exc_info=True)
+
+
+# ---- a card the chat's owner shows after the turn ---------------------------------------------------
+
+# The reply's delivery normally shows the card; this only covers a reply whose delivery hook never fires.
+_SHOW_AFTER_S = 30.0
+_line_lock = threading.Lock()
+_waiting: dict[str, list[_Suggestion]] = {}  # chat (approval session key) -> its suggestions, in order
+
+
+@dataclass(eq=False)
+class _Suggestion:
+    route: str
+    session_id: str
+    proposals: list[_Proposal]
+    context: contextvars.Context  # the turn's, so the card and the replayed creates read its chat and request
+    lease: Any  # approval.notify_lease.NotifyLease: the chat's transport after the turn
+    ready: bool = False
+    running: bool = False
+    timer: Optional[threading.Timer] = None
+
+    def show(self) -> None:
+        """The reply is out (or the fallback fired): show this card once it is first in its chat's line."""
+        with _line_lock:
+            self.ready = True
+            timer, self.timer = self.timer, None
+        if timer is not None:
+            timer.cancel()
+        _next(self.route)
+
+
+def _defer_past_turn(proposals: list[_Proposal], session_id: str) -> bool:
+    """Hand the card to the chat's owner when it can show one after the turn; False to ask now."""
+    from approval import gate, notify_lease  # health: allow PLC0415 -- the gate loads on first use
+    from tools import cronjob_consent as consent  # health: allow PLC0415 -- consent imports this module
+    if consent._skip_reason(consent.CREATE_KEY):  # granted, or nobody can answer: nothing to wait for
+        return False
+    route = gate.get_current_session_key(default="")
+    if not route:
+        return False
+    lease = notify_lease.acquire(route)
+    if lease.callback is None:  # no transport outlives this turn (a local viewer, CLI, ACP)
+        lease.release()
+        return False
+    suggestion = _Suggestion(route, session_id, proposals, contextvars.copy_context(), lease)
+    with _line_lock:
+        _waiting.setdefault(route, []).append(suggestion)
+    after_reply = getattr(gate._gateway_notify_cbs.get(route), "after_reply", None)
+    try:
+        hooked = bool(callable(after_reply) and after_reply(suggestion.show))
+    except Exception:
+        logger.debug("could not hook the suggestion card to the reply's delivery", exc_info=True)
+        hooked = False
+    if not hooked:
+        suggestion.show()
+        return True
+    suggestion.timer = threading.Timer(_SHOW_AFTER_S, suggestion.show)
+    suggestion.timer.daemon = True
+    suggestion.timer.start()
+    return True
+
+
+def _next(route: str) -> None:
+    with _line_lock:
+        line = _waiting.get(route) or []
+        head = line[0] if line else None
+        if head is None or not head.ready or head.running:
+            return
+        head.running = True
+    threading.Thread(target=_run, args=(head,), daemon=True, name="cronjob-suggestion").start()
+
+
+def _run(suggestion: _Suggestion) -> None:
+    from approval import notify_lease  # health: allow PLC0415 -- the gate loads on first use
+    from cron.session_notes import add_session_note  # health: allow PLC0415 -- cron.jobs loads at first use
+    try:
+        if not suggestion.lease.active:  # the chat was reset or closed before the card could be shown
+            suggestion.context.run(add_session_note, suggestion.session_id, (
+                f"[Schedule] The chat was reset before the card for the jobs you proposed could be shown; nothing "
+                f"was saved: {_names(suggestion.proposals)}."))
+            return
+        suggestion.context.run(notify_lease.run, suggestion.lease,
+                               lambda: _settle(suggestion.proposals, suggestion.session_id))
+    except Exception:
+        logger.exception("cronjob suggestion card failed: %s", _names(suggestion.proposals))
+    finally:
+        suggestion.lease.release()
+        with _line_lock:
+            line = _waiting.get(suggestion.route, [])
+            if suggestion in line:
+                line.remove(suggestion)
+            if not line:
+                _waiting.pop(suggestion.route, None)
+        _next(suggestion.route)

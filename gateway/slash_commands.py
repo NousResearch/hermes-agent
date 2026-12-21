@@ -211,7 +211,7 @@ def _job_selection(args: list[str], *, closed: bool = False) -> Optional[list[in
     than keeping every job. Other approvals keep their open grammar (unknown words are ignored)."""
     numbers = []
     for arg in args:
-        if arg in _APPROVE_CHOICE_BY_ARG or arg == "all":
+        if arg in _APPROVE_CHOICE_BY_ARG or arg in ("all", "jobs"):  # ``jobs``: the suggestion card, not a command
             continue
         if not _JOB_NUMBERS.fullmatch(arg):
             if closed or re.search(r"[\d,-]", arg):  # meant as a selection, but not readable as one
@@ -219,6 +219,14 @@ def _job_selection(args: list[str], *, closed: bool = False) -> Optional[list[in
             continue
         numbers += [int(n) for n in arg.split(",") if n]
     return sorted(set(numbers)) if numbers else None
+
+
+def _suggestion_still_waiting(session_key: str) -> str:
+    """After a typed answer settled something else: the line saying a job suggestion still waits, and how
+    to answer it, so a bare ``/approve`` that went to the command is never mistaken for the jobs' answer."""
+    from approval.schedule_card import typed_answer_targets
+    return "\n" + t("gateway.approve.suggestion_waiting") if typed_answer_targets(
+        session_key, jobs=True, resolve_all=False) else ""
 
 
 def _approved_text(choice: str, count: int, cards: list, include: Optional[list] = None) -> str:
@@ -1528,22 +1536,29 @@ class GatewaySlashCommandsMixin(
         return "\n".join(lines + ["", t("gateway.bundles.invoke_hint")])
 
     def _blocking_approval_or_stale(self, event: MessageEvent, stale_key: str, none_key: str,
-                                    resolve_all: bool = False, choice: str = "once"):
+                                    resolve_all: bool = False, choice: str = "once", jobs: bool = False):
         """``(session_key, None, request_ids)`` when an agent thread is blocked on approval and the
         sender may answer the approvals this command selects (*choice* names its ``/approve`` or
         ``/deny`` for the chat's slash policy: the bare-word "always" lands here without dispatch's
-        gate), else ``(session_key, reply, [])``.
+        gate), else ``(session_key, reply, [])``. Which ones: ``approval.schedule_card.typed_answer_targets``
+        (*jobs*: the job suggestion; otherwise required approvals before a suggestion left open).
         A pending-approvals entry with no blocked thread is a stale prompt: drop it and say so."""
         from approval.gate import has_blocking_approval
+        from approval.schedule_card import typed_answer_targets
         session_key = self._session_key_for_source(event.source)
         if has_blocking_approval(session_key):
             from gateway.relay.admitted_authors import answer_admitted
             from gateway.approval_actor import answerable_request_ids, refusal_text
             from gateway.slash_access import policy_for_runner_source
-            ids, requester = answerable_request_ids(
-                session_key, event.sender_id(), resolve_all=resolve_all, choice=choice,
-                admin_ids=policy_for_runner_source(self, event.source), admitted=answer_admitted(event))
-            return (session_key, refusal_text(requester), []) if requester else (session_key, None, ids)
+            ids = []
+            for request_id in typed_answer_targets(session_key, jobs=jobs, resolve_all=resolve_all):
+                picked, requester = answerable_request_ids(
+                    session_key, event.sender_id(), request_id=request_id, choice=choice,
+                    admin_ids=policy_for_runner_source(self, event.source), admitted=answer_admitted(event))
+                if requester:
+                    return session_key, refusal_text(requester), []
+                ids += picked
+            return (session_key, None, ids) if ids else (session_key, t(none_key), [])
         _approval_state = self._peek_session_state(session_key)
         if _approval_state is not None and _approval_state.persistent.approvals is not None:
             _approval_state.persistent.approvals = None
@@ -1556,17 +1571,21 @@ class GatewaySlashCommandsMixin(
         from approval.gate import approve_gateway_text_requests
         from approval.schedule_card import pending_gateway_approvals
         # Args: "all", "all session", "all always", "session", "always" ("always" beats "session").
+        from approval.gate import list_gateway_approvals
         args = event.get_command_args().strip().lower().split()
+        # ``/approve 1,3`` (or ``1 3``) keeps only those jobs of a batched schedule card; without numbers
+        # the card keeps every job, and the reply names them (a Desktop viewer may have unticked some).
+        # Job numbers or ``jobs`` answer the job suggestion; anything else a required approval first.
+        include = _job_selection(args, closed=any(
+            card.get("jobs") for card in list_gateway_approvals(self._session_key_for_source(event.source))))
         session_key, stale, request_ids = self._blocking_approval_or_stale(
-            event, "gateway.approval_expired", "gateway.approve.no_pending", resolve_all="all" in args)
+            event, "gateway.approval_expired", "gateway.approve.no_pending", resolve_all="all" in args,
+            jobs="jobs" in args or isinstance(include, list))
         if stale:
             return stale
         choices = {_APPROVE_CHOICE_BY_ARG[a] for a in args if a in _APPROVE_CHOICE_BY_ARG}
         choice = "always" if "always" in choices else "session" if "session" in choices else "once"
-        # ``/approve 1,3`` (or ``1 3``) keeps only those jobs of a batched schedule card; without numbers
-        # the card keeps every job, and the reply names them (a Desktop viewer may have unticked some).
         cards = pending_gateway_approvals(session_key, request_ids)
-        include = _job_selection(args, closed=any(card.get("jobs") for card in cards))
         if isinstance(include, str) or (include is not None and "all" in args):  # nothing is answered
             return t("gateway.approve.no_such_jobs", numbers=include if isinstance(include, str) else " ".join(args))
         if include is not None:
@@ -1585,7 +1604,7 @@ class GatewaySlashCommandsMixin(
             return t("gateway.approve.no_pending")
         count = len(settled)
         choice = next(c for c in ("always", "session", "once") if c in settled)  # the widest grant made
-        confirmation_text = _approved_text(choice, count, cards, include)
+        confirmation_text = _approved_text(choice, count, cards, include) + _suggestion_still_waiting(session_key)
         logger.info("User approved %d dangerous command(s) via /approve (%s)", count, choice)
         return await self._deliver_approval_confirmation(event, confirmation_text, "approve")
 
@@ -1603,11 +1622,16 @@ class GatewaySlashCommandsMixin(
         raw_args = event.get_command_args().strip()
         tokens = raw_args.split()
         resolve_all = bool(tokens) and tokens[0].lower() == "all"
+        # ``/deny jobs [reason]`` (or ``/deny all jobs``) answers the job suggestion, never a command.
+        lead = tokens[:2] if resolve_all else tokens[:1]
+        jobs = bool(lead) and lead[-1].lower() == "jobs"
         session_key, stale, request_ids = self._blocking_approval_or_stale(
-            event, "gateway.deny.stale", "gateway.deny.no_pending", resolve_all=resolve_all, choice="deny")
+            event, "gateway.deny.stale", "gateway.deny.no_pending", resolve_all=resolve_all, choice="deny", jobs=jobs)
         if stale:
             return stale
-        reason = (raw_args[len(tokens[0]):].strip() if resolve_all else raw_args)[:280].strip()
+        for word in lead[:len(lead) if jobs else int(resolve_all)]:  # what selected the card is no reason
+            raw_args = raw_args[raw_args.lower().index(word.lower()) + len(word):]
+        reason = raw_args[:280].strip()
         jobs_only = _all_job_cards(pending_gateway_approvals(session_key, request_ids))
         count = sum(resolve_gateway_approval(session_key, "deny", reason=reason or None, request_id=rid)
                     for rid in request_ids)
@@ -1618,7 +1642,7 @@ class GatewaySlashCommandsMixin(
         key = "gateway.deny.denied" + ("_reason" if reason else "") + ("_plural" if count > 1 else "_singular")
         if jobs_only:  # a job card ran no command: "nothing was saved" is what the user needs to hear
             key = "gateway.deny.job_declined" + ("_reason" if reason else "")
-        confirmation_text = t(key, count=count, reason=reason)
+        confirmation_text = t(key, count=count, reason=reason) + _suggestion_still_waiting(session_key)
         return await self._deliver_approval_confirmation(event, confirmation_text, "deny")
 
     async def _handle_curator_command(self, event: MessageEvent) -> str:

@@ -113,6 +113,7 @@ gateway:
     kept_jobs: "Al {count} take behou: {names}."
     kept_some_jobs: "{kept} van {total} take behou: {names}."
     no_such_jobs: "Die kaart het nie take {numbers} nie; niks is beantwoord nie."
+    suggestion_waiting: "’n Taakvoorstel wag nog: /approve jobs (of /approve 1,3) hou take, /deny jobs wys dit af."
     once_singular: "✅ Opdrag goedgekeur. Die agent gaan voort..."
     once_plural: "✅ Opdragte goedgekeur ({count} opdragte). Die agent gaan voort..."
     session_singular: "✅ Opdrag goedgekeur (patroon goedgekeur vir hierdie sessie). Die agent gaan voort..."

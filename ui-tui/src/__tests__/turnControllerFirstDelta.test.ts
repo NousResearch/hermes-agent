@@ -53,5 +53,21 @@ describe('turnController.recordMessageDelta — first delta paints immediately',
     turnController.recordMessageDelta({ text: '</think>Answer' })
 
     expect(getTurnState().streaming).toBe('Answer')
+
+    // A long reasoning-only segment stays linear: no whole-buffer rescan per delta
+    // (16k deltas, ~800 KB: quadratic rescanning takes seconds).
+    turnController.flushStreamingSegment()
+    vi.useRealTimers()
+    const started = performance.now()
+    turnController.recordMessageDelta({ text: '<think>' })
+
+    for (let i = 0; i < 16_000; i++) {
+      turnController.recordMessageDelta({ text: 'still planning the next step, word by word. ' })
+    }
+
+    expect(performance.now() - started).toBeLessThan(1_000)
+    turnController.recordMessageDelta({ text: '</think>Done' })
+
+    expect(getTurnState().streaming).toBe('Done')
   })
 })

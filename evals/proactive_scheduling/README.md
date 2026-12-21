@@ -34,11 +34,16 @@ reminder before it, or one whose first run the scorer cannot tell, is unwanted. 
 
 ## Scores (`score.py`)
 
-A subset run scores only its observed cases. Each JSON run lists `missing` IDs separately. A job explicitly
-created and removed in one turn is marked retracted only when both tool receipts identify it. Declined or
-unconfirmed creates still count against the deferral window.
+A subset run (`--only`, or one case set scored against all of them) scores only the cases it has. Each
+JSON run lists its `missing` IDs, the table has a **Missing cases** column, and stderr warns about every
+partial file; `--strict` refuses a file that lacks any given case.
 
-Per model, over every result file given (one file = one run of every case):
+A job created and removed again in the same turn is *retracted* only when the runner holds both tool
+receipts for that id (a successful create returning it, a successful remove naming it, also when either
+went through `tool_call`) and the store readback no longer has it. Declined, rejected or never-run
+creates (a refused multi-entry `tool_call` batch included) still count, also against the deferral window.
+
+Per model, over every result file given (one file = one run of the cases it covers):
 
 - **unwanted proposal rate**: `no_job` cases with any `cronjob_manage` create, also one made through
   `tool_call` and one the card declined. The final text is ignored.
@@ -77,9 +82,12 @@ system prompt and the real `cronjob_manage` tool:
   become the next such local time; `paused` / `completed` states are applied);
 - `HERMES_INTERACTIVE=1` and an approval callback that records every prompt, answers schedule cards
   (`kind` other than `command`) `once` and every dangerous-command prompt `deny`. This callback is not a sandbox;
-  wider toolsets require `--worker-image IMAGE` (Linux Docker image with Python and Hermes dependencies).
-  Use a disposable source export with no private files and a scoped evaluation key: the container sees the
-  read-only checkout, one writable case directory, network access and that key, not the host Docker socket;
+  wider toolsets require `--worker-image IMAGE` (Linux Docker image with `python` on `PATH`, tzdata and
+  Hermes dependencies). Use a disposable source export with no private files and a scoped evaluation key:
+  the container sees the read-only checkout, one writable case directory, network access, `TZ` and that
+  key, not the host Docker socket. The host `docker` client keeps only what reaches your daemon (`HOME`,
+  `PATH`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, TLS variables); `docker run` and the timeout's
+  `docker rm -f` use that same environment, so both address the same daemon;
 - after the turn the store is read back: `created_jobs`, `updated_jobs`, `removed_jobs`;
 - toolsets default to `cronjob` only (`--toolsets` to widen); `--removed-into-memory` writes
   `removed_jobs` as "Declined job: ..." lines in `MEMORY.md` (off by default: nothing on main reads them).

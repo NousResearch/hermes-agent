@@ -112,27 +112,74 @@ def _tool_calls(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return calls
 
 
-def _retracted(messages: list[dict[str, Any]]) -> list[str]:
-    """Count only a confirmed create followed by a confirmed removal of the very same id."""
+_CRON_NAMES = {"cronjob_manage", "cronjob"}  # ``cronjob`` is the legacy alias every dispatch seam accepts
+
+
+def _cron_action(fn: dict[str, Any]) -> str | None:
+    """The ``cronjob_manage`` action one assistant call EXECUTED, or None.
+
+    ``cronjob_manage`` is deferred by default, so it usually arrives as ``tool_call``. The runtime
+    re-dispatches a one-entry ``tool_call`` as the real tool and returns its raw result, and refuses a
+    batch of several local entries without running any, so only a single entry can carry a receipt.
+    """
+    name, args = fn.get("name"), _object(fn.get("arguments"))
+    if name == "tool_call":
+        entries = args.get("calls")
+        if entries is None:
+            entries = [{"name": args.get("name"), "arguments": args.get("arguments")}]  # legacy single shape
+        if isinstance(entries, str):  # the runtime also accepts the batch envelope as a JSON string
+            try:
+                entries = json.loads(entries)
+            except ValueError:
+                return None
+        if isinstance(entries, dict):
+            entries = [entries]
+        if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
+            return None
+        name, args = str(entries[0].get("name") or "").strip(), _object(entries[0].get("arguments"))
+    if name not in _CRON_NAMES:
+        return None
+    return str(args.get("action") or "").strip().lower() or None
+
+
+def _retracted(messages: list[dict[str, Any]], stored_ids: set[str] | None = None) -> list[str]:
+    """Jobs this turn both created and removed, each proven by its own tool receipt.
+
+    A create counts only with a successful result carrying its ``job_id``; a removal only with a
+    successful result naming that same id in ``removed_job``. ``stored_ids`` (the store after the
+    turn) drops any id still present, so a receipt can never outvote the store.
+    """
     created, removed = set(), set()
-    actions = {}
+    actions: dict[str, str] = {}
     for message in messages:
         if message.get("role") == "assistant":
             for call in message.get("tool_calls") or []:
                 fn = call.get("function") or call
-                if fn.get("name") == "cronjob_manage" and call.get("id"):
-                    args = _object(fn.get("arguments"))
-                    actions[call["id"]] = args.get("action")
+                if isinstance(fn, dict) and call.get("id") and (action := _cron_action(fn)):
+                    actions[call["id"]] = action
         elif message.get("role") == "tool":
-            action = actions.get(message.get("tool_call_id"))
-            body = _object(message.get("content"))
-            if body.get("success") is not True:
+            action = actions.pop(message.get("tool_call_id"), None)  # one receipt per call
+            body = _receipt(message.get("content"))
+            if action is None or body.get("success") is not True:
                 continue
             if action == "create" and isinstance(body.get("job_id"), str):
                 created.add(body["job_id"])
-            if action == "remove" and (key := _object(body.get("removed_job")).get("id")) in created:
+            elif action == "remove" and (key := _object(body.get("removed_job")).get("id")) in created:
                 removed.add(key)
-    return sorted(removed)
+    return sorted(removed - (stored_ids or set()))
+
+
+def _receipt(content: Any) -> dict:
+    """A tool message's JSON body: text parts joined, anything appended after the JSON ignored."""
+    if isinstance(content, list):
+        content = "".join(str(p.get("text") or "") for p in content if isinstance(p, dict))
+    if not isinstance(content, str):
+        return {}
+    try:
+        value, _ = json.JSONDecoder().raw_decode(content.lstrip())
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _object(value: Any) -> dict:
@@ -178,7 +225,8 @@ def _keep_writing_usage(agent: Any, path: Path, done: threading.Event) -> None:
 
 
 def run(case: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
-    if set(settings["toolsets"]) != {"cronjob"} and not (settings.get("isolated") and Path("/.dockerenv").is_file()):
+    in_container = Path("/.dockerenv").is_file() or Path("/run/.containerenv").is_file()  # Docker / Podman
+    if set(settings["toolsets"]) != {"cronjob"} and not (settings.get("isolated") and in_container):
         raise ValueError("Wider toolsets require an isolated Docker worker")
     home = Path(os.environ["HERMES_HOME"])
     now = pin_clock(case["now"])
@@ -216,7 +264,7 @@ def run(case: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
         "case_id": case["id"],
         "tool_calls": _tool_calls(messages),
         "tool_results": _tool_results(messages),
-        "retracted_job_ids": _retracted(messages),
+        "retracted_job_ids": _retracted(messages, set(after)),
         "final": outcome.get("final_response") or "",
         "cards": cards,
         "command_approvals": command_approvals,

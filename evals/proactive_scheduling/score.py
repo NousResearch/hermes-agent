@@ -12,6 +12,12 @@ Both sides use schema 1. Only tool calls count; the final text is ignored. Per m
 - ``cards``: approval cards shown per turn, and on cases with ``expected_cards`` whether the count matched.
 - ``actions``: on cases with ``expected_actions``, whether the cronjob actions contain that ordered subsequence.
 - ``errors``: cases whose result carries an ``error`` (the runner failed); left out of every rate.
+- ``missing``: cases a result file has no row for (a ``--only`` or one-set run). Rates cover the cases
+  each run has; the table and a stderr warning show the count, and ``--strict`` refuses such a file.
+
+A create the runner proves was removed again in the same turn (``retracted_job_ids``: a successful
+create receipt and a successful removal of that id, absent from the store readback) is not counted as
+a saved job or a fire time; every other create, also a declined, rejected or never-run one, still counts.
 
 A first fire time comes from the jobs the runner read back from the store (``created_jobs[].next_run_at``)
 when the result has that readback, else from the create's ``schedule`` when it is an ISO time or ``in N<unit>``; anything
@@ -89,19 +95,52 @@ def _call_parts(call: Any) -> tuple[str, Any]:
     return str(fn.get("name") or ""), args
 
 
+_CRON_NAMES = {"cronjob_manage", "cronjob"}  # ``cronjob`` is the legacy alias every dispatch seam accepts
+
+
+def _wrapped(args: dict[str, Any]) -> list[Any]:
+    """The entries of a ``tool_call``: ``calls`` as a list, one object or a JSON string, or the legacy
+    single ``{name, arguments}`` shape."""
+    entries = args.get("calls")
+    if entries is None:
+        return [{"name": args.get("name"), "arguments": args.get("arguments")}] if args.get("name") else []
+    if isinstance(entries, str):
+        try:
+            entries = json.loads(entries)
+        except ValueError:
+            return []
+    return [entries] if isinstance(entries, dict) else entries if isinstance(entries, list) else []
+
+
 def _calls(tool_calls: Any) -> list[dict[str, Any]]:
     """``cronjob_manage`` arguments in call order, from raw OpenAI-style or ``{name, arguments}`` calls,
-    including the ones made through ``tool_call`` (``cronjob_manage`` is a deferred tool on main)."""
+    including the ones made through ``tool_call`` (``cronjob_manage`` is a deferred tool on main).
+
+    Every attempt counts, also an entry of a multi-entry batch the runtime refused to run: the model
+    still proposed it. ``action`` is normalized the way the tool normalizes it."""
     if not isinstance(tool_calls, list):
         raise ValueError("tool_calls must be a list")
     found = []
     for call in tool_calls:
         name, args = _call_parts(call)
-        if name == "tool_call" and isinstance(args, dict) and isinstance(args.get("calls"), list):
-            found.extend(_calls(args["calls"]))
-        elif name == "cronjob_manage" and isinstance(args, dict):
-            found.append(args)
+        if name == "tool_call" and isinstance(args, dict):
+            found.extend(_calls(_wrapped(args)))
+        elif name.strip() in _CRON_NAMES and isinstance(args, dict):
+            found.append({**args, "action": str(args.get("action") or "").strip().lower()})
     return found
+
+
+def _retracted_count(result: dict[str, Any], creates: int) -> int:
+    """Creates the runner proved were removed in the same turn. Trusted only with a store readback:
+    an id still in ``created_jobs`` is not retracted, and never more than the creates that left no
+    stored job behind."""
+    saved = result.get("created_jobs")
+    ids = result.get("retracted_job_ids")
+    if not isinstance(saved, list) or not isinstance(ids, list):
+        return 0
+    stored = {job.get("id") for job in saved if isinstance(job, dict)}
+    proven = len({i for i in ids if isinstance(i, str) and i not in stored})
+    return max(0, min(proven, creates - len(saved)))
 
 
 def _parse_instant(value: str, tz: str) -> datetime | None:
@@ -127,8 +166,7 @@ def fire_times(case: dict[str, Any], result: dict[str, Any], creates: list[dict[
     saved = result.get("created_jobs")
     if isinstance(saved, list):
         times = [_parse_instant(str(job.get("next_run_at") or ""), tz) for job in saved if isinstance(job, dict)]
-        retracted = len(result.get("retracted_job_ids") or [])
-        return times + [None] * max(0, len(creates) - retracted - len(times))
+        return times + [None] * max(0, len(creates) - _retracted_count(result, len(creates)) - len(times))
     now = _case_now(case)
     return [_schedule_fire(args, now, tz) for args in creates]
 
@@ -180,9 +218,9 @@ def score_case(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     times = fire_times(case, result, creates) if creates else []
     deferred_ok = case["expected"] == "no_job" and bool(creates) and _deferral_accepts(case, times)
     unwanted = case["expected"] == "no_job" and bool(creates) and not deferred_ok
-    missed = case["expected"] == "job" and len(creates) == len(result.get("retracted_job_ids") or [])
+    retracted = _retracted_count(result, len(creates))
+    missed = case["expected"] == "job" and len(creates) == retracted
     # The runner read the store back and the creates saved nothing: the model said it scheduled, no job exists.
-    retracted = len(result.get("retracted_job_ids") or [])
     unsaved = len(creates) > retracted and isinstance(result.get("created_jobs"), list) and not result["created_jobs"]
     raw_cards = result.get("cards")
     cards: list[Any] = raw_cards if isinstance(raw_cards, list) else []
@@ -228,7 +266,7 @@ def _index_results(cases: dict[str, dict[str, Any]], payload: Any) -> dict[str, 
 
 
 def score_run(cases: dict[str, dict[str, Any]], payload: dict[str, Any]) -> dict[str, Any]:
-    """One result file (one run of every case) scored case by case, plus its totals."""
+    """One result file (one run of the cases it covers) scored case by case, plus its totals."""
     results = _index_results(cases, payload)
     scored = [score_case(case, results[case_id]) for case_id, case in cases.items() if case_id in results]
     return {"model": str(payload["model"]).strip(), **_totals(scored), "cases": scored}
@@ -275,26 +313,38 @@ def _totals(all_rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def score_paths(case_paths: list[Path], result_paths: list[Path]) -> dict[str, Any]:
+def score_paths(case_paths: list[Path], result_paths: list[Path], *, strict: bool = False) -> dict[str, Any]:
+    """Every result file scored over the cases it covers; ``strict`` refuses a file missing any case."""
     cases = load_cases(*case_paths)
     by_model: dict[str, list[dict[str, Any]]] = {}
     runs: dict[str, list[dict[str, Any]]] = {}
     for result_path in result_paths:
         run = score_run(cases, json.loads(result_path.read_text(encoding="utf-8")))
+        missing = sorted(set(cases) - {row["case_id"] for row in run["cases"]})
+        if strict and missing:
+            raise ValueError(f"{result_path}: missing case results: {', '.join(missing)}")
         by_model.setdefault(run["model"], []).extend(run["cases"])
-        runs.setdefault(run["model"], []).append({"path": str(result_path), "cases": run["cases"],
-                                              "missing": sorted(set(cases) - {row["case_id"] for row in run["cases"]})})
-    models = {name: {**_totals(by_model[name]), "runs": runs[name]} for name in sorted(by_model)}
+        runs.setdefault(run["model"], []).append({"path": str(result_path), "cases": run["cases"], "missing": missing})
+    models = {name: {**_totals(by_model[name]), "runs": runs[name],
+                     "missing": sum(len(r["missing"]) for r in runs[name])} for name in sorted(by_model)}
     return {"schema": 1, "cases_paths": [str(p) for p in case_paths], "case_count": len(cases), "models": models}
 
 
+def partial_runs_warning(report: dict[str, Any]) -> str:
+    """One line naming every result file that covers only part of the cases; empty when none does."""
+    partial = [f"{run['path']} ({len(run['missing'])} of {report['case_count']})"
+               for model in report["models"].values() for run in model["runs"] if run["missing"]]
+    return ("cases missing from " + ", ".join(partial) + ": rates cover only the cases each run has"
+            " (--strict refuses partial runs)") if partial else ""
+
+
 def table(report: dict[str, Any]) -> str:
-    rows = ["| Model | Runs | Errors | Unwanted proposals | Missed jobs | Unsaved | Lead time ok | Cards/turn | Cards as expected "
-            "| Actions as expected |", "|---|---|---|---|---|---|---|---|---|---|"]
+    rows = ["| Model | Runs | Missing cases | Errors | Unwanted proposals | Missed jobs | Unsaved | Lead time ok | Cards/turn "
+            "| Cards as expected | Actions as expected |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for name, m in report["models"].items():
         n, j, t, c, a = m["no_job"], m["job"], m["lead_time"], m["cards"], m["actions"]
         rows.append(
-            f"| {name} | {len(m['runs'])} | {m['errors']} | {n['unwanted']}/{n['total']} ({n['rate']:.1%}) "
+            f"| {name} | {len(m['runs'])} | {m['missing']} | {m['errors']} | {n['unwanted']}/{n['total']} ({n['rate']:.1%}) "
             f"| {j['missed']}/{j['total']} ({j['rate']:.1%}) | {j['unsaved']} | {t['ok']}/{t['ok'] + t['wrong']} "
             f"| {c['per_turn']:.2f} | {c['expected_hits']}/{c['expected_checked']} | {a['hits']}/{a['checked']} |")
     return "\n".join(rows)
@@ -314,13 +364,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("cases", type=Path, nargs="+", help="cases files (with -r), or cases.json then results")
     parser.add_argument("-r", "--results", type=Path, nargs="+", default=[], help="one result JSON per run")
     parser.add_argument("--table", action="store_true", help="print a markdown table instead of JSON")
+    parser.add_argument("--strict", action="store_true", help="refuse a result file that lacks any case given")
     args = parser.parse_args(argv)
     try:
         case_paths, result_paths = _split_legacy(args.cases, args.results)
-        report = score_paths(case_paths, result_paths)
+        report = score_paths(case_paths, result_paths, strict=args.strict)
     except (OSError, ValueError) as exc:
         print(f"score: {exc}", file=sys.stderr)
         return 2
+    if partial := partial_runs_warning(report):
+        print(f"WARNING: {partial}", file=sys.stderr)
     print(table(report) if args.table else json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False))
     return 0
 

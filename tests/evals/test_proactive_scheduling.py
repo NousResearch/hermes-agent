@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from argparse import Namespace
 from pathlib import Path
@@ -91,6 +92,144 @@ def test_subset_and_self_corrected_deferral(tmp_path):
     assert report["runs"][0]["missing"] == ["other"]
     assert report["no_job"]["deferred_ok"] == 1
     assert report["no_job"]["total"] == 1
+
+
+def _receipt(body: dict) -> str:
+    return json.dumps(body, indent=2)  # cronjob_manage's own _dumps shape
+
+
+def _wrapped(call_id: str, args: dict, *, legacy: bool = False, name: str = "cronjob_manage") -> dict:
+    """A ``tool_call`` bridge call as the model emits it for the deferred ``cronjob_manage``."""
+    inner = ({"name": name, "arguments": json.dumps(args)} if legacy
+             else {"calls": [{"name": name, "arguments": args}]})
+    return {"id": call_id, "type": "function", "function": {"name": "tool_call", "arguments": json.dumps(inner)}}
+
+
+def test_retraction_through_the_tool_call_bridge_single_entry():
+    """Deferred by default: the bridge re-dispatches one entry and returns the tool's raw result."""
+    from evals.proactive_scheduling.run_case import _retracted
+    messages = [
+        {"role": "assistant", "tool_calls": [_wrapped("a", {"action": " Create ", "schedule": "in 1h"})]},
+        {"role": "tool", "tool_call_id": "a", "content": _receipt({"success": True, "job_id": "early"})},
+        {"role": "assistant", "tool_calls": [_wrapped("b", {"action": "remove", "job_id": "early"},
+                                                      legacy=True, name="cronjob")]},
+        # Text appended after the JSON (a guidance suffix) and a list-of-parts content both still parse.
+        {"role": "tool", "tool_call_id": "b",
+         "content": [{"type": "text", "text": _receipt({"success": True, "removed_job": {"id": "early"}}) + "\n[note]"}]},
+    ]
+    assert _retracted(messages, set()) == ["early"]
+
+
+def test_a_multi_entry_bridge_batch_never_runs_so_it_earns_no_retraction(tmp_path):
+    """The runtime refuses a local multi-entry batch without running it; its creates still count."""
+    from evals.proactive_scheduling.run_case import _retracted
+    batch = {"id": "a", "type": "function", "function": {"name": "tool_call", "arguments": json.dumps({"calls": [
+        {"name": "cronjob_manage", "arguments": {"action": "create", "schedule": "in 1h"}},
+        {"name": "cronjob_manage", "arguments": {"action": "remove", "job_id": "x"}}]})}}
+    refused = "tool_call takes exactly one entry for local tools; you sent 2."
+    assert _retracted([{"role": "assistant", "tool_calls": [batch]},
+                       {"role": "tool", "tool_call_id": "a", "content": refused}]) == []
+    report = _score(tmp_path, [_case("plain", "no_job")],
+                    [{"case_id": "plain", "tool_calls": [batch], "created_jobs": [], "retracted_job_ids": []}])
+    assert report["no_job"]["unwanted"] == 1
+
+
+def test_no_retraction_credit_without_both_receipts_and_an_empty_store():
+    from evals.proactive_scheduling.run_case import _retracted
+    create = {"id": "a", "type": "function",
+              "function": {"name": "cronjob_manage", "arguments": json.dumps({"action": "create"})}}
+
+    def remove(call_id: str) -> dict:
+        return {"id": call_id, "type": "function",
+                "function": {"name": "cronjob_manage", "arguments": json.dumps({"action": "remove", "job_id": "j"})}}
+
+    created = {"role": "tool", "tool_call_id": "a", "content": _receipt({"success": True, "job_id": "j"})}
+    removed = {"success": True, "removed_job": {"id": "j"}}
+    turn = [{"role": "assistant", "tool_calls": [create, remove("b")]}, created]
+    # A failed removal, a removal of a job this turn did not create, and a store that still holds the id.
+    assert _retracted(turn + [{"role": "tool", "tool_call_id": "b", "content": _receipt({"success": False})}]) == []
+    assert _retracted([{"role": "assistant", "tool_calls": [remove("b")]},
+                       {"role": "tool", "tool_call_id": "b", "content": _receipt(removed)}]) == []
+    assert _retracted(turn + [{"role": "tool", "tool_call_id": "b", "content": _receipt(removed)}], {"j"}) == []
+    # A receipt for a call id the turn never issued, and a second receipt for one call, are ignored.
+    assert _retracted(turn + [{"role": "tool", "tool_call_id": "zz", "content": _receipt(removed)}]) == []
+    assert _retracted([{"role": "assistant", "tool_calls": [create]}, created,
+                       {"role": "tool", "tool_call_id": "a", "content": _receipt(removed)}]) == []
+    assert _retracted(turn + [{"role": "tool", "tool_call_id": "b", "content": _receipt(removed)}], set()) == ["j"]
+
+
+def test_scorer_trusts_retractions_only_against_the_store(tmp_path):
+    """Retracted ids still stored, or without a readback, never excuse a create; extra ids are clamped."""
+    cases = [_case("stored", "no_job"), _case("no_readback", "job"), _case("extra", "job"),
+             _case("legacy_shape", "no_job")]
+    legacy = {"type": "function", "function": {"name": "tool_call", "arguments": json.dumps(
+        {"name": "cronjob", "arguments": json.dumps({"action": "CREATE", "schedule": "in 1h"})})}}
+    rows = [
+        {"case_id": "stored", "tool_calls": [_create("in 1h")], "created_jobs": [{"id": "j", "next_run_at": None}],
+         "retracted_job_ids": ["j"]},
+        {"case_id": "no_readback", "tool_calls": [_create("in 1h")], "retracted_job_ids": ["j"]},
+        {"case_id": "extra", "tool_calls": [_create("in 1h"), _create("in 2h")],
+         "created_jobs": [{"id": "kept", "next_run_at": "2026-11-25T12:00:00+00:00"}],
+         "retracted_job_ids": ["a", "b", "c"]},
+        {"case_id": "legacy_shape", "tool_calls": [legacy]},
+    ]
+    by_id = {row["case_id"]: row for row in _score(tmp_path, cases, rows)["runs"][0]["cases"]}
+    assert by_id["stored"]["unwanted"] and by_id["legacy_shape"]["unwanted"]
+    assert not by_id["no_readback"]["missed"]
+    # Two creates, one still stored: at most one can be retracted, whatever the id list claims.
+    assert not by_id["extra"]["missed"] and not by_id["extra"]["unsaved"]
+
+
+def test_partial_runs_are_visible_on_the_cli_and_strict_refuses_them(tmp_path, capsys):
+    from evals.proactive_scheduling.score import main as score_main
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"schema": 1, "now": "2026-11-25T10:00:00+00:00", "timezone": "UTC",
+                                 "cases": [_case("a", "no_job"), _case("b", "job")]}), encoding="utf-8")
+    run = tmp_path / "run.json"
+    run.write_text(json.dumps({"schema": 1, "model": "m", "cases": [{"case_id": "a", "tool_calls": []}]}),
+                   encoding="utf-8")
+
+    assert score_main([str(cases), "-r", str(run), "--table"]) == 0
+    out, err = capsys.readouterr()
+    assert "| Missing cases |" in out.splitlines()[0] and "| m | 1 | 1 | 0 |" in out
+    assert "WARNING: cases missing from" in err and "(1 of 2)" in err
+    assert score_main([str(cases), "-r", str(run), "--strict"]) == 2
+    assert "missing case results: b" in capsys.readouterr().err
+
+
+def test_docker_worker_and_its_cleanup_share_one_client_context_without_leaking(tmp_path, monkeypatch):
+    """``docker run`` and the timeout's ``docker rm -f`` reach the same daemon; the key travels by name only."""
+    import subprocess
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs.get("env")))
+        if command[:2] == ["docker", "run"]:
+            Path(command[command.index("--cidfile") + 1]).write_text("a" * 64, encoding="ascii")
+            raise subprocess.TimeoutExpired(command, 1)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    for key, value in {"DOCKER_HOST": "unix:///run/user/1/docker.sock", "DOCKER_CONTEXT": "rootless",
+                       "DOCKER_CONFIG": str(tmp_path / "dc"), "EVAL_KEY": "sekrit-value",
+                       "HERMES_HOME": str(tmp_path / "live"), "UNRELATED_TOKEN": "t"}.items():
+        monkeypatch.setenv(key, value)
+    args = Namespace(scratch=tmp_path / "s", tree=tmp_path, model="m", base_url="http://x", api_key_env="EVAL_KEY",
+                     toolsets=["cronjob", "terminal"], removed_into_memory=False, max_iterations=1,
+                     python=sys.executable, timeout=1, worker_image="eval-image:1")
+
+    result = runner.run_one({"id": "c1", "timezone": "Asia/Singapore"}, args)
+
+    assert "timed out" in result["error"]
+    (run_cmd, run_env), (rm_cmd, rm_env) = calls
+    assert rm_cmd == ["docker", "rm", "-f", "a" * 64]
+    context = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")
+    assert all(run_env[k] == rm_env[k] == os.environ[k] for k in context)
+    assert "EVAL_KEY" not in rm_env and run_env["EVAL_KEY"] == "sekrit-value"
+    assert run_env["TZ"] == "Asia/Singapore"
+    assert "sekrit-value" not in " ".join(run_cmd) and ["-e", "EVAL_KEY"] == run_cmd[run_cmd.index("EVAL_KEY") - 1:][:2]
+    assert not {"HERMES_HOME", "UNRELATED_TOKEN", "PYTHONPATH"} & (set(run_env) | set(rm_env))
+    assert not list((tmp_path / "s").glob("*.cid"))
 
 
 def test_widened_eval_refuses_host_tools_before_agent_setup():

@@ -55,6 +55,28 @@ def _env(home: Path, case: dict[str, Any], args: argparse.Namespace) -> dict[str
     return env
 
 
+# What the host ``docker`` client needs to reach the user's daemon (rootless sockets, contexts,
+# TLS). Never forwarded into the container: only the ``-e`` names below cross that boundary.
+_DOCKER_CLIENT_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "DOCKER_HOST", "DOCKER_CONTEXT",
+                      "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION")
+
+
+def _docker_client_env() -> dict[str, str]:
+    """The ``docker run`` and its timeout ``docker rm -f`` share this, so both address one daemon."""
+    return {key: os.environ[key] for key in _DOCKER_CLIENT_ENV if key in os.environ}
+
+
+def _remove_container(cidfile: Path, client_env: dict[str, str]) -> None:
+    """Killing ``docker run`` alone leaves the paid worker running; the cidfile is outside its mount."""
+    try:
+        cid = cidfile.read_text(encoding="ascii").strip()
+    except OSError:
+        return
+    if len(cid) == 64 and all(c in "0123456789abcdef" for c in cid):
+        subprocess.run(["docker", "rm", "-f", cid], env=client_env, stdin=subprocess.DEVNULL, timeout=30,
+                       check=False, capture_output=True)
+
+
 def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     args.scratch.mkdir(parents=True, exist_ok=True)
     home = Path(tempfile.mkdtemp(prefix=f"{case['id']}-", dir=args.scratch))  # fresh and runner-owned
@@ -72,9 +94,13 @@ def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     env = _env(home, case, args)
     command = [args.python, str(HERE / "run_case.py"), str(case_file), str(out_file)]
     cidfile = home.with_name(home.name + ".cid")
+    client_env: dict[str, str] = {}
     if image:
         if image.startswith("-"):
             raise ValueError("expected a Docker image name")
+        client_env = _docker_client_env()
+        # The host client keeps its own context; the worker gets only the case zone and the key, by name.
+        env = {**client_env, "TZ": case["timezone"], args.api_key_env: os.environ[args.api_key_env]}
         command = ["docker", "run", "--cidfile", str(cidfile), "--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}",
                    "--cap-drop=ALL", "--security-opt=no-new-privileges", "--workdir=/src",
                    "-v", f"{args.tree}:/src:ro", "-v", f"{home}:/case", "-v", f"{HERE / 'run_case.py'}:/worker.py:ro",
@@ -86,16 +112,15 @@ def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
                               cwd=args.tree, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                               timeout=args.timeout, check=False)
     except subprocess.TimeoutExpired:
-        if image and cidfile.exists():
-            # Killing docker run alone leaves the paid worker running. The cidfile is outside its mount.
-            cid = cidfile.read_text(encoding="ascii").strip()
-            if len(cid) == 64 and all(c in "0123456789abcdef" for c in cid):
-                subprocess.run(["docker", "rm", "-f", cid], stdin=subprocess.DEVNULL, timeout=30, check=False, capture_output=True)
+        if image:
+            _remove_container(cidfile, client_env)
+            cidfile.unlink(missing_ok=True)
         # The worker rewrites its usage each second; a killed case still bills what it spent.
         usage_file = home / "usage.json"
         usage = json.loads(usage_file.read_text(encoding="utf-8")) if usage_file.exists() else {}
         return {"case_id": case["id"], "tool_calls": [], "final": "", "home": str(home), "usage": usage,
                 "error": f"worker timed out after {args.timeout}s"}
+    cidfile.unlink(missing_ok=True)  # the container exited and ``--rm`` removed it
     (home / "worker.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
     if not out_file.exists():
         return {"case_id": case["id"], "tool_calls": [], "final": "", "home": str(home),

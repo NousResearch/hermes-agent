@@ -98,3 +98,28 @@ def test_cli_parser_collects_repeated_header_flags():
     ns = parser.parse_args(["mcp", "add", "plane", "--url", "https://x/mcp",
                             "--header", "X-A: 1", "--header", "X-B: 2"])
     assert ns.header == ["X-A: 1", "X-B: 2"]
+
+
+def test_vendor_prefixed_credential_headers_are_kept_out_of_config(hermes_home, probe, monkeypatch):
+    monkeypatch.setattr(mcp_config, "_confirm", lambda prompt, **_k: "authentication" not in prompt)
+    cmd_mcp_add(_ns(header=["X-Acme-API-Key: key-789", "X-Session-Token: tok-1", "Cookie: sid=abc"]))
+
+    text = hermes_home.config_path.read_text(encoding="utf-8")
+    assert "key-789" not in text and "tok-1" not in text and "sid=abc" not in text
+    assert probe["resolved"]["headers"] == {
+        "X-Acme-API-Key": "key-789", "X-Session-Token": "tok-1", "Cookie": "sid=abc"}
+
+
+def test_credential_header_turns_on_strict_redirect_headers(hermes_home, probe, monkeypatch):
+    """Only ``Authorization`` is stripped on a cross-origin redirect by default; ``X-API-Key`` must not leak."""
+    monkeypatch.setattr(mcp_config, "_confirm", lambda prompt, **_k: "authentication" not in prompt)
+    cmd_mcp_add(_ns(header=["X-Api-Key: key-456"]))
+
+    assert _saved_server(hermes_home)["strict_redirect_headers"] is True
+
+
+def test_non_credential_header_leaves_redirect_handling_alone(hermes_home, probe, monkeypatch):
+    monkeypatch.setattr(mcp_config, "_confirm", lambda prompt, **_k: "authentication" not in prompt)
+    cmd_mcp_add(_ns(header=["X-Workspace-slug: acme"]))
+
+    assert "strict_redirect_headers" not in _saved_server(hermes_home)

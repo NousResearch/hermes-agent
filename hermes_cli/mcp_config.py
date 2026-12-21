@@ -384,6 +384,18 @@ def _has_authorization_header(headers: Mapping[str, Any]) -> bool:
     return any(str(key).lower() == "authorization" for key in headers)
 
 
+_CREDENTIAL_NAME_HINT_RE = re.compile(r"api[-_]?key|token|secret|passw(?:or)?d|credential|auth", re.IGNORECASE)
+
+
+def _is_credential_header(header: str) -> bool:
+    """Credential-shaped header name: the known secret headers, Cookie, or any name that says so
+    (``X-Acme-API-Key``, ``X-Session-Token``)."""
+    return bool(
+        re.fullmatch(rf"(?:{_credential_header_names()}|Cookie)", header, re.IGNORECASE)
+        or _CREDENTIAL_NAME_HINT_RE.search(header)
+    )
+
+
 def _store_header_secrets(name: str, headers: dict[str, str]) -> dict[str, str]:
     """Header dict for config.yaml: a credential header's literal value moves to ``.env``.
 
@@ -391,11 +403,10 @@ def _store_header_secrets(name: str, headers: dict[str, str]) -> dict[str, str]:
     reference in ``config.yaml``, like the bearer flow; a value that is already only ``${VAR}``
     references and every non-credential header (``X-Workspace-slug``) is stored as given.
     """
-    credential = re.compile(rf"^(?:{_credential_header_names()}|Cookie)$", re.IGNORECASE)
     prefix = _env_key_for_server(name)[: -len("_API_KEY")]
     out: dict[str, str] = {}
     for header, value in headers.items():
-        if not credential.match(header) or _header_value_is_only_env_refs(value):
+        if not _is_credential_header(header) or _header_value_is_only_env_refs(value):
             out[header] = value
             continue
         env_key = f"{prefix}_{re.sub(r'[^A-Za-z0-9_]', '_', header.upper()).strip('_')}"
@@ -1074,6 +1085,10 @@ def cmd_mcp_add(args):
         server_config["url"] = url
         if explicit_headers:
             server_config.setdefault("headers", {}).update(_store_header_secrets(name, explicit_headers))
+            if any(_is_credential_header(header) for header in explicit_headers):
+                # Only ``Authorization`` is dropped on a cross-origin redirect by default; a credential
+                # header added here (``X-API-Key``, ``Cookie``) must not follow the redirect either.
+                server_config["strict_redirect_headers"] = True
     else:
         server_config["command"] = command
         if cmd_args:

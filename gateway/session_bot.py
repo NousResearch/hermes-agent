@@ -840,6 +840,13 @@ def _delivery_params(authority, actor, params):
     author = parse_turn_author(params.get('author'))
     if params.get('author') is not None and (not isinstance(params['author'], dict) or author is None):
         raise AuthorityRefusal('invalid_params')
+    # ``notice`` paints the row as Hermes's own background result, so only the trusted local producer
+    # may declare it: cron's Bot Chat report and its deferred drain, which dial the local control
+    # socket (its interactive grant is ``session:operator``) and name no author. A DM, peer or
+    # relayed, always paints as its sender's words.
+    if notification.get('presentation') == 'notice' and (
+            author is not None or 'session:operator' not in actor.capabilities):
+        raise AuthorityRefusal('invalid_params')
     return home, key, message, author, category
 
 

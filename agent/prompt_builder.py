@@ -1511,11 +1511,13 @@ def _build_skills_system_prompt_inner(
         if name not in listed:
             listed.add(name)
             skills_by_category.setdefault(category, []).append((name, desc))
+    cacheable = snapshot is not None
     if snapshot is None:  # persist for fast cold-start reuse (best-effort)
         try:
             # Don't label earlier reads with a newer file manifest. Matching
             # endpoints can't detect a directory swapped out and back mid-scan.
-            if manifest == _build_skills_manifest(skills_dir):
+            cacheable = manifest == _build_skills_manifest(skills_dir)
+            if cacheable:
                 atomic_json_write(_skills_prompt_snapshot_path(), {
                     "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),
                     "manifest": manifest,
@@ -1526,6 +1528,8 @@ def _build_skills_system_prompt_inner(
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
+    if not cacheable:
+        return result
     app_gated = any(entry.get("requires_apps") for entry, _ in candidates if isinstance(entry, dict))
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated)

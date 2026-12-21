@@ -285,6 +285,8 @@ class TestBuildSkillsSystemPrompt:
         finally:
             sys.setprofile(previous)
 
+        assert not pb._skills_prompt_snapshot_path().exists()
+        assert not any(key[0] == str(skill.parents[1]) for key in pb._SKILLS_PROMPT_CACHE)
         pb.clear_skills_system_prompt_cache()  # leave disk intact, like a fresh process
         assert "Updated guide" in build_skills_system_prompt()
         assert pb._load_skills_snapshot(skill.parents[1]) is not None

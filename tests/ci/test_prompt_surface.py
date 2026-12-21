@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from agent.prompt_builder import WSL_ENVIRONMENT_HINT
+
 REPO = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("prompt_surface", REPO / "scripts" / "ci" / "prompt_surface.py")
 assert _spec is not None and _spec.loader is not None
@@ -39,6 +41,9 @@ def _tree_differences(left: Path, right: Path) -> list[str]:
 def test_committed_prompt_surface_is_current(tmp_path):
     rendered = tmp_path / "prompt_surface"
     assert prompt_surface.render(rendered) == 0
+    # Regenerating on WSL could make both trees agree locally while leaking host-specific guidance.
+    for prompt in (rendered / "prompts").glob("*.txt"):
+        assert WSL_ENVIRONMENT_HINT not in prompt.read_text(encoding="utf-8"), prompt.name
     differences = _tree_differences(prompt_surface.SNAPSHOT, rendered)
     assert not differences, (
         "The system prompt or tool schemas changed. Regenerate the snapshot and commit it with the "

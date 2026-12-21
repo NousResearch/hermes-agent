@@ -410,8 +410,7 @@ _STRAY_QUOTE_RE = re.compile(r"""(?<![^\s\[{,:])["']""")
 _COMMENT_RE = re.compile(r"(?:^|(?<=\s))#.*")
 # An anchor, which lets an alias or merge key elsewhere graft this content under ``approvals``.
 _ANCHOR_RE = re.compile(r"(?<![^\s\[{,:])&[^\s\[\]{},&]")
-# A ``|`` / ``>`` block-scalar header with no explicit indentation digit (whose text cannot be placed).
-_BLOCK_SCALAR_RE = re.compile(r"(?:^\s*(?:-\s+)?|:\s+)[|>][-+]?\s*$")
+_BLOCK_SCALAR_RE = re.compile(r"(?:^\s*(?:-\s+)?|:\s+)[|>][-+0-9]*\s*$")
 
 
 def _may_declare_tool_rules(text: str) -> bool:
@@ -422,9 +421,8 @@ def _may_declare_tool_rules(text: str) -> bool:
     one that is not a plain name (escaped, tagged, explicit ``?``, a root indented under nothing), and every
     hit after a tab indent, an open flow collection or an unclosed quote, where the scan stops (so no later
     line reads as a comment or a block scalar); an anchor anywhere counts every hit. A block scalar's text
-    is the lines indented at least as far as its first line, which must sit deeper than the header's key
-    (``- key: |`` included). Never true without a hit, so it only narrows what the ``tools`` key alone
-    blocked. One pass over the lines."""
+    is the lines indented deeper than its header's key, past any ``- `` entries (``- key: |``). Never true
+    without a hit, so it only narrows what the ``tools`` key alone blocked. One pass over the lines."""
     text = _LINE_BREAK_RE.sub("\n", text)
     hits = list(_TOOLS_KEY_RE.finditer(text))
     if not hits:
@@ -439,18 +437,13 @@ def _may_declare_tool_rules(text: str) -> bool:
     last_hit = line_no
     top_key: str | None = None
     scalar_key: int | None = None  # a block scalar's header: its text sits deeper than this column
-    scalar_text: int | None = None  # ...and as deep as its first line
     for index, line in enumerate(text.split("\n")):
         body = line.lstrip(" ")
         indent = len(line) - len(body)
         if scalar_key is not None:
-            if not body.strip():
-                continue
-            if scalar_text is None and indent > scalar_key:
-                scalar_text = indent
-            if scalar_text is not None and indent >= scalar_text:
+            if not body.strip() or indent > scalar_key:
                 continue  # block-scalar text: a string, never a key
-            scalar_key = scalar_text = None
+            scalar_key = None
         if not body.strip() or body[0] == "#":
             continue
         if body[0].isspace():

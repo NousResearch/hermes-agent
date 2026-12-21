@@ -13,3 +13,6 @@ removed:
 - name: flowcanvas
   reason: "Renamed to arachne-flow (the plugin id changed in 1.1.0). Install arachne-flow; flows stay in plugin-data/flowcanvas/ and can be copied to plugin-data/arachne-flow/."
   date: "2026-11-19"
+- name: dashboard-button
+  reason: "Renamed to webapp-button (Webapp Button v1.2.0+). Install webapp-button instead; desktop autoOpen preferences in hermes.plugin.dashboard-button.autoOpen and plugins.entries.dashboard-button.settings are migrated automatically."
+  date: "2026-12-21"

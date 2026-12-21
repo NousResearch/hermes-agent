@@ -520,17 +520,24 @@ def test_batch_snapshot_does_not_block_unrelated_skill_edit(monkeypatch):
     paused, release = threading.Event(), threading.Event()
     original = batch._snapshot_skills
     def snapshot(*args):
+        captured = original(*args)
         paused.set()
         release.wait(10)
-        return original(*args)
+        return captured
     monkeypatch.setattr(batch, '_snapshot_skills', snapshot)
     results = {}
     worker = threading.Thread(target=lambda: results.update(batch=json.loads(skill_manage(
         action='', name='', operations=[dict(action='patch', name='alpha', old_string='---\nLocal',
-                                             new_string='---\nChanged')]))))
+                                             new_string='---\nChanged'),
+            dict(action='create', name='managed', category='custom',
+                 content='---\nname: managed\ndescription: Local\n---\nMine')]))))
     worker.start()
     try:
         assert paused.wait(5)
+        # A provider publishes this name in another category after the snapshot.
+        other = get_hermes_home() / 'skills' / 'managed'
+        other.mkdir()
+        (other / 'SKILL.md').write_text('---\nname: managed\ndescription: Team\n---\nTeam', encoding='utf-8')
         edit = threading.Thread(target=lambda: results.update(beta=json.loads(skill_manage(action='edit',
             name='beta', content='---\nname: beta\ndescription: Local\n---\nEdited'))))
         edit.start()
@@ -539,7 +546,9 @@ def test_batch_snapshot_does_not_block_unrelated_skill_edit(monkeypatch):
     finally:
         release.set()
         worker.join(10)
-    assert results['batch']['success'], results
+    assert results['batch']['failed_index'] == 1, results
+    assert (other / 'SKILL.md').read_text(encoding='utf-8').endswith('Team')
+    assert 'Changed' not in (other.parent / 'alpha' / 'SKILL.md').read_text(encoding='utf-8')
 
 
 def test_concurrent_lookup_after_install_does_not_force_unload_twice(catalog, monkeypatch):

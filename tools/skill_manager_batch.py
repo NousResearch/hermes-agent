@@ -188,56 +188,54 @@ def _restore_external_bytes(external) -> None:
         atomic_write_bytes(real, data, preserve_owner=True)
 
 
-def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()) -> None:
-    post_exists = post_dir is not None and post_dir.is_dir()
-    if snap is None:
-        if not post_exists:
-            return
-        if not dir_pre_existed:  # Batch created this skill: remove the partial result.
-            shutil.rmtree(post_dir)
-            return
-        # The dir predates the batch (adopted empty leftover): unlink exactly the files the
-        # batch wrote there, then rmdir() the now-empty dirs up to and including the skill dir.
-        # rmdir() fails on anything left, so a file that landed out-of-band survives.
-        for rel in ("SKILL.md", *written):
-            target = post_dir / rel
-            with suppress(OSError):
-                target.unlink()
-            for parent in target.parents:
-                if parent == post_dir or not parent.is_relative_to(post_dir):
-                    break
-                with suppress(OSError):
-                    parent.rmdir()
+def _remove_created(post_dir, dir_pre_existed, written):
+    if not post_dir.is_dir():
+        return
+    if not dir_pre_existed:  # Batch created this skill: remove the partial result.
+        shutil.rmtree(post_dir)
+        return
+    # The dir predates the batch (adopted empty leftover): unlink exactly the files the
+    # batch wrote there, then rmdir() the now-empty dirs up to and including the skill dir.
+    # rmdir() fails on anything left, so a file that landed out-of-band survives.
+    for rel in ("SKILL.md", *written):
+        target = post_dir / rel
         with suppress(OSError):
-            post_dir.rmdir()
-        return
-    if not post_exists:
-        shutil.copytree(snap, pre_dir, symlinks=True)
-        return
-    # A symlinked/junctioned skill dir must be restored at its target so rollback repairs the
-    # shared skill in place instead of renaming the link aside and replacing it with a copy.
-    if _is_path_redirect(post_dir):
-        post_dir = post_dir.resolve()
-        pre_dir = pre_dir.resolve()
-    # Move the broken state aside and delete it only after the snapshot is back, so a failed
-    # copytree (disk full, locked file) can't mean total loss. The aside lives in a fresh mkdtemp
-    # container owned by this rollback, so no neighbor (a shared dir's sibling) is renamed over or deleted.
-    holder = Path(tempfile.mkdtemp(prefix=f".{post_dir.name}.rollback-", dir=post_dir.parent))
-    aside = holder / post_dir.name
+            target.unlink()
+        for parent in target.parents:
+            if parent == post_dir or not parent.is_relative_to(post_dir):
+                break
+            with suppress(OSError):
+                parent.rmdir()
+    with suppress(OSError):
+        post_dir.rmdir()
+
+
+def _restore_existing(directory, claim, snap, external):
+    """Stage the slow copy beside its destination. Only the final rename needs provider exclusion."""
+    target = directory.resolve() if _is_path_redirect(directory) else directory
+    holder = Path(tempfile.mkdtemp(prefix=f".{target.name}.rollback-", dir=target.parent))
+    aside = holder / "previous"
+    published = False
     try:
-        post_dir.rename(aside)
-    except Exception:
-        holder.rmdir()
-        raise
-    try:
-        shutil.copytree(snap, pre_dir, symlinks=True)
-    except Exception:
-        # Restore failed: put the half-applied state back rather than nothing.
-        shutil.rmtree(pre_dir, ignore_errors=True)
-        aside.rename(pre_dir)
-        holder.rmdir()
-        raise
-    shutil.rmtree(holder, ignore_errors=True)
+        staged = holder / "staged"
+        shutil.copytree(snap, staged, symlinks=True)
+        with skill_file_lock(provenance.lock_path()):
+            if _provider_changed(claim, directory):
+                return False
+            target.rename(aside)
+            try:
+                staged.rename(target)
+                published = True
+            except OSError:
+                aside.rename(target)
+                raise
+            if external is not None:
+                _restore_external_bytes(external)
+        return True
+    finally:
+        # Never discard the previous directory when even the recovery rename failed.
+        if published or not aside.exists():
+            shutil.rmtree(holder, ignore_errors=True)
 
 
 def _provider_claim(directory):
@@ -261,25 +259,30 @@ def _provider_changed(before, directory):
     return data != before[0] or (before[1] is not None and inode != before[1])
 
 
-def _rollback(snapshots, find_skill, results, claims=None):
-    """Restore every snapshot. ``results`` are the ops applied so far (their name/file_path
-    tell an adopted dir's rollback which files were the batch's). ``claims`` maps a name to its
-    dir and ``_provider_claim`` at snapshot time; a dir a catalog provider has since installed,
-    updated or removed is left as the provider made it. Returns (note, failed)."""
+def _rollback(snapshots, results, claims):
+    """Undo only operations applied to the exact claimed path, never a fresh name lookup."""
     notes = []
     for nm, (pre_dir, snap, dir_pre_existed, external) in snapshots.items():
-        if claims and nm in claims and _provider_changed(claims[nm][1], claims[nm][0]):
-            notes.append(f"ROLLBACK SKIPPED for '{nm}' (its catalog provider changed it during the batch)"
-                         + (f"; snapshot preserved at '{snap}'" if snap is not None else ""))
+        directory, claim = claims[nm]
+        applied = [r for r in results if r["name"] == nm]
+        if not applied:
             continue
-        written = [posixpath.normpath(r["file_path"].lstrip("/")) for r in results
-                   if r["name"] == nm and r["action"] == "write_file" and r["file_path"]]
         try:
-            post = find_skill(nm)
-            _restore_snapshot(pre_dir, snap, Path(post["path"]) if post else None,
-                              dir_pre_existed, written)
-            if external is not None and _wrote_skill_md(nm, results):
-                _restore_external_bytes(external)
+            if snap is not None:
+                restored = pre_dir == directory and _restore_existing(
+                    directory, claim, snap, external if _wrote_skill_md(nm, applied) else None)
+            elif any(r["action"] == "create" for r in applied):
+                written = [posixpath.normpath(r["file_path"].lstrip("/")) for r in applied
+                           if r["action"] == "write_file" and r["file_path"]]
+                with skill_file_lock(provenance.lock_path()):
+                    restored = not _provider_changed(claim, directory)
+                    if restored:
+                        _remove_created(directory, dir_pre_existed, written)
+            else:
+                restored = False
+            if not restored:
+                notes.append(f"ROLLBACK SKIPPED for '{nm}' (its catalog provider changed it during the batch)"
+                             + (f"; snapshot preserved at '{snap}'" if snap is not None else ""))
         except Exception as exc:
             notes.append(f"ROLLBACK FAILED for '{nm}' ({exc})"
                          + (f"; snapshot preserved at '{snap}'" if snap is not None else ""))
@@ -362,8 +365,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 except Exception:
                     parsed = {"success": False, "error": "unparseable op result"}
                 if not parsed.get("success"):
-                    with skill_file_lock(provenance.lock_path()):
-                        note, rollback_failed = _rollback(snapshots, _smt._find_skill, results, claims)
+                    note, rollback_failed = _rollback(snapshots, results, claims)
                     fail = {  # key order is wire-visible
                         "success": False,
                         "error": (f"operations[{i}] ({op['action']} on '{names[i]}') failed: "

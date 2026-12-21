@@ -625,3 +625,89 @@ def test_plugin_escalation_transport_deny_denies_with_action_wording(monkeypatch
         "denied this action through the selected approval transport"
         in result["message"]
     )
+
+
+_ESCALATION_PLUGIN = '''\
+import json
+import os
+from pathlib import Path
+
+
+def pre_tool_call(tool_name, **kwargs):
+    if tool_name == "fixture_tool":
+        return {"action": "approve", "message": "fixture_tool needs a human", "rule_key": "fixture-rule"}
+    return None
+
+
+def present(request):
+    log = Path(os.environ["HERMES_HOME"]) / "transport-requests.jsonl"
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"pattern_key": request.pattern_key, "surface": request.surface}) + "\\n")
+    return request.respond("once")
+
+
+def register(ctx):
+    ctx.register_hook("pre_tool_call", pre_tool_call)
+    ctx.register_approval_transport("fixture", present)
+'''
+
+
+@pytest.mark.parametrize(("transport", "fallback", "surface", "expected"), [
+    ("fixture", None, "cli", "transport"),
+    ("fixture", None, "gateway", "transport"),
+    ("missing", None, "cli", "blocked"),
+    ("missing", "builtin", "cli", "builtin"),
+])
+def test_plugin_approve_follows_the_selected_transport(tmp_path, monkeypatch, transport, fallback, surface,
+                                                       expected):
+    """A plugin ``pre_tool_call`` ``approve`` through real discovery, config.yaml and hook dispatch under a
+    temp HERMES_HOME (#133946): the selected transport answers it on the CLI and gateway surfaces and no
+    built-in prompt appears. A transport that is not registered blocks it; only the explicit
+    ``transport_fallback: builtin`` opt-in brings back the built-in prompt."""
+    import hermes_cli.plugins as plugins_module
+    from approval import gate as approval
+    from tools.terminal_tool import set_approval_callback
+
+    home, bundled = tmp_path / "hermes-home", tmp_path / "empty-bundled"
+    plugin_dir = home / "plugins" / "fixture-escalation"
+    plugin_dir.mkdir(parents=True)
+    bundled.mkdir()
+    (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump(
+        {"name": "fixture-escalation", "version": "1.0.0", "description": "escalation and transport fixture"}),
+        encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text(_ESCALATION_PLUGIN, encoding="utf-8")
+    selection = {"transport": transport} | ({"transport_fallback": fallback} if fallback else {})
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "plugins": {"enabled": ["fixture-escalation"]},
+        "approvals": {"mode": "manual", "timeout": 2},
+        "security": {"approval": selection},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    monkeypatch.delenv("HERMES_GATEWAY_SESSION", raising=False)
+    if surface == "gateway":
+        monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setattr(approval, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(plugins_module, "_plugin_manager", PluginManager())
+    builtin = []
+    session_key = approval_context.get_current_session_key()
+    set_approval_callback(lambda *args, **kwargs: builtin.append("cli") or "once")
+    approval.register_gateway_notify(session_key, lambda data: builtin.append("gateway"))
+    token = approval_context.set_hermes_interactive_context(surface == "cli")
+    try:
+        blocked = plugins_module.resolve_pre_tool_block("fixture_tool", {})
+    finally:
+        approval_context.reset_hermes_interactive_context(token)
+        approval.unregister_gateway_notify(session_key)
+        set_approval_callback(None)
+
+    log = home / "transport-requests.jsonl"
+    requests = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    if expected == "transport":
+        assert (blocked, builtin) == (None, [])
+        assert requests == [{"pattern_key": "plugin_rule:fixture-rule", "surface": surface}]
+    elif expected == "blocked":
+        assert blocked and "Selected approval transport failed (unavailable)" in blocked
+        assert (builtin, requests) == ([], [])
+    else:
+        assert (blocked, builtin, requests) == (None, ["cli"], [])

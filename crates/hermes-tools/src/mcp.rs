@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Model Context Protocol clients, tool adapters, and mutation-resistant tool pins.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -682,6 +684,10 @@ fn cimd_client_id_url_has_traversal(raw: &str) -> bool {
         matches!(normalized.as_str(), "." | "..")
             || normalized.contains("%2f")
             || normalized.contains("%5c")
+            || normalized.contains("%252e")
+            || normalized.contains("%252f")
+            || normalized.contains("%255c")
+            || normalized.contains(';')
     })
 }
 
@@ -702,6 +708,7 @@ pub struct McpHttpClient {
     next_id: AtomicU64,
     bearer_token: Option<zeroize::Zeroizing<String>>,
     oauth_cimd_client_id: Option<McpCimdClientId>,
+    secrets: Option<Arc<SecretScope>>,
 }
 
 impl std::fmt::Debug for McpHttpClient {
@@ -746,6 +753,7 @@ impl McpHttpClient {
             next_id: AtomicU64::new(1),
             bearer_token: None,
             oauth_cimd_client_id: None,
+            secrets: None,
         })
     }
 
@@ -767,6 +775,13 @@ impl McpHttpClient {
     #[must_use]
     pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
         self.bearer_token = Some(zeroize::Zeroizing::new(token.into()));
+        self
+    }
+
+    /// Attach the secret scope used to redact HTTP transport errors.
+    #[must_use]
+    pub fn with_secret_scope(mut self, secrets: Arc<SecretScope>) -> Self {
+        self.secrets = Some(secrets);
         self
     }
 
@@ -837,6 +852,7 @@ impl McpHttpClient {
 
     async fn request(&self, method: &str, params: Value) -> HermesResult<Value> {
         let bearer = self.bearer_token.as_deref().map(String::as_str);
+        let secrets = self.secrets.as_deref();
         let allows_plaintext = self.allow_private
             && is_loopback_url(&self.endpoint)
             && self.endpoint.scheme() == "http";
@@ -880,7 +896,7 @@ impl McpHttpClient {
         let response = request_builder
             .send()
             .await
-            .map_err(|err| http_error(err, None, bearer))?;
+            .map_err(|err| http_error(err, secrets, bearer))?;
         if response.status().is_redirection() {
             return Err(HermesError::Security(
                 "MCP HTTP server returned a redirect; refusing to follow it with credentials"
@@ -889,8 +905,8 @@ impl McpHttpClient {
         }
         let response = response
             .error_for_status()
-            .map_err(|err| http_error(err, None, bearer))?;
-        let response: JsonRpcResponse = read_http_json(response, Some(id), bearer).await?;
+            .map_err(|err| http_error(err, secrets, bearer))?;
+        let response: JsonRpcResponse = read_http_json(response, Some(id), bearer, secrets).await?;
         response.into_result_with_token(id, bearer)
     }
 }
@@ -970,14 +986,12 @@ struct StdioSession {
 
 impl Drop for StdioSession {
     fn drop(&mut self) {
-        let pgid = match self.child.try_wait() {
-            Ok(Some(_)) => {
-                self.pgid = None;
-                None
-            }
-            Ok(None) | Err(_) => self.pgid.take(),
-        };
-        hermes_terminal::kill_optional_process_group(pgid);
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            self.pgid = None;
+            return;
+        }
+        hermes_terminal::kill_optional_process_group(self.pgid.take());
+        let _ = self.child.start_kill();
     }
 }
 
@@ -1371,10 +1385,27 @@ fn validate_mcp_descriptor(descriptor: &McpToolDescriptor) -> HermesResult<()> {
             "MCP tool descriptor name must be 1..={MAX_MCP_RAW_NAME_BYTES} bytes"
         )));
     }
+    if descriptor.name.chars().any(|character| {
+        character.is_control() || character.is_whitespace() || is_dangerous_invisible(character)
+    }) {
+        return Err(HermesError::Validation(
+            "MCP tool descriptor name must not contain whitespace, control, or invisible formatting characters"
+                .to_owned(),
+        ));
+    }
     if descriptor.description.len() > MAX_MCP_DESCRIPTION_BYTES {
         return Err(HermesError::Validation(format!(
             "MCP tool description exceeds {MAX_MCP_DESCRIPTION_BYTES} bytes"
         )));
+    }
+    if descriptor.description.chars().any(|character| {
+        (character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+            || is_dangerous_invisible(character)
+    }) {
+        return Err(HermesError::Validation(
+            "MCP tool description must not contain non-whitespace control or invisible formatting characters"
+                .to_owned(),
+        ));
     }
     if !descriptor.input_schema.is_object() {
         return Err(HermesError::Validation(
@@ -1427,14 +1458,13 @@ fn validate_mcp_descriptor(descriptor: &McpToolDescriptor) -> HermesResult<()> {
 /// - `required` (array of strings): every listed field must be present.
 /// - `additionalProperties: false` (boolean only; schema-valued forms are not
 ///   evaluated): rejects keys not declared in `properties`.
-/// - `properties.<field>.type` (single JSON Schema primitive type string:
-///   `"string"`, `"integer"`, `"number"`, `"boolean"`, `"array"`, `"object"`,
-///   `"null"`): checks the top-level value's JSON kind (`"integer"` requires an
-///   exact `i64`/`u64`).
+/// - `properties.<field>.type` (a JSON Schema primitive type string or an array
+///   of type strings): checks the top-level value's JSON kind against one of the
+///   declared types (`"integer"` requires an exact `i64`/`u64`).
 ///
 /// Richer JSON Schema keywords (`pattern`, `enum`, `min*`/`max*`, `format`,
-/// `oneOf`/`anyOf`/`allOf`, `$ref`, union `type` arrays, and nested schemas)
-/// are intentionally not enforced client-side.
+/// `oneOf`/`anyOf`/`allOf`, `$ref`, and nested schemas) are intentionally not
+/// enforced client-side.
 fn validate_mcp_arguments(descriptor: &McpToolDescriptor, args: &Value) -> HermesResult<()> {
     let args_obj = args.as_object().ok_or_else(|| {
         HermesError::Validation("MCP tool arguments must be a JSON object".to_owned())
@@ -1484,17 +1514,27 @@ fn validate_mcp_arguments(descriptor: &McpToolDescriptor, args: &Value) -> Herme
     }
     if let Some(Value::Object(properties)) = descriptor.input_schema.get("properties") {
         for (field, value) in args_obj {
-            if let Some(expected_type) = properties
-                .get(field)
-                .and_then(|schema| schema.get("type"))
-                .and_then(Value::as_str)
-                && !matches_json_schema_type(value, expected_type)
+            if let Some(expected_type) = properties.get(field).and_then(|schema| schema.get("type"))
             {
-                return Err(HermesError::Validation(format!(
-                    "MCP tool argument '{}' must be of type '{}'",
-                    sanitize_mcp_error_text(field),
-                    sanitize_mcp_error_text(expected_type),
-                )));
+                let matches = match expected_type {
+                    Value::String(expected) => matches_json_schema_type(value, expected),
+                    Value::Array(types) => types
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|expected| matches_json_schema_type(value, expected)),
+                    _ => true,
+                };
+                if !matches {
+                    let expected = match expected_type {
+                        Value::String(expected) => expected.clone(),
+                        other => other.to_string(),
+                    };
+                    return Err(HermesError::Validation(format!(
+                        "MCP tool argument '{}' must be of type '{}'",
+                        sanitize_mcp_error_text(field),
+                        sanitize_mcp_error_text(&expected),
+                    )));
+                }
             }
         }
     }
@@ -1619,6 +1659,7 @@ async fn read_http_json<T>(
     response: Response,
     expected_id: Option<u64>,
     bearer_token: Option<&str>,
+    secrets: Option<&SecretScope>,
 ) -> HermesResult<T>
 where
     T: serde::de::DeserializeOwned,
@@ -1642,14 +1683,14 @@ where
         )));
     }
     if event_stream {
-        return read_http_sse_json(response, expected_id, bearer_token).await;
+        return read_http_sse_json(response, expected_id, bearer_token, secrets).await;
     }
     let mut response = response;
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|err| http_error(err, None, bearer_token))?
+        .map_err(|err| http_error(err, secrets, bearer_token))?
     {
         if bytes.len().saturating_add(chunk.len()) > MAX_MCP_RESPONSE_BYTES {
             return Err(HermesError::Protocol(format!(
@@ -1662,6 +1703,9 @@ where
         .map_err(|err| scrub_serialization_error(err.into(), bearer_token))
 }
 
+const MAX_SSE_SKIPPED_EVENTS: usize = 256;
+const MAX_SSE_DATA_LINES: usize = 4096;
+
 #[derive(Default)]
 struct SseEventDecoder {
     pending_line: Vec<u8>,
@@ -1670,9 +1714,9 @@ struct SseEventDecoder {
 }
 
 impl SseEventDecoder {
-    fn push_chunk(&mut self, chunk: &[u8]) -> HermesResult<Vec<String>> {
-        let mut payloads = Vec::new();
-        for &byte in chunk {
+    fn next_payload(&mut self, chunk: &[u8], offset: &mut usize) -> HermesResult<Option<String>> {
+        while let Some(&byte) = chunk.get(*offset) {
+            *offset = (*offset).saturating_add(1);
             if self.pending_cr {
                 self.pending_cr = false;
                 if byte == b'\n' {
@@ -1682,17 +1726,17 @@ impl SseEventDecoder {
             if byte == b'\r' {
                 self.pending_cr = true;
                 if let Some(payload) = self.finish_line()? {
-                    payloads.push(payload);
+                    return Ok(Some(payload));
                 }
             } else if byte == b'\n' {
                 if let Some(payload) = self.finish_line()? {
-                    payloads.push(payload);
+                    return Ok(Some(payload));
                 }
             } else {
                 self.pending_line.push(byte);
             }
         }
-        Ok(payloads)
+        Ok(None)
     }
 
     fn finish_eof(&mut self) -> HermesResult<Option<String>> {
@@ -1709,6 +1753,13 @@ impl SseEventDecoder {
         }
         let line = String::from_utf8(line)
             .map_err(|_| HermesError::Protocol("MCP SSE response is not valid UTF-8".to_owned()))?;
+        if (line.starts_with("data:") || line == "data")
+            && self.data_lines.len() >= MAX_SSE_DATA_LINES
+        {
+            return Err(HermesError::Protocol(format!(
+                "MCP SSE event data line limit of {MAX_SSE_DATA_LINES} exceeded"
+            )));
+        }
         if let Some(rest) = line.strip_prefix("data:") {
             let value = rest.strip_prefix(' ').unwrap_or(rest);
             self.data_lines.push(value.to_owned());
@@ -1745,20 +1796,43 @@ where
     Ok(Some(serde_json::from_value(value)?))
 }
 
+fn match_sse_payload_bounded<T>(
+    payload: &str,
+    expected_id: Option<u64>,
+    skipped_events: &mut usize,
+) -> HermesResult<Option<T>>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let parsed = match_sse_payload(payload, expected_id)?;
+    if parsed.is_some() {
+        return Ok(parsed);
+    }
+    *skipped_events = (*skipped_events).saturating_add(1);
+    if *skipped_events > MAX_SSE_SKIPPED_EVENTS {
+        return Err(HermesError::Protocol(format!(
+            "MCP SSE skipped event limit of {MAX_SSE_SKIPPED_EVENTS} exceeded"
+        )));
+    }
+    Ok(None)
+}
+
 async fn read_http_sse_json<T>(
     mut response: Response,
     expected_id: Option<u64>,
     bearer_token: Option<&str>,
+    secrets: Option<&SecretScope>,
 ) -> HermesResult<T>
 where
     T: serde::de::DeserializeOwned,
 {
     let mut decoder = SseEventDecoder::default();
     let mut total_bytes = 0_usize;
+    let mut skipped_events = 0_usize;
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|err| http_error(err, None, bearer_token))?
+        .map_err(|err| http_error(err, secrets, bearer_token))?
     {
         total_bytes = total_bytes.saturating_add(chunk.len());
         if total_bytes > MAX_MCP_RESPONSE_BYTES {
@@ -1766,16 +1840,18 @@ where
                 "MCP HTTP response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
             )));
         }
-        for payload in decoder.push_chunk(&chunk)? {
-            if let Some(parsed) = match_sse_payload(&payload, expected_id)
-                .map_err(|err| scrub_serialization_error(err, bearer_token))?
+        let mut offset = 0_usize;
+        while let Some(payload) = decoder.next_payload(&chunk, &mut offset)? {
+            if let Some(parsed) =
+                match_sse_payload_bounded(&payload, expected_id, &mut skipped_events)
+                    .map_err(|err| scrub_serialization_error(err, bearer_token))?
             {
                 return Ok(parsed);
             }
         }
     }
     if let Some(payload) = decoder.finish_eof()?
-        && let Some(parsed) = match_sse_payload(&payload, expected_id)
+        && let Some(parsed) = match_sse_payload_bounded(&payload, expected_id, &mut skipped_events)
             .map_err(|err| scrub_serialization_error(err, bearer_token))?
     {
         return Ok(parsed);
@@ -1799,15 +1875,25 @@ fn scrub_serialization_error(error: HermesError, bearer_token: Option<&str>) -> 
     }
 }
 
+fn redact_http_error_url(detail: &mut String, url: &Url) {
+    *detail = detail.replace(url.as_str(), "[REDACTED_URL]");
+    if let Some(query) = url.query().filter(|query| !query.is_empty()) {
+        *detail = detail.replace(query, "[REDACTED_QUERY]");
+    }
+    if let Some(password) = url.password().filter(|password| !password.is_empty()) {
+        *detail = detail.replace(password, "[REDACTED]");
+    }
+}
+
 fn http_error(
     error: reqwest::Error,
     secrets: Option<&SecretScope>,
     bearer_token: Option<&str>,
 ) -> HermesError {
-    let raw_url = error.url().map(|url| url.as_str().to_owned());
+    let url = error.url().cloned();
     let mut detail = error.without_url().to_string();
-    if let Some(url) = raw_url {
-        detail = detail.replace(&url, "[REDACTED_URL]");
+    if let Some(url) = url.as_ref() {
+        redact_http_error_url(&mut detail, url);
     }
     let detail = Redactor::redact_text(&scrub_bearer_token(&detail, bearer_token), secrets);
     let detail = sanitize_mcp_error_text(&detail);
@@ -2108,7 +2194,7 @@ mod tests {
             let error =
                 McpToolAdapter::new_namespaced(client.clone(), "server", descriptor).unwrap_err();
             assert!(matches!(error, HermesError::Validation(_)), "{error}");
-            assert!(client.pins().snapshot().unwrap().is_empty());
+            assert_eq!(client.pins().snapshot().unwrap(), BTreeMap::new());
         }
 
         for (name, schema) in [
@@ -2190,10 +2276,12 @@ mod tests {
 
     #[tokio::test]
     async fn adapter_discovery_errors_strip_controls_from_tool_names() {
-        let client = Arc::new(EmptyDiscoveryClient {
-            pins: Arc::new(ToolPinStore::new()),
-        });
         let descriptor = test_descriptor("fleet\u{009b}\x1b_health");
+        let pins = Arc::new(ToolPinStore::from_pins(BTreeMap::from([(
+            descriptor.name.clone(),
+            descriptor.pin_hash().unwrap(),
+        )])));
+        let client = Arc::new(EmptyDiscoveryClient { pins });
         assert!(matches!(
             McpToolAdapter::new(
                 Arc::clone(&client) as Arc<dyn McpClient>,
@@ -2209,7 +2297,6 @@ mod tests {
             ),
             Err(HermesError::Validation(_))
         ));
-        client.pin_store().pin_or_verify(&descriptor).unwrap();
         let adapter = McpToolAdapter {
             descriptor,
             exposed_name: "mcp__srv__fleet_health".to_owned(),
@@ -2281,7 +2368,7 @@ mod tests {
             fresh.pin_all(&[big_desc]),
             Err(HermesError::Validation(_))
         ));
-        assert!(fresh.snapshot().unwrap().is_empty());
+        assert_eq!(fresh.snapshot().unwrap(), BTreeMap::new());
 
         // Sanitized exposed-name collisions are rejected.
         let collision = fresh
@@ -2289,7 +2376,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(collision, HermesError::Security(_)), "{collision}");
         assert!(collision.to_string().contains("colliding"));
-        assert!(fresh.snapshot().unwrap().is_empty());
+        assert_eq!(fresh.snapshot().unwrap(), BTreeMap::new());
     }
 
     #[tokio::test]
@@ -2674,12 +2761,9 @@ mod tests {
     #[test]
     fn sse_decoder_flushes_trailing_event_on_eof_and_handles_none_expected_id() {
         let mut decoder = SseEventDecoder::default();
-        assert_eq!(
-            decoder
-                .push_chunk(b"data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"eof\":true}}")
-                .unwrap(),
-            Vec::<String>::new()
-        );
+        let chunk = b"data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"eof\":true}}";
+        let mut offset = 0_usize;
+        assert_eq!(decoder.next_payload(chunk, &mut offset).unwrap(), None);
         let trailing = decoder.finish_eof().unwrap().unwrap();
         let parsed: JsonRpcResponse = match_sse_payload(&trailing, None).unwrap().unwrap();
         assert_eq!(parsed.id, json!(7));
@@ -2827,6 +2911,7 @@ mod tests {
                 "opaque-direct-bearer-888".to_owned(),
             )),
             oauth_cimd_client_id: None,
+            secrets: None,
         };
         let direct_rendered = format!("{direct:?}");
         assert!(
@@ -3091,6 +3176,230 @@ mod tests {
                 "unpinned={unpinned}: {rendered}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_drop_without_process_group_kills_child() {
+        let mut command = Command::new("/bin/sleep");
+        command
+            .arg("60")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(false);
+        let mut child = command.spawn().unwrap();
+        let pid = child.id().unwrap().to_string();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        drop(StdioSession {
+            child,
+            pgid: None,
+            stdin,
+            stdout: BufReader::new(stdout),
+        });
+
+        let mut terminated = false;
+        for _ in 0..40 {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            let zombie = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid])
+                .output()
+                .is_ok_and(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .trim()
+                        .starts_with('Z')
+                });
+            if !alive || zombie {
+                terminated = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !terminated {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid])
+                .status();
+        }
+        assert!(terminated, "child {pid} remained alive after drop");
+    }
+
+    #[test]
+    fn sse_decoder_enforces_data_line_limit() {
+        let mut decoder = SseEventDecoder::default();
+        for _ in 0..MAX_SSE_DATA_LINES {
+            decoder.pending_line.extend_from_slice(b"data");
+            decoder.finish_line().unwrap();
+        }
+        assert_eq!(decoder.data_lines.len(), MAX_SSE_DATA_LINES);
+
+        decoder.pending_line.extend_from_slice(b"data");
+        let error = decoder.finish_line().unwrap_err();
+        assert!(matches!(&error, HermesError::Protocol(_)), "{error}");
+        assert!(error.to_string().contains("data line limit"));
+        assert_eq!(decoder.data_lines.len(), MAX_SSE_DATA_LINES);
+    }
+
+    #[test]
+    fn sse_reader_enforces_skipped_event_limit_and_accepts_first_match() {
+        let skipped_payload = r#"{"jsonrpc":"2.0","id":99,"result":{}}"#;
+        let mut skipped_events = 0_usize;
+        for _ in 0..MAX_SSE_SKIPPED_EVENTS {
+            let parsed = match_sse_payload_bounded::<JsonRpcResponse>(
+                skipped_payload,
+                Some(1),
+                &mut skipped_events,
+            )
+            .unwrap();
+            assert!(parsed.is_none());
+        }
+        assert_eq!(skipped_events, MAX_SSE_SKIPPED_EVENTS);
+
+        let error = match_sse_payload_bounded::<JsonRpcResponse>(
+            skipped_payload,
+            Some(1),
+            &mut skipped_events,
+        )
+        .unwrap_err();
+        assert!(matches!(&error, HermesError::Protocol(_)), "{error}");
+        assert!(error.to_string().contains("skipped event limit"));
+
+        let matching_payload = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+        let matching = match_sse_payload_bounded::<JsonRpcResponse>(
+            matching_payload,
+            Some(1),
+            &mut skipped_events,
+        )
+        .unwrap();
+        assert!(matching.is_some());
+    }
+
+    #[test]
+    fn sse_decoder_returns_first_event_without_processing_remaining_chunk() {
+        let chunk = b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\ndata:not-json\n\n";
+        let mut decoder = SseEventDecoder::default();
+        let mut offset = 0_usize;
+        let payload = decoder.next_payload(chunk, &mut offset).unwrap().unwrap();
+        let parsed = match_sse_payload::<JsonRpcResponse>(&payload, Some(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.id, json!(1));
+        assert!(offset < chunk.len());
+        assert_eq!(decoder.pending_line, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn descriptor_validation_rejects_unsafe_name_and_description_characters() {
+        for name in [
+            "bad name",
+            "bad\nname",
+            "bad\u{200b}name",
+            "bad\u{202e}name",
+            "bad\u{2066}name",
+            "bad\u{e0001}name",
+        ] {
+            let descriptor = McpToolDescriptor::new(name, "valid", json!({"type": "object"}));
+            let error = validate_mcp_descriptor(&descriptor).unwrap_err();
+            assert!(matches!(&error, HermesError::Validation(_)), "{name:?}");
+        }
+        for description in [
+            "bad\x1bdescription",
+            "bad\u{0085}description",
+            "bad\u{200b}description",
+            "bad\u{202e}description",
+            "bad\u{e0001}description",
+        ] {
+            let descriptor =
+                McpToolDescriptor::new("valid_name", description, json!({"type": "object"}));
+            let error = validate_mcp_descriptor(&descriptor).unwrap_err();
+            assert!(
+                matches!(&error, HermesError::Validation(_)),
+                "{description:?}"
+            );
+        }
+
+        let multiline = McpToolDescriptor::new(
+            "valid_name",
+            "first line\nsecond line\r\n\tindented",
+            json!({"type": "object"}),
+        );
+        assert!(validate_mcp_descriptor(&multiline).is_ok());
+    }
+
+    #[test]
+    fn argument_validation_enforces_json_schema_union_type_arrays() {
+        let descriptor = McpToolDescriptor::new(
+            "union_tool",
+            "Union parameters",
+            json!({
+                "type": "object",
+                "properties": {
+                    "value": {"type": ["string", "null"]}
+                }
+            }),
+        );
+        for valid in [json!({"value": "text"}), json!({"value": null})] {
+            validate_mcp_arguments(&descriptor, &valid).unwrap();
+        }
+        for invalid in [
+            json!({"value": 42}),
+            json!({"value": false}),
+            json!({"value": []}),
+            json!({"value": {}}),
+        ] {
+            let error = validate_mcp_arguments(&descriptor, &invalid).unwrap_err();
+            assert!(
+                matches!(&error, HermesError::Validation(_)),
+                "{invalid}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_error_url_redaction_removes_query_and_password() {
+        let url =
+            Url::parse("https://user:synthetic-password@example.invalid/mcp?key=synthetic-query")
+                .unwrap();
+        let mut detail = format!(
+            "request {url} failed with password={} and query={}",
+            url.password().unwrap_or_default(),
+            url.query().unwrap_or_default()
+        );
+        redact_http_error_url(&mut detail, &url);
+
+        assert!(!detail.contains("synthetic-password"), "{detail}");
+        assert!(!detail.contains("synthetic-query"), "{detail}");
+        assert!(detail.contains("[REDACTED_URL]"), "{detail}");
+        assert!(detail.contains("[REDACTED_QUERY]"), "{detail}");
+        assert!(detail.contains("password=[REDACTED]"), "{detail}");
+    }
+
+    #[test]
+    fn cimd_client_id_rejects_double_encoded_traversal_and_matrix_parameters() {
+        for rejected in [
+            "https://client.example.com/oauth/%252e%252e/client-metadata.json",
+            "https://client.example.com/oauth/%252E%252E/client-metadata.json",
+            "https://client.example.com/oauth/%252f/client-metadata.json",
+            "https://client.example.com/oauth/%252F/client-metadata.json",
+            "https://client.example.com/oauth/%255c/client-metadata.json",
+            "https://client.example.com/oauth/%255C/client-metadata.json",
+            "https://client.example.com/oauth;v=1/client-metadata.json",
+            "https://client.example.com/oauth/client-metadata.json;v=1",
+        ] {
+            assert!(
+                McpCimdClientId::parse(rejected).is_err(),
+                "accepted {rejected}"
+            );
+        }
+        assert!(
+            McpCimdClientId::parse("https://client.example.com/oauth/client%2Dmetadata.json")
+                .is_ok()
+        );
     }
 
     const OAUTH_CIMD_URL: &str = "https://client.example.com/oauth/client-metadata.json";

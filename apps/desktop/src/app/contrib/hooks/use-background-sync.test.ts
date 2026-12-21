@@ -1293,6 +1293,20 @@ describe('rehydrateLiveSessionStatuses', () => {
 
     expect($sessionStates.get()).toBe(before)
   })
+
+  // The snapshot still owns transitions for rows this window already holds state for.
+  it.each([
+    ['a busy row that went idle stops working', { busy: true }, 'stored-held', { busy: false, needsInput: false }],
+    ['a waiting row that went idle clears attention', { busy: true, needsInput: true }, 'stored-held', { busy: false, needsInput: false }],
+    ['a just-submitted turn stays busy before its first token', { awaitingResponse: true, busy: true }, 'stored-held', { busy: true }],
+    ['a moved row publishes its new stored id', {}, 'stored-moved', { storedSessionId: 'stored-moved' }]
+  ])('%s', (_name, held, storedSessionId, expected) => {
+    publishSessionState('runtime-held', { ...createClientSessionState('stored-held'), ...held })
+
+    rehydrateLiveSessionStatuses({ sessions: [{ id: 'runtime-held', session_key: storedSessionId, status: 'idle' }] })
+
+    expect($sessionStates.get()['runtime-held']).toMatchObject(expected)
+  })
 })
 
 describe('typing-aware sessions.changed deferral', () => {

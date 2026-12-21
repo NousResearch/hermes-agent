@@ -199,13 +199,50 @@ export function delegationTurn(
   return { prompt: own || restated || heard.prompt, restatement }
 }
 
-/** `heard` holds user words spoken after what `owned` delegated: new speech, not the same audio
- *  transcribed again (a repeated fragment ends no later than the one already delegated). */
+/** When a hand-off was made. `at`: on the call's clock, when the transport's fragments say when
+ *  their words were spoken (`VoiceLiveTransport.spokenClockNow`); null when their times are only
+ *  arrival times. `after`: the newest fragment then. `worded`: it carried user words of its own. */
+export interface HandOffMark {
+  after: LiveTranscriptFragment | null
+  at: null | number
+  worded: boolean
+}
+
+export function handOffMark(context: LiveTranscriptFragment[], at: null | number, worded: boolean): HandOffMark {
+  return { after: context.at(-1) ?? null, at, worded }
+}
+
+const userWords = (fragment: LiveTranscriptFragment) => fragment.speaker === 'user' && Boolean(fragment.text.trim())
+
+/** Whether the user words after `owned` were SPOKEN after the hand-off `mark` was made: speech
+ *  timing decides, never the order transcripts arrived in (Gemini answers a tool call before it
+ *  transcribes the words, so an utterance's transcript can land after its own hand-off). With no
+ *  speech timing, words that arrived after the hand-off count, except the first user turn to
+ *  arrive after a hand-off made with no words of its own: that is its utterance, transcribed late. */
 export function newUserSpeech(
-  heard: { said: string; through: LiveTranscriptFragment | null },
-  owned: LiveTranscriptFragment | null
+  context: LiveTranscriptFragment[],
+  owned: LiveTranscriptFragment | null,
+  mark: HandOffMark | null
 ): boolean {
-  return Boolean(heard.said) && !(owned && heard.through && heard.through.endMs <= owned.endMs)
+  const heard = context.slice((owned ? context.lastIndexOf(owned) : -1) + 1).filter(userWords)
+
+  if (!heard.length || !mark) {
+    return heard.length > 0
+  }
+
+  const { at } = mark
+
+  if (at !== null) {
+    return heard.some(fragment => fragment.endMs > at)
+  }
+
+  const arrived = context.slice((mark.after ? context.lastIndexOf(mark.after) : -1) + 1)
+  // The hand-off's own late utterance: its first user turn (no voice line between its fragments).
+  const lateStart = mark.worded ? -1 : arrived.findIndex(userWords)
+  const lateEnd = lateStart < 0 ? -1 : arrived.findIndex((fragment, i) => i > lateStart && fragment.speaker !== 'user')
+  const late = lateStart < 0 ? [] : arrived.slice(lateStart, lateEnd < 0 ? undefined : lateEnd)
+
+  return heard.some(fragment => arrived.includes(fragment) && !late.includes(fragment))
 }
 
 /** An engine's request in comparable form (case, punctuation and spacing are not what was

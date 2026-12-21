@@ -187,7 +187,7 @@ _DETAIL_MODES = frozenset({"hidden", "collapsed", "expanded"})
 # sessionless onboarding.state/set_run retire legacy setup metadata and read/write the installation's
 # guide progress.
 _LONG_HANDLERS = frozenset({
-    "approval.pending", "approval.received",
+    "approval.pending", "approval.received", "approval.save_rule",
     "session.foreign.list", "session.foreign.preview", "session.foreign.import",
     "billing.state", "subscription.state", "subscription.preview", "subscription.change",
     "subscription.resume", "subscription.upgrade", "usage.bars", "session.usage", "billing.step_up",
@@ -652,7 +652,10 @@ def _approval_request_payload(data: dict | None) -> dict:
                 choices.append("always")
         payload["choices"] = choices + ["deny"]
     from gateway.run import _redact_approval_command  # description too: consent prompts carry MCP/vault text
-    payload.update({k: _redact_approval_command(payload[k]) for k in ("command", "description", "path", "host", "label", "risk") if k in payload})
+    payload.update({k: _redact_approval_command(payload[k]) for k in ("command", "description", "path", "host", "label", "risk", "why") if k in payload})
+    if "effect" in payload:
+        from tools.connectors.effects import redact_effect
+        payload["effect"] = redact_effect(payload["effect"])
     return payload
 
 

@@ -4,12 +4,20 @@ Bodies are rebound onto server.py's globals at install time (see
 method_ctx.bind_module), so they reference server.py globals bare.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import contextlib
 
 from tui_gateway import user_device_sidecar
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # Installed by bind_module against the owning server namespace, not imported at runtime.
+    from collections.abc import Callable
+
+    _ok: Callable[[Any, dict], dict]
+    _err: Callable[..., dict]
+    _sess: Callable[[dict, Any], tuple[Any, Any]]
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -569,15 +577,17 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
                     if durable_rebind_history is None:
                         raise RuntimeError("could not load durable row identities for truncation")
                     old_active_row_ids.update(_row_ids_of(durable_rebind_history))
-                old_survivor_row_ids = [_message_row_id(message) for message in truncated]
+                from session_rules.recovery import without_projected_orphans
+                durable = without_projected_orphans(truncated)
+                old_survivor_row_ids = [_message_row_id(message) for message in durable]
                 # Only the live rows: a bare replace would DELETE the compaction archive (active=0
                 # rows) on every edit.  Archived, not deleted: a mis-aimed cut stays recoverable.
                 replaced = persistence.messages.replace_transcript(
-                    truncation_key, [_new_message(message) for message in truncated], ReplaceMode.ARCHIVE_DROPPED,
+                    truncation_key, [_new_message(message) for message in durable], ReplaceMode.ARCHIVE_DROPPED,
                     reject_active_turn_lease=True)
                 # The row state the write gave each message: a kept row only its id and uid, an inserted row
                 # its stored timestamp, ownership version and tool-call uids as well.
-                for message, row in zip(truncated, replaced.rows):
+                for message, row in zip(durable, replaced.rows):
                     message["_row_id"] = int(row.id)
                     if row.message_uid:
                         message["message_uid"] = row.message_uid
@@ -603,7 +613,7 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
                 fields["survivor_row_id_map"] = row_id_map = {
                     str(old_row_id): new_row_id
                     for old_row_id, new_row_id in zip(
-                        old_survivor_row_ids, (_message_row_id(message) for message in truncated))
+                        old_survivor_row_ids, (_message_row_id(message) for message in durable))
                     if isinstance(old_row_id, int) and isinstance(new_row_id, int)
                     and old_row_id in requested_rebind_ids}
                 for dropped_row_id in requested_rebind_ids.intersection(old_active_row_ids):
@@ -1461,7 +1471,7 @@ def _(rid, params: dict) -> dict:
     # on `_wait_agent` (up to 30 s) while a cold agent build is still in flight (#164776).
     if (session.get("agent") is None and session.get("agent_ready") is not None
             and not session.get("_compute_host_active")):
-        return _ok(rid, {"approvals": []})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        return _ok(rid, {"approvals": []})
     return _approval_reply(
         rid, "approvals", lambda a: a.list_gateway_approvals(session["session_key"]))
 
@@ -1492,6 +1502,19 @@ def _(rid, params: dict) -> dict:
         lambda a: a.resolve_gateway_approval(
             session["session_key"], params.get("choice", "deny"),
             resolve_all=params.get("all", False), request_id=params.get("request_id")))
+
+
+@method("approval.save_rule")
+def _(rid, params: dict) -> dict:
+    """Turn an expired approval's proposed rule into this profile's saved rule for next time. The
+    expired action stays refused: this writes the rule and nothing else."""
+    session, err = _sess(params, rid)
+    if err:
+        return err
+    if not isinstance(request_id := params.get("request_id"), str) or not request_id:
+        return _err(rid, 4006, "request_id required")
+    from approval.expired_rules import save_rule
+    return _ok(rid, save_rule(session["session_key"], request_id))
 
 
 # ── attachments ─────────────────────────────────────────────────────────────

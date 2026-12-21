@@ -2,6 +2,7 @@ import { type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
+import { sshAttachMessage } from '@/lib/boot-copy'
 import { offerCloudSignInRefusal } from '@/lib/browser-transport'
 import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { errorPageText } from '@/lib/error-page-text'
@@ -454,7 +455,7 @@ export function readableError(
       raw.match(/Error invoking remote method '[^']+': Error: (.+)$/s)?.[1] ??
       raw
 
-    return { message, category: 'other' }
+    return { message: sshAttachMessage(message), category: 'other' }
   }
 
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw

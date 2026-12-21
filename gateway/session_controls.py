@@ -35,7 +35,7 @@ def _refusal_data(exc: AuthorityRefusal) -> dict:
     """The ``error.data`` for one ``AuthorityRefusal``: always the reason, plus the field and the
     detail when the raiser named them."""
     data = _storage_failure_data(exc.__cause__) if exc.reason == 'storage_unavailable' else {'reason': exc.reason}
-    for key in ('field', 'detail'):
+    for key in ('field', 'detail', 'model_reasoning_effort'):
         value = getattr(exc, key, None)
         if value:
             data[key] = value
@@ -643,7 +643,7 @@ class AuthorityConnection:
     async def _create(self, params, title):
         from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
         from gateway.session_local_recovery import restore_local_session
-        from gateway.session_local_title import resolve_titled_session, title_new_session
+        from gateway.session_local_title import resolve_settled_title, title_new_session
         from gateway.session_policy import BYPASS_FIELDS
         from gateway.session_runtime_workers import tracked_write
         store = authority_persistence(self.authority)
@@ -654,7 +654,7 @@ class AuthorityConnection:
             raise AuthorityRefusal('invalid_params', field='hidden', detail='must be a boolean')
         held = None
         try:
-            ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
+            ref = title and await resolve_settled_title(self.authority, self.actor, title, missing_ok=True)
         except AuthorityRefusal as exc:
             from gateway.session_bot import unadoptable_bot_chat
             if exc.reason != 'not_found' or (held := unadoptable_bot_chat(self.authority, self.actor, title)) is None:
@@ -762,9 +762,9 @@ class AuthorityConnection:
             # instead of being re-minted. Never confirms another principal's titles.
             # A deliberately archived Bot Chat is skipped inside sessions.get_by_title /
             # resolve_by_title (#139779); recoverable auto-archives still resolve.
-            from gateway.session_local_title import resolve_titled_session
+            from gateway.session_local_title import resolve_settled_title
             try:
-                found = resolve_titled_session(self.authority, self.actor, params['title'], missing_ok=True)
+                found = await resolve_settled_title(self.authority, self.actor, params['title'], missing_ok=True)
             except AuthorityRefusal as exc:
                 from gateway.session_bot import unadoptable_bot_chat
                 if exc.reason != 'not_found' or unadoptable_bot_chat(self.authority, self.actor, params['title']) is None:
@@ -847,8 +847,8 @@ class AuthorityConnection:
             from gateway.session_local_title import resolve_latest_session
             ref = resolve_latest_session(self.authority, self.actor, params['latest'], params.get('workspace'))
         elif 'title' in params:
-            from gateway.session_local_title import resolve_titled_session
-            ref = resolve_titled_session(self.authority, self.actor, params['title'])
+            from gateway.session_local_title import resolve_settled_title
+            ref = await resolve_settled_title(self.authority, self.actor, params['title'])
         else:
             # The TUI exit hint abbreviates canonical local IDs to ``local-`` plus 16 hex
             # characters. Resolve only that family before authorization so a unique hint reaches
@@ -1107,8 +1107,8 @@ class AuthorityConnection:
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
                                    'display_kind', 'title_preview', 'reply_to',
-                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch'}
-        if forbidden:
+                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer'}
+        if forbidden or (params.get('observe_computer') and not self.native_owner):
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')
         if not isinstance(request_id, str) or not request_id:

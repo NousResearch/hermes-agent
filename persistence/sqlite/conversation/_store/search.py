@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Collection, Mapping, Optional, TypedDict
+from persistence.conversation.search import SenderScope
 from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER
 from persistence.sqlite._state.health import note_storage_error
@@ -21,7 +22,9 @@ from persistence.sqlite._schema_ddl import (
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
 from persistence.sqlite.conversation._store.uid_projection import search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
-from persistence.sqlite.conversation._store.sql_common import MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like
+from persistence.sqlite.conversation._store.sql_common import (
+    MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like, sender_scope_sql,
+)
 
 
 logger = logging.getLogger("hermes_state")
@@ -206,7 +209,8 @@ def _search_filter_clauses(
     where: list[str], params: list, *, include_inactive: bool, source_filter: Optional[list[str]],
     exclude_sources: Optional[list[str]], role_filter: Optional[list[str]],
     after_ts: Optional[int] = None, before_ts: Optional[int] = None,
-    session_ids: Optional[list[str]] = None, compacted_in_session: Optional[str] = None) -> None:
+    session_ids: Optional[list[str]] = None, compacted_in_session: Optional[str] = None,
+    sender_scope: Optional[SenderScope] = None) -> None:
     """Append the visibility/source/role/session-start predicates every search route shares. Live
     rows (active=1) AND compaction-archived rows (compacted=1) are discoverable; only
     rewind/undo rows (active=0, compacted=0) are hidden. ``after_ts``/``before_ts`` bound
@@ -239,6 +243,10 @@ def _search_filter_clauses(
     if session_ids is not None:
         where.append(f"m.session_id IN ({','.join('?' for _ in session_ids) or 'NULL'})")
         params.extend(session_ids)
+    if sender_scope is not None:
+        clause, scope_params = sender_scope_sql(sender_scope)
+        where.append(clause)
+        params.extend(scope_params)
 
 
 _SEARCH_MESSAGE_RESULT_FIELDS = (
@@ -710,7 +718,7 @@ def search_messages(
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
-    compacted_in_session: Optional[str] = None,
+    compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
@@ -724,7 +732,7 @@ def search_messages(
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
                 limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
                 after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
-                compacted_in_session=compacted_in_session)
+                compacted_in_session=compacted_in_session, sender_scope=sender_scope)
         return rows
     finally:
         # The slow-search line times the search itself; the wait for admission is reported beside it, so a fast
@@ -759,6 +767,7 @@ class _SearchFilters(TypedDict):
     before_ts: Optional[int]
     session_ids: Optional[list[str]]
     compacted_in_session: Optional[str]
+    sender_scope: Optional[SenderScope]
 
 
 class _SearchRoute(_SearchFilters):
@@ -772,7 +781,7 @@ def _search_messages_impl(
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
-    compacted_in_session: Optional[str] = None,
+    compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """FTS5 search across session messages (keywords, ``"phrases"``, AND/OR/NOT, ``prefix*``).
     Returns snippet + session metadata + 1-message context per hit; ``fields`` selects a
@@ -797,6 +806,7 @@ def _search_messages_impl(
         "before_ts": before_ts,
         "session_ids": session_ids,
         "compacted_in_session": compacted_in_session,
+        "sender_scope": sender_scope,
     }
     # New oversized tool results index only a bounded prefix; an explicit tool-role search is the
     # opt-in full-body path and scans canonical rows via LIKE.
@@ -822,6 +832,7 @@ def _search_messages_impl(
         "before_ts": before_ts,
         "session_ids": session_ids,
         "compacted_in_session": compacted_in_session,
+        "sender_scope": sender_scope,
     }
     # Tool rows and FTS_TRIGRAM_EXCLUDED_SOURCES sessions are excluded from the trigram
     # index (see FTS_TRIGRAM_SQL); an explicit filter for them must scan the base table.
@@ -911,6 +922,7 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
         before_ts=route["before_ts"],
         session_ids=route["session_ids"],
         compacted_in_session=route["compacted_in_session"],
+        sender_scope=route["sender_scope"],
     )
     # instr() for the snippet uses the first search token.
     return _like_rows(holder, like_where, [non_op_tokens[0], *like_params, route["limit"], route["offset"]],

@@ -581,6 +581,10 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "apps/desktop/src/app/chat/sidebar/fleet-",
         # reconnect-turn-state.spec.ts: the lost-turn card and Discard live in the queue panel.
         "apps/desktop/src/app/chat/composer/queue-",
+        # A painted chat holds Send while its runtime binds, without flashing Retry.
+        "apps/desktop/src/app/chat/composer/index.tsx",
+        "apps/desktop/src/app/chat/connection-status.ts",
+        "apps/desktop/src/components/assistant-ui/thread/use-delayed-loading.ts",
     ),
     "e2e_desktop_update": (
         *_DESKTOP_E2E_SHARED,

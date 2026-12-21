@@ -812,6 +812,7 @@ export const arSettings = {
       clear: 'مسح'
     },
     gateway: {
+      sshRetryPaused: (seconds: number) => `أُوقفت إعادة المحاولة مؤقتًا لمدة ${seconds} ث.`,
       loading: 'جار تحميل إعدادات البوابة...',
       unavailableTitle: 'إعدادات البوابة غير متاحة',
       unavailableDesc: 'جسر IPC في سطح المكتب لا يوفّر إعدادات البوابة.',

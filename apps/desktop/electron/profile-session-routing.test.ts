@@ -4,7 +4,6 @@ import { test } from 'vitest'
 
 import {
   applyRegistrySessionTotals,
-  assembleSidebarSessionSlices,
   buildSidebarSessionSliceParams,
   composeUnifiedSessionResponse,
   fetchAllProfilesAggregatePerProfile,
@@ -33,6 +32,7 @@ import {
   uncoveredRegistryConnections,
   withUncoveredConnections
 } from './profile-session-routing'
+import { assembleSidebarSessionSlices } from './session-slice-assembly'
 
 test('remote session routing includes the mutation snapshot and session reads, no other child route', () => {
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session'), true)

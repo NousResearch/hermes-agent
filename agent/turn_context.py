@@ -1454,12 +1454,6 @@ def build_turn_context(
             f"{'...' if len(_preview_text) > 60 else ''}'"
         )
 
-    # Before the prompt is built or restored: a first turn lists the gateway's current guides, and a
-    # continuing turn's skills delta (below) announces a guide granted or revoked since the prompt was built.
-    from agent.system_prompt import gateway_guides_in_reach
-    from tools.gateway_skills import refresh_gateway_skills_for_turn
-    if gateway_guides_in_reach(agent):
-        refresh_gateway_skills_for_turn()
     # System prompt is cached per session for prefix caching. A warm agent (kept across turns)
     # first adopts any `hermes sessions refresh-prompts` request recorded since it set its prompt.
     refresh_warm_prompt(agent, system_message, conversation_history)
@@ -1657,6 +1651,10 @@ def build_api_messages(
     turn_now = agent._current_turn_timestamp
     split = current_turn_user_idx if has_current else 0
     canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
+    # Disambiguate folded calls sharing a provider ID via distinct durable occurrence UIDs
+    # BEFORE PERSISTENCE_ONLY_MESSAGE_FIELDS strips TOOL_CALL_UIDS / TOOL_CALL_UID below.
+    from session_rules.recovery import alias_duplicate_occurrence_wire_ids
+    canonical_messages = alias_duplicate_occurrence_wire_ids(canonical_messages)
 
     api_messages = []
     # Only the Responses converter needs the root boundary. Mark its wire copy, not durable

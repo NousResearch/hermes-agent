@@ -477,6 +477,18 @@ CASES = {
         ["apps/desktop/src/app/chat/composer/queue-panel.tsx"],
         _lanes(frontend=True, e2e_desktop_core=True),
     ),
+    "desktop chat switch composer → desktop core": (
+        ["apps/desktop/src/app/chat/composer/index.tsx"],
+        _lanes(frontend=True, e2e_desktop_core=True),
+    ),
+    "desktop chat switch status → desktop core": (
+        ["apps/desktop/src/app/chat/connection-status.ts"],
+        _lanes(frontend=True, e2e_desktop_core=True),
+    ),
+    "desktop chat switch delay → desktop core": (
+        ["apps/desktop/src/components/assistant-ui/thread/use-delayed-loading.ts"],
+        _lanes(frontend=True, e2e_desktop_core=True),
+    ),
     "desktop profile rail → desktop core": (
         ["apps/desktop/src/app/chat/sidebar/profile-switcher.tsx"],
         _lanes(frontend=True, e2e_desktop_core=True),

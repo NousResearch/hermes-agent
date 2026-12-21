@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { AnimatePresence, motion, type Transition } from 'motion/react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { useNavigate } from 'react-router'
 
 import { blurComposerInput } from '@/app/chat/composer/focus'
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
@@ -39,7 +39,7 @@ import { openSessionInNewWindow } from '@/store/windows'
 
 import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
-import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from './durable-status'
+import { buildVisibleGroups, useDurableStatusItems, useStatusBinding } from './durable-status'
 import { PreviewStatusRow } from './preview-row'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
@@ -128,22 +128,20 @@ interface ComposerStatusStackProps {
 export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStatusStackProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
-  const location = useLocation()
   const view = useSessionView()
-  const storedSessionId = useStore(view.$storedId)
-  const statusTarget = durableStatusTarget(view.kind, location.pathname, storedSessionId, sessionId)
-  const durableId = statusTarget.durableId
+  const binding = useStatusBinding(sessionId)
+  const { actionSessionId, displaySessionId, durableId, storedSessionId } = binding
   const interfaceMode = useStore($interfaceMode)
   const shown = useMemo(() => shownInMode(interfaceMode), [interfaceMode])
   // Subscribe to THIS session's slice only; both maps churn on other
   // sessions' activity, and the durable stored-id projection covers the
   // rebind gap where the route names a chat whose runtime is not bound yet.
-  const { actionSessionId, items, seededSubagents } = useDurableStatusItems(sessionId, statusTarget)
+  const { items, seededSubagents } = useDurableStatusItems(binding)
   const subagentSummary = useStoreSelector($sessionSubagentSummaryById, map => (durableId ? map[durableId] : undefined))
-  const retainedTodos = useSessionSlice($retainedTodosBySession, sessionId)
+  const retainedTodos = useSessionSlice($retainedTodosBySession, actionSessionId)
   const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
-  const controlEntry = useSessionValue($sessionControlBySession, sessionId)
+  const controlEntry = useSessionValue($sessionControlBySession, displaySessionId)
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -201,10 +199,10 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   useBackgroundProcessSync(sessionId, hasRunningBackground, storedSessionId)
 
   useEffect(() => {
-    if (sessionId) {
-      void refreshSessionControl(sessionId)
+    if (actionSessionId) {
+      void refreshSessionControl(actionSessionId)
     }
-  }, [sessionId])
+  }, [actionSessionId])
 
   // Drop localhost previews once no dev server is left running — that's what made
   // dead `localhost:5174` chips stick around. On-disk file previews are kept.
@@ -251,18 +249,23 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
     sections.push({ key: 'shared-metrics', node: <SharedMetricsConsentStrip /> })
   }
 
-  const hasControlContent = Boolean(
-    controlEntry &&
-    (controlEntry.error ||
-      controlEntry.snapshot?.goal ||
-      controlEntry.snapshot?.loop ||
-      controlEntry.snapshot?.heartbeat)
-  )
+  const snapshot = controlEntry?.snapshot
+  const hasControlContent = actionSessionId
+    ? controlEntry?.error || snapshot?.goal || snapshot?.loop || snapshot?.heartbeat
+    : snapshot?.goal && snapshot.goal.status !== 'done'
 
-  if (sessionId && controlEntry && hasControlContent) {
+  if (controlEntry && hasControlContent) {
     sections.push({
       key: 'session-control',
-      node: <SessionControlSections entry={controlEntry} onSubmit={onSubmit} sessionBusy={busy} sessionId={sessionId} />
+      node: (
+        <SessionControlSections
+          displaySessionId={displaySessionId}
+          entry={controlEntry}
+          onSubmit={onSubmit}
+          sessionBusy={busy}
+          sessionId={actionSessionId}
+        />
+      )
     })
   }
 
@@ -369,7 +372,12 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // so the dock's own measurement (--composer-measured-height) already covers
   // it and the thread clears both with one number.
   return (
-    <StatusTray outputs={previewRows.length > 0} scrolledUp={scrolledUp} sections={sections} sessionId={sessionId} />
+    <StatusTray
+      outputs={previewRows.length > 0}
+      scrolledUp={scrolledUp}
+      sections={sections}
+      sessionId={displaySessionId}
+    />
   )
 }
 

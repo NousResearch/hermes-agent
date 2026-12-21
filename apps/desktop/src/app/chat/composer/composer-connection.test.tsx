@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
@@ -18,6 +18,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   $backendTransitions.set({})
   $resumeExhaustedSessionId.set(null)
   setGatewayState('open')
@@ -99,21 +100,48 @@ describe('ComposerConnectionNotice', () => {
 })
 
 describe('useChatConnectionStatus', () => {
+  it('holds Send immediately but only offers Retry for a sustained wait on the same chat', async () => {
+    vi.useFakeTimers()
+    const { result, rerender } = renderHook(
+      ({ resumeId, resumePending }) => useChatConnectionStatus({ ...statusArgs, resumeId, resumePending }),
+      { initialProps: { resumeId: 'first', resumePending: true } }
+    )
+
+    expect(result.current.blocksFullPane).toBe(false)
+    expect(result.current.connectionUnusable).toBe(true)
+    expect(result.current.notice).toBe('Reconnecting this chat…')
+    expect(result.current.banner).toBeNull()
+    await act(() => vi.advanceTimersByTimeAsync(1_500))
+    rerender({ resumeId: 'second', resumePending: true })
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(result.current.banner).toBeNull()
+    await act(() => vi.advanceTimersByTimeAsync(1_500))
+    expect(result.current.banner).toBe('Reconnecting this chat…')
+    expect(result.current.reconnecting).toBe(true)
+    rerender({ resumeId: 'third', resumePending: true })
+    expect(result.current.banner).toBeNull()
+    rerender({ resumeId: 'third', resumePending: false })
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(result.current.connectionUnusable).toBe(false)
+    expect(result.current.notice).toBeNull()
+    expect(result.current.banner).toBeNull()
+  })
+
   it('disables Send while a painted resume failed but the machine answers', () => {
     $resumeExhaustedSessionId.set('stored-1')
 
-    const { result } = renderHook(() => useChatConnectionStatus(statusArgs))
+    const { result } = renderHook(() => useChatConnectionStatus({ ...statusArgs, resumePending: true }))
 
     expect(result.current.connectionLost).toBe(false)
     expect(result.current.connectionUnusable).toBe(true)
-    expect(result.current.notice).toBe("Couldn't reconnect to this session")
+    expect(result.current.banner).toBe("Couldn't reconnect to this session")
   })
 
   it('stands the unreachable notice down across a planned backend restart', () => {
     $backendTransitions.set({ default: { kind: 'restarting', profile: 'default', since: 0, source: 'launcher' } })
     setGatewayState('closed')
 
-    const { result } = renderHook(() => useChatConnectionStatus(statusArgs))
+    const { result } = renderHook(() => useChatConnectionStatus({ ...statusArgs, resumePending: true }))
 
     expect(result.current.connectionLost).toBe(false)
     expect(result.current.connectionUnusable).toBe(false)
@@ -123,11 +151,11 @@ describe('useChatConnectionStatus', () => {
   it('reports an unreachable machine and disables Send', () => {
     setGatewayState('error')
 
-    const { result } = renderHook(() => useChatConnectionStatus(statusArgs))
+    const { result } = renderHook(() => useChatConnectionStatus({ ...statusArgs, resumePending: true }))
 
     expect(result.current.connectionLost).toBe(true)
     expect(result.current.connectionUnusable).toBe(true)
-    expect(result.current.notice).toBe('Machine unreachable')
+    expect(result.current.banner).toBe('Machine unreachable')
   })
 })
 

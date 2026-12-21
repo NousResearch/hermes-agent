@@ -26,6 +26,7 @@ import {
   textPart
 } from './parts'
 import { parsePluginCard } from './plugin-card'
+import { legacyCronReport, scheduledReportField } from './scheduled-report'
 import { storedRendererId, storedRowId } from './stored-ids'
 import { storedSubmissionIds } from './submission-ids'
 import { textFromUnknown } from './text-coerce'
@@ -117,10 +118,10 @@ function persistedMediaRefs(text: string) {
 
 /** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
  *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs. */
-function userTurnAttachmentRefs(text: string) {
+function userTurnAttachmentRefs(text: string, { keepMediaLines = false } = {}) {
   const clips = liftMediaHints(text, formatRefValue)
   const images = persistedImageRefs(clips.text)
-  const media = persistedMediaRefs(images.cleanedText)
+  const media = keepMediaLines ? null : persistedMediaRefs(images.cleanedText)
   const files = splitLeadingAttachmentRefs(media?.cleanedText ?? images.cleanedText)
   const refs = [...files.refs, ...(media?.refs ?? []), ...images.refs, ...clips.refs]
 
@@ -838,7 +839,12 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     // optimistic composer already uses) and render them via the dedicated
     // attachments row below the bubble instead. The leading `@file:` block
     // (attached files, large pastes) moves there too, for the same parity.
-    const userRefs = displayRole === 'user' && rawDisplayContent ? userTurnAttachmentRefs(rawDisplayContent) : null
+    const userRefs =
+      displayRole === 'user' && rawDisplayContent
+        ? userTurnAttachmentRefs(rawDisplayContent, {
+            keepMediaLines: Boolean(legacyCronReport(rawDisplayContent, true))
+          })
+        : null
     const displayContent = userRefs ? userRefs.text : rawDisplayContent
     const extractedAttachmentRefs = userRefs?.refs
 
@@ -977,6 +983,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         : {}),
       ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {}),
       ...steerFields(message.display_kind),
+      ...scheduledReportField(message),
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),

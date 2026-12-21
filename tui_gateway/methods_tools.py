@@ -809,6 +809,8 @@ def _cmd_goal(rid, params, session, name, arg):
             return _exec_out(rid, result.output)
         payload = {"type": "send", "notice": result.output, "message": result.prompt}
         if not result.kickoff:
+            from hermes_cli.goal_command import resume_token
+            payload["goal_resume"] = resume_token(mgr.state, result.prompt)
             payload["notice"] += "\nContinuing now — taking the next step."
             payload["display"] = f"/goal {arg.strip() or 'resume'}"
         return _ok(rid, payload)

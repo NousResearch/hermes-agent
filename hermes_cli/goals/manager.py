@@ -26,9 +26,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
-from hermes_cli.goals.progress import PROGRESS_RULES, numbered_report, progress_prompt, reconcile, report_excerpt
+from hermes_cli.goals.progress import PROGRESS_RULES, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
-from session_rules.automation import DEFAULT_MAX_TURNS
+from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +351,11 @@ class GoalGate:
     # make any test pass by editing the test; a frozen path that no longer matches fails the gate.
     frozen: dict[str, str] = field(default_factory=dict)
 
+    def failure_prompt(self, goal: str) -> str:
+        return CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.format(
+            goal=goal, command=self.command, exit_code=self.last_exit_code, attempt=self.attempts,
+            max_retries=self.max_retries, output=self.last_output_tail or "(no output)")
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -556,6 +561,8 @@ class GoalState:
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
     resumed_at: float = 0.0
+    # A queued wake belongs to this round even after an in-place change of objective.
+    edited_round_key: str = ""
     criteria_initialized: bool = False
     evidence: dict[str, list[str]] = field(default_factory=dict)
 
@@ -585,6 +592,7 @@ class GoalState:
             last_reason=data.get("last_reason"),
             paused_reason=data.get("paused_reason"),
             resumed_at=float(data.get("resumed_at") or 0),
+            edited_round_key=str(data.get("edited_round_key") or ""),
             blocker_since=float(data.get("blocker_since") or 0),
             blocker_seq=data.get("blocker_seq"),
             criteria_initialized=bool(data.get("criteria_initialized")),
@@ -1202,12 +1210,7 @@ def _identity(state: GoalState) -> dict[str, Any]:
 
 
 class GoalManager:
-    """Per-session goal state + continuation decisions.
-
-    The CLI and gateway each hold one per live session. ``evaluate_after_turn`` calls the judge and
-    returns the decision dict that drives the next turn; ``next_continuation_prompt`` is the
-    canonical user-role message to feed back into ``run_conversation``.
-    """
+    """Per-session goal state, judging and continuation decisions."""
 
     def __init__(self, session_id: str, *, default_max_turns: int = DEFAULT_MAX_TURNS):
         self.session_id = session_id
@@ -1344,6 +1347,42 @@ class GoalManager:
         )
         return self._save()
 
+    def edit(self, text: str, *, expected_title: str) -> GoalState:
+        """Edit the current objective without restarting the round or replacing a concurrent update."""
+        state = self._require_goal()
+        if state.goal != expected_title:
+            raise ValueError("Goal changed. Reopen the editor to see the current goal.")
+        if not text.strip():
+            raise ValueError("goal text is empty")
+        with self.unless_replaced():
+            state.edited_round_key = goal_round_key(state)
+            state.goal = text.strip()
+            self._save()
+        if self.superseded:
+            self.refresh()
+            raise RuntimeError("Goal changed while saving. Try again.")
+        return state
+
+    def continue_after_edit(self, decision: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Discard a late verdict about the old objective, but still account for the turn."""
+        previous, current = self._judged, load_goal(self.session_id)
+        if not self._state or not previous or not current or not objective_changed_only(previous, _identity(current)):
+            return None  # another change (including pause/resume or a replacement) wins
+        # A passing gate may already have persisted this turn before the judge started.
+        self._judged, self.superseded = _identity(current), False
+        current.turns_used, current.last_turn_at = self._state.turns_used, self._state.last_turn_at
+        current.gates = self._state.gates
+        if decision.get("verdict") == "gate_failed":
+            current.status, current.paused_reason = self._state.status, self._state.paused_reason
+            self._state = current
+            self._save()
+            return dict(decision, continuation_prompt=self.next_continuation_prompt(queued=decision.get("continuation_prompt") or ""))
+        self._state = current
+        if current.turns_used >= current.max_turns:
+            return self._budget_pause(current, "continue", "goal edited")
+        self._save()
+        return _decision("active", True, self.next_continuation_prompt(), "continue", "goal edited", "")
+
     def set_contract(self, contract: GoalContract) -> Optional[GoalState]:
         """Attach or replace the completion contract on the active goal."""
         if self._state is None:
@@ -1360,8 +1399,8 @@ class GoalManager:
         self._state.clear_wait()   # a wait barrier is meaningless once paused
         return self._save()
 
-    def resume(self, *, reset_budget: bool = True, max_turns: Optional[int] = None) -> Optional[GoalState]:
-        """Reactivate the goal. A reset starts a fresh round of ``max_turns`` (the goal's own budget by default)."""
+    def resume(self, *, reset_budget: Optional[bool] = None, max_turns: Optional[int] = None) -> Optional[GoalState]:
+        """Reactivate with the remaining turns unless exhausted or given a new budget."""
         if not self._state:
             return None
         if max_turns:
@@ -1372,9 +1411,13 @@ class GoalManager:
         self._state.clear_wait()   # resuming starts fresh
         self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
         self._state.blocker_verify_pending = False
-        if reset_budget:
-            self._state.turns_used = 0
+        # User resumes invalidate stale judges and queued continuations even when
+        # the budget carries over. Automatic blocker checks stay in the same round.
+        if reset_budget is not False:
             self._state.round += 1
+            self._state.edited_round_key = ""
+            if reset_budget or max_turns or self._state.turns_used >= self._state.max_turns:
+                self._state.turns_used = 0
         return self._save()
 
     def clear(self) -> None:
@@ -1551,10 +1594,7 @@ class GoalManager:
                 )
 
             self._save()
-            prompt = CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.format(
-                goal=state.goal, command=gate.command, exit_code=exit_code, attempt=gate.attempts,
-                max_retries=gate.max_retries, output=tail or "(no output)",
-            )
+            prompt = gate.failure_prompt(state.goal)
             return _decision(
                 "active", True, prompt, "gate_failed",
                 f"gate failed ({failure}): $ {gate.command}",
@@ -1905,11 +1945,13 @@ class GoalManager:
             f"↻ Continuing toward goal ({state.turns_used}/{state.max_turns}): {reason}",
         )
 
-    def next_continuation_prompt(self) -> Optional[str]:
+    def next_continuation_prompt(self, *, queued: str = "") -> Optional[str]:
         s = self._state
         if not s or s.status != "active":
             return None
-        # Contract first (it carries the verification surface); subgoals fold in as extra criteria.
+        if queued.startswith(CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.partition("{goal}")[0]):
+            if failed := next((gate for gate in s.gates if gate.attempts), None):
+                return failed.failure_prompt(s.goal)
         if s.has_contract():
             contract_block = s.contract.render_block()
             if s.subgoals:

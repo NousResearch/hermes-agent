@@ -1124,6 +1124,22 @@ def test_goal_session_db_is_the_registry_shared_handle(hermes_home):
         db.close()
 
 
+def test_queued_cli_goal_reminder_uses_latest_objective_only(hermes_home):
+    from hermes_cli.cli_loops_mixin import GoalReminder
+    from hermes_cli.goals import GoalManager
+
+    viewer = GoalManager("cli-goal-edit")
+    viewer.set("old\nobjective")
+    viewer.add_gate("echo old && exit 1")
+    prompt = viewer.evaluate_after_turn("work")["continuation_prompt"]
+    reminder = GoalReminder(prompt, viewer)
+    editor = GoalManager(viewer.session_id)
+    editor.edit("new", expected_title="old\nobjective")
+    assert reminder.resolve(viewer) == prompt.replace("Goal: old\nobjective", "Goal: new")
+    editor.pause()
+    assert reminder.resolve(viewer) is None
+
+
 def test_late_probe_and_concurrent_gate_edit_do_not_advance_goal(hermes_home):
     from hermes_cli.goals.manager import GoalManager
 

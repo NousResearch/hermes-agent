@@ -62,6 +62,7 @@ vi.mock('@assistant-ui/react', async importOriginal => {
 // bar outside a router.
 vi.mock('react-router', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  useLocation: () => ({ hash: '', key: 'test', pathname: '/', search: '', state: null }),
   useNavigate: () => vi.fn()
 }))
 
@@ -154,6 +155,7 @@ vi.mock('./hooks/use-composer-voice', async () => {
     useComposerVoice: () =>
       ({
         conversation: {
+          cancelPending: vi.fn(),
           end: vi.fn(),
           levelStore,
           micLevelStore: atom(0),
@@ -165,6 +167,7 @@ vi.mock('./hooks/use-composer-voice', async () => {
           wordsStore: atom([])
         },
         cancelDictation: vi.fn(),
+        cancelVoicePending: vi.fn(),
         dictate: vi.fn(),
         endConversation: vi.fn(),
         stopDictation: vi.fn(),
@@ -229,6 +232,7 @@ vi.mock('./hooks/use-composer-draft', async () => {
       const draftScopeRef = React.useRef<string | null>(null)
       const draftRef = React.useRef('')
       const editorRef = React.useRef<HTMLDivElement | null>(null)
+      const fileGeneration = React.useRef({ pendingPastes: 0 })
       const sessionIdRef = React.useRef<string | null>(null)
       const [, forceRender] = React.useState(0)
 
@@ -249,7 +253,9 @@ vi.mock('./hooks/use-composer-draft', async () => {
         draftScopeRef,
         draftRef,
         editorRef,
+        fileGeneration,
         focusInput: vi.fn(),
+        hasPendingFiles: () => fileGeneration.current.pendingPastes > 0,
         hasText: draftRef.current.trim().length > 0,
         insertInlineRefs: vi.fn(() => false),
         insertText: vi.fn(),

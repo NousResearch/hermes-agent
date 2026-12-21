@@ -96,7 +96,7 @@ from hermes_cli.auth_qwen import (
     _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status,
     resolve_qwen_runtime_credentials)
 from hermes_cli.auth_constants import (
-    _decode_jwt_claims, AUTH_STORE_VERSION, CLI_LOGIN_REFUSAL_CODES, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
+    _decode_jwt_claims, jwt_expiring, AUTH_STORE_VERSION, CLI_LOGIN_REFUSAL_CODES, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_CLIENT_ID, NOUS_BILLING_MANAGE_SCOPE,
     DEFAULT_NOUS_SCOPE, NOUS_DEVICE_CODE_SOURCE, NOUS_AUTH_PATH_INVOKE_JWT,
     ACCESS_TOKEN_REFRESH_SKEW_SECONDS, NOUS_INVOKE_JWT_MIN_TTL_SECONDS, DEFAULT_CODEX_BASE_URL,
@@ -1769,26 +1769,26 @@ _RESOLVE_TOKEN_CACHE_TTL_S = 5.0
 def resolve_nous_access_token(
     *, timeout_seconds: float = 15.0, insecure: Optional[bool] = None, ca_bundle: Optional[str] = None,
     expected_portal_origin: tuple[str, str, int | None] | None = None,
-    refresh_skew_seconds: int = ACCESS_TOKEN_REFRESH_SKEW_SECONDS) -> str:
+    refresh_skew_seconds: int = ACCESS_TOKEN_REFRESH_SKEW_SECONDS, stale_access_token: Optional[str] = None) -> str:
     """Refresh-aware Nous Portal token for managed tool gateways, connectors and account reads, never
-    the free model: a guest gets a live held token, else a connectors-only mint NAS never challenges.
-    Only a NAS from before hermes-portal#1516 challenges that mint; it is worked here as before."""
+    the free model: a guest gets a live held token, else a connectors-only mint NAS never challenges
+    (a NAS from before hermes-portal#1516 does; worked here). Never ``stale_access_token`` or a dead JWT."""
     from hermes_cli.anon_challenge import run_with_challenge
     return run_with_challenge(lambda: _resolve_nous_access_token(
-        timeout_seconds=timeout_seconds, insecure=insecure, ca_bundle=ca_bundle,
+        timeout_seconds=timeout_seconds, insecure=insecure, ca_bundle=ca_bundle, stale_access_token=stale_access_token,
         refresh_skew_seconds=refresh_skew_seconds, expected_portal_origin=expected_portal_origin))
 
 
 def _resolve_nous_access_token(
-    *, timeout_seconds: float, insecure: Optional[bool], ca_bundle: Optional[str],
+    *, timeout_seconds: float, insecure: Optional[bool], ca_bundle: Optional[str], stale_access_token: Optional[str],
     refresh_skew_seconds: int, expected_portal_origin: tuple[str, str, int | None] | None) -> str:
     memoable = expected_portal_origin is None and not insecure and ca_bundle is None
     cache_key = hermes_home_key()
-    if memoable:
-        with _RESOLVE_TOKEN_CACHE_LOCK:
-            cached = _RESOLVE_TOKEN_CACHE.get(cache_key)
-        if cached is not None and (time.monotonic() - cached[0]) < _RESOLVE_TOKEN_CACHE_TTL_S:
-            return cached[1]
+    spent = lambda token: token == stale_access_token or jwt_expiring(token, refresh_skew_seconds)
+    with _RESOLVE_TOKEN_CACHE_LOCK:
+        cached = _RESOLVE_TOKEN_CACHE.get(cache_key) if memoable else None
+    if cached is not None and (time.monotonic() - cached[0]) < _RESOLVE_TOKEN_CACHE_TTL_S and not spent(cached[1]):
+        return cached[1]
 
     def _memo(token: str) -> str:
         if memoable:
@@ -1816,7 +1816,7 @@ def _resolve_nous_access_token(
             verify = _resolve_verify(insecure=insecure, ca_bundle=ca_bundle, auth_state=state)
             if guest:
                 # A live held token serves (an inference one is a superset); else mint connectors-only.
-                if access_token := held_connectors_token(state, skew_seconds=refresh_skew_seconds):
+                if access_token := held_connectors_token(state, skew_seconds=refresh_skew_seconds, dead=spent):
                     return _memo(access_token)
                 with _nous_http_client(timeout_seconds or 15.0, verify) as client:
                     minted = refresh_guest_state(state, client, purpose="connectors", portal_base_url=portal_base_url)
@@ -1831,7 +1831,7 @@ def _resolve_nous_access_token(
                 raise _nous_err(
                     "No access token found for Nous Portal login.", "nous_auth_missing_access_token", relogin=True)
 
-            if not _is_expiring(state.get("expires_at"), refresh_skew_seconds):
+            if not _is_expiring(state.get("expires_at"), refresh_skew_seconds) and not spent(access_token):
                 if merged_shared:
                     persist()
                 return _memo(access_token)

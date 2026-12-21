@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { selectRunnableBinary } from './select-runnable-binary'
+import { cachedBinaryResolver, selectRunnableBinary } from './select-runnable-binary'
 
 const yes = () => true
 const no = () => false
@@ -14,13 +14,13 @@ test.each([
     // it, and it fails at spawn with errno -86 (Bad CPU type in executable).
     name: 'an existing but unlaunchable earlier candidate is skipped for a later one that runs',
     candidates: ['/usr/local/bin/git', '/usr/bin/git'],
-    binaryRuns: (p: string) => p === '/usr/bin/git',
+    binaryRuns: async (p: string) => p === '/usr/bin/git',
     expected: '/usr/bin/git'
   },
   {
     name: 'the first candidate wins when it both exists and runs',
     candidates: ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'],
-    binaryRuns: yes,
+    binaryRuns: async () => true,
     expected: '/opt/homebrew/bin/gh'
   },
   {
@@ -29,21 +29,21 @@ test.each([
     // skipping a binary that would have worked.
     name: 'when no candidate runs, fall back to the first that exists',
     candidates: ['/usr/local/bin/git', '/usr/bin/git'],
-    binaryRuns: no,
+    binaryRuns: async () => false,
     expected: '/usr/local/bin/git'
   }
-])('$name', ({ candidates, binaryRuns, expected }) => {
-  assert.equal(selectRunnableBinary({ candidates, fileExists: yes, binaryRuns }), expected)
+])('$name', async ({ candidates, binaryRuns, expected }) => {
+  assert.equal(await selectRunnableBinary({ candidates, fileExists: yes, binaryRuns }), expected)
 })
 
-test('missing candidates are never probed, and nothing existing yields null for the caller fallback', () => {
+test('missing candidates are never probed, and nothing existing yields null for the caller fallback', async () => {
   // Probing a non-existent path would cost a failed spawn per candidate.
   const probed: string[] = []
 
-  const result = selectRunnableBinary({
+  const result = await selectRunnableBinary({
     candidates: ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh'],
     fileExists: (p: string) => p === '/usr/bin/gh',
-    binaryRuns: (p: string) => {
+    binaryRuns: async (p: string) => {
       probed.push(p)
 
       return true
@@ -53,6 +53,35 @@ test('missing candidates are never probed, and nothing existing yields null for 
   assert.equal(result, '/usr/bin/gh')
   assert.deepEqual(probed, ['/usr/bin/gh'])
 
-  assert.equal(selectRunnableBinary({ candidates: ['/opt/homebrew/bin/gh'], fileExists: no, binaryRuns: no }), null)
-  assert.equal(selectRunnableBinary({ candidates: [], fileExists: yes, binaryRuns: yes }), null)
+  assert.equal(
+    await selectRunnableBinary({ candidates: ['/opt/homebrew/bin/gh'], fileExists: no, binaryRuns: async () => false }),
+    null
+  )
+  assert.equal(await selectRunnableBinary({ candidates: [], fileExists: yes, binaryRuns: async () => true }), null)
+})
+
+test('concurrent lookups share version probes, retry a miss and retain a working binary', async () => {
+  let installed = false
+  let lookups = 0
+  const tried: string[] = []
+  const resolve = cachedBinaryResolver(() => {
+    lookups += 1
+
+    return selectRunnableBinary({
+      candidates: ['broken', 'working', 'later'],
+      fileExists: () => installed,
+      binaryRuns: async candidate => {
+        tried.push(candidate)
+
+        return candidate === 'working'
+      }
+    })
+  })
+
+  assert.equal(await resolve(), null)
+  installed = true
+  assert.deepEqual(await Promise.all([resolve(), resolve()]), ['working', 'working'])
+  assert.equal(await resolve(), 'working')
+  assert.equal(lookups, 2)
+  assert.deepEqual(tried, ['broken', 'working'])
 })

@@ -1,9 +1,12 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+
 export interface RunnableBinaryOptions {
   /** Ordered candidate absolute paths, highest preference first. */
   candidates: string[]
   fileExists: (filePath: string) => boolean
   /** Probe: does this candidate actually execute (`<binary> --version`)? */
-  binaryRuns: (filePath: string) => boolean
+  binaryRuns: (filePath: string) => Promise<boolean>
 }
 
 /**
@@ -27,8 +30,51 @@ export interface RunnableBinaryOptions {
  *   2. a candidate that merely exists
  *   3. null — caller falls back to its own PATH/bare-name resolution
  */
-export function selectRunnableBinary(opts: RunnableBinaryOptions): string | null {
+export async function selectRunnableBinary(opts: RunnableBinaryOptions): Promise<string | null> {
   const existing = opts.candidates.filter(opts.fileExists)
 
-  return existing.find(opts.binaryRuns) || existing[0] || null
+  for (const candidate of existing) {
+    if (await opts.binaryRuns(candidate)) {
+      return candidate
+    }
+  }
+
+  return existing[0] ?? null
+}
+
+// Keep the existing five-second budget without holding Electron's event loop.
+export async function binaryRuns(candidate: string): Promise<boolean> {
+  try {
+    const child = spawn(candidate, ['--version'], { stdio: 'ignore', timeout: 5000, windowsHide: true })
+    const [code] = await once(child, 'close')
+
+    return code === 0 && !child.killed
+  } catch {
+    return false
+  }
+}
+
+// Multiple windows can ask for the same binary while the first probe is
+// pending. Share that work and retain successes, but let a missing Git be
+// rediscovered after the user installs the Command Line Tools.
+export function cachedBinaryResolver(resolve: () => Promise<string | null>) {
+  let cached: Promise<string | null> | undefined
+
+  return () => {
+    cached ??= resolve().then(
+      selected => {
+        if (!selected) {
+          cached = undefined
+        }
+
+        return selected
+      },
+      error => {
+        cached = undefined
+        throw error
+      }
+    )
+
+    return cached
+  }
 }

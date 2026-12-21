@@ -11,7 +11,9 @@ it runs from (its working directory leads ``sys.path``). So every checkout of a
 data root whose lock, manifest, extras and interpreter match shares ONE
 generation in ``installs/test-environments/gen-<identity>``, built once under a
 per-identity lock and never written again; each checkout's own state folder
-keeps only its selection. Ten worktrees on one lockfile build it once.
+keeps only its selection. Ten worktrees on one lockfile build it once. Where
+that sharing is not provably isolated (``pm.operations._poolable``) the checkout
+keeps a private environment instead.
 """
 from __future__ import annotations
 

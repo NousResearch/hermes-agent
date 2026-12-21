@@ -252,8 +252,9 @@ def ensure_project_environment(
     that can change the resolved set selects a fresh generation.
 
     With ``pool``, generations are named by that identity and shared by every
-    project whose inputs match (``_ensure_pooled``): ``root`` then holds only
-    this project's selection.
+    project whose inputs match (``_ensure_pooled``), but only where ``_poolable``
+    proves the shared tree is the one this project would build privately: ``root``
+    then holds only this project's selection. Otherwise it is built privately.
     """
     root = _environment_root(name, root)
     project = Path(project).absolute()
@@ -262,26 +263,29 @@ def ensure_project_environment(
     if pool is not None:
         # One canonical spelling, so symlinked data roots agree on what is selected.
         pool = Path(pool).resolve()
-        if root.resolve().parent.parent != pool.parent:
-            raise ValueError("a pooled environment's root must be a state folder beside its pool")
-        _claim_pool(pool, name)
-        if _local_sources(captured["uv.lock"]):
-            pool = None  # A checkout-relative dependency makes the environment this checkout's own.
+        if not _poolable(project, captured, root, name, pool):
+            pool = None
 
     def build(generation: Path, base_python: Path) -> Path:
-        source, build_env = project, env
-        if pool is not None:
-            # Sync the bytes the identity hashes, never the live checkout: a lock switched
-            # away and back while uv ran must not publish the other lock's packages.
-            from pm.native_build import source_build_environment
+        if pool is None:
+            python = build_environment(source=project, out=generation / "venv", python=base_python,
+                                       env=env, extras=extras, groups=groups, no_install_project=True,
+                                       frozen=True, explicit=explicit, timeout=timeout)
+            # The sync read the live checkout: publish only what the identity names.
+            if _project_inputs(project) != captured:
+                raise InstallError("venv", f"{project} changed its lock or manifest during the build; run it again")
+            return python
+        # Sync the bytes the identity hashes, never the live checkout: a lock switched
+        # away and back while uv ran must not publish the other lock's packages.
+        from pm.native_build import source_build_environment
 
-            source = generation / "inputs"
-            source.mkdir()
-            for file, data in captured.items():
-                (source / file).write_bytes(data)
-            build_env = env if env is not None else source_build_environment(project)
+        source = generation / "inputs"
+        source.mkdir()
+        for file, data in captured.items():
+            (source / file).write_bytes(data)
         return build_environment(source=source, out=generation / "venv", python=base_python,
-                                 env=build_env, extras=extras, groups=groups, no_install_project=True,
+                                 env=env if env is not None else source_build_environment(project),
+                                 extras=extras, groups=groups, no_install_project=True,
                                  frozen=True, explicit=explicit, timeout=timeout)
 
     digests = {file: hashlib.sha256(data).hexdigest() for file, data in captured.items()}
@@ -290,47 +294,46 @@ def ensure_project_environment(
 
 
 def _project_inputs(project: Path) -> dict[str, bytes]:
-    """The bytes a locked sync of ``project`` reads: manifest, lock, and its uv config if any."""
+    """The bytes a locked sync of ``project`` reads: its manifest and lock."""
     try:
-        inputs = {file: (project / file).read_bytes() for file in ("pyproject.toml", "uv.lock")}
+        return {file: (project / file).read_bytes() for file in ("pyproject.toml", "uv.lock")}
     except FileNotFoundError as exc:
         raise InstallError("venv", f"locked project environment needs {exc.filename}") from exc
-    with contextlib.suppress(FileNotFoundError):
-        inputs["uv.toml"] = (project / "uv.toml").read_bytes()
-    return inputs
 
 
-def _claim_pool(pool: Path, name: str) -> None:
-    """Record the one environment name ``pool`` serves; refuse any other.
+# [tool.uv] settings that can name an index or files outside the lock's own URLs.
+_LOCAL_UV_SETTINGS = frozenset({"find-links", "index", "index-url", "extra-index-url", "no-index", "workspace"})
+_REMOTE_SOURCE = ("http://", "https://", "ssh://", "git+")
 
-    Reclaim (``_pool_selections``) finds a pool's users by that name alone.
+
+def _poolable(project: Path, inputs: Mapping[str, bytes], root: Path, name: str, pool: Path) -> bool:
+    """Whether a generation shared through ``pool`` is provably isolated for this project.
+
+    All must hold, else the project keeps a private environment as before pooling:
+    not Windows (repair and reclaim there have no lease to honour); ``root`` is the
+    standard ``<pool parent>/<key>/<name>`` state folder beside a pool named for
+    ``name`` alone, the only layout reclaim (``_pool_selections``) scans; and the
+    lock and manifest resolve nothing from the filesystem (every lock source is a
+    remote URL or the project itself, no ``uv.toml``, no [tool.uv] index, link or
+    workspace setting), since a shared build syncs a copy of them elsewhere.
     """
-    pool.mkdir(parents=True, exist_ok=True)
-    claim = pool / ".name"
-    if not claim.exists():
-        draft = pool / f".name-{uuid.uuid4().hex[:8]}"
-        draft.write_text(name, encoding="utf-8")
-        try:
-            os.link(draft, claim)  # Atomic: the first claimant's name wins whole.
-        except FileExistsError:
-            pass
-        finally:
-            draft.unlink()
-    owner = claim.read_text(encoding="utf-8-sig")
-    if owner != name:
-        raise ValueError(f"{pool} pools {owner!r} environments and cannot also pool {name!r}")
-
-
-def _local_sources(lock: bytes) -> bool:
-    """Whether the lock resolves any package from the checkout's files besides the project itself."""
     import tomllib
 
+    root = root.resolve()
+    if (os.name == "nt" or root.name != name or root.parent.parent != pool.parent
+            or pool.name != f"{name}s" or (project / "uv.toml").exists()):
+        return False
     try:
-        packages = tomllib.loads(lock.decode("utf-8")).get("package", [])
+        lock, manifest = (tomllib.loads(inputs[file].decode("utf-8")) for file in ("uv.lock", "pyproject.toml"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return True
-    return any(source.get(kind) not in (None, ".") for package in packages
-               for source in [package.get("source") or {}] for kind in ("editable", "directory", "path", "virtual"))
+        return False
+    settings = manifest.get("tool", {}).get("uv", {})
+    sources = [spec for value in settings.get("sources", {}).values()
+               for spec in (value if isinstance(value, list) else [value])]
+    return (not _LOCAL_UV_SETTINGS & settings.keys()
+            and not any(isinstance(spec, dict) and {"path", "workspace"} & spec.keys() for spec in sources)
+            and all(value == "." or str(value).startswith(_REMOTE_SOURCE)
+                    for package in lock.get("package", []) for value in (package.get("source") or {}).values()))
 
 
 # A pooled generation no live selection names is reclaimed once it has been idle this long.
@@ -347,9 +350,8 @@ def hold_generation(prefix: Path):
     needed. Every user holds ``<generation>.lease`` shared; reclaim (``_reclaim``) takes it
     exclusively without waiting (``_exclusive_lease``), as does repair, so neither touches a
     generation any run holds. Only runs that call this hold one: a tool pointed straight at the
-    interpreter does not. Windows needs no lease:
-    it refuses to rename a directory whose interpreter is running. Raises when the generation
-    was reclaimed before the lease was taken.
+    interpreter does not. Windows never shares generations (``_poolable``), so needs none.
+    Raises when the generation was reclaimed before the lease was taken.
     """
     generation = Path(prefix).parent
     if os.name == "nt" or not re.fullmatch(r"gen-[0-9a-f]{32}", generation.name):
@@ -448,7 +450,7 @@ def _pool_selections(pool: Path, name: str) -> set[str]:
 
     Projects sharing a pool keep their selections beside it, one state folder
     each (``<pool parent>/<key>/<name>/active.json``); a pool serves one
-    ``name`` (``_claim_pool``), so this scan sees every user. A project whose recorded
+    ``name`` (``_poolable``), so this scan sees every user. A project whose recorded
     checkout (``inputs/.project-root``) is provably deleted, as the orphan
     sweep judges it, no longer holds its generation; the sweep later removes
     the rest of such a state folder, and the selections of states it reclaims.

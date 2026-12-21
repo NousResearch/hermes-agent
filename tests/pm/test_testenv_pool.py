@@ -73,19 +73,41 @@ def test_equal_lockfiles_share_one_build_and_different_lockfiles_never_do(tmp_pa
         assert not any(root.glob("gen-*")), "a checkout keeps only its selection, never a tree"
     assert ensure(b, b_root) == first and len(builds) == 2, "a current selection rebuilds nothing"
 
-    # Equal lock bytes naming a checkout-relative member resolve different code per checkout.
-    local, local_root = checkout("local", '[[package]]\nname = "m"\nsource = { editable = "packages/m" }\n')
-    assert ensure(local, local_root).is_relative_to(local_root), "a lock with local members is never pooled"
-
     # A lock switched while the build ran: the build syncs the bytes the identity hashed, never the new ones.
     racing, racing_root = checkout("racing", "# lock-3")
     during_build.append(lambda: (racing / "uv.lock").write_text("# lock-4", encoding="utf-8"))
     ensure(racing, racing_root)
     assert builds[-1] == "# lock-3", "a pooled build must install the lock its identity names"
 
-    # A pool serves one environment name, the only one its reclaim scans for.
-    with pytest.raises(ValueError, match="cannot also pool"):
-        operations.ensure_project_environment("other", a, root=a_root.parent / "other", pool=pool, explicit=True)
+    # Pooling only where isolation is provable; every other input keeps main's private environment.
+    wheels = '[[package]]\nname = "w"\nsource = { registry = "wheels" }\n'
+    ineligible = {
+        "checkout-relative member": (dict(lock='[[package]]\nname = "m"\nsource = { editable = "packages/m" }\n'), {}),
+        "relative wheel registry": (dict(lock=wheels, manifest='[tool.uv]\nfind-links = ["wheels"]\n'), {}),
+        "custom root of the same name": ({}, dict(root=lambda r: r.parent / "nested" / "test-environment")),
+        "windows": ({}, dict(nt=True)),
+    }
+    for label, (files, how) in ineligible.items():
+        project, root = checkout(label.replace(" ", "-"), files.get("lock", "# lock-5"))
+        if "manifest" in files:
+            (project / "pyproject.toml").write_text(files["manifest"], encoding="utf-8")
+        root = how.get("root", lambda r: r)(root)
+        captured = operations._project_inputs(project)
+        with monkeypatch.context() as patched:
+            if how.get("nt"):
+                patched.setattr(operations.os, "name", "nt")
+            assert not operations._poolable(project, captured, root, "test-environment", pool.resolve()), label
+        if not how.get("nt"):
+            assert ensure(project, root).is_relative_to(root), f"{label}: must build a private environment"
+    assert operations._poolable(tmp_path / "a", operations._project_inputs(a), a_root, "test-environment",
+                                pool.resolve()), "a registry-only lock in the standard layout pools"
+
+    # A private build reads the live checkout, so a lock switched meanwhile is refused, never recorded.
+    switched, switched_root = checkout("switched", '[[package]]\nname = "m"\nsource = { path = "m" }\n')
+    during_build.append(lambda: (switched / "uv.lock").write_text("# lock-6", encoding="utf-8"))
+    with pytest.raises(InstallError, match="changed its lock"):
+        ensure(switched, switched_root)
+    assert operations.environment_python("test-environment", root=switched_root) is None
 
     # Lookup and reuse apply one validity test: an unpublished tree is never used, and is rebuilt.
     (first.parents[2] / ".complete").unlink()

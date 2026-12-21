@@ -46,21 +46,24 @@ class FairFifoLock:
     ``persistence.core.context.foreground_write``) is served before every queued background waiter,
     so a turn's setup writes wait for at most the write in progress, never for the backlog other
     sessions' tool loops, subagents and timers queued. Arrival order holds within each queue.
+
+    Each waiter sleeps on its own condition and only the waiter whose turn it is gets woken: waking
+    them all on every release costs every queued thread a wakeup and a GIL round per write.
     """
 
     def __init__(self) -> None:
-        self._cond = threading.Condition(threading.Lock())
+        self._mutex = threading.Lock()
         self._owner: Optional[int] = None
         self._waiters: tuple[deque, deque] = (deque(), deque())  # (foreground, background)
 
-    def _first_waiter(self) -> Optional[object]:
+    def _first_waiter(self) -> Optional[threading.Condition]:
         return next((queue[0] for queue in self._waiters if queue), None)
 
     def acquire(self, blocking: bool = True, timeout: float = -1, *, foreground: bool = False) -> bool:
         if not blocking and timeout != -1:
             raise ValueError("can't specify a timeout for a non-blocking call")
         me = threading.get_ident()
-        with self._cond:
+        with self._mutex:
             # Like threading.Lock, an owner re-acquiring itself never succeeds. Non-blocking calls
             # return at once; a timed call still queues so that it waits out its timeout (and, if
             # another thread releases the lock, gets its turn) instead of raising.
@@ -69,7 +72,7 @@ class FairFifoLock:
                 return True
             if not blocking or timeout == 0:
                 return False
-            ticket, queue = object(), self._waiters[0 if foreground else 1]
+            ticket, queue = threading.Condition(self._mutex), self._waiters[0 if foreground else 1]
             queue.append(ticket)
             deadline = None if timeout is None or timeout < 0 else time.monotonic() + timeout
             granted = False
@@ -78,25 +81,30 @@ class FairFifoLock:
                     remaining = None if deadline is None else deadline - time.monotonic()
                     if remaining is not None and remaining <= 0:
                         return False
-                    self._cond.wait(remaining)
+                    ticket.wait(remaining)
                 granted = True
             finally:
                 if not granted:  # timed out or interrupted (KeyboardInterrupt): leave, wake the next waiter
                     queue.remove(ticket)
-                    self._cond.notify_all()
+                    self._wake_next()
             queue.popleft()
             self._owner = me
             return True
 
+    def _wake_next(self) -> None:
+        first = self._first_waiter()
+        if first is not None and self._owner is None:
+            first.notify()
+
     def release(self) -> None:
-        with self._cond:
+        with self._mutex:
             if self._owner is None:
                 raise RuntimeError("release unlocked lock")
             self._owner = None
-            self._cond.notify_all()
+            self._wake_next()
 
     def locked(self) -> bool:
-        with self._cond:
+        with self._mutex:
             return self._owner is not None
 
     def __enter__(self) -> bool:

@@ -16,6 +16,7 @@ import { parseReplyTo } from '@/store/reply-target'
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
 import { startsHiddenTurn } from './hidden-turn'
+import { internalNotificationNotice } from './internal-notification'
 import {
   assistantTextPart,
   chatMessageText,
@@ -574,7 +575,27 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
     return timelineDisplayText(message.display_metadata) ?? content
   }
 
+  if (message.display_kind === 'internal_notification') {
+    return internalNotificationNotice(content, timelineDisplayText(message.display_metadata)).title
+  }
+
   return content
+}
+
+// The collapsible result under a background notice: the producer's envelope parsed out,
+// or an internal notification's result without the text addressed to the model.
+function asyncResultField(message: SessionMessage, content: unknown): Pick<ChatMessage, 'asyncResult'> {
+  const raw = displayContentForMessage(message.role, message.content || content)
+
+  if (message.display_kind === 'internal_notification') {
+    const body = internalNotificationNotice(raw).body
+
+    return body ? { asyncResult: body } : {}
+  }
+
+  return message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
+    ? { asyncResult: asyncResultBody(raw) }
+    : {}
 }
 
 /** Each text part keeps the stored row it came from, its session, and whether compaction archived it. */
@@ -980,9 +1001,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       role: displayRole,
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),
-      ...(message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
-        ? { asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)) }
-        : {}),
+      ...asyncResultField(message, content),
       ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {}),
       ...scheduledReportField(message),
       ...pluginCardField(message),

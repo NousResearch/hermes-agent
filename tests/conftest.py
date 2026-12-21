@@ -51,15 +51,22 @@ sys.meta_path.insert(0, _CompatFinder(_COMPAT_MOVES, strict=True))
 from tests._fixtures.import_hooks import when_imported
 
 
-def _product_layer_loaded() -> bool:
-    """Whether this process already loaded the provider layer (any agent/gateway code does).
+#: Set at collection: this session runs more than one test file (a pooled worker, ``pytest tests/x/``).
+_SESSION_SPANS_FILES = False
 
-    Such a process keeps the eager imports the fixtures below always made: importing
-    ``agent.moa_loop`` runs provider discovery under the current test's clean home before any test
-    body, and later tests (and ``sys.modules`` mock windows) rely on what it loaded. A leaf test file
-    that never loaded it skips them; its fixtures patch through ``when_imported`` instead.
+
+def _keep_eager_imports() -> bool:
+    """Whether the fixtures below make the eager imports they always made, before the test body.
+
+    Those imports ran provider discovery (``agent.moa_loop``) under a clean home and pinned one
+    generation of the modules they loaded, which later tests rely on: a ``patch.dict(sys.modules)``
+    window, a ``sys.modules`` stub, or a pooled file whose module identity a previous file would
+    otherwise split. So they stay wherever they cost little or are relied on: in a session that runs
+    several files (paid once per process), and in any process that loaded the provider layer (any
+    agent/gateway code). Only a single leaf test file skips them; its fixtures patch through
+    ``when_imported``.
     """
-    return "providers" in sys.modules
+    return _SESSION_SPANS_FILES or "providers" in sys.modules
 
 # Every test file runs in its own process, and in a checkout without an install stamp
 # get_version_info() shells out to git 7 times (~0.55 s per process in a large local
@@ -486,7 +493,7 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     # 5. Reset plugin singleton so tests don't leak plugins from
     #    ~/.hermes/plugins/ (which, per step 3, is now empty — but the
     #    singleton might still be cached from a previous test).
-    if _product_layer_loaded():
+    if _keep_eager_imports():
         try:
             import hermes_cli.plugins
         except Exception:
@@ -569,7 +576,7 @@ def _neutralize_kanban_memory_guard(request, monkeypatch):
     """
     if request.node.get_closest_marker("real_memory_guard"):
         return
-    if _product_layer_loaded():
+    if _keep_eager_imports():
         try:
             from hermes_cli import kanban_db_dispatch
         except Exception:
@@ -1558,6 +1565,8 @@ def pytest_collection_modifyitems(config, items):
     version check: the reason string names the actual linked version so the
     skip is diagnosable rather than mysterious.
     """
+    global _SESSION_SPANS_FILES
+    _SESSION_SPANS_FILES = len({item.path for item in items}) > 1
     _reject_contradictory_platform_marks(items)
 
     # platforms() gating: skip items whose specs exclude this host. The skip
@@ -1728,7 +1737,7 @@ def _isolate_computer_use_approval_state(monkeypatch):
     seen: list = []
     when_imported(monkeypatch, "tools.computer_use.tool", seen.append)
     yield
-    if _product_layer_loaded():
+    if _keep_eager_imports():
         try:
             import tools.computer_use.tool
         except Exception:
@@ -1782,7 +1791,7 @@ def _moa_caches_isolated(monkeypatch):
     """
     # A module first imported mid-test starts with empty caches; it is cleared after the test like
     # one imported before it (every real module object the test had, even if a stub replaced it).
-    if _product_layer_loaded():
+    if _keep_eager_imports():
         import agent.moa_loop
     seen: list = []
     when_imported(monkeypatch, "agent.moa_loop", seen.append)

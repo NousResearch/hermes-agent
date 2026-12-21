@@ -10,7 +10,6 @@ the user to create themselves.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import logging
 import re
@@ -79,8 +78,6 @@ class WakeResult:
     cost_usd: float
     proposals: tuple[str, ...]
     session_id: str
-    # Every session id the turn ran under (the staged tip, and a continuation a compression moved it to).
-    sessions: tuple[str, ...] = ()
 
 
 # Watcher fields that are machinery, not what the user would be told: triage reads them (a provider's
@@ -180,16 +177,12 @@ def staged_turn(store: Any, payload: str, tool: str, prompt: str) -> WakeResult:
     from awareness.session import session_owner
 
     from cron.builtin_jobs import check_run
-    from tools.connectors.read_tool import reads_in
 
     with session_owner():
         # Stopped while it waited for the session (another job's turn can take minutes): nothing is
         # staged and no model is called.
         check_run()
-        tip = _staged(store, payload, tool)
-        reads_in((tip,))  # reads an earlier turn of this session made are not this turn's
-        result = run_turn(store, tip, prompt)
-    return dataclasses.replace(result, sessions=tuple(dict.fromkeys((tip, *result.sessions, result.session_id))))
+        return run_turn(store, _staged(store, payload, tool), prompt)
 
 
 def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> WakeResult:

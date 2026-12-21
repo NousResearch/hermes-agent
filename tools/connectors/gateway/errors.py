@@ -10,6 +10,9 @@ from typing import Any, Mapping, Optional
 from tools.connectors.turn import CARD, LINK, SIDE
 
 __all__ = [
+    "REPLAY_STOPPED_CODE",
+    "REPLAY_STOPPED_HINT",
+    "REPLAY_STOPPED_MESSAGE",
     "SIDE_AGENT_HINT",
     "GatewayAuthError",
     "GatewayNoResponse",
@@ -66,7 +69,26 @@ def proven_unanswered(exc: BaseException) -> bool:
 
 class SendRefused(Exception):
     """The execute guard refused a transmission (first send, retry, refreshed-bearer resend or legacy
-    fallback): that request never left the client. Files staged for it may already be in storage."""
+    fallback): that request never left the client. Files staged for it may already be in storage.
+
+    ``after_uncertain_send`` is set when an earlier transmission of the same request may have run the
+    call (it failed in transport, or was answered 2xx or 5xx): the refusal then stopped a replay, and
+    the call itself may have completed (:data:`REPLAY_STOPPED_MESSAGE`)."""
+
+    def __init__(self, message: str, *, after_uncertain_send: bool = False) -> None:
+        super().__init__(message)
+        self.after_uncertain_send = after_uncertain_send
+
+
+# A refused resend after a transmission whose outcome is unknown: not "never ran".
+REPLAY_STOPPED_CODE = "OUTCOME_UNKNOWN"
+REPLAY_STOPPED_MESSAGE = (
+    "STOPPED: the account this call acts as changed after it was approved, so Hermes did not send its "
+    "automatic retry. An earlier attempt was already sent and its outcome is unknown: the action may "
+    "have completed. Do NOT retry or resubmit it.")
+REPLAY_STOPPED_HINT = (
+    "Check whether the original action took effect (with a read-only call, or by asking the user) and "
+    "tell the user before sending it again; a new call is a new request and could repeat it.")
 
 
 class GatewayUnavailable(ToolGatewayError):

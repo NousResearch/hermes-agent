@@ -345,8 +345,14 @@ reconnecting, renaming or removing an account clears the account the cards name 
 reports it. Hermes compares the account it has recorded for the app with the one the card named when
 your answer arrives and again before every request that would send the call (after any attachments
 are staged, and before each retry, including one under the tool's literal name); if the record changed,
-the call is not run. A redirect from the gateway is not followed, so it cannot resend the call past
-that check. Attachments staged before that check may already be in the gateway's file storage.
+the call is not sent. If that happens before the first request, the call never ran. If it stops a
+retry after an earlier request was already sent and its outcome is unknown (the connection dropped,
+the gateway answered 5xx, or a success reply was cut off), only the retry is stopped: the original
+action may have completed. The result then says so (`OUTCOME_UNKNOWN`), and the agent is told not to
+resubmit it until its outcome has been checked, since a new call would be a new request. In both
+cases the newer account record is kept. A redirect from the gateway is not followed, so it cannot
+resend the call past that check; a redirect counts as an answer even when its body never arrives.
+Attachments staged before that check may already be in the gateway's file storage.
 This checks Hermes's own record, not the app: a change Hermes has not been told about, or one made
 after the call is sent, is not caught.
 A plugin that changes who a call reaches after you approved it (its recipients, or the

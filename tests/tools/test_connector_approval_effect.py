@@ -992,20 +992,61 @@ def _literal_retry(monkeypatch, change):  # a miss answered without an account, 
     return wire
 
 
+def _failed_then_resent(failure):
+    """A first execute that fails in transport (*failure* builds the exception), then the retry."""
+    def build(monkeypatch, change):
+        wire = _Wire(_then(change, failure()), _sent())
+        _real_client(monkeypatch, wire)
+        return wire
+    return build
+
+
+def _lost_200():  # a 200 arrived and its body was lost: the call ran, its reply did not arrive
+    import requests
+
+    return requests.ConnectionError("body read timed out", response=_Response(200, {}))
+
+
+def _read_timeout():
+    import requests
+
+    return requests.ReadTimeout("read timed out")
+
+
 # Each builds a wire whose first execute is answered and whose next transmission is a resend; the
 # account *change* runs while the client waits to resend.
 _RESENDS = {"retry-backoff": _retry_backoff, "retry-503": _retry_503, "bearer-refresh": _bearer_refresh,
-            "legacy-fallback": _legacy_fallback, "transient-retry": _transient_retry, "literal-retry": _literal_retry}
+            "legacy-fallback": _legacy_fallback, "transient-retry": _transient_retry, "literal-retry": _literal_retry,
+            "silent-retry": _failed_then_resent(lambda: ConnectionError("reset")),
+            "timeout-retry": _failed_then_resent(_read_timeout),
+            "oserror-retry": _failed_then_resent(lambda: OSError("broken pipe")),
+            "lost-200-retry": _failed_then_resent(_lost_200)}
 _RESEND_PATHS = list(_RESENDS)
+# The resends whose earlier transmission was answered with a refusal of the request itself (a 429,
+# a refused bearer, a rejected single-call form, a miss): the call never ran. Every other earlier
+# transmission (cut off, unanswered, answered 5xx, a 200 whose body was lost) may have run it.
+_NEVER_RAN = {"retry-backoff", "bearer-refresh", "legacy-fallback", "literal-retry"}
 
 
 @pytest.mark.parametrize("path", _RESEND_PATHS)
 def test_an_account_change_before_a_resend_sends_nothing_more(monkeypatch, path):
+    from tools.connectors.gateway import errors
+
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     wire = _RESENDS[path](monkeypatch, _to_b)
-    error = _approved_send(monkeypatch)["error"]
+    out = _approved_send(monkeypatch)
+    error = out["error"]
     assert len(wire.executes) == 1 and wire.outcomes  # the resend never left the client
-    assert error["code"] == "APPROVAL_CHANGED" and "changed after it was approved and before it ran" in error["message"]
+    assert set(out) == {"error"} and "account_unreported" not in error
+    if path in _NEVER_RAN:
+        assert error["code"] == "APPROVAL_CHANGED" and "changed after it was approved and before it ran" in error["message"]
+        assert "hint" not in error
+    else:  # only the replay was stopped: never reported as a call that did not run
+        assert error == {"code": errors.REPLAY_STOPPED_CODE, "message": errors.REPLAY_STOPPED_MESSAGE,
+                         "hint": errors.REPLAY_STOPPED_HINT}
+        assert "before it ran" not in error["message"] and "may have completed" in error["message"]
+        assert "Do NOT retry or resubmit it" in error["message"]
+        assert error["hint"].startswith("Check whether the original action took effect")
     assert _recorded() == "b@example.com"  # the refusal does not overwrite what the change recorded
 
 
@@ -1041,6 +1082,29 @@ def test_an_account_a_miss_reports_stops_the_literal_retry(monkeypatch):
     _real_client(monkeypatch, wire, legacy=True)
     error = _approved_send(monkeypatch)["error"]
     assert len(wire.executes) == 1 and error["code"] == "APPROVAL_CHANGED"
+    assert _recorded() == "b@example.com"
+
+
+@pytest.mark.parametrize(("miss", "legacy"), [
+    (_MISS, False),                                    # a single-call miss answered with no account
+    (_legacy("TOOL_NOT_FOUND", account=None), True),   # the array form's miss, no account either
+], ids=["single-call-miss", "legacy-miss"])
+@pytest.mark.parametrize("cut_off", ["lost-200", "chunked"])
+def test_a_stopped_replay_of_the_literal_retry_keeps_the_newer_account(monkeypatch, miss, legacy, cut_off):
+    """The miss was answered with no account, so an unanswered literal retry would drop the record. A
+    stopped replay is not that: the guard refused it because account B was recorded meanwhile, so the
+    record must stay B (clearing it would let the next card ask with no account, and B is the newest
+    evidence), and the result must not read as a call that never ran."""
+    from tools.connectors.gateway import errors
+
+    failure = _lost_200() if cut_off == "lost-200" else _chunked()
+    wire = _Wire(miss, _then(_to_b, failure), _legacy() if legacy else _sent())
+    _real_client(monkeypatch, wire, legacy=legacy)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 1  # the miss, the cut-off literal send; no replay
+    assert out == {"error": {"code": errors.REPLAY_STOPPED_CODE, "message": errors.REPLAY_STOPPED_MESSAGE,
+                             "hint": errors.REPLAY_STOPPED_HINT}}
     assert _recorded() == "b@example.com"
 
 
@@ -1245,8 +1309,8 @@ class _StalledBody(io.RawIOBase):
 
 class _Adapter:
     """A synthetic ``requests`` adapter: each transmission takes the next ``(status, headers, body)``;
-    a body of ``None`` sends the status and headers, then times out reading the body. *after_send*
-    runs once each transmission is answered."""
+    a body of ``None`` sends the status and headers, then times out reading the body, and an exception
+    is raised as the transport failure. *after_send* runs once each transmission is answered."""
 
     def __init__(self, *answers, after_send=lambda: None):
         self.answers, self.after_send, self.sent = list(answers), after_send, []
@@ -1256,7 +1320,11 @@ class _Adapter:
         from requests.adapters import HTTPAdapter
 
         self.sent.append(request)
-        status, headers, body = self.answers.pop(0)
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            self.after_send()
+            raise answer
+        status, headers, body = answer
         raw = urllib3.HTTPResponse(body=_StalledBody() if body is None else io.BytesIO(body), headers=headers,
                                    status=status, preload_content=False, decode_content=False)
         self.after_send()
@@ -1315,6 +1383,93 @@ def test_an_execute_redirect_is_not_followed_past_the_account_check(monkeypatch,
     assert [request.method for request in adapter.sent] == ["POST"] and len(adapter.answers) == 1
     assert "response" not in out and f"status {redirect}" in out["error"]["message"]
     assert _recorded() is None  # answered without an account: the record is dropped, not kept as A
+
+
+def _stalled_redirect(status):
+    return (status, {"Location": f"{_GATEWAY}/v1/connectors/execute", **_JSON}, None)
+
+
+@pytest.mark.parametrize("redirect", [307, 308])
+@pytest.mark.parametrize("then", [(200, _JSON, _OK), "silent"], ids=["then-answered", "then-silent"])
+def test_an_answered_redirect_whose_body_stalls_is_never_proven_silence(monkeypatch, redirect, then):
+    """``requests`` reads a 3xx body while resolving ``Response.next``, even with redirects off: the
+    status line arrived, so a stalled body there is an answered request, never resent."""
+    import requests
+
+    from tools.connectors import dispatch
+    from tools.connectors.gateway import errors
+    from tools.connectors.gateway.client import ConnectorClient
+    from tools.connectors.gateway.merge import PlannedCall
+
+    then = requests.ConnectionError("reset") if then == "silent" else then
+    adapter = _Adapter(_stalled_redirect(redirect), then)
+    _production_client(monkeypatch, adapter)
+    client = ConnectorClient(endpoint_resolver=lambda: _GATEWAY,
+                             header_provider=lambda url: {"Authorization": "Bearer synthetic"})
+    plan = PlannedCall(position=0, name=_OUTLOOK_SEND, connector="outlook", tool="OUTLOOK_SEND_EMAIL",
+                       arguments={"to_email": "ben@example.com"})
+    with pytest.raises(errors.ToolGatewayError) as raised:
+        client.execute([plan])
+    assert raised.value.status == redirect and not errors.proven_unanswered(raised.value)
+    assert [request.method for request in adapter.sent] == ["POST"] and len(adapter.answers) == 1
+
+    adapter.answers, adapter.sent = [_stalled_redirect(redirect), then], []  # the same through dispatch
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    out = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "sibling"))
+    assert len(adapter.sent) == 1 and set(out) == {"error"}
+    assert f"response failed after HTTP {redirect}" in out["error"]["message"]
+    assert card.account_current() is False and _recorded() is None  # answered: the card does not hold
+
+
+@pytest.mark.parametrize("redirect", [302, 307])
+def test_a_followed_redirect_whose_body_stalls_keeps_its_status(monkeypatch, redirect):
+    """A route that follows redirects (schemas) records the answer before ``resolve_redirects`` reads it."""
+    from tools.connectors.gateway import errors
+    from tools.connectors.gateway.client import ConnectorClient
+
+    adapter = _Adapter((redirect, {"Location": f"{_GATEWAY}/v1/connectors/schemas", **_JSON}, None),
+                       (200, _JSON, json.dumps({"schemas": {}}).encode()))
+    _production_client(monkeypatch, adapter)
+    client = ConnectorClient(endpoint_resolver=lambda: _GATEWAY,
+                             header_provider=lambda url: {"Authorization": "Bearer synthetic"})
+    with pytest.raises(errors.ToolGatewayError) as raised:
+        client.schemas(["OUTLOOK_SEND_EMAIL"])
+    assert raised.value.status == redirect and not errors.proven_unanswered(raised.value)
+    assert len(adapter.sent) == 1 and len(adapter.answers) == 1
+
+
+def _production_failure(name):
+    import requests
+
+    return {"lost-200": (200, _JSON, None), "stalled-502": (502, _JSON, None), "stalled-503": (503, _JSON, None),
+            "silent": requests.ConnectionError("reset"), "read-timeout": requests.ReadTimeout("read timed out"),
+            "chunked": requests.exceptions.ChunkedEncodingError("cut off"),
+            "rate-limited": (429, {"Retry-After": "0", **_JSON}, b'{"error": {"code": "RATE_LIMITED"}}')}[name]
+
+
+@pytest.mark.parametrize("first", ["lost-200", "stalled-502", "stalled-503", "silent", "read-timeout", "chunked",
+                                   "rate-limited"])
+def test_an_account_change_before_the_real_transports_retry_reports_what_may_have_run(monkeypatch, first):
+    """The real transport, the gate's approval and dispatch together: the first POST fails, another call
+    records account B, and the guard refuses the same-key retry. Only a 429 (refused, nothing ran)
+    may report that the call never ran; every other first attempt may have completed it."""
+    from tools.connectors.gateway import errors
+
+    adapter = _Adapter(_production_failure(first), (200, _JSON, _OK), after_send=_to_b)
+    _production_client(monkeypatch, adapter)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert [request.method for request in adapter.sent] == ["POST"] and len(adapter.answers) == 1  # no replay
+    assert set(out) == {"error"} and _recorded() == "b@example.com"  # the newer record stands
+    if first == "rate-limited":
+        assert out["error"]["code"] == "APPROVAL_CHANGED"
+        assert "changed after it was approved and before it ran" in out["error"]["message"]
+    else:
+        assert out["error"] == {"code": "OUTCOME_UNKNOWN", "message": errors.REPLAY_STOPPED_MESSAGE,
+                                "hint": errors.REPLAY_STOPPED_HINT}
+        rendered = json.dumps(out)
+        assert "may have completed" in rendered and "before it ran" not in rendered
 
 
 # ── Account invalidation is scoped to the profile's record for the connector, plus the global clear ──

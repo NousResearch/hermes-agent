@@ -386,8 +386,11 @@ def _restore_or_park_autostash(git_cmd, auto_stash_ref, gw_input_fn, _windows_ga
         _park_autostash(auto_stash_ref, _clear_pending_autostash)
 
 
-def _local_landing_refusal(git_cmd, root, local, pinned):
-    """Refuse switching to *local* when it contains *pinned* and fails saved-state verification."""
+def _local_landing_refusal(git_cmd, root, local, pinned, *, branch: str | None = None):
+    """Refuse switching to *branch* when its merge config is unverifiable or *local* fails compat checks."""
+    if branch and (local or pinned) and (config_err := _unverifiable_merge_config(git_cmd, root, branch)):
+        from hermes_cli.update_state_compat import STATE_COMPAT_UNVERIFIED_STOP
+        return subprocess.CompletedProcess([STATE_COMPAT_UNVERIFIED_STOP], 1, "", config_err)
     # A local branch containing the selected tip survives merge --ff-only unchanged.
     if not local or not pinned or local == pinned:
         return None
@@ -454,21 +457,29 @@ def _prospective_merge_tree(
     return tree, None
 
 
-def _unverifiable_merge_config(git_cmd, root, cur_branch: str) -> str | None:
-    """Return an error when git config can change ``git merge`` semantics vs ``git merge-tree``."""
-    for key in (f"branch.{cur_branch}.mergeOptions", "pull.twohead"):
+_SAFE_MERGE_OPTIONS = frozenset({"", "--ff", "--ff-only", "--no-ff"})
+
+
+def _unverifiable_merge_config(git_cmd, root, cur_branch: str | None) -> str | None:
+    """Return an error when git config can change the tree a ``git merge`` lands on."""
+    if cur_branch is None:
+        return "✗ Refusing merge: could not determine the current branch for merge configuration checks."
+    checks: tuple[tuple[str, frozenset[str]], ...] = (("pull.twohead", frozenset({""})),)
+    if cur_branch:
+        checks = ((f"branch.{cur_branch}.mergeOptions", _SAFE_MERGE_OPTIONS), *checks)
+    for key, allowed in checks:
         try:
             cfg = _git_run(git_cmd, ["config", "--get-all", "--", key], root)
         except (subprocess.SubprocessError, OSError) as exc:
-            return f"✗ Refusing in-place merge: could not read git config {key}: {exc}"
+            return f"✗ Refusing merge: could not read git config {key}: {exc}"
         if cfg.returncode == 1:
             continue
         if cfg.returncode != 0:
-            return f"✗ Refusing in-place merge: could not read git config {key}{_git_error_suffix(cfg)}"
-        if any(line.strip() for line in (cfg.stdout or "").splitlines()):
+            return f"✗ Refusing merge: could not read git config {key}{_git_error_suffix(cfg)}"
+        if any(line.strip() not in allowed for line in (cfg.stdout or "").splitlines()):
             return (
-                f"✗ Refusing in-place merge: git config {key!r} is set; "
-                "cannot verify that git merge will match the prospective merge tree."
+                f"✗ Refusing merge: git config {key!r} is set; "
+                "cannot verify that git merge will land on the checked tree."
             )
     return None
 
@@ -476,7 +487,7 @@ def _unverifiable_merge_config(git_cmd, root, cur_branch: str) -> str | None:
 def _refuse_incompatible_in_place_merge(
     git_cmd, root, pre_pull_sha: str | None, target_sha: str, branch: str,
 ) -> None:
-    """Before arming CP1 on a custom branch, verify the prospective merge tree's saved-state compatibility."""
+    """Before arming CP1, check merge config for any branch merge and the prospective merge tree on custom branches."""
     from hermes_cli._early_recovery import is_object_id
     from hermes_cli.update_cmd import _record_stop as _cmd_record_stop
     from hermes_cli.update_state_compat import (
@@ -499,13 +510,13 @@ def _refuse_incompatible_in_place_merge(
         _fail(STATE_COMPAT_UNVERIFIED_STOP,
               f"✗ Refusing in-place merge: could not read current branch{_git_error_suffix(cur)}")
     cur_branch = (cur.stdout or "").strip()
-    if not cur_branch or cur_branch == branch:
-        return  # same branch or detached HEAD resets to target_sha, never merges
-    if not pre_pull_sha or not is_object_id(pre_pull_sha):
-        _fail(STATE_COMPAT_UNVERIFIED_STOP, "✗ Refusing in-place merge: could not resolve current HEAD commit.")
-    # Check before _prospective_merge_tree: `-s ours` / `pull.twohead=ours` bypass even `merge --ff-only`.
+    # A strategy override can retain the old tree even on a same-branch or detached fast-forward.
     if config_err := _unverifiable_merge_config(git_cmd, root, cur_branch):
         _fail(STATE_COMPAT_UNVERIFIED_STOP, config_err)
+    if not cur_branch or cur_branch == branch:
+        return
+    if not pre_pull_sha or not is_object_id(pre_pull_sha):
+        _fail(STATE_COMPAT_UNVERIFIED_STOP, "✗ Refusing in-place merge: could not resolve current HEAD commit.")
     tree, err = _prospective_merge_tree(
         git_cmd, root, pre_pull_sha, target_sha, (_STATE_COMPAT_RELPATH, _SCHEMA_DDL_RELPATH))
     if err is not None:
@@ -576,6 +587,17 @@ def _refuse_early_upstream_broken(
         stop_class=stop or "target_syntax_error")
 
 
+def _check_upstream_target_compat(git_cmd, cwd: Path, target: str) -> None:
+    """Raise ``UpstreamTargetBroken`` when *target* fails compat or merge-config verification."""
+    from hermes_cli.update_state_compat import STATE_COMPAT_UNVERIFIED_STOP, state_compat_refusal_for_git_ref
+    label = f"upstream/main ({target[:12]})"
+    if compat_refused := state_compat_refusal_for_git_ref(git_cmd, cwd, target):
+        stop_class, compat_reason = compat_refused
+        raise UpstreamTargetBroken(target, label, compat_reason, stop_class=stop_class)
+    if config_err := _unverifiable_merge_config(git_cmd, cwd, _git_stdout(git_cmd, ["branch", "--show-current"], cwd)):
+        raise UpstreamTargetBroken(target, label, config_err, stop_class=STATE_COMPAT_UNVERIFIED_STOP)
+
+
 def _sync_with_upstream_if_needed(git_cmd: list[str], cwd: Path, *, assume_yes: bool = False, input_fn=None,
                                   checkout_move=None) -> bool:
     """Offer to add ``upstream``, compare origin/main vs upstream/main, ff-pull when strictly behind, then push origin.
@@ -638,10 +660,7 @@ def _sync_with_upstream_if_needed(git_cmd: list[str], cwd: Path, *, assume_yes: 
     if broken := _commit.target_syntax_error(git_cmd, cwd, target, _UPDATE_CRITICAL_FILES):
         raise UpstreamTargetBroken(target, *broken)
     assert target is not None  # guarded by upstream_ahead < 0 return above
-    from hermes_cli.update_state_compat import state_compat_refusal_for_git_ref
-    if compat_refused := state_compat_refusal_for_git_ref(git_cmd, cwd, target):
-        stop_class, compat_reason = compat_refused
-        raise UpstreamTargetBroken(target, f"upstream/main ({target[:12]})", compat_reason, stop_class=stop_class)
+    _check_upstream_target_compat(git_cmd, cwd, target)
     refused = _commit.arm_commit_point(git_cmd, cwd, _commit.debt_sha_for_move(pre, target), pre=pre,
                                        target=target, stash=None)
     try:

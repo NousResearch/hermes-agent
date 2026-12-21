@@ -1108,7 +1108,7 @@ def _pull_updates(
                   f"{expected_sha[:10]}. No update was applied.")
             _record_stop("head_moved")
             sys.exit(1)
-        if in_place_update and merge_ref == f"origin/{branch}":
+        if merge_ref == f"origin/{branch}":
             _refuse_incompatible_in_place_merge(git_cmd, _m().PROJECT_ROOT, pre_pull_sha, target_sha, branch)
         # The commit point: the tail, the fleet restart and the marker are durable BEFORE git writes.
         refused = _commit.arm_commit_point(git_cmd, _m().PROJECT_ROOT, target_sha, pre=pre_pull_sha,
@@ -1202,7 +1202,7 @@ def _switch_branch_at_commit_point(git_cmd, branch, target_ref, *, pre, stash):
     if is_object_id(target_ref) and remote != target_ref:
         return subprocess.CompletedProcess(_REF_MOVED, 1, "", f"'{branch}' moved to {(remote or 'missing')[:10]} after {target_ref[:10]} was selected")
     pinned = target_ref if is_object_id(target_ref) else remote
-    if refusal := _local_landing_refusal(git_cmd, root, local, pinned):
+    if refusal := _local_landing_refusal(git_cmd, root, local, pinned, branch=branch):
         return refusal
     attempts = [(["checkout", "--no-guess", branch], local), (["checkout", "-B", branch, pinned or f"origin/{branch}"], pinned)]
     result = None

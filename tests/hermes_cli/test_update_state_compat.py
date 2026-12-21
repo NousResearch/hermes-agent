@@ -1095,6 +1095,132 @@ def test_in_place_merge_refuses_configured_merge_options_before_merge(profile_en
         assert code == 1 and stops == ["state_compat_unverified"] and armed == [] and merge_calls == []
 
 
+@pytest.mark.parametrize(("key", "value"), [("branch.main.mergeOptions", "-s ours"), ("pull.twohead", "ours")])
+def test_same_branch_merge_checks_strategy_before_arming(profile_env, tmp_path, monkeypatch, key, value):
+    repo = _init_repo(tmp_path / "repo")
+    _write_compat_tree(repo, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "old main")
+    old = _git(repo, "rev-parse", "HEAD")
+    _write_compat_tree(repo)
+    _git(repo, "commit", "-am", "support viewer_close")
+    target = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", target)
+    _git(repo, "reset", "--hard", old)
+    _git(repo, "config", key, value)
+    _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    assert compat.check_state_compat_for_git_ref(["git"], repo, target).compatible
+    armed, stops = [], []
+    monkeypatch.setattr(update_cmd._commit, "arm_commit_point", lambda *a, **k: armed.append(a) or None)
+    monkeypatch.setattr(update_cmd, "_record_stop", stops.append)
+
+    def pull():
+        update_cmd._pull_updates(
+            ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
+            discard_local_changes=False, keep_stash=False, expected_sha=target,
+        )
+
+    with pytest.raises(SystemExit) as stopped:
+        pull()
+    assert stopped.value.code == 1 and not armed and stops == ["state_compat_unverified"]
+    assert _git(repo, "rev-parse", "HEAD") == old
+
+    # Tree-neutral fast-forward mode flags in branch.<name>.mergeOptions stay allowed; pull.twohead still rejects them.
+    _git(repo, "config", "--unset-all", key)
+    if key == "pull.twohead":
+        _git(repo, "config", "pull.twohead", "--ff-only")
+        stops.clear()
+        with pytest.raises(SystemExit) as bad_twohead:
+            pull()
+        assert bad_twohead.value.code == 1 and not armed and stops == ["state_compat_unverified"]
+        _git(repo, "config", "--unset-all", "pull.twohead")
+    else:
+        _git(repo, "config", key, "--ff-only")
+    pull()
+    assert _git(repo, "rev-parse", "HEAD") == target
+
+
+def test_merge_config_checked_on_branch_switch_detached_and_fork_sync(profile_env, tmp_path, monkeypatch):
+    from hermes_cli.update_cmd_git import UpstreamTargetBroken, _sync_with_upstream_if_needed
+
+    origin = _init_repo(tmp_path / "origin")
+    _write_compat_tree(origin)
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-m", "base")
+    upstream = tmp_path / "upstream"
+    _git(tmp_path, "clone", str(origin), str(upstream))
+    _git(upstream, "config", "user.email", "t@example.invalid")
+    _git(upstream, "config", "user.name", "T")
+    _git(upstream, "config", "commit.gpgsign", "false")
+    (upstream / "note.txt").write_text("up\n", encoding="utf-8")
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-m", "upstream compatible")
+
+    repo = tmp_path / "repo"
+    _git(tmp_path, "clone", str(origin), str(repo))
+    _git(repo, "config", "user.email", "t@example.invalid")
+    _git(repo, "config", "user.name", "T")
+    _git(repo, "config", "commit.gpgsign", "false")
+    _git(repo, "remote", "add", "upstream", str(upstream))
+    base = _git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    monkeypatch.setattr(update_cmd_commit, "target_syntax_error", lambda *a, **k: None)
+
+    armed = []
+    monkeypatch.setattr(update_cmd._commit, "arm_commit_point", lambda *a, **k: armed.append(a) or None)
+
+    # Branch switch refuses before CP0 when target branch has unverifiable mergeOptions.
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _git(repo, "config", "branch.main.mergeOptions", "-s ours")
+    res = update_cmd._switch_branch_at_commit_point(["git"], "main", base, pre=base, stash=None)
+    assert res.returncode == 1 and res.args == ["state_compat_unverified"]
+    assert not armed and _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "feature"
+    _git(repo, "config", "--unset-all", "branch.main.mergeOptions")
+
+    # Missing target branch preserves the normal missing-branch outcome even when pull.twohead is set.
+    _git(repo, "config", "pull.twohead", "ours")
+    missing = update_cmd._switch_branch_at_commit_point(["git"], "no-such-branch", "origin/no-such-branch", pre=base, stash=None)
+    assert missing.returncode != 0 and missing.args != ["state_compat_unverified"]
+
+    # Detached HEAD branch merge checks pull.twohead (without querying branch..mergeOptions) and refuses before arming.
+    from hermes_cli import update_cmd_git
+    _git(repo, "checkout", "-q", "--detach", base)
+    stops, cfg_args = [], []
+    real_git_run = update_cmd_git._git_run
+
+    def _spy_cfg(gc, args, cwd=None, **kw):
+        if args and args[0] == "config":
+            cfg_args.append(list(args))
+        return real_git_run(gc, args, cwd, **kw)
+
+    monkeypatch.setattr(update_cmd, "_record_stop", stops.append)
+    with monkeypatch.context() as mp:
+        mp.setattr(update_cmd_git, "_git_run", _spy_cfg)
+        with pytest.raises(SystemExit) as detached_exit:
+            update_cmd._pull_updates(
+                ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
+                discard_local_changes=False, keep_stash=False, expected_sha=base,
+            )
+    assert detached_exit.value.code == 1 and stops == ["state_compat_unverified"] and not armed
+    assert all("branch..mergeOptions" not in a for a in cfg_args)
+
+    # Fork upstream sync refuses before arming when pull.twohead is set (and when current branch cannot be read).
+    _git(repo, "checkout", "-q", "main")
+    with pytest.raises(UpstreamTargetBroken) as up_exc:
+        _sync_with_upstream_if_needed(["git"], repo, assume_yes=True)
+    assert up_exc.value.stop_class == "state_compat_unverified" and not armed
+    assert _git(repo, "rev-parse", "HEAD") == base
+
+    _git(repo, "config", "--unset-all", "pull.twohead")
+    real_git_stdout = update_cmd_git._git_stdout
+    with monkeypatch.context() as mp:
+        mp.setattr(update_cmd_git, "_git_stdout", lambda gc, args, cwd, **kw: None if args[:2] == ["branch", "--show-current"] else real_git_stdout(gc, args, cwd, **kw))
+        with pytest.raises(UpstreamTargetBroken) as branch_err:
+            _sync_with_upstream_if_needed(["git"], repo, assume_yes=True)
+    assert branch_err.value.stop_class == "state_compat_unverified" and not armed
+
+
 def test_branch_update_pins_checked_commit_against_concurrent_ref_move(profile_env, tmp_path, monkeypatch):
     origin = _init_repo(tmp_path / "origin")
     _write_compat_tree(origin, schema_version=35, features=STATE_FEATURES)

@@ -141,11 +141,16 @@ def test_working_tree_mode_sees_unstaged_and_untracked_files(repo):
     ]
 
 
-def test_working_tree_mode_judges_disk_not_the_object_store(repo):
+def test_working_tree_mode_judges_stored_size_and_disk_only_for_blobs_the_store_lacks(repo):
     # A clean path's id is its index blob, which the store may not hold (a blobless partial clone):
-    # cat-file then fetched each one from the remote, serially, or spun. The bytes on disk decide.
+    # cat-file then fetched each one from the remote, serially, or spun. Such a blob is judged on disk;
+    # one the store holds by its stored size, as CI judges it: a CRLF checkout is larger on disk.
     base = _git(repo, "rev-parse", "HEAD")
-    _commit(repo, {"docs/shot.png": _binary(LIMIT + 1)})
+    crlf = b"a\r\n" * (LIMIT // 2 - 100)  # stored with LF: under the limit; checked out: over it
+    _commit(repo, {".gitattributes": b"*.ps1 text eol=crlf\n", "tools/x.ps1": crlf,
+                   "docs/shot.png": _binary(LIMIT + 1)})
+    assert (repo / "tools/x.ps1").read_bytes() == crlf
+    assert int(_git(repo, "cat-file", "-s", "HEAD:tools/x.ps1")) < LIMIT < len(crlf)
     blob = _git(repo, "rev-parse", "HEAD:docs/shot.png")
     (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
     os.utime(repo / "docs/shot.png", (1_000_000_000, 1_000_000_000))  # not racily clean: diff reads the file

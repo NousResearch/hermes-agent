@@ -16,7 +16,9 @@ from awareness.consent import WatchAccount, set_watching
 from awareness.queue import EVENT_STARTS_KEEP, event_starts_key, list_changes, read_state
 from awareness.watch_jobs import ensure_watcher_job, start_watching, stop_watching
 from hermes_time import now as hermes_now
-from tests.awareness.test_push_events import portal
+from tests.awareness import test_push_events
+
+portal = test_push_events.portal
 
 KEY = "googlecalendar@conn_2"
 RUN = frozenset({KEY})

@@ -20,15 +20,31 @@ from hermes_time import now as hermes_now
 @pytest.fixture
 def turns(monkeypatch):
     """The awareness session's read-only turn, scripted: records what it was shown, replies ``reply``."""
-    state = SimpleNamespace(seen=[], quiet=False,
+    from tools.connectors import read_tool
+    from tools.connectors.read_request import ConnectorReadError, Failure
+
+    state = SimpleNamespace(seen=[], quiet=False, reads=[], failing=set(),
                             reply="Hey, Priya assigned you LIN-42 and wants it by Friday. Want a look?")
 
+    def connector_read(request, **_kw):
+        if request.account in state.failing:
+            raise ConnectorReadError(Failure.failed, "the app answered 500")
+        return {"response": {"issues": []}}
+
+    monkeypatch.setattr(read_tool, "connector_read", connector_read)
+
     def run_turn(store, session_id, prompt):
+        from tools.connectors import read_tool
+
         rows = store.messages.read_conversation(session_id)
         payload = next(r for r in reversed(rows) if r.role == "tool")
         state.seen.append({"prompt": prompt, "payload": payload.content})
-        return SimpleNamespace(reply=state.reply, silent=state.reply == "[SILENT]", headline="LIN-42 due Friday",
-                               cost_usd=0.01, proposals=(), session_id=session_id)
+        for args in state.reads:  # the turn's own connector_read calls, through the real tool handler
+            read_tool.handle_connector_read(args, session_id=session_id)
+        from awareness.wake import WakeResult
+
+        return WakeResult(reply=state.reply, silent=state.reply == "[SILENT]", headline="LIN-42 due Friday",
+                          cost_usd=0.01, proposals=(), session_id=session_id)
 
     monkeypatch.setattr("awareness.wake.run_turn", run_turn)
     monkeypatch.setattr("awareness.settings.AwarenessSettings.in_quiet_hours", lambda self, now: state.quiet)
@@ -142,6 +158,7 @@ def test_a_check_in_starts_where_the_last_finished_one_did_not_at_the_last_read(
     account = watch("linear/work@conn_7")
     assert run_watch_job(ensure_watcher_job(account), account.key) == (True, "")
     job = _checkin_job()
+    turns.reads = [{"app": "linear", "tool": "LINEAR_SEARCH_ISSUES", "account": "work"}]
     assert run_checkin_job(job, "") == (True, "")
     first_since = _shown(turns.seen[0]["payload"])["accounts"][0]["since"]
     covered = checkin.checked_through(account.key)
@@ -166,3 +183,22 @@ def test_a_check_in_starts_where_the_last_finished_one_did_not_at_the_last_read(
     except RuntimeError:
         pass
     assert checkin.checked_through(account.key) == through  # a failed check-in covers nothing
+
+
+def test_a_check_in_advances_only_the_accounts_its_own_turn_read(turns, main_chat, watch):
+    """Coverage is per account and per turn: one the turn read successfully moves on; one it never
+    read, one whose reads failed, or one read only by another session meanwhile (the user's own
+    lookup) is looked at again from where it was."""
+    from tools.connectors import read_tool
+
+    read, failed, untouched = (watch(entry) for entry in ("linear/work@conn_7", "linear/home@conn_8", "linear/ops@conn_9"))
+    for account in (read, failed, untouched):
+        assert run_watch_job(ensure_watcher_job(account), account.key) == (True, "")
+    turns.reads = [{"app": "linear", "tool": "LINEAR_SEARCH_ISSUES", "account": "work"},
+                   {"app": "linear", "tool": "LINEAR_SEARCH_ISSUES", "account": "home"}]
+    turns.failing = {"home"}
+    read_tool.handle_connector_read({"app": "linear", "tool": "LINEAR_SEARCH_ISSUES", "account": "ops"},
+                                    session_id="user-chat")  # unrelated, another session
+    assert run_checkin_job(_checkin_job(), "") == (True, "")
+    assert checkin.checked_through(read.key)
+    assert checkin.checked_through(failed.key) == "" and checkin.checked_through(untouched.key) == ""

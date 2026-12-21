@@ -10,14 +10,13 @@ the user to create themselves.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
-import threading
 import uuid
-from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Iterator, Sequence
+from typing import Any, Sequence
 
 from awareness.consent import account_labels
 from awareness.queue import QueuedChange
@@ -80,6 +79,8 @@ class WakeResult:
     cost_usd: float
     proposals: tuple[str, ...]
     session_id: str
+    # Every session id the turn ran under (the staged tip, and a continuation a compression moved it to).
+    sessions: tuple[str, ...] = ()
 
 
 # Watcher fields that are machinery, not what the user would be told: triage reads them (a provider's
@@ -173,28 +174,22 @@ def _staged(store: Any, payload: str, tool: str = "flagged_changes") -> str:
     raise RuntimeError("The awareness session kept moving while the wake was staged.")
 
 
-# Longer than one read-only turn (``max_iterations=8``): a second job waits for the first, never fails.
-_TURN_WAIT_SECONDS = 1800.0
-_TURN_HOLDER = threading.local()
-
-
-@contextmanager
-def _session_owner() -> Iterator[None]:
-    """Held across staging, history loading and the turn: the Awareness tick and the check-in are separate
-    cron jobs that may run in separate processes, and each prompt refers to the result "just above"."""
-    from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- the auth module is heavy; only turns need it
-    from hermes_constants import get_hermes_home
-
-    with _file_lock(get_hermes_home() / "awareness-turn.lock", _TURN_HOLDER, _TURN_WAIT_SECONDS,
-                    "Timed out waiting for another awareness turn to finish"):
-        yield
-
-
 def staged_turn(store: Any, payload: str, tool: str, prompt: str) -> WakeResult:
     """Stage ``payload`` on the awareness session's live tip and run ``prompt`` on it, with no other
     awareness turn (any process of this profile) staging or running in between."""
-    with _session_owner():
-        return run_turn(store, _staged(store, payload, tool), prompt)
+    from awareness.session import session_owner
+
+    from cron.builtin_jobs import check_run
+    from tools.connectors.read_tool import reads_in
+
+    with session_owner():
+        # Stopped while it waited for the session (another job's turn can take minutes): nothing is
+        # staged and no model is called.
+        check_run()
+        tip = _staged(store, payload, tool)
+        reads_in((tip,))  # reads an earlier turn of this session made are not this turn's
+        result = run_turn(store, tip, prompt)
+    return dataclasses.replace(result, sessions=tuple(dict.fromkeys((tip, *result.sessions, result.session_id))))
 
 
 def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> WakeResult:
@@ -225,6 +220,9 @@ def run_turn(store: Any, session_id: str, prompt: str) -> WakeResult:
     )
     try:
         with on_stop(lambda: agent.interrupt("The awareness run was stopped.", hard_cancel=True)):
+            # A stop that came before the hook above was registered is not replayed by it: read it here,
+            # before any model call.
+            check_run()
             result = agent.run_conversation(prompt, conversation_history=history,
                                             persist_user_display_kind=_HIDDEN)
         # Stopped while the turn ran: the pipeline sends the batch to the digest instead of delivering.

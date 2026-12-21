@@ -396,3 +396,121 @@ def test_the_first_alert_is_admitted_into_a_chat_already_marked(store, main_chat
     with pytest.raises(RuntimeError):
         post_to_main_chat(store, "Dana needs the contract today", headline="Dana", source="Gmail", post_id="p1")
     assert main_chat.marked_when_admitted is True
+
+def _hold_session_in_another_process(tmp_path):
+    """A second process of this profile owning the awareness session until ``release`` is written."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from hermes_constants import get_hermes_home
+    from tests.waiting import wait_until
+
+    held, release = tmp_path / "held", tmp_path / "release"
+    root = str(Path(__file__).resolve().parents[2])
+    holder = subprocess.Popen(
+        [sys.executable, "-c", (
+            "import pathlib, sys, time\n"
+            "try:\n"
+            "    from awareness.session import session_owner\n"
+            "except ImportError:\n"  # before the session had one owner, only turns took this lock
+            "    from awareness.wake import _session_owner as session_owner\n"
+            "with session_owner():\n"
+            "    pathlib.Path(sys.argv[1]).write_text('1')\n"
+            "    deadline = time.monotonic() + 60\n"
+            "    while not pathlib.Path(sys.argv[2]).exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.05)\n"), str(held), str(release)],
+        env={**os.environ, "HERMES_HOME": str(get_hermes_home()), "PYTHONPATH": root}, cwd=root)
+    wait_until(held.exists, timeout=60)
+    return holder, release
+
+
+def test_the_session_has_one_owner_across_processes_for_turns_notes_and_choices(store, tmp_path):
+    """Another process of this profile holding the session (a wake between its reply and the choices
+    under it, or a staged check-in turn) keeps every other writer out: here the digest's note waits for
+    it instead of landing in between."""
+    import threading
+
+    from awareness import pipeline
+    from awareness.session import ensure_session
+
+    session = ensure_session(store)
+    holder, release = _hold_session_in_another_process(tmp_path)
+    saved = threading.Event()
+
+    def digest_note():
+        with pipeline._delivery_lock(store):
+            pipeline._save_notes(store, ["Your digest"])
+        saved.set()
+
+    writer = threading.Thread(target=digest_note)
+    writer.start()
+    assert not saved.wait(timeout=1.5)  # the other process owns the session
+    release.write_text("1")
+    assert saved.wait(timeout=30)
+    writer.join(10)
+    holder.wait(30)
+    assert any(r.content == "Your digest" for r in store.messages.read_conversation(session))
+
+
+@pytest.mark.parametrize("stopped", ["while waiting for the session", "after staging, before the turn"])
+def test_a_job_stopped_before_its_turn_calls_no_model(monkeypatch, store, tmp_path, stopped):
+    """Stopped while another process owned the session, the job stages nothing and calls no model once
+    it gets the session; stopped after staging but before its turn's stop hook was registered (the
+    hook does not replay an earlier stop), it still calls no model."""
+    import contextvars
+    import threading
+
+    from awareness import wake
+    from awareness.session import ensure_session
+    from cron import builtin_jobs
+
+    session = ensure_session(store)
+    rows_before = len(store.messages.read_conversation(session))
+    calls: list[str] = []
+
+    class _Agent:
+        def __init__(self, **kw):
+            self.session_id = kw["session_id"]
+
+        def run_conversation(self, *a, **kw):
+            calls.append("model")
+            return {"final_response": "Hey"}
+
+        def interrupt(self, *a, **kw):
+            pass
+
+    monkeypatch.setattr("run_agent.AIAgent", _Agent)
+    monkeypatch.setattr(wake, "_runtime", lambda: ({}, "m"))
+    control = builtin_jobs._RunControl()
+    stage = wake._staged
+    if stopped.startswith("after"):
+        def staged(store_, payload, tool="flagged_changes"):
+            tip = stage(store_, payload, tool)
+            control.stop()  # lands before run_turn registers its stop hook
+            return tip
+
+        monkeypatch.setattr(wake, "_staged", staged)
+    outcome: dict = {}
+
+    def job():
+        builtin_jobs._control.set(control)
+        try:
+            wake.staged_turn(store, "payload", "checkin_accounts", "prompt")
+        except builtin_jobs.BuiltinStopped as exc:
+            outcome["stopped"] = exc
+
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(job,))
+    if stopped.startswith("while"):
+        holder, release = _hold_session_in_another_process(tmp_path)
+        worker.start()
+        control.stop()  # the user cancels the waiting job
+        release.write_text("1")
+        holder.wait(30)
+    else:
+        worker.start()
+    worker.join(30)
+    assert "stopped" in outcome and calls == []
+    written = len(store.messages.read_conversation(session)) - rows_before
+    assert written == (0 if stopped.startswith("while") else 2)  # waiting: nothing staged at all

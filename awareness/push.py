@@ -14,9 +14,12 @@ cursor is per profile (``awareness_cursors``), saved only after the events' rows
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import threading
+from contextlib import contextmanager
 from datetime import timedelta
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.filters import FILTERS, TickContext
@@ -174,7 +177,12 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
     The request runs outside ``watch_change_lock`` (it can take seconds), so its intent is saved
     first, under the lock (a stop meanwhile then owes the Portal an unwatch), and its answer is
     reconciled under the lock with the consent as it is then: a watch the user stopped while the
-    PUT was in flight is withdrawn, never recorded as pushed."""
+    PUT was in flight is withdrawn, never recorded as pushed.
+
+    Every request about one connection (this PUT, an unwatch's DELETE) is sent by one owner at a time,
+    across processes (:func:`_portal_owner`), and each re-reads the saved choice right before it goes:
+    the Portal sees them in the order of the choices, so an older stop's DELETE can never land after a
+    newer watch's PUT, nor the reverse."""
     from awareness.consent import watch_change_lock
 
     if not on:
@@ -190,14 +198,25 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
         # Durable until reconciled (a crash included): it keeps the retry job alive (``outstanding``),
         # and a retry finding it no longer consented owes the unwatch (``retry_withdrawals``).
         write_state(_IN_FLIGHT + account.connection_id, account.key)
-    mode, taken = _put_watch(account)
+    with _portal_owner(account.connection_id):
+        with watch_change_lock():
+            current = _consented(account)  # stopped while this waited its turn: nothing is sent
+        mode, taken = _put_watch(account) if current else (None, False)
+        return _reconcile_watch(account, prior, mode, taken)
+
+
+def _reconcile_watch(account: WatchAccount, prior: Optional[tuple], mode: Optional[str], taken: bool) -> Optional[str]:
+    """Settle a watch request's answer against the saved choice as it is now (under the Portal owner)."""
+    from awareness.consent import watch_change_lock
+
+    connection_id = str(account.connection_id)
     with watch_change_lock():
         if _consented(account):
             if mode:
                 write_state(_mirrored_key(account.key), mode)
             elif not taken:  # a definite "not watched": nothing reached the Portal to undo
                 _restore(_mirrored_key(account.key), prior)
-            delete_state(_IN_FLIGHT + account.connection_id)
+            delete_state(_IN_FLIGHT + connection_id)
             return mode
         # Stopped while the request was in flight: the stop found the intent and owes the unwatch;
         # an answer that arrived after the stop's own DELETE owes it again. Owed before the in-flight
@@ -205,11 +224,46 @@ def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
         owed = taken or mode is not None
         if owed:
             delete_state(_mirrored_key(account.key))
-            write_state(_WITHDRAW + account.connection_id, account.key)
-        delete_state(_IN_FLIGHT + account.connection_id)
-    if owed and withdraw_owed(account) == UNCONFIRMED:
+            write_state(_WITHDRAW + connection_id, account.key)
+        delete_state(_IN_FLIGHT + connection_id)
+    if owed and _withdraw(connection_id) == UNCONFIRMED:
         _keep_retrying()
+    _retire_if_settled()  # this answer may have been the last thing the stopped watch waited on
     return None
+
+
+_PORTAL_WAIT_SECONDS = 300.0  # longer than one watch request with its retries
+_PORTAL_HOLDERS: dict[str, threading.local] = {}
+_PORTAL_HOLDERS_GUARD = threading.Lock()
+
+
+@contextmanager
+def _portal_owner(connection_id: str) -> Iterator[None]:
+    """Held while one request about ``connection_id`` is decided, sent and settled: a file lock per
+    connection beside the profile (every process of it), re-entrant in one thread. Taken before
+    ``watch_change_lock``, never while holding it."""
+    from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- the auth module is heavy; only Portal requests need it
+    from hermes_constants import get_hermes_home
+
+    name = hashlib.sha256(connection_id.encode("utf-8")).hexdigest()[:24]
+    with _PORTAL_HOLDERS_GUARD:
+        holder = _PORTAL_HOLDERS.setdefault(name, threading.local())
+    with _file_lock(get_hermes_home() / "awareness-portal" / f"{name}.lock", holder, _PORTAL_WAIT_SECONDS,
+                    "Timed out waiting for another Nous Portal watch request to finish"):
+        yield
+
+
+def _retire_if_settled() -> None:
+    """Remove the shared awareness jobs once nothing is watched and nothing is owed to the Portal: the
+    last outstanding request or unwatch to settle retires them, whichever path settled it."""
+    from awareness.consent import watch_change_lock, watched_accounts
+
+    with watch_change_lock():
+        if watched_accounts() or outstanding():
+            return
+        from awareness.pipeline import remove_pipeline_jobs  # health: allow PLC0415 -- awareness.pipeline imports this module
+
+        remove_pipeline_jobs()
 
 
 _IN_FLIGHT = "portal_watch_inflight:"  # a watch request sent, its answer not yet reconciled
@@ -326,19 +380,27 @@ def cancel_withdrawal(account: WatchAccount) -> None:
 
 
 def _withdraw(connection_id: str) -> str:
+    """Send the owed unwatch, as the connection's Portal owner, only if it is still owed right before it
+    goes: a newer watch cancelled it (its PUT then goes after this, never before)."""
+    from awareness.consent import watch_change_lock, watched_accounts
     from tools.connectors.gateway.errors import GatewayUnavailable, ToolGatewayError
 
-    outcome = WITHDRAWN
-    try:
-        _client().watch_account(connection_id, on=False)
-    except ToolGatewayError as exc:
-        if exc.code == _CLEANUP_PENDING_CODE:
-            outcome = CLEANUP_PENDING
-        elif not (isinstance(exc, GatewayUnavailable) and exc.status == 404):
-            logger.info("awareness: the Portal did not stop watching %s yet (%s); retrying later", connection_id, exc)
-            return UNCONFIRMED
-    delete_state(_WITHDRAW + connection_id)
-    return outcome
+    with _portal_owner(connection_id):
+        with watch_change_lock():
+            if read_state(_WITHDRAW + connection_id) is None or any(
+                    a.connection_id == connection_id for a in watched_accounts()):
+                return WITHDRAWN  # the user's newer choice is to watch it: nothing to withdraw
+        outcome = WITHDRAWN
+        try:
+            _client().watch_account(connection_id, on=False)
+        except ToolGatewayError as exc:
+            if exc.code == _CLEANUP_PENDING_CODE:
+                outcome = CLEANUP_PENDING
+            elif not (isinstance(exc, GatewayUnavailable) and exc.status == 404):
+                logger.info("awareness: the Portal did not stop watching %s yet (%s); retrying later", connection_id, exc)
+                return UNCONFIRMED
+        delete_state(_WITHDRAW + connection_id)
+        return outcome
 
 
 def pending_withdrawals() -> list[str]:
@@ -361,16 +423,9 @@ def retry_withdrawals() -> int:
             # request may have reached the Portal, so the unwatch is owed.
             write_state(_WITHDRAW + connection_id, held[0])
             delete_state(key)
-    left = 0
-    for connection_id in pending_withdrawals():
-        with watch_change_lock():
-            if connection_id not in pending_withdrawals():
-                continue  # cancelled by a new watch meanwhile
-            if any(a.connection_id == connection_id for a in watched_accounts()):
-                continue  # watched again; its watch cancels this (never dropped here)
-            if _withdraw(connection_id) == UNCONFIRMED:
-                left += 1
-    return left
+    # Each sent by the connection's Portal owner, which re-reads whether it is still owed (a new watch
+    # cancels it) right before it goes; never under watch_change_lock (the owner is taken first).
+    return sum(_withdraw(connection_id) == UNCONFIRMED for connection_id in pending_withdrawals())
 
 
 def _tried_key(key: str) -> str:

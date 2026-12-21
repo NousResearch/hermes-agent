@@ -409,6 +409,11 @@ class EventRevision:
     # occurrence was only when Hermes never saw it (the provider's own record, never a guess), and to
     # tell a regular occurrence (at its slot) from an exception (moved on its own).
     original_start: str = ""
+    # Set (the filter window's end, ISO) on a cancellation listed without its start (an occurrence
+    # cancelled on its own may carry only its id, revision, series and ``originalStartTime``): its row is
+    # inserted only when where it was, its last seen start (else that ``originalStartTime``), was
+    # upcoming inside the window; that start is then the row's own (``filters.calendar_cancelled_slot``).
+    cancelled_within: str = ""
     # Only a first sighting (the rolling window's slice): saved for an event Hermes never saw, never
     # over what it last saw, and never judged (a change is judged when the change feed reads it).
     seed_only: bool = False
@@ -474,6 +479,9 @@ class _Judged:
     moves: dict[str, str]
     skip: set[str]
     moved_series: set[str]
+    # Each startless cancellation's start where it was, by item key ("" when not known or already
+    # cancelled: nothing to tell).
+    slots: dict[str, str] = field(default_factory=dict)
 
 
 def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurrence],
@@ -518,6 +526,10 @@ def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurr
         elif revision.item_id and (prior := _prior_start(before, revision)) and revision.start != prior \
                 and not revision.cancelled and (before is None or revision.updated != before[1]):
             judged.moves.setdefault(revision.item_id, prior)
+        if revision.item_id and revision.cancelled_within and revision.item_id not in judged.slots:
+            # Where it was: its last seen start; never seen, its series' slot; already cancelled: no news.
+            judged.slots[revision.item_id] = revision.original_start if before is None else \
+                before[0] if not before[2] else ""
         _note(known, occurrences, revision)
 
     def after_move(updated: str, series: str) -> bool:
@@ -589,10 +601,16 @@ def _exception(occurrences: Mapping[str, Occurrence], known: Mapping[str, EventS
 
 
 def _note(known: dict[str, EventStart], occurrences: dict[str, Occurrence], revision: EventRevision) -> None:
-    if not revision.start:
+    start = revision.start
+    if not start and revision.cancelled:
+        # A cancellation listed without its start is kept where it was (its last seen start, else its
+        # series' slot), so an edit from before it, delivered late, is still known as older.
+        held = known.get(revision.event_id)
+        start = held[0] if held is not None else revision.original_start
+    if not start:
         known.pop(revision.event_id, None)  # nothing to keep it by
         return
-    known[revision.event_id] = (revision.start, revision.updated, revision.cancelled)
+    known[revision.event_id] = (start, revision.updated, revision.cancelled)
     if revision.series:
         occurrences[revision.event_id] = (revision.series, revision.original_start)
 
@@ -619,6 +637,18 @@ def _was_upcoming(start: Optional[str], horizon_iso: str, now_iso: str) -> bool:
     if not start or not _start_after(start, _day_before(now_iso)):
         return False
     return not _start_after(start, datetime.fromisoformat(horizon_iso) + timedelta(microseconds=1))
+
+
+def _slot_upcoming(start: str, horizon_iso: str, now_iso: str) -> bool:
+    """Whether a cancelled meeting that was at ``start`` was upcoming as the filter judges a live one:
+    not over (an all-day date lasts its day; a timed start with no end known, from that start) and
+    starting before the window's end ``horizon_iso``."""
+    now = datetime.fromisoformat(now_iso)
+    when = _as_time(start, now.tzinfo) if start else None
+    if when is None:
+        return False
+    ends = when + timedelta(days=1) if "T" not in start else when
+    return ends >= now and when < datetime.fromisoformat(horizon_iso)
 
 
 def _as_time(start: str, tz: Any) -> Optional[datetime]:
@@ -690,18 +720,23 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
     with _transaction() as conn:
         moves: dict[str, str] = {}
         stale: set[str] = set()
+        slots: dict[str, str] = {}
         if event_revisions:
             saved = {key: row["value"] for key in (event_starts_key(account), event_series_key(account))
                      if (row := conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone())}
             known, occurrences = _load_starts(saved.get(event_starts_key(account)), saved.get(event_series_key(account)))
             judged = _judge_revisions(known, occurrences, event_revisions, now)
-            moves, stale = judged.moves, judged.skip
+            moves, stale, slots = judged.moves, judged.skip, judged.slots
             _save_starts(conn, account, known, occurrences, now)
         moved_out = {r.item_id: r.moved_out_of for r in event_revisions if r.item_id and r.moved_out_of}
+        cancelled_within = {r.item_id: r.cancelled_within for r in event_revisions if r.item_id and r.cancelled_within}
         for change in changes:
             if change.item_id in stale or (change.item_id in moved_out and not _was_upcoming(
-                    moves.get(change.item_id), moved_out[change.item_id], now)):
-                # Stale, or past the window and not moved out of it: as filtered as any distant event.
+                    moves.get(change.item_id), moved_out[change.item_id], now)) or (
+                    change.item_id in cancelled_within and not _slot_upcoming(
+                        slots.get(change.item_id, ""), cancelled_within[change.item_id], now)):
+                # Stale, past the window and not moved out of it, or a cancellation of a meeting that
+                # was not upcoming: as filtered as any distant event.
                 if dropped is not None:
                     dropped.add(change.item_id)
                 continue
@@ -709,6 +744,8 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
                 else dict(change.summary)
             if change.item_id in moves:
                 summary["moved_from"] = moves[change.item_id]
+            if change.item_id in cancelled_within:
+                summary.setdefault("start", slots[change.item_id])  # the stub carries none
             cur = conn.execute(
                 """INSERT OR IGNORE INTO awareness_changes
                    (account, app, item_id, kind, summary, received_at, source, state)

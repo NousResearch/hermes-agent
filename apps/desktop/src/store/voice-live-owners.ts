@@ -1,7 +1,7 @@
 import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { type OwnerScope, resolveOwnerNow } from '@/api/client'
+import { type OwnerScope, type ResolvedOwner, resolveOwnerNow } from '@/api/client'
 import type { VoiceLiveStatus } from '@/lib/voice-live'
 import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
 
@@ -41,13 +41,16 @@ export interface VoiceActionHost {
 export interface VoiceOwnerSnapshot {
   key: string
   owner: null | OwnerScope
+  /** The agent it resolved to then: a call's live sessions are opened for this one. */
+  resolved: ResolvedOwner
 }
 
 /** Pin `host`'s owner now (a call's owner is pinned when the call starts). */
 export function snapshotVoiceOwner(host: VoiceActionHost): VoiceOwnerSnapshot {
   const owner = host.owner()
+  const resolved = resolveOwnerNow(owner ?? undefined)
 
-  return { key: resolvedVoiceOwnerKey(owner), owner }
+  return { key: backendScopeKey(resolved.connectionId, resolved.profile), owner, resolved }
 }
 
 /**

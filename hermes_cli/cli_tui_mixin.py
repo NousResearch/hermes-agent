@@ -1818,7 +1818,8 @@ class CLITuiMixin:
         from hermes_cli.config_backend import config_version_or_none
         self._agent_running = False
         self._pending_input = queue.Queue()     # normal input (commands + new queries)
-        self._interrupt_queue = queue.Queue()   # messages typed while the agent is running
+        # Messages typed while the agent runs; the agent thread's end-of-turn wake puts a None (skip falsy items).
+        self._interrupt_queue = queue.Queue()
         # Seeded -q handoff: main() can't put directly into _pending_input (this reinit would
         # discard it), so the seeded first message rides in on an attribute and is enqueued here.
         _seed_msg = getattr(self, "_seeded_first_message", None)

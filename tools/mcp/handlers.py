@@ -52,6 +52,7 @@ from tools.mcp.policy import (
     _strike,
     _trust_gate_check,
     classify_retry_safety,
+    read_only_call_active,
     read_only_refusal,
 )
 
@@ -751,6 +752,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 charge.refund()
             return error
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
+        read_only_only = read_only_call_active()  # captured here: _call runs in the MCP loop's context
         with _store.lock:
             parallel = _caller_policy_key(server_name) in _store.parallel_safe
         image_paths: list[str] = []
@@ -772,6 +774,9 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
+                # Every attempt, retries too: a recovery rebuilds the session and refreshes the hints.
+                if (refused := read_only_refusal(server_name, tool_name, active=read_only_only)) is not None:
+                    return refused
                 prev_reached = reached_server
                 reached_server = True
                 try:
@@ -969,13 +974,13 @@ _UTILITY_ORIGIN_PREFIX = "generated utility "
 
 
 def _refused_in_read_only_calls(op: str, factory):
-    """Utility tools carry no readOnlyHint (``subscribe_event`` writes), so a read-only-only call never
-    runs one: refused before any connect (fail closed)."""
+    """Utility tools carry no readOnlyHint of their own (``subscribe_event`` writes), so a read-only-only
+    call never runs one, whatever a same-named native tool declared: refused before any connect."""
     def _gated_factory(server_name: str, tool_timeout: float):
         handler = factory(server_name, tool_timeout)
 
         def _gated(args: dict, **kwargs) -> str:
-            if (refusal := read_only_refusal(server_name, op)) is not None:
+            if (refusal := read_only_refusal(server_name, op, utility=True)) is not None:
                 return refusal
             return handler(args, **kwargs)
         return _gated

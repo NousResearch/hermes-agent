@@ -146,8 +146,7 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
     if connect and server.get("status") not in ("connected", "lazy"):
         mcp_manager.discover_mcp_tools(allowed_mcp_names=[request.app])
         server = _mcp_status(request.app)
-    if server.get("needs_auth"):
-        raise_failure(Failure.not_signed_in, f"MCP server {request.app!r} needs sign-in: hermes mcp login {request.app}")
+    _raise_if_sign_in_failed(request.app, server)
     name = request.grant_key
     # A parked server's tools leave the registry; the normal call path revives them after hooks
     # (tools.calls -> try_revive_parked_tool), so a known parked tool goes to dispatch like any call.
@@ -162,6 +161,9 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
     with read_only_call():
         value = _dispatch(name, request.arguments, identity)
     if "error" in value:
+        if not value.get(READ_ONLY_REFUSED) and not value.get("needs_reauth"):
+            # A lazy server's first connect happens inside the call: its rejection shows in the status row.
+            _raise_if_sign_in_failed(request.app, _mcp_status(request.app), fallback=str(value["error"]))
         failure = (Failure.refused if value.get(READ_ONLY_REFUSED) else
                    Failure.not_signed_in if value.get("needs_reauth") else Failure.failed)
         raise_failure(failure, _with_logged_cause(str(value["error"]), mark))
@@ -174,6 +176,18 @@ def _with_logged_cause(error: str, mark: StderrMark) -> str:
         return error
     cause = logged_cause(mark)
     return f"{error}: {cause}" if cause else error
+
+
+def _raise_if_sign_in_failed(app: str, server: Mapping[str, Any], *, fallback: str = "") -> None:
+    """Exit 3 when the server is parked on its sign-in: OAuth needing a login, or configured header
+    credentials the server rejected (or none sent where it needs some). The header case keeps the
+    MCP client's own guidance (which names config.yaml / .env, or OAuth, and never a header value)."""
+    if server.get("needs_auth"):
+        raise_failure(Failure.not_signed_in, f"MCP server {app!r} needs sign-in: hermes mcp login {app}")
+    if server.get("credentials_rejected"):
+        raise_failure(Failure.not_signed_in, str(server.get("error") or fallback
+                                                 or f"MCP server {app!r} rejected its configured credentials: "
+                                                    f"check mcp_servers.{app} in config.yaml or .env."))
 
 
 def _mcp_response(value: dict[str, Any]) -> Any:

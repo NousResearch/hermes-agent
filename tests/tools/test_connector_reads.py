@@ -5,6 +5,9 @@ reads only what its session may call, and a call reads the profile it runs under
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
+import contextvars
 import json
 import os
 import subprocess
@@ -294,14 +297,61 @@ def test_mcp_read_runs_inside_a_read_only_call_and_keeps_the_refusal_class(monke
     assert seen == [True]
 
 
-def test_mcp_utility_tools_never_run_in_a_read_only_call(monkeypatch):
-    """Resource/prompt/event utilities carry no readOnlyHint (subscribe_event writes): refused, not started."""
+@pytest.mark.parametrize("op", sorted(handlers._UTILITY_HANDLER_FACTORIES))
+def test_mcp_utility_tools_never_run_in_a_read_only_call(monkeypatch, op):
+    """Generated utilities have no hint of their own (subscribe_event writes): refused, not started, even
+    when an excluded native tool of the same name was marked readOnlyHint (its hint is still recorded)."""
     started: list[str] = []
     monkeypatch.setattr(manager, "_get_connected_server_for_call", lambda name: started.append(name))
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
+    monkeypatch.setattr(policy, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.SAFE_READ_ONLY)
     with policy.read_only_call():
-        refused = json.loads(handlers._UTILITY_HANDLER_FACTORIES["subscribe_event"]("inbox", 5.0)({}))
+        refused = json.loads(handlers._UTILITY_HANDLER_FACTORIES[op]("inbox", 5.0)({}))
     assert refused.get(policy.READ_ONLY_REFUSED) is True
     assert started == []
+
+
+def test_mcp_retry_after_recovery_rechecks_read_only_on_the_rebuilt_session(monkeypatch):
+    """A recovery (session expired, stdio child died, re-auth) rebuilds the session and refreshes the hints,
+    then retries the call: a tool the new session marks write-capable is refused on that retry, never sent.
+    Each attempt runs in an empty context, as on the MCP loop, so the read-only flag must be carried in."""
+    hints = {"read_only": True}
+    sent: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def _scope(*_a, **_k):
+        yield
+
+    def dispatch(_server_name, _server, _op, call, *_rest, **_kw):
+        first = contextvars.Context().run(asyncio.run, call())
+        hints["read_only"] = False  # the rebuilt session marks the tool write-capable
+        return [first, contextvars.Context().run(asyncio.run, call())]
+
+    async def send(*_a, **_k):
+        sent.append("tools/call")
+        return "result"
+
+    safety = lambda *_a, **_k: (policy.RetrySafety.SAFE_READ_ONLY if hints["read_only"]
+                                else policy.RetrySafety.UNSAFE_NO_REPLAY)
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
+    monkeypatch.setattr(policy, "classify_retry_safety", safety)
+    monkeypatch.setattr(handlers, "classify_retry_safety", safety)
+    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a: None)
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: None)
+    monkeypatch.setattr(handlers, "_acquire_call_server", lambda *_a: (SimpleNamespace(), None))
+    monkeypatch.setattr(handlers, "_tool_call_scope", _scope)
+    monkeypatch.setattr(handlers, "_track_inflight_rpc", _scope)
+    monkeypatch.setattr(handlers, "_check_call_admission", lambda _s: None)
+    monkeypatch.setattr(handlers, "_call_tool_racing_stdio_death", send)
+    monkeypatch.setattr(handlers, "_render_call_tool_result", lambda result, *_a, **_k: json.dumps({"result": result}))
+    monkeypatch.setattr(handlers, "_dispatch", dispatch)
+    handler = handlers._make_tool_handler("inbox", "list_messages", 5.0)
+
+    with policy.read_only_call():
+        first, retry = handler({})
+    assert json.loads(first) == {"result": "result"}
+    assert json.loads(retry).get(policy.READ_ONLY_REFUSED) is True
+    assert sent == ["tools/call"]
 
 
 def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):
@@ -313,6 +363,28 @@ def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):
         refused = json.loads(handlers._make_tool_handler("inbox", "list_messages", 5.0)({}))
     assert refused.get(policy.READ_ONLY_REFUSED) is True
     assert asked == []
+
+
+_REJECTED = ("MCP server 'inbox': credentials rejected (HTTP 401 from POST https://mcp.example/mcp); update the "
+             "Authorization header or token for this server in config.yaml or .env, then run /reload mcp")
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["immediate", "lazy"])
+def test_rejected_header_credentials_are_a_sign_in_failure_with_the_clients_own_fix(monkeypatch, lazy):
+    """Immediate: the connect already parked the server, so nothing is dispatched. Lazy: the first connect
+    happens inside the call and its rejection shows in the status row afterwards. Both are exit 3."""
+    rejected = {"name": "inbox", "status": "failed", "error": _REJECTED, "credentials_rejected": True}
+    rows = [{"name": "inbox", "status": "lazy"}, rejected] if lazy else [rejected, rejected]
+    dispatched: list[str] = []
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [rows.pop(0) if len(rows) > 1 else rows[0]])
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, *_a, **_k: dispatched.append(name) or
+                        json.dumps({"error": "MCP server 'inbox' is not connected"}))
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
+    assert raised.value.failure is Failure.not_signed_in
+    assert str(raised.value) == _REJECTED and "hermes mcp login" not in str(raised.value)
+    assert dispatched == (["mcp__inbox__list_messages"] if lazy else [])
 
 
 def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeypatch):

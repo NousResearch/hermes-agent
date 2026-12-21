@@ -1596,10 +1596,14 @@ class TestFlushPendingSync:
 
 
 @pytest.mark.asyncio
-async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_poll_tick(monkeypatch):
+@pytest.mark.parametrize("before_finish", [(), ("a", None)], ids=["finish", "delta_segment_finish"])
+async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_poll_tick(
+        monkeypatch, before_finish):
     """The turn's cleanup awaits this task before the authority publishes ``message.complete``, so
     ``finish()`` from the agent's thread must end the run at once, not at the drain loop's next
-    poll tick (up to 50 ms on every turn). The tick is stretched to 30 s: only the wake can end it."""
+    poll tick (up to 50 ms on every turn). The tick is stretched to 30 s: only the wake can end it.
+    A segment break queued ahead of ``_DONE`` stops the woken drain early; ``_DONE`` must not then
+    wait out a fresh tick."""
     import threading
     import time
 
@@ -1614,8 +1618,15 @@ async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_p
     monkeypatch.setattr(stream_consumer.asyncio, "sleep", long_tick)
     holder = {}
 
+    def agent_thread():
+        for delta in before_finish:
+            holder["consumer"].on_delta(delta)
+        holder["consumer"].finish()
+
     async def send(**_kw):
-        threading.Thread(target=holder["consumer"].finish).start()  # as the agent thread does
+        if not holder.get("finishing"):
+            holder["finishing"] = True
+            threading.Thread(target=agent_thread).start()  # as the agent thread does
         return SimpleNamespace(success=True, message_id="m1")
 
     adapter = MagicMock()

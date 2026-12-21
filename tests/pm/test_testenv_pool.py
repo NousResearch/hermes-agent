@@ -84,6 +84,8 @@ def test_equal_lockfiles_share_one_build_and_different_lockfiles_never_do(tmp_pa
     ineligible = {
         "checkout-relative member": (dict(lock='[[package]]\nname = "m"\nsource = { editable = "packages/m" }\n'), {}),
         "relative wheel registry": (dict(lock=wheels, manifest='[tool.uv]\nfind-links = ["wheels"]\n'), {}),
+        "wheels beside pyproject": (dict(lock='[[package]]\nname = "s"\nsource = { registry = "." }\n'), {}),
+        "find-links from the environment": ({}, dict(env={"UV_FIND_LINKS": "."})),
         "custom root of the same name": ({}, dict(root=lambda r: r.parent / "nested" / "test-environment")),
         "windows": ({}, dict(nt=True)),
     }
@@ -96,9 +98,11 @@ def test_equal_lockfiles_share_one_build_and_different_lockfiles_never_do(tmp_pa
         with monkeypatch.context() as patched:
             if how.get("nt"):
                 patched.setattr(operations.os, "name", "nt")
+            for var, value in how.get("env", {}).items():
+                patched.setenv(var, value)
             assert not operations._poolable(project, captured, root, "test-environment", pool.resolve()), label
-        if not how.get("nt"):
-            assert ensure(project, root).is_relative_to(root), f"{label}: must build a private environment"
+            if not how.get("nt"):
+                assert ensure(project, root).is_relative_to(root), f"{label}: must build a private environment"
     assert operations._poolable(tmp_path / "a", operations._project_inputs(a), a_root, "test-environment",
                                 pool.resolve()), "a registry-only lock in the standard layout pools"
 

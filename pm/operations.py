@@ -304,6 +304,9 @@ def _project_inputs(project: Path) -> dict[str, bytes]:
 # [tool.uv] settings that can name an index or files outside the lock's own URLs.
 _LOCAL_UV_SETTINGS = frozenset({"find-links", "index", "index-url", "extra-index-url", "no-index", "workspace"})
 _REMOTE_SOURCE = ("http://", "https://", "ssh://", "git+")
+# uv settings from the environment that can make a sync read the checkout's own files. Remote
+# index URLs cannot: a frozen sync installs the lock's pinned, hash-checked artifacts.
+_LOCAL_UV_ENV = ("UV_FIND_LINKS", "UV_NO_INDEX")
 
 
 def _poolable(project: Path, inputs: Mapping[str, bytes], root: Path, name: str, pool: Path) -> bool:
@@ -331,9 +334,12 @@ def _poolable(project: Path, inputs: Mapping[str, bytes], root: Path, name: str,
     sources = [spec for value in settings.get("sources", {}).values()
                for spec in (value if isinstance(value, list) else [value])]
     return (not _LOCAL_UV_SETTINGS & settings.keys()
+            and not any(os.environ.get(var) for var in _LOCAL_UV_ENV)
             and not any(isinstance(spec, dict) and {"path", "workspace"} & spec.keys() for spec in sources)
-            and all(value == "." or str(value).startswith(_REMOTE_SOURCE)
-                    for package in lock.get("package", []) for value in (package.get("source") or {}).values()))
+            # "." is the project itself only as its own editable/virtual source: a registry "."
+            # (find-links beside pyproject) reads wheels from the checkout.
+            and all((kind in ("editable", "virtual") and value == ".") or str(value).startswith(_REMOTE_SOURCE)
+                    for package in lock.get("package", []) for kind, value in (package.get("source") or {}).items()))
 
 
 # A pooled generation no live selection names is reclaimed once it has been idle this long.

@@ -36,6 +36,7 @@ from agent.turn_preflight import (
     compress_after_tool_results,
     run_preflight_compression,
 )
+from agent.turn_retry_state import TurnRetryState
 
 
 def _make_compressor(*, threshold_tokens: int = 345_000, context_length: int = 460_000):
@@ -110,6 +111,7 @@ def test_compress_after_tool_results_refunds_transient_block_but_not_permanent_n
             context_compressor=comp,
             tools=None,
             _usage_anchor=None,
+            _current_turn_message_uid=None,
             _compression_skipped_due_to_lock=None,
             _compression_blocked_transient=None,
             _safe_print=lambda *_a, **_k: None,
@@ -158,6 +160,7 @@ def test_run_preflight_compression_defers_on_pool_saturated_ordinary_and_overflo
             context_compressor=comp,
             model="test-model",
             session_id="sess-pre",
+            _interrupt_requested=False,
             _compression_skipped_due_to_lock=None,
             _compression_blocked_transient=None,
             _emit_status=MagicMock(),
@@ -229,6 +232,7 @@ def test_turn_start_preflight_defers_without_blocking_on_pool_saturated():
         session_id="sess-turn-start",
         model="m",
         max_compression_attempts=3,
+        _interrupt_requested=False,
         _emit_status=MagicMock(),
         _compression_skipped_due_to_lock=None,
         _compression_blocked_transient=None,
@@ -257,6 +261,7 @@ def test_overflow_recovery_returns_soft_defer_on_pool_saturated():
     msgs = [{"role": "user", "content": "big"}, {"role": "assistant", "content": "ok"}]
     agent = SimpleNamespace(
         session_id="sess-ovf",
+        _interrupt_requested=False,
         _compression_skipped_due_to_lock=None,
         _compression_blocked_transient=None,
         _flush_status_buffer=MagicMock(),
@@ -282,7 +287,7 @@ def test_overflow_recovery_returns_soft_defer_on_pool_saturated():
         max_compression_attempts=3,
         overflow_reason="context_length",
     )
-    verdict = rec.compress(450_000)
+    verdict = rec.compress(450_000, TurnRetryState())
     assert verdict is not None
     assert verdict.action == "return"
     assert rec.compression_attempts == 0

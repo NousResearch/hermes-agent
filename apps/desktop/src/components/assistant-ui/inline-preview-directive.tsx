@@ -9,6 +9,7 @@ import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { useThemeEpoch } from '@/hooks/use-theme-epoch'
 import { isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
 import { localPreviewTarget } from '@/lib/local-preview'
+import { isContainedPath } from '@/lib/path-compare'
 
 /**
  * `::preview{file="…"}` — a workspace HTML file rendered LIVE inside the
@@ -41,7 +42,8 @@ import { localPreviewTarget } from '@/lib/local-preview'
  * `data-hermes-send` on any clickable element) routes the prompt through the
  * composer's send path as a user turn typed `display_kind=hidden`: the agent
  * wakes and the durable row exists (context, resume, audit via the DB), but
- * no bubble renders — the widget updating is the visible response. Token-
+ * no bubble renders — the widget updating is the visible response. It is
+ * always a turn: text shaped like a slash command is not run as one. Token-
  * gated, length-capped, throttled to human speed. Nothing is lost silently:
  * `send()` resolves a delivery ack, and an over-length, throttled, or
  * undeliverable intent resolves `{ ok: false, error }` instead of being
@@ -380,8 +382,10 @@ function InlineHtmlFrame({
   const token = useMemo(() => Math.random().toString(36).slice(2), [])
 
   // Resolve against THIS session's cwd (the file was written by its agent).
+  // Only a file inside that workspace renders live unasked; any other path
+  // gets the card, so the user chooses to open a page from elsewhere.
   const resolved = localPreviewTarget(file, cwd || undefined)
-  const path = resolved?.path ?? null
+  const path = resolved?.path && cwd && isContainedPath(cwd, resolved.path) ? resolved.path : null
 
   useEffect(() => {
     // Wait for turn settle: mid-stream the file is often mid-write, and a

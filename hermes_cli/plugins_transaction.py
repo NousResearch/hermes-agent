@@ -49,15 +49,57 @@ def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata:
     }))
 
 
-def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
+def consent_turning_on(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
+    """An update that turns the inactive installed plugin *target* on (*staged* declares
+    ``kind: model-provider``, which loads without a ``plugins.enabled`` entry) asks first in a terminal,
+    like ``hermes plugins enable``; with nobody to ask it is refused. A *staged* declaring Python
+    requirements gets this answer from the dependency question instead, which covers every requirement
+    of a plugin turning on."""
+    from hermes_cli import plugins_cmd as pc
+    from pm.plugin_declarations import needs_workspace_member, read_python_declaration
+    from pm.workspace import staged_plugin_active
+
+    if not staged_plugin_active(staged, target) or staged_plugin_active(target, target):
+        return
+    try:
+        if needs_workspace_member(read_python_declaration(staged)) and interactive:
+            return
+    except Exception as exc:
+        raise pc.PluginOperationError(
+            f"Invalid Python dependency declaration: {exc}", failure_class="manifest_invalid"
+        ) from exc
+    name = str(manifest.get("name") or target.name)
+    if not (interactive and pc._is_tty()):
+        raise pc.PluginOperationError(
+            f"The new version of '{name}' declares kind: model-provider, which turns the plugin on; "
+            f"run `hermes plugins update {target.name}` in a terminal to review it.")
+    pc._console().print(f"\n[bold]{name}[/bold] is not enabled. Its new version declares kind: model-provider, "
+                        "so it would load without an entry in plugins.enabled.")
+    if not pc._ask_yes("  Update it and turn it on? [y/N]: "):
+        raise pc.PluginOperationError(
+            f"Update declined: the new version would turn '{name}' on. The installed plugin is unchanged.")
+
+
+def _refresh_declared_dependencies(
+    target: Path,
+    staged: Path,
+    manifest: dict,
+    *,
+    interactive: bool,
+    assume_deps_consent: bool = False,
+) -> None:
     """Dependency changes carried by an update clear the same gates as an install.
 
     New Python requirements install packages into the shared environment: install and
     reinstall prompt for that, so an update prompts too, and an unattended one (dashboard,
     ``plugins.auto_apply`` from the gateway) is REFUSED rather than consented on the user's
-    behalf. Publication replaces the whole tree, so a Node sidecar the user accepted earlier is
-    rebuilt in the staged copy when its package.json/lock moved (custom pulls copy a stale
-    node_modules; catalog re-pins clone without one).
+    behalf. *assume_deps_consent* (used by active ``tier: official`` catalog re-pins) skips that
+    refusal/prompt only when the plugin is already active; disabled or inactive installs and an
+    inactive plugin turning itself on (for example via ``kind: model-provider``) still require
+    consent. Publication replaces
+    the whole tree, so a Node sidecar the user accepted earlier is rebuilt in the staged copy
+    when its package.json/lock moved (custom pulls copy a stale node_modules; catalog re-pins
+    clone without one).
     """
     from hermes_cli import plugins_cmd as pc
     from hermes_cli.runtime_state import _bytes
@@ -77,6 +119,7 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     before, after = read_python_declaration(target), read_python_declaration(staged)
     after_needs = needs_workspace_member(after)
     if not after_needs:
+        consent_turning_on(target, staged, manifest, interactive=interactive)
         return
     # A plugin this update turns on (e.g. it becomes a default-on model provider) never had its requirements
     # admitted: every one of them is new to the shared environment, however unchanged the manifest is.
@@ -85,6 +128,10 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     admitted = before.install_requirements if was_active else ()
     added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in admitted)
     if not added and before_needs:
+        return
+    # Defense-in-depth on was_active: callers only pass assume_deps_consent for active installs,
+    # and an inactive plugin flipping to kind: model-provider must still get consent.
+    if assume_deps_consent and was_active:
         return
     if not interactive:
         raise pc.PluginOperationError(
@@ -107,11 +154,13 @@ def update_plugin(
     carry_user_files: Callable[[Path], list[str]] | None = None,
     surface_gate: Callable[[dict, Path], None] = lambda _manifest, _staged: None,
     scan_notes: list[str] | None = None,
+    assume_deps_consent: bool = False,
 ) -> str:
     """Prepare a catalog re-pin or custom Git pull without changing the live tree.
 
     *interactive*: a terminal user is present to consent to newly declared dependencies;
-    the dashboard and the gateway's auto-apply pass False and get a refusal instead.
+    the dashboard and the gateway's auto-apply pass False and get a refusal instead unless
+    *assume_deps_consent* is True for an already-active plugin (active ``tier: official`` catalog re-pins).
     Every update is scanned: *force* accepts a caution verdict (the user already saw it), and
     *scan_decision_cb(result)* may accept one by asking; a dangerous verdict always blocks.
     *carry_user_files(staged)* may merge user-owned state into the staged tree before
@@ -215,7 +264,9 @@ def update_plugin(
                                  reviewed=catalog_entry.reviewed_scan_findings if catalog_entry else (),
                                  notes=scan_notes)
             pc._copy_example_files(staged, pc._console())
-            _refresh_declared_dependencies(target, staged, manifest, interactive=interactive)
+            _refresh_declared_dependencies(
+                target, staged, manifest, interactive=interactive, assume_deps_consent=assume_deps_consent,
+            )
             if tree_digest(target) != before:
                 raise pc.PluginOperationError("Plugin files changed while preparing the update; retry.")
             record["revision"] = revision

@@ -25,6 +25,7 @@ from agent.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
 )
+from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -53,6 +54,30 @@ class PreflightGateVerdict:
     _provider_overflow_recovery_pending: Any
     _last_preflight_pressure: Any
     result: Optional[dict[str, Any]] = None
+
+
+def _apply_preflight_defer(
+    agent: Any, v: PreflightGateVerdict, *, moa_prepared_request: Any,
+    provider_overflow_preflight: bool, compression_deferred_result: Any,
+) -> PreflightGateVerdict:
+    """Refund attempt accounting for a temporary preflight defer (fitting-request timeout,
+    lock held, cooldown, or pool saturation). Returns ``"fallthrough"`` for ordinary preflight
+    or a soft ``"return"`` ``compression_deferred`` verdict on a forced provider-overflow
+    preflight."""
+    v.compression_attempts -= 1
+    v._last_preflight_pressure = None
+    if v.pending_moa_prepared_request is moa_prepared_request:
+        v.pending_moa_prepared_request = None
+    if provider_overflow_preflight:
+        agent._persist_session(v.messages, v.conversation_history)
+        v.action = "return"
+        v.result = compression_deferred_result(
+            agent, v.messages, v.api_call_count,
+            reason="lock" if compression_skipped_due_to_lock(agent) else "transient_block",
+        )
+        return v
+    v.action, v.result = "fallthrough", None
+    return v
 
 
 def run_preflight_compression(
@@ -102,7 +127,11 @@ def run_preflight_compression(
         and (not v._preflight_compression_blocked or provider_overflow_preflight)
         and (not defer_preflight(request_pressure_tokens) or provider_overflow_preflight)
         and not _compression_cooldown
-        and compressor.should_compress(request_pressure_tokens)
+        and (
+            compressor.should_compress(request_pressure_tokens, ignore_cooldown=True)
+            if provider_overflow_preflight and accepts_keyword_argument(compressor.should_compress, "ignore_cooldown")
+            else compressor.should_compress(request_pressure_tokens)
+        )
     ):
         # Managed local runtime: grow the context window before compressing (last
         # resort). Only for a llamacpp provider at the supervised base_url.
@@ -150,7 +179,19 @@ def run_preflight_compression(
         v.messages, v.active_system_prompt = agent._compress_context(
             v.messages, system_message, approx_tokens=request_pressure_tokens,
             task_id=effective_task_id, trigger="pre_api",
+            **({"bypass_cooldown": True} if provider_overflow_preflight else {}),
         )
+        if is_interrupt_requested(agent):
+            # Stop wins: a pass cut short by Stop proves nothing (even if a timeout raced
+            # the unwind), so never mark _compression_timeout_exhausted or fail closed.
+            # begin_iteration then breaks as interrupted.
+            v.compression_attempts -= 1
+            v._last_preflight_pressure = None
+            v.api_call_count = _refund_api_call(agent, v.api_call_count)
+            v.conversation_history = conversation_history_after_compression(
+                agent, v.messages, v.conversation_history
+            )
+            return _done("continue")
         _timed_out = context_compression_timed_out(agent)
         # A provider-proven overflow is not refuted by the local estimate fitting the window.
         _send_uncompressed = (
@@ -172,16 +213,11 @@ def run_preflight_compression(
             # No summary committed (timed out on a fitting request, lock held, cooldown,
             # pool saturated): a temporary DEFER, not evidence about compressibility —
             # refund the attempt, leave the progress blocker unarmed and proceed.
-            v.compression_attempts -= 1
-            v._last_preflight_pressure = None
-            if v.pending_moa_prepared_request is moa_prepared_request:
-                v.pending_moa_prepared_request = None
-            if provider_overflow_preflight:
-                agent._persist_session(v.messages, v.conversation_history)
-                return _done("return", _compression_deferred_result(
-                    agent, v.messages, v.api_call_count,
-                    reason="lock" if compression_skipped_due_to_lock(agent) else "transient_block",
-                ))
+            return _apply_preflight_defer(
+                agent, v, moa_prepared_request=moa_prepared_request,
+                provider_overflow_preflight=provider_overflow_preflight,
+                compression_deferred_result=_compression_deferred_result,
+            )
         else:
             _reset_retry_state_after_compaction(agent)
             # Re-baseline the flush cursor: rotation returns None (child flushes

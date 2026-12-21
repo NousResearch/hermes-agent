@@ -64,8 +64,11 @@ describe('collection reachability', () => {
   it('keeps the tool API keys reachable at the bottom of Actions', () => {
     mount(<ActionsCollection owner={{ connectionId: 'local', profile: 'default' }} />)
 
-    expect(screen.getByTestId('agent-tool-keys')).toBeTruthy()
+    const keys = screen.getByTestId('agent-tool-keys')
+    expect(keys).toBeTruthy()
     expect(screen.getByText('Tool API keys for default')).toBeTruthy()
+    // Keys are the page's everyday configuration; only the toolset plumbing stays folded.
+    expect(keys.closest('details')).toBeNull()
   })
 
   it('shows the real browser profile on Website logins, outside any Advanced fold', () => {

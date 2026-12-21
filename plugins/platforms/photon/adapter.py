@@ -44,7 +44,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
 from gateway.platforms.helpers import bypasses_chat_order, chat_ordered_work, voice_mention_gate_enabled
-from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task
+from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task, authorization_ready
 from gateway.platforms.send_targets import regex_stripped_parser
 from utils import atomic_json_write
 
@@ -974,7 +974,7 @@ class PhotonAdapter(BasePlatformAdapter):
         if not chat or not self._backlog_notice_needed(content, transcribes):
             return
         sender = (event.get("sender") or {}).get("id")
-        if self._is_sender_authorized(sender, "group", chat) is not True:
+        if await authorization_ready(self) and self._is_sender_authorized(sender, "group", chat) is not True:
             return
         # Don't turn overload into an unbounded queue of notification tasks, or let
         # a stalled sidecar hold the reader for its full request timeout.
@@ -1712,7 +1712,9 @@ class PhotonAdapter(BasePlatformAdapter):
                                        kind: str = "attachment") -> SendResult:
         """POST a local file to ``/send-attachment``. ``kind="voice"`` sends audio as a voice
         note (downgrades to a plain audio attachment where unsupported)."""
-        safe_path = self.validate_media_delivery_path(str(path))  # send_*_file / cron may pass arbitrary strings
+        # The gateway already validated the source of this delivery's private copy.
+        path = str(path)
+        safe_path = path if path in self.staged_media_paths.get() else self.validate_media_delivery_path(path)
         if not safe_path:
             return SendResult(success=False, error=f"unsafe or missing attachment path: {path}")
         body = _attachment_body(

@@ -8,6 +8,7 @@ import pytest
 
 from gateway import hosted_room_context as context
 from gateway import hosted_room_discussion as discussion
+from gateway import hosted_room_lead as lead_routing
 from gateway import hosted_rooms
 from persistence.sqlite.gateway import hosted_rooms as backend_rooms
 from persistence_assembly import open_persistence, profile_scope
@@ -293,3 +294,57 @@ def test_batch_bounded_member_turn_publishes_its_real_reply(routing: str):
     assert "room.assignment" not in kinds
     message = next(effect for effect in publication.events if effect.kind == "message.member")
     assert message.payload["text"] == "Review @bob"
+
+
+@pytest.mark.parametrize("mention", ["@hermes", "@default"])
+@pytest.mark.parametrize("routing_ctx", [
+    {"routing": "lead", "lead_member_id": "m-research"},
+    {"routing": "auto"},
+])
+def test_alias_mention_bypasses_lead_and_auto_routing(mention: str, routing_ctx: dict[str, str]):
+    """Core aliases (@hermes/@default) directly address a machine-named default without routing."""
+    room = {
+        "room_id": "room-alias",
+        "name": "Ops",
+        "authority_gateway_id": "gw",
+        "authority_epoch": 1,
+        "members": [
+            {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
+            {"member_id": "m-research", "profile": "research", "handle": "research"},
+        ],
+    }
+    events = [{
+        "room_id": "room-alias",
+        "seq": 1,
+        "event_id": "u1",
+        "kind": "message.user",
+        "actor": {"kind": "user", "id": "desktop"},
+        "payload": {"text": f"{mention} summarize the deploy", "thread_id": "t1"},
+        "authority_gateway_id": "gw",
+        "authority_epoch": 1,
+    }]
+    decision = discussion.plan_next_task(
+        room, events, local_profiles=("default", "research"), room_context=routing_ctx)
+    assert (decision.status, decision.reason, decision.task.member.handle if decision.task else None) == (
+        "task", "member_turn", "spark")
+
+
+def test_lead_assignment_accepts_core_aliases_without_broadcasting():
+    """Lead routing answers naming @hermes or default assign the machine-named default member."""
+    validated = discussion.validate_room(
+        {
+            "room_id": "room-alias",
+            "name": "Ops",
+            "authority_gateway_id": "gw",
+            "authority_epoch": 1,
+            "members": [
+                {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
+                {"member_id": "m-research", "profile": "research", "handle": "research"},
+            ],
+        },
+        local_profiles=("default", "research"),
+    )
+    assert lead_routing.parse_assignment('{"assign": ["@hermes"]}', validated) == ("m-default",)
+    assert lead_routing.parse_assignment('{"assign": ["default"]}', validated) == ("m-default",)
+    assert lead_routing.parse_assignment('{"assign": ["@all"]}', validated) == ()
+    assert lead_routing.parse_assignment('{"assign": ["hermes extra"]}', validated) == ()

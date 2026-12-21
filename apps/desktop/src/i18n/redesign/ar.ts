@@ -696,7 +696,8 @@ export const arRedesign: RedesignOverlay = {
     sessionBusy: 'المحادثة مشغولة',
     sessionExported: 'تم تصدير المحادثة',
     sessionExportFailed: 'فشل تصدير المحادثة',
-    sessionOpenFailed: 'تعذّر فتح هذه المحادثة'
+    sessionOpenFailed: 'تعذّر فتح هذه المحادثة',
+    sessionReconnectFailed: 'تعذّر إعادة الاتصال بهذه المحادثة'
   },
   tips: {
     items: {

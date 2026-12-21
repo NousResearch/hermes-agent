@@ -417,7 +417,7 @@ def enforce_refresh_token_issuer(context: Any) -> None:
 def prepare_oauth_config(server_name: str, server_url: str, oauth_config: dict | None) -> tuple[dict, HermesTokenStorage]:
     cfg = dict(oauth_config or {})
     _auth_flows.apply_oauth_provider_defaults(cfg, server_name=server_name, server_url=server_url)
-    return cfg, _auth_flows.HermesTokenStorage(server_name)
+    return cfg, _auth_flows.HermesTokenStorage(server_name, server_url=server_url)
 
 
 def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_hint: bool) -> dict[str, Any]:

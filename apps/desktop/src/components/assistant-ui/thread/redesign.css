@@ -1721,3 +1721,30 @@
     color: var(--ui-text-primary);
   }
 }
+
+/* Reply "jump to original" pulse (HADESK-838): a transparent wash over the whole
+   message root, gone in under two seconds, so the eye finds the quoted turn
+   without changing the transcript's resting surface. */
+@keyframes reply-target-pulse {
+  0%,
+  100% {
+    background-color: transparent;
+  }
+  18%,
+  58% {
+    background-color: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  }
+}
+
+/* token-exempt: the Classic shell never loads the portal token sheet, so these literal fallbacks keep the jump pulse visible there. */
+[data-reply-highlight] {
+  border-radius: var(--portal-radius-control, 6px);
+  animation: reply-target-pulse var(--portal-motion-spin, 1.2s) ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-reply-highlight] {
+    animation: none;
+    background-color: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  }
+}

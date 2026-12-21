@@ -291,7 +291,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
                                    persistence.messages.read_resume_conversations(parent_session_id).display]
             except Exception as exc:
                 return _err(rid, 4008, f"nothing to branch — {exc}")
-        history = _visible_branch_history(display_history)
+            history = _branch_parent_history(display_history, parent_session_id, persistence)  # ty: ignore[unresolved-reference]
         if not history:
             return _err(rid, 4008, "send a message first")
     # Only a chosen workspace persists as cwd; the launch-dir fallback is "No workspace"

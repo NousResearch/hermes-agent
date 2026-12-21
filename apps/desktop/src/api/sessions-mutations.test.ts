@@ -485,3 +485,56 @@ it('still pins a known local owner when the ambient connection is unknown (untag
     }
   ])
 })
+
+it('keeps a pinnedRoute primary pin write on connectionId null despite ambient connection and matching owner hint', async () => {
+  const seen: Array<{
+    body?: unknown
+    connectionId?: null | string
+    method?: string
+    path: string
+    profile?: null | string
+  }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      body: request.body,
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 7, runtime_revision: 1 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  setApiRequestConnection('owner')
+  setSessionOwnerResolver(id =>
+    id === 'primary-1' ? { connectionId: 'remote-b', profile: 'default', targetProfile: 'remote-work' } : undefined
+  )
+
+  try {
+    await setSessionPinnedRemote('primary-1', true, { connectionId: null, pinnedRoute: true, profile: 'default' })
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toEqual([
+    {
+      body: undefined,
+      connectionId: null,
+      method: undefined,
+      path: '/api/sessions/primary-1/mutation-snapshot?profile=default',
+      profile: 'default'
+    },
+    {
+      body: expect.objectContaining({ pinned: true, profile: 'default' }),
+      connectionId: null,
+      method: 'PATCH',
+      path: '/api/sessions/primary-1',
+      profile: 'default'
+    }
+  ])
+})

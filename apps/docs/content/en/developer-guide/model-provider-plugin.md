@@ -38,6 +38,40 @@ plugins/model-providers/my-provider/
 
 The only required file is `__init__.py`. `plugin.yaml` is used by `hermes plugins` for introspection and by the general PluginManager to route the plugin to the right loader; without it, the general loader falls back to a source-text heuristic.
 
+## Typed model declarations
+
+Use `ModelProvider` for an OpenAI-compatible endpoint or a command-line provider.
+The declaration registers with the same discovery and alias rules as `register_provider`.
+Existing `ProviderProfile` plugins do not need to change.
+
+```python
+from providers import ApiEndpoint, ExternalProcess, ModelProvider
+
+ModelProvider(
+    name="example-http",
+    transport=ApiEndpoint("https://api.example.com/v1", env_vars=("EXAMPLE_API_KEY",)),
+).register()
+
+cli = ModelProvider(
+    name="example-cli",
+    transport=ExternalProcess(command="example", args=("--stdio",), login_args=("login",)),
+)
+cli.register()
+```
+
+Hermes resolves endpoint keys and command overrides. The default process transport uses
+`ACPClient` and its existing subprocess environment policy. For a different wire protocol,
+supply `client=` on `ExternalProcess`. Isolated discovery accepts the built-in ACP
+transport. A plugin-supplied client factory requires in-process loading.
+
+The default ACP client uses the CLI's own login. Pooled accounts require a `client=`
+factory that applies the selected login reference. To sign in from Desktop, also
+declare `login_dir_env_var`, `login_args` and an `auth_handler`.
+In that handler, `cli.logins()` opens the current profile's account list. `add()` accepts
+a login reference, label, kind and optional directory and priority. `logins()` and `find()`
+return account metadata without the reference. `sign_out()` takes a row out of rotation;
+`reinstate()` makes it eligible again. Reopen the handle after a profile change.
+
 ## Minimal example — a simple API-key provider
 
 ```python

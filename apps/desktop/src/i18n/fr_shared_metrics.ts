@@ -6,7 +6,7 @@ export const frSharedMetrics = {
   whatIsCollected: 'Ce qui est compté',
   collectedActivity: 'Sessions : durée, résultat, type d’erreur, temps actif par jour',
   collectedModels: 'Modèles, totaux de tokens, routage Welcome ou Portal, nouvelles tentatives et bascules. Aussi : origine des installations, tâches interrompues et état de transmission des métriques',
-  collectedNames: 'Fonctionnalités : outils intégrés, commandes et zones de l’app utilisés, réglages modifiés ou désactivés',
+  collectedNames: 'Fonctionnalités : outils intégrés, commandes et zones de l’app utilisés, réglages modifiés ou désactivés. Disposition du jour : interface classique ou repensée, style enregistré de la barre latérale, densité de l’interface et de la liste des sessions (valeurs par défaut comprises)',
   collectedMilestones:
     'Configuration : étapes terminées, connexions aux fournisseurs, nombre de skills, plugins et tâches',
   collectedReliability:

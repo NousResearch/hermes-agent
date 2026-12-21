@@ -55,8 +55,22 @@ _EXIT_REASON_PREFIX_EXPLANATIONS = tuple(
 _PERSISTENCE_CAUSES = frozenset({"compression", "compression_closed", "turn_lease", "session_row_missing", "locked", "replaced", "deleted_wal", "corrupt", "fts_index", "disk"})
 
 
-def _persistence_explanation_key(cause: Optional[str]) -> str:
-    return f"explainer.persistence.{cause}" if cause in _PERSISTENCE_CAUSES else "explainer.persistence.default"
+# Causes whose copy carries steps that still apply after a tool round (refresh the client, free disk space, run
+# `doctor`, which files to keep); the unclassified default's copy does too. The other causes' copy (busy,
+# compression, another process took the session) is only retry advice.
+_RECOVERY_CAUSES = frozenset({
+    "compression_closed", "session_row_missing", "replaced", "deleted_wal", "corrupt", "fts_index", "disk"})
+
+
+def _persistence_explanation_keys(cause: Optional[str], tools_may_have_run: bool = False) -> tuple[str, ...]:
+    key = f"explainer.persistence.{cause}" if cause in _PERSISTENCE_CAUSES else "explainer.persistence.default"
+    if not tools_may_have_run:
+        return (key,)
+    # Once a tool may have run, "send it again" alone could repeat its action: retry-only copy is replaced,
+    # recovery copy keeps its steps and gains the check-before-repeating sentence.
+    if cause in _RECOVERY_CAUSES or key == "explainer.persistence.default":
+        return (key, "explainer.persistence.tool_round_check")
+    return ("explainer.persistence.tool_round_busy" if cause == "locked" else "explainer.persistence.tool_round",)
 
 
 def _file_mutation_identity(path: str, task_id: Optional[str]) -> str:
@@ -236,8 +250,12 @@ class TurnExplainersMixin:
     @staticmethod
     def _format_turn_completion_explanation(
         turn_exit_reason: str, persistence_cause: Optional[str] = None, db_path=None, model: str = "",
+        tools_may_have_run: bool = False,
     ) -> str:
         """User-facing explanation for an abnormal turn ending, or "" for normal / unknown reasons.
+
+        ``tools_may_have_run`` (a tool round could not be saved after a tool may have run) makes the
+        storage copy ask the user to check before repeating anything.
 
         ``text_response(...)`` is the healthy terminal; unknown/diagnostic-only reasons (e.g.
         ``guardrail_halt``, which surfaces its own message) are not second-guessed.
@@ -272,7 +290,7 @@ class TurnExplainersMixin:
 
                 fill["db_path"] = str(db_path or store_location(profile_scope()))
                 fill["backups_dir"] = str(get_default_hermes_root() / "backups")
-            body = t(_persistence_explanation_key(persistence_cause), **fill)
+            body = " ".join(t(key, **fill) for key in _persistence_explanation_keys(persistence_cause, tools_may_have_run))
         else:
             body = None
         return t("explainer.no_reply_prefix") + body if body else ""
@@ -299,10 +317,14 @@ def is_turn_explainer_reply(reply: Any, turn_exit_reason: Optional[str] = None, 
     if not text:
         return False
     fmt = formatter or TurnExplainersMixin._format_turn_completion_explanation
-    model_forms = ({"model": model}, {}) if model is not None else ({"model": _MODEL_SLOT}, {})
+    forms: tuple[dict[str, Any], ...] = tuple(
+        {**form, **after_tools}
+        for form in (({"model": model}, {}) if model is not None else ({"model": _MODEL_SLOT}, {}))
+        for after_tools in ({}, {"tools_may_have_run": True})
+    )
     for reason in ((turn_exit_reason,) if turn_exit_reason else _explainer_reasons()):
         for cause in (None, *PERSISTENCE_ERROR_CAUSES):
-            for kwargs in model_forms:
+            for kwargs in forms:
                 try:
                     try:
                         variant = fmt(reason, cause, **kwargs)

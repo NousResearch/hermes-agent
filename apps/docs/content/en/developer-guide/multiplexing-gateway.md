@@ -368,6 +368,14 @@ HERMES_HOME override. Asset writes are atomic, type- and size-capped.
   agent's `.env` or secret source supplies the value. The launch agent's
   mapping still includes its frozen launch env (systemd `Environment=` /
   `op run` credentials resolve); a secondary resolves from its own files only.
+- Per-agent config.yaml settings: a secondary's YAML→env bridge never writes
+  the process env; it records what it would have exported for that agent, and
+  the agent's scope-aware reads (`get_secret`, `get_scoped_secret`,
+  `platform_gate_env`) return it after the agent's own `.env`. Allowlists,
+  per-platform `allow_all_users`, `reply_to_mode` and home channels written in
+  a secondary's config.yaml therefore apply exactly as they do for the launch
+  agent. The top-level `allow_all_users` grant (`GATEWAY_ALLOW_ALL_USERS`)
+  stays the launch agent's own; a secondary sets it in its `.env`.
 - Scoped platform gates: A2A (`A2A_PORT`) and Buzz enablement are read through
   the agent's own scope / `platforms.<name>` section, so a launch-agent
   env var no longer enables an inbound listener in every secondary.

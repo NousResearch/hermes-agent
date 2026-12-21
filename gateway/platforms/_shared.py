@@ -24,6 +24,7 @@ from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
 from agent.secret_scope import get_secret as _scoped_get_secret
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, bridged_text, check_bridged_env
 from gateway.bridged_env import YAML_ENV_LOCK as _YAML_ENV_LOCK
+from gateway.bridged_env import mark_skipped_bridge_load, record_skipped_bridge, skipped_bridge_load, skipped_bridge_value
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,8 @@ def platform_gate_env(name: str, default: str = "") -> str:
         scope = current_secret_scope()
         if scope is not None and is_multiplex_active():
             val = scope.get(name)
+            if val is None:  # the profile's own YAML-bridged list, as the launch profile reads its env
+                val = skipped_bridge_value(name)
             return default if val is None else str(val).strip()
     return (os.getenv(name) or default).strip()
 
@@ -294,6 +297,7 @@ _YAML_ENV_LOAD = threading.local()
 
 def cancel_yaml_env_refresh() -> None:
     """A swallowed discovery/hook failure is not evidence that settings were deleted."""
+    mark_skipped_bridge_load(aborted=False)
     load = getattr(_YAML_ENV_LOAD, "current", None)
     if load is not None:
         load.failed = True
@@ -302,6 +306,7 @@ def cancel_yaml_env_refresh() -> None:
 def abort_yaml_env_refresh() -> None:
     """Undo this load's bridged writes now: its caller caught a failure and continues on a fallback
     config, so neither the writes nor a retraction of missing settings may be published."""
+    mark_skipped_bridge_load(aborted=True)
     with _YAML_ENV_LOCK:
         load = getattr(_YAML_ENV_LOAD, "current", None)
         if load is not None:
@@ -317,9 +322,13 @@ def yaml_env_transaction():
 
     ``load_gateway_config`` holds it across typed construction and env overrides, so a load that fails
     after the YAML layer publishes nothing; the retraction itself happens at the YAML layer's end
-    (:func:`yaml_env_refresh`), before anything reads the env it cleans."""
+    (:func:`yaml_env_refresh`), before anything reads the env it cleans.
+
+    A load whose bridge is skipped records what it would have written instead
+    (:func:`gateway.bridged_env.skipped_bridge_load`), so that profile's env-only readers see its YAML."""
     if bridge_env_skipped():
-        yield
+        with skipped_bridge_load():
+            yield
         return
     with _YAML_ENV_LOCK:
         if getattr(_YAML_ENV_LOAD, "current", None) is not None:
@@ -377,7 +386,9 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
     profile's scope (or any other home's load, ``bridge_env_skipped``) is active — the gateway loads every secondary's config inside
     ``_profile_runtime_scope``, so a write there would pin that profile's policy process-wide and the
     default profile's adapters would read it as their own (first-writer-wins poisoning, #80099).
-    Hooks seed the same values into the returned ``extra`` so each profile's adapter reads its own.
+    Hooks seed the same values into the returned ``extra`` so each profile's adapter reads its own;
+    a skipped write is recorded as that profile's shadow, which the scope-aware env readers
+    (``agent.secret_scope.get_secret``, ``platform_gate_env``) consult after a scope miss.
     Lists are comma-joined; ``None`` is skipped.
 
     Precedence: a value from ``.env`` or an external secret source wins (#109032); any other preset
@@ -388,6 +399,8 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
 
     def set_env(name: str, value: Any) -> None:
         check_bridged_env(name, value)
+        if skip:
+            record_skipped_bridge(name, value, fallback=fallback)
         if value is None or skip:
             return
         with _YAML_ENV_LOCK:
@@ -662,6 +675,8 @@ _YAML_KINDS: dict[str, tuple[Callable[[dict, str], bool], Callable[[Any], Any]]]
     "str": (lambda cfg, key: cfg.get(key) not in (None, ""), str),
     "csv": (lambda cfg, key: cfg.get(key) is not None, lambda v: v),
     "json": (lambda cfg, key: key in cfg, json.dumps),
+    # YAML 1.1 reads a bare ``off`` as False: export it as the mode, as Telegram/Discord do.
+    "reply_mode": (lambda cfg, key: key in cfg, lambda v: "off" if v is False else str(v).lower()),
 }
 
 

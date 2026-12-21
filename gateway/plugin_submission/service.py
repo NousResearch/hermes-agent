@@ -37,6 +37,10 @@ class Request:
         return json.dumps(['plugin', self.plugin_id, self.session_key, conversation_scope, self.request_id],
                           separators=(',', ':'))
 
+    @property
+    def legacy_identity(self):
+        return json.dumps(['plugin', self.plugin_id, self.session_key, self.request_id], separators=(',', ':'))
+
     def refused(self, error, *, status='refused'):
         return dict(ok=False, status=status, error=error, request_id=self.request_id,
                     session_id=self.expected_session_id, admission_id=None, outcome=None, result=None)
@@ -144,9 +148,9 @@ async def _dispatch_bound(runner, authority, request, entry, source, adapter, ch
     owner = _route_owner(authority, entry)
     # Compression advances the transcript but retains its logical root. A reset starts a new
     # compression lineage, so the same plugin request id cannot replay a receipt from before reset.
-    identity = request.identity(authority.logical_owner(entry.session_id))
-    row = await asyncio.to_thread(store.admissions.find, principal_id='automation:' + request.session_key,
-                                  session_id=owner, request_id=identity)
+    conversation_scope = authority.logical_owner(entry.session_id)
+    identity = request.identity(conversation_scope)
+    row = await _find_request(store, authority, request, owner, conversation_scope, identity)
     if row is not None:
         check()
         if request.content is not None and row.payload.get('text') != request.content:
@@ -173,14 +177,29 @@ async def _dispatch_bound(runner, authority, request, entry, source, adapter, ch
         if exc.reason != 'admission_conflict':
             raise
         # Another identical request may have committed while the human provenance advanced.
-        row = await asyncio.to_thread(store.admissions.find, principal_id='automation:' + request.session_key,
-                                      session_id=owner, request_id=identity)
+        row = await _find_request(store, authority, request, owner, conversation_scope, identity)
         if row is None or row.payload.get('text') != request.content:
             raise
         check()
     else:
         row = await asyncio.to_thread(store.admissions.get, admission_id=receipt.admission_id)
     return await _project(authority, request, row)
+
+
+async def _find_request(store, authority, request, owner, conversation_scope, identity):
+    principal_id = 'automation:' + request.session_key
+    row = await asyncio.to_thread(store.admissions.find, principal_id=principal_id,
+                                  session_id=owner, request_id=identity)
+    if row is not None:
+        return row
+    # Before conversation-scoped identities, the request id was unique only within the route.
+    # Reuse those receipts only while their original transcript remains in this lineage: reset
+    # creates a new root, while compression keeps the same logical owner.
+    row = await asyncio.to_thread(store.admissions.find, principal_id=principal_id,
+                                  session_id=owner, request_id=request.legacy_identity)
+    if row is not None and authority.logical_owner(row.target_session_id) == conversation_scope:
+        return row
+    return None
 
 
 async def _project(authority, request, record):

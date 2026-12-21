@@ -1,6 +1,7 @@
 """Plugin receipts identify durable work, including lost acknowledgements and session rotation."""
 import asyncio
 import functools
+import json
 import threading
 
 import hermes_yaml as yaml
@@ -109,6 +110,75 @@ async def test_admitted_work_executes_once_and_publishes_its_result(submission, 
     assert done["outcome"] == "completed"
     assert done["result"]["final_response"] == "result: work"
     assert executed == ["human", "work"]
+
+
+async def _admit_base_receipt(runner, authority, source, identity, text):
+    from gateway.platforms.event import MessageEvent
+
+    legacy_identity = json.dumps(["plugin", "receipt-probe", identity["session_key"],
+                                  identity["request_id"]], separators=(",", ":"))
+    event = MessageEvent(text=text, source=source, message_id=legacy_identity, internal=True,
+                         allow_gateway_control=False,
+                         metadata={"gateway_session_key": identity["session_key"],
+                                   "gateway_session_id": identity["expected_session_id"]})
+    return await authority.admit_automation(runner._delivery_adapter_for(source), event, legacy_identity)
+
+
+@pytest.mark.asyncio
+async def test_upgrade_reuses_base_receipt_for_retry_status_and_control(submission):
+    ctx, runner, authority, source, identity = submission
+    old = await _admit_base_receipt(runner, authority, source, identity, "legacy work")
+
+    repeated = await asyncio.to_thread(ctx.submit_message, "legacy work", **identity)
+    observed = await asyncio.to_thread(ctx.submission_status, **identity)
+    assert repeated["admission_id"] == observed["admission_id"] == old.admission_id
+    rows = authority.persistence.admissions.list(session_id=identity["expected_session_id"], pending_only=False)
+    assert len([row for row in rows if row.payload.get("text") == "legacy work"]) == 1
+
+    cancelled = await asyncio.to_thread(ctx.control_submission, "cancel", **identity,
+                                        authority_epoch=observed["authority_epoch"])
+    assert cancelled["control"] == {"action": "cancel", "status": "accepted", "delivery": "none"}
+    assert (await asyncio.to_thread(ctx.submission_status, **identity))["outcome"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_upgrade_does_not_replay_base_receipt_after_reset(submission):
+    ctx, runner, authority, source, identity = submission
+    old = await _admit_base_receipt(runner, authority, source, identity, "legacy after reset")
+
+    runner.session_store.reset_session(identity["session_key"])
+    current = runner.session_store.lookup_by_session_key(identity["session_key"])
+    fresh = {**identity, "expected_session_id": current.session_id}
+    observed = await asyncio.to_thread(ctx.submission_status, **fresh)
+    assert observed["status"] == "refused" and observed["error"] == "not_found"
+    repeated = await asyncio.to_thread(ctx.submit_message, "legacy after reset", **fresh)
+
+    assert repeated["ok"] and repeated["admission_id"] != old.admission_id
+    rows = authority.persistence.admissions.list(session_id=current.session_id, pending_only=False)
+    assert len([row for row in rows if row.payload.get("text") == "legacy after reset"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_upgrade_reuses_base_receipt_after_compression(submission):
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_seed import seed_messages
+
+    ctx, runner, authority, source, identity = submission
+    old = await _admit_base_receipt(runner, authority, source, identity, "legacy after compression")
+    root = identity["expected_session_id"]
+    seed_messages(authority.persistence, root, {"role": "user", "content": "human"})
+    child = root + "-compressed"
+    authority.persistence.lineage.publish_compression_child(
+        root, CompressionChild(session_id=child, source="discord"),
+        [NewMessage.from_live({"role": "user", "content": "summary"})], require_compression_lease=False)
+    runner.session_store.advance_compression_session(identity["session_key"], root, child)
+    current = runner.session_store.lookup_by_session_key(identity["session_key"])
+
+    repeated = await asyncio.to_thread(ctx.submit_message, "legacy after compression",
+                                       **{**identity, "expected_session_id": current.session_id})
+    observed = await asyncio.to_thread(ctx.submission_status, **identity)
+    assert repeated["admission_id"] == observed["admission_id"] == old.admission_id
 
 
 @pytest.mark.asyncio

@@ -138,9 +138,16 @@ export class LiveHandOffs {
     }
   }
 
-  /** A newer request, a pause or the end of the call: no record is retried from here. */
-  clear(): void {
+  /** A paused reply: no record is retried or counted from here (the pause itself stays). */
+  dropRecords(): void {
     this.records = []
     this.stopRetry()
+  }
+
+  /** A newer request or a new call: no reply state of the one before is kept. */
+  clear(): void {
+    this.dropRecords()
+    this.paused = false
+    this.userSpoke = false
   }
 }

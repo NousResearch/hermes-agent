@@ -279,12 +279,14 @@ export function voiceReplyReaders(
    * finishing) runs as its own follow-up turn; the backend flags that row (`voiceAside`): it
    * continues the turn. `turn`: only that admission's turn (a live request queued behind it has its own).
    */
+  // A closed window (a later admission's turn began) is judged by its own admission: that turn is
+  // over, whatever the chat's busy flag says about the turn after it.
   const turnSpeech = (answerOnly: boolean, turn?: TurnWindow) => {
     const all = messages()
 
     return collectUnspokenTurnSpeech(inTurnWindow(all, turn), resolveSpokenReply(sessionId, all)?.id ?? null, continuesTurn, {
       answerOnly,
-      turnRunning: turnRunning()
+      turnRunning: !turn?.through && turnRunning()
     })
   }
 

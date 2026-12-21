@@ -111,11 +111,16 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
     saved under the account's name before signing in is moved to the connection id, never doubled."""
     from awareness.consent import set_watching
 
-    stored = _stored(account)
-    if stored is not None and stored.key != account.key and account.connection_id:
-        _move(stored, account)
-    elif stored is not None:
-        account = stored
+    with watch_change_lock():
+        # The user's new choice ends any earlier stop of this key first: a stop that died before its
+        # cleanup left its mark, and a move into this key interrupted below must still be finished by
+        # the next tick, which refuses a key still marked stopping.
+        delete_state(_STOPPING + account.key)
+        stored = _stored(account)
+        if stored is not None and stored.key != account.key and account.connection_id:
+            _move(stored, account)
+        elif stored is not None:
+            account = stored
     for replaced in _replaced_by(account):
         stop_watching(replaced)  # the user chose the new connection under this name; the gone one stops
     with watch_change_lock():
@@ -263,7 +268,10 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
     try:
         # Resolved like every read (on for this agent, its own connection, a name that reaches only it),
         # also for an account with no feed: a removed or replaced one is reported, never covered silently.
-        account = _resolved(job, account)
+        current = _resolved(job, account)
+        if current is None:
+            return True, ""
+        account = current
         if account.app is not None and account.app not in DEFINITIONS:
             return True, ""  # no change feed to pull: the check-in covers it (awareness.checkin)
         retry_withdrawals()  # an unwatch the Portal has not confirmed yet
@@ -298,18 +306,29 @@ def running_watches() -> frozenset[str]:
                      if job.get("script") in scripts and job.get("enabled", True) and job.get("state") != "paused")
 
 
-def _resolved(job: dict[str, Any], account: WatchAccount) -> WatchAccount:
-    """The account keyed by its connection id and named as it is now. A name-keyed entry is re-keyed
-    on this read (rows, job, consent), but not while a triage or wake holds its rows under the old
-    key: those runs write their results back by key, so the move waits for a later tick."""
+def _resolved(job: dict[str, Any], account: WatchAccount) -> Optional[WatchAccount]:
+    """The account keyed by its connection id and named as it is now, or None when the user stopped it
+    while it was being resolved (nothing is read then). A name-keyed entry is re-keyed on this read
+    (rows, job, consent), but not while a triage or wake holds its rows under the old key: those runs
+    write their results back by key, so the move waits for a later tick.
+
+    The resolve asks the Portal, so it runs outside the watch-change lock; the move does not. Under the
+    lock the exact grant is checked again first: a stop that landed during the resolve withdrew it (or
+    is still finishing: its stopping mark stands), and moving its rows and job then would leave them
+    under a key no grant holds, and offer the Portal a watch the user just ended."""
     from awareness.queue import has_rows_in_flight
 
     resolved, store = resolve_for_tick(account)
     if store is None:
         return resolved
-    if store.key != account.key and has_rows_in_flight(account.key):
-        return WatchAccount(key=account.key, app=account.app, account=resolved.account)
-    _move(account, store)
+    with watch_change_lock():
+        if (not any(a.key == account.key for a in watched_accounts())
+                or read_state(_STOPPING + account.key) is not None):
+            logger.info("Watcher %s: stopped while it was resolved, skipping", account.key)
+            return None
+        if store.key != account.key and has_rows_in_flight(account.key):
+            return WatchAccount(key=account.key, app=account.app, account=resolved.account)
+        _move(account, store)
     if store.key != account.key:
         # Saved before its id was known, or reconnected under a new id: the gateway can push it now.
         forget_mirror(account.key)

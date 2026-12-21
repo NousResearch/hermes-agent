@@ -198,6 +198,68 @@ def test_a_tick_during_a_stops_portal_call_never_rekeys_a_legacy_grant_into_the_
     assert read_cursor(stopped.key) is None  # the stop's own cleanup ran
 
 
+def test_a_stop_landing_while_the_watcher_resolves_moves_nothing_and_reads_nothing(monkeypatch):
+    """The resolve asks the Portal outside the lock. A stop landing then withdrew the grant: the move
+    that follows must not carry its rows and job to the connection id (a key no grant holds), nor offer
+    the Portal that watch, nor read the account."""
+    from cron.jobs import list_jobs
+
+    from awareness import watch_jobs
+
+    addressed = _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    offered: list[str] = []
+    monkeypatch.setattr(watch_jobs, "mirror_watch", lambda account, on: offered.append(account.key))
+    legacy = WatchAccount.parse("gmail/work")
+    job, _ = start_watching(legacy)
+    commit_tick(legacy.key, [], "10")
+    real_resolve = watch_jobs.resolve_for_tick
+
+    def resolve_then_the_user_stops(account):
+        answer = real_resolve(account)
+        stop_watching(legacy)
+        return answer
+
+    monkeypatch.setattr(watch_jobs, "resolve_for_tick", resolve_then_the_user_stops)
+
+    assert run_watch_job(job, legacy.key) == (True, "")
+
+    assert watched_accounts() == [] and addressed == [] and offered == [legacy.key]  # only the first watch's
+    assert read_cursor("gmail@conn_1") is None and read_cursor(legacy.key) is None
+    assert [j for j in list_jobs(include_disabled=True) if j["name"].startswith("Watch ")] == []
+
+
+def test_watching_again_clears_a_dead_stops_mark_before_its_move_so_a_crash_mid_move_recovers(monkeypatch):
+    """A stop that died before its cleanup left gmail@conn_1 marked stopping. The user watches it again
+    beside a bare legacy "gmail": the move into conn_1 dies after moving the job. The next tick must
+    finish that move, which it refuses while the key is still marked: the new choice clears the mark
+    first, under the same lock."""
+    from awareness import consent, watch_jobs
+    from awareness.queue import write_state
+
+    _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    monkeypatch.setattr(watch_jobs, "mirror_watch", lambda account, on: None)
+    monkeypatch.setattr(watch_jobs, "ensure_mirrored", lambda account: None)
+    legacy = WatchAccount.parse("gmail")
+    start_watching(legacy)
+    commit_tick(legacy.key, [], "10")
+    write_state(watch_jobs._STOPPING + "gmail@conn_1", "1")  # an earlier stop of conn_1 that died
+    real_rekey = consent.rekey
+
+    def dies_before_consent(old, new):
+        raise RuntimeError("process died")
+
+    monkeypatch.setattr(consent, "rekey", dies_before_consent)
+    with pytest.raises(RuntimeError):
+        start_watching(WatchAccount.parse("gmail/work@conn_1"))
+    monkeypatch.setattr(consent, "rekey", real_rekey)
+    moved = watcher_job(WatchAccount.parse("gmail@conn_1"))
+    assert moved is not None and [a.key for a in watched_accounts()] == ["gmail"]  # job moved, consent not
+
+    assert run_watch_job(moved, "gmail@conn_1") == (True, "")
+
+    assert [a.key for a in watched_accounts()] == ["gmail@conn_1"] and read_cursor("gmail@conn_1") == "11"
+
+
 def test_a_move_waits_while_a_triage_or_wake_holds_the_rows(monkeypatch):
     from awareness.queue import Change, ChangeState, StateChange, set_states
 

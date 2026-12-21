@@ -242,7 +242,8 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
         if account.app is not None and account.app not in DEFINITIONS:
             return True, ""  # no change feed to pull: the check-in covers it (awareness.checkin)
         retry_withdrawals()  # an unwatch the Portal has not confirmed yet
-        ensure_mirrored(account)  # event push switched on since, or a watch the Portal never took
+        if not _move_deferred(account):  # the Portal is offered the watch under its own key, after the move
+            ensure_mirrored(account)  # event push switched on since, or a watch the Portal never took
         ingest_events(running_watches())  # pushed changes first (a long-poll), then the pull catches anything else
         from awareness.pull import current_watch
         from awareness.queue import watch_generation
@@ -281,6 +282,11 @@ def running_watches() -> frozenset[str]:
                      if job.get("script") in scripts and job.get("enabled", True) and job.get("state") != "paused")
 
 
+def _move_deferred(account: WatchAccount) -> bool:
+    """A name-keyed watch pinned to its connection while its move waits (:func:`_resolved`)."""
+    return bool(account.connection_id) and account.key != f"{account.app}@{account.connection_id}"
+
+
 def _resolved(job: dict[str, Any], account: WatchAccount) -> WatchAccount:
     """The account keyed by its connection id and named as it is now. A name-keyed entry is re-keyed
     on this read (rows, job, consent), but not while a triage or wake holds its rows under the old
@@ -291,7 +297,10 @@ def _resolved(job: dict[str, Any], account: WatchAccount) -> WatchAccount:
     if store is None:
         return resolved
     if store.key != account.key and has_rows_in_flight(account.key):
-        return WatchAccount(key=account.key, app=account.app, account=resolved.account)
+        # Rows stay under the old key until the move, but the reads are pinned to the connection the
+        # name resolved to and confirmed after (``accounts.confirm_addressed``), like any watched one.
+        return WatchAccount(key=account.key, app=account.app, account=resolved.account,
+                            connection_id=resolved.connection_id)
     _move(account, store)
     if store.key != account.key:
         # Saved before its id was known, or reconnected under a new id: the gateway can push it now.

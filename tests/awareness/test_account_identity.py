@@ -141,6 +141,47 @@ def test_a_move_waits_while_a_triage_or_wake_holds_the_rows(monkeypatch):
     assert [a.key for a in watched_accounts()] == ["gmail@conn_1"]
 
 
+def test_a_deferred_move_still_reads_only_the_resolved_connection(monkeypatch):
+    """A name-keyed watch whose move waits for a triage or wake keeps its rows under the old key, but
+    its reads are pinned to the connection the name resolved to, and confirmed after: a reconnect that
+    moves the name mid-read keeps nothing. Nothing is offered to the Portal under the old key."""
+    from awareness import watch_jobs
+    from awareness.pull import last_read
+    from awareness.queue import Change, ChangeState, StateChange, set_states
+    from tools.connectors.read_request import ConnectorReadError, Failure
+
+    offered: list[str] = []
+    monkeypatch.setattr(watch_jobs, "mirror_watch", lambda account, on: offered.append(account.key))
+    monkeypatch.setattr(watch_jobs, "ensure_mirrored",
+                        lambda account: offered.append(account.key) if account.connection_id else None)
+    rows = [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}]
+    _portal(monkeypatch, rows)
+    pinned: list[object] = []
+
+    def read_then_reconnect(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        pinned.append(request.connection_id)
+        live = [r for r in rows if not r.get("disabled")]
+        if request.connection_id and not any(r["connectionId"] == request.connection_id for r in live):
+            raise ConnectorReadError(Failure.not_signed_in, "ALIAS_UNKNOWN")
+        rows[:] = [{"connector": "gmail", "connectionId": "conn_1", "alias": "work", "disabled": True},
+                   {"connector": "gmail", "connectionId": "conn_2", "alias": "work"}]
+        return {"response": {"data": {"history": [], "historyId": "11"}}}
+
+    monkeypatch.setattr(pull, "connector_read", read_then_reconnect)
+    legacy = WatchAccount.parse("gmail/work")
+    set_watching(legacy, True)
+    job = ensure_watcher_job(legacy)
+    commit_tick(legacy.key, [Change(app="gmail", item_id="m1", kind="email")], "10")
+    set_states([StateChange(legacy.key, "m1", ChangeState.drained)])  # a triage holds the rows
+
+    ok, output = run_watch_job(job, legacy.key)
+    assert not ok and "no longer reaches" in output
+    assert pinned == ["conn_1"]
+    assert read_cursor(legacy.key) == "10" and last_read(legacy.key) == ""
+    assert [a.key for a in watched_accounts()] == ["gmail/work"] and watcher_job(legacy) is not None
+    assert [key for key in offered if key == legacy.key] == []
+
+
 def test_stopping_by_app_name_stops_the_named_account_and_the_last_one_removes_the_shared_jobs(monkeypatch):
     from cron.jobs import list_jobs
 

@@ -48,6 +48,18 @@ def _stat_signature(path: Path) -> Optional[tuple]:
         return None
 
 
+def _profile_file_signature(path: Path) -> Optional[tuple]:
+    signature = _stat_signature(path)
+    if signature is None:
+        return None
+    mtime, size, _, ctime, digest = signature
+    if not digest or digest.startswith("<"):
+        return signature
+    # virtiofs can renumber guest inodes without a file change. A content
+    # digest still catches same-size edits, and ctime catches replacements.
+    return (mtime, size, 0, ctime, digest)
+
+
 def profile_serve_signature(home: Path) -> tuple:
     """Change detector for a served profile's credentials/config: the config backend's signature
     of its config layer, then ``file_cache_version`` of ``.env``. Each is hashed every time
@@ -57,12 +69,8 @@ def profile_serve_signature(home: Path) -> tuple:
     outage raises ``ConfigBackendUnavailable``; the reconcile cycle contains it and retries."""
     from hermes_cli.config_backend import config_version_or_none, supports_file_tooling
     cfg = Path(home) / "config.yaml"
-    sig = [_stat_signature(cfg) if supports_file_tooling() else config_version_or_none(cfg)]
-    for name in _PROFILE_SIGNATURE_FILES:
-        try:
-            sig.append(file_cache_version(Path(home) / name, always_digest=True))
-        except OSError:
-            sig.append(None)
+    sig = [_profile_file_signature(cfg) if supports_file_tooling() else config_version_or_none(cfg)]
+    sig.extend(_profile_file_signature(Path(home) / name) for name in _PROFILE_SIGNATURE_FILES)
     return tuple(sig)
 
 

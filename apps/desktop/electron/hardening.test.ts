@@ -20,6 +20,7 @@ import {
   readFileDataUrlForIpc,
   resolveDirectoryForIpc,
   resolvePersistedRemoteToken,
+  resolvePreviewFilePath,
   resolveReadableFileForIpc,
   resolveRemoteTokenPlainText,
   resolveRequestedPathForIpc,
@@ -1410,6 +1411,21 @@ test('missingFileResult builds the structured missing-file IPC answer', () => {
   // match it back to the tab that probed it.
   const url = 'file:///tmp/gone.txt'
   assert.equal(missingFileResult(url, { code: 'ENOTDIR' }).path, url)
+})
+
+test.skipIf(path.sep !== '/')('decoded preview retries cannot add a second leading separator', () => {
+  const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => {
+    throw new Error('missing')
+  })
+
+  try {
+    const raw = '/%2Fnas/share/notes.txt'
+    resolvePreviewFilePath(raw, raw, '/', '/', '/', true)
+    assert.ok(stat.mock.calls.length > 0)
+    assert.ok(stat.mock.calls.every(([name]) => name === raw))
+  } finally {
+    stat.mockRestore()
+  }
 })
 
 test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without allowing traversal', async () => {

@@ -283,7 +283,7 @@ def test_bedrock_claude_cached_session_estimates_cost_not_unknown():
     assert result.amount_usd is not None
 
 
-@pytest.mark.parametrize("bare", ["claude-opus-5", "claude-opus-5-5", "claude-fable-5-2"])
+@pytest.mark.parametrize("bare", ["claude-opus-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"])
 @pytest.mark.parametrize("scope", ["", "us.", "global."])
 def test_bedrock_claude_opus_5_prices_like_direct_anthropic(bare, scope):
     """Regression for #100848: Bedrock bills Claude at Anthropic's per-token
@@ -983,3 +983,16 @@ def test_anthropic_fast_response_without_a_fast_rate_is_unknown():
     result = estimate_usage_cost("claude-sonnet-4-6", _anthropic_usage("fast"), provider="anthropic")
     assert result.amount_usd is None
     assert result.status == "unknown"
+
+
+@pytest.mark.parametrize(("model", "rates", "write_1h"), [
+    ("claude-opus-5-6", ("4.00", "20.00", "0.20", "5.00"), "8.00"),
+    ("claude-sonnet-5-6", ("2.00", "10.00", "0.10", "2.50"), "4.00"),
+])
+def test_claude_5_6_snapshot_rates_and_1h_cache_write(model, rates, write_1h):
+    entry = get_pricing_entry(model, provider="anthropic")
+    assert entry is not None and entry.source == "official_docs_snapshot"
+    assert (entry.input_cost_per_million, entry.output_cost_per_million,
+            entry.cache_read_cost_per_million, entry.cache_write_cost_per_million) == tuple(Decimal(r) for r in rates)
+    usage = CanonicalUsage(cache_write_tokens=1_000_000, cache_write_by_ttl=(("1h", 1_000_000),))
+    assert estimate_usage_cost(model, usage, provider="anthropic").amount_usd == Decimal(write_1h)

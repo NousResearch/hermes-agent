@@ -146,6 +146,7 @@ def run_remote(
     task_id: Optional[str] = None,
     before_send: Optional[Callable[[], Optional[str]]] = None,
     observe: Optional[Callable[[dict[str, Any]], None]] = None,
+    report_refusal: Optional[Callable[[Any], Optional[str]]] = None,
 ) -> list[dict[str, Any]]:
     """``before_send`` runs before every execute transmission of each attempt (the literal-name retry
     included); a refusal it returns sends that request nothing (:class:`SendRefused`).
@@ -153,6 +154,9 @@ def run_remote(
     ``observe`` gets each answered miss that reported an account before its literal retry is staged,
     so the caller records it first: the retry's ``before_send`` then sees an account the miss revealed,
     and a retry that is refused or unanswered leaves that record (or a newer one) in place.
+
+    ``report_refusal`` checks each miss's own reported account against the approval before its retry
+    is prepared, independently of the shared record a newer dispatch may hold (:func:`_retry_refusal`).
 
     The literal retry is a fresh-key request, so a miss whose request may already have run the call
     (an earlier transmission was cut off or answered 5xx) gets none (:func:`refuse_fresh_request`); it
@@ -184,6 +188,8 @@ def run_remote(
         retried = []
         for slot in misses:
             try:
+                if refusal := _retry_refusal(entries[slot], before_send, report_refusal):
+                    raise SendRefused(refusal, after_uncertain_send=traces[slot].may_have_run)
                 refuse_fresh_request(before_send, earlier_may_have_run=traces[slot].may_have_run)
             except SendRefused as exc:
                 (entries[slot],), (traces[slot],) = _refused(planned[slot:slot + 1], exc,
@@ -195,6 +201,17 @@ def run_remote(
             for slot, entry, trace in zip(retried, *_execute(connect, retry, task_id, dispatch_id, before_send)):
                 entries[slot], traces[slot] = entry, _after_miss(entries[slot], trace)
     return [settle(entry, trace) for entry, trace in zip(entries, traces)]
+
+
+def _retry_refusal(miss: dict[str, Any], before_send: Optional[Callable[[], Optional[str]]],
+                   report_refusal: Optional[Callable[[Any], Optional[str]]]) -> Optional[str]:
+    """Why the literal retry of an answered *miss* may not start, checked before it is staged or sent:
+    the miss itself reported another account than the approval named (the shared record may still name
+    the approved one, held there by a newer dispatch's report), or the shared record changed. The
+    retry's own ``before_send`` still guards each of its transmissions."""
+    if report_refusal is not None and (refusal := report_refusal(miss.get("account"))):
+        return refusal
+    return before_send() if before_send is not None else None
 
 
 def _after_miss(miss: dict[str, Any], retry: CallTrace) -> CallTrace:

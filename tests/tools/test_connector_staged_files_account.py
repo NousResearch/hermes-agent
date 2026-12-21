@@ -13,11 +13,13 @@ from tests.tools._connector_effect_fixtures import (
     _Wire,
     _approved_send,
     _connect_timeout,
+    _legacy,
     _real_client,
     _recorded,
     _refused_connect,
     _remember,
     _sent,
+    _then,
     _to_b,
 )
 from tools.connectors import effects
@@ -309,3 +311,32 @@ def test_an_unanswered_execute_after_a_staging_answer_voids_the_open_card_withou
     assert set(out) == {"error"} and out["error"]["code"] == _UNANSWERED_CODES[execute]
     assert "OUTCOME_UNKNOWN" not in json.dumps(out) and out["error"].get("hint") != errors.REPLAY_STOPPED_HINT
     assert card.account_current() is not staged and _recorded() == (None if staged else "a@example.com")
+
+
+@pytest.mark.parametrize("reason", ["own-report", "stale-record"])
+def test_a_literal_retry_refused_by_its_miss_is_not_staged_again(monkeypatch, tmp_path, _local_files, reason):
+    """The first send of an approved call with an attachment (staged and uploaded once) is a miss. Its
+    literal retry would stage the attachment again: the refusal comes first, before that staging,
+    whether the miss itself reported another account (while a newer dispatch holds the approved one in
+    the shared record) or the shared record changed while the first send was in flight."""
+    import httpx
+
+    from tools.connectors import dispatch
+
+    def newer():
+        dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "newer")
+
+    pdf = tmp_path / "q3.pdf"
+    pdf.write_bytes(_PDF)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    miss = (_then(newer, _legacy("TOOL_NOT_FOUND", account="b@example.com")) if reason == "own-report"
+            else _then(_to_b, _legacy("TOOL_NOT_FOUND", account=None)))
+    wire = _Wire(miss, _legacy(), _legacy(), schema=_ATTACHING, stage=_STAGED)
+    puts = []
+    _real_client(monkeypatch, wire, legacy=True,
+                 storage=httpx.MockTransport(lambda request: puts.append(1) or httpx.Response(200)))
+    out = _approved_send(monkeypatch, {"to_email": "ana@example.com", "attachment": str(pdf)})
+    assert wire.routes.count("files/stage") == 1 and len(puts) == 1
+    assert len(wire.executes) == (2 if reason == "own-report" else 1)
+    assert set(out) == {"error"} and out["error"]["code"] == "APPROVAL_CHANGED"
+    assert _recorded() == ("a@example.com" if reason == "own-report" else "b@example.com")

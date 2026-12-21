@@ -21,6 +21,7 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
     order = account_report_order()  # taken before anything is sent: a newer dispatch's report outranks it
     entries = run_remote(partition.remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id,
                          task_id=task_id, before_send=approved.account_refusal if approved is not None else None,
+                         report_refusal=approved.report_refusal if approved is not None else None,
                          observe=lambda miss: remember_account(name, arguments, miss.get("account"), order))
     entry = entries[0]
     record_data_use(entry.get("data_use") or ())

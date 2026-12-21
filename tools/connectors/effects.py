@@ -476,6 +476,19 @@ class ApprovalSnapshot:
                 "The user approved it as the account Hermes had recorded then, not the current one. "
                 "Do NOT retry without telling the user.")
 
+    def report_refusal(self, account: Any) -> Optional[str]:
+        """The refusal when an answer to this call itself reported another account than the card named,
+        or None: the card named none (an aliased call names none), or the answer reported none or the
+        same one. Checked against the approval, not the shared record, which a newer dispatch's report
+        may hold at the approved account while this call's own answer (a miss inviting the literal-name
+        retry) names another; :func:`remember_account` keeps the newer record and ignores this one."""
+        reported = account.strip() if isinstance(account, str) else ""
+        if self.effect.account is None or not reported or reported == self.effect.account:
+            return None
+        return (f"BLOCKED: the gateway reported that '{self.name}' acts as another account than the one it was "
+                "approved for. The user approved it as the account Hermes had recorded then, not the one reported. "
+                "Do NOT retry without telling the user.")
+
 
 # The approval the agent loop's own pre_tool_call gate froze for the call it is dispatching: that gate
 # runs outside ``handle_function_call`` (which then skips its hook), so the snapshot rides in here.

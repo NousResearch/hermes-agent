@@ -322,6 +322,68 @@ def test_a_stopped_replay_of_the_literal_retry_keeps_the_newer_account(monkeypat
     assert _recorded() == "b@example.com"
 
 
+def _newer_dispatch():
+    """A newer, unapproved dispatch of the same tool, run while the older approved one is in flight."""
+    from tools.connectors import dispatch
+
+    dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"}, "newer")
+
+
+# name -> (what the older call's first transmission meets, its miss's reported account, whether the
+# literal retry is sent, the older call's error code, its message). The newer dispatch reports A, the
+# approved account, while the older call's first send is in flight: the shared record keeps A at the
+# newer order with its token unchanged, so the older miss's own report is not recorded there.
+_OWN_REPORTS = {
+    "another-account": ((), "b@example.com", False, "APPROVAL_CHANGED", None),
+    "another-account-padded": ((), "  b@example.com ", False, "APPROVAL_CHANGED", None),
+    "approved-account": ((), "a@example.com", True, None, None),
+    "accountless": ((), None, True, None, None),
+    # An earlier transmission may have run the call: the refusal stops the fallback as a replay.
+    "another-account-after-cut-off": ((_chunked,), "b@example.com", False, "OUTCOME_UNKNOWN", "REPLAY_STOPPED"),
+}
+
+
+@pytest.mark.parametrize("report", list(_OWN_REPORTS))
+def test_a_miss_reporting_another_account_stops_the_literal_retry_though_a_newer_dispatch_holds_the_approved_one(
+        monkeypatch, report):
+    """The approval named A. A newer dispatch reports A while the older call's first send is in flight,
+    so the shared record stays A at the newer order (same token) and ignores the older miss's report
+    of B. The literal retry is checked against the miss's own report, not only the shared record: it
+    is refused before it is prepared or sent, and the shared record stays A. A miss reporting A, or no
+    account, is retried; the final send guard still checks the shared record."""
+    from tools.connectors.gateway import errors
+
+    firsts, reported, retried, code, message = _OWN_REPORTS[report]
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    in_flight = [first() for first in firsts]
+    wire = _Wire(*in_flight, _then(_newer_dispatch, _legacy("TOOL_NOT_FOUND", account=reported)), _legacy(),
+                 _legacy())
+    _real_client(monkeypatch, wire, legacy=True)
+    out = _approved_send(monkeypatch)
+    sent = len(in_flight) + 2  # any cut-off send, the older call's miss, the newer dispatch's send
+    assert len(wire.executes) == sent + retried and len(wire.outcomes) == (0 if retried else 1)
+    if retried:
+        assert out == {"response": {"id": "m1"}, "account": "a@example.com"}
+    else:
+        assert set(out) == {"error"} and out["error"]["code"] == code
+        if message:
+            assert out["error"]["message"] == errors.REPLAY_STOPPED_MESSAGE
+        else:
+            assert "reported" in out["error"]["message"] and "Do NOT retry" in out["error"]["message"]
+    assert _recorded() == "a@example.com"
+
+
+def test_an_aliased_approval_names_no_account_for_a_miss_to_contradict(monkeypatch):
+    """An approval of an aliased call names no account (which account the alias names is known only
+    once it runs), so a miss reporting another one is retried; an aliased report moves no record."""
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    wire = _Wire(_legacy("TOOL_NOT_FOUND", account="b@example.com"), _legacy(account="b@example.com"))
+    _real_client(monkeypatch, wire, legacy=True)
+    out = _approved_send(monkeypatch, {"to_email": "ana@example.com", "connector_alias": "work"})
+    assert len(wire.executes) == 2 and out["response"] == {"id": "m1"}
+    assert _recorded() == "a@example.com"
+
+
 def test_a_miss_reporting_the_approved_account_is_retried(monkeypatch):
     _remember(_OUTLOOK_SEND, {}, "a@example.com")
     wire = _Wire(_legacy("TOOL_NOT_FOUND"), _legacy())

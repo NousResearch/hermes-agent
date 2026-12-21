@@ -1,6 +1,7 @@
 import { stripAnsi } from '@hermes/shared/ansi'
 
 import { type ToolTitleKey, translateNow } from '@/i18n'
+import { markdownCodeLines, replaceProseCitationMarkers, splitInlineCode } from '@/lib/citation-sources'
 import { normalizeExternalUrl } from '@/lib/external-link'
 import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
 import { shellCopy } from '@/lib/shell-copy'
@@ -226,8 +227,6 @@ function isToolTitleKey(name: string): name is ToolTitleKey {
   return name in TOOL_META
 }
 
-const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
-const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
 const BACKTICK_NOISE_RE = /`{3,}/g
 
 export const selectMessageRunning = (state: MessageRunningStateSlice) =>
@@ -570,22 +569,28 @@ export function looksRedundant(title: string, detail: string): boolean {
   return norm(title) === norm(detail)
 }
 
-export function cleanVisibleText(text: string): string {
-  return text
-    .split(INLINE_CODE_SPLIT_RE)
-    .map(part =>
-      part.startsWith('`')
-        ? part
-        : part
-            .replace(BACKTICK_NOISE_RE, '')
-            .replace(CITATION_MARKER_RE, '')
-            .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, label: string, href: string) => {
-              const normalized = normalizeExternalUrl(href)
+function cleanVisibleProse(prose: string): string {
+  return replaceProseCitationMarkers(prose.replace(BACKTICK_NOISE_RE, ''), () => '').replace(
+    /\[([^\]]+)\]\(([^)\s]+)\)/g,
+    (_match, label: string, href: string) => `${label} ${normalizeExternalUrl(href)}`
+  )
+}
 
-              return `${label} ${normalized}`
-            })
+/** Tool text minus citation markers and link syntax, with code (inline spans,
+ *  fenced and indented blocks) left exactly as written. */
+export function cleanVisibleText(text: string): string {
+  const lines = text.split('\n')
+  const code = markdownCodeLines(lines)
+
+  return lines
+    .map((line, index) =>
+      code[index]
+        ? line
+        : splitInlineCode(line)
+            .map((part, codeIndex) => (codeIndex % 2 === 1 ? part : cleanVisibleProse(part)))
+            .join('')
     )
-    .join('')
+    .join('\n')
 }
 
 function summarizeBrowserSnapshot(snapshot: string): string {

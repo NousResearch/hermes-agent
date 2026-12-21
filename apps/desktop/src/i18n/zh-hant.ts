@@ -17,6 +17,26 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  citationLink: {
+    source: '來源',
+    quoted: '來源清單中的引文'
+  },
+  reportReader: {
+    outline: '大綱',
+    evidence: '此處引用的來源',
+    noEvidence: '此部分未引用清單中的來源。',
+    citedIn: '引用於',
+    goToParagraph: '前往段落',
+    fetched: '本對話中讀取:',
+    notFetched: '本對話已載入的訊息中沒有以 web_extract 讀取此位址。',
+    partialNotFetched: '本對話較早的訊息未在此載入；已載入的訊息中沒有以 web_extract 讀取此位址。',
+    chatNotLoaded: '開啟此報告的聊天以查看其對該位址的讀取。',
+    read: '已讀取',
+    failed: '失敗',
+    pending: '載入中',
+    unknown: '結果未顯示',
+    quoteFound: '已在頁面中找到引文'
+  },
   githubPrLink: {
     stateMerged: '已合併',
     stateOpen: '開放',

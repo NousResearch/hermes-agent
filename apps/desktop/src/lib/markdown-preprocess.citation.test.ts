@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { preprocessMarkdown } from './markdown-preprocess'
+import { collectCitationSources } from './citation-sources'
+import { preprocessMarkdown, replyCitationSources } from './markdown-preprocess'
 
 // Web-citation transport markers (Gemini-style grounding) arrive in model
 // output as private-use-delimited id lists. Desktop must never paint them:
@@ -65,5 +66,151 @@ describe('web citation transport markers', () => {
     expect(preprocessMarkdown(`Both shapes[1] and ${P.E200}citeturn0search0${P.E201} go away.`)).toBe(
       'Both shapes and  go away.'
     )
+  })
+})
+
+describe('citation markers inside authored links', () => {
+  const SOURCES =
+    '\n\n## Sources\n\n[1] https://example.com/ice — Why ice floats\n[2] https://example.org/density — Density'
+
+  const AUTHORED = [
+    '[Version[1]](https://example.org/version)',
+    '![chart[2]](https://example.org/chart[1].png)',
+    '[docs](https://example.org/a[1])',
+    '<https://example.org/b[2]>',
+    '[Spec[1]][ref]',
+    '[ref]: https://example.org/spec[2]'
+  ]
+
+  it('leaves every authored link, image and destination intact while ordinary markers still link', () => {
+    for (const sources of [SOURCES, '']) {
+      const out = preprocessMarkdown(`Ice floats.[1] Dense water[1][2].\n\n${AUTHORED.join('\n\n')}${sources}`)
+
+      for (const authored of AUTHORED) {
+        expect(out).toContain(authored)
+      }
+
+      expect(out.split('\n')[0]).toBe(
+        sources
+          ? 'Ice floats.[\\[1\\]](#cite/1) Dense water[\\[1\\]](#cite/1)[\\[2\\]](#cite/2).'
+          : 'Ice floats. Dense water.'
+      )
+    }
+  })
+
+  // The Markdown parser decides what is a link: a numeric reference with a
+  // definition, a label spanning lines, a label holding inline code. A
+  // bracketed number the parser leaves as text stays a citation.
+  it('keeps numeric references, multiline labels and code-holding labels whole as the parser reads them', () => {
+    const authored = [
+      'Read the [manual][3].',
+      'The [first\nrelease[1] notes](https://example.net/notes) moved.',
+      'Call [`run` step[2]](https://example.net/run) first.',
+      '$5 for [`run` step[1]](https://example.net/run) and $10.',
+      'Per [docs][ref][2] and [2, 3]. done[1]',
+      'Open [`log` run[1]](/tmp/run[2].txt).'
+    ].join('\n\n')
+    const definitions = '[3]: https://example.net/manual\n[ref]: https://example.net/docs'
+
+    for (const sources of [SOURCES, '']) {
+      // The definitions sit after a fenced block: references resolve reply-wide.
+      const out = preprocessMarkdown(`${authored}\n\n\`\`\`\nx[1]\n\`\`\`\n\n${definitions}${sources}`)
+
+      expect(out).toContain('Read the [manual][3].')
+      // The autolinker may angle-bracket an address (same link); labels are what matter here.
+      expect(out).toMatch(/\[first\nrelease\[1\] notes\]\(<?https:\/\/example\.net\/notes>?\)/)
+      expect(out).toMatch(/\[`run` step\[2\]\]\(<?https:\/\/example\.net\/run>?\)/)
+      expect(out).toMatch(/\[`run` step\[1\]\]\(<?https:\/\/example\.net\/run>?\)/)
+      // Its destination keeps its own bracketed number.
+      expect(out).toContain('Open [`log` run[1]](/tmp/run[2].txt).')
+      expect(out).toContain('x[1]')
+      expect(out).toContain(definitions)
+      expect(out).toContain(
+        sources
+          ? 'Per [docs][ref][\\[2\\]](#cite/2) and [2, 3]. done[\\[1\\]](#cite/1)'
+          : 'Per [docs][ref] and [2, 3]. done'
+      )
+    }
+  })
+
+  // Only these shapes send the reply through the parser; each must still keep
+  // its link whole, and a link still streaming in must not cost it a marker.
+  it('keeps titled, escaped, deeply nested and non-web links whole, mid-stream too', () => {
+    const authored = [
+      'See [chart[1]](https://example.net/c "Fig (a) [2]") now.',
+      'An \\[aside [a[1]](https://example.net/a) here.',
+      'Deep [a [b [1]]](https://example.net/d) link.',
+      'Mail <ftp://example.net/f[2]> it.'
+    ]
+
+    for (const line of authored) {
+      // The autolinker may angle-bracket an address (same link); an escaped `[`
+      // comes back as its character reference (same text).
+      expect(
+        preprocessMarkdown(`${line}${SOURCES}`)
+          .replace(/\]\(<([^>\s]+)>/g, ']($1')
+          .replaceAll('&#x5B;', '\\[')
+      ).toContain(line)
+    }
+
+    expect(preprocessMarkdown('Fact.[1] See [docs[2]](https://exa')).toBe('Fact. See [docs[2]](https://exa')
+  })
+
+  // Settled blocks reuse what they parsed on earlier flushes; a definition
+  // arriving, leaving or meeting `\r\n` must still decide every reference.
+  it('reads references from the current reply on every streaming flush', () => {
+    const head = 'Read the [manual][3].\n\nSee [chart[1]](https://example.net/c "Fig [2]") now.'
+    const tail = '\n\nMore text.[1]'
+    const definition = '\n\n[3]: https://example.net/manual'
+
+    for (const eol of ['\n', '\r\n']) {
+      const reply = (text: string) => preprocessMarkdown(text.replaceAll('\n', eol))
+      const linked = reply(`${head}${tail}${definition}${SOURCES}`)
+
+      expect(reply(`${head}${tail}${SOURCES}`)).toContain('Read the [manual].')
+      expect(linked).toContain('Read the [manual][3].')
+      expect(linked).toContain('More text.[\\[1\\]](#cite/1)')
+      expect(linked).toContain('[chart[1]](https://example.net/c "Fig [2]")')
+      expect(reply(`${head}${tail}${SOURCES}`)).toContain('Read the [manual].')
+    }
+  })
+
+  it('keeps a literal U+E005 the reply itself holds', () => {
+    for (const reply of ['Glyph \uE005 stays.[1]', 'Glyph \uE005 and [x[1]](https://example.net/x "t").[2]']) {
+      expect(preprocessMarkdown(`${reply}${SOURCES}`)).toContain('Glyph \uE005')
+    }
+  })
+})
+
+describe('reply citation sources', () => {
+  it('keeps numeric citations alongside explicit references to a colon-form source', () => {
+    const body = 'Claim.[1] Read [manual][1] and [1](https://example.org/authored).'
+    const def = '[1]: https://example.net/manual'
+
+    for (const entry of [def, `${def} "Manual"`, `- ${def}`]) {
+      const linked = preprocessMarkdown(`${body}\n\n## Sources\n${entry}`)
+
+      expect(linked).toContain('Claim.[\\[1\\]](#cite/1)')
+      expect(linked).toContain('Read [manual][1] and [1](https://example.org/authored).')
+    }
+
+    expect(preprocessMarkdown(`${body}\n\n${def}`)).toContain('Claim.[1]')
+  })
+
+  it('resolves every citation link the preprocessor makes, even after a fence repair exposes the Sources list', () => {
+    const reply = [
+      'Ice floats.[1]',
+      '',
+      '```',
+      '',
+      '## Sources',
+      '',
+      '[1] https://example.com/ice — Why ice floats'
+    ].join('\n')
+
+    expect(preprocessMarkdown(reply)).toContain('(#cite/1)')
+    // The raw text still reads the Sources list as code; the renderer's map must not.
+    expect(collectCitationSources(reply).get('1')).toBeFalsy()
+    expect(replyCitationSources(reply).get('1')?.url).toBe('https://example.com/ice')
   })
 })

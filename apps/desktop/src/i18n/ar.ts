@@ -16,6 +16,26 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  citationLink: {
+    source: 'المصدر',
+    quoted: 'اقتباس من قائمة المصادر'
+  },
+  reportReader: {
+    outline: 'المخطط',
+    evidence: 'المصادر المذكورة هنا',
+    noEvidence: 'لا يستشهد هذا القسم بأي مصدر من القائمة.',
+    citedIn: 'مذكور في',
+    goToParagraph: 'انتقل إلى الفقرة',
+    fetched: 'قُرئ في هذه المحادثة:',
+    notFetched: 'لا تحتوي الرسائل المحمّلة في هذه المحادثة على قراءة web_extract لهذا العنوان.',
+    partialNotFetched: 'الرسائل الأقدم في هذه المحادثة غير محمّلة هنا؛ ولا تحتوي الرسائل المحمّلة على قراءة web_extract لهذا العنوان.',
+    chatNotLoaded: 'افتح محادثة هذا التقرير لرؤية قراءاتها لهذا العنوان.',
+    read: 'تمت القراءة',
+    failed: 'فشل',
+    pending: 'جارٍ التحميل',
+    unknown: 'النتيجة غير معروضة',
+    quoteFound: 'الاقتباس موجود في الصفحة'
+  },
   githubPrLink: {
     stateMerged: 'مدموج',
     stateOpen: 'مفتوح',

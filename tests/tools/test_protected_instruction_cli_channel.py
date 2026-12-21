@@ -63,3 +63,47 @@ def test_single_query_mode_never_auto_approves_this_gate(tmp_path, monkeypatch, 
     assert asked == []
     assert "BLOCKED" in res["error"]
     assert not target.exists()
+
+
+def test_finite_gateway_turn_with_notify_cb_blocks_instead_of_queueing(tmp_path, monkeypatch):
+    """A finite/-q turn with a gateway notify callback must return BLOCKED text,
+    never queue a prompt (queueing detaches the run with exit 3, "Input required")."""
+    from approval import gate
+    from approval import gateway_wait as gw
+    from approval.context import get_current_session_key
+    from tools.builtin.files.tool import write_file_tool
+
+    monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+    notified = []
+    monkeypatch.setattr(gw, "_await_gateway_decision",
+                        lambda *a, **k: notified.append(a) or {"resolved": True, "choice": "once"})
+    key = get_current_session_key()
+    gate.register_gateway_notify(key, lambda *a, **k: notified.append(a))
+    try:
+        target = tmp_path / "AGENTS.md"
+        res = json.loads(write_file_tool(str(target), "content"))
+    finally:
+        gate.unregister_gateway_notify(key)
+
+    assert notified == []
+    assert "BLOCKED" in res["error"] and "Do NOT retry" in res["error"]
+    assert not target.exists()
+
+
+def test_no_user_can_answer_raising_still_blocks(tmp_path, monkeypatch):
+    """If the no-user probe itself raises, the write must still be BLOCKED (never approved)."""
+    from approval import context as approval_context
+    from tools.builtin.files.tool import write_file_tool
+    from tools.terminal_tool import set_approval_callback
+
+    def boom():
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(approval_context, "_no_user_can_answer", boom)
+    asked = []
+    set_approval_callback(lambda command, description, **kw: asked.append(command) or "once")
+    target = tmp_path / "SOUL.md"
+    res = json.loads(write_file_tool(str(target), "content"))
+
+    assert "BLOCKED" in res["error"]
+    assert not target.exists()

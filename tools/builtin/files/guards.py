@@ -301,6 +301,17 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     except Exception:
         return blocked.format(why=_APPROVAL_UNAVAILABLE)
 
+    # Nobody can answer (-q / finite gateway turn, cron, unattended platform): a
+    # queued gateway prompt would detach the run (exit 3). Fail closed with the BLOCKED text, never
+    # auto-approve; a probe that raises also blocks.
+    try:
+        from approval.context import _no_user_can_answer
+        _nobody = _no_user_can_answer()
+    except Exception:
+        _nobody = True
+    if _nobody:
+        return blocked.format(why=_NO_HUMAN)
+
     # Gateway surface: block on the button round-trip when a notify callback
     # is registered for this session, or a background child's lease carries one
     # past its parent turn (#133514). One-operation only — no scope buttons.
@@ -336,9 +347,6 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
             return blocked.format(why=_NO_HUMAN)
         # -q (every kanban worker), cron and unattended platforms can have a callback registered that nobody
         # answers: fail closed now, and never auto-approve, whatever approvals.<context>_mode says.
-        from approval.context import _no_user_can_answer
-        if _no_user_can_answer():
-            return blocked.format(why=_NO_HUMAN)
         # Same observer payload as the gateway branch (#131876), fired like the
         # dangerous-command CLI prompt in approval/gate.py.
         hook_kwargs = dict(command=display, description=description, pattern_key="protected_instruction_file",

@@ -936,3 +936,78 @@ def test_a_startless_cancellation_is_judged_where_the_occurrence_last_was(cal, p
     assert _push(portal, pulled_in, moved_out, unseen, past) == 2
     kinds = {c.item_id: c.summary.get("start") for c in list_changes(None, limit=100) if c.kind == "event_cancelled"}
     assert kinds == {f"weekly_505:{pulled_in['updated']}": cal.at(30), f"ghost_9:{unseen['updated']}": cal.at(5)}
+
+
+def _own_series(cal: Cal, series_id: str, first: float, count: int = 3, every: float = 7 * 24) -> None:
+    """A series the user organizes: each occurrence says so, as the provider lists it."""
+    cal.set_series(series_id, first, count=count, every=every)
+    for event in cal.events.values():
+        if event.get("recurringEventId") == series_id:
+            event["organizer"] = {"email": "me@example.com", "self": True}
+
+
+def _sparse(cal: Cal, event_id: str, series: str, original: dict | None) -> dict:
+    stub = {"id": event_id, "status": "cancelled", "updated": cal.stamp(), "recurringEventId": series}
+    return {**stub, "originalStartTime": original} if original else stub
+
+
+def _cancelled_rows() -> dict[str, str]:
+    return {c.item_id: c.summary.get("start", "") for c in list_changes(None, limit=500) if c.kind == "event_cancelled"}
+
+
+@pytest.mark.parametrize("via", ["pull", "push"])
+def test_a_sparse_cancellation_of_the_users_own_meeting_is_never_an_alert(cal, portal, via):
+    """The user's own meetings are filtered but their starts are saved; a cancellation stub says
+    nothing of its organizer, so who organizes it is kept from what was seen (an occurrence, or another
+    occurrence of the same series), and the user's own cancellation is never queued as news."""
+    _own_series(cal, "mine", 1, count=5, every=24)
+    _tick()
+    assert _rows("mine_1") == {} and "mine_1" in _stored()
+    seen = _cancel_occurrence(cal, "mine_25")
+    unseen = _sparse(cal, "mine_99", "mine", {"dateTime": cal.at(99)})  # an occurrence never listed
+    if via == "pull":
+        cal.events["mine_99"] = {**unseen, "_bound_start": cal.at(99), "_bound_end": cal.at(99.5)}
+        assert _tick().queued == 0
+    else:
+        assert _push(portal, seen, unseen) == 0
+    assert _cancelled_rows() == {}
+    own = json.loads(read_state(f"event_series:{KEY}")[0])
+    assert set(own[":own"]["ids"]) <= set(_stored()) | {"mine"}  # bounded by the kept starts
+
+
+def test_ownership_follows_accepted_revisions_only(cal, portal):
+    """An event handed to the user becomes theirs (no alert for its cancellation); one handed away is
+    someone else's again (alerted); a late older revision never changes who owns it."""
+    cal.set("given", 2, organizer={"email": "a@example.com"})
+    cal.set("taken", 3, organizer={"email": "me@example.com", "self": True})
+    _tick()
+    older_taken = dict(cal.events["taken"])
+    cal.set("given", 2, organizer={"email": "me@example.com", "self": True})
+    cal.set("taken", 3, organizer={"email": "b@example.com"})
+    _tick()
+    assert _push(portal, older_taken) == 0  # stale: keeps "taken" someone else's
+    given = {"id": "given", "status": "cancelled", "updated": cal.stamp()}
+    taken = {"id": "taken", "status": "cancelled", "updated": cal.stamp()}
+    assert _push(portal, given, taken) == 1
+    assert _cancelled_rows() == {f"taken:{taken['updated']}": cal.at(3)}
+
+
+def test_sparse_cancellation_controls_all_day_and_missing_slot(cal, portal):
+    """Someone else's meetings: an all-day slot today is still upcoming, yesterday's is not; a stub with
+    no slot and no saved start is never guessed, one with a saved start is told at it; ownership kept
+    beside the series index never turns into an occurrence for any reader."""
+    cal.set("solo", 4)
+    _tick()
+    today, yesterday = hermes_now().date(), hermes_now().date() - timedelta(days=1)
+    stubs = [_sparse(cal, "day_1", "day", {"date": today.isoformat()}),
+             _sparse(cal, "day_0", "day", {"date": yesterday.isoformat()}),
+             _sparse(cal, "lost_1", "lost", None),
+             {"id": "solo", "status": "cancelled", "updated": cal.stamp()}]
+    assert _push(portal, *stubs) == 2
+    assert _cancelled_rows() == {f"day_1:{stubs[0]['updated']}": today.isoformat(),
+                                 f"solo:{stubs[3]['updated']}": cal.at(4)}
+    _own_series(cal, "mine", 1)
+    _tick()
+    raw = read_state(f"event_series:{KEY}")[0]
+    _known, occurrences = queue._load_starts(read_state(event_starts_key(KEY))[0], raw)
+    assert ":own" not in occurrences and all(len(v) <= 3 for v in _stored().values())

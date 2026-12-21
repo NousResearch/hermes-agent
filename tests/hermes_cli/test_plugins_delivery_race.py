@@ -29,7 +29,8 @@ def held_sweep(monkeypatch):
     monkeypatch.setattr(plugins_mod, "get_plugin_manager", lambda: manager)
     monkeypatch.setattr(PluginManager, "_discover_and_load_inner", _inner)
     results: dict[str, bool] = {}
-    threads = {name: threading.Thread(target=lambda n=name: results.__setitem__(n, plugins_mod.has_hook("llm_http_response")))
+    threads = {name: threading.Thread(target=lambda n=name: results.__setitem__(n, plugins_mod.has_hook("llm_http_response")),
+                                    daemon=True)  # a failed setup must not hold interpreter exit for the sweep
                for name in ("sweeping", "waiting")}
     threads["sweeping"].start()
     assert started.wait(timeout=10)

@@ -1,25 +1,42 @@
-"""tests/conftest.py::_shut_down_leaked_turn_executors: shut runner pools, never process singletons.
+"""tests/conftest.py::_shut_down_pools_started_since: shut runner pools, never process singletons.
 
-The two tests run in file order: the first leaves both pools running, the second reads what the
-autouse teardown between them did.
+Self-contained: each test snapshots threads, starts its own pools, and calls the helper the
+autouse ``_shut_down_leaked_turn_executors`` teardown calls.
 """
 
+import threading
+
+import pytest
+
 from gateway.turn_executor import _UnboundedThreadExecutor
-
-_left_running: dict = {}
-
-
-def test_leave_a_runner_pool_and_a_process_singleton_running():
-    _left_running["runner"] = _UnboundedThreadExecutor(thread_name_prefix="hermes-gateway")
-    _left_running["singleton"] = _UnboundedThreadExecutor(thread_name_prefix="hermes-api-turn")
-    assert _left_running["runner"].submit(lambda: 1).result(timeout=5) == 1
+from tests.conftest import LeakedTurnPoolWedgedWarning, _shut_down_pools_started_since
 
 
-def test_teardown_shut_the_runner_pool_and_left_the_singleton_usable():
-    runner, singleton = _left_running.pop("runner"), _left_running.pop("singleton")
-    runner._starter.join(timeout=5)
-    assert not runner._starter.is_alive()
+def test_teardown_shuts_a_runner_pool_and_leaves_a_singleton_pool_usable():
+    before = set(threading.enumerate())
+    runner = _UnboundedThreadExecutor(thread_name_prefix="hermes-gateway")
+    singleton = _UnboundedThreadExecutor(thread_name_prefix="hermes-api-turn")
     try:
+        assert runner.submit(lambda: 1).result(timeout=5) == 1
+        _shut_down_pools_started_since(before)
+        runner._starter.join(timeout=5)
+        assert runner._shutdown and not runner._starter.is_alive()
+        assert not singleton._shutdown
         assert singleton.submit(lambda: 2).result(timeout=5) == 2
     finally:
+        runner.shutdown(wait=True)
         singleton.shutdown(wait=True)
+
+
+def test_a_wedged_runner_pool_is_warned_not_dropped_silently():
+    before = set(threading.enumerate())
+    runner = _UnboundedThreadExecutor(thread_name_prefix="hermes-gateway")
+    runner._lock.acquire()  # the reviewer's repro: hold the pool lock through teardown
+    try:
+        with pytest.warns(LeakedTurnPoolWedgedWarning, match="hermes-gateway_starter"):
+            _shut_down_pools_started_since(before, timeout=0.2)
+        assert runner._starter.is_alive()
+    finally:
+        runner._lock.release()
+        runner.shutdown(wait=True)
+    assert not runner._starter.is_alive()

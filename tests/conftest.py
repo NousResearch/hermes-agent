@@ -645,6 +645,55 @@ def _shut_down_quietly(executor) -> None:
         pass  # teardown must never fail a passing test
 
 
+class LeakedTurnPoolWedgedWarning(pytest.PytestWarning):
+    """A leaked runner turn pool did not shut down within the teardown's bound."""
+
+
+def _pool_thread_names(pool) -> list[str]:
+    names = [pool._starter.name]
+    try:  # read without the pool lock: a wedged pool may be holding it
+        names += sorted(t.name for t in tuple(pool._threads))
+        names += sorted(w.thread.name for w in tuple(pool._idle) if w.thread is not None)
+    except Exception:
+        pass
+    return names
+
+
+def _shut_down_pools_started_since(before: set, *, timeout: float = 5.0) -> None:
+    """Shut every runner turn pool whose starter thread is not in ``before``.
+
+    ``_UnboundedThreadExecutor.shutdown`` takes the pool lock and joins the starter without a
+    timeout, so it runs on a daemon helper with a bounded wait. A pool that does not shut in time
+    (lock held, starter wedged) is reported as a ``LeakedTurnPoolWedgedWarning`` naming its
+    threads, never dropped silently: its starter is in every later snapshot, so no later teardown
+    would see it again.
+    """
+    for thread in threading.enumerate():
+        target = getattr(thread, "_target", None)
+        if (
+            thread in before
+            or thread.name != _RUNNER_POOL_STARTER
+            or getattr(target, "__name__", "") != "_start_workers"
+        ):
+            continue
+        pool = target.__self__
+        stopper = threading.Thread(
+            target=_shut_down_quietly, args=(pool,), name="leaked-turn-pool-shutdown", daemon=True,
+        )
+        stopper.start()
+        stopper.join(timeout=timeout)
+        if stopper.is_alive() or pool._starter.is_alive():
+            import warnings
+
+            warnings.warn(
+                LeakedTurnPoolWedgedWarning(
+                    f"leaked gateway turn pool did not shut down within {timeout:g}s "
+                    f"(pool lock held or starter wedged); still alive: {_pool_thread_names(pool)}"
+                ),
+                stacklevel=2,
+            )
+
+
 @pytest.fixture(autouse=True)
 def _shut_down_leaked_turn_executors():
     """Shut down the per-runner gateway turn pools a test created but never shut down.
@@ -661,24 +710,12 @@ def _shut_down_leaked_turn_executors():
     ``hermes-api-turn`` pool) outlive any one test and a later test reuses them, so shutting one
     here poisons it ("cannot schedule new futures after shutdown"); their own fixtures retire them.
     Thread OBJECTS are snapshotted (not idents, which the OS recycles) so pools started before the
-    test (wider-scoped fixtures) are left alone. ``shutdown`` joins the starter without a timeout,
-    so it runs on a helper thread with a bounded wait: a starter a test wedged cannot hang teardown.
+    test (wider-scoped fixtures) are left alone. See ``_shut_down_pools_started_since`` for the
+    bounded, warned shutdown.
     """
     before = set(threading.enumerate())
     yield
-    for thread in threading.enumerate():
-        target = getattr(thread, "_target", None)
-        if (
-            thread in before
-            or thread.name != _RUNNER_POOL_STARTER
-            or getattr(target, "__name__", "") != "_start_workers"
-        ):
-            continue
-        stopper = threading.Thread(
-            target=_shut_down_quietly, args=(target.__self__,), name="leaked-turn-pool-shutdown", daemon=True,
-        )
-        stopper.start()
-        stopper.join(timeout=5)
+    _shut_down_pools_started_since(before)
 
 
 @pytest.fixture(autouse=True)

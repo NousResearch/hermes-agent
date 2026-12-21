@@ -76,3 +76,46 @@ describe('Slot contribution render boundary', () => {
     expect(screen.getByRole('button', { name: id })).toBeTruthy()
   })
 })
+
+describe('Slot contribution re-registration', () => {
+  it('clears a contained render failure on re-registration without a user click', () => {
+    const area = 'test.plugin-recovery-boundary'
+    const id = 'healing-plugin'
+
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    render(<Slot area={area} />)
+
+    act(() => {
+      disposers.push(
+        registry.register({
+          area,
+          id,
+          render: () => {
+            throw new Error('plugin render failed mid-save')
+          },
+          source: 'disk'
+        })
+      )
+    })
+
+    expect(screen.getByRole('button', { name: id })).toBeTruthy()
+
+    // A hot reload re-registers the same area/id from a fresh module: the
+    // registry stamps the replacement with a fresh registration key, so the
+    // slot remounts the boundary and the healthy render replaces the
+    // fallback on its own. Latching here is what forces a user to click.
+    act(() => {
+      disposers.push(
+        registry.register({
+          area,
+          id,
+          render: () => <button>healed:fixed</button>,
+          source: 'disk'
+        })
+      )
+    })
+
+    expect(screen.getByRole('button', { name: 'healed:fixed' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: id })).toBeNull()
+  })
+})

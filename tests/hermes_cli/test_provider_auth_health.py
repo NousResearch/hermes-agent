@@ -152,6 +152,44 @@ def test_hermes_pkce_refresh_uses_pool_lock_for_pool_only_and_never_runs_unlocke
     assert fake_pool.calls == 1
 
 
+def test_anthropic_refresh_skips_dead_unexpired_row_and_probes_usable_account():
+    """Greptile R5 Issue 3: dead unexpired row 0 must not shadow usable row 1 during Refresh."""
+    import time
+    from types import SimpleNamespace
+
+    future_ms = int((time.time() + 3600) * 1000)
+    dead_row = SimpleNamespace(
+        auth_type="oauth",
+        source="manual:hermes_pkce",
+        access_token="revoked-tok",
+        refresh_token="revoked-rt",
+        expires_at_ms=future_ms,
+        last_status="dead",
+    )
+    live_row = SimpleNamespace(
+        auth_type="oauth",
+        source="manual:hermes_pkce",
+        access_token="working-tok",
+        refresh_token="working-rt",
+        expires_at_ms=future_ms,
+        last_status="ok",
+    )
+    fake_pool = SimpleNamespace(entries=lambda: [dead_row, live_row])
+    probed: list[str] = []
+
+    def _probe(tok: str, **_kw):
+        probed.append(tok)
+        return "accepted", ""
+
+    with patch("agent.anthropic_credentials.read_hermes_oauth_credentials", return_value=None), \
+         patch("agent.credential_pool.load_pool", return_value=fake_pool), \
+         patch("hermes_cli.provider_auth_health._probe_anthropic_active", side_effect=_probe):
+        health = verify_and_restore_provider_auth("anthropic")
+
+    assert health.status is AuthHealthStatus.HEALTHY
+    assert probed == ["working-tok"]
+
+
 def test_monitor_emits_once_per_transition_and_clears_on_restore():
     seen = []
     unsub = register_health_listener(seen.append)

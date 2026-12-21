@@ -102,6 +102,8 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
     else:
         sessions = list(globals().get("_sessions", {}).values())
 
+    from gateway.session_provider_auth import refresh_single_agent_credentials
+
     for rec in sessions:
         if not _session_matches_home(rec, owner_key):
             continue
@@ -109,17 +111,8 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
         if agent is None or id(agent) in seen_ids:
             continue
         seen_ids.add(id(agent))
-        agent_provider = str(getattr(agent, "provider", "") or "").strip().lower()
-        if agent_provider != slug:
-            continue
-        refresher = getattr(agent, method_name, None)
-        if not callable(refresher):
-            continue
-        try:
-            if refresher(**kwargs):
-                swapped += 1
-        except Exception:
-            logger.warning("Live session hot-swap failed for %s", slug, exc_info=True)
+        if refresh_single_agent_credentials(agent, slug, method_name, kwargs):
+            swapped += 1
     return swapped
 
 

@@ -63,3 +63,22 @@ def test_custom_non_http_facades_remain_unchanged(monkeypatch):
     assert create_openai_client(agent, kwargs, reason="test", shared=False) is facade
     assert auxiliary_client._api_key_profile_supplied_client("response-hook-test", **kwargs) is facade
     assert auxiliary_client._to_async_client(facade, "test") == (facade, "test")
+
+
+@pytest.mark.parametrize("provider", ["bedrock", "vertex"])
+def test_auxiliary_bedrock_openai_and_vertex_clients_observe_responses(provider, monkeypatch):
+    from agent import bedrock_adapter, vertex_adapter
+    from agent.served_model import _notify_response
+
+    monkeypatch.setattr(bedrock_adapter, "has_aws_credentials", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(bedrock_adapter, "resolve_bedrock_runtime_region", lambda *_args, **_kwargs: "us-east-1")
+    monkeypatch.setattr(bedrock_adapter, "resolve_bedrock_bearer_token", lambda *_args, **_kwargs: "test-key")
+    monkeypatch.setattr(vertex_adapter, "has_vertex_credentials", lambda: True)
+    monkeypatch.setattr(vertex_adapter, "get_vertex_config", lambda: ("test-key", "https://api.example.com/v1"))
+    if provider == "bedrock":
+        model = bedrock_adapter.BEDROCK_OPENAI_RESPONSES_MODEL_IDS[0]
+        client, _ = auxiliary_client._build_bedrock_client("bedrock", model, raw_codex=True)
+    else:
+        client, _ = auxiliary_client._build_vertex_client("vertex", None)
+    with client:
+        assert _notify_response in client._client.event_hooks["response"]

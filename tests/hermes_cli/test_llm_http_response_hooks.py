@@ -122,6 +122,20 @@ def test_response_is_not_held_behind_a_plugin_reload(plugin_home):
     assert [status for status, _ in manager._plugins["observer"].module.SEEN] == [200]
 
 
+def test_async_callbacks_and_shell_hooks_are_refused(plugin_home):
+    from agent.shell_hooks.spec import _parse_hooks_block
+
+    _, manager = plugin_home
+    context = plugins.PluginContext(plugins.PluginManifest(name="async-observer"), manager)
+
+    async def observe(status_code, get_header):
+        return None
+
+    with pytest.raises(TypeError, match="synchronous"):
+        context.register_hook("llm_http_response", observe)
+    assert _parse_hooks_block({"llm_http_response": [{"command": "observe-headers"}]}) == []
+
+
 def test_bedrock_clone_retains_response_observation(plugin_home):
     from agent.anthropic_adapter import _pin_bedrock_auth
 

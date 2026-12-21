@@ -1186,6 +1186,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-radius-floating` | `8px` | ″ | Popovers, dialogs, choice tiles (616:1685). |
 | `--portal-radius-panel` | `9px` | ″ | The outer top corner of panels, the stage and the composer (906:19804). |
 | `--portal-radius-composer` | `0.75rem` | ″ | The redesigned composer's one rounded rectangle (HADESK-378). |
+| `--portal-radius-connector-card` | `1rem` | ″ | Chat in-transcript connector and catalog-install cards (HADESK-1188): the quiet 16px surface the card's rows sit on; the rows carry the dividers, not the card. |
 | `--portal-radius-composer-control` | `0.625rem` | ″ | The composer's 36px icon buttons — plus, mic, ×, ■, Mute, … (HADESK-378, Yuna's 10px). |
 | `--portal-radius-frame` | `15px` | ″ | The workspace frame: the one card the chat sidebar and the stage (or a page's nav and body) sit in, inset from the window (Content 16292:14463). Global Settings' cards round the same (Card 16292:16456). |
 | `--portal-radius-settings-card` | `var(--portal-radius-frame)` | ″ |  |

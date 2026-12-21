@@ -302,12 +302,13 @@ def _spillover_retention_hours() -> int:
 _ARCHIVE_PATH_RE = re.compile(r"(?:^|[/\\])(?:spillover|hermes-results|pruned)[/\\][^/\\]+$")
 
 
+_ARCHIVE_MANIFEST_MAX_BYTES = 4 * 1024 * 1024
 _ARCHIVE_MANIFEST_RE = re.compile(r"^cache/pruned/manifest-[0-9a-f]{16}\.txt$")
 
 
-def _expand_archive_manifests(home, refs: set) -> set:
+def _expand_archive_manifests(home, refs: set) -> set | None:
     """Include every archive named by a referenced compaction manifest, so a capped list still
-    keeps its older files alive through the retention sweep."""
+    keeps its older files alive. Return None rather than sweep with partial references."""
     from pathlib import Path
 
     expanded = set(refs)
@@ -316,12 +317,12 @@ def _expand_archive_manifests(home, refs: set) -> set:
             continue
         try:
             path = Path(home) / ref
-            if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
-                continue
+            if not path.is_file() or path.stat().st_size > _ARCHIVE_MANIFEST_MAX_BYTES:
+                return None
             for line in path.read_text(encoding="utf-8").splitlines():
                 expanded.update(archive_refs_in_text(line))
-        except OSError:
-            continue
+        except (OSError, UnicodeDecodeError):
+            return None
     return expanded
 
 
@@ -350,7 +351,7 @@ def referenced_archive_refs(home) -> set | None:
     """``cache/<dir>/<name>`` archive references held by any message in *home*'s ``state.db``.
 
     ``set()`` when no database exists (no sessions → nothing references anything), ``None``
-    when the reference set is UNKNOWN (unreadable database/query) so callers fail closed
+    when the reference set is UNKNOWN (unreadable database/query or manifest) so callers fail closed
     and keep the files; a read-only handle is enough, the write path owns the locks."""
     from persistence.core.errors import STORE_FAILURES
     from persistence_assembly import open_persistence_reader
@@ -760,10 +761,11 @@ def pruned_archive_refs(rows: Any) -> set[str]:
 
 def _write_archive_manifest(refs: list[str]) -> str | None:
     """Write the archive refs behind a capped list and return their ``cache/pruned`` manifest ref."""
-    import hashlib
-
     payload = "\n".join(refs) + "\n"
-    name = f"manifest-{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:16]}.txt"
+    data = payload.encode("utf-8")
+    if len(data) > _ARCHIVE_MANIFEST_MAX_BYTES:
+        return None
+    name = f"manifest-{hashlib.sha256(data).hexdigest()[:16]}.txt"
     if _write_to_spillover(payload, name, PRUNED_SUBDIR) is None:
         return None
     return f"{PRUNED_SUBDIR}/{name}"

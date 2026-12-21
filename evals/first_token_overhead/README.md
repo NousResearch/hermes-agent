@@ -1,0 +1,76 @@
+# First-token overhead: Hermes vs a direct call with the same bytes
+
+`overhead.py` measures how much time Hermes adds before the first reply character appears, on three
+surfaces: the classic CLI (`hermes chat` in tmux), the TUI (`hermes chat --tui` in tmux) and native
+Desktop (Electron, driven over CDP by `desktop_driver.py`).
+
+    overhead = (Enter -> first reply character drawn) - (direct POST of the byte-identical body -> first output byte)
+
+After each Hermes turn, the harness replays the request body that turn put on the wire. It sends the
+captured bytes with the same headers on one warm keep-alive connection, `--replays` times (default 2).
+The two legs run back to back, so provider drift affects both. Provider time to first token on
+Opus 5.5 varies by several seconds from call to call, so the e2e-minus-direct difference stays noisy
+at N=10. The more stable number is **Hermes-side ms**: Enter -> first character drawn, minus this
+turn's own provider leg (request headers sent -> first output byte), measured on one clock.
+
+## What is stamped (one wall clock, `time.time()` on one host)
+
+| stage | where |
+|---|---|
+| `enter` | harness, right before the Enter key (tmux `send-keys`, or CDP `Input.dispatchKeyEvent`) |
+| `client_submit` | client wrote `prompt.submit` to the gateway socket (classic: `GatewayClient.rpc`; TUI: wrapped global `WebSocket.send`; Desktop: in-page `WebSocket.prototype.send`) |
+| `received` ... `http_send` | the gateway's own `Turn timing` hops (`agent/stream_diag.py`), mapped from monotonic to wall clock |
+| `send_headers`, `resp_headers` | httpcore trace on the provider request (`http11.send_request_headers.started`, `receive_response_headers.complete`) |
+| `first_output` | first response chunk that carries model output (not the role-only opener) |
+| `first_delta` | gateway `Turn timing` first visible output |
+| `client_recv` | first `message.delta` frame read by the client |
+| `client_cb` | classic only: the delta handed to the CLI's stream callback |
+| `screen` | first frame showing a reply `@` below this turn's prompt (tmux `capture-pane` every ~4 ms; Desktop: rAF sampler on the assistant row) |
+| `screen_body` | tmux only: first frame showing the reply body line itself (the classic CLI previews the first tokens in its spinner row before this) |
+
+Connection reuse: the provider call's httpcore trace shows `connect_tcp`/`start_tls` only when it
+opened a new connection. Rows report `conn: fresh|reused` and `connect_ms`.
+
+`witness/sitecustomize.py` (on `PYTHONPATH` for the gateway and the classic client) and
+`witness/ws_witness.cjs` (`NODE_OPTIONS=--require` for the TUI) only add timestamps. They do not change
+behaviour. The sitecustomize also writes every provider request body to `<run>/bodies/<rid>.body`,
+exactly as httpx sends it, with headers in `<rid>.json` (Authorization redacted). The replayer
+re-adds the key at send time. A body is paired with its turn by a unique tag in the newest user
+message.
+
+## Run
+
+Use the Python env the gateway runs on (needs httpx and websockets; Desktop also needs node/pnpm deps
+in the worktree, see `desktop_driver.py`).
+
+    PY=<hermes env python>; RUN=<private scratch dir>
+    $PY overhead.py home --run $RUN                  # probe home; key read read-only from ~/.hermes/auth.json
+    $PY overhead.py gateway start --run $RUN --python $PY
+    $PY overhead.py run --run $RUN --surface cli     --label cli-quiet     --n 10
+    $PY overhead.py run --run $RUN --surface tui     --label tui-quiet     --n 10 --boot 25
+    $PY overhead.py run --run $RUN --surface desktop --label desktop-quiet --n 10
+    $PY overhead.py load start --run $RUN --sessions 8    # 8 looping `hermes -z` essays on a cheap model
+    ...same three runs with *-loaded labels...
+    $PY overhead.py load stop --run $RUN
+    $PY overhead.py report $RUN/runs/*.jsonl --out $RUN/report.md
+    $PY overhead.py gateway stop --run $RUN && $PY overhead.py forget --run $RUN
+
+`--tree <checkout>` points every process at another checkout, for a main-vs-head A/B. `--pane-log`
+keeps every distinct tmux frame up to the reply, so you can see what the user saw. `reassemble`
+rebuilds rows from the witness after a matcher change. `forget` deletes the probe home's key copy and
+lists any file in the run dir that still holds the key bytes.
+
+Only processes the harness started are signalled: its own gateway, the load loops and the tmux
+servers (each on a private `tmux -L` socket). The probe home sets `agent.reasoning_effort: none` by
+default (`home --reasoning keep` keeps your config's value). Both legs send whatever Hermes sent,
+so the comparison holds either way, but no reasoning means less provider variance.
+
+## Limits
+
+- Turns whose provider call failed and was retried (5xx) are left out of the tables and listed
+  separately.
+- The TUI witness clock has about ±2 ms resolution (Node `Date.now()` origin), so
+  `first_delta->client_recv` can read slightly negative.
+- Desktop uses the worktree's Vite dev renderer (dev React). `screen` is when the frame was sampled
+  in the page, not when it was presented on the display.
+- The replay uses HTTP/1.1 keep-alive (the env has no `h2`), the same protocol Hermes uses.

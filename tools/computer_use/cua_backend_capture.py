@@ -301,17 +301,22 @@ class _CaptureMixin:
                 args["timeout_ms"] = 4000
         return args
 
-    def can_wait_for_label(self) -> bool:
-        return all(self._session.supports_input_property("verify_state", key) for key in (
-            "pid", "window_id", "expect", "timeout_ms", "stable_samples", "include_screenshot", "session"))
-
-    def wait_for_label(self, *, pid: int, window_id: int, label: str) -> None:
-        """Wait on this window only. A substring hit wakes us; it is never an input target."""
-        out = self._call_capture_tool("verify_state", {
+    def _wait_args(self, pid: int, window_id: int, label: str) -> dict[str, Any]:
+        return {
             "session": self._session_id, "pid": pid, "window_id": window_id,
             "expect": [{"element": {"selector": {"label_contains": label}, "exists": True}}],
             "timeout_ms": 1500, "stable_samples": 1, "include_screenshot": False,
-        })
+        }
+
+    def can_wait_for_label(self, *, pid: int, window_id: int, label: str) -> bool:
+        accepts = self._session.supports_input_value
+        return (all(accepts("verify_state", k, v) for k, v in self._wait_args(pid, window_id, label).items())
+                and accepts("get_window_state", "tree_format", "elements")
+                and accepts("get_window_state", "include_screenshot", True))
+
+    def wait_for_label(self, *, pid: int, window_id: int, label: str) -> None:
+        """Wait on this window only. A substring hit wakes us; it is never an input target."""
+        out = self._call_capture_tool("verify_state", self._wait_args(pid, window_id, label))
         result = out.get("structuredContent")
         if not isinstance(result, dict) or result.get("status") != "satisfied" or result.get("stable") is not True:
             self._clear_active_target()

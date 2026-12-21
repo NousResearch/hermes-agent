@@ -378,19 +378,21 @@ impl TrajectoryWriter {
         let messages = turn
             .messages
             .iter()
-            .map(|message| {
-                let value = serde_json::to_value(message)?;
-                Ok(redact_value(&value, secrets))
-            })
-            .collect::<HermesResult<Vec<Value>>>()?;
-        let record = json!({
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<Value>, _>>()?;
+        let mut record = json!({
             "session_id": turn.session_id.as_str(),
             "turn": turn.turn,
             "compressed": turn.compressed,
             "usage": turn.usage,
-            "final_response": Redactor::redact_text(&turn.final_response, Some(secrets)),
+            "final_response": turn.final_response,
             "messages": messages,
         });
+        // The complete record is redacted after assembly so every persisted
+        // string — including the session identifier, final response, message
+        // contents, and values under sensitive keys such as nested tool-call
+        // arguments — is scrubbed in one pass.
+        crate::engine::redact_json_value(&mut record, Some(secrets));
         let encoded = serialize_bounded(&record, max_bytes)?;
         ensure_private_dir(&self.root)?;
         let path = self.path_for(&turn.session_id);
@@ -398,31 +400,6 @@ impl TrajectoryWriter {
         let temporary = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
         write_atomic_private(&temporary, &path, &encoded)?;
         Ok(path)
-    }
-}
-
-/// Redact every string inside a JSON value while preserving structure.
-///
-/// Recursing before serialization ensures secret values containing quotes,
-/// backslashes, or newlines cannot corrupt the surrounding JSON document.
-fn redact_value(value: &Value, secrets: &SecretScope) -> Value {
-    match value {
-        Value::String(text) => Value::String(Redactor::redact_text(text, Some(secrets))),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| redact_value(item, secrets))
-                .collect(),
-        ),
-        Value::Object(map) => {
-            let mut redacted = serde_json::Map::with_capacity(map.len());
-            for (key, value) in map {
-                let key = Redactor::redact_text(key, Some(secrets));
-                redacted.insert(key, redact_value(value, secrets));
-            }
-            Value::Object(redacted)
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
     }
 }
 
@@ -521,11 +498,49 @@ fn reject_unsafe_target(path: &Path) -> HermesResult<()> {
 
 /// Write `bytes` to a newly created `0600` temporary file and rename it to `path`,
 /// removing the temporary file if any step fails before rename succeeds.
+///
+/// After the rename, the parent directory is fsynced so the renamed file is
+/// durable across a crash; the file contents were already fsynced before the
+/// rename.
 fn write_atomic_private(temporary: &Path, path: &Path, bytes: &[u8]) -> HermesResult<()> {
     let mut guard = write_private_file(temporary, bytes)?;
     std::fs::rename(temporary, path)
         .map_err(|error| sanitize_io_error("rename trajectory file", error.kind()))?;
     guard.disarm();
+    sync_parent_directory(path)?;
+    Ok(())
+}
+
+/// POSIX `EBADF`, reported by some filesystems that reject directory fsyncs.
+#[cfg(unix)]
+const EBADF: i32 = 9;
+
+/// Fsync the parent directory of a just-renamed trajectory file.
+///
+/// Without this, a crash can lose the rename even though the file bytes were
+/// synced. Filesystems that reject directory fsyncs (`EINVAL`) or report
+/// stale descriptors (`EBADF`) are tolerated because the rename itself has
+/// already succeeded.
+fn sync_parent_directory(path: &Path) -> HermesResult<()> {
+    #[cfg(unix)]
+    {
+        let Some(parent) = path.parent() else {
+            return Ok(());
+        };
+        let directory = std::fs::File::open(parent)
+            .map_err(|error| sanitize_io_error("open trajectory directory", error.kind()))?;
+        if let Err(error) = directory.sync_all() {
+            let benign = matches!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+            ) || error.raw_os_error() == Some(EBADF);
+            if !benign {
+                return Err(sanitize_io_error("sync trajectory directory", error.kind()));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
@@ -899,6 +914,77 @@ mod tests {
             let written = writer.write(&sample_turn("ok", "hello"), &secrets).unwrap();
             let mode = std::fs::metadata(&written).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn write_bounded_redacts_sensitive_keys_and_session_id_across_record() {
+        let fixture = ["scoped-", "trajectory-", "31337"].concat();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("TRAJECTORY_SCOPED_SECRET", &fixture).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let writer = TrajectoryWriter::new(dir.path().join("trajectories"));
+
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "terminal".to_owned(),
+            arguments: json!({
+                "command": "echo keep-me",
+                "password": "hunter2-plain-value",
+                "api_key": "ak-plain-value",
+                "metadata": {"token": "tok-plain-value", "note": "kept"},
+            }),
+        };
+        let turn = TrajectoryTurn::new(
+            SessionId(fixture.clone()),
+            1,
+            false,
+            TokenUsage::default(),
+            format!("final response mentioning {fixture}"),
+            vec![
+                Message::user(format!("user text with {fixture}")),
+                Message::assistant("running tool", None, vec![call]),
+            ],
+        );
+
+        let path = writer.write(&turn, &secrets).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !raw.contains(&fixture),
+            "record must not contain scoped secret"
+        );
+        assert!(!raw.contains("hunter2-plain-value"));
+        assert!(!raw.contains("ak-plain-value"));
+        assert!(!raw.contains("tok-plain-value"));
+
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["session_id"], "[REDACTED]");
+        assert_eq!(
+            parsed["final_response"],
+            "final response mentioning [REDACTED]"
+        );
+        let messages = parsed["messages"].as_array().unwrap();
+        assert_eq!(messages[0]["content"], "user text with [REDACTED]");
+        let arguments = &messages[1]["tool_calls"][0]["arguments"];
+        assert_eq!(arguments["command"], "echo keep-me");
+        assert_eq!(arguments["password"], "[REDACTED]");
+        assert_eq!(arguments["api_key"], "[REDACTED]");
+        assert_eq!(arguments["metadata"]["token"], "[REDACTED]");
+        assert_eq!(arguments["metadata"]["note"], "kept");
+    }
+
+    #[test]
+    fn sync_parent_directory_accepts_real_dirs_and_reports_missing_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("nested");
+        std::fs::create_dir(&existing).unwrap();
+        assert!(sync_parent_directory(&existing.join("trajectory-x.json")).is_ok());
+
+        #[cfg(unix)]
+        {
+            let missing = dir.path().join("missing");
+            let error = sync_parent_directory(&missing.join("trajectory-x.json")).unwrap_err();
+            assert!(matches!(error, HermesError::Io(_)), "{error:?}");
         }
     }
 }

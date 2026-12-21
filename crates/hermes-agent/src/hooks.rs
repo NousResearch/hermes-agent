@@ -326,13 +326,54 @@ impl ShellHookInterceptor {
     }
 
     fn bounded_redacted(&self, input: &str) -> String {
-        let redacted = Redactor::redact_text(input, Some(self.secrets.as_ref()));
-        let sanitized: String = redacted
+        let first_pass = Redactor::redact_text(input, Some(self.secrets.as_ref()));
+        let sanitized: String = first_pass
             .chars()
-            .filter(|character| !character.is_ascii_control())
+            .filter(|character| !character.is_control() && !is_bidi_or_format(*character))
             .collect();
-        capture_bounded(sanitized.as_bytes(), MAX_DECISION_TEXT_BYTES).0
+        // Second redaction pass after stripping invisible format/control
+        // characters prevents split credentials (e.g. `secret\u{200B}-value`)
+        // from being reassembled and leaked verbatim.
+        let second_pass = Redactor::redact_text(&sanitized, Some(self.secrets.as_ref()));
+        capture_bounded(second_pass.as_bytes(), MAX_DECISION_TEXT_BYTES).0
     }
+}
+
+/// Whether a character is an invisible Unicode format (`Cf`) or bidi character.
+///
+/// Covers the complete Unicode 16.0 General Category `Cf` set plus invisible
+/// joiners/fillers so zero-width or tag characters cannot disguise hook output
+/// or split a credential across the first redaction pass.
+const fn is_bidi_or_format(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 #[async_trait::async_trait]
@@ -376,6 +417,14 @@ fn validate_command(config: &ShellHookConfig) -> HermesResult<()> {
             "shell hook program must not be empty".to_owned(),
         ));
     }
+    // Only absolute programs are accepted: a bare or relative name would be
+    // resolved through `PATH` or the process working directory, letting a
+    // hostile environment shadow the operator-configured binary.
+    if !Path::new(program).is_absolute() {
+        return Err(HermesError::Validation(
+            "shell hook program must be an absolute path".to_owned(),
+        ));
+    }
     if config
         .command
         .iter()
@@ -400,21 +449,34 @@ fn clean_environment() -> BTreeMap<String, String> {
 }
 
 fn validate_workspace_root(path: &Path) -> HermesResult<()> {
-    let meta = std::fs::symlink_metadata(path).map_err(|error| {
-        HermesError::Validation(format!(
-            "shell hook workspace root could not be inspected: {}",
-            error.kind()
-        ))
-    })?;
-    if meta.file_type().is_symlink() {
-        return Err(HermesError::Security(
-            "shell hook workspace root must not be a symlink".to_owned(),
+    if path.as_os_str().is_empty() {
+        return Err(HermesError::Validation(
+            "shell hook workspace root must not be empty".to_owned(),
         ));
     }
-    if !meta.is_dir() {
-        return Err(HermesError::Validation(
-            "shell hook workspace root must be a directory".to_owned(),
-        ));
+    // Every component prefix from the filesystem root down is inspected with
+    // `symlink_metadata` so neither the leaf nor any ancestor may traverse a
+    // symlink: once each prefix is verified symlink-free, kernel resolution of
+    // the full path cannot escape the operator-approved tree.
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        prefix.push(component.as_os_str());
+        let meta = std::fs::symlink_metadata(&prefix).map_err(|error| {
+            HermesError::Validation(format!(
+                "shell hook workspace root could not be inspected: {}",
+                error.kind()
+            ))
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(HermesError::Security(
+                "shell hook workspace root must not contain symlinked components".to_owned(),
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(HermesError::Validation(
+                "shell hook workspace root must be a directory".to_owned(),
+            ));
+        }
     }
     Ok(())
 }
@@ -597,6 +659,11 @@ mod tests {
             Vec::new(),
             vec!["   ".to_owned()],
             vec!["/bin/sh".to_owned(), "bad\0argument".to_owned()],
+            // Bare, `./`-relative, and `..`-relative programs resolve through
+            // `PATH` or the working directory and must be rejected.
+            vec!["sh".to_owned()],
+            vec!["./hook.sh".to_owned()],
+            vec!["../escape/hook".to_owned()],
         ] {
             let config = ShellHookConfig {
                 command,
@@ -610,6 +677,43 @@ mod tests {
             );
             assert!(matches!(result, Err(HermesError::Validation(_))));
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_root_rejects_symlinked_ancestor_components_and_empty_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let real = directory.path().join("real");
+        fs::create_dir_all(real.join("ws")).unwrap();
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        // The leaf is a real directory, but an ancestor component is a
+        // symlink that resolves outside the approved tree.
+        let ancestor_result = ShellHookInterceptor::new(
+            vec![config("true")],
+            link.join("ws"),
+            Arc::new(SecretScope::in_memory()),
+        );
+        assert!(matches!(
+            ancestor_result,
+            Err(HermesError::Security(message))
+                if message.contains("symlinked components")
+        ));
+
+        // A deep descendant of a symlinked ancestor is rejected the same way.
+        let deep_result = ShellHookInterceptor::new(
+            vec![config("true")],
+            link.join("ws").join("nested"),
+            Arc::new(SecretScope::in_memory()),
+        );
+        assert!(matches!(deep_result, Err(HermesError::Security(_))));
+
+        let empty_result = ShellHookInterceptor::new(
+            vec![config("true")],
+            Path::new(""),
+            Arc::new(SecretScope::in_memory()),
+        );
+        assert!(matches!(empty_result, Err(HermesError::Validation(_))));
     }
 
     #[tokio::test]
@@ -869,6 +973,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hook_output_strips_unicode_bidi_and_format_characters() {
+        let directory = tempfile::tempdir().unwrap();
+        // The literal `\uXXXX` escapes are decoded by the hook's JSON parser,
+        // so the reason carries real bidi/format characters (RLO, LRI, ZWSP,
+        // Arabic letter mark) into `bounded_redacted`.
+        let bidi_hook = interceptor(
+            &directory,
+            config(
+                r#"printf '%s' '{"decision":"block","reason":"b\u202Ea\u2066d\u200Bok\u061C"}'"#,
+            ),
+            Arc::new(SecretScope::in_memory()),
+        );
+        let decision = bidi_hook
+            .evaluate(
+                HookEvent::BeforeTool,
+                &call(json!({})),
+                &SessionId::generate(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            decision,
+            HookDecision::Block {
+                reason: "badok".to_owned(),
+            }
+        );
+    }
+
+    #[tokio::test]
     async fn normal_exit_and_outer_cancel_clean_up_grandchild_processes() {
         let directory = tempfile::tempdir().unwrap();
         let hook = interceptor(
@@ -924,5 +1057,61 @@ mod tests {
         task.abort();
         let _ = task.await;
         assert_pid_terminated(&pid_file).await;
+    }
+
+    #[test]
+    fn bounded_redacted_strips_all_cf_characters_and_redacts_reassembled_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut secrets = SecretScope::in_memory();
+        let secret = "fixture-split-hook-secret-42";
+        secrets.set("HOOK_TEST_SECRET", secret).unwrap();
+        let hook = interceptor(&directory, config("true"), Arc::new(secrets));
+
+        let ranges: &[std::ops::RangeInclusive<char>] = &[
+            '\u{00AD}'..='\u{00AD}',
+            '\u{034F}'..='\u{034F}',
+            '\u{0600}'..='\u{0605}',
+            '\u{061C}'..='\u{061C}',
+            '\u{06DD}'..='\u{06DD}',
+            '\u{070F}'..='\u{070F}',
+            '\u{0890}'..='\u{0891}',
+            '\u{08E2}'..='\u{08E2}',
+            '\u{115F}'..='\u{1160}',
+            '\u{17B4}'..='\u{17B5}',
+            '\u{180E}'..='\u{180E}',
+            '\u{200B}'..='\u{200F}',
+            '\u{202A}'..='\u{202E}',
+            '\u{2060}'..='\u{2064}',
+            '\u{2066}'..='\u{206F}',
+            '\u{3164}'..='\u{3164}',
+            '\u{FEFF}'..='\u{FEFF}',
+            '\u{FFA0}'..='\u{FFA0}',
+            '\u{FFF9}'..='\u{FFFB}',
+            '\u{110BD}'..='\u{110BD}',
+            '\u{110CD}'..='\u{110CD}',
+            '\u{13430}'..='\u{1343F}',
+            '\u{1BCA0}'..='\u{1BCA3}',
+            '\u{1D173}'..='\u{1D17A}',
+            '\u{E0001}'..='\u{E0001}',
+            '\u{E0020}'..='\u{E007F}',
+        ];
+        for range in ranges {
+            for splitter in range.clone() {
+                assert!(
+                    is_bidi_or_format(splitter),
+                    "expected format char U+{:04X}",
+                    splitter as u32
+                );
+                let split = format!("blocked: fixture-split{splitter}-hook-secret-42");
+                let rendered = hook.bounded_redacted(&split);
+                assert!(
+                    !rendered.contains(secret),
+                    "split secret leaked for U+{:04X}: {rendered}",
+                    splitter as u32
+                );
+                assert!(rendered.contains("[REDACTED]"), "{rendered}");
+                assert!(!rendered.contains(splitter), "{rendered}");
+            }
+        }
     }
 }

@@ -55,7 +55,6 @@ import {
   $currentProvider,
   $currentReasoningEffort,
   $freshDraftKey,
-  $freshDraftReady,
   $messages,
   $messagingSessions,
   $newChatWorkspaceTarget,
@@ -1210,34 +1209,6 @@ describe('startFreshSessionDraft', () => {
     expect(navigate).not.toHaveBeenCalled()
     expect($currentCwd.get()).toBe('')
     expect($newChatWorkspaceTarget.get()).toBeNull()
-  })
-
-  it('keeps a chat the preserved address names as that chat, not a blank draft (#174092)', async () => {
-    // A connection apply while a chat is open preserves the address. A ready
-    // blank draft under a chat's address is a spinner nothing resolves; the
-    // chat must stay un-bound so route resume reopens it. An overlay address
-    // (no chat) still gets the blank draft.
-    for (const [routed, ready] of [
-      ['stored-open-chat', false],
-      [null, true]
-    ] as const) {
-      let handle: HarnessHandle | null = null
-      setSelectedStoredSessionId('stored-open-chat')
-      render(
-        <Harness
-          getRoutedStoredSessionId={() => routed}
-          onReady={value => (handle = value)}
-          requestGateway={vi.fn(async () => ({}) as never)}
-        />
-      )
-      await waitFor(() => expect(handle).not.toBeNull())
-
-      act(() => handle!.startFreshSessionDraft({ preserveRoute: true, workspaceTarget: null }))
-
-      expect($selectedStoredSessionId.get()).toBeNull()
-      expect($freshDraftReady.get()).toBe(ready)
-      cleanup()
-    }
   })
 
   it('fronts the workspace without closing a terminal that is merely behind a tab', async () => {

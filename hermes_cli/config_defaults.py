@@ -1875,6 +1875,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Auto-run the decomposer on Triage tasks every tick. False = manual via `hermes kanban
         # decompose <id>` or the dashboard's Decompose button.
         "auto_decompose": True,
+        # Granularity policy for the decomposer. ``parallel`` preserves the
+        # historical prompt; ``owner_first`` opts into owner-based fan-out.
+        "decompose_policy": "parallel",
         # Max triage tasks decomposed per tick, bounding the aux-LLM burst from a bulk load. Excess
         # defers to the next tick.
         "auto_decompose_per_tick": 3,

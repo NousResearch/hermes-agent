@@ -93,6 +93,28 @@ the default_assignee.
 No preamble, no closing remarks, no code fences. Output only the JSON object.
 """
 
+_DECOMPOSE_POLICIES = frozenset({"parallel", "owner_first"})
+_OWNER_FIRST_POLICY_BLOCK = """Policy: owner_first (this policy supersedes generic decomposition rules above)
+
+Before choosing cards, infer the minimum set of accountable owners for the outcome.
+If one profile owns the outcome end to end, return fanout=false even when the work
+contains research, design, implementation, testing, or documentation internally.
+Use fanout=true when there are two or more materially distinct owners, or when the
+request explicitly requires separate durable items. Parallelize only after deciding
+that fan-out is necessary. Do not create separate cards for phases, artifacts, or
+checks that fit the acceptance criteria of the same owner.
+"""
+
+
+def build_decompose_system_prompt(policy: str) -> str:
+    """Return the closed system prompt selected by ``kanban.decompose_policy``."""
+    if not isinstance(policy, str) or policy not in _DECOMPOSE_POLICIES:
+        logger.warning("invalid kanban.decompose_policy %r; falling back to parallel", policy)
+        policy = "parallel"
+    if policy == "owner_first":
+        return f"{_SYSTEM_PROMPT}\n\n{_OWNER_FIRST_POLICY_BLOCK}"
+    return _SYSTEM_PROMPT
+
 
 _USER_TEMPLATE = """Task id: {task_id}
 Title: {title}
@@ -197,6 +219,7 @@ class _Routing:
     orchestrator: str
     default_assignee: str
     auto_promote: bool
+    decompose_policy: str
     roster: list[dict]
     valid_names: set[str]
 
@@ -208,11 +231,16 @@ def _load_routing(*, root_assignee: Optional[str] = None) -> _Routing:
     except Exception:  # decompose_task promises ok=False, never a raise, on config trouble
         cfg = {}
     kanban_cfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
+    policy = kanban_cfg.get("decompose_policy", "parallel") if isinstance(kanban_cfg, dict) else "parallel"
+    if not isinstance(policy, str) or policy not in _DECOMPOSE_POLICIES:
+        logger.warning("invalid kanban.decompose_policy %r; falling back to parallel", policy)
+        policy = "parallel"
     roster, valid_names = _build_roster()
     return _Routing(
         orchestrator=_resolve_profile_from_cfg(cfg, "orchestrator_profile", fallback=root_assignee),
         default_assignee=_resolve_profile_from_cfg(cfg, "default_assignee", fallback=root_assignee),
         auto_promote=bool(kanban_cfg.get("auto_promote_children", True)),
+        decompose_policy=policy,
         roster=roster,
         valid_names=valid_names,
     )
@@ -315,7 +343,8 @@ def decompose_task(
 
     routing = _load_routing(root_assignee=task.assignee)
     raw, reason = _call_aux(
-        "decompose", task_id, aux_task="kanban_decomposer", system=_SYSTEM_PROMPT,
+        "decompose", task_id, aux_task="kanban_decomposer",
+        system=build_decompose_system_prompt(routing.decompose_policy),
         user=_USER_TEMPLATE.format(
             **_task_prompt_fields(task),
             roster=_format_roster(routing.roster),

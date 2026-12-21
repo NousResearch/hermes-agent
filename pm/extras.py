@@ -102,28 +102,33 @@ def available(extra: str) -> bool:
 
 def _platform_gates() -> dict[str, str]:
     """The [tool.hermes.extras-platforms] table from pyproject.toml:
-    extra -> PEP 508 marker string. Cached per process."""
-    global _PLATFORM_GATES
-    if _PLATFORM_GATES is not None:
+    extra -> PEP 508 marker string. Cached for the tree it was read from: a
+    lookup made while ``repo_root`` names another tree (a builder staging one,
+    a test fixture) must not answer for this checkout for the rest of the
+    process. ``_PLATFORM_GATES_ROOT`` None = a value injected without a tree."""
+    global _PLATFORM_GATES, _PLATFORM_GATES_ROOT
+    from pm.paths import repo_root
+
+    root = repo_root()
+    if _PLATFORM_GATES is not None and _PLATFORM_GATES_ROOT in (None, root):
         return _PLATFORM_GATES
     import tomllib
 
-    from pm.paths import repo_root
-
     gates: dict[str, str] = {}
     try:
-        with (repo_root() / "pyproject.toml").open("rb") as f:
+        with (root / "pyproject.toml").open("rb") as f:
             data = tomllib.load(f)
         table = data.get("tool", {}).get("hermes", {}).get("extras-platforms", {})
         if isinstance(table, dict):
             gates = {str(k): str(v) for k, v in table.items()}
     except (OSError, ValueError):
         pass
-    _PLATFORM_GATES = gates
+    _PLATFORM_GATES, _PLATFORM_GATES_ROOT = gates, root
     return gates
 
 
 _PLATFORM_GATES: dict[str, str] | None = None
+_PLATFORM_GATES_ROOT: Path | None = None
 
 
 def extra_supported(extra: str, *, environment: dict[str, str] | None = None,

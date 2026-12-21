@@ -3,12 +3,17 @@
 The test environment never installs the project, so its content is a function of
 the identity ``ensure_project_environment`` hashes. Pooling generations by that
 identity must keep both halves: one build for N checkouts of one lockfile, and a
-separate tree for a checkout whose lockfile differs.
+separate tree for a checkout whose lockfile differs (or names the checkout's own
+files). Reclaim must never delete a generation that is selected, reused or running.
 """
 from __future__ import annotations
 
 import os
 import time
+
+import pytest
+
+from pm.package import InstallError
 
 
 def _fixture(tmp_path, monkeypatch):
@@ -19,6 +24,7 @@ def _fixture(tmp_path, monkeypatch):
     base.touch()
     monkeypatch.setattr(_uv, "_toolchain", lambda **kwargs: (None, base))
     builds: list = []
+    during_build: list = []
 
     def build_environment(*, source, out, **kwargs):
         python = operations._python(out)
@@ -26,6 +32,8 @@ def _fixture(tmp_path, monkeypatch):
         python.touch()
         (out / "pyvenv.cfg").write_text("home = fixture\n", encoding="utf-8")
         builds.append(source)
+        while during_build:
+            during_build.pop()()
         return python
 
     monkeypatch.setattr(operations, "build_environment", build_environment)
@@ -42,17 +50,17 @@ def _fixture(tmp_path, monkeypatch):
         (state / "inputs" / ".project-root").write_text(str(project), encoding="utf-8")
         return project, state / "test-environment"
 
-    def ensure(project, root):
+    def ensure(project, root, *, via=pool):
         return operations.ensure_project_environment("test-environment", project, groups=["test"],
-                                                     root=root, pool=pool, explicit=True)
-    return operations, pool, builds, checkout, ensure
+                                                     root=root, pool=via, explicit=True)
+    return operations, pool, builds, during_build, checkout, ensure
 
 
 def test_equal_lockfiles_share_one_build_and_different_lockfiles_never_do(tmp_path, monkeypatch):
-    operations, pool, builds, checkout, ensure = _fixture(tmp_path, monkeypatch)
-    a, a_root = checkout("a", "lock-1")
-    b, b_root = checkout("b", "lock-1")
-    c, c_root = checkout("c", "lock-2")
+    operations, pool, builds, during_build, checkout, ensure = _fixture(tmp_path, monkeypatch)
+    a, a_root = checkout("a", "# lock-1")
+    b, b_root = checkout("b", "# lock-1")
+    c, c_root = checkout("c", "# lock-2")
 
     first, second, other = ensure(a, a_root), ensure(b, b_root), ensure(c, c_root)
 
@@ -65,24 +73,70 @@ def test_equal_lockfiles_share_one_build_and_different_lockfiles_never_do(tmp_pa
         assert not any(root.glob("gen-*")), "a checkout keeps only its selection, never a tree"
     assert ensure(b, b_root) == first and len(builds) == 2, "a current selection rebuilds nothing"
 
+    # Equal lock bytes naming a checkout-relative member resolve different code per checkout.
+    local, local_root = checkout("local", '[[package]]\nname = "m"\nsource = { editable = "packages/m" }\n')
+    assert ensure(local, local_root).is_relative_to(local_root), "a lock with local members is never pooled"
 
-def test_reclaims_only_idle_generations_no_live_checkout_selects(tmp_path, monkeypatch):
-    operations, _pool, _builds, checkout, ensure = _fixture(tmp_path, monkeypatch)
-    a, a_root = checkout("a", "lock-1")
-    gone, gone_root = checkout("gone", "lock-2")
-    kept = ensure(a, a_root).parents[2]
+    # A lock edited while the build ran must not be published under the identity of the old bytes.
+    racing, racing_root = checkout("racing", "# lock-3")
+    during_build.append(lambda: (racing / "uv.lock").write_text("# lock-4", encoding="utf-8"))
+    with pytest.raises(InstallError, match="during the build"):
+        ensure(racing, racing_root)
+    assert operations.environment_python("test-environment", root=racing_root) is None
+    assert {path.name for path in pool.glob("gen-*") if path.is_dir()} == {first.parents[2].name, other.parents[2].name}
+
+    # Lookup and reuse apply one validity test: an unpublished tree is never used, and is rebuilt.
+    (first.parents[2] / ".complete").unlink()
+    assert operations.environment_python("test-environment", root=a_root) is None
+    assert ensure(a, a_root) == first and builds[-1] == a
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to rename a running interpreter's tree instead")
+def test_reclaims_only_idle_generations_no_live_checkout_selects_reuses_or_runs(tmp_path, monkeypatch):
+    operations, pool, _builds, _during, checkout, ensure = _fixture(tmp_path, monkeypatch)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path)
+    a, a_root = checkout("a", "# lock-1")
+    gone, gone_root = checkout("gone", "# lock-2")
+    running, running_root = checkout("running", "# lock-3")
+    reused, reused_root = checkout("reused", "# lock-4")
+    late, late_root = checkout("late", "# lock-4")
+    # Selected through a symlinked spelling of the same data root.
+    kept = ensure(alias / "a", alias / "installs" / "a" / "test-environment",
+                  via=alias / "installs" / "test-environments").parents[2]
     orphaned = ensure(gone, gone_root).parents[2]
-    os.rename(gone, tmp_path / "moved-away")  # inside the data root: provably deleted
-    fresh, fresh_root = checkout("fresh", "lock-3")
-    legacy = fresh_root / f"gen-{'0' * 32}"
-    legacy.mkdir(parents=True)
+    held = ensure(running, running_root).parents[2]
+    contended = ensure(reused, reused_root).parents[2]
+    for project in (gone, running, reused):  # inside the data root: provably deleted
+        os.rename(project, tmp_path / f"{project.name}-away")
+    lease = operations.hold_generation(held / "venv")
+    legacy = a_root / f"gen-{'0' * 32}"
+    (legacy / "venv").mkdir(parents=True)
     stale = time.time() - 2 * operations.POOL_IDLE_SECONDS
-    for path in (kept / ".last-used", orphaned / ".last-used", legacy):
+    for path in (kept / ".last-used", orphaned / ".last-used", held / ".last-used", contended / ".last-used", legacy):
         os.utime(path, (stale, stale))
 
-    ensure(fresh, fresh_root)
+    # Another checkout reuses ``contended`` after the collector judged it idle, just before it locks it.
+    from pm import filesystem
+    lock_fd, pending = filesystem.lock_fd, [True]
 
-    assert kept.is_dir(), "a generation a live checkout selects survives however idle"
+    def reuse_first(fd, *, wait, **kwargs):
+        if not wait and pending and os.fstat(fd).st_ino == (pool / f"{contended.name}.lock").stat().st_ino:
+            pending.clear()
+            ensure(late, late_root)
+        return lock_fd(fd, wait=wait, **kwargs)
+
+    monkeypatch.setattr(filesystem, "lock_fd", reuse_first)
+    ensure(a, a_root)  # an unchanged sync collects too
+
+    assert not pending, "the collector must have contended for the reused generation"
+    assert kept.is_dir(), "a generation a live checkout selects survives however idle, whatever its path spelling"
+    assert contended.is_dir(), "a generation reused while the collector waited for its lock survives"
+    assert held.is_dir(), "a generation a running test process leases survives"
     assert not orphaned.exists(), "an idle generation only a deleted checkout selected is reclaimed"
     assert not legacy.exists(), "a checkout's own pre-pool generation is reclaimed once idle"
-    assert operations.environment_python("test-environment", root=a_root) is not None
+    for root in (a_root, late_root):
+        assert operations.environment_python("test-environment", root=root) is not None
+    lease.close()
+    ensure(a, a_root)
+    assert not held.exists(), "once the run ends, the unselected idle generation is reclaimed"

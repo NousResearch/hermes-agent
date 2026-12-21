@@ -31,6 +31,10 @@ _SNAPSHOT_EXCLUDED_ENV_REGEX = (
     "HERMES_CRON_SESSION|HERMES_DELEGATED_CHILD_CONTEXT|"
     "HERMES_RPC_|HERMES_KERNEL_DIR)")
 _SHELL_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# ``terminal.snapshot_env_exclude`` entries: a variable name, or a name prefix ending in ``*``.
+_SNAPSHOT_EXCLUDE_ENTRY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\*?)$")
+# ``terminal.resource_bash_env``: source the command's own BASH_ENV file again after the snapshot.
+_BASH_ENV_RESOURCE = '[ -n "${BASH_ENV:-}" ] && [ -r "$BASH_ENV" ] && . "$BASH_ENV" >/dev/null 2>&1 || true'
 
 # mktemp template suffix + the shell variable holding the allocated temp path.
 _SNAP_TMP_SUFFIX = ".tmp.XXXXXXXXXX"
@@ -195,14 +199,51 @@ def _secret_restore_lines(restore_fd: str) -> str:
         "builtin unset __hermes_d __hermes_sgen")
 
 
+def _snapshot_exclude_tokens(entries: Iterable[str]) -> tuple[str, ...]:
+    """``unset`` operands for ``terminal.snapshot_env_exclude``: ``NAME`` stays ``NAME``, ``PREFIX*``
+    becomes bash's ``${!PREFIX*}`` name-prefix expansion. Anything else is dropped, so a malformed
+    config entry can never become shell syntax."""
+    tokens: set[str] = set()
+    for entry in entries:
+        match = _SNAPSHOT_EXCLUDE_ENTRY_RE.fullmatch(entry.strip()) if isinstance(entry, str) else None
+        if match:
+            tokens.add(f"${{!{match.group(1)}*}}" if match.group(2) else match.group(1))
+    return tuple(sorted(tokens))
+
+
+def _is_exclude_token(token: object) -> bool:
+    """True for a ``_snapshot_exclude_tokens`` output: a bare name or ``${!PREFIX*}``."""
+    if not isinstance(token, str):
+        return False
+    if token.startswith("${!") and token.endswith("*}"):
+        token = token[3:-2]
+    return bool(_SHELL_ENV_NAME_RE.fullmatch(token))
+
+
+def _read_snapshot_env_config() -> tuple[tuple[str, ...], bool]:
+    """(``terminal.snapshot_env_exclude`` unset operands, ``terminal.resource_bash_env``) from
+    config.yaml; empty / off on any failure so terminal execution never breaks."""
+    try:
+        from hermes_cli.config import load_config
+        terminal_cfg = (load_config() or {}).get("terminal") or {}
+        entries = terminal_cfg.get("snapshot_env_exclude") or []
+        if not isinstance(entries, list):
+            entries = []
+        return _snapshot_exclude_tokens(entries), terminal_cfg.get("resource_bash_env") is True
+    except Exception:
+        return (), False
+
+
 def _export_dump_excluding_session_vars(
         tmp_path: str, excluded_names: Iterable[str] = (), *, secret_fd: str = "",
-        secret_names: Iterable[str] = (), secret_gen: str = "") -> str:
+        secret_names: Iterable[str] = (), secret_gen: str = "",
+        exclude_tokens: Iterable[str] = ()) -> str:
     """Shell snippet dumping ``export -p`` to *tmp_path* minus the per-session bridged vars (see
     ``_SNAPSHOT_EXCLUDED_ENV_REGEX``) and *excluded_names*. The vars are ``unset`` in a subshell
     BEFORE ``export -p``: a line-based ``grep -vE`` is unsafe because bash 3.2 prints a value
     containing a newline as a multi-line ``declare -x`` block, so smuggled continuation lines would
-    survive into the snapshot and execute on the next ``source``. ``|| true`` keeps the success
+    survive into the snapshot and execute on the next ``source``. *exclude_tokens* come from
+    ``_snapshot_exclude_tokens`` (``terminal.snapshot_env_exclude``). ``|| true`` keeps the success
     contract. The dump is a brace group with the redirection on the group: *tmp_path* is usually a
     shell-variable expansion, and a redirect on a pipeline segment would expand it inside that
     segment's subshell, inconsistently with the parent that expands the follow-up ``mv``.
@@ -217,6 +258,8 @@ def _export_dump_excluding_session_vars(
     # become shell syntax (valid names stay unquoted by shlex.quote()).
     safe_names = {name for name in excluded_names if isinstance(name, str) and name}
     extra_unset = "".join(f" {shlex.quote(name)}" for name in sorted(safe_names))
+    # Re-checked here so no caller can pass shell syntax through this parameter.
+    extra_unset += "".join(f" {token}" for token in exclude_tokens if _is_exclude_token(token))
     handoff = _secret_handoff_snippet(secret_fd, secret_names, secret_gen) if secret_fd else ""
     return (
         "{ ( unset ${!HERMES_SESSION_*} ${!HERMES_CRON_AUTO_DELIVER_*} "
@@ -245,7 +288,7 @@ def _export_dump_excluding_session_vars(
 def _snapshot_bootstrap_script(
     *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str, excluded_names: Iterable[str], cwd_marker: str,
     secret_fd: str = "", secret_names: Iterable[str] = (), secret_gen: str = "", secret_src: str = "",
-    secret_restore: str = "",
+    secret_restore: str = "", exclude_tokens: Iterable[str] = (),
 ) -> str:
     """Login-shell bootstrap that captures env/functions/aliases into the snapshot. Atomic publish:
     assemble in a ``mktemp`` file, then ``mv`` over the final path so a concurrent ``source`` never
@@ -258,7 +301,7 @@ def _snapshot_bootstrap_script(
     return (
         "umask 077\n"
         f"__hermes_snap_tmp=$(mktemp {snap_tmp_template}) || exit 1\n"
-        f"{_export_dump_excluding_session_vars(_SNAP_TMP, excluded_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen)}\n"
+        f"{_export_dump_excluding_session_vars(_SNAP_TMP, excluded_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen, exclude_tokens=exclude_tokens)}\n"
         "__hermes_fns=$(declare -F | awk '{print $3}' | grep -vE '^_[^_]') || true\n"
         f"[ -n \"$__hermes_fns\" ] && declare -f $__hermes_fns >> {_SNAP_TMP} 2>/dev/null || true\n"
         f"alias -p >> {_SNAP_TMP}\n"
@@ -292,7 +335,8 @@ def _wrap_command_script(
     passthrough_names: Iterable[str], snapshot_ready: bool, cwd_marker: str,
     pipe_marker: str = "", persist_env: bool = True, seed_snaps: Iterable[str] = (),
     cwd_fallback_marker: str = "", secret_fd: str = "", secret_names: Iterable[str] = (),
-    secret_gen: str = "", secret_src: str = "", secret_restore: str = "") -> str:
+    secret_gen: str = "", secret_src: str = "", secret_restore: str = "",
+    exclude_tokens: Iterable[str] = (), resource_bash_env: bool = False) -> str:
     """Per-command bash script: source snapshot, cd, run, re-dump env, emit CWD marker.
     ``persist_env=False`` skips the re-dump, so every command starts from the login-time
     snapshot and exports from one command never reach the next (the CWD marker still runs).
@@ -309,6 +353,10 @@ def _wrap_command_script(
     closed for the user's command, so nothing it starts (``server &``) holds the channel open.
     With *secret_src* the backend already opened the snapshot to source (its own, else the first
     ancestor's) and the script reads that open file, never a newer one published meanwhile.
+    *exclude_tokens* (``terminal.snapshot_env_exclude``) never enter the re-dump. With
+    *resource_bash_env* (``terminal.resource_bash_env``) the file named by ``$BASH_ENV`` is sourced
+    again after the snapshot: bash reads it at startup, BEFORE the snapshot, so without this a value
+    the shared snapshot holds wins over the one this command's launcher set.
     """
     escaped = command.replace("'", "'\\''")
     capture = bool(pipe_marker) and _can_capture_pipestatus(command)
@@ -324,6 +372,8 @@ def _wrap_command_script(
     elif snapshot_ready:
         parts.append(f"source {quoted_snap} >/dev/null 2>&1 || true")
     parts += restore
+    if resource_bash_env:
+        parts.append(_BASH_ENV_RESOURCE)
     run = _eval_capturing_pipestatus(escaped) if capture else f"eval '{escaped}'"
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',
@@ -336,7 +386,8 @@ def _wrap_command_script(
         "umask 077"]
     if snapshot_ready and persist_env:
         dump = _export_dump_excluding_session_vars(
-            _SNAP_TMP, passthrough_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen)
+            _SNAP_TMP, passthrough_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen,
+            exclude_tokens=exclude_tokens)
         parts.append(
             f"__hermes_snap_tmp=$(mktemp {snap_tmp_template}) && "
             f"{{ {dump} "

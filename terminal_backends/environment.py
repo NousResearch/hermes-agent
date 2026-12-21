@@ -34,7 +34,7 @@ from terminal_backends.environment_output import (
 )
 from terminal_backends.environment_session_env import (
     _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _cwd_fallback_marker, _cwd_marker, _pipe_marker, _snapshot_bootstrap_script, _split_cwd_marker,
-    _wrap_command_script,
+    _read_snapshot_env_config, _wrap_command_script,
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
@@ -409,8 +409,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         On success ``_snapshot_ready`` is set so commands source the snapshot instead of running
         under ``bash -l``. On failure, fall back to ``bash -l`` per command — unless a non-login
         probe shows login bash itself is dead, in which case prefer ``bash -c``."""
+        exclude_tokens, _ = _read_snapshot_env_config()
         bootstrap = _snapshot_bootstrap_script(
-            excluded_names=self._snapshot_excluded_passthrough_names(), **self._secret_dump_args(),
+            excluded_names=self._snapshot_excluded_passthrough_names(), exclude_tokens=exclude_tokens,
+            **self._secret_dump_args(),
             **self._snapshot_script_kwargs(self.cwd))
         try:
             proc = self._run_bash(bootstrap, login=True, timeout=self._snapshot_timeout)
@@ -475,6 +477,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         ``cwd_fallback`` lets the ``cd`` walk up from a missing *cwd* (see ``execute``)."""
         own, *seed_paths = self._shell_state_paths()
         seeds = [self._quote_shell_path(p) for p in seed_paths]
+        exclude_tokens, resource_bash_env = _read_snapshot_env_config()
         return _wrap_command_script(
             command,
             passthrough_names=self._snapshot_excluded_passthrough_names(),
@@ -483,6 +486,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             pipe_marker=self._pipe_marker,
             seed_snaps=seeds,
             cwd_fallback_marker=self._cwd_fallback_marker if cwd_fallback else "",
+            exclude_tokens=exclude_tokens,
+            resource_bash_env=resource_bash_env,
             **self._secret_dump_args(),
             **self._snapshot_script_kwargs(cwd, own))
 

@@ -246,7 +246,7 @@ export async function readDesktopDir(path: string, scope?: DesktopFsSessionScope
 export async function readDesktopFileText(
   path: string,
   scope?: DesktopFsSessionScope,
-  options?: boolean | { automatic?: boolean; full?: boolean }
+  options?: boolean | { automatic?: boolean; full?: boolean; workspaceRoot?: string }
 ): Promise<HermesReadFileTextResult> {
   const route = fsRoute(scope)
   const fullHtml = options === true

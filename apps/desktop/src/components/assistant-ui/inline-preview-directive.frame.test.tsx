@@ -103,8 +103,8 @@ describe('inline preview file source', () => {
     }
 
     expect(readFileText.mock.calls).toEqual([
-      ['/work/card.html', { automatic: true }],
-      ['/work/sub/card.html', { automatic: true }]
+      ['/work/card.html', { automatic: true, workspaceRoot: '/work' }],
+      ['/work/sub/card.html', { automatic: true, workspaceRoot: '/work' }]
     ])
   })
 
@@ -113,6 +113,15 @@ describe('inline preview file source', () => {
     const container = await settle('card.html')
 
     expect(readFileText).not.toHaveBeenCalled()
+    expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
+  })
+
+  it('requests a workspace check and offers the card when the native reader declines', async () => {
+    readFileText.mockRejectedValueOnce(new Error('Outside workspace'))
+    const container = await settle('linked.html')
+
+    expect(readFileText).toHaveBeenCalledWith('/work/linked.html', { automatic: true, workspaceRoot: '/work' })
+    expect(container.querySelector('iframe')).toBeNull()
     expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
   })
 

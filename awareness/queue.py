@@ -414,18 +414,20 @@ class EventRevision:
 
 
 def _series_moved_out(known: Mapping[str, EventStart], occurrences: Mapping[str, Occurrence],
-                      revision: EventRevision, now_iso: str) -> tuple[Optional[str], list[str]]:
+                      revision: EventRevision, now_iso: str, exceptions: frozenset[str] = frozenset()
+                      ) -> tuple[Optional[str], list[str]]:
     """For a series revision whose first start is past the window, judged against the starts saved
     before this run (so its old occurrences' cancellations listed earlier in the run change nothing):
     the earliest start of its regular occurrences that were upcoming inside that window, and their ids
     (no longer there: forgotten). A regular occurrence is one of this series (its own
     ``recurringEventId``) still at its original slot; an exception (moved on its own, e.g. pulled into
-    the window from past it) is no evidence and is kept. (None, []) when there is none."""
+    the window from past it) is no evidence and is kept, as is one this run makes an exception
+    (``exceptions``, :func:`_fresh_exceptions`). (None, []) when there is none."""
     now, horizon = datetime.fromisoformat(now_iso), datetime.fromisoformat(revision.moved_out_of)
     regular: list[tuple[datetime, str]] = []
     for event_id, (series, original) in occurrences.items():
         saved = known.get(event_id)
-        if series != revision.event_id or saved is None or saved[2]:
+        if series != revision.event_id or saved is None or saved[2] or event_id in exceptions:
             continue
         when = _as_time(saved[0], now.tzinfo)
         slot = _as_time(original, now.tzinfo) if original else when
@@ -434,6 +436,25 @@ def _series_moved_out(known: Mapping[str, EventStart], occurrences: Mapping[str,
     if not regular:
         return None, []
     return known[min(regular)[1]][0], [event_id for _when, event_id in regular]
+
+
+def _fresh_exceptions(known: Mapping[str, EventStart], revisions: Sequence[EventRevision]) -> frozenset[str]:
+    """The occurrences this run leaves as exceptions (start off their ``originalStartTime``), whatever
+    the order their revisions and their series' come in: each occurrence's latest revision in the run
+    that is not older than the one it holds (saved, or earlier in the run), as the judging's stale
+    guard has it. A seed-only look and a cancellation never make one."""
+    latest: dict[str, tuple[str, bool]] = {}
+    for revision in revisions:
+        if revision.seed_only or not revision.series:
+            continue
+        held = latest[revision.event_id][0] if revision.event_id in latest else \
+            (known[revision.event_id][1] if revision.event_id in known else "")
+        if held and revision.updated != held and not revision_newer(revision.updated, held):
+            continue  # older than what it holds: never its state
+        start, original = _as_time(revision.start, UTC), _as_time(revision.original_start, UTC)
+        latest[revision.event_id] = (revision.updated, not revision.cancelled and start is not None
+                                     and original is not None and start != original)
+    return frozenset(event_id for event_id, (_updated, exception) in latest.items() if exception)
 
 
 def _prior_start(before: Optional[EventStart], revision: EventRevision) -> str:
@@ -466,6 +487,7 @@ def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurr
     same run are that one move, not rows of their own. A seed-only revision only fills in an event
     never seen."""
     before_run, occurrences_before_run = dict(known), dict(occurrences)
+    fresh = _fresh_exceptions(before_run, revisions)
     judged = _Judged({}, set(), set())
     gone: set[str] = set()  # a moved series' regular occurrences
     for revision in revisions:
@@ -481,7 +503,7 @@ def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurr
             continue
         if revision.item_id and revision.recurring and revision.moved_out_of and not revision.cancelled \
                 and revision.item_id not in judged.moves:
-            first, regular = _series_moved_out(before_run, occurrences_before_run, revision, now_iso)
+            first, regular = _series_moved_out(before_run, occurrences_before_run, revision, now_iso, fresh)
             if first:
                 judged.moves[revision.item_id] = first
                 judged.moved_series.add(revision.event_id)

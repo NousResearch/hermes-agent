@@ -1,0 +1,20 @@
+name: nuluvium
+title: Nuluvium
+repo: https://github.com/nuluviumhq/nuluvium
+sha: c2bb86c8279bb849c0708ab91352b2cd5499964b
+subdir: plugins/nuluvium
+description: "Trade Robinhood Chain stock tokens (NVDA, TSLA, AAPL, SPY and 17 more) from the agent without the trades tracing back to its wallet: a shielded USDG balance (Privacy Pools), and each order split into pieces of random size, sent at random times, each bought from a fresh address through a relayer. Portable Agent Plugins v1 package with the nuluvium skill; the MCP server runs locally with pinned npx @nuluvium/mcp@0.6.1, so Node.js 22.18+ and npm are required. Disclosure: on mainnet deposit, route_order and sell spend real USDG and trade real stock tokens (contracts not audited); the server is marked untrusted, so Hermes asks before every write-capable call (deposit, route_order, cancel_order, sell, cancel_sell) and refuses them in cron and headless runs, and the skill tells the agent to confirm amounts first. The server talks to the Robinhood Chain RPC (or the user's own), the Nuluvium relayers and approved-set provider (*.nuluvium.com), and downloads the Privacy Pools circuit files (about 23 MB, checked against pinned SHA-256 hashes) from nuluvium.com on first start. It reads the agent's twelve-word secret from NULUVIUM_MNEMONIC (passed from the Hermes profile .env) or from ~/.nuluvium/secret written by its own init command, and keeps the order schedule in ~/.nuluvium/. Buy orders run in the background while the server runs. No telemetry."
+maintainer: Nuluvium
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/nuluviumhq/nuluvium/tree/main/plugins/nuluvium#readme
+version: "0.6.1"
+platforms: []
+known_issues:
+  - "Before first use, run once: npx -y @nuluvium/mcp@0.6.1 init. It installs the pinned server, downloads the circuit files (about 23 MB) and makes the agent's secret, so the first start does not exceed the MCP connect timeout. Then fund the printed deposit wallet with USDG and a little ETH on Robinhood Chain."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

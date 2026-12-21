@@ -7,6 +7,7 @@ Real ``GatewayRunner`` and real SQLite session store; only the agent run is stub
 """
 import asyncio
 import json
+import threading
 from datetime import timedelta
 
 import pytest
@@ -94,3 +95,59 @@ async def test_turn_start_writes_the_route_row_once_with_the_touch(monkeypatch, 
     else:
         # Every route write before the agent carries the turn's crash marker: none is a touch-only commit.
         assert at_agent["writes"] and all(w.get("active_turn_token") for w in at_agent["writes"])
+
+
+def test_a_lookup_joining_another_keeps_the_plain_touch_in_memory_too(tmp_path, monkeypatch):
+    """``persist_touch=False`` holds for a caller that joins another caller's in-flight lookup of the
+    same route: neither commits a touch-only row; the joiner's touch still lands in memory."""
+    from gateway.config import GatewayConfig as _Config
+    from gateway.session import SessionStore
+
+    store = SessionStore(sessions_dir=tmp_path / "sessions", config=_Config())
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="c2", chat_type="dm", user_id="u2")
+    key = store.get_or_create_session(source).session_key
+    with store._lock:
+        store._entries[key].updated_at -= timedelta(hours=2)
+        stale = store._entries[key].updated_at
+    store._save_entry(key)
+
+    writes = []
+    real_upsert = SQLiteRoutingRepository.upsert_routing_entry
+
+    def upsert(self, session_key, entry_json, *, routing_scope=""):
+        if session_key == key:
+            writes.append(entry_json)
+        return real_upsert(self, session_key, entry_json, routing_scope=routing_scope)
+
+    monkeypatch.setattr(SQLiteRoutingRepository, "upsert_routing_entry", upsert)
+    owner_in, release = threading.Event(), threading.Event()
+    real_impl = SessionStore._get_or_create_session_impl
+
+    def held_impl(self, *args, **kwargs):
+        owner_in.set()
+        assert release.wait(10)
+        return real_impl(self, *args, **kwargs)
+
+    monkeypatch.setattr(SessionStore, "_get_or_create_session_impl", held_impl)
+    owner = threading.Thread(target=store.get_or_create_session, args=(source,), kwargs={"persist_touch": False})
+    owner.start()
+    assert owner_in.wait(10)
+    flight = store._inflight_sessions[key]
+    joined = threading.Event()
+
+    class _Done(threading.Event):
+        def wait(self, timeout=None):
+            joined.set()
+            return super().wait(timeout)
+
+    done = _Done()
+    flight.event = done
+    joiner = threading.Thread(target=store.get_or_create_session, args=(source,), kwargs={"persist_touch": False})
+    joiner.start()
+    assert joined.wait(10)  # the joiner is parked on the owner's flight
+    release.set()
+    owner.join(10)
+    joiner.join(10)
+    assert writes == []
+    with store._lock:
+        assert store._entries[key].updated_at > stale

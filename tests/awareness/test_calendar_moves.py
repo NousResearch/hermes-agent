@@ -6,6 +6,7 @@ the event was. An older revision never overwrites a newer one; an event never se
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 from datetime import UTC, datetime, timedelta
@@ -788,3 +789,62 @@ def test_an_occurrence_made_an_exception_in_the_same_run_as_its_series_move_keep
     assert _moved() == {f"weekly:{series_updated}": cal.at(169), f"weekly_1:{updated}": cal.at(1)}
     assert _stored()["weekly_1"][:2] == [cal.at(30), updated] != saved[:2]
     assert "weekly_169" not in _stored()
+
+
+@pytest.mark.parametrize("edit", ["edited", "cancelled"])
+def test_an_occurrence_read_before_its_series_moved_but_committed_after_never_returns(cal, portal, monkeypatch, edit):
+    """A pull reads an occurrence's edit (or cancellation) at its slot; meanwhile a push commits the whole
+    series moved past the window, which forgets that occurrence. The pull's older revision, committed
+    afterward, is superseded by the saved series (its slot is before the series' first start, its
+    revision no newer): not queued, and the meeting is not saved back at its old slot."""
+    cal.set_series("weekly", 1)
+    _tick()
+    status = "cancelled" if edit == "cancelled" else "confirmed"
+    old = cal.events["weekly_1"] = dict(cal.events["weekly_1"], updated=cal.stamp(), summary="Agenda", status=status)
+    real = pull.commit_tick
+
+    def push_first(*args, **kwargs):
+        moved = cal.set_series("weekly", FAR)
+        assert _push(portal, {"event_id": "weekly", "updated_at": moved["updated"]}) == 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pull, "commit_tick", push_first)
+    _tick()
+    assert _rows("weekly_1") == {} and f"weekly_1:{old['updated']}" not in _moved()
+    assert "weekly_1" not in _stored() and "weekly_169" not in _stored()
+    assert list(_moved().values()) == [cal.at(1)]  # the series' one move
+
+
+def test_a_moved_series_supersedes_only_its_older_regular_occurrences(cal):
+    """After a series moved past the window (committed on its own), a later commit judges each of its old
+    occurrences by the saved series: an older regular one (listed, or only seeded by the rolling slice)
+    and the move's own cancellation are the move, never queued nor saved; a genuine exception (off its
+    slot) and a real edit made after the move are still queued and kept."""
+    from awareness.queue import Change, EventRevision, commit_tick
+
+    cal.set_series("weekly", 1)
+    _tick()
+    before, horizon = cal.stamp(), (hermes_now() + timedelta(days=14)).isoformat()
+    series_updated = cal.stamp()
+    series = EventRevision("weekly", cal.at(FAR), series_updated, item_id=f"weekly:{series_updated}",
+                           moved_out_of=horizon, recurring=True)
+    assert commit_tick(KEY, [Change(app="googlecalendar", item_id=series.item_id, kind="event", summary={})],
+                       None, event_revisions=[series]) == 1
+    after = cal.stamp()
+
+    def occurrence(slot: float, start: float, updated: str, **extra) -> EventRevision:
+        return EventRevision(f"weekly_{int(slot)}", cal.at(start), updated, item_id=f"weekly_{int(slot)}:{updated}",
+                             series="weekly", original_start=cal.at(slot), **extra)
+
+    stale = occurrence(1, 1, before)
+    tombstone = occurrence(169, 169, series_updated, cancelled=True)
+    seeded = dataclasses.replace(occurrence(337, 337, before), item_id=None, seed_only=True)
+    exception = occurrence(85, 30, before)
+    later = occurrence(253, 253, after, cancelled=True)
+    revisions = [stale, tombstone, seeded, exception, later]
+    changes = [Change(app="googlecalendar", item_id=r.item_id, kind="event", summary={}) for r in revisions if r.item_id]
+    dropped: set[str] = set()
+    assert commit_tick(KEY, changes, None, event_revisions=revisions, dropped=dropped) == 2
+    assert dropped == {stale.item_id, tombstone.item_id}
+    assert {"weekly_1", "weekly_169", "weekly_337"}.isdisjoint(_stored())
+    assert _stored()["weekly_85"][0] == cal.at(30) and _stored()["weekly_253"][2] is True

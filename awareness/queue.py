@@ -484,20 +484,20 @@ def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurr
     neither stale nor a move, and never takes back the move an earlier copy of it in the same run
     already found. A series moved past the window moves from its earliest saved regular occurrence,
     judged against the starts as saved before this run; that series' old occurrences cancelled in the
-    same run are that one move, not rows of their own. A seed-only revision only fills in an event
-    never seen."""
+    same run are that one move, not rows of their own; in a later run, the saved series supersedes
+    them (:func:`_superseded`). A seed-only revision only fills in an event never seen."""
     before_run, occurrences_before_run = dict(known), dict(occurrences)
     fresh = _fresh_exceptions(before_run, revisions)
     judged = _Judged({}, set(), set())
     gone: set[str] = set()  # a moved series' regular occurrences
     for revision in revisions:
         if revision.seed_only:
-            if revision.event_id not in known and revision.start:
+            if revision.event_id not in known and revision.start and not _superseded(known, occurrences, revision):
                 _note(known, occurrences, revision)
             continue
         before = known.get(revision.event_id)
-        if before is not None and before[1] and revision.updated != before[1] \
-                and not revision_newer(revision.updated, before[1]):
+        if (before is not None and before[1] and revision.updated != before[1]
+                and not revision_newer(revision.updated, before[1])) or _superseded(known, occurrences, revision):
             if revision.item_id:
                 judged.skip.add(revision.item_id)  # an older revision delivered late
             continue
@@ -518,6 +518,23 @@ def _judge_revisions(known: dict[str, EventStart], occurrences: dict[str, Occurr
     judged.skip |= {r.item_id for r in revisions if r.item_id and r.cancelled and (
         r.event_id in gone or (r.series in judged.moved_series and not _exception(occurrences_before_run, before_run, r)))}
     return judged
+
+
+def _superseded(known: Mapping[str, EventStart], occurrences: Mapping[str, Occurrence], revision: EventRevision) -> bool:
+    """Whether an occurrence revision is outdated by its series as saved: at its original slot (or
+    cancelled there), that slot before the series' saved first start, and the revision no newer than the
+    series'. A series' first start is its earliest slot, so one that has moved past this slot no longer
+    has it; a revision read before that move and committed after it (its own saved start forgotten by
+    the move) would otherwise bring the old meeting back. An exception (off its slot, as listed or as
+    saved) and an edit newer than the series are never superseded. Bounded by the saved starts: the
+    series' own entry is the version kept."""
+    held = known.get(revision.series) if revision.series else None
+    slot = _as_time(revision.original_start, UTC)
+    if held is None or not held[1] or slot is None or revision_newer(revision.updated, held[1]) \
+            or _exception(occurrences, known, revision):
+        return False
+    first, start = _as_time(held[0], UTC), _as_time(revision.start, UTC)
+    return first is not None and slot < first and start in (None, slot)
 
 
 def _exception(occurrences: Mapping[str, Occurrence], known: Mapping[str, EventStart], revision: EventRevision) -> bool:

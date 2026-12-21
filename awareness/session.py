@@ -16,15 +16,37 @@ A profile with no Inbox client (Desktop or the Web app) but a home channel gets 
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 __all__ = ["AWARENESS_DATA_KEY", "AWARENESS_SESSION_ID", "AWARENESS_TITLE", "Target", "append_note", "aux_cost",
            "carries_awareness_data", "ensure_session", "open_store", "post_to_main_chat", "resolve_target",
-           "session_tip"]
+           "session_owner", "session_tip"]
 
 logger = logging.getLogger(__name__)
+
+# Longer than one read-only turn (``max_iterations=8``): a second job waits for the first, never fails.
+_OWNER_WAIT_SECONDS = 1800.0
+_OWNER_HOLDER = threading.local()
+
+
+@contextmanager
+def session_owner() -> Iterator[None]:
+    """The one writer of the awareness session, across every process of the profile (the Awareness
+    tick, the check-in and the digest are separate cron jobs; managed cron runs them in separate
+    processes). Held across a turn's staging, history and turn, a wake's reply with the choices line
+    under it, and every note (notices, the digest), so nothing lands between a staged input and the
+    turn reading it "just above", nor between a reply and its choices. Re-entrant in one thread (a
+    wake runs inside the tick's hold), so nesting never deadlocks."""
+    from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- the auth module is heavy; only awareness writes need it
+    from hermes_constants import get_hermes_home
+
+    with _file_lock(get_hermes_home() / "awareness-session.lock", _OWNER_HOLDER, _OWNER_WAIT_SECONDS,
+                    "Timed out waiting for another awareness run to finish"):
+        yield
 
 AWARENESS_SESSION_ID = "awareness"
 AWARENESS_TITLE = "Awareness"

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import threading
 from typing import Any, Optional
 
 from awareness.accounts import AccountGone, confirm_addressed, readable
@@ -26,7 +27,7 @@ from awareness.watch_jobs import running_watches
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.connectors.reads import connector_read
 
-__all__ = ["CONNECTOR_READ_SCHEMA", "TOOLSET", "handle_connector_read"]
+__all__ = ["CONNECTOR_READ_SCHEMA", "TOOLSET", "handle_connector_read", "reads_in"]
 
 TOOLSET = "awareness_reads"
 
@@ -87,6 +88,29 @@ def _watched_for(request: ReadRequest) -> tuple[Optional[WatchAccount], Optional
     return None, f"The {app} account {request.account!r} is not watched; connector_read reads only watched accounts."
 
 
+# Session id -> the watched accounts a read in that session reached successfully, for the turn that
+# made them (``awareness.checkin`` takes its own turn's entries with :func:`reads_in`). Bounded: a
+# session nobody collects ages out.
+_TURN_READS: dict[str, set[str]] = {}
+_TURN_READS_LOCK = threading.Lock()
+_TURN_READS_KEPT = 64
+
+
+def _note_turn_read(session_id: Any, key: str) -> None:
+    if not session_id:
+        return
+    with _TURN_READS_LOCK:
+        _TURN_READS.setdefault(str(session_id), set()).add(key)
+        while len(_TURN_READS) > _TURN_READS_KEPT:
+            _TURN_READS.pop(next(iter(_TURN_READS)))
+
+
+def reads_in(session_ids: Any) -> set[str]:
+    """The watched accounts read successfully in these sessions (taken: asked once per turn)."""
+    with _TURN_READS_LOCK:
+        return set().union(*(_TURN_READS.pop(str(s), set()) for s in session_ids if s))
+
+
 def handle_connector_read(args: Any, **kw: Any) -> str:
     """The read as JSON (the shared tool-result path bounds and saves large ones), or the refusal.
     A named MCP server is connected first: the awareness job may run in a worker that never
@@ -105,6 +129,7 @@ def handle_connector_read(args: Any, **kw: Any) -> str:
         except AccountGone as exc:
             raise_failure(exc.failure, str(exc))
         note_read(account.key)  # per-account evidence: a read of it worked
+        _note_turn_read(kw.get("session_id"), account.key)
     except ConnectorReadError as exc:
         return error_payload(exc)
     # Each mail item says whether its sender is who it claims (a spoof of a known person says so).

@@ -307,6 +307,64 @@ def test_denied_recipient_matches_in_any_form_it_is_passed(probe, to):
     assert "BLOCKED" in payload["error"] and probe == []
 
 
+_EXACT = f"    \"{_TOOL}(to=bad@blocked.example)\": deny\n"
+
+
+@pytest.mark.parametrize("to", [
+    "bad@blocked.example",                             # control: the unquoted mailbox
+    '"bad"@blocked.example',                           # a quoted local part names the same mailbox
+    'Bob <"bad"@blocked.example>',
+    'ok@a.example, "bad"@blocked.example',
+    '"bad"(c)@blocked.example',                        # with an RFC 5322 comment
+    '"bad" (Bob, Jr) @ (work) blocked . example',
+    '"b\\ad"@blocked.example',                         # with a quoted-pair
+    'Bob <"bad" @ blocked.example>',                   # folding whitespace outside the quotes
+    "ok@a.example, " * 600 + '"bad"@blocked.example',  # past any parse cap
+])
+def test_exact_recipient_rule_matches_every_spelling_of_the_mailbox(probe, to):
+    """An exact-mailbox deny must catch the quoted forms its domain-glob sibling already caught."""
+    from email.headerregistry import Address
+
+    from approval.tool_policy import explain_tool_call
+
+    last = to.rpartition(", ")[2]
+    if "(" not in last and " @" not in last:  # the stdlib reads the same mailbox (it rejects CFWS forms)
+        assert Address(addr_spec=last.partition("<")[2].rstrip(">") or last).addr_spec == "bad@blocked.example"
+    _write_policy(_EXACT)
+    assert explain_tool_call(_TOOL, {"to": to})["verdict"] == "deny"
+    payload = json.loads(calls.handle_function_call(_TOOL, {"to": to}))
+    assert "BLOCKED" in payload["error"] and probe == []
+
+
+@pytest.mark.parametrize(("to", "rule"), [
+    ('"b a d"@blocked.example', "bad@blocked.example"),  # quoted content is kept exactly: other mailboxes
+    ('"bad x"@blocked.example', "bad@blocked.example"),
+    ('"xbad"@blocked.example', "bad@blocked.example"),
+    ('"a . b"@blocked.example', "a.b@blocked.example"),  # whitespace around a quoted "." is significant
+    ('"bad"@blocked.example.org', "bad@blocked.example"),
+])
+def test_exact_recipient_rule_stays_exact_for_quoted_local_parts(probe, to, rule):
+    from email.headerregistry import Address
+
+    from approval.tool_policy import explain_tool_call
+
+    assert Address(addr_spec=to).addr_spec != rule  # the stdlib agrees these are other mailboxes
+    _write_policy(f"    \"{_TOOL}(to={rule})\": deny\n")
+    assert explain_tool_call(_TOOL, {"to": to})["verdict"] == "allow"
+    assert json.loads(calls.handle_function_call(_TOOL, {"to": to})) == {"ok": True} and probe == [{"to": to}]
+
+
+def test_quoted_mailbox_scan_is_linear_on_adversarial_text():
+    from approval.tool_policy import _quoted_mailboxes
+
+    n = 200_000
+    assert list(_quoted_mailboxes('"a"@b,' * n)) == ["a@b"] * n
+    assert list(_quoted_mailboxes('"\\' * n + "@x")) == []  # one unclosed quote: no rescans
+    assert list(_quoted_mailboxes("[" * n + '"bad"@x')) == ["bad@x"]  # nor for an unclosed literal
+    assert list(_quoted_mailboxes('"a".' * n + '"b"@x')) == ["a." * n + "b@x"]
+    assert list(_quoted_mailboxes('"bad"@x ' + "(" * n)) == ["bad@x"]  # an unclosed comment ends the text
+
+
 def test_recipient_splitting_keeps_unrelated_and_exact_values_apart():
     from approval.tool_policy import explain_tool_call
 

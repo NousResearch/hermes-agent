@@ -1,11 +1,10 @@
 import type { AwarenessAccountStatus, AwarenessPerson, AwarenessStatusResult } from '@hermes/shared'
 import { map } from 'nanostores'
 
-import type { ProfileScope } from '@/hermes'
-import { activeGatewayConnectionId } from '@/store/gateway'
+import { getApiRequestConnection, type ProfileScope } from '@/hermes'
 import { normalizeProfileKey } from '@/store/profile'
 
-import type { ConnectorCardModel, ConnectorWayHosted } from '../types'
+import type { AccountRow, ConnectorCardModel, ConnectorWayHosted } from '../types'
 
 import { awarenessStatus, ConnectorRpcError, setAwarenessWatch } from './rpc'
 
@@ -34,13 +33,14 @@ const EMPTY: AwarenessState = { error: null, loading: false, pending: [], status
 
 export const $awareness = map<Record<string, AwarenessState>>({})
 
-// A bare profile name rides the active connection, like every other connector read.
+// A bare profile name rides the connection its requests go to (rpc.ts `routeOf`), so the answer is
+// stored under the machine that gave it.
 export function awarenessKey(scope: ProfileScope): string {
   if (scope instanceof Object) {
     return `${(scope.connectionId ?? '').trim() || 'local'}::${normalizeProfileKey(scope.profile)}`
   }
 
-  return `${activeGatewayConnectionId() ?? 'local'}::${normalizeProfileKey(scope)}`
+  return `${getApiRequestConnection() ?? 'local'}::${normalizeProfileKey(scope)}`
 }
 
 export const awarenessFor = (all: Readonly<Record<string, AwarenessState>>, scope: ProfileScope): AwarenessState =>
@@ -63,25 +63,38 @@ function asStatus(reply: unknown): AwarenessStatusResult | null {
 
   return status &&
     Array.isArray(status.accounts) &&
-    typeof status.quiet_start === 'string' &&
-    typeof status.quiet_end === 'string' &&
-    typeof status.digest_at === 'string'
+    [status.quiet_start, status.quiet_end, status.digest_at].every(
+      value => typeof value === 'string' && CLOCK.test(value)
+    )
     ? (status as AwarenessStatusResult)
     : null
 }
 
+const CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+
+// Per scope, the newest read: an older one still in flight (a poll that started before a toggle)
+// must never overwrite what a later read committed.
+const generations = new Map<string, number>()
+
 export async function refreshAwareness(scope: ProfileScope): Promise<void> {
+  const key = awarenessKey(scope)
+  const generation = (generations.get(key) ?? 0) + 1
+
+  generations.set(key, generation)
   patch(scope, { loading: true })
 
+  let change: Partial<AwarenessState>
+
   try {
-    patch(scope, { error: null, loading: false, status: asStatus(await awarenessStatus(scope)) })
+    change = { error: null, loading: false, status: asStatus(await awarenessStatus(scope)) }
   } catch (cause) {
-    patch(
-      scope,
-      isUnknownMethod(cause)
-        ? { error: null, loading: false, status: null }
-        : { error: messageOf(cause), loading: false }
-    )
+    change = isUnknownMethod(cause)
+      ? { error: null, loading: false, status: null }
+      : { error: messageOf(cause), loading: false }
+  }
+
+  if (generations.get(key) === generation) {
+    patch(scope, change)
   }
 }
 
@@ -208,13 +221,21 @@ export function isStaleSignIn(entry: AwarenessAccountStatus, cards: readonly Con
 /** `isStaleSignIn` against one app's hosted way (its connection and the accounts it lists). */
 export function staleAgainst(
   entry: AwarenessAccountStatus,
-  hosted: null | Pick<ConnectorWayHosted, 'accounts' | 'connected'> | undefined
+  hosted:
+    | null
+    | (Pick<ConnectorWayHosted, 'accounts' | 'connected'> & { retiredAccounts?: readonly AccountRow[] })
+    | undefined
 ): boolean {
   if (!entry.connection_id || !entry.app || !hosted) {
     return false
   }
 
   if (hosted.connected === false) {
+    return true
+  }
+
+  // A retired account is known gone, even when it was the app's only one.
+  if ((hosted.retiredAccounts ?? []).some(account => account.connection_id === entry.connection_id)) {
     return true
   }
 

@@ -88,7 +88,9 @@ export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }
   }, [profile])
 
   const targets = watchTargets(card, accounts, state.status?.watchable_apps ?? [])
-  const hosted = card.ways.hosted ? { accounts, connected: card.ways.hosted.connected } : null
+  const hosted = card.ways.hosted
+    ? { accounts, connected: card.ways.hosted.connected, retiredAccounts: card.ways.hosted.retiredAccounts }
+    : null
 
   // A watched sign-in of this app that the reconnect replaced: it is not shown as watching anything.
   const stale = (state.status?.accounts ?? []).filter(entry => entry.app === card.slug && staleAgainst(entry, hosted))

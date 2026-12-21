@@ -162,16 +162,19 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
               </div>
             ) : null}
 
-            {(status.stopping ?? []).map(row => {
-              const app = appOfConnection(cards, row.connection_id) ?? ''
+            {(status.stopping ?? [])
+              // A connection watched again is watching, never also "stopped".
+              .filter(row => !status.accounts.some(account => account.connection_id === row.connection_id))
+              .map(row => {
+                const app = appOfConnection(cards, row.connection_id) ?? ''
 
-              return (
-                <p className={META} data-slot="awareness-stopping" key={row.connection_id}>
-                  {app ? `${app}: ` : ''}
-                  {stoppingLine('unconfirmed', t.awareness.watch, app)}
-                </p>
-              )
-            })}
+                return (
+                  <p className={META} data-slot="awareness-stopping" key={row.connection_id}>
+                    {app ? `${app}: ` : ''}
+                    {stoppingLine('unconfirmed', t.awareness.watch, app)}
+                  </p>
+                )
+              })}
 
             <div className="grid gap-1" data-slot="awareness-people">
               <h4 className={META}>{copy.importantPeople}</h4>

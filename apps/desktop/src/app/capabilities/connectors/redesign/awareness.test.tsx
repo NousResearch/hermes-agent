@@ -10,7 +10,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { setPrimaryGateway } from '@/store/gateway'
 
-import { $awareness, awarenessFor, formatCostToday, watchedEntry } from '../data/awareness'
+import {
+  $awareness,
+  awarenessFor,
+  formatCostToday,
+  refreshAwareness,
+  setWatching,
+  watchedEntry
+} from '../data/awareness'
 import type { ConnectorCardModel } from '../types'
 
 import { AwarenessPanel } from './awareness-panel'
@@ -645,5 +652,110 @@ describe('watch status line', () => {
 
     await screen.findByRole('switch', { name: 'Let Hermes watch Mailfeed' })
     expect(statusLines()).toEqual([expect.stringMatching(/^Watching · couldn’t check 43 sec.* ago$/)])
+  })
+})
+
+describe('review round (#165938, BearHuddleston)', () => {
+  it('a poll that started before a toggle never reverts the switch when it answers last', async () => {
+    const request = serveAwareness()
+    const serve = request.getMockImplementation()!
+    let release: (value: unknown) => void = () => undefined
+
+    // The poll answers whatever it read back then: nothing watched yet.
+    request.mockImplementationOnce(
+      async () =>
+        new Promise(resolve => {
+          release = resolve
+        }) as never
+    )
+    const watchedBefore = () => serve('awareness.status', {})
+
+    const stale = refreshAwareness(SCOPE) // the background poll, held
+    const before = await watchedBefore() // what it will answer: nothing watched
+    await setWatching(SCOPE, 'gmail@conn_1', true)
+    expect(awarenessFor($awareness.get(), SCOPE).status?.accounts.map(a => a.key)).toEqual(['gmail@conn_1'])
+
+    release(before)
+    await stale
+
+    expect(awarenessFor($awareness.get(), SCOPE).status?.accounts.map(a => a.key)).toEqual(['gmail@conn_1'])
+  })
+
+  it('a reply with a malformed clock hides the panel instead of throwing', async () => {
+    for (const bad of ['', '99:99', 'invalid']) {
+      $awareness.set({})
+      serveAwareness([], { quiet_start: bad })
+      await refreshAwareness(SCOPE)
+      expect(awarenessFor($awareness.get(), SCOPE).status).toBeNull()
+    }
+  })
+
+  it("an account retired on the Portal reads no longer connected, even as the app's only one", async () => {
+    serveAwareness([entry({ app: 'gmail', connection_id: 'conn_old', key: 'gmail@conn_old', label: 'gmail/work' })])
+
+    const retired = {
+      ...GMAIL,
+      ways: {
+        ...GMAIL.ways,
+        hosted: { ...GMAIL.ways.hosted!, accounts: [], retiredAccounts: [{ ...ACCOUNT, connection_id: 'conn_old' }] }
+      }
+    } as ConnectorCardModel
+
+    const { container } = renderWith(<AwarenessPanel cards={[retired]} profile={SCOPE} />)
+
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-awareness-account="gmail@conn_old"] [data-slot="awareness-account-status"]')
+          ?.textContent
+      ).toBe('no longer connected')
+    )
+  })
+
+  it('a connection watched again is not also listed as stopping', async () => {
+    serveAwareness([entry({ app: 'gmail', connection_id: 'conn_1', key: 'gmail@conn_1', label: 'gmail/work' })], {
+      stopping: [{ app: null, connection_id: 'conn_1', state: 'unconfirmed' }]
+    })
+
+    const { container } = renderWith(<AwarenessPanel cards={[GMAIL]} profile={SCOPE} />)
+
+    await waitFor(() => expect(container.querySelector('[data-awareness-account="gmail@conn_1"]')).not.toBeNull())
+    expect(container.querySelector('[data-slot="awareness-stopping"]')).toBeNull()
+  })
+
+  it('a status load failure says so and recovers on Try again', async () => {
+    const request = serveAwareness()
+    const serve = request.getMockImplementation()!
+
+    request.mockImplementationOnce(async () => {
+      throw new Error('gateway restarting')
+    })
+
+    renderWith(<AwarenessPanel cards={[]} profile={SCOPE} />)
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not load awareness.')
+    request.mockImplementation(serve)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText(/not watching any account/)).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows the warning the backend returns with a successful switch', async () => {
+    const request = serveAwareness()
+    const serve = request.getMockImplementation()!
+
+    request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      const answer = await serve(method, params)
+
+      return method === 'awareness.watch.set'
+        ? { ...(answer as object), warning: 'Not signed in to Nous Portal yet: Hermes watches it once you are.' }
+        : answer
+    })
+
+    renderWith(<Watch accounts={[ACCOUNT]} card={GMAIL} />)
+    fireEvent.click(await screen.findByRole('switch', { name: 'Let Hermes watch work' }))
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Not signed in to Nous Portal yet: Hermes watches it once you are.'
+    )
   })
 })

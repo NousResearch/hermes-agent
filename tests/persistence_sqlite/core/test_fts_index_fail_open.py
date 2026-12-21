@@ -224,10 +224,10 @@ def test_quarantine_while_detach_waits_commits_nothing(tmp_path, monkeypatch):
                 assert held.wait(10)
             return hit
 
-        def quarantine_then_sleep(deadline, patience_s):
+        def quarantine_then_sleep(deadline, patience_s, **kwargs):
             mark_storage_corrupt(db_path, "database disk image is malformed (sibling handle)")
             release.set()
-            return real_sleep(deadline, patience_s)
+            return real_sleep(deadline, patience_s, **kwargs)
 
         # The write path and its fail-open step each check through their own binding.
         monkeypatch.setattr(_holder, "_is_fts_write_corruption_error", check_then_contend)

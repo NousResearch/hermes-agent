@@ -4,12 +4,13 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from multiprocessing import get_context
+from types import SimpleNamespace
 
 import pytest
 
 from persistence.core.context import foreground
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._state.write import begin_write
+from persistence.sqlite._state.write import WriteAttempt
 
 
 def _own_wal(path, ready, release):
@@ -20,7 +21,7 @@ def _own_wal(path, ready, release):
         conn.rollback()
 
 
-def test_foreign_writer_yields_local_mutex_before_retry(tmp_path):
+def test_foreign_writer_yields_local_mutex_before_retry(tmp_path, monkeypatch):
     ctx = get_context("spawn")
     ready, release, started = ctx.Event(), ctx.Event(), ctx.Event()
     with closing(StoreHolder(tmp_path / "state.db")) as db, ThreadPoolExecutor(1) as pool:
@@ -29,6 +30,11 @@ def test_foreign_writer_yields_local_mutex_before_retry(tmp_path):
         db.set_meta("phase", "before")
         assert db._conn is not None
         db._conn.execute("PRAGMA busy_timeout=10000")
+        # Force the long-hold phase without waiting two seconds in every test run.
+        monkeypatch.setattr(db, "_WRITE_RETRY_SLOW_AFTER_S", 0)
+        waits = []
+        jitter = SimpleNamespace(uniform=lambda low, high: waits.append((low, high)) or high)
+        monkeypatch.setattr("persistence.sqlite._holder.random", jitter)
         child = ctx.Process(target=_own_wal, args=(db.db_path, ready, release))
         child.start()
         calls = []
@@ -58,6 +64,7 @@ def test_foreign_writer_yields_local_mutex_before_retry(tmp_path):
         assert child.exitcode == 0
         pending.result(timeout=5)
         assert calls == [10000]
+        assert waits and all(high <= 0.025 for _, high in waits)
         assert db.get_meta("phase") == "after"
 
 
@@ -67,8 +74,36 @@ def test_begin_keeps_nowait_and_rollback_journal_policy(wal, timeout):
         conn.execute(f"PRAGMA busy_timeout={timeout}")
         statements = []
         conn.set_trace_callback(statements.append)
-        begin_write(conn, wal, 0)
+        attempt = WriteAttempt()
+        attempt.begin(SimpleNamespace(_wal_active=wal), conn, 0)
+        assert not attempt.sliced_begin
         assert conn.in_transaction
         assert not any("busy_timeout=" in sql for sql in statements)
         assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == timeout
         conn.rollback()
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_failed_restore_preserves_begin_error_and_discards_writer(tmp_path, busy):
+    with closing(StoreHolder(tmp_path / "state.db")) as db, closing(sqlite3.connect(db.db_path)) as other:
+        if not db._wal_active:
+            pytest.skip("needs WAL")
+        conn = db._conn
+        assert conn is not None
+        original = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+
+        def deny_restore(action, key, value, *_):
+            if action == sqlite3.SQLITE_PRAGMA and key == "busy_timeout" and value == str(original):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        conn.set_authorizer(deny_restore)
+        if busy:
+            other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.DatabaseError, match="locked" if busy else "not authorized"):
+            db._execute_write(lambda _: pytest.fail("must not run"), patience_s=0)
+        other.rollback()
+        assert db._conn is None
+        db.set_meta("reuse", "fresh")
+        assert db.get_meta("reuse") == "fresh"
+        assert db._conn is not conn

@@ -216,31 +216,56 @@ def writer_read_lock(lock: FairFifoLock):
         lock.release()
 
 
-def begin_write(conn: sqlite3.Connection, wal: bool, deadline: float) -> None:
-    """On WAL, yield the local mutex between short attempts at the external writer slot.
+_WAL_BEGIN_SLICE_MS = 25
 
-    Only BEGIN is sliced. Restore the connection policy before any user SQL or COMMIT,
-    including on busy. A rollback-journal reader may itself need the foreign lock.
-    """
-    if not wal:
-        conn.execute("BEGIN IMMEDIATE")
-        return
-    previous = conn.execute("PRAGMA busy_timeout").fetchone()[0]
-    wait_ms = min(25, max(0, int((deadline - time.monotonic()) * 1000)))
-    if previous <= wait_ms:
-        conn.execute("BEGIN IMMEDIATE")
-        return
-    try:
-        conn.execute(f"PRAGMA busy_timeout={wait_ms}")
-        conn.execute("BEGIN IMMEDIATE")
-    finally:
+
+class WriteAttempt:
+    """Only a busy sliced BEGIN warrants a short retry, not reopen, SQL or COMMIT."""
+
+    sliced_begin = False
+
+    @contextmanager
+    def transaction(self, holder, conn: sqlite3.Connection, deadline: float):
+        """The caller holds the writer mutex, including during cleanup."""
         try:
-            conn.execute(f"PRAGMA busy_timeout={previous}")
+            self.begin(holder, conn, deadline)
+            yield
+            conn.commit()
         except BaseException:
-            # A failed restore after a successful BEGIN must not strand the transaction.
-            if conn.in_transaction:
-                conn.rollback()
+            if holder._conn is conn and conn.in_transaction:
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    holder._close_writer_locked()
             raise
+
+    def begin(self, holder, conn: sqlite3.Connection, deadline: float) -> None:
+        if not holder._wal_active:
+            conn.execute("BEGIN IMMEDIATE")
+            return
+        previous = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        wait_ms = min(_WAL_BEGIN_SLICE_MS, max(0, int((deadline - time.monotonic()) * 1000)))
+        if previous <= wait_ms:
+            conn.execute("BEGIN IMMEDIATE")
+            return
+        failed = False
+        try:
+            conn.execute(f"PRAGMA busy_timeout={wait_ms}")
+            self.sliced_begin = True
+            conn.execute("BEGIN IMMEDIATE")
+            self.sliced_begin = False
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            try:
+                conn.execute(f"PRAGMA busy_timeout={previous}")
+            except BaseException:
+                # Never reuse the shortened policy. Close under the same mutex, using
+                # the normal WAL generation guards. Preserve a pending BEGIN error.
+                holder._close_writer_locked()
+                if not failed:
+                    raise
 
 
 @contextmanager

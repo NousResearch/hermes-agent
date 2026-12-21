@@ -271,6 +271,7 @@ def test_foreground_turn_write_is_served_before_queued_background_writes(tmp_pat
 
     assert not contextvars.copy_context().run(unclaimed_turn), "an ended turn's spawned context stayed foreground"
 
+
 def test_turn_reads_on_writer_connection_observe_state_before_queued_update(tmp_path, monkeypatch):
     with closing(StoreHolder(tmp_path / "state.db")) as db:
         monkeypatch.setattr(db, "_checkout_read_conn", lambda: None)

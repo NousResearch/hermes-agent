@@ -30,6 +30,7 @@ from persistence.sqlite._state.common import (
     escape_like as _escape_like, fts_rebuild_admission,
 )
 from persistence.sqlite._state.holders import _read_proc_argv
+from persistence.sqlite._state.write import WriteAttempt
 from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
 from ._schema_ddl import (
@@ -1710,27 +1711,23 @@ def _enter_fts_fail_open(
         # Re-checked every attempt: a sibling may quarantine the file while we wait for the
         # lock, and nothing may be committed on a quarantined handle.
         holder._raise_if_db_corrupt(storage=True)
+        attempt = WriteAttempt()
         try:
             with holder._lock:
                 holder._raise_if_db_replaced()
                 conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
-                conn.execute("BEGIN IMMEDIATE")
-                try:
+                with attempt.transaction(holder, conn, deadline):
                     conn.execute(
                         "INSERT INTO state_meta (key, value) VALUES (?, '1') "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (FTS_STALE_KEY,),
                     )
                     _drop_all_fts_triggers(holder, conn.cursor())
-                    conn.commit()
-                except BaseException:
-                    conn.rollback()
-                    raise
             break
         except sqlite3.Error as detach_exc:
             if (
                 isinstance(detach_exc, sqlite3.OperationalError) and is_sqlite_lock_error(detach_exc)
-                and holder._sleep_before_write_retry(deadline, patience_s)
+                and holder._sleep_before_write_retry(deadline, patience_s, wal_begin=attempt.sliced_begin)
             ):
                 continue
             logger.error(

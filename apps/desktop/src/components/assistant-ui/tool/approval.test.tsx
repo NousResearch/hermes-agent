@@ -239,6 +239,8 @@ describe('PendingApprovalStack', () => {
     )
     // An explicit entry it cannot draw is counted without a kind, never as read-only.
     expect(tiered(['/a', '', ...automatic], 2)).toBe(`/a, ${automatic.join(', ')}, +1 more · configured`)
+    // A known empty automatic tail (0) is not an absent count: every mount is explicit, none folded.
+    expect(tiered(many, 0)).toBe(`${many.join(', ')} · configured`)
     // A count the list cannot hold is no count: the old cap and wording apply.
     for (const bad of [15, -1, 1.5, '2']) {
       expect(tiered(many, bad)).toBe(`${many.slice(0, 12).join(', ')}, +2 more · configured`)

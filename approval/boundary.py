@@ -63,7 +63,7 @@ def host_cwd(path: str | None):
 class _ExtraArgs:
     """What ``docker_extra_args`` adds to the card: container-side mount targets, the requested
     network policy, and whether either fact is complete (a flag the card cannot read makes it not)."""
-    mounts: tuple[str, ...] = ()
+    mounts: tuple[tuple[str, bool], ...] = ()  # (container target, read-only)
     mounts_known: bool = True
     network: str | None = None  # a card policy, or None when no network flag was given
     network_known: bool = True
@@ -90,35 +90,34 @@ def _flag_values(args: list) -> list[tuple[str, str | None]]:
     return pairs
 
 
-def _mount_target(flag: str, value: str | None) -> str | None:
-    """The container-side target of one ``-v`` / ``--volume`` / ``--mount`` (marked read-only), ``""`` for a
-    tmpfs (no host files), or None when the card cannot read it."""
+def _mount_target(flag: str, value: str | None) -> tuple[str, bool] | None:
+    """``(container-side target, read-only)`` of one ``-v`` / ``--volume`` / ``--mount``, ``("", False)``
+    for a tmpfs (no host files), or None when the card cannot read it."""
     # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
     from terminal_backends.docker import _volume_spec_parts
     if not value:
         return None
     if flag != "--mount":
         parts = _volume_spec_parts(value)
-        return parts[1] + (" (read-only)" if "ro" in parts[2].split(",") else "") if parts else None
+        return (parts[1], "ro" in parts[2].split(",")) if parts else None
     fields = dict(f.partition("=")[::2] for f in value.split(","))
     if fields.get("type") == "tmpfs":
-        return ""
+        return "", False
     target = fields.get("target") or fields.get("dst") or fields.get("destination")
     if not target or not target.startswith("/"):
         return None
-    read_only = any(fields.get(key, "false") in ("", "1", "true") for key in ("readonly", "ro"))
-    return target + (" (read-only)" if read_only else "")
+    return target, any(fields.get(key, "false") in ("", "1", "true") for key in ("readonly", "ro"))
 
 
 def _extra_args(config: dict) -> _ExtraArgs:
     # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
     from terminal_backends.docker import _extra_args_network_mode
     extra = config.get("docker_extra_args") or []
-    mounts: list[str] = []
+    mounts: list[tuple[str, bool]] = []
     mounts_known = True
     for flag, value in _flag_values(extra):
         if flag in _MOUNT_FLAGS and (target := _mount_target(flag, value)) is not None:
-            mounts += [target] if target else []
+            mounts += [target] if target[0] else []
         else:  # an unreadable bind, or access no bind lists (--privileged, --device, ...)
             mounts_known = False
     # The mode the backend itself reconciles with docker_network (docker refuses a repeated --network).
@@ -139,26 +138,22 @@ def _docker_mounts(config: dict, extra: _ExtraArgs) -> tuple[list[str], int]:
     # health: allow PLC0415 -- credential_files pulls in hermes_cli.config and agent; read only for a docker card
     from terminal_backends.credential_files import readonly_mount_targets
     # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
-    from terminal_backends.docker import _free_host_cwd_mount, _volume_spec_parts, plan_docker_mounts
+    from terminal_backends.docker import _volume_spec_parts, plan_docker_mounts
     persistent = config.get("container_persistent", True)
-    auto_mount_cwd = bool(config.get("docker_mount_cwd_to_workspace"))
     pinned = _host_cwd_override.get()
     plan = plan_docker_mounts(config.get("docker_volumes"), None if pinned is _UNPINNED else pinned,
-                              auto_mount_cwd)
-    bind = plan.bind_target
-    if pinned is _UNPINNED and auto_mount_cwd:
-        bind = _free_host_cwd_mount(list(plan.volume_args)) if plan.workspace_explicitly_mounted else "/workspace"
-    specs = plan.volume_args[1::2]
-    targets = [bind] if bind else []
-    targets += [container + (" (read-only)" if "ro" in mode.split(",") else "")
-                for _, container, mode in filter(None, map(_volume_spec_parts, specs))]
-    targets += extra.mounts
-    automatic = [t + " (read-only)" for t in readonly_mount_targets(include_caches=persistent)]
+                              bool(config.get("docker_mount_cwd_to_workspace")), assume_cwd_bind=pinned is _UNPINNED)
+    # (container target, read-only), compared by raw path: the display suffix is not part of a mount's identity.
+    listed = [(plan.bind_target, False)] if plan.bind_target else []
+    listed += [(container, "ro" in mode.split(","))
+               for _, container, mode in filter(None, map(_volume_spec_parts, plan.volume_args[1::2]))]
+    listed += extra.mounts
+    automatic = [(t, True) for t in readonly_mount_targets(include_caches=persistent)]
     if persistent:
-        taken = {t.removesuffix(" (read-only)").rstrip("/") for t in targets + automatic}
-        own = ["/root"] + (["/workspace"] if bind != "/workspace" and not plan.workspace_explicitly_mounted else [])
-        targets += [d for d in own if d not in taken]
-    return targets + automatic, len(automatic)
+        taken = {t.rstrip("/") for t, _ in listed + automatic}
+        own = ["/root"] + (["/workspace"] if plan.mount_workspace else [])
+        listed += [(d, False) for d in own if d not in taken]
+    return [t + (" (read-only)" if ro else "") for t, ro in listed + automatic], len(automatic)
 
 
 def _docker_network(config: dict, extra: _ExtraArgs) -> dict:

@@ -699,9 +699,12 @@ class DockerMountPlan:
         return self.bind_target != "/workspace" and not self.workspace_explicitly_mounted
 
 
-def plan_docker_mounts(volumes, host_cwd, auto_mount_cwd, *, log: bool = False) -> DockerMountPlan:
+def plan_docker_mounts(volumes, host_cwd, auto_mount_cwd, *, log: bool = False,
+                       assume_cwd_bind: bool = False) -> DockerMountPlan:
     """The mount decisions for *volumes* / *host_cwd*: no directories are made, only the host cwd
-    is looked at (its existence and :func:`host_cwd_mount_refusal`). *log* reports skipped entries."""
+    is looked at (its existence and :func:`host_cwd_mount_refusal`). *log* reports skipped entries.
+    *assume_cwd_bind* is for a caller that cannot know the host dir (the approval card without a
+    pinned one): with *auto_mount_cwd* it plans the bind a fresh, unrefused dir would get."""
     volume_args: list[str] = []
     for vol in (volumes or []):
         if not isinstance(vol, str):
@@ -729,7 +732,7 @@ def plan_docker_mounts(volumes, host_cwd, auto_mount_cwd, *, log: bool = False) 
     # A directory the user mounted through docker_volumes stays theirs; only the automatic bind is judged.
     refusal = host_cwd_mount_refusal(host_cwd_abs) if should_bind and not existing_mount else None
     bind_target = None
-    if should_bind and not refusal and not existing_mount:
+    if (should_bind and not refusal and not existing_mount) or (assume_cwd_bind and auto_mount_cwd):
         bind_target = "/workspace" if not workspace_explicitly_mounted else _free_host_cwd_mount(volume_args)
     return DockerMountPlan(tuple(volume_args), host_cwd_abs, existing_mount, refusal, bind_target,
                            workspace_explicitly_mounted)

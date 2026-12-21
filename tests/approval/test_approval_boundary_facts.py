@@ -220,6 +220,48 @@ def test_docker_backend_binds_what_the_shared_plan_says(tmp_path, monkeypatch):
         assert env.host_cwd_mount == (plan.bind_target or plan.existing_mount)
 
 
+_LAYOUTS = ([], ["/srv:/workspace"], ["/srv:/workspace", "/o:/host-cwd"], ["/srv:/workspace:ro", "/o:/host-cwd:ro"],
+            ["/srv:/data"])
+
+
+def test_unpinned_assumed_bind_is_the_backends_bind_for_a_fresh_dir(tmp_path, monkeypatch):
+    """Parity: the unpinned card's assumed cwd bind is exactly what the backend plans for a fresh,
+    unrefused host dir (one owner of the target rule, ``plan_docker_mounts``), and the card lists the
+    same mounts either way; without the flag nothing is assumed."""
+    from terminal_backends import docker as docker_backend
+    from terminal_backends.docker import plan_docker_mounts
+    monkeypatch.setattr(docker_backend, "host_cwd_mount_refusal", lambda d: None)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    for volumes in _LAYOUTS:
+        assumed = plan_docker_mounts(volumes, None, True, assume_cwd_bind=True)
+        real = plan_docker_mounts(volumes, str(fresh), True)
+        assert (assumed.bind_target, assumed.mount_workspace) == (real.bind_target, real.mount_workspace), volumes
+        assert plan_docker_mounts(volumes, None, False, assume_cwd_bind=True).bind_target is None
+        for persistent in (True, False):
+            config = {"docker_volumes": volumes, "docker_mount_cwd_to_workspace": True, "container_persistent": persistent}
+            assert _configured(boundary_facts("docker", config)) == _pinned(config, str(fresh)), (volumes, persistent)
+
+
+def test_persistent_dirs_are_matched_by_raw_path_not_display_text():
+    """A writable mount at the literal directory ``/root (read-only)`` is not ``/root``: the sandbox's
+    own persistent /root is still disclosed, and the writable target is not marked read-only."""
+    paths = _configured(boundary_facts("docker", {"docker_volumes": ["/srv:/root (read-only)"]}))
+    assert paths == ["/root (read-only)", "/root", "/workspace"]
+    # A real read-only bind at /root still owns it (no second /root).
+    assert _configured(boundary_facts("docker", {"docker_volumes": ["/srv:/root:ro"]})) == [
+        "/root (read-only)", "/workspace"]
+
+
+def test_no_automatic_mounts_counts_zero_and_lists_everything(monkeypatch):
+    """Control: with no automatic read-only mounts the count is 0 (a known empty tail), not absent."""
+    from terminal_backends import credential_files
+    monkeypatch.setattr(credential_files, "readonly_mount_targets", lambda **_: [])
+    volumes = [f"/srv/v{i}:/v{i}" for i in range(14)]
+    mounts = boundary_facts("docker", {"docker_volumes": volumes, "container_persistent": False})["mounts"]
+    assert mounts["automatic_count"] == 0 and mounts["paths"] == [f"/v{i}" for i in range(14)]
+
+
 def test_docker_settings_never_describe_another_container_backend():
     for env_type in ("podman", "singularity"):
         facts = boundary_facts(env_type, {"docker_volumes": ["/a:/a"], "docker_network": False})

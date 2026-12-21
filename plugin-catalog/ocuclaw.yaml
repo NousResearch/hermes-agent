@@ -1,0 +1,74 @@
+name: ocuclaw
+repo: https://github.com/ocuclaw/ocuclaw
+sha: f7f5242c4443aec97213503423ce11dd516681d9
+title: OcuClaw for Even G2 Glasses
+description: "Your Hermes agent on Even Realities G2 smart glasses: voice and text chat, live interactive cards, dashboard widgets, approval cards, session switching, optional Home Assistant control, and proactive watch alerts. Disclosure — runs a bundled Node relay child process under the Hermes gateway and opens one local relay port (plus Tailscale Serve with approval) and a loopback MCP server (127.0.0.1, token-gated, enabled by default); makes outbound calls to pair.ocuclaw.com for pairing, user-requested media/3D links behind a private-address SSRF guard, Sketchfab for 3D search, optional Soniox/TypeSafe APIs with user keys, optional user-configured Home Assistant instance when enabled, optional hub.ocuclaw.com when Even Hub widgets are enabled, user-approved LAN private endpoints via request_private_endpoint (with optional headerEnv secrets via Hermes get_secret), and deb.debian.org only on Cloudways when the user requests rootless computer use; runs Tailscale, yt-dlp, ffmpeg, Hermes CLI, and user-approved host commands via request_host_command; stores optional keys (including optional Home Assistant URL/token) through Hermes in the profile .env; installs its Hermes Desktop panel at <HERMES_HOME>/desktop-plugins/ocuclaw/plugin.js (calling window.hermesDesktop.recycleBackend only on clicking Restart gateway) and TUI pairing widget at <HERMES_HOME>/tui-widgets/ocuclaw-pair.mjs (both removed by hermes ocuclaw uninstall); no telemetry."
+maintainer: ocuclaw
+tier: community
+category: platform
+requires_hermes: ">=0.23.5"
+docs_url: https://ocuclaw.com/setup
+version: "2.3.0"
+image: https://raw.githubusercontent.com/ocuclaw/ocuclaw/f7f5242c4443aec97213503423ce11dd516681d9/assets/og-card.png
+readme: true
+platforms: []
+known_issues:
+  - "Requires Even Realities G2 smart glasses, the OcuClaw app from Even Hub, and Tailscale (or a custom private route) between your phone and Hermes host."
+  - "Uninstall with `hermes ocuclaw uninstall` rather than bare `hermes plugins remove` so the Desktop panel and TUI widget are also removed."
+capabilities:
+  provides_tools:
+    - get_glasses_ui_state
+    - manage_liveui_templates
+    - manage_liveui_tasks
+    - compose_glasses_ui
+    - get_current_location
+    - get_evenrealities_device_info
+    - set_session_title
+    - write_glasses_card
+    - save_glasses_card
+    - ask_glasses_card
+    - glasses_card_command
+    - edit_glasses_card
+    - look_glasses_card
+    - glasses_card_draft
+    - request_card_mcp_write
+    - request_host_command
+    - request_card_setup
+    - get_ocuclaw_settings
+    - set_ocuclaw_setting
+    - show_bot_screen
+    - open_glasses_card
+    - notify_wearer
+    - manage_watches
+    - manage_active_widget
+    - request_private_endpoint
+    - home_assistant
+    - ocuclaw_setup
+  provides_hooks:
+    - on_session_end
+    - post_approval_response
+    - pre_tool_call
+    - post_tool_call
+    - post_api_request
+    - pre_llm_call
+    - api_request_error
+    - post_llm_call
+    - on_interim_message
+    - on_stream_start
+    - on_stream_delta
+    - on_stream_end
+    - pre_transcription
+    - pre_approval_request
+    - pre_api_request
+    - subagent_start
+    - subagent_stop
+    - pre_auxiliary_call
+    - post_auxiliary_call
+    - on_human_input_request
+    - on_human_input_resolved
+    - post_compaction
+    - on_session_delete
+  provides_middleware:
+    - llm_request
+    - tool_request
+  requires_env: []

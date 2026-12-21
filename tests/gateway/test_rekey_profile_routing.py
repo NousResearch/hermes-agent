@@ -104,3 +104,21 @@ def test_rename_repins_the_receiving_bot_of_live_routes(tmp_path):
         "other": ("agent:satellite:mattermost:dm:other", "otherbot"),
     }
 
+
+def test_rename_repins_held_routes_the_next_save_writes_back(tmp_path):
+    """A held route (its platform plugin not registered yet) is written back by every full save, so
+    its pin must follow the rename too, or the save restores the old bot over the durable repin."""
+    store = _make_store(tmp_path)
+    held = {"session_key": "agent:satellite:plugchat:dm:h", "session_id": "sid-h", "transport_profile": "oldname",
+            "origin": {"platform": "plugchat", "chat_id": "h", "profile": "satellite"}}
+    other = {**held, "session_key": "agent:satellite:plugchat:dm:o", "session_id": "sid-o", "transport_profile": "otherbot"}
+    with store._lock:
+        store._state.unparsed_routes[held["session_key"]] = held
+        store._state.unparsed_routes[other["session_key"]] = other
+
+    assert store.rekey_profile_routing("oldname", "newname") == 0
+
+    with store._lock:
+        written = store._routing_data_locked()
+    assert {key: data["transport_profile"] for key, data in written.items()} == {
+        "agent:satellite:plugchat:dm:h": "newname", "agent:satellite:plugchat:dm:o": "otherbot"}

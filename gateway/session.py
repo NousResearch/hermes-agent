@@ -1433,8 +1433,12 @@ class SessionStore(
                 # which ``restore_identity`` returns as is, ignoring the new pin.
                 origin = _dc_replace(entry.origin) if entry.origin is not None else None
                 self._entries[key] = _dc_replace(entry, transport_profile=new, origin=origin)
+            # A held row is written back by the next full save too, so its pin follows as well.
+            repinned_held = [key for key, data in held.items() if data.get("transport_profile") == old]
+            for key in repinned_held:
+                held[key] = {**held[key], "transport_profile": new}
             self._state.drop_routes_locked([*moving, *moving_held])
-            changed = moving or moving_held or repinned
+            changed = moving or moving_held or repinned or repinned_held
             save = self._routing_save_locked(
                 *(new_ns + key[len(old_ns):] for key in moving), *(key for key in repinned if key not in moving)
             ) if changed else None

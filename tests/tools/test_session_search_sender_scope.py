@@ -12,6 +12,7 @@ from tools import session_search_tool
 from tools.session_search_tool import session_search
 
 GROUP = {"chat_id": "-100777", "chat_type": "group"}
+ALL = {"alice_group", "bob_group", "anon_group", "alice_dm", "bob_dm"}
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +47,7 @@ def _found(raw: str) -> set[str]:
 
 
 @pytest.mark.parametrize("config, expected", [
-    ("", {"alice_group", "bob_group", "anon_group", "alice_dm", "bob_dm"}),  # default `shared`: today's behaviour
+    ("", ALL),  # default `shared`: today's behaviour
     ("group_sessions:\n  recall_scope: sender\n", {"bob_group"}),
 ])
 def test_group_member_recall_is_limited_to_their_own_sessions(db, config, expected):
@@ -128,9 +129,6 @@ def _caller_row_unreadable(monkeypatch, db, caller: str) -> None:
     monkeypatch.setattr(db.sessions, "get", get)
 
 
-ALL = {"alice_group", "bob_group", "anon_group", "alice_dm", "bob_dm"}
-
-
 @pytest.mark.parametrize("config, live, expected", [
     (SENDER, None, set()),  # no live chat: an unknown origin admits nothing
     ("", None, ALL),  # default `shared` never reads the caller's row
@@ -143,8 +141,21 @@ def test_unreadable_caller_row_does_not_broaden_scoped_recall(db, monkeypatch, c
     for name, value in (live or {}).items():
         monkeypatch.setenv(name, value)
     _caller_row_unreadable(monkeypatch, db, "bob_now")
-    assert _found(session_search(query="budget", limit=10, db=db, current_session_id="bob_now",
-                                 persistence=db)) == expected
+    payload = json.loads(session_search(query="budget", limit=10, db=db, current_session_id="bob_now",
+                                        persistence=db))
+    # A real (empty) result, not an error payload that would also read as "nothing found".
+    assert payload.get("success") is True
+    assert {r["session_id"] for r in payload["results"]} == expected
+
+
+def test_missing_caller_row_keeps_unscoped_recall(db):
+    """A caller id with no stored row (CLI, cron) is absent, not unreadable: sender scope leaves it unlimited."""
+    _set_config(SENDER)
+    assert db.sessions.get("no_such_session") is None
+    payload = json.loads(session_search(query="budget", limit=10, db=db, current_session_id="no_such_session",
+                                        persistence=db))
+    assert payload.get("success") is True
+    assert {r["session_id"] for r in payload["results"]} == ALL
 
 
 @pytest.mark.parametrize("config, opens_profile", [("", True), (SENDER, False)])

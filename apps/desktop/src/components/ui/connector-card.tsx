@@ -39,19 +39,15 @@ export interface ConnectorRowProps {
 
 const SHELL_CLASS = `${WIDGET_SHELL_CLASS} text-[length:var(--conversation-text-font-size)] text-(--ui-text-primary)`
 
-/** A row has no resting mark: an app gets one primary action, never an empty circle or checkbox. */
-function MarkGlyph({ mark }: { mark: ConnectorRowMark }) {
-  if (mark === 'connected') {
-    return <PixelIcon className="size-4 text-ds-success" name="check" />
-  }
-
+/** Inline indicator for in-progress or failed rows; unanswered rows have no mark. */
+function InlineStateGlyph({ mark }: { mark: ConnectorRowMark }) {
   if (mark === 'failed') {
-    return <AlertCircle aria-hidden className="size-3.5 text-ds-danger" />
+    return <AlertCircle aria-hidden className="size-3.5 shrink-0 text-ds-danger" />
   }
 
   if (mark === 'waiting') {
     // The spin is the only motion in the card; a reduced-motion reader keeps the mark, without it.
-    return <Loader2 aria-hidden className="size-3.5 animate-spin text-primary motion-reduce:animate-none" />
+    return <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
   }
 
   return null
@@ -72,26 +68,46 @@ export function ConnectorRow({ action, connector, cue, mark, markLabel }: Connec
   // The mark and the cue are one live region, so a row that flips is announced instead of only seen.
   // The cue often repeats the mark's own word; then it is said once.
   const announcement = cue && cue !== markLabel ? `${markLabel}. ${cue}` : markLabel
+  const confirmed = mark === 'connected' && !action
 
   return (
     <div className="grid gap-1" data-connector-row={connector.name} data-slot="connector-row" tabIndex={-1}>
-      <div className="flex min-h-8 items-center gap-2.5">
-        <span aria-live="polite" className="grid size-4 shrink-0 place-items-center" role="status">
-          <MarkGlyph mark={mark} />
-          <span className="sr-only">{announcement}</span>
-        </span>
-        <ConnectorLogo className="size-6 rounded-md text-[0.6875rem]" connector={connector} />
-        <span className="min-w-0 break-words leading-(--conversation-line-height)">
-          {connector.title || connector.name}
-        </span>
-        <span aria-hidden className="min-w-0 flex-1 break-words text-[0.6875rem] text-(--ui-text-tertiary)">
-          {cue}
-        </span>
-        <span className="flex w-22 shrink-0 justify-end">
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <ConnectorLogo className="size-6 shrink-0 rounded-md text-[0.6875rem]" connector={connector} />
+          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="min-w-0 break-words leading-(--conversation-line-height)">
+              {connector.title || connector.name}
+            </span>
+            {cue || mark === 'failed' || mark === 'waiting' ? (
+              <span
+                aria-hidden
+                className={cn(
+                  'inline-flex min-w-0 items-center gap-1 break-words text-[0.6875rem]',
+                  mark === 'failed' ? 'text-ds-danger' : 'text-(--ui-text-tertiary)'
+                )}
+              >
+                <InlineStateGlyph mark={mark} />
+                {cue ? <span>{cue}</span> : null}
+              </span>
+            ) : null}
+          </div>
+        </div>
+        <span className="flex shrink-0 items-center justify-end">
+          <span aria-live="polite" className={confirmed ? 'inline-flex items-center gap-1 text-xs font-medium text-ds-success' : 'sr-only'} role="status">
+            {confirmed ? (
+              <>
+                <PixelIcon className="size-4 shrink-0 text-ds-success" name="check" />
+                <span>{markLabel}</span>
+              </>
+            ) : (
+              announcement
+            )}
+          </span>
           {action ? (
-            <span className="inline-flex h-6 w-22 items-stretch overflow-hidden rounded-md border border-primary/25 bg-primary/10 text-primary">
+            <span className="inline-flex h-6 min-w-22 items-stretch overflow-hidden rounded-md border border-primary/25 bg-primary/10 text-primary">
               <Button
-                className="h-full w-full rounded-none px-2 text-xs font-medium text-primary hover:bg-primary/15 hover:text-primary"
+                className="h-full w-full rounded-none px-2.5 text-xs font-medium text-primary hover:bg-primary/15 hover:text-primary"
                 disabled={action.disabled}
                 loading={action.busy}
                 onClick={action.onClick}

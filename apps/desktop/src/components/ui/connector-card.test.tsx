@@ -10,7 +10,7 @@ afterEach(cleanup)
 const LINEAR = { homepage: 'https://linear.app', name: 'linear', title: 'Linear' }
 
 function renderRow(overrides: Partial<ConnectorRowProps> = {}) {
-  render(
+  return render(
     <ConnectorCard title="Connect your apps">
       <ConnectorRow connector={LINEAR} mark="none" markLabel="Not connected" {...overrides} />
     </ConnectorCard>
@@ -60,24 +60,30 @@ describe('a row in the card', () => {
     expect(status.textContent).toBe('Not connected')
   })
 
-  it('confirms Connected with the 16px Pixelarticons check, in success ink', () => {
+  it('confirms Connected with the 16px Pixelarticons check immediately before Connected, in success ink', () => {
     renderRow({ mark: 'connected', markLabel: 'Connected' })
 
-    const mark = screen.getByRole('status').querySelector('[data-pixel-icon="check"]')
+    const status = screen.getByRole('status')
+    const mark = status.querySelector('[data-pixel-icon="check"]')
 
     expect(mark).toBeTruthy()
     expect(mark?.getAttribute('aria-hidden')).toBe('true')
     expect(mark?.getAttribute('class')).toContain('size-4')
     expect(mark?.getAttribute('class')).toContain('text-ds-success')
+    expect(mark?.nextElementSibling?.textContent).toBe('Connected')
   })
 
   it('marks a failure in danger ink, distinct from a pending or retry row', () => {
-    renderRow({ mark: 'failed', markLabel: 'Could not connect' })
+    const { container } = renderRow({
+      action: { label: 'Try again', onClick: vi.fn() },
+      mark: 'failed',
+      markLabel: 'Could not connect'
+    })
 
-    const mark = screen.getByRole('status').querySelector('svg')
+    const row = container.querySelector('[data-connector-row="linear"]')
+    const mark = row?.querySelector('svg.text-ds-danger')
 
     expect(mark).toBeTruthy()
-    expect(mark?.getAttribute('class')).toContain('text-ds-danger')
     expect(screen.getByRole('status').textContent).toBe('Could not connect')
   })
 })

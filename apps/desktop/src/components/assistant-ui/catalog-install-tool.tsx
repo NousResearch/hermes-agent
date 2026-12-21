@@ -131,9 +131,9 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
   return (
     <div className="my-2 grid min-w-0 max-w-lg gap-2" data-catalog-install-card data-connector-offer ref={cardRef}>
       {/* One shared surface for every row: the rows own the dividers, never a card each. */}
-      <div className="connector-card px-3.5">
+      <div className={cn(SHELL_CLASS, 'connector-card')}>
         {rows.map(target => (
-          <CatalogRow key={target.name} request={request} target={target} />
+          <CatalogRow key={target.name} request={request} showRowSkip={rows.length > 1} target={target} />
         ))}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-3.5">
@@ -159,11 +159,12 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
 
 interface CatalogRowProps {
   request: ConnectionRequest
+  showRowSkip?: boolean
   target: CatalogTarget
 }
 
 /** One catalog item: what it is, what the agent can do with it, and one decision. */
-export function CatalogRow({ request, target }: CatalogRowProps) {
+export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowProps) {
   const { t } = useI18n()
   const copy = t.assistant.catalogInstall
   const { catalog } = target
@@ -271,6 +272,7 @@ export function CatalogRow({ request, target }: CatalogRowProps) {
           retryLabel={t.connectors.retry}
           sending={sending}
           settled={request.settled}
+          showRowSkip={showRowSkip}
           skippedLabel={t.connectors.skipped}
           target={shown}
           toolCount={t.assistant.mcpSetup.toolCount}
@@ -303,6 +305,7 @@ interface RowOutcomeProps {
   sending: boolean
   skippedLabel: string
   settled: boolean
+  showRowSkip: boolean
   target: CatalogTarget
   toolCount: (count: number) => string
 }
@@ -327,6 +330,7 @@ function RowOutcome({
   retryLabel,
   sending,
   settled,
+  showRowSkip,
   skippedLabel,
   target,
   toolCount
@@ -442,9 +446,11 @@ function RowOutcome({
       <Button className="h-6 px-1.5 text-(--ui-text-tertiary)" onClick={onAdvanced} size="xs" variant="ghost">
         {copy.advanced}
       </Button>
-      <Button className="h-6 px-1.5 text-(--ui-text-tertiary)" onClick={onSkip} size="xs" variant="ghost">
-        {copy.skip}
-      </Button>
+      {showRowSkip ? (
+        <Button className="h-6 px-1.5 text-(--ui-text-tertiary)" onClick={onSkip} size="xs" variant="ghost">
+          {copy.skip}
+        </Button>
+      ) : null}
     </div>
   )
 }

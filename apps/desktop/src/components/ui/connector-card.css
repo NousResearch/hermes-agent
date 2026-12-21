@@ -3,7 +3,7 @@
 :root[data-shell='portal'] .connector-card {
   border: 0;
   border-radius: var(--portal-radius-connector-card);
-  background: var(--ui-widget-surface-background);
+  background: var(--portal-surface-card-inline);
   font-family: var(--portal-font-body);
   /* Only the vertical rhythm changes: the card keeps its horizontal inset. */
   padding-block: 0;

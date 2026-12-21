@@ -23,7 +23,18 @@ import { PortalPlaceholder } from './portal-placeholder'
 import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
 import { PortalVoiceStrip } from './portal-voice-strip'
 
-const WAKE = { available: true, enabled: false, engineFailing: false, listening: false, notice: '', pending: false, phrase: 'hey hermes', unheard: [], unsaved: '', unsavedIf: '' }
+const WAKE = {
+  available: true,
+  enabled: false,
+  engineFailing: false,
+  listening: false,
+  notice: '',
+  pending: false,
+  phrase: 'hey hermes',
+  unheard: [],
+  unsaved: '',
+  unsavedIf: ''
+}
 
 const captured = vi.hoisted(() => ({ props: null as null | Record<string, unknown> }))
 
@@ -170,9 +181,7 @@ describe('simplified composer (HADESK-378)', () => {
   })
 
   it('the split ▾ opens voice options as menuitemcheckboxes without any engine picker', async () => {
-    wrap(
-      <PortalVoiceOptionsMenu autoSpeak disabled={false} onToggleAutoSpeak={() => {}} />
-    )
+    wrap(<PortalVoiceOptionsMenu autoSpeak disabled={false} onToggleAutoSpeak={() => {}} />)
 
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
     await waitFor(() => expect(screen.getAllByRole('menuitemcheckbox').length).toBe(2))
@@ -205,14 +214,21 @@ describe('simplified composer (HADESK-378)', () => {
   it('a listening ear that cannot hear an agent phrase says which, instead of "say the phrase"', async () => {
     // The keyword model has no pieces for É: Hermes's "Hey José" is never heard. The switch is on
     // (other phrases still work), but it must not stay silent about the deaf one.
-    $wakeWord.set({ ...WAKE, enabled: true, listening: true, unheard: [{ phrase: 'hey josé', profile: 'default', reason: 'cannot_spell' }] })
+    $wakeWord.set({
+      ...WAKE,
+      enabled: true,
+      listening: true,
+      unheard: [{ phrase: 'hey josé', profile: 'default', reason: 'cannot_spell' }]
+    })
     wrap(<PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />)
 
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
     const wake = await screen.findByRole('menuitemcheckbox', { name: /Wake word/ })
 
     expect(wake.getAttribute('aria-checked')).toBe('true')
-    expect(wake.textContent).toContain("The wake model can't recognise 'Hey José' (Hermes); pick a phrase in plain letters")
+    expect(wake.textContent).toContain(
+      "The wake model can't recognise 'Hey José' (Hermes); pick a phrase in plain letters"
+    )
     expect(wake.textContent).not.toContain('to start')
   })
 
@@ -450,7 +466,6 @@ describe('Portal tooltips', () => {
     await waitFor(() => expect(screen.getAllByRole('menuitemcheckbox').length).toBe(2))
   })
 })
-
 
 /** The same providers as `wrap`, with the keep-alive pane's visibility as the variable. */
 function inPane(visible: boolean, ui: React.ReactNode) {

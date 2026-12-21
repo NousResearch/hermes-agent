@@ -129,7 +129,11 @@ const echoCall = (n: number, sourceRowId?: number) => ({
  * prompt row 30, steer row 34). Stored: each answer is one message over its own
  * rows, under page-position ids.
  */
-function steeredTurn(phase: 'settled' | 'stored', suffix: string, answer = `Both echoes ran ${suffix}`): ThreadMessage[] {
+function steeredTurn(
+  phase: 'settled' | 'stored',
+  suffix: string,
+  answer = `Both echoes ran ${suffix}`
+): ThreadMessage[] {
   const complete = { type: 'complete' as const, reason: 'stop' as const }
   const stored = phase === 'stored'
 

@@ -56,9 +56,7 @@ beforeEach(() => {
   setReactionsEnabled(true)
   vi.stubGlobal(
     'fetch',
-    vi.fn(
-      async () => new Response('[]', { headers: { 'content-type': 'application/json' } })
-    )
+    vi.fn(async () => new Response('[]', { headers: { 'content-type': 'application/json' } }))
   )
   window.document.documentElement.dataset.hermesDesktopHost = 'browser'
 })
@@ -86,9 +84,7 @@ describe('composer Send from a touch tap with no click (#167389)', () => {
       fireEvent.input(editor)
     })
 
-    await waitFor(() =>
-      expect(container.querySelector('button[type="submit"]:not([disabled])')).not.toBeNull()
-    )
+    await waitFor(() => expect(container.querySelector('button[type="submit"]:not([disabled])')).not.toBeNull())
 
     const send = container.querySelector<HTMLButtonElement>('button[type="submit"]')!
 

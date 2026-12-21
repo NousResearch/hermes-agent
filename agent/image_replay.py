@@ -37,6 +37,54 @@ _HINT_RE = re.compile(r"^\[Image attached(?P<local> at)?: (?P<ref>.+)\]$")
 _MARKER_RE = re.compile(r"^\[screenshot(?: detail=(?P<detail>low|high|auto))?\]$")
 
 
+# Only the generated media notes on the final send copy change. Authored paths, stored hints,
+# pixels, history ownership and the API's retry digest all keep their original representation.
+_ATTACHMENT_LOCATION = re.compile(
+    r"(?P<label>\[Image attached at: |vision_analyze (?:with|using) image_url: |saved at: |"
+    r"\[User sent audio: |the audio is available at: |\[Shared attachment\] file: )"
+    r"(?P<root>[^\r\n\x00]{1,1024}?[/\\]native-inputs)[/\\](?P<digest>[a-f0-9]{64})[/\\]"
+    r"(?P<name>[^/\\\r\n\x00]{1,255}?)(?= ~\]|\](?:\s|$)|\. Its | instead of asking |\n|$)")
+
+
+def _shorten_note(text: str) -> str:
+    if 'native-inputs' not in text:
+        return text
+    from gateway.session_ingress_media import native_inputs_root, short_media_path
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+
+    def replace(match: re.Match) -> str:
+        try:
+            root = native_inputs_root()
+            visible = to_agent_visible_cache_path(str(root))
+            if visible is not None and match['root'] in (str(root), visible) and match['name'] not in ('.', '..'):
+                path = root / match['digest'] / match['name']
+                alias = short_media_path(path)
+                if alias is not None and (shown := to_agent_visible_cache_path(str(alias))):
+                    return match['label'] + shown
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return match[0]
+
+    return _ATTACHMENT_LOCATION.sub(replace, text)
+
+
+def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
+    """Keep the long identity path off the wire, including after context engine selection."""
+    for row in messages:
+        if row.get('role') != 'user':
+            continue
+        content = row.get('content')
+        if isinstance(content, str):
+            row['content'] = _shorten_note(content)
+        elif isinstance(content, list) and any(
+            isinstance(p, dict) and isinstance(p.get('text'), str) and 'native-inputs' in p['text'] for p in content
+        ):
+            row['content'] = [
+                {**part, 'text': _shorten_note(part['text'])}
+                if isinstance(part, dict) and isinstance(part.get('text'), str) else part for part in content
+            ]
+
+
 def resolve_replay_recent_images(cfg: dict) -> int:
     """``vision.replay_recent_images`` as an int >= 0; an unusable value warns and disables replay."""
     vision = (cfg or {}).get("vision")

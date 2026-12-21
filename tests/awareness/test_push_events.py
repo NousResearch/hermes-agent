@@ -256,3 +256,18 @@ def test_a_watch_saved_before_event_push_existed_is_offered_once_it_does(portal,
     assert run_watch_job(job, account.key) == (True, "") and portal.fake.watched == {"conn_1"}
     puts = [c for c in portal.fake.calls if c[0] == "PUT"]
     assert run_watch_job(job, account.key) == (True, "") and [c for c in portal.fake.calls if c[0] == "PUT"] == puts
+
+
+@pytest.mark.parametrize("answer, outcome, pending", [
+    (_Response(200, {"connectionId": "conn_1", "connector": "gmail", "watched": False, "triggers": []}), "withdrawn", []),
+    (_Response(502, {"error": "watch_cleanup_pending"}), "cleanup_pending", []),
+    (_Response(404, {"error": "Not found"}), "withdrawn", []),
+    (_Response(503, {"error": "busy"}), "unconfirmed", ["conn_1"]),
+])
+def test_what_the_portal_answers_an_unwatch_is_what_the_user_is_told(portal, answer, outcome, pending):
+    """200: gone. 502 ``watch_cleanup_pending``: consent stopped there, the Portal clears the vendor side
+    itself, so Hermes does not retry. 404: push is off, nothing held. Anything else: retried later."""
+    _watch()
+    portal.fake.request = lambda method, url, **kw: answer
+    assert stop_watching(WatchAccount.parse("gmail/work"), report=True) == (True, outcome)
+    assert push.pending_withdrawals() == pending

@@ -178,12 +178,18 @@ def _set_watch(account, on: bool) -> None:
               f"wakes the agent only for what needs you (hermes awareness status). "
               f"Stop: hermes connectors watch {account.label} off")
         if push:
-            print(f"Nous Portal also pushes its changes ({push}), so they arrive within the next check.")
+            # Registered, not yet proven: only a delivered change shows push works (hermes awareness status).
+            print(f"Nous Portal also set up change notifications for it ({push}); Hermes keeps checking "
+                  f"{WATCH_SCHEDULE} either way.")
         return
-    from awareness.push import pending_withdrawals
+    from awareness.push import CLEANUP_PENDING, UNCONFIRMED
 
-    print(f"Stopped watching {account.label}." if stop_watching(account) else f"{account.label} was not watched.")
-    if account.connection_id and account.connection_id in pending_withdrawals():
+    changed, portal = stop_watching(account, report=True)
+    print(f"Stopped watching {account.label}." if changed else f"{account.label} was not watched.")
+    if portal == CLEANUP_PENDING:
+        print("Nous Portal stopped watching it; it is still removing the app's change notifications and "
+              "finishes on its own.")
+    elif portal == UNCONFIRMED:
         print("Nous Portal has not confirmed it stopped watching yet; Hermes keeps asking until it does.")
 
 

@@ -26,8 +26,19 @@ from awareness.watchers import DEFINITIONS, path_get
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
 
-__all__ = ["EVENTS_CURSOR", "ensure_mirrored", "forget_mirror", "ingest_events", "mirror_watch", "pending_withdrawals",
-           "retry_withdrawals", "withdraw_watch"]
+__all__ = [
+    "CLEANUP_PENDING",
+    "EVENTS_CURSOR",
+    "UNCONFIRMED",
+    "WITHDRAWN",
+    "ensure_mirrored",
+    "forget_mirror",
+    "ingest_events",
+    "mirror_watch",
+    "pending_withdrawals",
+    "retry_withdrawals",
+    "withdraw_watch",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -161,33 +172,40 @@ _WITHDRAW = "portal_unwatch:"
 _MAYBE = "unconfirmed"  # a watch request that may have reached the gateway
 
 
-def withdraw_watch(account: WatchAccount) -> bool:
-    """Ask the Portal to stop watching the account (its vendor triggers and held events go with it).
-    True once it no longer holds the watch (done, or 404: nothing there to remove). Any other failure
-    is recorded and retried by :func:`retry_withdrawals` on every later awareness run, never dropped."""
-    if account.app is None or not account.connection_id:
-        return True
+# What a DELETE answered (``withdraw_watch``): the Portal holds nothing more; consent stopped there and
+# it finishes removing the vendor's triggers itself (502 ``watch_cleanup_pending``, retried hourly by the
+# Portal); or not confirmed, so Hermes asks again on every later awareness run.
+WITHDRAWN, CLEANUP_PENDING, UNCONFIRMED = "withdrawn", "cleanup_pending", "unconfirmed"
+_CLEANUP_PENDING_CODE = "watch_cleanup_pending"
+
+
+def withdraw_watch(account: WatchAccount) -> str:
+    """Ask the Portal to stop watching the account. ``WITHDRAWN`` (200, or 404: push off, nothing held),
+    ``CLEANUP_PENDING`` (consent stopped, the Portal clears the vendor side itself) or ``UNCONFIRMED``,
+    which is recorded and retried by :func:`retry_withdrawals`, never dropped."""
+    if account.app not in _SHAPES or not account.connection_id:
+        return WITHDRAWN
     if read_state(_mirrored_key(account.key)) is None:
-        return True  # the Portal never took (or could have taken) this watch: nothing to remove
+        return WITHDRAWN  # the Portal never took (or could have taken) this watch: nothing to remove
     delete_state(_mirrored_key(account.key))
     write_state(_WITHDRAW + account.connection_id, account.key)
     return _withdraw(account.connection_id)
 
 
-def _withdraw(connection_id: str) -> bool:
+def _withdraw(connection_id: str) -> str:
     from tools.connectors.gateway.errors import GatewayUnavailable, ToolGatewayError
 
+    outcome = WITHDRAWN
     try:
         _client().watch_account(connection_id, on=False)
-    except GatewayUnavailable as exc:
-        if exc.status != 404:
-            logger.info("awareness: the Portal did not stop watching %s yet (%s); retrying later", connection_id, exc)
-            return False
     except ToolGatewayError as exc:
-        logger.info("awareness: the Portal did not stop watching %s yet (%s); retrying later", connection_id, exc)
-        return False
+        if exc.code == _CLEANUP_PENDING_CODE:
+            outcome = CLEANUP_PENDING
+        elif not (isinstance(exc, GatewayUnavailable) and exc.status == 404):
+            logger.info("awareness: the Portal did not stop watching %s yet (%s); retrying later", connection_id, exc)
+            return UNCONFIRMED
     delete_state(_WITHDRAW + connection_id)
-    return True
+    return outcome
 
 
 def pending_withdrawals() -> list[str]:
@@ -206,7 +224,7 @@ def retry_withdrawals() -> int:
     for connection_id in pending_withdrawals():
         if connection_id in watched:
             delete_state(_WITHDRAW + connection_id)
-        elif not _withdraw(connection_id):
+        elif _withdraw(connection_id) == UNCONFIRMED:
             left += 1
     return left
 

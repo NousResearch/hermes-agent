@@ -13,7 +13,7 @@ from typing import Any, Optional
 from awareness.consent import WatchAccount
 from tools.connectors.read_request import Failure
 
-__all__ = ["REPLACES_FIELD", "AccountGone", "active_connection_ids", "resolve_for_tick"]
+__all__ = ["AccountGone", "active_connection_ids", "resolve_for_tick"]
 
 logger = logging.getLogger(__name__)
 
@@ -57,22 +57,6 @@ def addressed_connection(app: str, name: Optional[str]) -> Optional[str]:
     return str(named[0]["connectionId"]) if len(named) == 1 else None
 
 
-# The Portal's link from a reconnected account to the connection it replaced (proposed contract
-# field; until a Portal sends it, a reconnect needs the user's new consent).
-REPLACES_FIELD = "replacesConnectionId"
-
-
-def _reconnected(account: WatchAccount, active: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """The account the Portal says replaced the watched connection (its ``replacesConnectionId``),
-    or None. Never a name match: a new connection under the same alias may be another mailbox, so
-    without that stable link the watch stays where the user put it and asks them to choose again."""
-    same = [r for r in active if str(r.get(REPLACES_FIELD) or "") == account.connection_id]
-    if len(same) != 1:
-        return None
-    logger.info("awareness: %s was reconnected as %s; the watch follows it", account.key, same[0].get("connectionId"))
-    return same[0]
-
-
 def resolve_for_tick(account: WatchAccount) -> tuple[WatchAccount, Optional[WatchAccount]]:
     """``(account to read, entry to store)``: the account keyed by its connection id and named as the
     Portal names it now. The second item is the consent entry to write when it differs (a legacy
@@ -83,8 +67,8 @@ def resolve_for_tick(account: WatchAccount) -> tuple[WatchAccount, Optional[Watc
     rows = [r for r in every if not r.get("disabled")]
     if account.connection_id:
         row = next((r for r in rows if str(r.get("connectionId")) == account.connection_id), None)
-        if row is None:
-            row = _reconnected(account, rows)
+        # A reconnect retires the connection and ends its watch at the Portal: the new connection, even
+        # under the same name, is watched only on the user's own new consent.
         if row is None and any(str(r.get("connectionId")) == account.connection_id for r in every):
             raise AccountGone(Failure.not_signed_in, f"This {account.app} account was reconnected as a new connection. "
                                                      f"Hermes does not move watching to it by name; turn watching on for "

@@ -19,7 +19,7 @@ from typing import Any, Optional
 from awareness.accounts import AccountGone, resolve_for_tick
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.push import (ensure_mirrored, forget_mirror, ingest_events, mirror_watch, pending_withdrawals,
-                            retry_withdrawals)
+                            retry_withdrawals, withdraw_watch)
 from cron.builtin_jobs import builtin_script
 
 __all__ = ["WATCH_RUNNER", "WATCH_SCHEDULE", "ensure_watcher_job", "remove_all_jobs", "run_watch_job",
@@ -135,9 +135,10 @@ def _replaced_by(account: WatchAccount) -> list[WatchAccount]:
     return [a for a in others if a.connection_id not in active]
 
 
-def stop_watching(account: WatchAccount) -> bool:
+def stop_watching(account: WatchAccount, *, report: bool = False) -> Any:
     """Withdraw consent, drop the account's pending work and its job, and the shared awareness jobs
-    when it was the last watched account; True when anything changed."""
+    when it was the last watched account; True when anything changed. With ``report``:
+    ``(changed, what the Portal answered)`` (``awareness.push.withdraw_watch``)."""
     from cron.jobs import remove_job
 
     from awareness.consent import set_watching
@@ -145,7 +146,7 @@ def stop_watching(account: WatchAccount) -> bool:
     from awareness.queue import retire_account
 
     account = _stored(account) or account
-    mirror_watch(account, False)
+    portal = withdraw_watch(account)
     forget_mirror(account.key)
     retire_account(account.key)
     job = watcher_job(account)
@@ -153,7 +154,7 @@ def stop_watching(account: WatchAccount) -> bool:
     changed = set_watching(account, False)
     if not watched_accounts() and not pending_withdrawals():
         remove_pipeline_jobs()  # else the Awareness tick keeps retrying the unwatch, then removes itself
-    return bool(changed or removed)
+    return (bool(changed or removed), portal) if report else bool(changed or removed)
 
 
 def remove_all_jobs() -> None:

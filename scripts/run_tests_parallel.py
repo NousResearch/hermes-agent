@@ -1453,6 +1453,17 @@ def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_
 
 def main() -> int:
     _make_stdio_glyph_safe()
+    # Test environments are shared across checkouts and reclaimed when unused:
+    # lease this run's for its whole lifetime (the reference keeps it held).
+    # A runner copied outside a checkout (its own tests) has no pm to lease with.
+    try:
+        from pm.operations import hold_generation
+        lease = hold_generation(Path(sys.prefix))  # noqa: F841
+    except ImportError:
+        pass
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,

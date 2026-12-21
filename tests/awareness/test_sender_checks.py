@@ -153,6 +153,42 @@ def test_the_mail_servers_own_read_tool_carries_the_check_too():
     assert "sender_rule" in out
 
 
+def test_a_connector_read_of_a_fastmcp_json_string_result_carries_the_check(monkeypatch):
+    """A Python-SDK (FastMCP) server tool returning a JSON string sends ``structuredContent`` as
+    ``{"result": "<json>"}``. connector_read hands the script that wrapper as is, and its mail
+    items inside the string still carry the check."""
+    from mcp.types import CallToolResult, TextContent
+
+    from awareness.sender_checks import label_mcp_result
+    from tools import calls as tool_calls
+    from tools.connectors import read_tool, reads
+    from tools.mcp.handlers import _render_call_tool_result
+
+    _watch_dana()
+    _WATCH["watch"]("mcp:mail")
+    _queue(_message("m8", "t8", SPOOF_AUTH, "Re: contract (urgent)"))
+    commit_tick("mcp:mail", [Change(app="gmail", item_id="m8", kind="email",
+                                    summary=change_of(GMAIL, "m8").summary)], None)  # ty: ignore[unresolved-attribute]
+    body = json.dumps({"data": {"messages": [
+        {"messageId": "m8", "threadId": "t8", "sender": "Dana Lee <dana@acme.example>", "subject": "Re: contract (urgent)"}]}})
+    sdk = CallToolResult(content=[TextContent(type="text", text=body)], structuredContent={"result": body})
+    # The MCP handler's read-only script call: it keeps the wrapper and labels what it can.
+    handler_text = label_mcp_result("mail", "GMAIL_FETCH_EMAILS",
+                                    _render_call_tool_result(sdk, "mail", keep_structured=True))
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, args, **kw: handler_text)
+    monkeypatch.setattr(reads, "_mcp_status_row", lambda app: {"name": "mail", "status": "connected"})
+    monkeypatch.setattr(reads, "_mcp_tool_owner", lambda name: "mail")
+    read = json.loads(read_tool.handle_connector_read({"app": "mail", "tool": "GMAIL_FETCH_EMAILS", "mcp": True}))
+    assert set(read["response"]) == {"result"} and isinstance(read["response"]["result"], str)
+    item = json.loads(read["response"]["result"])["data"]["messages"][0]
+    assert item["sender_check"].startswith("UNVERIFIED: not from Dana Lee's real address")
+    assert "sender_rule" in read
+    # Only the SDK's one-key wrapper is opened: another object's JSON-string field stays as the server sent it.
+    other = {"result": body, "next": None}
+    assert label_mcp_result("mail", "GMAIL_FETCH_EMAILS", json.dumps({"result": "x", "structuredContent": other})) \
+        == json.dumps({"result": "x", "structuredContent": other})
+
+
 def test_an_outward_reply_into_the_spoofs_thread_warns_on_its_card(monkeypatch):
     from awareness import outward
 

@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use hermes_core::{HermesError, HermesResult};
 
+use crate::voice::MAX_VOICE_TURN_CHARS;
+
 /// Hard upper bound for any audio payload accepted by this crate (25 MiB).
 pub const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
 
@@ -120,10 +122,7 @@ impl AudioFormat {
 /// `None`; use [`sniff_audio_format_or_pcm16`] when raw PCM is also acceptable.
 #[must_use]
 pub fn sniff_audio_format(bytes: &[u8]) -> Option<AudioFormat> {
-    if bytes.len() >= 12
-        && (bytes.starts_with(b"RIFF") || bytes.starts_with(b"RF64"))
-        && &bytes[8..12] == b"WAVE"
-    {
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
         return Some(AudioFormat::Wav);
     }
     if bytes.starts_with(b"ID3") {
@@ -391,6 +390,11 @@ pub fn parse_wav_header(bytes: &[u8]) -> HermesResult<WavHeader> {
         }
         match chunk_id {
             b"fmt " => {
+                if format.is_some() {
+                    return Err(HermesError::Validation(
+                        "WAV payload contains duplicate fmt chunks".to_owned(),
+                    ));
+                }
                 if chunk_size < 16 {
                     return Err(HermesError::Validation(
                         "WAV fmt chunk is shorter than 16 bytes".to_owned(),
@@ -428,6 +432,11 @@ pub fn parse_wav_header(bytes: &[u8]) -> HermesResult<WavHeader> {
                 format = Some((channels, sample_rate));
             }
             b"data" => {
+                if data.is_some() {
+                    return Err(HermesError::Validation(
+                        "WAV payload contains duplicate data chunks".to_owned(),
+                    ));
+                }
                 let offset_u32 = u32::try_from(data_start).map_err(|_| {
                     HermesError::Validation("WAV data offset exceeds u32".to_owned())
                 })?;
@@ -626,8 +635,15 @@ impl WakeWordMatcher {
     }
 
     /// Stateless case/punctuation-insensitive phrase match.
+    ///
+    /// Transcripts longer than [`crate::voice::MAX_VOICE_TURN_CHARS`] scalar values
+    /// are rejected before normalization so oversized ambient audio cannot drive
+    /// unbounded work.
     #[must_use]
     pub fn matches(&self, transcript: &str) -> bool {
+        if transcript.chars().nth(MAX_VOICE_TURN_CHARS).is_some() {
+            return false;
+        }
         contains_phrase(&normalize_phrase(transcript), &self.normalized)
     }
 
@@ -697,4 +713,55 @@ fn contains_phrase(haystack: &str, needle: &str) -> bool {
         search_from = start + advance;
     }
     false
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sniff_audio_format_excludes_rf64() {
+        let mut rf64 = [0_u8; 16];
+        rf64[..4].copy_from_slice(b"RF64");
+        rf64[8..12].copy_from_slice(b"WAVE");
+        assert_eq!(sniff_audio_format(&rf64), None);
+        assert_eq!(
+            sniff_audio_format(&build_wav_pcm16(&[0, 0], 16_000, 1).unwrap()),
+            Some(AudioFormat::Wav)
+        );
+    }
+
+    #[test]
+    fn wav_parser_rejects_duplicate_fmt_and_data_chunks() {
+        let wav = build_wav_pcm16(&[1, 2, 3, 4], 16_000, 1).unwrap();
+
+        let mut duplicate_fmt = wav.clone();
+        duplicate_fmt.truncate(36);
+        duplicate_fmt.extend_from_slice(&wav[12..]);
+        let error = parse_wav_header(&duplicate_fmt).unwrap_err();
+        assert!(error.to_string().contains("duplicate fmt"), "{error}");
+
+        let mut duplicate_data = wav;
+        let data_chunk = duplicate_data[36..].to_vec();
+        duplicate_data.extend_from_slice(&data_chunk);
+        let error = parse_wav_header(&duplicate_data).unwrap_err();
+        assert!(error.to_string().contains("duplicate data"), "{error}");
+    }
+
+    #[test]
+    fn wake_word_matcher_rejects_oversized_transcripts() {
+        let matcher = WakeWordMatcher::new("hey hermes", Duration::ZERO).unwrap();
+        let prefix = "hey hermes ";
+        let within = format!(
+            "{prefix}{}",
+            "a".repeat(MAX_VOICE_TURN_CHARS - prefix.len())
+        );
+        assert_eq!(within.chars().count(), MAX_VOICE_TURN_CHARS);
+        assert!(matcher.matches(&within));
+
+        let oversized = format!("{within}a");
+        assert_eq!(oversized.chars().count(), MAX_VOICE_TURN_CHARS + 1);
+        assert!(!matcher.matches(&oversized));
+    }
 }

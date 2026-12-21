@@ -15,15 +15,12 @@ use hermes_security::{PathPolicy, Redactor};
 use hermes_tools::{Tool, ToolContext, ToolResult};
 use serde_json::{Value, json};
 
-use crate::audio::{
-    AudioFormat, MAX_AUDIO_BYTES, ensure_audio_size, sniff_audio_format,
-    sniff_audio_format_or_pcm16,
-};
+use crate::audio::{AudioFormat, MAX_AUDIO_BYTES, ensure_audio_size, sniff_audio_format};
 use crate::generation::{
     FalImageProvider, FalVideoProvider, ImageGenProvider, ImageGenRequest, OpenAiImageProvider,
     PollConfig, VideoGenProvider, VideoGenRequest, write_generated_image,
 };
-use crate::http::truncate_chars;
+use crate::http::{truncate_chars, validate_media_endpoint};
 use crate::process::read_open_file_bounded;
 use crate::stt::{CommandSttProvider, OpenAiSttProvider, SttProvider, SttRequest, SttResponse};
 use crate::tts::{
@@ -177,9 +174,84 @@ fn parse_format(args: &Value, key: &str) -> HermesResult<Option<AudioFormat>> {
         .transpose()
 }
 
+/// Whether `path` carries an explicit raw-PCM extension.
+fn has_raw_pcm_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("pcm")
+                || extension.eq_ignore_ascii_case("pcm16")
+                || extension.eq_ignore_ascii_case("raw")
+        })
+}
+
+/// Require container magic matching the declared or sniffed audio format.
+///
+/// Raw PCM16 is accepted only for an explicit `pcm16` request on a `.pcm`, `.pcm16`,
+/// or `.raw` file with a non-empty even byte length.
+fn resolve_transcribe_audio_format(
+    explicit: Option<AudioFormat>,
+    target: &Path,
+    audio: &[u8],
+) -> HermesResult<AudioFormat> {
+    let sniffed = sniff_audio_format(audio);
+    match explicit {
+        Some(AudioFormat::Pcm16) => {
+            if !has_raw_pcm_extension(target) {
+                return Err(HermesError::Validation(
+                    "raw PCM16 transcription requires a .pcm, .pcm16, or .raw extension"
+                        .to_owned(),
+                ));
+            }
+            if audio.is_empty() || !audio.len().is_multiple_of(2) {
+                return Err(HermesError::Validation(
+                    "raw PCM16 transcription requires a non-empty even byte length".to_owned(),
+                ));
+            }
+            Ok(AudioFormat::Pcm16)
+        }
+        Some(format) => match sniffed {
+            Some(detected) if detected == format => Ok(format),
+            Some(detected) => Err(HermesError::Validation(format!(
+                "audio file contents are {} but 'format' declared {}",
+                detected.as_str(),
+                format.as_str()
+            ))),
+            None => Err(HermesError::Validation(format!(
+                "audio file contents do not match declared format '{}'",
+                format.as_str()
+            ))),
+        },
+        None => sniffed.ok_or_else(|| {
+            HermesError::Validation(
+                "audio file is not a recognized container; supply 'format': 'pcm16' only for raw .pcm, .pcm16, or .raw files"
+                    .to_owned(),
+            )
+        }),
+    }
+}
+
 /// Convert text for a tool result while redacting session secrets.
 fn redact_for_tool(text: &str, context: &MediaToolContext<'_>) -> String {
     Redactor::redact_text(text, Some(context.secrets))
+}
+
+/// Validate a provider-returned video URL and redact secrets before exposure.
+fn sanitize_video_url(
+    url: &str,
+    allow_loopback: bool,
+    context: &MediaToolContext<'_>,
+) -> HermesResult<String> {
+    validate_media_endpoint(url, allow_loopback)?;
+    Ok(redact_for_tool(url, context))
+}
+
+/// Render a confined path relative to the workspace root with forward slashes.
+fn workspace_relative_path(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// Build a tool result from structured metadata and an error flag.
@@ -290,12 +362,15 @@ impl SpeakTool {
     ) -> HermesResult<ToolResult> {
         let text = required_string(&args, "text")?;
         let path = required_string(&args, "path")?;
-        // Validate confinement before spending money on a remote request.
+        // Best-effort preflight before spending money on a remote request; workspace
+        // confinement is re-enforced atomically by `write_atomic_with_status`.
         context.path_policy.check_write(Path::new(&path))?;
         let voice = optional_string(&args, "voice")?.unwrap_or_else(|| self.voice.clone());
         let model = optional_string(&args, "model")?.unwrap_or_else(|| self.model.clone());
         let format = parse_format(&args, "format")?.unwrap_or(self.format);
-        let speed = optional_f64(&args, "speed")?.map(truncate_f64_to_f32);
+        let speed = optional_f64(&args, "speed")?
+            .map(validate_speed)
+            .transpose()?;
         let request = TtsRequest {
             text,
             voice: Some(voice),
@@ -331,12 +406,13 @@ impl SpeakTool {
                 "speech media write task failed: {error}"
             )))
         })??;
+        let relative_path = workspace_relative_path(&target, context.path_policy.root());
         let metadata = json!({
             "status": "ok",
             "provider": response.provider,
             "format": response.format.as_str(),
             "bytes": response.audio.len(),
-            "path": target.display().to_string(),
+            "path": relative_path,
             "content_type": response.content_type,
         });
         Ok(tool_success(metadata))
@@ -452,18 +528,8 @@ impl TranscribeTool {
                     "audio read task failed: {error}"
                 )))
             })??;
-        let format = if let Some(format) = parse_format(&args, "format")? {
-            format
-        } else {
-            sniff_audio_format(&audio)
-                .or_else(|| AudioFormat::from_path(&target))
-                .or_else(|| sniff_audio_format_or_pcm16(&audio))
-                .ok_or_else(|| {
-                    HermesError::Validation(
-                        "could not determine audio format; supply the 'format' argument".to_owned(),
-                    )
-                })?
-        };
+        let explicit_format = parse_format(&args, "format")?;
+        let format = resolve_transcribe_audio_format(explicit_format, &target, &audio)?;
         let model = optional_string(&args, "model")?.unwrap_or_else(|| self.model.clone());
         let request = SttRequest {
             audio,
@@ -482,13 +548,14 @@ impl TranscribeTool {
         let response: SttResponse = provider.transcribe(&request).await?;
         let transcript = redact_for_tool(&response.text, context);
         let transcript = truncate_transcript(&transcript);
+        let relative_path = workspace_relative_path(&target, context.path_policy.root());
         let metadata = json!({
             "status": "ok",
             "provider": response.provider,
             "text": transcript,
             "language": response.language,
             "duration_secs": response.duration_secs,
-            "path": target.display().to_string(),
+            "path": relative_path,
             "format": format.as_str(),
             "bytes": request.audio.len(),
         });
@@ -500,6 +567,16 @@ impl Default for TranscribeTool {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Validate a requested TTS speed and convert it to the provider's `f32` field.
+fn validate_speed(value: f64) -> HermesResult<f32> {
+    if !value.is_finite() || !(0.25..=4.0).contains(&value) {
+        return Err(invalid_arguments(
+            "'speed' must be a finite number between 0.25 and 4.0".to_owned(),
+        ));
+    }
+    Ok(truncate_f64_to_f32(value))
 }
 
 /// Convert a validated JSON speed value to the provider's `f32` field.
@@ -651,14 +728,19 @@ impl ImageGenerationTool {
     ) -> HermesResult<ToolResult> {
         let prompt = required_string(&args, "prompt")?;
         let path = required_string(&args, "path")?;
+        // Best-effort preflight before spending money on a remote request; workspace
+        // confinement is re-enforced atomically by `write_atomic_with_status`.
         context.path_policy.check_write(Path::new(&path))?;
         let model = optional_string(&args, "model")?.unwrap_or_else(|| self.model.clone());
         let size = optional_string(&args, "size")?.or_else(|| self.size.clone());
         let quality = optional_string(&args, "quality")?;
         let count = optional_u64(&args, "count")?
             .map(|value| {
+                if !(1..=8).contains(&value) {
+                    return Err(invalid_arguments("'count' must be between 1 and 8"));
+                }
                 u8::try_from(value)
-                    .map_err(|_| invalid_arguments("'count' must be between 1 and 8".to_owned()))
+                    .map_err(|_| invalid_arguments("'count' must be between 1 and 8"))
             })
             .transpose()?
             .unwrap_or(1);
@@ -705,11 +787,12 @@ impl ImageGenerationTool {
             .revised_prompt
             .as_deref()
             .map(|text| truncate_chars(&redact_for_tool(text, context), MAX_REVISED_PROMPT_CHARS));
+        let relative_path = workspace_relative_path(&target, context.path_policy.root());
         let metadata = json!({
             "status": "ok",
             "provider": response.provider,
             "model": response.model,
-            "path": target.display().to_string(),
+            "path": relative_path,
             "mime_type": image.mime_type,
             "bytes": image.bytes.len(),
             "revised_prompt": revised,
@@ -821,15 +904,23 @@ impl VideoGenerationTool {
         let model = optional_string(&args, "model")?.unwrap_or_else(|| self.model.clone());
         let duration_seconds = optional_u64(&args, "duration_seconds")?
             .map(|value| {
-                u32::try_from(value).map_err(|_| {
-                    invalid_arguments("'duration_seconds' must be between 1 and 60".to_owned())
-                })
+                if !(1..=60).contains(&value) {
+                    return Err(invalid_arguments(
+                        "'duration_seconds' must be between 1 and 60",
+                    ));
+                }
+                u32::try_from(value)
+                    .map_err(|_| invalid_arguments("'duration_seconds' must be between 1 and 60"))
             })
             .transpose()?;
+        let image_url = optional_string(&args, "image_url")?;
+        if let Some(url) = image_url.as_deref() {
+            validate_media_endpoint(url, self.allow_loopback)?;
+        }
         let request = VideoGenRequest {
             prompt,
             model: Some(model),
-            image_url: optional_string(&args, "image_url")?,
+            image_url,
             duration_seconds,
             aspect_ratio: optional_string(&args, "aspect_ratio")?,
         };
@@ -853,12 +944,17 @@ impl VideoGenerationTool {
             .error
             .as_deref()
             .map(|text| redact_for_tool(text, context));
+        let video_url = polled
+            .video_url
+            .as_deref()
+            .map(|url| sanitize_video_url(url, self.allow_loopback, context))
+            .transpose()?;
         let metadata = json!({
             "status": status,
             "provider": job.provider,
             "request_id": polled.request_id,
             "model": job.model,
-            "video_url": polled.video_url,
+            "video_url": video_url,
             "error": error,
         });
         Ok(tool_result(metadata, failed))
@@ -1032,5 +1128,353 @@ mod tests {
         assert_eq!(returned.chars().count(), MAX_REVISED_PROMPT_CHARS);
         assert!(!returned.contains("top_secret"), "{returned}");
         assert!(returned.ends_with("..."), "{returned}");
+        assert_eq!(result.metadata["path"], "cat.png");
+    }
+
+    #[tokio::test]
+    async fn image_generation_tool_rejects_out_of_range_count() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let secrets = SecretScope::in_memory();
+        let context = MediaToolContext::new(&policy, &secrets);
+        let tool = ImageGenerationTool::new();
+        for count in [0_u64, 9, 255] {
+            let error = tool
+                .run(
+                    json!({"prompt": "cat", "path": "cat.png", "count": count}),
+                    &context,
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(&error, HermesError::Tool(_)), "{error:?}");
+            assert!(error.to_string().contains("1 and 8"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn video_generation_tool_rejects_out_of_range_duration() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let secrets = SecretScope::in_memory();
+        let context = MediaToolContext::new(&policy, &secrets);
+        let tool = VideoGenerationTool::new();
+        for duration in [0_u64, 61, u64::from(u32::MAX)] {
+            let error = tool
+                .run(
+                    json!({"prompt": "paper boat", "duration_seconds": duration}),
+                    &context,
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(&error, HermesError::Tool(_)), "{error:?}");
+            assert!(error.to_string().contains("1 and 60"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn speak_tool_rejects_invalid_speed_before_provider_call() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let secrets = SecretScope::in_memory();
+        let context = MediaToolContext::new(&policy, &secrets);
+        let tool = SpeakTool::new();
+        for speed in [1e308_f64, 0.0, -1.0, 5.0] {
+            let error = tool
+                .run(
+                    json!({"text": "hello", "path": "out.mp3", "speed": speed}),
+                    &context,
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(&error, HermesError::Tool(_)), "{error:?}");
+            assert!(error.to_string().contains("speed"), "{error}");
+        }
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(validate_speed(value).is_err());
+        }
+        assert!(validate_speed(0.25).is_ok());
+        assert!(validate_speed(4.0).is_ok());
+    }
+
+    #[test]
+    fn transcribe_format_validation_requires_magic_or_explicit_raw_pcm() {
+        let wav = crate::audio::build_wav_pcm16(&[0, 1, 2, 3], 16_000, 1).unwrap();
+        let pcm = [0_u8, 1, 2, 3];
+
+        assert_eq!(
+            resolve_transcribe_audio_format(None, Path::new("input.wav"), &wav).unwrap(),
+            AudioFormat::Wav
+        );
+        assert_eq!(
+            resolve_transcribe_audio_format(Some(AudioFormat::Wav), Path::new("input.wav"), &wav)
+                .unwrap(),
+            AudioFormat::Wav
+        );
+        for name in ["voice.pcm", "voice.pcm16", "voice.raw", "voice.PCM"] {
+            assert_eq!(
+                resolve_transcribe_audio_format(Some(AudioFormat::Pcm16), Path::new(name), &pcm)
+                    .unwrap(),
+                AudioFormat::Pcm16
+            );
+        }
+        assert!(
+            resolve_transcribe_audio_format(Some(AudioFormat::Mp3), Path::new("input.mp3"), &wav)
+                .is_err()
+        );
+        assert!(resolve_transcribe_audio_format(None, Path::new("voice.pcm"), &pcm).is_err());
+        assert!(
+            resolve_transcribe_audio_format(
+                Some(AudioFormat::Pcm16),
+                Path::new("voice.pcm"),
+                b"odd"
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_transcribe_audio_format(Some(AudioFormat::Pcm16), Path::new("voice.pcm"), b"")
+                .is_err()
+        );
+
+        for name in [
+            ".env",
+            "secret.pem",
+            "key.key",
+            "conf.json",
+            "conf.toml",
+            "notes.txt",
+            "src.rs",
+            "no-extension",
+        ] {
+            for explicit in [None, Some(AudioFormat::Wav), Some(AudioFormat::Pcm16)] {
+                assert!(
+                    resolve_transcribe_audio_format(explicit, Path::new(name), b"ab").is_err(),
+                    "{name} {explicit:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn transcribe_tool_accepts_audio_and_rejects_non_audio_files() {
+        use axum::Router;
+        use axum::routing::post;
+
+        let app = Router::new().route(
+            "/v1/audio/transcriptions",
+            post(|| async { axum::Json(json!({"text": "spoken"})) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let wav = crate::audio::build_wav_pcm16(&[0, 1, 2, 3], 16_000, 1).unwrap();
+        std::fs::write(directory.path().join("voice.wav"), wav).unwrap();
+        std::fs::write(directory.path().join("raw.pcm"), b"\x00\x01\x02\x03").unwrap();
+        std::fs::write(directory.path().join(".env"), b"API_KEY=abcdefghijklmnop").unwrap();
+        std::fs::write(directory.path().join("notes.txt"), b"plain text").unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", "tool-stt-test-key").unwrap();
+        let context = MediaToolContext::new(&policy, &secrets);
+        let tool = TranscribeTool::new().with_base_url(format!("http://{addr}"), true);
+
+        for args in [
+            json!({"path": ".env"}),
+            json!({"path": ".env", "format": "wav"}),
+            json!({"path": ".env", "format": "pcm16"}),
+            json!({"path": "notes.txt"}),
+            json!({"path": "notes.txt", "format": "wav"}),
+            json!({"path": "notes.txt", "format": "pcm16"}),
+        ] {
+            let error = tool.run(args, &context).await.unwrap_err();
+            assert!(matches!(&error, HermesError::Validation(_)), "{error:?}");
+        }
+
+        let container_result = tool
+            .run(json!({"path": "voice.wav"}), &context)
+            .await
+            .unwrap();
+        assert_eq!(container_result.metadata["format"], "wav");
+        assert_eq!(container_result.metadata["path"], "voice.wav");
+
+        let raw_pcm_result = tool
+            .run(json!({"path": "raw.pcm", "format": "pcm16"}), &context)
+            .await
+            .unwrap();
+        assert_eq!(raw_pcm_result.metadata["format"], "pcm16");
+        assert_eq!(raw_pcm_result.metadata["path"], "raw.pcm");
+        assert_eq!(raw_pcm_result.metadata["text"], "spoken");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn video_generation_tool_rejects_unsafe_image_urls() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let secrets = SecretScope::in_memory();
+        let context = MediaToolContext::new(&policy, &secrets);
+        let tool = VideoGenerationTool::new();
+        for url in [
+            "http://169.254.169.254/latest/meta-data",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            concat!("https://user:pass@", "example.com/reference.png"),
+            "http://127.0.0.1/reference.png",
+        ] {
+            let error = tool
+                .run(json!({"prompt": "paper boat", "image_url": url}), &context)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, HermesError::Security(_)),
+                "{url}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn returned_video_urls_are_validated_and_redacted() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let secrets = SecretScope::in_memory();
+        let context = MediaToolContext::new(&policy, &secrets);
+        for url in [
+            "http://169.254.169.254/video.mp4",
+            "http://10.0.0.1/video.mp4",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://127.0.0.1/video.mp4",
+        ] {
+            let error = sanitize_video_url(url, false, &context).unwrap_err();
+            assert!(
+                matches!(&error, HermesError::Security(_)),
+                "{url}: {error:?}"
+            );
+        }
+        let redacted = sanitize_video_url(
+            "https://cdn.example.com/clip.mp4?token=video-query-secret-123",
+            false,
+            &context,
+        )
+        .unwrap();
+        assert!(redacted.contains("[REDACTED]"), "{redacted}");
+        assert!(!redacted.contains("video-query-secret-123"), "{redacted}");
+        assert!(sanitize_video_url("http://127.0.0.1/video.mp4", true, &context).is_ok());
+    }
+
+    #[tokio::test]
+    async fn video_generation_tool_redacts_returned_video_url() {
+        use axum::Router;
+        use axum::routing::{get, post};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let submit_base = base.clone();
+        let route_base = base.clone();
+        let app = Router::new()
+            .route(
+                "/fal-ai/veo3",
+                post(move || {
+                    let base = submit_base.clone();
+                    async move {
+                        axum::Json(json!({
+                            "request_id": "video-tool-redact",
+                            "status_url": format!("{base}/status"),
+                            "response_url": format!("{base}/result")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/status",
+                get(move || {
+                    let base = route_base.clone();
+                    async move {
+                        axum::Json(json!({
+                            "status": "COMPLETED",
+                            "video": {
+                                "url": format!("{base}/clip.mp4?token=video-query-secret-123")
+                            }
+                        }))
+                    }
+                }),
+            );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("FAL_KEY", "tool-fal-test-key").unwrap();
+        let context = MediaToolContext::new(&policy, &secrets);
+        let tool = VideoGenerationTool::new()
+            .with_base_url(&base, true)
+            .with_poll_config(PollConfig {
+                max_attempts: 2,
+                interval: std::time::Duration::from_millis(1),
+            });
+        let outcome = tool
+            .run(
+                json!({
+                    "prompt": "a paper boat",
+                    "image_url": format!("{base}/reference.png")
+                }),
+                &context,
+            )
+            .await;
+        handle.abort();
+        let result = outcome.unwrap();
+        assert!(!result.is_error);
+        let video_url = result.metadata["video_url"].as_str().unwrap();
+        assert!(video_url.contains("[REDACTED]"), "{video_url}");
+        assert!(!video_url.contains("video-query-secret-123"), "{video_url}");
+    }
+
+    #[tokio::test]
+    async fn speak_tool_returns_workspace_relative_path() {
+        use axum::Router;
+        use axum::body::Body;
+        use axum::http::StatusCode;
+        use axum::response::Response;
+        use axum::routing::post;
+
+        let app = Router::new().route(
+            "/v1/audio/speech",
+            post(|| async {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "audio/mpeg")
+                    .body(Body::from(b"ID3fake-mp3".to_vec()))
+                    .unwrap()
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let policy = PathPolicy::new(directory.path()).unwrap();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", "tool-tts-test-key").unwrap();
+        let context = MediaToolContext::new(&policy, &secrets);
+        let tool = SpeakTool::new().with_base_url(format!("http://{addr}"), true);
+        let result = tool
+            .run(
+                json!({"text": "hello", "path": "voice/out.mp3", "format": "mp3"}),
+                &context,
+            )
+            .await
+            .unwrap();
+        handle.abort();
+        assert_eq!(result.metadata["path"], "voice/out.mp3");
+        assert_eq!(result.metadata["format"], "mp3");
+        assert_eq!(
+            std::fs::read(directory.path().join("voice/out.mp3")).unwrap(),
+            b"ID3fake-mp3"
+        );
     }
 }

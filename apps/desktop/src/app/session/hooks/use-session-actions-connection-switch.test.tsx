@@ -18,9 +18,11 @@ vi.mock('@/components/pane-shell/tree/store', async importOriginal => ({
 type StartFreshSessionDraft = ReturnType<typeof useSessionActions>['startFreshSessionDraft']
 
 function DraftHarness({
+  onFreshDraftRouteIntent,
   onReady,
   routedId
 }: {
+  onFreshDraftRouteIntent?: () => void
   onReady: (start: StartFreshSessionDraft) => void
   routedId: null | string
 }) {
@@ -35,6 +37,7 @@ function DraftHarness({
     getRouteToken: () => 'token',
     getRoutedStoredSessionId: () => routedId,
     navigate: vi.fn() as never,
+    onFreshDraftRouteIntent,
     requestGateway: vi.fn(async () => ({}) as never),
     resetViewSync: vi.fn(),
     routedSessionId: null,
@@ -69,14 +72,23 @@ describe('startFreshSessionDraft across a connection change', () => {
       [null, true]
     ] as const) {
       let start: StartFreshSessionDraft | null = null
+      const onFreshDraftRouteIntent = vi.fn()
       setSelectedStoredSessionId('stored-open-chat')
-      render(<DraftHarness onReady={value => (start = value)} routedId={routed} />)
+      render(
+        <DraftHarness
+          onFreshDraftRouteIntent={onFreshDraftRouteIntent}
+          onReady={value => (start = value)}
+          routedId={routed}
+        />
+      )
       await waitFor(() => expect(start).not.toBeNull())
 
       act(() => start!({ preserveRoute: true, workspaceTarget: null }))
 
       expect($selectedStoredSessionId.get()).toBeNull()
       expect($freshDraftReady.get()).toBe(ready)
+      // The routed-chat intent survives only when the address names a chat.
+      expect(onFreshDraftRouteIntent).toHaveBeenCalledTimes(routed ? 0 : 1)
       cleanup()
     }
   })

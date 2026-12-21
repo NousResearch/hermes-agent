@@ -314,22 +314,25 @@ describe('beginGatewaySwitch / endGatewaySwitch — the shared switch commit poi
     off()
   })
 
-  it('keeps the open chat un-bound when the lifecycle keeps it, so route resume reopens it (#174092)', () => {
-    setFreshDraftReady(true)
+  it('keeps the lifecycle draft-vs-chat call across the wipe (#174092)', () => {
+    // false: the address names a chat, kept un-bound for route resume.
+    // true: an overlay / no routed chat, a ready blank draft.
+    for (const ready of [false, true]) {
+      setFreshDraftReady(!ready)
 
-    const off = registerGatewaySwitchLifecycle({
-      // The address names a chat: the lifecycle clears it but keeps it the chat.
-      beforeConnectionSwitch: () => setFreshDraftReady(false),
-      refreshSessions: async () => undefined
-    })
+      const off = registerGatewaySwitchLifecycle({
+        beforeConnectionSwitch: () => setFreshDraftReady(ready),
+        refreshSessions: async () => undefined
+      })
 
-    beginGatewaySwitch()
+      beginGatewaySwitch()
 
-    expect($activeSessionId.get()).toBeNull()
-    expect($freshDraftReady.get()).toBe(false)
+      expect($activeSessionId.get()).toBeNull()
+      expect($freshDraftReady.get()).toBe(ready)
 
-    endGatewaySwitch()
-    off()
+      endGatewaySwitch()
+      off()
+    }
   })
 
   it('tears down its barrier when the registered lifecycle throws before the wipe', () => {

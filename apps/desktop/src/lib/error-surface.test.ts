@@ -512,19 +512,28 @@ describe('signed-out OAuth provider auth surfaces (HADESK-207)', () => {
 
   it('suppresses blind retry and retry_at_reset across every action branch when toolsMayHaveRun is true', () => {
     const resetsAt = Math.floor(Date.now() / 1000) + 120
+    const windowCase = {
+      code: 'usage_window',
+      layer: 'billing',
+      resets_at: resetsAt,
+      retryable: false,
+      tools_may_have_run: true,
+      usage_limit: { credits: { action: 'add_credits' }, suggestions: [] }
+    }
+    const authCase = {
+      auth_kind: 'oauth',
+      code: 'auth',
+      layer: 'auth',
+      provider: 'nous',
+      retryable: false,
+      tools_may_have_run: true
+    }
     const cases = [
       { code: 'rate_limit', layer: 'provider', resets_at: resetsAt, retryable: false, tools_may_have_run: true },
-      {
-        code: 'usage_window',
-        layer: 'billing',
-        resets_at: resetsAt,
-        retryable: false,
-        tools_may_have_run: true,
-        usage_limit: { credits: { action: 'add_credits' }, suggestions: [] }
-      },
+      windowCase,
       { code: 'free_tier_outage', layer: 'provider', retryable: false, tools_may_have_run: true },
       { code: 'loop_error', layer: 'gateway', retryable: false, tools_may_have_run: true },
-      { auth_kind: 'oauth', code: 'auth', layer: 'auth', provider: 'nous', retryable: false, tools_may_have_run: true }
+      authCase
     ]
 
     for (const payload of cases) {
@@ -538,9 +547,7 @@ describe('signed-out OAuth provider auth surfaces (HADESK-207)', () => {
     }
 
     // Non-retry primary actions remain intact when toolsMayHaveRun strips only the secondary retry.
-    const authWithTools = parseErrorSurface(cases[4])!
-    expect(errorCardActions(authWithTools)).toEqual({ primary: 'sign_in_again' })
-    const windowWithTools = parseErrorSurface(cases[1])!
-    expect(errorCardActions(windowWithTools)).toEqual({ primary: 'open_billing' })
+    expect(errorCardActions(parseErrorSurface(authCase)!)).toEqual({ primary: 'sign_in_again' })
+    expect(errorCardActions(parseErrorSurface(windowCase)!)).toEqual({ primary: 'open_billing' })
   })
 })

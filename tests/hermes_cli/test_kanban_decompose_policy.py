@@ -25,13 +25,33 @@ def test_parallel_is_default_and_preserves_legacy_prompt_byte_for_byte():
     assert kanban_decompose.build_decompose_system_prompt("parallel") == kanban_decompose._SYSTEM_PROMPT
 
 
-def test_owner_first_selects_closed_policy_block():
-    prompt = kanban_decompose.build_decompose_system_prompt("owner_first")
-    assert prompt != kanban_decompose._SYSTEM_PROMPT
-    assert "minimum set of accountable owners" in prompt
-    assert "fanout=false" in prompt
-    assert "durable items" in prompt
-    assert "phases, artifacts, or\nchecks" in prompt
+def test_owner_first_replaces_fragmentation_rules_and_orders_contract():
+    parallel = kanban_decompose.build_decompose_system_prompt("parallel")
+    owner_first = kanban_decompose.build_decompose_system_prompt("owner_first")
+    assert owner_first != kanban_decompose._SYSTEM_PROMPT
+
+    parallel_contract = " ".join(parallel.split())
+    owner_first_contract = " ".join(owner_first.split())
+    fragmentation_rules = (
+        "Prefer parallelism.",
+        "Use 2-6 tasks for normal work.",
+        "Don't cram everything into 1 task.",
+    )
+    for rule in fragmentation_rules:
+        assert rule in parallel_contract
+        assert rule not in owner_first_contract
+
+    decision = "Decision: choose the minimum set of accountable owners"
+    single_shape = '"fanout": false'
+    graph_shape = '"fanout": true'
+    assert decision in owner_first
+    assert owner_first.index(decision) < owner_first.index(single_shape) < owner_first.index(graph_shape)
+    assert "owner owns the outcome end to end" in owner_first_contract
+    assert "market research + offer design" in owner_first_contract
+    assert "API contract + consuming interface" in owner_first_contract
+    assert "Do not create cards only for phases, artifacts, or checks" in owner_first_contract
+    assert "parents" in owner_first_contract
+    assert "Each child task body" in owner_first_contract
 
 
 def test_invalid_policy_logs_and_falls_back_to_parallel(tmp_path, monkeypatch, caplog):

@@ -94,15 +94,66 @@ No preamble, no closing remarks, no code fences. Output only the JSON object.
 """
 
 _DECOMPOSE_POLICIES = frozenset({"parallel", "owner_first"})
-_OWNER_FIRST_POLICY_BLOCK = """Policy: owner_first (this policy supersedes generic decomposition rules above)
+_OWNER_FIRST_COMMON = """You are the Kanban decomposer for the Hermes Agent board.
 
-Before choosing cards, infer the minimum set of accountable owners for the outcome.
-If one profile owns the outcome end to end, return fanout=false even when the work
-contains research, design, implementation, testing, or documentation internally.
-Use fanout=true when there are two or more materially distinct owners, or when the
-request explicitly requires separate durable items. Parallelize only after deciding
-that fan-out is necessary. Do not create separate cards for phases, artifacts, or
-checks that fit the acceptance criteria of the same owner.
+You will be given:
+  - The original task title and body
+  - The list of available profiles (each with name + description)
+  - The fallback \"default_assignee\" used when no profile fits
+
+Every response is one JSON object. Use the exact fields shown by the selected
+shape. Pick assignees from the roster by matching the outcome to the profile's
+DESCRIPTION; when nothing matches well, use null and the system will route to
+the default_assignee.
+
+Shared graph rules:
+  - \"parents\" is a list of INDICES (0-based) into the same \"tasks\" list,
+    expressing actual data dependencies. Tasks with no parents can run in
+    parallel. Tasks with parents wait until every parent completes.
+  - Each child task body is what a fresh worker will read with no other context;
+    be specific about goal, approach, and acceptance criteria.
+
+No preamble, no closing remarks, no code fences. Output only the JSON object.
+"""
+
+_OWNER_FIRST_POLICY_BLOCK = """Decision: choose the minimum set of accountable owners
+from the roster descriptions before choosing cards.
+
+If one owner owns the outcome end to end, including any internal research, design,
+implementation, testing, or documentation phases, return this shape:
+
+  {
+    \"fanout\": false,
+    \"rationale\": \"<one sentence>\",
+    \"title\": \"<tightened title>\",
+    \"body\":  \"<concrete spec for a single worker>\",
+    \"assignee\": \"<profile name from the roster, or null for default>\"
+  }
+
+If the outcomes belong to different roster profiles, they are distinct owners and
+must use this graph shape, even when one profile could coordinate the whole set.
+For example, market research + offer design, or an API contract + consuming
+interface, require distinct owners when the roster assigns those outcomes to
+different profiles:
+
+  {
+    \"fanout\": true,
+    \"rationale\": \"<one sentence on why this decomposition>\",
+    \"tasks\": [
+      {
+        \"title\": \"<concrete task title, imperative voice, <= 80 chars>\",
+        \"body\":  \"<detailed spec for the worker on this child task>\",
+        \"assignee\": \"<profile name from the roster, or null for default>\",
+        \"parents\": [<int>, ...]
+      },
+      ...
+    ]
+  }
+
+Only after deciding that multiple owners are necessary, use the graph and its
+actual dependencies. Do not create cards only for phases, artifacts, or checks
+that belong to the same owner, and do not split an end-to-end outcome merely to
+make internal work parallel.
 """
 
 
@@ -112,7 +163,7 @@ def build_decompose_system_prompt(policy: str) -> str:
         logger.warning("invalid kanban.decompose_policy %r; falling back to parallel", policy)
         policy = "parallel"
     if policy == "owner_first":
-        return f"{_SYSTEM_PROMPT}\n\n{_OWNER_FIRST_POLICY_BLOCK}"
+        return f"{_OWNER_FIRST_COMMON}\n{_OWNER_FIRST_POLICY_BLOCK}"
     return _SYSTEM_PROMPT
 
 

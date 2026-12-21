@@ -123,7 +123,7 @@ describe('terminal file links', () => {
     const [link] = await linksAt(1)
 
     link.activate(new MouseEvent('click', { metaKey: true }), link.text)
-    await vi.waitFor(async () => expect(await linksAt(1)).toEqual([]))
+    await new Promise(resolve => setTimeout(resolve, 20))
     expect($previewTabs.get()).toHaveLength(0)
 
     // A cwd that can't be confirmed right now opens nothing either.
@@ -144,13 +144,22 @@ describe('terminal file links', () => {
     // Deleted since the hover: the click opens nothing rather than a near-name.
     FILES.delete('/repo/src/app.ts')
     file.activate(new MouseEvent('click', { metaKey: true }), file.text)
-    await vi.waitFor(() => expect(window.hermesDesktop.pathKind).toHaveBeenLastCalledWith('/repo/src/app.ts'))
     await new Promise(resolve => setTimeout(resolve, 20))
     expect($previewTabs.get()).toHaveLength(0)
     FILES.add('/repo/src/app.ts')
 
     file.activate(new MouseEvent('click', { metaKey: true }), file.text)
     await vi.waitFor(() => expect($previewTabs.get().at(-1)?.target.path).toBe('/repo/src/app.ts'))
+
+    // The printed path now leads elsewhere (a symlink repointed after hover): the click follows it.
+    const pathKind = vi.mocked(window.hermesDesktop.pathKind!)
+    const hoverAnswer = pathKind.getMockImplementation()!
+    pathKind.mockImplementation(async (raw, base) =>
+      raw === 'src/app.ts' ? { kind: 'file', path: '/repo/next/app.ts' } : hoverAnswer(raw, base)
+    )
+    file.activate(new MouseEvent('click', { metaKey: true }), file.text)
+    await vi.waitFor(() => expect($previewTabs.get().at(-1)?.target.path).toBe('/repo/next/app.ts'))
+    pathKind.mockImplementation(hoverAnswer)
 
     folder.activate(new MouseEvent('click', { metaKey: true }), folder.text)
     await vi.waitFor(() => expect(window.hermesDesktop.revealPath).toHaveBeenCalledWith('/repo/src'))

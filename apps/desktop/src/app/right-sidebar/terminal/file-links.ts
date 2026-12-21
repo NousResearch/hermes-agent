@@ -118,7 +118,6 @@ function looksLikePath(path: string, spaced = false): boolean {
 
 interface Resolution {
   at: number
-  directory: boolean
   path: string | null
 }
 
@@ -155,13 +154,13 @@ async function resolveOnHost(path: string, cwd: string): Promise<Resolution> {
     return hit
   }
 
-  let resolved: Resolution = { at: Date.now(), directory: false, path: null }
+  let resolved: Resolution = { at: Date.now(), path: null }
 
   try {
     const found = await window.hermesDesktop?.pathKind?.(path, cwd || undefined)
 
     if (found?.path) {
-      resolved = { at: Date.now(), directory: found.kind === 'directory', path: found.path }
+      resolved = { at: Date.now(), path: found.path }
     }
   } catch {
     // Refused by the IPC path guard: not a link.
@@ -216,10 +215,11 @@ function logicalLine(term: Terminal, row: number): LogicalLine {
     const line = buffer.getLine(index)
     let end = line?.length ?? 0
 
-    // A wide character that did not fit leaves the row's last cell unwritten
-    // before it wraps: that cell is not a printed space.
-    while (line && index < last && end > 0 && !line.getCell(end - 1, scratch)?.getChars()) {
-      end--
+    // A wide character that did not fit leaves exactly the row's last cell
+    // unwritten before it wraps: that one cell is padding, not a printed space.
+    // Any other blank gap (an app cleared the row's end) stays a gap.
+    if (line && index < last && end > 0 && !line.getCell(end - 1, scratch)?.getChars()) {
+      end -= buffer.getLine(index + 1)?.getCell(0, scratch)?.getWidth() === 2 ? 1 : 0
     }
 
     for (let x = 0; line && x < end; x++) {
@@ -248,28 +248,25 @@ function logicalLine(term: Terminal, row: number): LogicalLine {
   }
 }
 
-async function openResolved(resolution: Resolution) {
-  if (!resolution.path) {
+// A click opens what the printed path names at that moment: resolved again,
+// exactly, against the directory the row came from. A path whose target moved
+// (a symlink repointed, a file deleted) is never swapped for the hover's answer
+// or for the preview resolver's near-name retries (`%20` as a space).
+async function openPrinted(path: string, base: string) {
+  const now = await window.hermesDesktop?.pathKind?.(path, base || undefined).catch(() => null)
+
+  if (!now?.path) {
     return
   }
 
-  // Shows an existing folder in the file manager; a folder gone since the
-  // hover is not recreated.
-  if (resolution.directory) {
-    await window.hermesDesktop?.revealPath?.(resolution.path)
+  // Shows an existing folder in the file manager; never recreates a missing one.
+  if (now.kind === 'directory') {
+    await window.hermesDesktop?.revealPath?.(now.path)
 
     return
   }
 
-  // The preview resolver retries a missing name in other spellings (`%20` as a
-  // space): open only while this exact file still exists.
-  const still = await window.hermesDesktop?.pathKind?.(resolution.path).catch(() => null)
-
-  if (still?.kind !== 'file' || still.path !== resolution.path) {
-    return
-  }
-
-  const target = await normalizeOrLocalPreviewTarget(resolution.path)
+  const target = await normalizeOrLocalPreviewTarget(now.path)
 
   if (target) {
     openPreview(target)
@@ -358,7 +355,7 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
           links.push({
             activate: event => {
               if (isTerminalLinkActivation(event)) {
-                void activate(base, resolution)
+                void activate(base, candidate.path)
               }
             },
             range: { end: { x: end.x + end.width - 1, y: end.y }, start: { x: start.x, y: start.y } },
@@ -386,23 +383,17 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
 
   // The throttled cwd probe can miss a quick `cd` before the output it printed.
   // A relative link opens only once the shell is confirmed still in the cwd it
-  // resolved against; otherwise nothing opens (and a move is recorded here).
-  const activate = async (base: string, resolution: Resolution) => {
+  // resolved against. Moving the cwd marker stays the tracker's job.
+  const activate = async (base: string, path: string) => {
     if (base && options.liveCwd) {
       const live = (await options.liveCwd().catch(() => null))?.trim()
 
-      // Unconfirmed: open nothing. Moved: record it (idempotent if the caller
-      // already did), which also stops this row linking.
       if (live !== base) {
-        if (live) {
-          noteCwd(live)
-        }
-
         return
       }
     }
 
-    await openResolved(resolution)
+    await openPrinted(path, base)
   }
 
   return {

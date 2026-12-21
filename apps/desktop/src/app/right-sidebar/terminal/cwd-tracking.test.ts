@@ -48,4 +48,23 @@ describe('trackTerminalCwd', () => {
     // The click decides on its own fresh answer; the newer probe records when it lands.
     await expect(click).resolves.toBe('/moved')
   })
+
+  it('falls back to the OSC cwd only when the cwd was never readable', async () => {
+    const term = new Terminal({ allowProposedApi: true })
+    const answers = ['', '/a', '']
+    const cwd = vi.fn(async () => answers.shift() ?? '')
+
+    const tracker = trackTerminalCwd('t3', {
+      getSessionId: () => 's3',
+      lastObservedCwdRef: { current: null },
+      term,
+      terminalApi: { cwd } as unknown as Window['hermesDesktop']['terminal']
+    })
+
+    await new Promise<void>(resolve => term.write('\x1b]7;file://host/b\x07', resolve))
+    await expect(tracker.current()).resolves.toBe('/b')
+    await expect(tracker.current()).resolves.toBe('/a')
+    // Reads work here, so a failed one confirms nothing (the prompt's report may be stale).
+    await expect(tracker.current()).resolves.toBeNull()
+  })
 })

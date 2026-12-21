@@ -183,7 +183,7 @@ def _commit_response_totals(
         cost_delta = (cost_delta or 0.0) + duck_cost
     mismatched: list[Any] = []
     with session_totals_lock(agent):
-        commit_session_id = agent.session_id
+        commit_session_id = vars(agent).get("session_id")
         commit_task = _response_route_task(agent)
         for entry in moa_entries:
             if _is_current_origin(
@@ -264,7 +264,7 @@ def book_moa_advisor_usage(
     current_session_id = None
     try:
         with session_totals_lock(agent):
-            current_session_id = agent.session_id
+            current_session_id = vars(agent).get("session_id")
             same_session = _is_current_origin(
                 agent, session_id, reset_epoch, current_session_id=current_session_id,
             )

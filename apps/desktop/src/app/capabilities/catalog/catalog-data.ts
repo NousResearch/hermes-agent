@@ -12,6 +12,7 @@ export interface CatalogEntry {
   id: string
   name: string
   description: string
+  installedError?: string
   overview: string
   category: string
   categoryLabel: string

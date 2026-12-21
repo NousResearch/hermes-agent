@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { parseCatalog } from '@/app/capabilities/catalog/catalog-data'
 import { $catalogCardView } from '@/app/capabilities/catalog/store'
 import { PluginsTab } from '@/app/capabilities/plugins/plugins-tab'
 import type { HermesReadDirResult } from '@/global'
@@ -560,15 +561,81 @@ describe('disk plugins that are off', () => {
     }
   })
 
-  function renderPluginSwitch(name: RegExp) {
+  it.each(['zinnia', 'aster'])('shows a failed enable read only on the affected card until retry: %s', async id => {
+    $pluginDecisions.set({ aster: false, zinnia: false })
+    stubDisk({
+      aster: {
+        '.hermes-origin.json': JSON.stringify({ catalogName: 'aster', repo: 'flowers/aster' }),
+        'plugin.js': countingPlugin('aster')
+      },
+      zinnia: { 'plugin.js': countingPlugin('zinnia') }
+    })
+    await discoverRuntimePlugins()
+    const { page, toggle, restoreTab } = renderPluginSwitch(new RegExp(id, 'i'), 'cards')
+    try {
+      const neighbour = id === 'aster' ? /zinnia/i : /aster/i
+      const before = evaluated(id)
+      readFileText.mockRejectedValueOnce(new Error('permission denied'))
+      fireEvent.click(await page.findByRole('switch', { name: new RegExp(id, 'i') }))
+      const message = await page.findByText('permission denied')
+      expect(toggle().closest('article')?.contains(message)).toBe(true)
+      expect(page.getByRole('switch', { name: neighbour }).closest('article')?.textContent).not.toContain('permission denied')
+      expect(evaluated(id)).toBe(before)
+
+      fireEvent.click(toggle())
+      await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'))
+      expect(toggle().closest('article')?.textContent).not.toContain('permission denied')
+      expect(evaluated(id)).toBe(before + 1)
+    } finally {
+      restoreTab()
+    }
+  })
+
+  it('ignores a late empty listing after a failed enable read and successful retry', async () => {
+    $pluginDecisions.set({ cobalt: false })
+    stubDisk({ cobalt: { 'plugin.js': countingPlugin('cobalt') } })
+    await discoverRuntimePlugins()
+    const list = readDir.getMockImplementation()!
+    let release!: () => void
+    readDir.mockImplementation(dir => dir === root
+      ? new Promise<HermesReadDirResult>(resolve => (release = () => resolve({ entries: [] })))
+      : list(dir))
+    readFileText.mockRejectedValueOnce(new Error('unreadable'))
+    const pending = setPluginEnabled('cobalt', true)
+    await vi.waitFor(() => expect(release).toBeDefined())
+    readDir.mockImplementation(list)
+    await setPluginEnabled('cobalt', true)
+    release()
+    await pending
+    expect($pluginRecords.get().cobalt?.status).toBe('loaded')
+    expect(evaluated('cobalt')).toBe(1)
+  })
+
+  it('clears a failed enable read on explicit disable of an aliased plugin', async () => {
+    stubDisk({ turquoise: { 'plugin.js': countingPlugin('skyblue') } })
+    await discoverRuntimePlugins()
+    await setPluginEnabled('skyblue', false)
+    readFileText.mockRejectedValueOnce(new Error('unreadable'))
+    await setPluginEnabled('skyblue', true)
+    expect($pluginRecords.get().skyblue.error).toBe('unreadable')
+    await setPluginEnabled('skyblue', false)
+    expect($pluginRecords.get().skyblue.error).toBeUndefined()
+    expect($pluginDecisions.get().turquoise).toBe(false)
+  })
+
+  function renderPluginSwitch(name: RegExp, view: 'cards' | 'detail' = 'detail') {
     const previous = [$catalogCardView.get(), $shellChoice.get(), $gatewayState.get()] as const
-    $catalogCardView.set(false)
-    $shellChoice.set(true)
+    queryClient.setQueryData(['public-catalog', 'plugins'], parseCatalog('plugins', view === 'cards'
+      ? [{ name: 'aster', description: 'A flower', category: 'desktop', tier: 'community' }]
+      : []))
+    $catalogCardView.set(view === 'cards')
+    $shellChoice.set(view === 'detail')
     $gatewayState.set('open')
     const page = render(createElement(QueryClientProvider, { client: queryClient },
       createElement(PluginsTab, { profile: null, query: '', onQueryChange: () => undefined })))
     const restoreTab = () => {
       cleanup()
+      queryClient.clear()
       $catalogCardView.set(previous[0])
       $shellChoice.set(previous[1])
       $gatewayState.set(previous[2])

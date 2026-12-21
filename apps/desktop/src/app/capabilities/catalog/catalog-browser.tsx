@@ -195,6 +195,7 @@ function mergeInstalled(
       {
         ...entry,
         id: installed.id,
+        installedError: installed.installedError,
         version: installed.version || entry.version,
         locked: installed.locked,
         usage: installed.usage,
@@ -1020,7 +1021,7 @@ function AgentCatalog({
             {shown.map(entry => (
               <AgentCapabilityRow
                 controls={renderAction(entry)}
-                description={entry.description}
+                description={entry.installedError || entry.description}
                 entryId={entry.id}
                 key={entry.id}
                 name={entry.name}

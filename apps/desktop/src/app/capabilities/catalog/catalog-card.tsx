@@ -137,7 +137,7 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, accentInde
             <CatalogRating entry={entry} />
           </span>}
           <span className="catalog-card-description line-clamp-4 min-h-0 text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-secondary)">
-            {entry.description}
+            {entry.installedError || entry.description}
           </span>
         </div>
       </div>

@@ -1017,8 +1017,12 @@ export const PluginsTab = memo(function PluginsTab({
 
   const installedEntries = useMemo(() => {
     const updateKeys = new Set<string>()
+    const errors = new Map<string, string>()
 
     for (const pkg of packages) {
+      if (pkg.desktop?.error) {
+        errors.set(pkg.key, pkg.desktop.error)
+      }
       if (pkg.agent?.update_available) {
         updateKeys.add(pkg.key)
       }
@@ -1039,6 +1043,7 @@ export const PluginsTab = memo(function PluginsTab({
     ).map(entry => ({
       ...entry,
       id: `installed:${entry.identifier}`,
+      installedError: errors.get(entry.identifier),
       updateAvailable: updateKeys.has(entry.identifier)
     }))
   }, [packages])

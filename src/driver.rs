@@ -390,6 +390,7 @@ impl TuiDriver for AgentTuiDriver {
                 .agent
                 .stop_session(&session_id, "session stop requested")
             {
+                let error = self.redact_error(error);
                 tracing::warn!(%error, "session stop could not be made durable");
             }
             self.cancel_tx.send_replace(true);
@@ -403,43 +404,52 @@ impl TuiDriver for AgentTuiDriver {
 
     fn new_session(&self) -> DriverFuture<'_, ()> {
         Box::pin(async move {
-            if self.running.load(Ordering::Acquire) {
-                return Err(HermesError::Validation(
-                    "cancel the active turn before creating a session".to_owned(),
-                ));
-            }
-            let session = self.agent.new_session("TUI session", "tui")?;
-            let title = session.title;
+            // Keep `_idle` held across `announce_session_switch` so no turn can start
+            // before `SessionSwitched` is queued on the TUI event stream.
+            let _idle = self.acquire_idle("cancel the active turn before creating a session")?;
+            let session = self
+                .agent
+                .new_session("TUI session", "tui")
+                .map_err(|err| self.redact_error(err))?;
+            let title = self.scrub_inline(&session.title);
             let usage = session.usage;
             *self.active_model.write().await = session.model;
             let id = session.id;
             *self.active_session.write().await = id.clone();
             self.cancel_tx.send_replace(false);
-            let notice = format!("Started session {id}.");
-            self.announce_session_switch(id, title, usage, notice).await
+            let notice = format!("Started session {}.", self.scrub_inline(id.as_str()));
+            self.announce_session_switch(id, title, usage, notice)
+                .await
+                .map_err(|err| self.redact_error(err))
         })
     }
 
     fn switch_session(&self, session_id: String) -> DriverFuture<'_, ()> {
         Box::pin(async move {
-            if self.running.load(Ordering::Acquire) {
-                return Err(HermesError::Validation(
-                    "cancel the active turn before switching sessions".to_owned(),
-                ));
-            }
+            // Keep `_idle` held across `announce_session_switch` so no turn can start
+            // before `SessionSwitched` is queued on the TUI event stream.
+            let _idle = self.acquire_idle("cancel the active turn before switching sessions")?;
             let id = SessionId(session_id);
             let session = self
                 .store
-                .get_session(&id)?
-                .ok_or_else(|| HermesError::NotFound(format!("session {id}")))?;
-            let title = session.title;
+                .get_session(&id)
+                .map_err(|err| self.redact_error(err))?
+                .ok_or_else(|| {
+                    HermesError::NotFound(format!("session {}", self.scrub_inline(id.as_str())))
+                })?;
+            let title = self.scrub_inline(&session.title);
             let usage = session.usage;
             let message_count = session.message_count;
             *self.active_model.write().await = session.model;
             *self.active_session.write().await = id.clone();
             self.cancel_tx.send_replace(false);
-            let notice = format!("Switched to session {id} ({message_count} messages).");
-            self.announce_session_switch(id, title, usage, notice).await
+            let notice = format!(
+                "Switched to session {} ({message_count} messages).",
+                self.scrub_inline(id.as_str())
+            );
+            self.announce_session_switch(id, title, usage, notice)
+                .await
+                .map_err(|err| self.redact_error(err))
         })
     }
 
@@ -491,13 +501,16 @@ impl TuiDriver for AgentTuiDriver {
                     "model identifier must not be empty".to_owned(),
                 ));
             }
-            self.agent.set_model(model.clone())?;
+            let _idle = self.acquire_idle("cancel the active turn before changing the model")?;
+            self.agent
+                .set_model(model.clone())
+                .map_err(|err| self.redact_error(err))?;
             *self.active_model.write().await = model.clone();
-            let message = format!("Active model set to {model}.");
+            let message = format!("Active model set to {}.", self.scrub_inline(&model));
             self.event_tx
                 .send(status_event("info", &message))
                 .await
-                .map_err(|error| HermesError::Protocol(error.to_string()))
+                .map_err(|error| self.redact_error(HermesError::Protocol(error.to_string())))
         })
     }
 
@@ -1598,6 +1611,120 @@ mod tests {
             !undo_text.contains(&fixture.workspace.display().to_string()),
             "{undo_text}"
         );
+    }
+
+    #[tokio::test]
+    async fn driver_new_switch_and_model_commands_reject_busy_and_scrub_displayed_text() {
+        let mut secrets = SecretScope::in_memory();
+        let opaque = "opaque-driver-command-secret-4b1c";
+        secrets.set("OPAQUE_COMMAND_TOKEN", opaque).unwrap();
+        let fixture = make_driver(false, secrets);
+        let mut events = fixture.driver.subscribe_events().await.unwrap();
+
+        // Busy turns are rejected by every command without clearing the flag.
+        fixture.driver.running.store(true, Ordering::Release);
+        for error in [
+            fixture.driver.new_session().await.unwrap_err(),
+            fixture
+                .driver
+                .switch_session(fixture.session_id.0.clone())
+                .await
+                .unwrap_err(),
+            fixture
+                .driver
+                .set_model("unused-model".to_owned())
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(&error, HermesError::Validation(_)), "{error}");
+        }
+        assert!(fixture.driver.running.load(Ordering::Acquire));
+        fixture.driver.running.store(false, Ordering::Release);
+
+        // Stored titles carrying the secret plus control and bidi characters
+        // are scrubbed before the switch is announced to the TUI.
+        fixture
+            .store
+            .rename_session(
+                &fixture.session_id,
+                &format!("work {opaque}\u{009B}\u{202E}"),
+            )
+            .unwrap();
+        fixture
+            .driver
+            .switch_session(fixture.session_id.0.clone())
+            .await
+            .unwrap();
+        let notice = events.recv().await.unwrap();
+        assert!(
+            matches!(
+                &notice,
+                AgentEvent::Status { message, .. }
+                    if !message.contains(opaque) && !message.contains('\u{202E}')
+            ),
+            "{notice:?}"
+        );
+        let switched = events.recv().await.unwrap();
+        assert!(
+            matches!(
+                &switched,
+                AgentEvent::SessionSwitched { title, .. }
+                    if title.contains("[REDACTED]") && !title.contains(opaque)
+                        && !title.contains('\u{009B}') && !title.contains('\u{202E}')
+            ),
+            "{switched:?}"
+        );
+
+        // Unknown session ids carrying the secret are scrubbed in the error.
+        let missing = format!("missing-{opaque}\u{202E}");
+        let switch_err = fixture.driver.switch_session(missing).await.unwrap_err();
+        let switch_text = switch_err.to_string();
+        assert!(
+            matches!(switch_err, HermesError::NotFound(_)),
+            "{switch_text}"
+        );
+        assert!(switch_text.contains("[REDACTED]"), "{switch_text}");
+        assert!(!switch_text.contains(opaque), "{switch_text}");
+        assert!(!switch_text.contains('\u{202E}'), "{switch_text}");
+
+        // The model notice is scrubbed even though the raw identifier is kept
+        // for subsequent agent requests.
+        fixture
+            .driver
+            .set_model(format!("gpt-{opaque}\u{202E}"))
+            .await
+            .unwrap();
+        let model_notice = events.recv().await.unwrap();
+        assert!(
+            matches!(
+                &model_notice,
+                AgentEvent::Status { message, .. }
+                    if message.contains("[REDACTED]") && !message.contains(opaque)
+                        && !message.contains('\u{202E}')
+            ),
+            "{model_notice:?}"
+        );
+
+        // A fresh session is announced with its title and id notice intact.
+        fixture.driver.new_session().await.unwrap();
+        let new_notice = events.recv().await.unwrap();
+        let new_id = fixture.driver.active_session.read().await.clone();
+        assert!(
+            matches!(
+                &new_notice,
+                AgentEvent::Status { message, .. } if message.contains(new_id.as_str())
+            ),
+            "{new_notice:?}"
+        );
+        let new_switched = events.recv().await.unwrap();
+        assert!(
+            matches!(
+                &new_switched,
+                AgentEvent::SessionSwitched { title, .. } if title == "TUI session"
+            ),
+            "{new_switched:?}"
+        );
+        assert!(!fixture.driver.running.load(Ordering::Acquire));
     }
 
     #[tokio::test]

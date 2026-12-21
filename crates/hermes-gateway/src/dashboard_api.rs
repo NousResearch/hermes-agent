@@ -801,6 +801,14 @@ fn redact_cron_job(job: &mut CronJobRecord, secrets: Option<&SecretScope>) {
     }
 }
 
+fn redact_session_metadata(
+    session: &mut hermes_core::SessionMetadata,
+    secrets: Option<&SecretScope>,
+) {
+    session.title = Redactor::redact_text(&session.title, secrets);
+    session.cwd = Redactor::redact_text(&session.cwd, secrets);
+}
+
 fn redact_json_strings(value: &mut serde_json::Value, secrets: Option<&SecretScope>) {
     let mut pending: Vec<&mut serde_json::Value> = vec![value];
     while let Some(current) = pending.pop() {
@@ -1542,7 +1550,13 @@ async fn list_sessions(
     })
     .await;
     match sessions {
-        Ok(sessions) => Json(SessionsResponse { sessions }).into_response(),
+        Ok(mut sessions) => {
+            let secrets = state.secrets();
+            for session in &mut sessions {
+                redact_session_metadata(session, secrets);
+            }
+            Json(SessionsResponse { sessions }).into_response()
+        }
         Err(error) => store_failure(&error),
     }
 }
@@ -1561,7 +1575,10 @@ async fn get_session(
     })
     .await;
     match session {
-        Ok(Some(session)) => Json(json!({ "session": session })).into_response(),
+        Ok(Some(mut session)) => {
+            redact_session_metadata(&mut session, state.secrets());
+            Json(json!({ "session": session })).into_response()
+        }
         Ok(None) => crate::server::error_response(StatusCode::NOT_FOUND, "Session not found"),
         Err(error) => store_failure(&error),
     }
@@ -1676,7 +1693,10 @@ async fn fork_session(
     })
     .await;
     match forked {
-        Ok(session) => (StatusCode::CREATED, Json(json!({ "session": session }))).into_response(),
+        Ok(mut session) => {
+            redact_session_metadata(&mut session, state.secrets());
+            (StatusCode::CREATED, Json(json!({ "session": session }))).into_response()
+        }
         Err(HermesError::NotFound(_)) => {
             crate::server::error_response(StatusCode::NOT_FOUND, "Session not found")
         }
@@ -3754,6 +3774,72 @@ mod tests {
             "argument [REDACTED]"
         );
         assert_eq!(assistant["tool_calls"][0]["id"], "call-[REDACTED]");
+    }
+
+    #[tokio::test]
+    async fn dashboard_sessions_redact_stored_title_and_cwd_secrets() {
+        let secret = concat!("session-meta-", "fixture-val");
+        let fixture = dashboard_fixture_with_config(
+            Some("dashboard-token"),
+            Some(secret),
+            true,
+            GatewayConfig::default(),
+        )
+        .await;
+        let mut leaky = test_session();
+        leaky.id = SessionId("dashboard-leaky".to_owned());
+        leaky.title = format!("leaky title {secret}");
+        leaky.cwd = format!("/workspace/{secret}/repo");
+        fixture.store.create_session(&leaky).unwrap();
+
+        let client = test_client();
+        let listed: Value = client
+            .get(format!("{}/api/sessions", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let listed_leaky = listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["id"] == "dashboard-leaky")
+            .unwrap();
+        assert_eq!(listed_leaky["title"], "leaky title [REDACTED]");
+        assert_eq!(listed_leaky["cwd"], "/workspace/[REDACTED]/repo");
+        assert!(!listed.to_string().contains(secret));
+
+        let single: Value = client
+            .get(format!("{}/api/sessions/dashboard-leaky", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(single["session"]["title"], "leaky title [REDACTED]");
+        assert_eq!(single["session"]["cwd"], "/workspace/[REDACTED]/repo");
+        assert!(!single.to_string().contains(secret));
+
+        let fork_response = client
+            .post(format!(
+                "{}/api/sessions/dashboard-leaky/fork",
+                fixture.base
+            ))
+            .bearer_auth("dashboard-token")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fork_response.status(), StatusCode::CREATED);
+        let forked: Value = fork_response.json().await.unwrap();
+        assert_eq!(forked["session"]["title"], "leaky title [REDACTED] (fork)");
+        assert_eq!(forked["session"]["cwd"], "/workspace/[REDACTED]/repo");
+        assert!(!forked.to_string().contains(secret));
     }
 
     #[tokio::test]

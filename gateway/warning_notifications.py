@@ -23,11 +23,13 @@ def is_warning_status(event_type: str, message: str) -> bool:
 def is_diagnostic_notice(notice) -> bool:
     """Out-of-band ``AgentNotice`` classification shared by the gateway, TUI and CLI sinks.
 
-    Credit-service notices are automatic diagnostics at every level (usage bands are ``info``,
-    ``credits.restored`` is ``success``); everything else is diagnostic only when it warns.
+    Credit-service and startup-warning notices are automatic diagnostics at every level (usage
+    bands are ``info``, ``credits.restored`` and queued housekeeping/recovery startup receipts are
+    ``success``); everything else is diagnostic only when it warns.
     """
+    key = str(getattr(notice, "key", "") or "")
     return (getattr(notice, "level", None) in {"warn", "error"}
-            or str(getattr(notice, "key", "") or "").startswith("credits."))
+            or key.startswith(("credits.", "startup-warning.")))
 
 
 def diagnostic_metadata(event) -> dict:

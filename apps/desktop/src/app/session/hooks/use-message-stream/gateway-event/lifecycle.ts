@@ -26,7 +26,7 @@ import {
 } from '@/store/live-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
-import { hydrateProviderAuthHealth } from '@/store/provider-auth-health'
+import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
 import { markRuntimeGone } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
@@ -181,6 +181,11 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
   }
 }
 
+const DIRECT_LIFECYCLE_EVENTS: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  'provider.auth.changed': ({ event }) => handleProviderAuthChanged(event.payload, event.connectionId ?? null),
+  'skin.changed': ({ event, fromActiveSource, payload }) => onSkinChanged(event, payload, fromActiveSource)
+}
+
 /** Change-watcher broadcasts (server._broadcast_watched_changes): the backend's on-disk signature
  *  moved. Most route to the live-sync ticks the former pollers now subscribe to. */
 const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
@@ -219,6 +224,14 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
+  const onDirect = DIRECT_LIFECYCLE_EVENTS[event.type]
+
+  if (onDirect) {
+    onDirect(ctx)
+
+    return true
+  }
+
   if (event.type === 'setup.ready') {
     // The boot bootstrap (hermes_cli/free_tier_bootstrap.py) resolved the
     // free-tier identity and the inference route, and broadcast once. The
@@ -229,12 +242,6 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     if (fromActiveSource()) {
       notifySetupReady()
     }
-
-    return true
-  }
-
-  if (event.type === 'skin.changed') {
-    onSkinChanged(event, payload, fromActiveSource)
 
     return true
   }

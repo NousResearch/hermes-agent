@@ -1,8 +1,8 @@
-"""Single source of truth for OAuth provider auth health (Codex, Anthropic/Claude, Nous).
+"""Single source of truth for OAuth provider auth health.
 
-Evaluates and restores OAuth grant health into a frozen ``ProviderAuthHealth`` value so every
-surface (gateway, Desktop, Ink TUI, classic CLI) projects one canonical state instead of
-reimplementing expiry checks, 401 tracking, or refresh probes.
+One declarative ``OAuthHealthSpec`` primitive + one shared evaluation/verification engine,
+extended to OpenAI Codex, Anthropic (Claude), and Nous Portal via ``OAUTH_HEALTH_SPECS``.
+Adding another OAuth provider is a single spec registration, not a new state machine.
 """
 
 from __future__ import annotations
@@ -16,11 +16,11 @@ from typing import Any, Callable, Literal, Optional
 
 logger = logging.getLogger(__name__)
 
-WATCHED_OAUTH_PROVIDERS: tuple[str, ...] = ("openai-codex", "anthropic", "nous")
 _PROBE_TIMEOUT_SECONDS = 8.0
 _MAX_DETAIL_CHARS = 240
 
 ProbeOutcome = Literal["accepted", "rejected", "unknown"]
+LocalGrantState = Literal["absent", "healthy", "needs_refresh", "terminal"]
 
 
 class TransientAuthEvalError(RuntimeError):
@@ -71,6 +71,27 @@ class ProviderAuthHealth:
         return payload
 
 
+@dataclass(frozen=True, slots=True)
+class _LocalGrant:
+    """Normalized local credential state produced by a provider's ``inspect`` hook."""
+
+    state: LocalGrantState
+    detail: str = ""
+    context: Any = None
+
+
+@dataclass(frozen=True, slots=True)
+class OAuthHealthSpec:
+    """Declarative OAuth health primitive (one registration per provider)."""
+
+    slug: str
+    probe_label: str
+    inspect: Callable[[], _LocalGrant]
+    refresh: Callable[[Any, bool], tuple[str, str]]
+    is_terminal_error: Callable[[Exception], bool]
+    probe_fn: Optional[str] = None  # module global name so monkeypatch/patch applies (cf. OAuthProviderFlow)
+
+
 def _bound_detail(text: str) -> str:
     clean = " ".join((text or "").strip().split())
     return clean if len(clean) <= _MAX_DETAIL_CHARS else clean[: _MAX_DETAIL_CHARS - 1] + "…"
@@ -102,26 +123,41 @@ def make_health(
     )
 
 
-def _health_from_probe(
-    provider: str, outcome: ProbeOutcome, err: str, profile: Optional[str]
-) -> ProviderAuthHealth:
-    if outcome == "accepted":
-        return make_health(provider, AuthHealthStatus.HEALTHY, profile=profile)
-    reason = StaleReason.API_REJECTED_401 if outcome == "rejected" else StaleReason.PROBE_UNREACHABLE
-    return make_health(provider, AuthHealthStatus.STALE, reason=reason, detail=err, profile=profile)
+def _probe_oauth_endpoint(
+    label: str,
+    url: str,
+    headers: dict[str, str],
+    *,
+    client_factory: Optional[Callable[[], Any]] = None,
+) -> tuple[ProbeOutcome, str]:
+    import httpx
+
+    try:
+        ctx = client_factory() if client_factory is not None else httpx.Client(timeout=_PROBE_TIMEOUT_SECONDS)
+        with ctx as client:
+            resp = client.get(url, headers=headers)
+        if 200 <= resp.status_code < 300:
+            return "accepted", ""
+        if resp.status_code in (401, 403):
+            return "rejected", f"{label} rejected the token (HTTP {resp.status_code}). Sign in again."
+        return "unknown", f"Could not verify {label} token (HTTP {resp.status_code}). Click Refresh to retry."
+    except Exception as exc:
+        logger.debug("%s active probe transport error: %s", label, exc, exc_info=True)
+        return "unknown", f"Could not reach {label} to verify token. Click Refresh to retry."
 
 
-def _handle_transient(
-    exc: Exception, provider: str, profile: Optional[str], *, raise_on_transient: bool
-) -> ProviderAuthHealth:
-    if raise_on_transient:
-        raise TransientAuthEvalError(str(exc)) from exc
-    return make_health(provider, AuthHealthStatus.HEALTHY, profile=profile)
+# ---------------------------------------------------------------------------
+# Provider adapters (tiny hooks plugged into OAUTH_HEALTH_SPECS)
+# ---------------------------------------------------------------------------
 
 
-def _evaluate_codex(
-    *, attempt_refresh: bool, profile: Optional[str], raise_on_transient: bool = False
-) -> ProviderAuthHealth:
+def _is_relogin_auth_error(exc: Exception) -> bool:
+    from hermes_cli.auth import AuthError
+
+    return isinstance(exc, AuthError) and bool(exc.relogin_required)
+
+
+def _inspect_codex() -> _LocalGrant:
     from agent.credential_pool import AUTH_TYPE_OAUTH
     from hermes_cli.auth import AuthError, get_provider_auth_state, read_credential_pool
     from hermes_cli.auth_codex import (
@@ -130,47 +166,49 @@ def _evaluate_codex(
         resolve_codex_runtime_credentials,
     )
 
-    mk = partial(make_health, "openai-codex", profile=profile)
     state = get_provider_auth_state("openai-codex")
     pool_rows = [
         r for r in read_credential_pool("openai-codex")
         if isinstance(r, dict) and r.get("auth_type") == AUTH_TYPE_OAUTH
     ]
     if not state and not pool_rows:
-        return mk(AuthHealthStatus.ABSENT)
-
+        return _LocalGrant("absent")
     last_err = state.get("last_auth_error") if isinstance(state, dict) else None
     if isinstance(last_err, dict) and last_err.get("relogin_required"):
-        return mk(
-            AuthHealthStatus.STALE,
-            reason=StaleReason.REFRESH_REJECTED,
-            detail=str(last_err.get("message") or "Codex OAuth session expired."),
-        )
-
+        return _LocalGrant("terminal", str(last_err.get("message") or "Codex OAuth session expired."))
     try:
-        ro_creds = resolve_codex_runtime_credentials(refresh_if_expiring=False, read_only=True)
-        access = str(ro_creds.get("api_key") or "").strip()
+        creds = resolve_codex_runtime_credentials(refresh_if_expiring=False, read_only=True)
+        access = str(creds.get("api_key") or "").strip()
         if access and not _codex_access_token_is_expiring(access, CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS):
-            return mk(AuthHealthStatus.HEALTHY)
+            return _LocalGrant("healthy")
     except AuthError as exc:
-        if exc.relogin_required:
-            return mk(AuthHealthStatus.STALE, reason=StaleReason.REFRESH_REJECTED, detail=str(exc))
-        return mk(AuthHealthStatus.HEALTHY)
+        return _LocalGrant("terminal", str(exc)) if exc.relogin_required else _LocalGrant("healthy")
+    return _LocalGrant("needs_refresh")
 
-    if not attempt_refresh:
-        return mk(AuthHealthStatus.HEALTHY)
 
-    try:
-        resolve_codex_runtime_credentials(refresh_if_expiring=True)
-        return mk(AuthHealthStatus.HEALTHY)
-    except AuthError as exc:
-        if exc.relogin_required:
-            return mk(AuthHealthStatus.STALE, reason=StaleReason.REFRESH_REJECTED, detail=str(exc))
-        logger.debug("Transient Codex refresh error during health check: %s", exc)
-        return _handle_transient(exc, "openai-codex", profile, raise_on_transient=raise_on_transient)
-    except Exception as exc:
-        logger.debug("Codex health evaluation error: %s", exc, exc_info=True)
-        return _handle_transient(exc, "openai-codex", profile, raise_on_transient=raise_on_transient)
+def _refresh_codex(_ctx: Any, _force: bool) -> tuple[str, str]:
+    from hermes_cli.auth_codex import resolve_codex_runtime_credentials
+
+    creds = resolve_codex_runtime_credentials(refresh_if_expiring=True)
+    return str(creds.get("api_key") or "").strip(), str(creds.get("base_url") or "")
+
+
+def _probe_codex_active(access_token: str, base_url: str) -> tuple[ProbeOutcome, str]:
+    from agent.codex_headers import codex_account_headers
+    from hermes_cli.auth_codex import _codex_http_client, _codex_usage_probe_url
+    from hermes_cli.version_info import hermes_user_agent
+
+    return _probe_oauth_endpoint(
+        "Codex",
+        _codex_usage_probe_url(base_url),
+        {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+            "User-Agent": hermes_user_agent(),
+            **codex_account_headers(access_token),
+        },
+        client_factory=lambda: _codex_http_client(timeout=_PROBE_TIMEOUT_SECONDS),
+    )
 
 
 def _entry_is_unexpired(entry: Any) -> bool:
@@ -202,8 +240,7 @@ def _load_anthropic_owned_state() -> tuple[Any, Optional[dict[str, Any]], list[A
     live_pool_token = _anthropic_pool_token_from_entries(
         [e for e in usable if _entry_is_unexpired(e)], skip_borrowed=True
     )
-    has_dead_only = bool(pool_entries) and not usable and not hermes_creds
-    return pool, hermes_creds, usable, live_pool_token, has_dead_only
+    return pool, hermes_creds, usable, live_pool_token, bool(pool_entries) and not usable and not hermes_creds
 
 
 def _refresh_hermes_anthropic_pkce(
@@ -212,16 +249,11 @@ def _refresh_hermes_anthropic_pkce(
     pool: Any = None,
     usable_entries: Optional[list[Any]] = None,
 ) -> Optional[str]:
-    """Refresh Hermes's own PKCE OAuth grant exclusively via the pool's locked transaction.
-
-    Never touches borrowed ``claude_code`` or ``dead`` entries and never runs an unlocked direct POST.
-    Raises ``TransientAuthEvalError`` when the pool swallows a transport failure into ``None`` without
-    marking the attempted entry ``dead``.
-    """
+    """Refresh Hermes's own PKCE OAuth grant exclusively via the pool's locked transaction."""
     from agent.anthropic_credentials import is_claude_code_token_valid, read_hermes_oauth_credentials
     from agent.credential_pool import AUTH_TYPE_OAUTH, load_pool
 
-    pre_refresh_token = str((creds or {}).get("refreshToken") or "").strip()
+    pre_rt = str((creds or {}).get("refreshToken") or "").strip()
     if pool is None:
         pool = load_pool("anthropic")
     if not pool:
@@ -245,7 +277,6 @@ def _refresh_hermes_anthropic_pkce(
             tok = str(getattr(updated, "access_token", "") or "").strip() if updated is not None else ""
             if tok:
                 return tok
-            # Pool translates both terminal rejections and transport errors into None; distinguish by row status.
             reread_entry = next(
                 (e for e in pool.entries() if entry_id is not None and getattr(e, "id", None) == entry_id),
                 pool_entry,
@@ -257,13 +288,11 @@ def _refresh_hermes_anthropic_pkce(
             last_exc = exc
             reread = read_hermes_oauth_credentials()
             if (
-                reread
-                and pre_refresh_token
-                and str(reread.get("refreshToken") or "").strip() != pre_refresh_token
+                reread and pre_rt
+                and str(reread.get("refreshToken") or "").strip() != pre_rt
                 and is_claude_code_token_valid(reread)
             ):
-                tok = str(reread.get("accessToken") or "").strip()
-                if tok:
+                if tok := str(reread.get("accessToken") or "").strip():
                     return tok
     if last_exc is not None:
         raise last_exc
@@ -285,124 +314,30 @@ def _resolve_anthropic_oauth_bearer_only(
         return str(creds.get("accessToken") or "").strip()
     if live_pool_token:
         return live_pool_token.strip()
-    if allow_refresh:
-        return _refresh_hermes_anthropic_pkce(creds, pool=pool, usable_entries=usable) or ""
-    return ""
+    return (_refresh_hermes_anthropic_pkce(creds, pool=pool, usable_entries=usable) or "") if allow_refresh else ""
 
 
-def _evaluate_anthropic(
-    *, attempt_refresh: bool, profile: Optional[str], raise_on_transient: bool = False
-) -> ProviderAuthHealth:
-    from agent.anthropic_credentials import is_claude_code_token_valid, is_terminal_anthropic_refresh_error
+def _inspect_anthropic() -> _LocalGrant:
+    from agent.anthropic_credentials import is_claude_code_token_valid
 
-    mk = partial(make_health, "anthropic", profile=profile)
-    try:
-        state = _load_anthropic_owned_state()
-    except TransientAuthEvalError as exc:
-        return _handle_transient(exc, "anthropic", profile, raise_on_transient=raise_on_transient)
+    state = _load_anthropic_owned_state()
     _, creds, usable, live_pool_token, has_dead_only = state
     if not creds and not usable and not has_dead_only:
-        return mk(AuthHealthStatus.ABSENT)
+        return _LocalGrant("absent", context=state)
     if has_dead_only:
-        return mk(
-            AuthHealthStatus.STALE,
-            reason=StaleReason.REFRESH_REJECTED,
-            detail="Anthropic OAuth grant requires sign-in again.",
-        )
-    if (creds and is_claude_code_token_valid(creds)) or (not creds and live_pool_token) or not attempt_refresh:
-        return mk(AuthHealthStatus.HEALTHY)
-    try:
-        token = _resolve_anthropic_oauth_bearer_only(allow_refresh=True, state=state)
-        if token:
-            return mk(AuthHealthStatus.HEALTHY)
-        return mk(
-            AuthHealthStatus.STALE,
-            reason=StaleReason.EXPIRED_NO_REFRESH,
-            detail="Anthropic OAuth token could not be refreshed.",
-        )
-    except TransientAuthEvalError as exc:
-        return _handle_transient(exc, "anthropic", profile, raise_on_transient=raise_on_transient)
-    except Exception as exc:
-        if is_terminal_anthropic_refresh_error(exc):
-            return mk(AuthHealthStatus.STALE, reason=StaleReason.REFRESH_REJECTED, detail=str(exc))
-        logger.debug("Transient Anthropic refresh error during health check: %s", exc, exc_info=True)
-        return _handle_transient(exc, "anthropic", profile, raise_on_transient=raise_on_transient)
+        return _LocalGrant("terminal", "Anthropic OAuth grant requires sign-in again.", context=state)
+    if (creds and is_claude_code_token_valid(creds)) or (not creds and live_pool_token):
+        return _LocalGrant("healthy", context=state)
+    return _LocalGrant("needs_refresh", context=state)
 
 
-def _evaluate_nous(
-    *, attempt_refresh: bool, profile: Optional[str], raise_on_transient: bool = False
-) -> ProviderAuthHealth:
-    from hermes_cli.anon_auth import is_guest_state
-    from hermes_cli.auth import AuthError, get_provider_auth_state
-    from hermes_cli.auth_nous import get_nous_auth_status_local, resolve_nous_runtime_credentials
+def _is_terminal_anthropic_error(exc: Exception) -> bool:
+    from agent.anthropic_credentials import is_terminal_anthropic_refresh_error
 
-    mk = partial(make_health, "nous", profile=profile)
-    state = get_provider_auth_state("nous")
-    if not state or is_guest_state(state):
-        return mk(AuthHealthStatus.ABSENT)
-    status = get_nous_auth_status_local()
-    if status.get("relogin_required"):
-        return mk(
-            AuthHealthStatus.STALE,
-            reason=StaleReason.REFRESH_REJECTED,
-            detail=str(status.get("error") or "Nous Portal sign-in expired."),
-        )
-    if (status.get("logged_in") and not status.get("grant_expiring") and not status.get("expiring")) or not attempt_refresh:
-        return mk(AuthHealthStatus.HEALTHY)
-    try:
-        resolve_nous_runtime_credentials(timeout_seconds=_PROBE_TIMEOUT_SECONDS)
-        return mk(AuthHealthStatus.HEALTHY)
-    except AuthError as exc:
-        if exc.relogin_required:
-            return mk(AuthHealthStatus.STALE, reason=StaleReason.REFRESH_REJECTED, detail=str(exc))
-        return _handle_transient(exc, "nous", profile, raise_on_transient=raise_on_transient)
-    except Exception as exc:
-        logger.debug("Transient Nous refresh error during health check", exc_info=True)
-        return _handle_transient(exc, "nous", profile, raise_on_transient=raise_on_transient)
+    return is_terminal_anthropic_refresh_error(exc)
 
 
-def _probe_oauth_endpoint(
-    label: str,
-    url: str,
-    headers: dict[str, str],
-    *,
-    client_factory: Optional[Callable[[], Any]] = None,
-) -> tuple[ProbeOutcome, str]:
-    import httpx
-
-    try:
-        ctx = client_factory() if client_factory is not None else httpx.Client(timeout=_PROBE_TIMEOUT_SECONDS)
-        with ctx as client:
-            resp = client.get(url, headers=headers)
-        if 200 <= resp.status_code < 300:
-            return "accepted", ""
-        if resp.status_code in (401, 403):
-            return "rejected", f"{label} rejected the token (HTTP {resp.status_code}). Sign in again."
-        return "unknown", f"Could not verify {label} token (HTTP {resp.status_code}). Click Refresh to retry."
-    except Exception as exc:
-        logger.debug("%s active probe transport error: %s", label, exc, exc_info=True)
-        return "unknown", f"Could not reach {label} to verify token. Click Refresh to retry."
-
-
-def _probe_codex_active(access_token: str, base_url: str) -> tuple[ProbeOutcome, str]:
-    from agent.codex_headers import codex_account_headers
-    from hermes_cli.auth_codex import _codex_http_client, _codex_usage_probe_url
-    from hermes_cli.version_info import hermes_user_agent
-
-    return _probe_oauth_endpoint(
-        "Codex",
-        _codex_usage_probe_url(base_url),
-        {
-            "Authorization": f"Bearer {access_token}",
-            "Accept": "application/json",
-            "User-Agent": hermes_user_agent(),
-            **codex_account_headers(access_token),
-        },
-        client_factory=lambda: _codex_http_client(timeout=_PROBE_TIMEOUT_SECONDS),
-    )
-
-
-def _probe_anthropic_active(access_token: str) -> tuple[ProbeOutcome, str]:
+def _probe_anthropic_active(access_token: str, _base_url: str = "") -> tuple[ProbeOutcome, str]:
     from agent.anthropic_adapter import _OAUTH_ONLY_BETAS
 
     return _probe_oauth_endpoint(
@@ -417,90 +352,86 @@ def _probe_anthropic_active(access_token: str) -> tuple[ProbeOutcome, str]:
     )
 
 
-def _verify_codex(*, profile: Optional[str]) -> ProviderAuthHealth:
-    from hermes_cli.auth import AuthError
-    from hermes_cli.auth_codex import resolve_codex_runtime_credentials
-
-    mk = partial(make_health, "openai-codex", profile=profile)
-    try:
-        creds = resolve_codex_runtime_credentials(refresh_if_expiring=True)
-    except AuthError as exc:
-        reason = StaleReason.REFRESH_REJECTED if exc.relogin_required else StaleReason.PROBE_UNREACHABLE
-        return mk(AuthHealthStatus.STALE, reason=reason, detail=str(exc))
-    except Exception as exc:
-        logger.debug("Codex manual refresh transport error: %s", exc, exc_info=True)
-        return mk(
-            AuthHealthStatus.STALE,
-            reason=StaleReason.PROBE_UNREACHABLE,
-            detail="Could not reach Codex to verify token. Click Refresh to retry.",
-        )
-    outcome, err = _probe_codex_active(creds["api_key"], creds.get("base_url") or "")
-    return _health_from_probe("openai-codex", outcome, err, profile)
-
-
-def _verify_anthropic(*, profile: Optional[str]) -> ProviderAuthHealth:
-    from agent.anthropic_credentials import is_terminal_anthropic_refresh_error
-
-    mk = partial(make_health, "anthropic", profile=profile)
-    try:
-        state = _load_anthropic_owned_state()
-    except TransientAuthEvalError as exc:
-        return mk(AuthHealthStatus.STALE, reason=StaleReason.PROBE_UNREACHABLE, detail=str(exc))
-    _, creds, usable, _, has_dead_only = state
-    if not creds and not usable and not has_dead_only:
-        return mk(AuthHealthStatus.ABSENT)
-    try:
-        token = _resolve_anthropic_oauth_bearer_only(allow_refresh=True, state=state)
-    except TransientAuthEvalError as exc:
-        return mk(AuthHealthStatus.STALE, reason=StaleReason.PROBE_UNREACHABLE, detail=str(exc))
-    except Exception as exc:
-        if is_terminal_anthropic_refresh_error(exc):
-            return mk(AuthHealthStatus.STALE, reason=StaleReason.REFRESH_REJECTED, detail=str(exc))
-        logger.debug("Anthropic manual refresh transport error: %s", exc, exc_info=True)
-        return mk(
-            AuthHealthStatus.STALE,
-            reason=StaleReason.PROBE_UNREACHABLE,
-            detail="Could not reach Anthropic to verify token. Click Refresh to retry.",
-        )
-    if not token:
-        return mk(
-            AuthHealthStatus.STALE,
-            reason=StaleReason.MISSING_TOKENS,
-            detail="No usable Anthropic OAuth token found. Sign in again.",
-        )
-    outcome, err = _probe_anthropic_active(token)
-    return _health_from_probe("anthropic", outcome, err, profile)
-
-
-def _verify_nous(*, profile: Optional[str]) -> ProviderAuthHealth:
+def _inspect_nous() -> _LocalGrant:
     from hermes_cli.anon_auth import is_guest_state
-    from hermes_cli.auth import AuthError, get_provider_auth_state
-    from hermes_cli.auth_nous import resolve_nous_runtime_credentials
+    from hermes_cli.auth import get_provider_auth_state
+    from hermes_cli.auth_nous import get_nous_auth_status_local
 
-    mk = partial(make_health, "nous", profile=profile)
     state = get_provider_auth_state("nous")
     if not state or is_guest_state(state):
-        return mk(AuthHealthStatus.ABSENT)
-    try:
-        resolve_nous_runtime_credentials(timeout_seconds=_PROBE_TIMEOUT_SECONDS, force_refresh=True)
-        return mk(AuthHealthStatus.HEALTHY)
-    except AuthError as exc:
-        reason = StaleReason.REFRESH_REJECTED if exc.relogin_required else StaleReason.PROBE_UNREACHABLE
-        return mk(AuthHealthStatus.STALE, reason=reason, detail=str(exc))
-    except Exception as exc:
-        logger.debug("Nous manual refresh probe failed: %s", exc, exc_info=True)
-        return mk(
-            AuthHealthStatus.STALE,
-            reason=StaleReason.PROBE_UNREACHABLE,
-            detail="Could not verify Nous Portal token. Click Refresh to retry.",
-        )
+        return _LocalGrant("absent")
+    status = get_nous_auth_status_local()
+    if status.get("relogin_required"):
+        return _LocalGrant("terminal", str(status.get("error") or "Nous Portal sign-in expired."))
+    if status.get("logged_in") and not status.get("grant_expiring") and not status.get("expiring"):
+        return _LocalGrant("healthy")
+    return _LocalGrant("needs_refresh")
 
 
-_PROVIDER_HANDLERS: dict[str, tuple[Any, Any]] = {
-    "openai-codex": (_evaluate_codex, _verify_codex),
-    "anthropic": (_evaluate_anthropic, _verify_anthropic),
-    "nous": (_evaluate_nous, _verify_nous),
+def _refresh_nous(_ctx: Any, force: bool) -> tuple[str, str]:
+    from hermes_cli.auth_nous import resolve_nous_runtime_credentials
+
+    kwargs: dict[str, Any] = {"timeout_seconds": _PROBE_TIMEOUT_SECONDS}
+    if force:
+        kwargs["force_refresh"] = True
+    creds = resolve_nous_runtime_credentials(**kwargs)
+    return str(creds.get("api_key") or "ok"), str(creds.get("base_url") or "")
+
+
+OAUTH_HEALTH_SPECS: dict[str, OAuthHealthSpec] = {
+    "openai-codex": OAuthHealthSpec(
+        slug="openai-codex",
+        probe_label="Codex",
+        inspect=_inspect_codex,
+        refresh=_refresh_codex,
+        is_terminal_error=_is_relogin_auth_error,
+        probe_fn="_probe_codex_active",
+    ),
+    "anthropic": OAuthHealthSpec(
+        slug="anthropic",
+        probe_label="Anthropic",
+        inspect=_inspect_anthropic,
+        refresh=lambda ctx, _force: (_resolve_anthropic_oauth_bearer_only(allow_refresh=True, state=ctx), ""),
+        is_terminal_error=_is_terminal_anthropic_error,
+        probe_fn="_probe_anthropic_active",
+    ),
+    "nous": OAuthHealthSpec(
+        slug="nous",
+        probe_label="Nous Portal",
+        inspect=_inspect_nous,
+        refresh=_refresh_nous,
+        is_terminal_error=_is_relogin_auth_error,
+        probe_fn=None,
+    ),
 }
+
+WATCHED_OAUTH_PROVIDERS: tuple[str, ...] = tuple(OAUTH_HEALTH_SPECS)
+
+
+# ---------------------------------------------------------------------------
+# Single shared engine
+# ---------------------------------------------------------------------------
+
+
+def _classify_refresh_error(
+    spec: OAuthHealthSpec,
+    exc: Exception,
+    profile: Optional[str],
+    *,
+    raise_on_transient: bool,
+    unreachable_on_transient: bool,
+) -> ProviderAuthHealth:
+    mk = partial(make_health, spec.slug, profile=profile)
+    if spec.is_terminal_error(exc):
+        return mk(AuthHealthStatus.STALE, reason=StaleReason.REFRESH_REJECTED, detail=str(exc))
+    if raise_on_transient:
+        raise TransientAuthEvalError(str(exc)) from exc
+    if unreachable_on_transient:
+        detail = str(exc) if isinstance(exc, TransientAuthEvalError) else (
+            f"Could not reach {spec.probe_label} to verify token. Click Refresh to retry."
+        )
+        return mk(AuthHealthStatus.STALE, reason=StaleReason.PROBE_UNREACHABLE, detail=detail)
+    return mk(AuthHealthStatus.HEALTHY)
 
 
 def evaluate_provider_auth_health(
@@ -512,10 +443,37 @@ def evaluate_provider_auth_health(
 ) -> ProviderAuthHealth:
     """Evaluate OAuth health for *provider* in the currently bound profile scope."""
     slug = (provider or "").strip().lower()
-    entry = _PROVIDER_HANDLERS.get(slug)
-    if entry is None:
-        return make_health(slug, AuthHealthStatus.ABSENT, profile=profile)
-    return entry[0](attempt_refresh=attempt_refresh, profile=profile, raise_on_transient=raise_on_transient)
+    spec = OAUTH_HEALTH_SPECS.get(slug)
+    mk = partial(make_health, slug, profile=profile)
+    if spec is None:
+        return mk(AuthHealthStatus.ABSENT)
+    try:
+        grant = spec.inspect()
+    except TransientAuthEvalError:
+        if raise_on_transient:
+            raise
+        return mk(AuthHealthStatus.HEALTHY)
+    if grant.state == "absent":
+        return mk(AuthHealthStatus.ABSENT)
+    if grant.state == "terminal":
+        return mk(AuthHealthStatus.STALE, reason=StaleReason.REFRESH_REJECTED, detail=grant.detail)
+    if grant.state == "healthy" or not attempt_refresh:
+        return mk(AuthHealthStatus.HEALTHY)
+    try:
+        token, _ = spec.refresh(grant.context, False)
+    except Exception as exc:
+        if not isinstance(exc, TransientAuthEvalError) and not spec.is_terminal_error(exc):
+            logger.debug("%s OAuth refresh error: %s", spec.probe_label, exc, exc_info=True)
+        return _classify_refresh_error(
+            spec, exc, profile, raise_on_transient=raise_on_transient, unreachable_on_transient=False
+        )
+    if token:
+        return mk(AuthHealthStatus.HEALTHY)
+    return mk(
+        AuthHealthStatus.STALE,
+        reason=StaleReason.EXPIRED_NO_REFRESH,
+        detail=f"{spec.probe_label} OAuth token could not be refreshed.",
+    )
 
 
 def verify_and_restore_provider_auth(
@@ -525,7 +483,35 @@ def verify_and_restore_provider_auth(
 ) -> ProviderAuthHealth:
     """Verify and refresh *provider* credentials for manual ``provider.auth.refresh``."""
     slug = (provider or "").strip().lower()
-    entry = _PROVIDER_HANDLERS.get(slug)
-    if entry is None:
-        return make_health(slug, AuthHealthStatus.ABSENT, profile=profile)
-    return entry[1](profile=profile)
+    spec = OAUTH_HEALTH_SPECS.get(slug)
+    mk = partial(make_health, slug, profile=profile)
+    if spec is None:
+        return mk(AuthHealthStatus.ABSENT)
+    try:
+        grant = spec.inspect()
+    except TransientAuthEvalError as exc:
+        return mk(AuthHealthStatus.STALE, reason=StaleReason.PROBE_UNREACHABLE, detail=str(exc))
+    if grant.state == "absent" and spec.slug != "openai-codex":
+        return mk(AuthHealthStatus.ABSENT)
+    try:
+        token, base_url = spec.refresh(grant.context, True)
+    except Exception as exc:
+        if not isinstance(exc, TransientAuthEvalError) and not spec.is_terminal_error(exc):
+            logger.debug("%s OAuth verify error: %s", spec.probe_label, exc, exc_info=True)
+        return _classify_refresh_error(
+            spec, exc, profile, raise_on_transient=False, unreachable_on_transient=True
+        )
+    if not token:
+        return mk(
+            AuthHealthStatus.STALE,
+            reason=StaleReason.MISSING_TOKENS,
+            detail=f"No usable {spec.probe_label} OAuth token found. Sign in again.",
+        )
+    if spec.probe_fn is None:
+        return mk(AuthHealthStatus.HEALTHY)
+    probe = globals()[spec.probe_fn]
+    outcome, err = probe(token, base_url) if base_url else probe(token)
+    if outcome == "accepted":
+        return mk(AuthHealthStatus.HEALTHY)
+    reason = StaleReason.API_REJECTED_401 if outcome == "rejected" else StaleReason.PROBE_UNREACHABLE
+    return mk(AuthHealthStatus.STALE, reason=reason, detail=err)

@@ -53,7 +53,7 @@ import {
   reconcileRegistryDrift,
   REGISTRY_QUARANTINE_CAP,
   type RegistryConnection,
-  sameSshTarget,
+  sameSshRouteTarget,
   uniqueLabel
 } from './connection-registry'
 import { tightenSecretFileMode } from './hardening'
@@ -590,7 +590,7 @@ function rebaseToolOnlyAnnotation(
 
   const out: RegistryConnection = { ...next }
 
-  if (sameSshTarget(out, disk) && disk.agentToolsOnly === true) {
+  if (sameSshRouteTarget(out, disk) && disk.agentToolsOnly === true) {
     out.agentToolsOnly = true
   } else {
     delete out.agentToolsOnly

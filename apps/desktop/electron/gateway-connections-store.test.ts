@@ -910,6 +910,28 @@ test('rebase keeps a concurrently cleared probe annotation cleared', () => {
   assert.equal(saved?.agentToolsOnly, undefined)
 })
 
+test('rebase drops the annotation when a caller changes keyPath', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const probeStore = storeFor(root, userData)
+  reader.write(normalizeRegistry({ version: 2, connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'box.test', user: 'me' }] }))
+  const snapshot = reader.read()
+  probeStore.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row => (row.id === 'hand' ? { ...row, agentToolsOnly: true } : row))
+  }))
+  reader.write(
+    normalizeRegistry({
+      ...snapshot,
+      connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, keyPath: '/keys/new' } : row))
+    })
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.keyPath, '/keys/new')
+  assert.equal(saved?.agentToolsOnly, undefined)
+})
+
 test('rebase drops the annotation when the edit moves the discovery target', () => {
   const { root, userData } = scratch()
   const reader = storeFor(root, userData)

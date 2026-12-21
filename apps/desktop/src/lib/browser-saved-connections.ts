@@ -265,7 +265,7 @@ export function createBrowserSavedConnections({
 
     if (row && isAgentToolsOnlyConnection(row)) {
       throw new Error(
-        `"${row.label || row.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+        `"${row.label || row.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway. Retest it in Settings → Machines if Hermes was installed later.`
       )
     }
 

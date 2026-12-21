@@ -201,7 +201,8 @@ def ensure_tunnel(connection: dict, *, root: Path | None = None) -> SshTarget:
         raise SshReachError(
             "hermes-not-found",
             f'"{connection.get("label") or connection_id}" is an SSH machine saved for agent tools only; '
-            "it does not run a Hermes gateway.",
+            "it does not run a Hermes gateway. "
+            "Retest it in Settings → Machines if Hermes was installed later.",
         )
     with _connection_lock(connection_id):
         existing = _tunnels.get(connection_id)

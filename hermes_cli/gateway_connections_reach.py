@@ -70,7 +70,8 @@ def _ssh_target(entry: dict, _rejected_token: str, _background: bool,
     if entry.get("agentToolsOnly") is True:
         raise store.ConnectionStoreError(
             f'"{entry.get("label") or entry.get("id")}" is an SSH machine saved for agent tools only; '
-            "it does not run a Hermes gateway."
+            "it does not run a Hermes gateway. "
+            "Retest it in Settings → Machines if Hermes was installed later."
         )
     from hermes_cli import gateway_connections_ssh as ssh
 

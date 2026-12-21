@@ -216,6 +216,7 @@ import {
   reuseMatchingPrimaryRemoteBackend,
   reuseMatchingPrimarySshBackend,
   rosterSourceKind,
+  sameSshRouteTarget,
   sameSshTarget,
   setConnectionLaunchMode,
   setLastUsedConnection,
@@ -7990,7 +7991,7 @@ async function setConnectionAgentToolsOnly(
   const changed = gatewayConnectionsStore.mutate(current => {
     const existing = current.connections.find(c => c.id === connectionId)
 
-    if (!existing || existing.kind !== 'ssh' || (expected && !sameSshTarget(existing, expected))) {
+    if (!existing || existing.kind !== 'ssh' || (expected && !sameSshRouteTarget(existing, expected))) {
       return null
     }
 
@@ -8234,7 +8235,7 @@ function assertManagedSshSourceCurrent(source: any): void {
 
   if (isAgentToolsOnlyConnection(current)) {
     const error: any = managedSshSourceObsoleteError(
-      `"${current.label || label}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+      `"${current.label || label}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway. Retest it in Settings → Machines if Hermes was installed later.`
     )
 
     error.kind = 'tool-only'
@@ -8945,7 +8946,7 @@ function assertSshDiscoveryEligible(target: any): void {
   }
 
   const error: any = new Error(
-    `"${match.label || match.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+    `"${match.label || match.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway. Retest it in Settings → Machines if Hermes was installed later.`
   )
 
   error.kind = 'tool-only'
@@ -8969,7 +8970,7 @@ function assertSshBootstrapTargetEligible(metadata: any, sshConfig: any, discove
 
   if (isAgentToolsOnlyConnection(current)) {
     const error: any = new Error(
-      `"${current.label || current.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+      `"${current.label || current.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway. Retest it in Settings → Machines if Hermes was installed later.`
     )
 
     error.kind = 'tool-only'
@@ -10073,7 +10074,7 @@ async function ensureRegistryBackend(
 
   if (isAgentToolsOnlyConnection(source)) {
     throw new Error(
-      `"${source.label || id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+      `"${source.label || id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway. Retest it in Settings → Machines if Hermes was installed later.`
     )
   }
 
@@ -14419,13 +14420,16 @@ async function probeSshProfileInventory(connection) {
       }
     }
 
+    const profiles = await remoteLifecycle.listRemoteHermesProfiles(ssh, platform)
+
+    // Clearing the verdict requires a successful inventory: Windows or an
+    // explicit remoteHermesPath skips locateHermes, so do not drop the
+    // annotation merely because that discovery was skipped.
     if (connection.agentToolsOnly === true) {
       if (!(await setConnectionAgentToolsOnly(connection.id, false, connection))) {
         return 'stale'
       }
     }
-
-    const profiles = await remoteLifecycle.listRemoteHermesProfiles(ssh, platform)
 
     if (profiles.length > 0) {
       sshRosterCache.set(connection.id, profiles)
@@ -14679,7 +14683,7 @@ async function requestManagedSshUpdate(rawId) {
     return refusedManagedSshUpdate(
       connectionId,
       correlationId,
-      `"${source.label || connectionId}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+      `"${source.label || connectionId}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway. Retest it in Settings → Machines if Hermes was installed later.`
     )
   }
 

@@ -1505,6 +1505,12 @@ test('tool-only annotation is normalized, inherited on same-host edits, and clea
   )
   assert.equal(composite.agentToolsOnly, true)
 
+  const rekeyed = normalizeConnectionInput(
+    mergeConnectionInput({ id: 'hass', kind: 'ssh', label: 'Home Assistant', keyPath: '/keys/new' }, existing),
+    registry
+  )
+  assert.equal(rekeyed.agentToolsOnly, undefined)
+
   const moved = normalizeConnectionInput(
     mergeConnectionInput({ id: 'hass', kind: 'ssh', label: 'Home Assistant', host: 'other.lan' }, existing),
     registry

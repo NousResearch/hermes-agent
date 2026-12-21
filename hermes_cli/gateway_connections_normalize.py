@@ -237,15 +237,15 @@ def normalize_ssh_config(entry: Any) -> Optional[dict]:
 
 
 def same_ssh_target(before: Any, after: Any) -> bool:
-    """Whether two rows normalize to the same SSH host/user/port/Hermes path."""
-    def key(entry: Any) -> Optional[tuple[str, str, int, str]]:
+    """Whether two rows normalize to the same SSH host/user/port/key/Hermes path."""
+    def key(entry: Any) -> Optional[tuple[str, str, int, str, str]]:
         if not isinstance(entry, dict):
             return None
         ssh = normalize_ssh_config({**entry, "mode": "ssh"})
         if not ssh:
             return None
         return (js_str(ssh.get("host")), js_str(ssh.get("user")), int(ssh.get("port") or 22),
-                js_str(ssh.get("remoteHermesPath")))
+                js_str(ssh.get("keyPath")), js_str(ssh.get("remoteHermesPath")))
 
     left, right = key(before), key(after)
     return left is not None and left == right

@@ -66,6 +66,20 @@ def test_public_save_cannot_set_or_clear_the_probe_annotation(home):
     assert moved.get("agentToolsOnly") is None
 
 
+def test_tool_only_annotation_drops_on_keypath_change(home):
+    connection, _ = store.save_connection({
+        "kind": "ssh", "label": "Rekey", "host": "rekey.example", "keyPath": "~/.ssh/old",
+    })
+    annotated, matched = store.set_agent_tools_only(connection["id"], True, expected=connection)
+    assert matched and annotated is not None and annotated["agentToolsOnly"] is True
+
+    rekeyed, _ = store.save_connection({
+        "id": connection["id"], "kind": "ssh", "label": "Rekey", "keyPath": "~/.ssh/new",
+    })
+    assert rekeyed["keyPath"] == "~/.ssh/new"
+    assert rekeyed.get("agentToolsOnly") is None
+
+
 def test_a_profile_home_names_the_root_store_and_writes_land_owner_only(home):
     assert store.store_path() == home / "gateway-connections.json"
     assert store.tokens_path() == home / "gateway-connection-tokens.json"

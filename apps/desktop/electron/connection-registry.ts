@@ -1264,6 +1264,24 @@ export function sameSshTarget(
 }
 
 /**
+ * Full route target for ownership/verdict validity: same discovery target plus
+ * the same SSH key path. Cross-row discovery guards intentionally use
+ * sameSshTarget instead, since one host can have multiple keyPath entries.
+ */
+export function sameSshRouteTarget(
+  before: { host?: unknown; keyPath?: unknown; port?: unknown; remoteHermesPath?: unknown; user?: unknown },
+  after: { host?: unknown; keyPath?: unknown; port?: unknown; remoteHermesPath?: unknown; user?: unknown }
+): boolean {
+  if (!sameSshTarget(before, after)) {
+    return false
+  }
+
+  const keyPath = (row: { keyPath?: unknown }) => String(row.keyPath || '').trim()
+
+  return keyPath(before) === keyPath(after)
+}
+
+/**
  * Merge a (possibly partial) edit payload over the stored entry so fields the
  * editor doesn't carry survive a save. Renaming a migrated cloud entry must
  * not drop its `org` (downstream update-fanout uses it to skip
@@ -1325,7 +1343,7 @@ export function mergeConnectionInput(input: ConnectionInput, existing?: null | R
     input.kind === 'ssh' &&
     existing.kind === 'ssh' &&
     merged.agentToolsOnly === true &&
-    !sameSshTarget(existing, merged)
+    !sameSshRouteTarget(existing, merged)
   ) {
     delete merged.agentToolsOnly
   }

@@ -86,7 +86,8 @@ _OPT_OUT_HINT = "set platforms.email.require_authenticated_sender: false (or EMA
 # Operator-fixable reasons a granted sender's mail fails authentication, and the fix each log line names.
 _DROP_HINTS = {
     _NO_AUTH_RESULTS_REASON: " If your mail server does not stamp Authentication-Results, " + _OPT_OUT_HINT,
-    _UNTRUSTED_AUTHSERV_REASON: " Check that platforms.email.authserv_id (EMAIL_AUTHSERV_ID) names your mail server.",
+    _UNTRUSTED_AUTHSERV_REASON: (" Check that platforms.email.authserv_id (EMAIL_AUTHSERV_ID) names your mail server"
+                                 " (a trailing * matches a per-relay hostname family)."),
 }
 # A missing pin is account config, not one sender's mail, so connect() names its fix once per account.
 _MISSING_AUTHSERV_HINT = (" Set EMAIL_AUTHSERV_ID (or platforms.email.authserv_id) to the receiving MTA's exact authserv-id, "
@@ -376,11 +377,27 @@ def _domains_aligned(a: str, b: str) -> bool:
     return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
 
 
+def _authserv_id_matches(stamped: str, pin: str) -> bool:
+    """Compare the consulted header's receiver identifier against the operator's pin.
+
+    Exact match is the default and the only behaviour for a pin without a trailing ``*``. A pin ending
+    in ``*`` matches any suffix, for receivers that stamp a per-relay hostname instead of one stable
+    authserv-id (shared MX pools: one.com, Hostinger, Yandex), where the operator cannot configure the
+    MTA to stamp a single name. This does not widen which field is consulted — only the TOPMOST
+    ``Authentication-Results`` is ever compared, and that one is written by the receiving MTA itself,
+    so a sender-supplied header cannot reach the comparison. A bare ``*`` pins nothing and fails closed.
+    """
+    if pin.endswith("*"):
+        return bool(pin[:-1]) and stamped.startswith(pin[:-1])
+    return stamped == pin
+
+
 def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str, *, authserv_id: str) -> tuple[bool, str]:
     """Verify the ``From:`` domain is authenticated; returns ``(authenticated, reason)``.
     ``From:`` is attacker-controlled (GHSA-rxqh-5572-8m77); the only trustworthy signal is the
     ``Authentication-Results`` header stamped by the *receiving* server. It prepends, so only the
-    FIRST instance is authoritative, and it must match the required, already-normalised *authserv_id* exactly. A matching id is a
+    FIRST instance is authoritative, and it must match the required, already-normalised *authserv_id*
+    (see ``_authserv_id_matches`` for the opt-in trailing ``*``). A matching id is a
     pin, not proof of provenance: the receiving MTA must strip inbound results claiming its id (RFC 8601).
     True on DMARC pass, aligned SPF pass, or aligned DKIM (``header.d``) pass. No header or no pin → fail-closed
     (opt out via ``EmailAdapter._require_authenticated_sender``)."""
@@ -396,7 +413,7 @@ def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str
         return False, "unbalanced quote or comment in Authentication-Results"
     if not authserv_id:  # without a pin the topmost header may be one the sender wrote
         return False, _MISSING_AUTHSERV_REASON
-    if clauses[0].strip().lower() != authserv_id:
+    if not _authserv_id_matches(clauses[0].strip().lower(), authserv_id):
         return False, _UNTRUSTED_AUTHSERV_REASON
     # Each verdict comes from the head of its own clause (split outside quotes/comments) and its domains only from that
     # clause: a quoted local part or comment can otherwise smuggle ``spf=pass``/``header.d=`` (GHSA-rxqh-5572-8m77).

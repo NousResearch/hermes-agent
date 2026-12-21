@@ -66,14 +66,17 @@ async def _loop_timeout(call):
         done, _ = await asyncio.wait({task, stuck}, timeout=WALL_BOUND, return_when=asyncio.FIRST_COMPLETED)
     finally:
         stuck.cancel()
+        with suppress(asyncio.CancelledError):
+            await stuck
     if task in done:
         return task.result()
     task.cancel()
     with suppress(asyncio.CancelledError):
         await task
-    if hanging.is_set():
+    if stuck in done:
         raise TimeoutError()
-    raise AssertionError(f"the attempt neither finished nor hung within {WALL_BOUND}s")
+    # Don't let the dispatcher's normal exception handling turn a test failure into a tool result.
+    pytest.fail(f"the attempt neither finished nor hung within {WALL_BOUND}s")
 
 
 CLOSED = _McpError("SSE stream ended without a response", -32000)  # the SDK's synthesized closure

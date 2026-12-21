@@ -1,8 +1,7 @@
 name: nous-biscuit-camp
 title: Nous Biscuit Camp
-repo: https://github.com/klvnblst/hermes-living-skins
-sha: 6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd
-subdir: dist/nous-biscuit-camp
+repo: https://github.com/klvnblst/nous-biscuit-camp
+sha: decac5c7ed19ba0f9dd1009879cbcc866ee56315
 description: >-
   Photorealistic handcrafted polymer-clay (biscuit) miniature campsite diorama for Hermes Desktop
   with animated Nous Girl & Hermes Robot figurines (idle reading, 3/4 desk working & task-completion
@@ -17,15 +16,15 @@ tier: community
 category: desktop
 version: "1.0.0"
 platforms: [linux, macos, windows]
-docs_url: https://github.com/klvnblst/hermes-living-skins/tree/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/themes/nous-biscuit-camp#readme
-image: https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/banner.png
+docs_url: https://github.com/klvnblst/nous-biscuit-camp/tree/decac5c7ed19ba0f9dd1009879cbcc866ee56315#readme
+image: https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/01-summer-day-campfire.png
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/02-spring-sakura-idle.png
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/03-autumn-sunset-working.png
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/04-winter-night-closed-tent.png
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/05-celebration-on-bar.png
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/6081403cdfbc8c6894f0ee5ff76dc6a09adee9fd/screenshots/nous-biscuit-camp/06-controls-popover.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/01-summer-day-campfire.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/02-spring-sakura-idle.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/03-autumn-sunset-working.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/04-winter-night-closed-tent.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/05-celebration-on-bar.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/06-controls-popover.png
 readme: true
 capabilities:
   provides_tools: []

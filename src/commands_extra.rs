@@ -44,6 +44,9 @@ const MAX_UPDATE_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// Maximum permitted size for a single local skill file, matching directory scans (16 MiB).
 const MAX_AUDIT_SKILL_FILE_BYTES: u64 = MAX_SKILL_SCAN_FILE_BYTES as u64;
 
+/// Maximum number of static asset directory entries inspected per web status report.
+const MAX_WEB_ASSET_ENTRIES: usize = 10_000;
+
 /// Well-known OAuth provider names checked when `hermes auth status` is invoked without a provider.
 const DEFAULT_OAUTH_PROVIDERS: [&str; 5] = ["openai", "anthropic", "github", "google", "microsoft"];
 
@@ -201,14 +204,14 @@ pub(crate) fn run_plugins(
                 for plugin in plugins {
                     printer.line(&format!(
                         "{:<24} {:<10} {:<10} {}",
-                        plugin.name,
-                        plugin.version,
+                        audit_one_line(&plugin.name),
+                        audit_one_line(&plugin.version),
                         if plugin.enabled {
                             "enabled"
                         } else {
                             "disabled"
                         },
-                        plugin.entry
+                        audit_one_line(&plugin.entry)
                     ))?;
                 }
                 Ok(())
@@ -224,12 +227,15 @@ pub(crate) fn run_plugins(
             } else if installed.enabled {
                 printer.line(&format!(
                     "Installed plugin {} v{}.",
-                    installed.name, installed.version
+                    audit_one_line(&installed.name),
+                    audit_one_line(&installed.version)
                 ))
             } else {
                 printer.line(&format!(
                     "Installed plugin {} v{} (left disabled; run `hermes plugins enable {}` to turn it on).",
-                    installed.name, installed.version, installed.name
+                    audit_one_line(&installed.name),
+                    audit_one_line(&installed.version),
+                    audit_one_line(&installed.name)
                 ))
             }
         }
@@ -243,7 +249,9 @@ pub(crate) fn run_plugins(
             } else {
                 printer.line(&format!(
                     "Verified plugin {} v{} (sha256 {}).",
-                    manifest.name, manifest.version, manifest.sha256
+                    audit_one_line(&manifest.name),
+                    audit_one_line(&manifest.version),
+                    audit_one_line(&manifest.sha256)
                 ))
             }
         }
@@ -255,7 +263,7 @@ pub(crate) fn run_plugins(
                     "plugin": entry,
                 }))
             } else {
-                printer.line(&format!("Enabled plugin {}.", entry.name))
+                printer.line(&format!("Enabled plugin {}.", audit_one_line(&entry.name)))
             }
         }
         PluginsCommand::Disable { name } => {
@@ -266,7 +274,7 @@ pub(crate) fn run_plugins(
                     "plugin": entry,
                 }))
             } else {
-                printer.line(&format!("Disabled plugin {}.", entry.name))
+                printer.line(&format!("Disabled plugin {}.", audit_one_line(&entry.name)))
             }
         }
         PluginsCommand::Uninstall { name } => {
@@ -315,10 +323,10 @@ pub(crate) fn run_kanban(
                 for card in cards {
                     printer.line(&format!(
                         "{}  [{:<11}] ({:<8}) {}",
-                        card.id,
+                        audit_one_line(&card.id),
                         card.column.as_str(),
                         card.priority.as_str(),
-                        redact_display_text(&card.title, &environment.secrets)
+                        audit_one_line(&redact_display_text(&card.title, &environment.secrets))
                     ))?;
                 }
                 Ok(())
@@ -350,9 +358,9 @@ pub(crate) fn run_kanban(
             } else {
                 printer.line(&format!(
                     "Created kanban card {} [{}]: {}",
-                    card.id,
+                    audit_one_line(&card.id),
                     card.column,
-                    redact_display_text(&card.title, &environment.secrets)
+                    audit_one_line(&redact_display_text(&card.title, &environment.secrets))
                 ))
             }
         }
@@ -366,7 +374,8 @@ pub(crate) fn run_kanban(
             } else {
                 printer.line(&format!(
                     "Moved kanban card {} to {}.",
-                    card.id, card.column
+                    audit_one_line(&card.id),
+                    card.column
                 ))
             }
         }
@@ -377,7 +386,10 @@ pub(crate) fn run_kanban(
                 redact_value(&mut value, &environment.secrets, None);
                 printer.value(&value)
             } else {
-                printer.line(&format!("Deleted kanban card {}.", card.id))
+                printer.line(&format!(
+                    "Deleted kanban card {}.",
+                    audit_one_line(&card.id)
+                ))
             }
         }
     }
@@ -413,10 +425,23 @@ pub(crate) fn handle_import(
     let blocked_secrets = import_blocked_secret_count(&report.items);
 
     if cli.json || arguments.json {
-        let value = import_report_value(arguments, target_home, &report, blocked_secrets);
+        let value = import_report_value(
+            arguments,
+            target_home,
+            &report,
+            blocked_secrets,
+            environment.secrets.as_ref(),
+        );
         printer.value(&value)?;
     } else {
-        print_import_report(arguments, target_home, &report, blocked_secrets, printer)?;
+        print_import_report(
+            arguments,
+            target_home,
+            &report,
+            blocked_secrets,
+            environment.secrets.as_ref(),
+            printer,
+        )?;
     }
 
     if arguments.apply && !arguments.redact_secrets && blocked_secrets > 0 {
@@ -433,17 +458,18 @@ fn print_import_report(
     target_home: &Path,
     report: &ImportApplyReport,
     blocked_secrets: usize,
+    secrets: &SecretScope,
     printer: &mut Printer<'_>,
 ) -> HermesResult<()> {
     let mode = if report.dry_run { "DRY-RUN" } else { "APPLIED" };
     printer.line(&format!("Import {mode}: {}", report.source.as_str()))?;
     printer.line(&format!(
         "Source dir: {}",
-        import_fragment(&arguments.source_dir.display().to_string())
+        import_fragment(&arguments.source_dir.display().to_string(), secrets)
     ))?;
     printer.line(&format!(
         "Target home: {}",
-        import_fragment(&target_home.display().to_string())
+        import_fragment(&target_home.display().to_string(), secrets)
     ))?;
     if report.dry_run {
         printer.line("No files were written; pass --apply to perform the import.")?;
@@ -473,10 +499,10 @@ fn print_import_report(
         printer.line(&format!(
             "  {:<13} {} -> {}{} [{}]",
             item.kind.as_str(),
-            import_fragment(&item.source_rel),
-            import_fragment(&item.target_rel),
+            import_fragment(&item.source_rel, secrets),
+            import_fragment(&item.target_rel, secrets),
             if item.redacted { " (scrubbed)" } else { "" },
-            import_disposition_text(&item.disposition)
+            import_disposition_text(&item.disposition, secrets)
         ))?;
     }
     if report.dry_run && blocked_secrets > 0 {
@@ -493,16 +519,17 @@ fn import_report_value(
     target_home: &Path,
     report: &ImportApplyReport,
     blocked_secrets: usize,
+    secrets: &SecretScope,
 ) -> Value {
     let items = report
         .items
         .iter()
-        .map(import_item_value)
+        .map(|item| import_item_value(item, secrets))
         .collect::<Vec<_>>();
     json!({
         "source": report.source.as_str(),
-        "source_dir": import_fragment(&arguments.source_dir.display().to_string()),
-        "target_home": import_fragment(&target_home.display().to_string()),
+        "source_dir": import_fragment(&arguments.source_dir.display().to_string(), secrets),
+        "target_home": import_fragment(&target_home.display().to_string(), secrets),
         "dry_run": report.dry_run,
         "applied": !report.dry_run,
         "redact_secrets": arguments.redact_secrets,
@@ -520,16 +547,16 @@ fn import_report_value(
 }
 
 /// Describe one planned artifact without exposing its bytes.
-fn import_item_value(item: &ImportItem) -> Value {
+fn import_item_value(item: &ImportItem, secrets: &SecretScope) -> Value {
     json!({
         "kind": item.kind.as_str(),
-        "source": import_fragment(&item.source_rel),
-        "target": import_fragment(&item.target_rel),
+        "source": import_fragment(&item.source_rel, secrets),
+        "target": import_fragment(&item.target_rel, secrets),
         "bytes": item.bytes,
         "sha256": item.sha256,
         "redacted": item.redacted,
         "disposition": import_disposition_label(&item.disposition),
-        "detail": import_disposition_detail(&item.disposition),
+        "detail": import_disposition_detail(&item.disposition, secrets),
     })
 }
 
@@ -558,14 +585,17 @@ fn import_disposition_label(disposition: &ImportDisposition) -> &'static str {
     }
 }
 
-fn import_disposition_detail(disposition: &ImportDisposition) -> Option<String> {
+fn import_disposition_detail(
+    disposition: &ImportDisposition,
+    secrets: &SecretScope,
+) -> Option<String> {
     match disposition {
         ImportDisposition::Planned | ImportDisposition::Written => None,
-        other => Some(import_disposition_text(other)),
+        other => Some(import_disposition_text(other, secrets)),
     }
 }
 
-fn import_disposition_text(disposition: &ImportDisposition) -> String {
+fn import_disposition_text(disposition: &ImportDisposition, secrets: &SecretScope) -> String {
     match disposition {
         ImportDisposition::Planned => "planned".to_owned(),
         ImportDisposition::Written => "written".to_owned(),
@@ -574,7 +604,10 @@ fn import_disposition_text(disposition: &ImportDisposition) -> String {
             "blocked: secret material detected ({finding_count} finding(s); pass --redact-secrets)"
         ),
         ImportDisposition::BlockedUnsafePath { reason } => {
-            format!("blocked: unsafe path ({})", import_fragment(reason))
+            format!(
+                "blocked: unsafe path ({})",
+                import_fragment(reason, secrets)
+            )
         }
         ImportDisposition::BlockedOversized { bytes } => {
             format!("blocked: oversized source file ({bytes} bytes)")
@@ -583,8 +616,18 @@ fn import_disposition_text(disposition: &ImportDisposition) -> String {
 }
 
 /// Redact secret-shaped text and escape terminal control characters for display.
-fn import_fragment(text: &str) -> String {
-    audit_one_line(&redact_display_text(text, &SecretScope::in_memory()))
+fn import_fragment(text: &str, secrets: &SecretScope) -> String {
+    audit_one_line(&redact_display_text(text, secrets))
+}
+
+/// Reject worktree reference values that could be mistaken for git options.
+fn validate_worktree_ref(label: &str, value: &str) -> HermesResult<()> {
+    if value.starts_with('-') {
+        return Err(HermesError::Validation(format!(
+            "worktree {label} must not start with '-'"
+        )));
+    }
+    Ok(())
 }
 
 /// Dispatch `hermes worktree` subcommands.
@@ -604,7 +647,12 @@ pub(crate) async fn run_worktree(
         | WorktreeCommand::Prune { repo } => repo.as_deref(),
     };
     let repo_root = match repo_override {
-        Some(path) => path.to_path_buf(),
+        Some(path) => std::fs::canonicalize(path).map_err(|err| {
+            HermesError::Validation(format!(
+                "git repository root '{}' cannot be resolved: {err}",
+                path.display()
+            ))
+        })?,
         None => canonical_workspace()?,
     };
     let manager = WorktreeManager::new(repo_root, worktrees_base)?;
@@ -621,15 +669,19 @@ pub(crate) async fn run_worktree(
                 printer.line("No git worktrees found.")
             } else {
                 for wt in worktrees {
+                    let branch = if wt.branch.is_empty() {
+                        "(detached)".to_owned()
+                    } else {
+                        audit_one_line(&redact_display_text(&wt.branch, &environment.secrets))
+                    };
                     printer.line(&format!(
                         "{:<20} {:<24} {}",
-                        wt.name,
-                        if wt.branch.is_empty() {
-                            "(detached)"
-                        } else {
-                            &wt.branch
-                        },
-                        wt.path.display()
+                        audit_one_line(&redact_display_text(&wt.name, &environment.secrets)),
+                        branch,
+                        audit_one_line(&redact_display_text(
+                            &wt.path.display().to_string(),
+                            &environment.secrets
+                        ))
                     ))?;
                 }
                 Ok(())
@@ -639,6 +691,11 @@ pub(crate) async fn run_worktree(
             name, branch, base, ..
         } => {
             let branch_name = branch.as_deref().unwrap_or(name.as_str());
+            validate_worktree_ref("name", name)?;
+            validate_worktree_ref("branch", branch_name)?;
+            if let Some(base_ref) = base.as_deref() {
+                validate_worktree_ref("base", base_ref)?;
+            }
             let info = manager.create(name, branch_name, base.as_deref()).await?;
             if printer.json {
                 printer.value(&json!({
@@ -648,9 +705,12 @@ pub(crate) async fn run_worktree(
             } else {
                 printer.line(&format!(
                     "Created worktree '{}' on branch '{}' at {}.",
-                    info.name,
-                    info.branch,
-                    info.path.display()
+                    audit_one_line(&redact_display_text(&info.name, &environment.secrets)),
+                    audit_one_line(&redact_display_text(&info.branch, &environment.secrets)),
+                    audit_one_line(&redact_display_text(
+                        &info.path.display().to_string(),
+                        &environment.secrets
+                    ))
                 ))
             }
         }
@@ -667,15 +727,21 @@ pub(crate) async fn run_worktree(
         }
         WorktreeCommand::Prune { .. } => {
             let output = manager.prune().await?;
+            let trimmed = output.trim();
             if printer.json {
-                printer.value(&json!({
+                let mut value = json!({
                     "pruned": true,
-                    "output": output.trim(),
-                }))
-            } else if output.trim().is_empty() {
+                    "output": trimmed,
+                });
+                redact_value(&mut value, &environment.secrets, None);
+                printer.value(&value)
+            } else if trimmed.is_empty() {
                 printer.line("Pruned stale worktree metadata.")
             } else {
-                printer.text(&output)
+                printer.text(&audit_one_line(&redact_display_text(
+                    trimmed,
+                    &environment.secrets,
+                )))
             }
         }
     }
@@ -689,13 +755,16 @@ pub(crate) async fn run_eval(
 ) -> HermesResult<()> {
     match command {
         EvalCommand::Inspect { suite } => {
+            let environment = Environment::load(cli)?;
             let cases = EvalRunner::load_jsonl(suite)?;
             if printer.json {
-                printer.value(&json!({
+                let mut value = json!({
                     "path": suite,
                     "count": cases.len(),
                     "cases": cases,
-                }))
+                });
+                redact_value(&mut value, &environment.secrets, None);
+                printer.value(&value)
             } else if cases.is_empty() {
                 printer.line("Evaluation suite contains 0 cases.")
             } else {
@@ -707,10 +776,13 @@ pub(crate) async fn run_eval(
                 for case in cases {
                     printer.line(&format!(
                         "  {:<24} contains={} regex={} tags={}",
-                        case.id,
+                        audit_one_line(&redact_display_text(&case.id, &environment.secrets)),
                         case.expected_contains.len(),
                         case.expected_regex.is_some(),
-                        case.tags.join(",")
+                        audit_one_line(&redact_display_text(
+                            &case.tags.join(","),
+                            &environment.secrets
+                        ))
                     ))?;
                 }
                 Ok(())
@@ -734,8 +806,10 @@ pub(crate) async fn run_eval(
                     .await?
             } else {
                 let runtime = Arc::new(environment.build_agent(cli).await?);
+                let secrets = Arc::clone(&environment.secrets);
                 let callback = Arc::new(move |case: hermes_ecosystem::EvalCase| {
                     let runtime = Arc::clone(&runtime);
+                    let secrets = Arc::clone(&secrets);
                     async move {
                         let session = runtime
                             .agent
@@ -745,7 +819,12 @@ pub(crate) async fn run_eval(
                             .agent
                             .run_turn(&session.id, &case.prompt, cancel_rx)
                             .await?;
-                        Ok::<String, HermesError>(outcome.final_response)
+                        // Reports written to disk by `BatchRunner` must never
+                        // contain unredacted agent secrets.
+                        Ok::<String, HermesError>(redact_display_text(
+                            &outcome.final_response,
+                            &secrets,
+                        ))
                     }
                 });
                 batch
@@ -797,6 +876,41 @@ pub(crate) fn read_regular_bytes_bounded(
     Ok(Some(bytes))
 }
 
+/// Resolve the update signature policy from the CLI flags.
+///
+/// `--require-signature` conflicts with `--allow-unsigned`; when neither flag is
+/// passed the check fails closed by requiring a signature.
+fn update_signature_policy(require_signature: bool, allow_unsigned: bool) -> HermesResult<bool> {
+    if require_signature && allow_unsigned {
+        return Err(HermesError::Validation(
+            "--require-signature cannot be combined with --allow-unsigned".to_owned(),
+        ));
+    }
+    Ok(require_signature || !allow_unsigned)
+}
+
+/// Validate a release manifest `download_url`.
+///
+/// Enforces the SSRF policy (scheme, host, and embedded-credential checks),
+/// the optional HTTPS-only rule, and rejects userinfo credentials explicitly
+/// as defense in depth.
+fn validate_manifest_download_url(raw: &str, require_https: bool) -> HermesResult<()> {
+    let parsed_download = SsrfPolicy::validate_url(raw, false)?;
+    if require_https && parsed_download.scheme() != "https" {
+        return Err(HermesError::Security(
+            "refusing non-HTTPS update download_url while require_https_downloads is enabled"
+                .to_owned(),
+        ));
+    }
+    if !parsed_download.username().is_empty() || parsed_download.password().is_some() {
+        return Err(HermesError::Security(
+            "refusing update download_url with embedded username or password credentials"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Dispatch `hermes update` subcommands.
 pub(crate) async fn run_update(
     cli: &Cli,
@@ -809,10 +923,12 @@ pub(crate) async fn run_update(
             manifest_file,
             allow_downgrade,
             signing_key,
-            require_signature: _,
+            require_signature,
             allow_unsigned,
         } => {
-            let require_https = Environment::load(cli)?
+            let require_sig = update_signature_policy(*require_signature, *allow_unsigned)?;
+            let environment = Environment::load(cli)?;
+            let require_https = environment
                 .effective_config(cli)?
                 .security
                 .require_https_downloads;
@@ -823,7 +939,6 @@ pub(crate) async fn run_update(
                 ));
             }
             let current = SemVer::parse(env!("CARGO_PKG_VERSION"))?;
-            let require_sig = !*allow_unsigned;
             let url = manifest_url.clone().unwrap_or_default();
             let mut checker = UpdateChecker::new(current, url)
                 .with_allow_downgrade(*allow_downgrade)
@@ -850,13 +965,7 @@ pub(crate) async fn run_update(
                         "release manifest sha256 must be a 64-character hex digest".to_owned(),
                     ));
                 }
-                let parsed_download = SsrfPolicy::validate_url(&manifest.download_url, false)?;
-                if require_https && parsed_download.scheme() != "https" {
-                    return Err(HermesError::Security(
-                        "refusing non-HTTPS update download_url while require_https_downloads is enabled"
-                            .to_owned(),
-                    ));
-                }
+                validate_manifest_download_url(&manifest.download_url, require_https)?;
                 let signature_status = checker.verify_manifest(&manifest)?;
                 let decision = checker.evaluate_manifest(&manifest);
                 (decision, signature_status)
@@ -864,14 +973,21 @@ pub(crate) async fn run_update(
                 let (signature_status, decision) = checker.check_with_signature_status().await?;
                 (decision, signature_status)
             };
+            if require_sig && signature_status == SignatureStatus::Unsigned {
+                return Err(HermesError::Security(
+                    "update manifest is unsigned but signature verification is required".to_owned(),
+                ));
+            }
 
             if printer.json {
-                printer.value(&json!({
+                let mut value = json!({
                     "current_version": current.to_string(),
                     "allow_downgrade": allow_downgrade,
                     "signature_status": signature_status,
                     "decision": decision,
-                }))
+                });
+                redact_value(&mut value, &environment.secrets, None);
+                printer.value(&value)
             } else {
                 if signature_status == SignatureStatus::Unsigned {
                     printer.line(
@@ -880,19 +996,27 @@ pub(crate) async fn run_update(
                 }
                 match &decision {
                     UpdateDecision::UpToDate { current, latest } => {
-                        printer.line(&format!("Hermes {current} is up to date (latest {latest})."))
+                        printer.line(&format!(
+                            "Hermes {current} is up to date ({}).",
+                            audit_one_line(&latest.to_string())
+                        ))
                     }
                     UpdateDecision::Available { current, release } => printer.line(&format!(
                         "Update available: {} -> {} ({}).",
-                        current, release.version, release.download_url
+                        current,
+                        audit_one_line(&release.version.to_string()),
+                        audit_one_line(&release.download_url)
                     )),
                     UpdateDecision::BlockedDowngrade { current, candidate } => {
                         printer.line(&format!(
-                            "Blocked downgrade from {current} to {candidate} (use --allow-downgrade to override)."
+                            "Blocked downgrade from {current} to {} (use --allow-downgrade to override).",
+                            audit_one_line(&candidate.to_string())
                         ))
                     }
                     UpdateDecision::DigestMismatch { expected, actual } => printer.line(&format!(
-                        "Update rejected: digest mismatch (expected {expected}, got {actual})."
+                        "Update rejected: digest mismatch (expected {}, got {}).",
+                        audit_one_line(expected),
+                        audit_one_line(actual)
                     )),
                 }
             }
@@ -934,13 +1058,21 @@ fn audit_one_line(text: &str) -> String {
 }
 
 /// Build a configured Skills Hub client with optional explicit source index URL.
+///
+/// An explicit `--index-url` without `--source` is rejected instead of being
+/// silently dropped.
 fn skills_hub_client(
     require_https: bool,
     source: Option<SkillHubSourceArgument>,
     index_url: Option<&str>,
     force: bool,
     index_cache_dir: Option<&Path>,
-) -> SkillsHubClient {
+) -> HermesResult<SkillsHubClient> {
+    if index_url.is_some() && source.is_none() {
+        return Err(HermesError::Validation(
+            "--index-url requires --source to be specified".to_owned(),
+        ));
+    }
     let mut client = SkillsHubClient::new()
         .with_optional_skills_dir_from_env()
         .with_require_https_downloads(require_https)
@@ -949,11 +1081,11 @@ fn skills_hub_client(
         client = client.with_index_cache_dir(dir);
     }
     if let (Some(source), Some(index_url)) = (source, index_url) {
-        client.with_source_url(source.as_ecosystem(), index_url)
+        Ok(client.with_source_url(source.as_ecosystem(), index_url))
     } else {
         // The official source resolves packaged optional skills without an index URL;
         // the other sources remain unconfigured and fail clearly.
-        client
+        Ok(client)
     }
 }
 
@@ -978,7 +1110,10 @@ async fn run_skills_hub_search(
         for entry in entries {
             printer.line(&format!(
                 "{:<24} {:<10} [{:<9}] {}",
-                entry.name, entry.version, entry.source, entry.description
+                audit_one_line(&entry.name),
+                audit_one_line(&entry.version),
+                audit_one_line(&entry.source.to_string()),
+                audit_one_line(&entry.description)
             ))?;
         }
         Ok(())
@@ -1009,7 +1144,7 @@ pub(crate) async fn run_skills_hub(
                 index_url.as_deref(),
                 false,
                 Some(&index_cache_dir),
-            );
+            )?;
             run_skills_hub_search(client, query, *source, printer).await
         }
         SkillsHubCommand::Audit { path } => {
@@ -1089,7 +1224,7 @@ pub(crate) async fn run_skills_hub(
                 index_url.as_deref(),
                 *force,
                 Some(&install_cache_dir),
-            );
+            )?;
             let entries = client
                 .search(name, source.map(SkillHubSourceArgument::as_ecosystem))
                 .await?;
@@ -1115,8 +1250,8 @@ pub(crate) async fn run_skills_hub(
             } else {
                 printer.line(&format!(
                     "Installed skill '{}' v{} to {}.",
-                    installed.entry.name,
-                    installed.entry.version,
+                    audit_one_line(&installed.entry.name),
+                    audit_one_line(&installed.entry.version),
                     installed.installed_dir.display()
                 ))
             }
@@ -1216,9 +1351,9 @@ pub(crate) async fn run_web(
             let gateway = environment.effective_config(cli)?.gateway;
             let resolved = resolve_web_dist_dir(dist_dir.as_deref());
             let index_html = resolved.join("index.html");
-            let available = index_html.is_file();
+            let available = web_bundle_available(&resolved)?;
             let asset_count = count_assets(&resolved.join("assets"));
-            let gateway_url = format!("http://{}:{}", gateway.bind, gateway.port);
+            let gateway_url = format_gateway_url(&gateway.bind, gateway.port);
             let value = json!({
                 "dist_dir": resolved,
                 "index_html": index_html,
@@ -1252,7 +1387,7 @@ pub(crate) async fn run_web(
             dist_dir,
         } => {
             let resolved = resolve_web_dist_dir(dist_dir.as_deref());
-            if !resolved.join("index.html").is_file() {
+            if !web_bundle_available(&resolved)? {
                 return Err(HermesError::NotFound(format!(
                     "web dashboard bundle missing '{}'; run `make web-build` or pass --dist-dir",
                     resolved.join("index.html").display()
@@ -1263,8 +1398,53 @@ pub(crate) async fn run_web(
     }
 }
 
+/// Whether the dashboard bundle directory is a real directory containing a
+/// regular, non-symlink `index.html`.
+///
+/// Missing directories report `false`; symlinked or non-directory bundle paths
+/// and symlinked index files fail closed with [`HermesError::Security`].
+fn web_bundle_available(dist_dir: &Path) -> HermesResult<bool> {
+    let meta = match std::fs::symlink_metadata(dist_dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(HermesError::Security(format!(
+            "refusing symlinked web dashboard bundle '{}'",
+            dist_dir.display()
+        )));
+    }
+    if !meta.is_dir() {
+        return Err(HermesError::Security(format!(
+            "web dashboard bundle '{}' is not a directory",
+            dist_dir.display()
+        )));
+    }
+    let index_html = dist_dir.join("index.html");
+    Ok(hermes_core::open_regular_nofollow(&index_html, "web dashboard index", false)?.is_some())
+}
+
+/// Render the gateway HTTP URL, bracketing IPv6 literal bind addresses.
+fn format_gateway_url(bind: &str, port: u16) -> String {
+    match std::net::IpAddr::from_str(bind) {
+        Ok(std::net::IpAddr::V6(address)) => format!("http://[{address}]:{port}"),
+        _ => format!("http://{bind}:{port}"),
+    }
+}
+
 fn count_assets(assets_dir: &Path) -> usize {
-    std::fs::read_dir(assets_dir).map_or(0, |entries| entries.filter_map(Result::ok).count())
+    std::fs::read_dir(assets_dir).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .take(MAX_WEB_ASSET_ENTRIES)
+            .filter(|entry| {
+                entry
+                    .file_type()
+                    .is_ok_and(|file_type| !file_type.is_symlink())
+            })
+            .count()
+    })
 }
 
 /// Dispatch `hermes gateway platforms` listing all 9 supported chat platforms,
@@ -1383,7 +1563,7 @@ fn inspect_whatsapp(secrets: &SecretScope) -> Value {
             match result {
                 Ok(adapter) => (
                     adapter.platform() == "whatsapp",
-                    Some(adapter.config().api_base().to_owned()),
+                    Some(redact_display_text(adapter.config().api_base(), secrets)),
                     None,
                 ),
                 Err(error) => (
@@ -1425,7 +1605,7 @@ fn inspect_msgraph(secrets: &SecretScope) -> Value {
             match result {
                 Ok(adapter) => (
                     adapter.platform() == "msgraph",
-                    Some(adapter.config().api_base().to_owned()),
+                    Some(redact_display_text(adapter.config().api_base(), secrets)),
                     None,
                 ),
                 Err(error) => (
@@ -1568,8 +1748,16 @@ pub(crate) fn load_delivery_ledger(path: &Path) -> HermesResult<(DeliveryLedger,
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::audit_one_line;
+    use super::{
+        Cli, EvalCommand, HermesError, Printer, SecretScope, audit_one_line, count_assets,
+        format_gateway_url, import_fragment, inspect_msgraph, inspect_whatsapp, run_eval,
+        skills_hub_client, update_signature_policy, validate_manifest_download_url,
+        validate_worktree_ref, web_bundle_available,
+    };
+    use crate::Command;
+    use clap::Parser as _;
 
     #[test]
     fn audit_one_line_escapes_terminal_controls_and_backslashes() {
@@ -1631,5 +1819,250 @@ mod tests {
         for scalar in ['\n', '\u{1b}', '\u{202e}'] {
             assert!(!escaped.contains(scalar));
         }
+    }
+
+    #[test]
+    fn import_fragment_redacts_configured_secret_values() {
+        let mut scope = SecretScope::in_memory();
+        scope
+            .set("TEST_IMPORT_SECRET", "fragment-sentinel-value")
+            .unwrap();
+        assert_eq!(
+            import_fragment("notes/fragment-sentinel-value/end", &scope),
+            "notes/[REDACTED]/end"
+        );
+        assert_eq!(import_fragment("plain café 北", &scope), "plain café 北");
+        assert_eq!(
+            import_fragment("control\u{1b}fragment-sentinel-value", &scope),
+            "control\\u{1b}[REDACTED]"
+        );
+    }
+
+    #[test]
+    fn update_signature_policy_fails_closed_and_rejects_conflicts() {
+        let conflict = update_signature_policy(true, true);
+        assert!(
+            matches!(
+                &conflict,
+                Err(HermesError::Validation(message))
+                    if message == "--require-signature cannot be combined with --allow-unsigned"
+            ),
+            "{conflict:?}"
+        );
+        assert!(update_signature_policy(true, false).unwrap());
+        assert!(update_signature_policy(false, false).unwrap());
+        assert!(!update_signature_policy(false, true).unwrap());
+    }
+
+    #[test]
+    fn manifest_download_url_rejects_credentials_and_non_https() {
+        let credentialed_url = format!(
+            "https://{}hermes",
+            ["user:pass", "releases.example.invalid/"].join("@")
+        );
+        let credentialed = validate_manifest_download_url(&credentialed_url, false);
+        assert!(matches!(&credentialed, Err(HermesError::Security(_))));
+        let username_only_url = format!(
+            "https://{}hermes",
+            ["user", "releases.example.invalid/"].join("@")
+        );
+        let username_only = validate_manifest_download_url(&username_only_url, true);
+        assert!(matches!(&username_only, Err(HermesError::Security(_))));
+        assert!(
+            validate_manifest_download_url("https://releases.example.invalid/hermes", true).is_ok()
+        );
+        let insecure =
+            validate_manifest_download_url("http://releases.example.invalid/hermes", true);
+        assert!(matches!(&insecure, Err(HermesError::Security(_))));
+    }
+
+    #[test]
+    fn skills_hub_client_requires_source_for_index_url() {
+        let missing_source = skills_hub_client(
+            true,
+            None,
+            Some("https://index.example.invalid/index.json"),
+            false,
+            None,
+        );
+        assert!(
+            matches!(
+                &missing_source,
+                Err(HermesError::Validation(message))
+                    if message == "--index-url requires --source to be specified"
+            ),
+            "{missing_source:?}"
+        );
+        assert!(skills_hub_client(true, None, None, false, None).is_ok());
+    }
+
+    #[test]
+    fn gateway_url_brackets_ipv6_literals() {
+        assert_eq!(format_gateway_url("::1", 8080), "http://[::1]:8080");
+        assert_eq!(format_gateway_url("fe80::1", 80), "http://[fe80::1]:80");
+        assert_eq!(
+            format_gateway_url("127.0.0.1", 3000),
+            "http://127.0.0.1:3000"
+        );
+        assert_eq!(
+            format_gateway_url("localhost", 8080),
+            "http://localhost:8080"
+        );
+        assert_eq!(format_gateway_url("[::1]", 8080), "http://[::1]:8080");
+    }
+
+    #[test]
+    fn worktree_refs_reject_leading_dash() {
+        let rejected = validate_worktree_ref("name", "-evil");
+        assert!(
+            matches!(
+                &rejected,
+                Err(HermesError::Validation(message))
+                    if message == "worktree name must not start with '-'"
+            ),
+            "{rejected:?}"
+        );
+        let rejected_branch = validate_worktree_ref("branch", "-inject");
+        assert!(
+            matches!(
+                &rejected_branch,
+                Err(HermesError::Validation(message))
+                    if message == "worktree branch must not start with '-'"
+            ),
+            "{rejected_branch:?}"
+        );
+        assert!(validate_worktree_ref("name", "feature-a").is_ok());
+        assert!(validate_worktree_ref("branch", "feat/ok").is_ok());
+        assert!(validate_worktree_ref("base", "main").is_ok());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn web_bundle_available_rejects_symlinks_and_reports_missing_dirs() {
+        let parent = tempfile::tempdir().unwrap();
+        let missing = parent.path().join("missing-web-dist");
+        assert!(!web_bundle_available(&missing).unwrap());
+
+        let dist = tempfile::tempdir().unwrap();
+        std::fs::write(dist.path().join("index.html"), "<html></html>").unwrap();
+        assert!(web_bundle_available(dist.path()).unwrap());
+
+        let linked_index = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(
+            dist.path().join("index.html"),
+            linked_index.path().join("index.html"),
+        )
+        .unwrap();
+        let index_error = web_bundle_available(linked_index.path()).unwrap_err();
+        assert!(
+            matches!(&index_error, HermesError::Security(message) if message.contains("symlink")),
+            "{index_error:?}"
+        );
+
+        let linked_dir = tempfile::tempdir().unwrap();
+        let link_path = linked_dir.path().join("linked-dist");
+        std::os::unix::fs::symlink(dist.path(), &link_path).unwrap();
+        let dir_error = web_bundle_available(&link_path).unwrap_err();
+        assert!(
+            matches!(&dir_error, HermesError::Security(message) if message.contains("symlink")),
+            "{dir_error:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn count_assets_skips_symlinks_and_missing_dirs() {
+        let assets = tempfile::tempdir().unwrap();
+        std::fs::write(assets.path().join("main.js"), b"console.log(1);").unwrap();
+        std::fs::write(assets.path().join("theme.css"), b"body{}").unwrap();
+        std::os::unix::fs::symlink(
+            assets.path().join("main.js"),
+            assets.path().join("main.js.link"),
+        )
+        .unwrap();
+        assert_eq!(count_assets(assets.path()), 2);
+        assert_eq!(
+            count_assets(&assets.path().join("missing-assets")),
+            0,
+            "missing asset dirs report zero"
+        );
+    }
+
+    #[test]
+    fn inspect_whatsapp_and_msgraph_redact_secret_scoped_api_base_values() {
+        let mut scope = SecretScope::in_memory();
+        scope.set("WHATSAPP_PHONE_NUMBER_ID", "1234567890").unwrap();
+        scope
+            .set("WHATSAPP_ACCESS_TOKEN", "wa-access-token-value")
+            .unwrap();
+        scope
+            .set("WHATSAPP_APP_SECRET", "graph.facebook.com")
+            .unwrap();
+        scope
+            .set("WHATSAPP_VERIFY_TOKEN", "wa-verify-token-value")
+            .unwrap();
+        let whatsapp = inspect_whatsapp(&scope);
+        assert_eq!(whatsapp["configured"], true);
+        assert_eq!(whatsapp["api_base"], "https://[REDACTED]/v21.0");
+
+        scope
+            .set("MSGRAPH_TENANT_ID", "graph.microsoft.com")
+            .unwrap();
+        scope
+            .set("MSGRAPH_ACCESS_TOKEN", "ms-access-token-value")
+            .unwrap();
+        scope
+            .set("MSGRAPH_CLIENT_STATE", "ms-client-state-value")
+            .unwrap();
+        let msgraph = inspect_msgraph(&scope);
+        assert_eq!(msgraph["configured"], true);
+        assert_eq!(msgraph["api_base"], "https://[REDACTED]/v1.0");
+    }
+
+    #[tokio::test]
+    async fn eval_inspect_redacts_secrets_in_json_and_human_output() {
+        let home = tempfile::tempdir().unwrap();
+        let mut scope = SecretScope::load(&home.path().join(".env"), false).unwrap();
+        scope
+            .set("TEST_EVAL_SECRET", "eval-sentinel-value")
+            .unwrap();
+        scope.save_atomic().unwrap();
+        let suite = home.path().join("suite.jsonl");
+        std::fs::write(
+            &suite,
+            concat!(
+                "{\"id\":\"case-1\",\"prompt\":\"leak eval-sentinel-value now\",\"tags\":[\"smoke\"]}\n",
+                "{\"id\":\"esc\\u001b[31m\",\"prompt\":\"eval-sentinel-value\"}\n",
+            ),
+        )
+        .unwrap();
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "--home",
+            home.path().to_str().unwrap(),
+            "eval",
+            "inspect",
+            suite.to_str().unwrap(),
+        ])
+        .unwrap();
+        let Some(Command::Eval(command)) = &cli.command else {
+            panic!("expected eval command");
+        };
+        assert!(matches!(command, EvalCommand::Inspect { .. }));
+
+        let mut json_output = Vec::new();
+        let mut printer = Printer::new(&mut json_output, true);
+        run_eval(&cli, command, &mut printer).await.unwrap();
+        let json_text = String::from_utf8(json_output).unwrap();
+        assert!(!json_text.contains("eval-sentinel-value"));
+        assert!(json_text.contains("[REDACTED]"));
+
+        let mut human_output = Vec::new();
+        let mut printer = Printer::new(&mut human_output, false);
+        run_eval(&cli, command, &mut printer).await.unwrap();
+        let human = String::from_utf8(human_output).unwrap();
+        assert!(!human.contains("eval-sentinel-value"));
+        assert!(human.contains("esc\\u{1b}[31m"));
+        assert!(!human.contains('\u{1b}'));
     }
 }

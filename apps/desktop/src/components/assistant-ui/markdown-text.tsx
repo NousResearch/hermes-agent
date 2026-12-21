@@ -101,7 +101,15 @@ const REMARK_PLUGINS = [
 // identity is stable across renders.
 function preprocessWithTailRepair(text: string): string {
   try {
-    return tailBoundedRemend(preprocessMarkdown(text))
+    const markdown = preprocessMarkdown(text)
+
+    // A single line without repairable syntax needs no completion. Remend
+    // also trims a trailing space, even on an otherwise plain line.
+    if (!markdown.endsWith(' ') && !/[\r\n\\`*_~[\]<>$]/.test(markdown)) {
+      return markdown
+    }
+
+    return tailBoundedRemend(markdown)
   } catch {
     return text
   }

@@ -1,3 +1,5 @@
+import type * as ReactStreamdown from '@assistant-ui/react-streamdown'
+import { normalizeMathDelimiters, tailBoundedRemend } from '@assistant-ui/react-streamdown'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -5,6 +7,16 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 // Streaming render path contracts: what runs at urgent priority per flush, and
 // that the streamed DOM is the DOM a fresh render of the same text produces.
+
+vi.mock('@assistant-ui/react-streamdown', async importActual => {
+  const actual = await importActual<typeof ReactStreamdown>()
+
+  return {
+    ...actual,
+    normalizeMathDelimiters: vi.fn(actual.normalizeMathDelimiters),
+    tailBoundedRemend: vi.fn(actual.tailBoundedRemend)
+  }
+})
 
 vi.mock('@/lib/markdown-preprocess', async importActual => {
   const actual = await importActual<typeof MarkdownPreprocess>()
@@ -124,6 +136,8 @@ beforeAll(async () => {
 beforeEach(() => {
   ;(globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = false
   preprocessSpy.mockClear()
+  vi.mocked(normalizeMathDelimiters).mockClear()
+  vi.mocked(tailBoundedRemend).mockClear()
 })
 
 afterEach(() => {
@@ -132,6 +146,20 @@ afterEach(() => {
 })
 
 describe('MarkdownTextContent streaming render path', () => {
+  it('skips both full-text passes for plain prose and resumes repair when syntax arrives', async () => {
+    const prose = 'A plain sentence. '.repeat(100) + 'Next'
+    const { container, rerender } = render(<MarkdownTextContent isRunning text={prose} />)
+    await waitFor(() => expect(container.textContent).toContain('Next'))
+    expect(normalizeMathDelimiters).not.toHaveBeenCalled()
+    expect(tailBoundedRemend).not.toHaveBeenCalled()
+
+    rerender(<MarkdownTextContent isRunning text={prose + ' **important'} />)
+    await waitFor(() => expect(container.textContent).toBe(prose + ' important'))
+
+    rerender(<MarkdownTextContent isRunning text={prose + ' [/inline]x[/inline]'} />)
+    await waitFor(() => expect(container.querySelector('.katex')).not.toBeNull())
+  })
+
   it('keeps the full-text preprocess off the urgent render of a flush', async () => {
     const before = CORPUS.slice(0, 400)
     const after = CORPUS.slice(0, 480)

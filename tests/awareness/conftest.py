@@ -9,6 +9,8 @@ when missing), the text appended as the profile's own ``assistant`` message, ``(
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 
@@ -75,6 +77,36 @@ def portal_rows(monkeypatch) -> list[dict]:
     monkeypatch.setattr(accounts, "_portal_accounts", lambda app, retired=False: [
         r for r in rows if r["connector"] == app and (retired or not r.get("disabled"))])
     return rows
+
+
+@pytest.fixture
+def session_contended(monkeypatch):
+    """``session_contended(thread_name, event)``: ``event`` is set the moment the thread named
+    ``thread_name`` finds the awareness session's lock (``awareness.session.session_owner``) held by
+    another owner, at the kernel lock attempt itself. A test holding the session waits on it instead of
+    a fixed time, so a second job that never waits for the session is caught every run."""
+    from hermes_cli import auth
+
+    watched: dict[str, threading.Event] = {}
+    kernel_lock = auth._kernel_lock
+
+    def contended_lock(lock_file, acquire):
+        try:
+            kernel_lock(lock_file, acquire)
+        except (BlockingIOError, OSError) as exc:
+            event = watched.get(threading.current_thread().name)
+            if (event is not None and acquire and auth._is_lock_contention(exc)
+                    and str(getattr(lock_file, "name", "")).endswith("awareness-session.lock")):
+                event.set()
+            raise
+
+    monkeypatch.setattr(auth, "_kernel_lock", contended_lock)
+
+    def watch(thread_name: str, event: threading.Event) -> threading.Event:
+        watched[thread_name] = event
+        return event
+
+    return watch
 
 
 @pytest.fixture

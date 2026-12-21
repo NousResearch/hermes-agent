@@ -1,0 +1,22 @@
+name: "sentrook"
+title: "Sentrook"
+repo: "https://github.com/FirstDataUnion/Sentrook-hermes"
+sha: "f37226bf65b694f6b2de7b10b74ec388c9f9887d"
+subdir: ""
+version: "0.3.0"
+description: "A second opinion before your agent acts. Sentrook checks each tool call before it runs, against what you asked for and what the session has read and done, and allows it, hands it to Hermes's approval prompt, or blocks it. Disclosure — sends each pending tool call, with its recent inputs and session history, to the hosted Sentrook scan service (sentrook.firstdataunion.org), run by First International Data Union Ltd; recognised secrets are replaced with placeholders first, other personal data (including other people's) is sent as is, and the service may pass the call to OpenRouter and TypeSafe (United States) to judge it. With skill_review: allow (default) the redacted recent conversation is also sent with Hermes's background skill and memory saves and kept redacted on disk for up to 7 days. Opt-in usage statistics and an installed skill and MCP server name lookup go to sentrook.firstdataunion.org/feedback/v1 only after the owner runs /sentrook feedback on. It mints short-lived tokens from identity.firstdataunion.org with the scan credentials Hermes stores; `hermes sentrook login` (or /sentrook login in the owner's direct message) signs in through a browser and stores those two values in Hermes's .env, and a random machine id is kept under HERMES_HOME/sentrook. It writes only HERMES_HOME/sentrook of the profile in use (traffic log, grants, snooze state, held calls, conversation logs, pruned after 7 days) and starts git (for folder grants the owner sets, including git ls-remote every 5 minutes with --follow), ps, `hermes send` and `hermes cron run` with the inherited environment. Where nobody can answer (cron, webhooks, API server) a review holds the call and sends the owner one notice on a home channel. Sentrook is a beta and does not guarantee protection."
+maintainer: "FirstDataUnion"
+tier: "community"
+category: "tools"
+requires_hermes: ">=0.23.0"
+docs_url: "https://firstdataunion.org/sentrook/docs/"
+readme: true
+platforms: []
+known_issues:
+  - "Needs a free FIDU account: run hermes sentrook login after install (or send /sentrook login to the bot in a direct message). Until then no call is checked: in enforce mode (with the default on_scan_error: review) each tool call goes to Hermes's approval prompt where someone can answer, and is blocked where nobody can (cron, webhooks, API server)."
+  - "YOLO switched on for a session (/yolo, hermes chat --yolo) also auto-approves Sentrook's review prompts; Sentrook's blocks still apply."
+capabilities:
+  provides_tools: ["sentrook_setup_report", "sentrook_propose_setup"]
+  provides_hooks: ["pre_llm_call", "post_api_request", "pre_tool_call", "post_tool_call", "post_approval_response", "on_session_end", "transform_llm_output"]
+  provides_middleware: []
+  requires_env: []

@@ -141,6 +141,21 @@ def test_a_source_that_is_no_surface_stores_no_created_source(backend, scope_a):
         assert (record.source, record.created_source) == (source, None), (source, created)
 
 
+
+def test_acp_session_ids_lists_acp_peer_refreshed_and_open_legacy_rows(backend, scope_a):
+    # CONTRACT: ``acp_session_ids`` lists rows stored as ``source='acp'``, rows stored as ``source='local'``
+    # whose ``created_source`` is ``acp`` (a peer refresh's relabel), and open legacy ``local`` rows with no
+    # ``created_source`` that hold a receipt (their receipt decides); any other row is not a candidate (#145396).
+    store_a = backend.open(scope_a)
+    epoch = begin(store_a)
+    rows = {"s-acp": ("acp", "acp"), "s-refreshed": ("local", "acp"), "s-cli": ("cli", "cli"),
+            "s-local-cli": ("local", "cli"), "s-none": ("local", None)}
+    for n, (sid, (source, created)) in enumerate(rows.items()):
+        binding = make_binding(sid, route=f"route-acp-{n}", request_id=f"req-acp-{n}", policy={"source": source},
+                               created_source=created)
+        assert store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None).created is True
+    assert sorted(store_a.bindings.acp_session_ids()) == ["s-acp", "s-none", "s-refreshed"]
+
 def test_row_cwd_follows_the_create_request(backend, scope_a):
     # CONTRACT: the request's ``row_cwd`` names the row cwd ("" = none); the policy cwd otherwise.
     store_a = backend.open(scope_a)

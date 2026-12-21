@@ -15,20 +15,22 @@ import re
 import shutil
 import subprocess
 import sys
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 from hermes_agent.compat.paths import current_path
 from scripts import check_config_yaml_readers, check_config_yaml_writers
-from scripts.code_health import cli
+from scripts.code_health import cli, guard_runner
 from scripts.code_health.config import ENFORCEMENT
 
 REPO = Path(__file__).resolve().parents[2]
 
 
-def _load_guard_scripts() -> tuple[str, ...]:
+def _load_checker() -> ModuleType:
     loader = importlib.machinery.SourceFileLoader("_scripts_check_mod", str(REPO / "scripts/check"))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     assert spec is not None
@@ -38,6 +40,11 @@ def _load_guard_scripts() -> tuple[str, ...]:
         loader.exec_module(mod)
     finally:
         sys.modules.pop(loader.name, None)
+    return mod
+
+
+def _load_guard_scripts() -> tuple[str, ...]:
+    mod = _load_checker()
     scripts = {argv[0] for argv in (*mod._GUARDS.values(), *mod._DIFF_GUARDS.values())}
     scripts.discard("scripts/move/generate_shims.py")
     return tuple(sorted(scripts))
@@ -490,6 +497,48 @@ def test_tooling_failure_exits_2_without_a_traceback(tmp_path, monkeypatch, caps
 # --- single-process concurrent guard runner ---------------------------------------------------
 
 
+def test_ty_finishes_before_guards_allocate_their_index_even_when_ty_fails(tmp_path, monkeypatch):
+    checker = _load_checker()
+    events = []
+    index = guard_runner.RepoIndex
+
+    def build_index(*args, **kwargs):
+        events.append("index")
+        return index(*args, **kwargs)
+
+    def run(job):
+        events.append(job.argv[0])
+        return 1, "failed"
+
+    monkeypatch.setattr(guard_runner, "RepoIndex", build_index)
+    monkeypatch.setitem(guard_runner.IN_PROCESS_GUARDS, "guard", lambda root, index: (0, "ok"))
+    monkeypatch.setattr(checker, "_run", run)
+    jobs = {
+        "guard": checker._Job(["guard"], in_process="guard"),
+        "ty": checker._Job(["ty"]),
+        "health": checker._Job(["health"]),
+    }
+    results = checker._run_jobs(jobs, tmp_path)
+    assert events[0] == "ty"
+    assert sorted(events[1:]) == ["health", "index"]
+    assert list(results) == list(jobs)
+    assert results == {"guard": (0, "ok"), "ty": (1, "failed"), "health": (1, "failed")}
+
+
+@pytest.mark.parametrize("cache_asts", [False, True])
+def test_guard_index_releases_private_trees_and_reuses_shared_trees(tmp_path, cache_asts):
+    source = tmp_path / "sample.py"
+    source.write_text("x = 1\n", encoding="utf-8")
+    index = guard_runner.RepoIndex(tmp_path, cache_asts=cache_asts)
+    tree = index.parse_ast_strict(source)
+    ref = weakref.ref(tree)
+    del tree
+    if cache_asts:
+        assert ref() is index.parse_ast_strict(source)
+    else:
+        assert ref() is None
+
+
 def test_single_process_guard_runner_reports_every_failing_guard_and_gha_annotations(tmp_path):
     repo = _engine_repo(tmp_path)
     _write(repo, {
@@ -620,8 +669,6 @@ def test_sequential_guard_runner_enforces_timeout_and_restores_gc(tmp_path, monk
     import gc
     import threading
     import time
-
-    from scripts.code_health import guard_runner
 
     release = threading.Event()
     started = threading.Event()

@@ -228,6 +228,22 @@ def test_retry_after_parser_is_public_but_the_rest_of_retry_utils_is_not(tmp_pat
     assert "agent.retry_utils.jittered_backoff" in warning
 
 
+def test_pause_check_is_public_but_engaging_the_pause_is_not(tmp_path):
+    """A plugin that starts agent turns on its own (Feishu document comments,
+    hermes-official-plugins#995) honours `hermes pause` through ``check_paused``: the guide's example
+    validates clean, while the names that engage or lift the pause still warn."""
+    import re
+
+    guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/plugins/index.md"
+    [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
+               if "estop import check_paused" in b]
+    assert _private_warnings(validate_plugin_dir(_plugin(tmp_path / "comments", {"events.py": block}))) == []
+
+    switch = _plugin(tmp_path / "switch", {"events.py": "from agent.estop import engage\n"})
+    [warning] = _private_warnings(validate_plugin_dir(switch))
+    assert "agent.estop.engage" in warning
+
+
 def test_slash_confirm_resolver_is_public_in_both_spellings_but_its_store_is_not(tmp_path):
     """A platform plugin's confirm card (Feishu, hermes-official-plugins#673) answers a slash-command
     confirm through ``resolve``: the guide's example and the pre-0.23.6 spelling validate clean, while

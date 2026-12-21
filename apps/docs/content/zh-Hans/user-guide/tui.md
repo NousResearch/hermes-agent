@@ -46,6 +46,7 @@ Classic CLI 仍作为默认方式保留。[CLI 界面](cli.mdx)中记录的所�
 - **实时会话面板** — 工具和 skill 在初始化过程中逐步填充。
 - **鼠标友好的选择** — 拖拽高亮时使用统一背景色，而非 SGR 反色。使用终端的常规复制手势即可复制。
 - **备用屏幕渲染** — 差量更新意味着流式传输时无闪烁，退出后无滚动历史残留。
+- **原生滚动缓冲模式** — 更喜欢终端自带的滚动历史？用 `hermes --tui --native`（别名 `--tui-native`）启动，或设置 `display.tui_native: true` 将其设为默认。此时对话保留在终端的普通滚动缓冲区中，而不是备用屏幕；此模式会关闭鼠标跟踪。
 - **编辑器增强** — 长片段的内联折叠粘贴、`Cmd+V` / `Ctrl+V` 文本粘贴（带剪贴板图片回退）、括号粘贴安全保护，以及图片/文件路径附件规范化。
 
 同样的 [skins](features/skins.md) 和 [personalities](features/personality.md) 均适用。会话中途使用 `/skin ares`、`/personality pirate` 切换，UI 实时重绘。完整的可定制键列表及其对 classic 与 TUI 的适用范围，请参阅 [Skins & Themes](features/skins.md)——TUI 支持 banner 调色板、UI 颜色、prompt 字形/颜色、会话显示、补全菜单、选区背景色、`tool_prefix` 和 `help_header`。

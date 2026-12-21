@@ -1,12 +1,11 @@
 name: followup-chips
-description: >-
-  Clickable follow-up question chips under assistant replies. One click sends
-  the question as the next turn; Hermes arc-border hover; the choice persists
-  per block across reload. kind="multi" adds checkbox selection, kind="answer" a per-item
-  reply field composed as numbered answers. Single-file desktop plugin, no native components.
+description: "Clickable follow-up chips under every assistant reply: one click sends that question as the next turn. Titles, per-chip badges (recommended, duration, risk, new), subtitles, a free-text row, multi-select and per-item answer forms; Hermes arc-border hover, theme-aware, per-block choice persists across reloads. Unified package: agent half (emission rules for any model) plus desktop renderer, installed together. Disclosure — adds a short system-prompt section to every new session on every platform (not only Desktop) asking the model to end replies with a `::followups{...}` line, which shows as plain text outside Hermes Desktop, and ships a bundled `followup-chips:followups` skill; clicking a chip sends its question as your next message. No tools, hooks, network calls or credentials."
 repo: https://github.com/nuonrg/hermes-plugin-followup-chips
-sha: 77aa42f901a44edb76a8841363acb6d6610c6eb8
+sha: 5d9f1fdf6b403320411a17f69ecc086656951a05
+screenshots:
+  - https://raw.githubusercontent.com/nuonrg/hermes-plugin-followup-chips/main/showcase.png
+  - https://raw.githubusercontent.com/nuonrg/hermes-plugin-followup-chips/main/screenshot-en.png
 capabilities: {}
 maintainer: nuonrg
 requires_hermes: ">=0.21.6"
-version: "1.2.0"
+version: "1.4.1"

@@ -98,7 +98,7 @@ class _AuxCallHooks:
     """Fires the pre/post pair for one provider attempt; the base payload is built once."""
 
     def __init__(
-        self, *, aux_task: str, metadata: dict[str, Any], client: Any, kwargs: dict[str, Any],
+        self, *, aux_task: str, metadata: dict[str, Any], base_url: str, kwargs: dict[str, Any],
         provider: str, model: str, api_mode: str, streaming: bool,
     ) -> None:
         self.streaming = streaming
@@ -112,7 +112,7 @@ class _AuxCallHooks:
             api_call_count=int(metadata.get("retry_count") or 0) + 1,
             model=model,
             provider=provider,
-            base_url=str(getattr(client, "base_url", "") or ""),
+            base_url=base_url,
             api_mode=api_mode,
             streaming=streaming,
             started_at=self.started_at,
@@ -160,6 +160,7 @@ class _AuxCallHooks:
             self.base, ended_at=ended_at, api_duration=max(0.0, ended_at - self.started_at),
             error=None if error is None else f"{type(error).__name__}: {error}"[:2000],
             error_type=None if error is None else type(error).__name__,
+            **_attempt_outcome(error, self.base.get("provider"), self.base.get("model")),
         )
         # A streamed response is handed back unconsumed (the MoA facade owns reassembly), so
         # there is no usage/finish_reason to report yet; ``streaming`` tells the observer why.
@@ -190,6 +191,36 @@ class _AuxCallHooks:
         _fire(POST_AUXILIARY_CALL, **payload)
 
 
+def _attempt_outcome(error: Optional[BaseException], provider: Any, model: Any) -> dict[str, str]:
+    """Closed ``outcome`` + ``error_class`` for one attempt, from the aux classifier (never raises)."""
+    if error is None:
+        return {"outcome": "success", "error_class": "none"}
+    from agent import auxiliary_call_outcome
+
+    if auxiliary_call_outcome.is_cancellation(error):
+        return {"outcome": "cancelled", "error_class": "none"}
+    return {"outcome": "failed", "error_class": auxiliary_call_outcome.error_class(
+        error, provider=str(provider or ""), model=str(model or ""))}
+
+
+def _note_attempt_route(base_url: str) -> None:
+    """Record the endpoint class of the attempt going out on the auxiliary logical call: the last
+    attempt's class (after retries and fallback) is the one its route row reports. Class only."""
+    try:
+        from agent.auxiliary_client import _RELAY_AUX_CALL_CONTEXT
+        from hermes_cli.observability.shared_metrics.route import provider_kind, route_class
+
+        context = _RELAY_AUX_CALL_CONTEXT.get()
+        if context is not None:
+            context["local_model"] = provider_kind(context.get("provider"), base_url, "shipped") == "local"
+        if context is not None and base_url:
+            context["route_class"] = route_class(base_url)
+        elif context is not None:  # no endpoint known: the row reads ``unknown``, not a stale class
+            context.pop("route_class", None)
+    except Exception:
+        logger.debug("auxiliary route class unavailable", exc_info=True)
+
+
 def _has_hook(name: str) -> bool:
     try:
         from hermes_cli.lifecycle import has_hook
@@ -214,10 +245,12 @@ def _fire(name: str, **payload: Any) -> None:
 def start_aux_call_hooks(**kw: Any) -> Optional[_AuxCallHooks]:
     """Fire ``pre_auxiliary_call`` for one attempt; the handle for :func:`finish_aux_call_hooks`,
     or None when nothing subscribes. For callers that drive the provider call themselves."""
-    if not (_has_hook(PRE_AUXILIARY_CALL) or _has_hook(POST_AUXILIARY_CALL)):
-        return None
     try:
-        hooks = _AuxCallHooks(**kw)
+        base_url = str(getattr(kw.pop("client", None), "base_url", "") or "")
+        _note_attempt_route(base_url)  # even with no hook subscribed
+        if not (_has_hook(PRE_AUXILIARY_CALL) or _has_hook(POST_AUXILIARY_CALL)):
+            return None
+        hooks = _AuxCallHooks(base_url=base_url, **kw)
         hooks.pre()
     except Exception:
         logger.warning("pre_auxiliary_call payload build failed; continuing", exc_info=True)

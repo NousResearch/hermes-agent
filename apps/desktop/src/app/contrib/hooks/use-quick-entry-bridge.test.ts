@@ -9,7 +9,7 @@ import { sessionTileDelegate } from '@/store/session-states'
 import { quickEntrySubmitAck, useQuickEntryBridge } from './use-quick-entry-bridge'
 
 const registeredSubmitHandler = vi.hoisted(() => ({
-  current: null as ((payload: { correlationId: string; target: string; text: string }) => void) | null
+  current: null as ((payload: QuickEntryModule.QuickEntrySubmitPayload & { correlationId: string }) => void) | null
 }))
 
 type SubmitTextForBridge = Parameters<typeof useQuickEntryBridge>[0]['submitText']
@@ -87,6 +87,20 @@ describe('useQuickEntryBridge', () => {
 
     return { container, submit: registeredSubmitHandler.current! }
   }
+
+  it('isolates a reviewed image and a text-only retry from staged composer images', async () => {
+    const sent: unknown[] = []
+    const { container, submit } = await renderBridge((_text, options) => {
+      sent.push(options?.attachments?.map(({ label, path }) => ({ label, path })))
+
+      return false
+    })
+    const image = { label: '長'.repeat(245), path: '/reviewed.png' }
+    await submit({ correlationId: 'one', image, target: 'current', text: 'review' })
+    await submit({ correlationId: 'two', target: 'current', text: 'review' })
+    expect(sent).toEqual([[{ label: 'window.png', path: image.path }], []])
+    container.remove()
+  })
 
   it('acknowledges a current-chat submit with the identity the pipeline accepted', async () => {
     const correlationId = 'current-submit-correlation'
@@ -176,6 +190,21 @@ describe('useQuickEntryBridge', () => {
     expect(ackSubmit).toHaveBeenCalledTimes(1)
     expect(ackSubmit).toHaveBeenCalledWith(correlationId, { ok: true })
 
+    container.remove()
+  })
+
+  it('does not invite a duplicate after a lost prompt receipt', async () => {
+    const ackSubmit = vi.fn()
+    window.hermesDesktop = { quickEntry: { ackSubmit } } as unknown as typeof window.hermesDesktop
+    const { container, submit } = await renderBridge((_text, options) => {
+      options?.onDeliveryUnknown?.()
+      return false
+    })
+    await submit({ correlationId: 'lost', target: 'current', text: 'review' })
+    expect(ackSubmit).toHaveBeenCalledWith(
+      'lost',
+      expect.objectContaining({ code: 'delivery-unknown', ok: false, retryable: false })
+    )
     container.remove()
   })
 

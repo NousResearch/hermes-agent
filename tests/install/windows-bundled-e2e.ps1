@@ -25,6 +25,69 @@ function Run-Node([string[]]$Argv) {
     & $Node @Argv
     if ($LASTEXITCODE -ne 0) { throw "Node failed: $($Argv[0])" }
 }
+# v1.0.3's own waiter dies with its package, so NEW installs but nothing reopens Hermes
+# (tests/install/KNOWN_FAILURES.md). Only that exact release, this method pair, this assertion and
+# this attempt's evidence classify it: the waiter log was rotated before the click, the AppX events
+# start at the click, and the waiter must name the OLD process this leg drove as its parent.
+function Get-KnownRelaunchFailure([string]$Message, $OldSide, $NewSide, [int]$OldPid, [datetime]$Since, [string]$OldInstallLocation) {
+    $evidence = Join-Path $Proof 'update-evidence'
+    try { & (Join-Path $Assets 'windows-update-evidence.ps1') -OutDir $evidence -Since $Since -Identity $OldSide.identity -OldInstallLocation $OldInstallLocation }
+    catch { Write-Host "  [evidence] collection failed: $($_.Exception.Message)"; return $null }
+    @{ old=$OldSide.commit; current=$NewSide.commit; old_ref=$OldSide.tag; old_pid=$OldPid } |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Work 'known-failure-state.json') -Encoding UTF8
+    $classification = & $Node (Join-Path $Assets 'known-failures.cjs') $Work 'packaged-app' 'open-app-update' $Message 'windows-bundled'
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $receipt = ($classification | Out-String) | ConvertFrom-Json
+    Write-Host "KNOWN FAILURE [$($receipt.id)]: $($receipt.title)"
+    Write-Host "  $($receipt.explanation)"
+    return $receipt
+}
+# Every way NEW starts after the update (v1.0.4+'s waiter relaunches through Task Scheduler, a
+# Start launch goes through Explorer) gets the user's registry environment, not this process's.
+# So the sandbox goes to HKCU\Environment before the update is triggered; the raw prior values
+# and kinds are restored in finally. Each .NET write broadcasts WM_SETTINGCHANGE "Environment"
+# (1 s per-window timeout), which refreshes Explorer's copy.
+$SandboxEnvNames = @('HERMES_HOME', 'HERMES_DESKTOP_USER_DATA_DIR', 'HOME')
+$PriorUserEnv = $null
+function Publish-SandboxEnv {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    $script:PriorUserEnv = @{}
+    try {
+        foreach ($name in $SandboxEnvNames) {
+            $script:PriorUserEnv[$name] = if ($key -and $null -ne $key.GetValue($name, $null, 'DoNotExpandEnvironmentNames')) {
+                @{ value=$key.GetValue($name, $null, 'DoNotExpandEnvironmentNames'); kind=$key.GetValueKind($name) }
+            } else { $null }
+        }
+    } finally { if ($key) { $key.Dispose() } }
+    foreach ($name in $SandboxEnvNames) {
+        [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable($name, 'Process'), 'User')
+    }
+}
+function Restore-UserEnv {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    try {
+        foreach ($name in $script:PriorUserEnv.Keys) {
+            $prior = $script:PriorUserEnv[$name]
+            if ($prior) { $key.SetValue($name, $prior.value, $prior.kind) } else { $key.DeleteValue($name, $false) }
+        }
+    } finally { $key.Dispose() }
+    # One broadcast for the raw writes above: deleting a throwaway name makes .NET notify Explorer.
+    [Environment]::SetEnvironmentVariable('HERMES_E2E_ENV_RESTORED', $null, 'User')
+}
+# What a user does when Hermes did not come back after an update: open it from Start. Explorer
+# resolves the package's AppsFolder entry (AUMID = family!applicationId) as the Start menu does.
+function Open-FromStart($Side, $Installed) {
+    $aumid = "$($Installed.package.PackageFamilyName)!$($Side.applicationId)"
+    Write-Host "  [start] opening Hermes from its Start entry: shell:AppsFolder\$aumid"
+    Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList "shell:AppsFolder\$aumid"
+    $deadline = (Get-Date).AddMinutes(3)
+    do {
+        $rows = Main-Processes $Installed.exe
+        if ($rows.Count -eq 1) { return ,$rows }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $deadline)
+    throw "Hermes did not start from its Start entry ($aumid) after the update"
+}
 $Helper = Join-Path $Assets 'windows-bundled-helpers.mjs'
 # Pin the manifest only. OLD is the published bundle: App Installer streams just this
 # architecture's package from the CDN (the path users take) instead of the leg pre-downloading
@@ -198,6 +261,12 @@ try {
     # NEW is published only now, after OLD's chat (see above).
     Wait-Download $newDownload $m.new 30
     Descriptor $m.new @('--bundle', 'new.msixbundle')
+    # Fresh evidence only: an earlier attempt's waiter log must not classify this one.
+    $waiterLog = Join-Path $env:TEMP 'hermes-relaunch-waiter.log'
+    if (Test-Path -LiteralPath $waiterLog) { Move-Item -LiteralPath $waiterLog -Destination "$waiterLog.before-update" -Force }
+    Remove-Item -LiteralPath (Join-Path $Work 'known-failure.json'), (Join-Path $Work 'known-failure-state.json') -Force -ErrorAction SilentlyContinue
+    Publish-SandboxEnv
+    $clickStart = Get-Date
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Assets 'windows-bundled-drive-update.ps1') -OldProcessId $oldProcess.ProcessId -ProofDir $Proof -ResultPath (Join-Path $Proof 'click.json')
     if ($LASTEXITCODE -ne 0) { throw 'Real in-app update trigger failed' }
     $click = Get-Content -Raw (Join-Path $Proof 'click.json') | ConvertFrom-Json
@@ -215,7 +284,16 @@ try {
         }
         Start-Sleep -Seconds 2
     } while ((Get-Date) -lt $deadline)
-    if (-not $new -or $newRows.Count -ne 1) { throw 'Native update did not automatically relaunch the new package' }
+    $knownFailure = $null
+    if (-not $new -or $newRows.Count -ne 1) {
+        $relaunchFailure = 'Native update did not automatically relaunch the new package'
+        # Classified only when NEW is the installed package and no Hermes runs at all.
+        if (-not $new -or $newRows.Count -ne 0) { throw $relaunchFailure }
+        $knownFailure = Get-KnownRelaunchFailure $relaunchFailure $m.old $m.new $oldProcess.ProcessId $clickStart $oldInstallLocation
+        if (-not $knownFailure) { throw $relaunchFailure }
+        $new = Installed $m.new
+        $newRows = Open-FromStart $m.new $new
+    }
     $newProcess = $newRows[0]
     if ($newProcess.CreationDate -le $oldProcess.CreationDate) { throw 'New process was not created after OLD' }
     & (Join-Path $Assets 'windows-stale-processes.ps1') -OldInstallLocation $oldInstallLocation -ProofDir $Proof
@@ -228,7 +306,7 @@ try {
             foreach ($connection in @(Get-NetTCPConnection -State Listen -OwningProcess $proc.ProcessId -ErrorAction SilentlyContinue)) {
                 try {
                     $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$($connection.LocalPort)/api/health" -TimeoutSec 2
-                    if ($response.StatusCode -eq 200) { $healthy=$true; $response.Content | Set-Content (Join-Path $Proof 'backend-health.json'); break }
+                    if ($response.StatusCode -eq 200) { $healthy=$true; $healthyPid=$proc.ProcessId; $response.Content | Set-Content (Join-Path $Proof 'backend-health.json'); break }
                 } catch { }
             }
             if ($healthy) { break }
@@ -236,11 +314,31 @@ try {
         if (-not $healthy) { Start-Sleep -Seconds 2 }
     } while (-not $healthy -and (Get-Date) -lt $deadline)
     if (-not $healthy) { throw 'New packaged backend never returned HTTP 200 health' }
+    # NEW must run on this leg's sandbox, not the runner user's default home (a Start launch drops
+    # this process's environment). Positive proof only: NEW's Desktop rewrites its sandbox marker in
+    # userData on every Windows boot, and the gateway that answered health logs its own pid to
+    # logs/gateway-exit-diag.log under the HERMES_HOME it resolved when it starts.
+    $userDataMarker = Join-Path $env:HERMES_DESKTOP_USER_DATA_DIR 'windows-sandbox-fallback.json'
+    $gatewayDiag = Join-Path $env:HERMES_HOME 'logs\gateway-exit-diag.log'
+    $markerFresh = $false; $gatewayStart = $null
+    $deadline = (Get-Date).AddSeconds(60)
+    do {
+        $markerFresh = (Test-Path -LiteralPath $userDataMarker) -and (Get-Item -LiteralPath $userDataMarker).LastWriteTime -ge $newProcess.CreationDate
+        $gatewayStart = Get-Content -LiteralPath $gatewayDiag -ErrorAction SilentlyContinue | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
+            Where-Object { $_.tag -eq 'gateway.start' -and $_.pid -eq $healthyPid -and [datetime]$_.ts -ge $newProcess.CreationDate } | Select-Object -Last 1
+        if ($markerFresh -and $gatewayStart) { break }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $deadline)
+    if (-not $markerFresh) { throw "NEW Desktop (pid $($newProcess.ProcessId)) did not boot on the sandbox user data: $userDataMarker was not written after $($newProcess.CreationDate.ToString('o'))" }
+    if (-not $gatewayStart) { throw "Healthy backend pid $healthyPid did not resolve the sandbox HERMES_HOME: no gateway.start record for it in $gatewayDiag" }
+    Write-Host "  [sandbox] NEW resolved the sandbox: $userDataMarker written $((Get-Item -LiteralPath $userDataMarker).LastWriteTime.ToString('o')); healthy backend pid $healthyPid started at $($gatewayStart.ts) per $gatewayDiag"
     & $python $verifier verify --home $env:HERMES_HOME --snapshot (Join-Path $Work 'plugins-before.json') --report (Join-Path $Proof 'plugin-preservation.json')
     if ($LASTEXITCODE -ne 0) { throw 'Plugin preservation failed' }
     if ((Get-Content -Raw $marker).Trim() -cne $witness) { throw 'User-state witness changed' }
     # Record automatic relaunch before ANY driver-owned NEW launch.
-    @{ oldPid=$oldProcess.ProcessId; oldBirth=$oldProcess.CreationDate; newPid=$newProcess.ProcessId; newBirth=$newProcess.CreationDate; newPath=$newProcess.ExecutablePath; automaticRelaunch=$true } |
+    $automaticRelaunch = -not $knownFailure
+    $knownId = if ($knownFailure) { [string]$knownFailure.id } else { $null }
+    @{ oldPid=$oldProcess.ProcessId; oldBirth=$oldProcess.CreationDate; newPid=$newProcess.ProcessId; newBirth=$newProcess.CreationDate; newPath=$newProcess.ExecutablePath; automaticRelaunch=$automaticRelaunch; openedFromStart=(-not $automaticRelaunch); knownFailure=$knownId } |
         ConvertTo-Json -Depth 8 | Set-Content (Join-Path $Proof 'relaunch-proof.json')
     Close-VerifiedDesktop $new.exe $newProcess.ProcessId
     @{ phase='new'; launch='post-update-launch'; automaticRelaunchProof='relaunch-proof.json' } |
@@ -248,7 +346,21 @@ try {
     Run-Node @((Join-Path $Assets 'desktop-smoke.ts'), '--exe', $new.exe, '--root', $payloadRoot, '--origin', 'bundled',
         '--home', $env:HERMES_HOME, '--user-data', $env:HERMES_DESKTOP_USER_DATA_DIR, '--out', $Proof,
         '--phase', 'new', '--expect-commit', $m.new.commit, '--mock-url', $env:HERMES_E2E_MOCK_URL)
-    @{ ok=$true; oldVersion=$m.old.version; newVersion=$m.new.version; oldPid=$oldProcess.ProcessId; oldBirth=$oldProcess.CreationDate; newPid=$newProcess.ProcessId; newBirth=$newProcess.CreationDate; newPath=$newProcess.ExecutablePath; stamp=$new.stamp; automaticRelaunch=$true } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $Proof 'acceptance.json')
+    @{ ok=$true; oldVersion=$m.old.version; newVersion=$m.new.version; oldPid=$oldProcess.ProcessId; oldBirth=$oldProcess.CreationDate; newPid=$newProcess.ProcessId; newBirth=$newProcess.CreationDate; newPath=$newProcess.ExecutablePath; stamp=$new.stamp; automaticRelaunch=$automaticRelaunch; knownFailure=$knownId } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $Proof 'acceptance.json')
+    if ($knownFailure) {
+        # A known leg passes only after every check above ran on the user-opened NEW. It is
+        # reported as `known [n]`, never a plain pass: the receipt goes to the job's output (the
+        # workflow uploads it as install-e2e-known-<id>--<leg>) and the job summary.
+        Copy-Item -LiteralPath (Join-Path $Work 'known-failure.json') -Destination (Join-Path $Proof 'known-failure.json') -Force
+        Write-Host "::notice title=Known historical failure::$($knownFailure.title). Hermes was opened from Start; NEW $($m.new.version) started, chatted and kept the user's data."
+        if ($env:GITHUB_OUTPUT) { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "known_failure=$($knownFailure.id)" -Encoding UTF8 }
+        if ($env:GITHUB_STEP_SUMMARY) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8 -Value @(
+                '| combination | start |', '|---|---|',
+                "| ``windows: packaged-app -> open-app-update`` | known [^1] ($($m.old.tag) -> $($m.new.tag), $Arch) |", '',
+                "[^1]: **$($knownFailure.title).** $($knownFailure.explanation) [Evidence]($($knownFailure.evidence)).")
+        }
+    }
     $passed = $true
 } finally {
     if (-not $passed) {
@@ -257,10 +369,13 @@ try {
         try { & (Join-Path $Assets 'windows-update-evidence.ps1') -OutDir (Join-Path $Proof 'update-evidence') -Since $LegStart -Identity $m.old.identity -OldInstallLocation $oldLoc }
         catch { Write-Host "  [evidence] collection failed: $($_.Exception.Message)" }
     }
-    if (-not $newDownload.process.HasExited) { Stop-Process -Id $newDownload.process.Id -ErrorAction SilentlyContinue }
+    if ($newDownload -and -not $newDownload.process.HasExited) { Stop-Process -Id $newDownload.process.Id -ErrorAction SilentlyContinue }
     if ($mock -and -not $mock.HasExited) { Stop-Process -Id $mock.Id -ErrorAction SilentlyContinue }
     if ($oldDriver -and -not $oldDriver.HasExited) { Stop-Process -Id $oldDriver.Id -ErrorAction SilentlyContinue }
     if (-not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
+    if ($PriorUserEnv) {
+        try { Restore-UserEnv } catch { Write-Host "::warning::could not restore HKCU\Environment: $($_.Exception.Message)" }
+    }
     if ($loopbackExempted) {
         # A teardown error must not replace the leg's own or skip the package removal below.
         try { & (Join-Path $Assets 'windows-appinstaller-loopback.ps1') -Action Remove }

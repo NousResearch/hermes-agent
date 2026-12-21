@@ -73,7 +73,8 @@ via `tasks/get`.
   the first caller to send to one claims it, a shared-token caller included.
 - Inbound text — including `/`-prefixed text — is run through
   prompt-injection filters and framed as untrusted peer input; remote peers
-  cannot invoke operator slash commands.
+  cannot invoke operator slash commands, and `@` context references in their
+  text stay literal (nothing from this host is attached for them).
 - Outbound text is scrubbed of credential-shaped strings.
 - **Peer Agent Card signatures** (A2A v1.0 §8.4). A peer's card — its endpoints
   and skills — is attacker-controlled until its signature is checked against a

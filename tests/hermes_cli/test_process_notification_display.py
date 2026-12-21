@@ -92,7 +92,7 @@ def test_process_completion_display_keeps_payload_separate_across_surfaces(monke
     cli._drain_process_notifications("cli-idle")
     for attr, value in {"_pending_resume_sessions": [], "_typed_voice_stop": lambda t: False,
                         "handle_bang_shell": lambda t: False, "_turn_summary_begin": lambda: None,
-                        "_tui_after_turn": lambda: None, "_app": SimpleNamespace(invalidate=lambda: None),
+                        "_tui_after_turn": lambda **kwargs: None, "_app": SimpleNamespace(invalidate=lambda: None),
                         "chat": Mock()}.items():
         setattr(cli, attr, value)
     cli._tui_process_one_input(cli._pending_input.get_nowait())
@@ -128,3 +128,23 @@ def test_process_completion_display_keeps_payload_separate_across_surfaces(monke
     assert text == payload
     assert kwargs["display_kind"] == PROCESS_COMPLETE_DISPLAY_KIND
     assert kwargs["display_metadata"] == {"display_text": expected}
+
+
+def test_hook_wake_lands_titled_even_when_process_notifications_are_off(monkeypatch):
+    """An ``async_rewake`` hook is an explicit opt-in, not process chatter: ``off`` keeps it, and the
+    REPL paints a one-line title while the model reads the labelled hook output."""
+    from agent.completion_notices.rendering import hook_wake_display_text
+    wake = {"type": "hook_wake", "event_id": "e1", "session_id": "hook_e1", "session_key": "display-session",
+            "command": "agent-bus ready", "hook_event": "post_llm_call", "output": "ping from lex", "elapsed": 60}
+    cli = HermesCLI.__new__(HermesCLI)
+    cli.session_id = "display-session"
+    cli._pending_input = queue.Queue()
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _registry([_event("proc_a", 0), wake]))
+    monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "claimed")
+    monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a: None)
+    monkeypatch.setattr("cli.CLI_CONFIG", {"display": {"background_process_notifications": "off"}})
+    cli._drain_process_notifications("cli-idle")
+    queued = cli._pending_input.get_nowait()
+    assert cli._pending_input.empty()
+    assert queued == format_process_notification(wake) and "ping from lex" in queued
+    assert (queued.display_kind, queued.display_text) == ("internal_notification", hook_wake_display_text(wake))

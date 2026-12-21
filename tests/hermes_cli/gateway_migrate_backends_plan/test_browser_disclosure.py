@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from hermes_cli import gateway_migrate_backends_browser as browser
 from hermes_cli import gateway_migrate_backends_plan as plan_mod
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost
 
@@ -48,9 +49,9 @@ _WEBAPP_AT = "model:\n  default: fake-model\nwebapp:\n  enabled: true\n  host: 1
 _UNSET = object()
 
 
-def _plan_for(home, monkeypatch, *, bind="127.0.0.1", health=_UNSET, stopped=False, keep_port=None, public_url=""):
-    if keep_port:
-        (home / "config.yaml").write_text(_WEBAPP_AT.format(port=keep_port), encoding="utf-8")
+def _plan_for(home, monkeypatch, *, bind="127.0.0.1", health=_UNSET, stopped=False, prior_port=None, public_url=""):
+    if prior_port:
+        (home / "config.yaml").write_text(_WEBAPP_AT.format(port=prior_port), encoding="utf-8")
     if public_url:
         (home / "config.yaml").write_text(f"model:\n  default: fake-model\ndashboard:\n  public_url: {public_url}\n",
                                           encoding="utf-8")
@@ -61,7 +62,7 @@ def _plan_for(home, monkeypatch, *, bind="127.0.0.1", health=_UNSET, stopped=Fal
         host.old["active"] = False
         monkeypatch.setattr(host, "default_home", lambda *_: True)
         monkeypatch.setattr(host, "unit_props", lambda *a: dict(_STOPPED_UNIT))
-    return plan_mod.build_plan(host, keep_webapp=bool(keep_port))
+    return plan_mod.build_plan(host)
 
 
 _OPEN = {"ok": True, "auth_required": False, "auth_providers": []}
@@ -71,14 +72,14 @@ _OPEN = {"ok": True, "auth_required": False, "auth_providers": []}
     ("loopback, old sign-in not required", {"health": _OPEN}, "launch"),
     ("loopback, old sign-in unknown", {"health": None}, "launch"),
     ("loopback, old backend stopped", {"stopped": True, "health": None}, "launch"),
-    ("keep-webapp on loopback", {"health": _OPEN, "keep_port": 9120}, "stays"),
+    ("moving on loopback", {"health": _OPEN, "prior_port": 9120}, "launch"),
     ("wildcard", {"bind": "0.0.0.0"}, "signIn"),
     ("one LAN address", {"bind": "192.168.7.20"}, "signIn"),
     ("copied public URL with a public host", {"public_url": "https://public.example/"}, "signIn"),
 ])
 def test_the_way_in_follows_the_address_the_webapp_will_serve(home, monkeypatch, case, kw, expected):
     """The way in is decided by the gateway's own listener predicates for the address the Webapp takes,
-    never by the old backend's sign-in state; a kept Webapp gets no sign-in or launch-link statement."""
+    never by the old backend's sign-in state."""
     from hermes_cli.web_server_boundary import public_hosts_engage_gate, public_url_hosts, should_require_auth
     plan = _plan_for(home, monkeypatch, **kw)
     text = "\n".join(plan_mod.format_plan(plan, dry_run=True))
@@ -88,25 +89,13 @@ def test_the_way_in_follows_the_address_the_webapp_will_serve(home, monkeypatch,
     said = "launch" if "one-use link" in text else "signIn" if "signs in once more" in text else "stays"
 
     assert said == expected, case
-    if expected == "stays":
-        assert "    • The Webapp opens at its address the way it does today." in text
-        assert "sign" not in text.split("After a move, in the browser:")[1].lower()
-    else:
-        assert (said == "launch") == gate_off, case
+    assert (said == "launch") == gate_off, case
 
 
-def test_a_webapp_kept_on_the_old_backends_own_address_is_not_said_to_stop_answering(home, monkeypatch):
-    text = "\n".join(plan_mod.format_plan(_plan_for(home, monkeypatch, health=_OPEN, keep_port=9119), dry_run=True))
-
-    assert "    • The Webapp stays on 127.0.0.1:9119; the Web Dashboard's pages (" in text
-    assert "stops answering" not in text and "are not served there." in text
-
-
-def test_a_webapp_kept_on_another_address_says_the_old_address_stops_answering(home, monkeypatch):
-    text = "\n".join(plan_mod.format_plan(_plan_for(home, monkeypatch, health=_OPEN, keep_port=9120), dry_run=True))
-
-    assert ("127.0.0.1:9119 stops answering (the old backend is switched off) and the Webapp stays on "
-            "127.0.0.1:9120: the Web Dashboard's pages (") in text
+def test_a_webapp_moving_addresses_names_both_and_how_to_undo(home, monkeypatch):
+    text = "\n".join(plan_mod.format_plan(_plan_for(home, monkeypatch, health=_OPEN, prior_port=9120), dry_run=True))
+    assert "from 127.0.0.1:9120 to 127.0.0.1:9119" in text and "--restore" in text
+    assert "stays on" not in text
 
 
 def test_steps_to_follow_by_hand_never_promise_the_restore_command(home, monkeypatch):
@@ -121,3 +110,53 @@ def test_steps_to_follow_by_hand_never_promise_the_restore_command(home, monkeyp
     assert "After a move, in the browser:" in text
     assert "    • To keep the Web Dashboard at this address, do not carry out the move." in text
     assert "--restore" not in text
+
+
+_CLIENT = "HERMES_DASHBOARD_OAUTH_CLIENT_ID"
+
+
+def test_verify_sign_in_checks_the_expanded_dashboard_client(home, monkeypatch):
+    host = FakeHost(home)
+    (home / ".env").write_text("INSTANCE=dashboard\nHERMES_DASHBOARD_OAUTH_CLIENT_ID=agent:${INSTANCE}\n",
+                               encoding="utf-8")
+    monkeypatch.setattr(host, "gateway_environment", lambda: ({}, None))
+    monkeypatch.setattr(host, "nous_redirect", lambda h, p, callback: (callback, "agent:dashboard"))
+    manifest = {"nous_callback": "https://dash.example/auth/callback"}
+    assert browser.verify_sign_in(host, manifest, "127.0.0.1", 9119) is None
+
+    monkeypatch.setattr(host, "nous_redirect", lambda h, p, callback: (callback, "agent:other"))
+    assert browser.verify_sign_in(host, manifest, "127.0.0.1", 9119) == (
+        "the gateway is not using the expected Nous sign-in client")
+
+
+@pytest.mark.parametrize("prefix,value,gateway,carry,expected", [
+    pytest.param("INSTANCE=${NAME}\nID=agent:${INSTANCE}\nINSTANCE=later\n", "${ID}", {"NAME": "service"}, {},
+                 "agent:service", id="chain"),
+    pytest.param("", "${INSTANCE}", {}, {}, "agent:config", id="missing"),
+    pytest.param("", "agent:$${INSTANCE}", {"INSTANCE": "service"}, {}, "agent:$service", id="dollar"),
+    pytest.param("", "agent:${HERMES_DASHBOARD_INSTANCE}", {"HERMES_DASHBOARD_INSTANCE": "service"},
+                 {"HERMES_DASHBOARD_INSTANCE": "launcher"}, "agent:launcher", id="carry"),
+    pytest.param("", "", {}, {}, "agent:config", id="empty"),
+    pytest.param("", "agent:literal", {}, {}, "agent:literal", id="literal"),
+])
+def test_dashboard_client_uses_gateway_not_shell(home, monkeypatch, prefix, value, gateway, carry, expected):
+    host = FakeHost(home)
+    monkeypatch.setenv("INSTANCE", "agent:shell")
+    monkeypatch.setattr(host, "gateway_environment", lambda: (gateway, None))
+    (home / "config.yaml").write_text("dashboard:\n  oauth:\n    client_id: agent:config\n", encoding="utf-8")
+    (home / ".env").write_text(f"{prefix}{_CLIENT}={value}\n", encoding="utf-8")
+    assert browser._dashboard_client(host, carry) == expected
+
+
+def test_dashboard_client_expands_carried_then_managed_settings(home, monkeypatch):
+    host = FakeHost(home)
+    monkeypatch.setattr(host, "gateway_environment", lambda: ({"INSTANCE": "service"}, None))
+    (home / ".env").write_text("INSTANCE=dashboard\n", encoding="utf-8")
+    carry = {_CLIENT: "agent:${INSTANCE}"}
+    assert browser._dashboard_client(host, carry) == "agent:dashboard"
+
+    managed = home / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    (managed / ".env").write_text(f"{_CLIENT}=agent:managed-${{INSTANCE}}\n", encoding="utf-8")
+    assert browser._dashboard_client(host, carry) == "agent:managed-dashboard"

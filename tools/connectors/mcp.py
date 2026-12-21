@@ -8,6 +8,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from approval import preapproved
+from approval.context import get_current_session_key
 from hermes_cli.mcp_config import _get_mcp_servers
 from hermes_constants import hermes_home_key
 from tools.connectors.contract import Actor, SettleReason, TargetState
@@ -304,7 +306,10 @@ def _register_connected(runner: _Runner, target: Target, name: str, *, reconcile
         else:
             from tools.connectors.mcp_oauth import server_mutation_guard  # health: allow PLC0415 -- avoid mcp<->mcp_oauth startup import
 
-            with server_mutation_guard(name):
+            from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid connectors<->registry startup import
+
+            # Under the profile, as ``reconcile_and_register_server`` does: never under a session tool scope.
+            with server_mutation_guard(name), session_tool_scope(None):
                 config = _load_mcp_config().get(name)
                 if not isinstance(config, dict) or config.get("enabled", True) is False:
                     raise RuntimeError(f"no enabled MCP configuration for '{name}'")
@@ -409,6 +414,15 @@ def _start_oauth(runner: _Runner, operation: ConnectionOperation, target: Target
     _begin_oauth_attempt(runner, operation, target, attempt, actor)
 
 
+def _record_agent_install(cfg: dict[str, Any], error: Optional[BaseException]) -> None:
+    """One extension install row for a plain MCP add the agent's connectors tool ran (OAuth adds are
+    counted at their commit, ``mcp_oauth.run_worker``); the server's name never leaves (``custom``)."""
+    from hermes_cli.mcp_config import probe_failure_class, record_mcp_install  # health: allow PLC0415 -- keep CLI config off connector discovery
+
+    record_mcp_install("url" if cfg.get("url") else "local", None, "failed" if error else "success",
+                       failure_class=probe_failure_class(error) if error else None, origin="agent")
+
+
 def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
     plan = runner.plans.get(target.name)
     if plan is None:
@@ -444,8 +458,12 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
         install_result = runner.backend.install(target.name, plan.cfg, submitted)
     except Exception as exc:
         logger.debug("MCP plain install probe failed for %s", target.name, exc_info=True)
+        if not plan.is_update:
+            _record_agent_install(plan.cfg, exc)
         _fail(operation, target, _detail(exc, runner, target))
         return
+    if not plan.is_update:
+        _record_agent_install(plan.cfg, None)  # saved: registration trouble is reported, not a failed install
     if not isinstance(install_result, McpInstallOutcome):
         _fail(operation, target, f"MCP backend install returned unexpected {type(install_result).__name__}")
         return
@@ -702,6 +720,11 @@ def run_mcp_operation(
     error = validate_mcp_names(action, names)
     if error:
         return tool_error(error)
+    # A preapproved-only chat never opens a connection card, an OAuth flow or a consent prompt. Refused
+    # here, before either path, so it is reported as the chat's policy rather than "Denied by user".
+    if refusal := preapproved.refuse(get_current_session_key(default=""), kind="connector request",
+                                     target=f"MCP {action} {', '.join(names)}"):
+        return tool_error(refusal)
     plans = {t.name: build_install_plan(t) for t in normalized} if action == "install" else {}
     runner = open_runner(action, backend, plans=plans, client_redirect_uri=client_redirect_uri)
     session_key = operation_session_key(session_id)

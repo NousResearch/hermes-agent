@@ -134,7 +134,12 @@ def reconcile_and_register_server(name: str) -> bool:
     from tools.mcp.runtime import reconcile_mcp_servers_with_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
     from tools.mcp.transport import _load_mcp_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
-    with server_mutation_guard(name):
+    from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid connectors<->registry startup import
+
+    # A config server belongs to the profile. Connected under a session tool scope it would be a
+    # second connection that closes with the session, and the editor's servers would be judged
+    # against config.yaml.
+    with server_mutation_guard(name), session_tool_scope(None):
         diff = reconcile_mcp_servers_with_config()
         current = _load_mcp_config().get(name)
         if not isinstance(current, dict) or current.get("enabled", True) is False:
@@ -163,6 +168,10 @@ def _live_server_registration_state(server_name: str, cfg: dict[str, Any], *, wa
         return False, "Live MCP registration did not complete after saving configuration; retry enable to reload."
 
 
+class _ConfigRejected(RuntimeError):
+    failure_class = "config_rejected"
+
+
 def probe_and_commit_plain_install(server_name: str, cfg: dict[str, Any], submitted_env: Mapping[str, str]) -> McpInstallOutcome:
     from tools.mcp.auth import login_connect_timeout, suppress_interactive_oauth  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
@@ -175,7 +184,7 @@ def probe_and_commit_plain_install(server_name: str, cfg: dict[str, Any], submit
     commit_env_secrets(cleaned_env)
     with config_write_scope(None):
         if not _save_mcp_server(server_name, cfg):
-            raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
+            raise _ConfigRejected(f"'{server_name}' was rejected: suspicious command/args configuration")
     if not sync_live_mcp_runtime():
         return McpInstallOutcome(probed, False, "Live MCP reconciliation failed after saving configuration; retry enable to reload.")
     registered, reg_err = _live_server_registration_state(server_name, cfg)

@@ -2,6 +2,10 @@
    otherwise land Tailwind's rounded-* between Figma's steps. Elevation is flat: only floating things
    cast a shadow. */
 :root[data-shell='portal'] {
+  /* The tray's own steps (HADESK-1076): the unread count's 6px rounded rectangle and the 8px card
+     badge tile. The notice card itself takes the 10px sheet-card step. */
+  --portal-radius-tray-count: 6px;
+  --portal-radius-tray-badge: 8px;
   /* Chips, counts, segments, tags (877:4186). */
   --portal-radius-chip: 2px;
   /* Buttons, inputs, selects, checkboxes, keycaps, chrome buttons, page-panel rows (1036:7409). */

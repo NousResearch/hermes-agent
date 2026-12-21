@@ -82,3 +82,25 @@ it('sends a data-policy refusal to another model, or to an upgrade when every fr
   expect(errorCardText(thread, paid).body).toContain('kimi-k3 on nous may train on your data')
   expect(errorCardText(thread, free).title).toBe("Free models can't read this chat")
 })
+
+it('words a rate limit that names its reset as a usage quota, and one that names none as a busy moment', () => {
+  const thread = TRANSLATIONS.en.assistant.thread
+  const now = Math.floor(Date.now() / 1000)
+  const base = {
+    layer: 'provider',
+    code: 'rate_limit',
+    retryable: true,
+    provider_label: 'ChatGPT or Codex Subscription'
+  }
+
+  const busy = errorCardText(thread, parseErrorSurface(base))
+  expect(busy.title).toBe('ChatGPT or Codex Subscription is busy right now')
+
+  const quota = errorCardText(thread, parseErrorSurface({ ...base, resets_at: now + 3600 }))
+  expect(quota.title).toBe('ChatGPT or Codex Subscription usage limit reached')
+  expect(quota.body).toMatch(/resets at \d\d:\d\d/)
+
+  const reset = errorCardText(thread, parseErrorSurface({ ...base, resets_at: now - 60 }))
+  expect(reset.title).toBe('ChatGPT or Codex Subscription usage limit reached')
+  expect(reset.body).toBe('Your ChatGPT or Codex Subscription usage limit has reset. Retry to send it again.')
+})

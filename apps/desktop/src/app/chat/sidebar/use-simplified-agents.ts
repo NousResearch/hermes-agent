@@ -5,6 +5,7 @@ import { $apiRequestScope } from '@/api/client'
 import type { DesktopConnectionKind } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { connectionMachineName, qualifiedAgentLabel } from '@/lib/machine-label'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
@@ -51,7 +52,8 @@ function agentLabel(
   meta: BotMetaSnapshot,
   connectionId: null | string,
   profile: string,
-  server: AgentNameSource = {}
+  server: AgentNameSource = {},
+  machineName?: null | string
 ): string {
   const key = connectionId ? `${connectionId}::${profile}` : profile
   const title = (meta[key]?.title || '').trim() || (server.title || '').trim()
@@ -62,7 +64,7 @@ function agentLabel(
 
   const display = (server.displayName || '').trim()
 
-  return display || defaultAgentDisplayName(profile)
+  return display || defaultAgentDisplayName(profile, machineName)
 }
 
 /** The backend owner an agent stands for: its machine and the profile that machine serves (a
@@ -100,9 +102,20 @@ export function sessionAgentLabeler(agents: readonly SimplifiedAgent[], owner: s
   const machines = new Set(agents.map(agent => agent.gateway)).size
 
   return (row: SessionInfo): null | string => {
-    const agent = machines > 1 ? byKey.get(sessionAgentKey(row, owner)) : undefined
+    const agent = byKey.get(sessionAgentKey(row, owner))
 
-    return agent ? `${defaultAgentDisplayName(row.profile || 'default')} · ${agent.gateway}` : null
+    if (!agent) {
+      return null
+    }
+
+    if (machines > 1) {
+      return qualifiedAgentLabel(agent.label, agent.gateway)
+    }
+
+    // On one machine, keep the plain profile label except when default is named after its machine.
+    return agent.profile === 'default' && agent.label.trim().toLowerCase() === agent.gateway.trim().toLowerCase()
+      ? agent.label
+      : null
   }
 }
 
@@ -168,6 +181,17 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
   return useMemo(() => {
     const agents = new Map<string, SimplifiedAgent>()
+    // The machine's own name only, without the localized generic title the label fallback shows:
+    // an untitled default agent must read as Hermes on a machine with no real name yet.
+    const machineName = (connectionId: null | string, rosterLabel?: string) =>
+      connectionMachineName({
+        browserHost: isBrowserHostedDesktop() ? window.location.host : '',
+        connectionId,
+        connections: registry?.connections,
+        fallbackLabel: rosterLabel,
+        isActiveConnection: connectionId === owner,
+        sources: roster?.sources
+      })
 
     for (const agent of roster?.agents ?? []) {
       if (pinnedConnectionId && agent.connectionId !== pinnedConnectionId) {
@@ -175,15 +199,22 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       }
 
       const id = JSON.stringify([agent.connectionId, agent.profile])
+      const gateway = machineLabel(agent.connectionId, agent.connectionLabel)
       agents.set(id, {
         id,
         profile: agent.profile,
-        label: agentLabel(metaAll, agent.connectionId, agent.profile, {
-          displayName: agent.profileMetadata?.display_name,
-          title: agent.profileMetadata?.title
-        }),
+        label: agentLabel(
+          metaAll,
+          agent.connectionId,
+          agent.profile,
+          {
+            displayName: agent.profileMetadata?.display_name,
+            title: agent.profileMetadata?.title
+          },
+          machineName(agent.connectionId, agent.connectionLabel)
+        ),
         connectionId: agent.connectionId,
-        gateway: machineLabel(agent.connectionId, agent.connectionLabel),
+        gateway,
         connectionKind: agent.connectionKind,
         targetProfile: agent.targetProfile
       })
@@ -201,20 +232,27 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     for (const profile of profiles) {
       const id = JSON.stringify([profileOwner, profile.name])
       const existing = agents.get(id)
+      const gateway = machineLabel(profileOwner)
       agents.set(id, {
         id,
         profile: profile.name,
-        label: agentLabel(metaAll, profileOwner, profile.name, {
-          displayName: profile.display_name,
-          title: profile.bot_title
-        }),
+        label: agentLabel(
+          metaAll,
+          profileOwner,
+          profile.name,
+          {
+            displayName: profile.display_name,
+            title: profile.bot_title
+          },
+          machineName(profileOwner)
+        ),
         connectionKind:
           existing?.connectionKind ??
           roster?.sources.find(source => source.connectionId === profileOwner)?.kind ??
           registry?.connections.find(connection => connection.id === profileOwner)?.kind,
         targetProfile: existing?.targetProfile,
         connectionId: profileOwner,
-        gateway: machineLabel(profileOwner)
+        gateway
       })
     }
 
@@ -239,13 +277,14 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
         const connectionId = sessionConnectionId
         const profile = session.profile || 'default'
         const id = JSON.stringify([connectionId, profile])
+        const gateway = machineLabel(connectionId)
         known.add(key)
         agents.set(id, {
           id,
           profile,
-          label: agentLabel(metaAll, connectionId, profile),
+          label: agentLabel(metaAll, connectionId, profile, {}, machineName(connectionId)),
           connectionId,
-          gateway: machineLabel(connectionId)
+          gateway
         })
       }
     }

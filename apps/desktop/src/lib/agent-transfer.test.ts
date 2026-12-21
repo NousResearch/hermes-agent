@@ -1,13 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { HermesApiRequest } from '@/global'
 
 import {
   base64Bytes,
   CHUNK_BYTES,
-  cloudEndpoint,
   createUndoLedger,
   failureText,
+  ImportReplyLost,
+  RestoreUnknown,
   runBackup,
   transferAgent,
   type TransferEndpoint,
@@ -16,146 +17,13 @@ import {
   TransferRestoreError,
   undoTransfer
 } from './agent-transfer'
+import { b64, fakeBackends, instant, SOURCE, TARGET, targetCalls } from './agent-transfer.test-util'
 
-const SOURCE: TransferEndpoint = { connectionId: null, profile: 'coder' }
-const TARGET = cloudEndpoint('cloud-1')
-const instant = { sleep: async () => undefined }
-
-const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
-const unb64 = (data: string) => Uint8Array.from(atob(data), c => c.charCodeAt(0))
-
-interface Call {
-  owner: TransferEndpoint
-  req: HermesApiRequest
-}
-
-interface FakeOptions {
-  /** Chunk size the fake source answers with (the real one honours `length`). */
-  chunk?: number
-  /** Target status polls that fail first. */
-  flaky?: number
-  /** Answer the import status as failed after reporting the undo point. */
-  importFails?: boolean
-  keepHost?: boolean
-  /** The source chunk reads that fail first. */
-  sourceFlaky?: number
-  /** The target loses everything past this offset once, answering 409 offset_gap. */
-  gapAt?: number
-  undoArchive?: null | string
-  /** What the cloud agent's finished restore reports it switched off. */
-  messagingOff?: string[]
-  /** How many scheduled jobs the cloud agent's finished restore reports it paused. */
-  routinesPaused?: number
-  /** How many jobs the source's `hermes backup --routines-paused` reports it paused. */
-  backupPaused?: number
-}
-
-/** Both backends with the contract's routes. */
-function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
-  const { chunk = CHUNK_BYTES, keepHost = true, importFails = false } = options
-  const undoArchive = options.undoArchive === undefined ? '/cloud/pre-transfer.zip' : options.undoArchive
-  const calls: Call[] = []
-  let failures = options.flaky ?? 0
-  let sourceFailures = options.sourceFlaky ?? 0
-  let gapAt = options.gapAt
-  const polls: Record<string, number> = {}
-  const uploads = new Map<string, Uint8Array>()
-  let uploadSeq = 0
-
-  type Handler = (req: HermesApiRequest, params: URLSearchParams, side: string, path: string) => unknown
-
-  const sourceChunk: Handler = (_req, params) => {
-    if (sourceFailures > 0) {
-      sourceFailures -= 1
-
-      throw new Error('temporary disconnect')
-    }
-
-    const offset = Number(params.get('offset'))
-    const slice = archive.subarray(offset, offset + Math.min(chunk, Number(params.get('length'))))
-
-    return { data: b64(slice), done: offset + slice.length >= archive.length, offset, size: archive.length }
-  }
-
-  const targetChunk: Handler = req => {
-    const body = req.body as { data: string; offset: number; upload_id: null | string }
-    const id = body.upload_id || `up-${(uploadSeq += 1)}`
-    const have = uploads.get(id) ?? new Uint8Array()
-
-    if (gapAt !== undefined && body.offset > gapAt) {
-      uploads.set(id, have.subarray(0, gapAt))
-      gapAt = undefined
-
-      throw new Error(`409: {"detail": "offset_gap", "received": ${uploads.get(id)!.length}}`)
-    }
-
-    if (body.offset > have.length) {
-      throw new Error(`409: {"detail": "offset_gap", "received": ${have.length}}`)
-    }
-
-    const next = new Uint8Array([...have.subarray(0, body.offset), ...unb64(body.data)])
-    uploads.set(id, next)
-
-    return { received: next.length, upload_id: id }
-  }
-
-  const restore: Handler = req => {
-    const body = req.body as { size: number; upload_id: string }
-
-    if (uploads.get(body.upload_id)?.length !== body.size) {
-      throw new Error('409: {"detail": "size mismatch"}')
-    }
-
-    return { archive: '/tmp/in.zip', keep_host: true, name: 'import', ok: true, pid: 1 }
-  }
-
-  const actionStatus: Handler = (_req, _params, side, path) => {
-    if (side !== 'local' && failures > 0) {
-      failures -= 1
-
-      throw new Error('502: gateway restarting')
-    }
-
-    polls[`${side}${path}`] = (polls[`${side}${path}`] ?? 0) + 1
-    const running = polls[`${side}${path}`] < 2
-    const undo = side !== 'local' ? { undo_archive: undoArchive } : {}
-
-    if (!running && importFails && side !== 'local') {
-      return { exit_code: 1, lines: ['a', 'b', 'c', 'Error: disk full'], running: false, ...undo }
-    }
-
-    const off = !running && side !== 'local' && options.messagingOff ? { messaging_off: options.messagingOff } : {}
-    const paused = !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
-    const lines = !running && side === 'local' && options.backupPaused ? ['working', `Routines paused: ${options.backupPaused}`] : ['working']
-
-    return { exit_code: running ? null : 0, lines, running, ...undo, ...off, ...paused }
-  }
-
-  const routes: Record<string, Handler> = {
-    '/api/ops/backup': () => ({ archive: '/home/u/.hermes/backups/b.zip', name: 'backup' }),
-    '/api/ops/backup/chunk': sourceChunk,
-    '/api/ops/import': () => ({ name: 'import', ok: true }),
-    '/api/ops/transfer/chunk': targetChunk,
-    '/api/ops/transfer/restore': restore,
-    '/api/status': () => (keepHost ? { import_keep_host: 1, version: 'x' } : { version: 'old' })
-  }
-
-  const request: TransferRequestFn = async <T>(owner: TransferEndpoint, req: HermesApiRequest) => {
-    calls.push({ owner, req })
-    const [path, query = ''] = req.path.split('?')
-    const handler = routes[path] ?? (path.endsWith('/status') ? actionStatus : undefined)
-
-    if (!handler) {
-      throw new Error(`unexpected ${req.method ?? 'GET'} ${req.path}`)
-    }
-
-    return handler(req, new URLSearchParams(query), owner.connectionId ?? 'local', path) as T
-  }
-
-  return { calls, request, uploads }
-}
-
-const targetCalls = (calls: Call[]) => calls.filter(c => c.owner === TARGET)
+vi.mock('@/lib/hermes-cloud-agents', () => ({ connectCloudAgent: async () => 'saved', transferRequest: vi.fn() }))
+vi.mock('@/api/client', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ambientOwnerConnectionId: vi.fn(() => undefined)
+}))
 
 describe('transferAgent', () => {
   it('sends the jobs paused, so a cloud agent that does not pause them on restore still never runs them', async () => {
@@ -303,6 +171,37 @@ describe('transferAgent', () => {
       '502: gateway restarting'
     )
     expect(targetCalls(calls).filter(c => c.req.path.includes('/status?'))).toHaveLength(11)
+  })
+
+  // The status route answers `running: false, exit_code: null` when it has no record of the import.
+  it('treats a status read without a result as unknown, not as a failed import', async () => {
+    const backend = fakeBackends(new Uint8Array([1]))
+    const request: TransferRequestFn = async <T>(owner: TransferEndpoint, req: HermesApiRequest) =>
+      owner === TARGET && req.path.includes('/status?')
+        ? ({ exit_code: null, lines: [], running: false } as T)
+        : backend.request<T>(owner, req)
+    const polling = new AbortController().signal
+    await expect(transferAgent(request, SOURCE, TARGET, () => undefined, { polling, timing: instant }))
+      .rejects.toBeInstanceOf(RestoreUnknown)
+  })
+
+  it.each(['restore', 'undo'])('follows an accepted %s whose reply body was lost', async action => {
+    const backend = fakeBackends(new Uint8Array([1]))
+    const accepted = action === 'restore' ? '/api/ops/transfer/restore' : '/api/ops/import'
+    const request: TransferRequestFn = async <T>(owner: TransferEndpoint, req: HermesApiRequest) => {
+      const reply = await backend.request<T>(owner, req)
+      if (req.path === accepted) {
+        throw new ImportReplyLost('Import accepted but reply lost')
+      }
+      return reply
+    }
+    const polling = new AbortController().signal
+    const run = action === 'restore'
+      ? transferAgent(request, SOURCE, TARGET, () => undefined, { polling, timing: instant })
+      : undoTransfer(request, TARGET, '/cloud/pre-transfer.zip', undefined, instant, polling)
+    await run
+    expect(backend.calls.filter(({ req }) => req.path === accepted)).toHaveLength(1)
+    expect(targetCalls(backend.calls).some(({ req }) => req.path.includes('/status?'))).toBe(true)
   })
 })
 

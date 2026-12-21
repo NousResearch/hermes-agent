@@ -20,6 +20,7 @@ from persistence.conversation.sessions import (
     SessionLineageKind,
     SessionListRow,
     SessionQuery,
+    SessionTitleRef,
     SessionWindow,
     TitleConflict,
     TitleSource,
@@ -181,6 +182,14 @@ def test_declared_scope_identity_names_fork_children(backend, scope_a):
 # ── titles and config keys ────────────────────────────────────────────────────
 
 
+def test_title_by_id_or_key_on_a_closed_backend_raises(backend_factory, scope_a):
+    with backend_factory() as backend:
+        sessions = backend.open(scope_a).sessions
+    # CONTRACT: a repository held past its backend's close refuses the read, the empty lookup included.
+    with pytest.raises(RuntimeError):
+        sessions.title_by_id_or_key()
+
+
 def test_title_holder_names_another_session_with_the_exact_title(backend, scope_a, scope_b):
     store_a = backend.open(scope_a)
     store_b = backend.open(scope_b)
@@ -194,6 +203,40 @@ def test_title_holder_names_another_session_with_the_exact_title(backend, scope_
     assert store_a.sessions.title_holder("Plan", excluding=SessionId("th-a")) is None
     assert store_a.sessions.title_holder("plan", excluding=SessionId("th-b")) is None
     assert store_a.sessions.title_holder("Elsewhere", excluding=SessionId("th-b")) is None
+
+
+def test_title_by_id_or_key_reads_by_id_then_by_newest_activity_on_the_key(backend, scope_a, scope_b):
+    store_a = backend.open(scope_a)
+    store_a.sessions.create(_new("tr-old", session_key="agent:main:telegram:dm"))
+    store_a.sessions.create(_new("tr-new", session_key="agent:main:telegram:dm"))
+    store_a.sessions.create(_new("tr-untitled"))
+    store_a.sessions.set_title(SessionId("tr-old"), "Older")
+    store_a.sessions.set_title(SessionId("tr-new"), "Newer")
+    store_b = backend.open(scope_b)
+    store_b.sessions.create(_new("tr-b", session_key="agent:main:telegram:group"))
+    find = store_a.sessions.title_by_id_or_key
+    # CONTRACT: the id's row wins, titled or not, without consulting the key.
+    assert find(session_id=SessionId("tr-old")) == SessionTitleRef(SessionId("tr-old"), "Older")
+    assert find(session_id=SessionId("tr-untitled"), session_key="agent:main:telegram:dm") == SessionTitleRef(SessionId("tr-untitled"), None)
+    # CONTRACT: an unknown or empty id falls back to the key's row with the newest activity stamp, started_at when unstamped.
+    stamp = (datetime.now(UTC) + timedelta(hours=1)).timestamp()
+    store_a.sessions.touch_activity(SessionId("tr-old"), at=stamp)
+    assert find(session_id=SessionId("tr-gone"), session_key="agent:main:telegram:dm") == SessionTitleRef(SessionId("tr-old"), "Older")
+    store_a.sessions.touch_activity(SessionId("tr-new"), at=stamp + 60)
+    assert find(session_key="agent:main:telegram:dm") == SessionTitleRef(SessionId("tr-new"), "Newer")
+    # CONTRACT: an unstamped row ranks by its start, so it outranks an older activity stamp.
+    store_a.sessions.create(_new("tr-stamped", session_key="agent:main:discord:dm"))
+    store_a.sessions.create(_new("tr-unstamped", session_key="agent:main:discord:dm"))
+    started = store_a.sessions.get(SessionId("tr-unstamped")).started_at
+    store_a.sessions.touch_activity(SessionId("tr-stamped"), at=started - 3600)
+    assert find(session_key="agent:main:discord:dm") == SessionTitleRef(SessionId("tr-unstamped"), None)
+    # CONTRACT: no match, no arguments, or a key held only in another scope reads None.
+    assert find(session_id=SessionId("tr-gone"), session_key="agent:main:slack:dm") is None
+    assert find() is None
+    assert find(session_key="agent:main:telegram:group") is None
+    # CONTRACT: an empty id or key is not looked up; an empty id still falls back to the key.
+    assert find(session_id=SessionId(""), session_key="agent:main:telegram:dm") == SessionTitleRef(SessionId("tr-new"), "Newer")
+    assert find(session_id=SessionId(""), session_key="") is None
 
 
 def test_automatic_titles_rank_below_user_and_unsourced_titles(backend, scope_a):

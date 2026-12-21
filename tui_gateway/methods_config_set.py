@@ -369,6 +369,27 @@ _REASONING_DISPLAY_WORDS = (
     ({"clamp", "collapse", "short"}, "clamp", {"reasoning_full": False}, "collapsed", None))
 
 
+def _reasoning_route(session) -> tuple:
+    """``(provider, model, base_url, api_mode)`` a reasoning level lands on: the session's live
+    agent, else config.yaml's model block."""
+    agent = session.get("agent") if isinstance(session, dict) else None
+    if agent is not None and getattr(agent, "model", None):
+        return (getattr(agent, "provider", None), agent.model,
+                getattr(agent, "base_url", None), getattr(agent, "api_mode", None))
+    override = (session or {}).get("model_override")
+    if isinstance(override, dict) and override.get("model"):
+        return (override.get("provider"), override["model"], override.get("base_url"), override.get("api_mode"))
+    try:
+        from hermes_cli.config import load_config_readonly
+        model_cfg = (load_config_readonly() or {}).get("model") or {}
+    except (OSError, ValueError):
+        model_cfg = {}
+    if not isinstance(model_cfg, dict):
+        model_cfg = {"default": model_cfg}
+    return (model_cfg.get("provider"), model_cfg.get("default") or model_cfg.get("model"),
+            model_cfg.get("base_url"), None)
+
+
 @_cfgset_guarded
 def _set_reasoning(rid, params, key, value, session):
     from hermes_constants import parse_reasoning_effort
@@ -381,8 +402,10 @@ def _set_reasoning(rid, params, key, value, session):
                 session["show_reasoning"] = show
             return _kv(rid, key, reported)
     parsed = parse_reasoning_effort(arg)
-    if parsed is None:
-        return _err(rid, 4002, f"unknown reasoning value: {value}")
+    from hermes_cli.reasoning_persistent import persistent_rejection
+    refusal = persistent_rejection(arg, *_reasoning_route(session)) if arg == "persistent" else None
+    if parsed is None or refusal:
+        return _err(rid, 4002, refusal or f"unknown reasoning value: {value}")
     if scope == "global" or session is None:
         _write_config_key("agent.reasoning_effort", arg)
         if session is not None:

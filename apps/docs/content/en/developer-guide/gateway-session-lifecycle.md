@@ -28,7 +28,7 @@ The session system lives primarily in two modules:
 
 ## 1. SessionSource — Message Origin Descriptor
 
-`SessionSource` is a frozen record of *where a message came from*. It is attached to every
+`SessionSource` (`gateway/session.py`) is a record of *where a message came from*. It is attached to every
 incoming `MessageEvent` and used for routing, isolation, and context injection.
 
 ### Fields
@@ -36,7 +36,7 @@ incoming `MessageEvent` and used for routing, isolation, and context injection.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `platform` | `Platform` | *(required)* | Enum identifying the messaging platform (telegram, discord, slack, signal, whatsapp, matrix, local, etc.). |
-| `chat_id` | `str` | *(required)* | Platform-level chat/group/channel identifier. Routed through the adapter's `chat_id_key` transform. |
+| `chat_id` | `str` | *(required)* | Platform-level chat/group/channel identifier, as the adapter reports it. |
 | `chat_name` | `Optional[str]` | `None` | Human-readable name of the chat or group. |
 | `chat_type` | `str` | `"dm"` | One of `"dm"`, `"group"`, `"channel"`, `"thread"`. Controls session key generation and isolation. |
 | `user_id` | `Optional[str]` | `None` | Platform-specific user identifier. Used for authorization and per-user session isolation. |
@@ -511,8 +511,12 @@ interrupt_for_session`, selected by routing key and by the spawner's durable ses
 does the same for an idle session whose dispatching turn already ended (replying "Stopped" rather
 than "No active task to stop"). The turn's own hard interrupt never reaches those units — they are
 detached from `_active_children` at dispatch — so without the fan-out they run to completion and wake
-the chat minutes later. Each stopped unit still finalizes normally and re-enters as its completion
-notice with `status="interrupted"` and the child's partial output. `/new` and `/reset` already did this
+the chat minutes later. Before interrupting, `interrupt_for_session` calls
+`auto_resume.supersede_for_session`: for a person's stop (not an automatic end reason) it sets
+`delivery_state='dropped'` on each of the session's still-running units with any durable
+`resumable_subagents` row, so that whole unit's late outcome is saved but queues nothing and is not
+replayed at boot. `delegate_task(action='stop')` interrupts one child without that drop; its unit's
+completion follows the normal delivery and replay rules. `/new` and `/reset` already ran the fan-out
 in `_handle_reset_command`; the shared helper's earlier call is idempotent there (a hard interrupt
 requested twice is one stop).
 

@@ -10,6 +10,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { Check, Eye, EyeOff, Info, MoreVertical, Plus } from '@/lib/icons'
+import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
 import { agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
 import { recordAction } from '@/store/desktop-metrics'
@@ -200,7 +201,7 @@ export function PortalAgentMenu(props: PortalAgentMenuProps) {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
-          aria-label={`${c.actions}: ${props.agent.label} · ${props.agent.gateway}`}
+          aria-label={`${c.actions}: ${qualifiedAgentLabel(props.agent.label, props.agent.gateway)}`}
           className="portal-agent-menu-trigger"
           size="icon-xs"
           variant="ghost"

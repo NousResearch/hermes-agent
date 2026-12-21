@@ -62,6 +62,11 @@ def test_voice_config_reports_whether_the_agent_can_speak(monkeypatch):
     _write_config("tts:\n  provider: elevenlabs\n")
     assert resolve_client_voice_config()["tts"]["available"] is False
 
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "renderer-only")
+    assert resolve_client_voice_config(client_direct=False)["tts"]["available"] is False
+    direct = resolve_client_voice_config()["tts"]
+    assert (direct["mode"], direct["available"]) == ("direct", True)
+
     monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "direct-openai-audio-key")
     _write_config("tts:\n  provider: openai\n")
     assert resolve_client_voice_config()["tts"]["available"] is True

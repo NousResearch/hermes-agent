@@ -23,6 +23,10 @@ export interface MicRecorderOptions {
   idleSilenceMs?: number
   /** The level meter first heard speech in this take. */
   onSpeechStart?: () => void
+  /** The capture ended under the take with nobody stopping it (device switch,
+   *  another app took the mic, sleep). The take is kept: the next `stop()`
+   *  returns what was recorded before the end. */
+  onCaptureEnded?: () => void
   /** Record from this conversation-long capture graph instead of opening the
    *  device: the take neither opens nor releases the stream or its context. */
   mic?: SharedMic
@@ -169,6 +173,24 @@ export async function openSharedMic(
   return mic
 }
 
+/** A recorder whose every capture track ended stops, so its take settles
+ *  instead of waiting on a meter that hears nothing. Returns the unsubscribe:
+ *  a shared stream outlives the take. */
+function stopWhenCaptureEnds(stream: MediaStream, recorder: MediaRecorder, onStopping: () => void): () => void {
+  const tracks = stream.getAudioTracks?.() ?? []
+
+  const onEnded = () => {
+    if (recorder.state !== 'inactive' && tracks.every(track => track.readyState === 'ended')) {
+      onStopping()
+      recorder.stop()
+    }
+  }
+
+  tracks.forEach(track => track.addEventListener('ended', onEnded))
+
+  return () => tracks.forEach(track => track.removeEventListener('ended', onEnded))
+}
+
 // ScriptProcessor keeps streaming PCM independent of AudioWorklet support.
 function startPcmTap(audioContext: AudioContext, source: MediaStreamAudioSourceNode, options: MicRecorderOptions) {
   const tap = audioContext.createScriptProcessor(4096, 1, 1)
@@ -226,11 +248,19 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
   const silenceStartedAtRef = useRef<number | null>(null)
   const stopResolverRef = useRef<((recording: MicRecording | null) => void) | null>(null)
   const generationRef = useRef(0)
+  // A take whose capture ended with no stop() waiting: the next stop() returns it.
+  const endedTakeRef = useRef<MicRecording | null>(null)
+  // The capture ended and the recorder is stopping: its take is still on the way to onstop.
+  const captureStoppingRef = useRef(false)
+  const offCaptureEndRef = useRef<(() => void) | null>(null)
 
   const cleanup = () => {
     generationRef.current += 1
     stopMeterRef.current?.()
     stopMeterRef.current = null
+    offCaptureEndRef.current?.()
+    offCaptureEndRef.current = null
+    captureStoppingRef.current = false
 
     pcmTapRef.current?.disconnect()
     pcmTapRef.current = null
@@ -325,6 +355,20 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
         }
       }, 0)
     }
+  }
+
+  /** The recorder stopped with no stop() waiting: the capture ended under the
+   *  take. Keep it for the next stop() and tell the caller, deferred like a
+   *  meter failure; a start/cancel/stop in between supersedes the notice. */
+  const keepEndedTake = (take: MicRecording | null, options: MicRecorderOptions) => {
+    endedTakeRef.current = take
+    const generation = generationRef.current
+
+    window.setTimeout(() => {
+      if (generationRef.current === generation) {
+        options.onCaptureEnded?.()
+      }
+    }, 0)
   }
 
   const attachSharedMeter = (mic: SharedMic, options: MicRecorderOptions) => {
@@ -462,9 +506,14 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     const recorder = createMicRecorder(stream, mimeType, copy, !options.mic)
 
     chunksRef.current = []
+    endedTakeRef.current = null
     ownsStreamRef.current = !options.mic
     streamRef.current = stream
     recorderRef.current = recorder
+    captureStoppingRef.current = false
+    offCaptureEndRef.current = stopWhenCaptureEnds(stream, recorder, () => {
+      captureStoppingRef.current = true
+    })
     heardSpeechRef.current = false
     speechStartedAtRef.current = undefined
     meterFailedRef.current = false
@@ -496,19 +545,15 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       const resolver = stopResolverRef.current
       stopResolverRef.current = null
 
-      if (!chunks.length) {
-        resolver?.(null)
+      const take = chunks.length
+        ? { audio: new Blob(chunks, { type: recordingType }), durationMs, heardSpeech, meterFailed, speechStartedAt }
+        : null
 
-        return
+      if (resolver) {
+        resolver(take)
+      } else {
+        keepEndedTake(take, options)
       }
-
-      resolver?.({
-        audio: new Blob(chunks, { type: recordingType }),
-        durationMs,
-        heardSpeech,
-        meterFailed,
-        speechStartedAt
-      })
     }
 
     recorder.onerror = event => {
@@ -546,9 +591,18 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     new Promise<MicRecording | null>(resolve => {
       const recorder = recorderRef.current
 
+      // The capture just ended and the take has not reached onstop yet: wait for it there.
+      if (recorder && captureStoppingRef.current && !stopResolverRef.current) {
+        stopResolverRef.current = resolve
+
+        return
+      }
+
       if (!recorder || recorder.state === 'inactive') {
+        const ended = endedTakeRef.current
+        endedTakeRef.current = null
         cleanup()
-        resolve(null)
+        resolve(ended)
 
         return
       }
@@ -561,6 +615,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     const recorder = recorderRef.current
     const resolver = stopResolverRef.current
     stopResolverRef.current = null
+    endedTakeRef.current = null
 
     if (recorder) {
       recorder.ondataavailable = null

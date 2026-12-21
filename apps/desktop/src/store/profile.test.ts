@@ -90,11 +90,12 @@ afterEach(() => {
   $connection.set(null)
 })
 
-it('labels the untouched default profile as Hermes without changing its id', () => {
-  expect(profileLabel({ name: 'default' })).toBe('Hermes')
-  expect(profileLabel({ display_name: '   ', name: 'default' })).toBe('Hermes')
-  expect(profileLabel({ display_name: 'Home', name: 'default' })).toBe('Home')
-  expect(profileLabel({ name: 'research' })).toBe('research')
+it('names an untouched default after its machine, or Hermes on a generic one', () => {
+  expect(profileLabel({ name: 'default' }, 'Spark')).toBe('Spark')
+  expect(profileLabel({ name: 'default' }, 'This device')).toBe('Hermes')
+  expect(profileLabel({ name: 'default' }, '10.0.0.5:9119')).toBe('Hermes')
+  // An explicit display name still wins over the machine name.
+  expect(profileLabel({ display_name: 'Home', name: 'default' }, 'Spark')).toBe('Home')
 })
 
 describe('ensureGatewayProfile → $connection sync (#46651)', () => {
@@ -131,6 +132,24 @@ describe('ensureGatewayProfile → $connection sync (#46651)', () => {
 
     // Best-effort: boot/reconnect resyncs later; we must not null it out here.
     expect($connection.get()?.mode).toBe('local')
+  })
+
+  it('logs the profile name as data and keeps the descriptor error separate', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = new Error('backend unreachable')
+    getConnection.mockRejectedValue(error)
+
+    try {
+      await ensureGatewayProfile('team-%s')
+
+      expect(warn).toHaveBeenCalledWith(
+        '[profile] descriptor lookup for "%s" failed; keeping the previous connection',
+        'team-%s',
+        error
+      )
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('does not churn $connection when the target is already the active profile', async () => {

@@ -77,11 +77,16 @@ jobs:
       # The ~/.cache/electron download cache stays out of the key on purpose.
       # ``pnpm install`` is skipped on a hit, so nothing reads that cache. It only
       # makes the archive larger.
+      #
+      # Restore here, save right after the install below: a pull request only
+      # restores (its tree would land in its own scope, where nothing but that
+      # PR reads it), and the saved tree is the install's, before any check
+      # writes into it.
       - name: Restore node_modules
         id: node-modules-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
+          path: &node-modules-trees |
             node_modules
             apps/*/node_modules
             ui-tui/node_modules
@@ -92,10 +97,10 @@ jobs:
 
       # Vitest records each file's duration and result under
       # node_modules/.vite/vitest and orders the next run from it, longest first.
-      # The run that misses the cache writes it before the post step saves the
-      # tree, so every hit until the next lockfile change replays that one run's
-      # order: the slowest jsdom suites all start cold together and starve the
-      # rest past their 15s timeout. Drop it so each run orders from scratch.
+      # A tree saved after the checks would replay that one run's order on every
+      # hit until the next lockfile change: the slowest jsdom suites all start
+      # cold together and starve the rest past their 15s timeout. The save below
+      # runs before the checks; this drops history from trees saved earlier.
       - name: Drop vitest run history from the restored tree
         run: rm -rf node_modules/.vite/vitest apps/*/node_modules/.vite/vitest ui-tui/node_modules/.vite/vitest ui-tui/packages/*/node_modules/.vite/vitest tests-js/node_modules/.vite/vitest web/node_modules/.vite/vitest
 
@@ -122,6 +127,13 @@ jobs:
 
       - name: Prepare locked Electron runtime before parallel checks
         run: just electron-runtime
+
+      - name: Save node_modules
+        if: github.event_name != 'pull_request' && steps.node-modules-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *node-modules-trees
+          key: ${{ steps.node-modules-cache.outputs.cache-primary-key }}
 
       # The WhatsApp bridge is a standalone npm package, outside the root
       # workspaces, so run-workspace-checks never sees it. Two of its suites

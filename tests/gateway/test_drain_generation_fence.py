@@ -130,6 +130,103 @@ async def test_finishing_turn_does_not_adopt_work_after_generation_invalidated(m
                 await task
 
 
+class _FollowupAgent:
+    calls: list = []
+
+    def __init__(self, **kwargs):
+        self.tools = []
+
+    def run_conversation(self, message, conversation_history=None, task_id=None, **_kwargs):
+        type(self).calls.append(message)
+        return {"final_response": f"reply to {message}", "messages": [], "api_calls": 1}
+
+
+class _SlowSendAdapter(_Adapter):
+    """Delivers the finished turn's reply over a send the test holds open."""
+
+    def __init__(self):
+        super().__init__(PlatformConfig(enabled=True, token="***"), Platform.TELEGRAM)
+        self.send_entered, self.send_release = asyncio.Event(), asyncio.Event()
+        self.sent, self.acknowledged = [], []
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None, **kwargs):
+        from gateway.platforms.base import SendResult
+        self.sent.append(content)
+        self.send_entered.set()
+        await self.send_release.wait()
+        return SendResult(success=True, message_id=f"sent-{len(self.sent)}")
+
+    async def on_processing_start(self, event):
+        self.acknowledged.append(event.message_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("internal", [False, True], ids=["human", "wake"])
+@pytest.mark.parametrize("stop_at", ["reply_send", "cache_refresh"])
+async def test_followup_invalidated_while_first_reply_sends_starts_no_turn(monkeypatch, tmp_path, internal, stop_at):
+    """The old turn wakes from delivering its reply (or from the follow-up's last await, the cache
+    re-baseline) after /stop or /new took the session: the follow-up it dequeued must not start a
+    model turn. A human follow-up is dropped as /stop drops queued input; a wake goes back to the
+    queue head so the current owner runs it exactly once."""
+    import importlib
+    import types
+    fake_run_agent = types.ModuleType("run_agent")
+    fake_run_agent.AIAgent = _FollowupAgent
+    monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
+    gateway_run = importlib.import_module("gateway.run")
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {"api_key": "***"})
+    _FollowupAgent.calls = []
+    adapter = _SlowSendAdapter()
+    runner = object.__new__(GatewayRunner)
+    runner.adapters = {adapter.platform: adapter}
+    for name, value in (("_voice_mode", {}), ("_prefill_messages", []), ("_ephemeral_system_prompt", ""),
+                        ("_reasoning_config", None), ("_provider_routing", {}), ("_fallback_model", None),
+                        ("_session_db", None), ("_running_agents", {}), ("_model", "openai/gpt-4.1-mini"),
+                        ("_base_url", None)):
+        setattr(runner, name, value)
+    runner.hooks = SimpleNamespace(loaded_hooks=False)
+    runner.config = SimpleNamespace(thread_sessions_per_user=False, group_sessions_per_user=False, stt_enabled=False)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="4242", chat_type="dm")
+    key = build_session_key(source)
+    queued = MessageEvent(text="queued question", source=source, message_id=None if internal else "m-queued",
+                          internal=internal)
+    adapter._pending_messages[key] = queued
+    generation = runner._begin_session_run_generation(key)
+    paused = adapter.send_entered
+    if stop_at == "cache_refresh":
+        paused, resume = asyncio.Event(), asyncio.Event()
+        adapter.send_release.set()
+
+        async def _refresh(session_key, session_id):
+            paused.set()
+            await resume.wait()
+
+        runner._refresh_agent_cache_message_count = _refresh
+    task = asyncio.create_task(runner._run_agent(
+        message="first", context_prompt="", history=[], source=source, session_id="sess-wake",
+        session_key=key, run_generation=generation,
+    ))
+    try:
+        await asyncio.wait_for(paused.wait(), timeout=5)
+        runner._invalidate_session_run_generation(key, reason="/stop")  # the new owner takes the session
+        adapter.send_release.set()
+        if stop_at == "cache_refresh":
+            resume.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert _FollowupAgent.calls == ["first"]
+        if stop_at == "reply_send":
+            assert adapter.acknowledged == []
+        assert adapter.sent == ["reply to first"]
+        assert adapter._pending_messages.get(key) is (queued if internal else None)
+    finally:
+        adapter.send_release.set()
+        if not task.done():
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+
 @pytest.mark.asyncio
 async def test_drain_invalidated_during_voice_transcription_returns_nothing():
     runner, adapter, source, key = _setup()

@@ -148,23 +148,6 @@ class TestFanoutStampsActivity:
 
         assert not any("stream progress" in t for t in agent.touches)
 
-    def test_aggregate_moa_context_stamps_synthesis(self, moa_config, monkeypatch):
-        """The one-shot /moa path (no facade) must stamp the aggregator synthesis
-        too: it is the longest single call of that path."""
-        from agent import moa_loop
-
-        agent = _Agent()
-        monkeypatch.setattr(moa_loop, "call_llm", lambda **kwargs: _response("advice"))
-        moa_loop.aggregate_moa_context(
-            user_prompt="hello",
-            api_messages=[{"role": "user", "content": "hello"}],
-            reference_models=_SLOTS,
-            aggregator={"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
-            agent=agent,
-        )
-
-        assert any("synthesizing aggregator guidance" in t for t in agent.touches)
-
     def test_fanout_without_agent_still_works(self, moa_config, monkeypatch):
         """agent=None (aux/preview callers, test doubles) keeps the old behaviour."""
         from agent import moa_loop

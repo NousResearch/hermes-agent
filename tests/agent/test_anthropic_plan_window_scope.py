@@ -247,6 +247,31 @@ def test_an_active_account_bench_is_named_whichever_cooldown_ends_last(tmp_path,
     assert "remain available" not in str(excinfo.value)
 
 
+@pytest.mark.parametrize("configured, requested", [(OPUS, None), (None, None), (FABLE, OPUS), (OPUS, FABLE)])
+def test_direct_delegation_checks_the_effective_model(tmp_path, monkeypatch, configured, requested):
+    from agent.subagent_lifecycle import SubagentLaunchRequest, SubagentLifecycleError, SubagentLifecycleService
+
+    _isolated_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SPENT)
+    _bench(SPENT, "seven_day_opus", 1)
+    parent_model = FABLE if configured and not requested else OPUS
+    parent = SimpleNamespace(model=parent_model, base_url="https://parent.example", api_key="parent")
+    config = {"base_url": "https://api.anthropic.com", "model": configured}
+    monkeypatch.setattr("agent.subagents.config._load_config", lambda: config)
+    build = MagicMock(side_effect=RuntimeError("reached construction"))
+    monkeypatch.setattr("agent.subagents.spawn._build_child_preserving_parent_tools", build)
+    service = SubagentLifecycleService(lambda: parent)
+    request = SubagentLaunchRequest(goal="test", model=requested)
+    if requested == FABLE:
+        with pytest.raises(RuntimeError, match="reached construction"):
+            service.launch(request)
+        assert build.call_args.kwargs["model"] == FABLE
+    else:
+        with pytest.raises(SubagentLifecycleError, match=f"rate-limited for {OPUS}"):
+            service.launch(request)
+        build.assert_not_called()
+
+
 def test_auxiliary_client_skips_an_env_token_benched_for_the_requested_model(tmp_path, monkeypatch):
     from agent.auxiliary_client import _try_anthropic
 

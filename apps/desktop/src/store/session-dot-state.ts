@@ -27,12 +27,23 @@ import { computed } from 'nanostores'
 
 import { stableArray, stableRecord } from '@/lib/stable-array'
 
-import { $backgroundRunningSessionIds } from './composer-status'
+import { $backgroundRunningSessionIds, $backgroundStatusBySession } from './composer-status'
 import { $pausedQueueSessionIds } from './owner-queue-reconcile'
 import { $cronSessions, $messagingSessions, $sessions, $unreadFinishedSessionIds, lineageAliases } from './session'
-import { $attentionSessionIds, $draftSessionIds, $stalledSessionIds, $workingSessionIds } from './session-states'
+import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
+import { isSessionOwnerRoute } from './session-request-router'
+import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from './session-runtime-owners'
+import {
+  $attentionSessionIds,
+  $draftSessionIds,
+  $sessionStates,
+  $stalledSessionIds,
+  $workingSessionIds
+} from './session-states'
 import { $sessionSubagentSummaryById } from './session-subagent-summary'
-import { $unreadWriteGuard, UNREAD_WRITE_GUARD_MS } from './session-unread-remote'
+import { ownerUnreadId } from './session-unread'
+import { $unreadWriteGuard, guardedUnread } from './session-unread-remote'
+import { $subagentsBySession, activeSubagentCount } from './subagents'
 
 // Sessions parked in async delegation: the parent turn has ended (busy=false —
 // delegate_task(background=true) returns its handle the moment the children
@@ -91,6 +102,56 @@ const STATUS_RANK: Record<SessionStatusBucket, number> = {
 export const sessionStatusRank = (state?: SessionDotState): number => STATUS_RANK[sessionStatusBucket(state)]
 
 export type LiveSessionDotState = 'background' | 'delegating' | 'needs-input' | 'stalled' | 'working'
+
+// A bare id shared across gateways (null) cannot attribute work. Intersect
+// the live summaries with the actual runtime that owns each event stream.
+type OwnedStatus = LiveSessionDotState | 'idle' | null
+let ownedStatuses: Readonly<Record<string, OwnedStatus>> = {}
+export const $ownedSessionStatus = computed(
+  [
+    $sessionStates,
+    $subagentsBySession,
+    $backgroundStatusBySession,
+    $sessionSubagentSummaryById,
+    $backgroundRunningSessionIds,
+    $runtimeSessionOwnersVersion,
+    $sessionsWaitingOnCard
+  ],
+  (states, tasks, processes, summaries, background) => {
+    const next: Record<string, OwnedStatus> = Object.create(null)
+    for (const [runtimeId, state] of Object.entries(states)) {
+      const id = state.storedSessionId
+      const owner = runtimeSessionOwner(runtimeId)
+      if (!id || !isSessionOwnerRoute(owner)) {
+        continue
+      }
+      const key = ownerUnreadId(id, owner.targetProfile || owner.profile, owner.connectionId)
+      if (!next[key]) {
+        next[id] = next[id] === undefined ? 'idle' : null
+        next[key] = 'idle'
+      }
+
+      let claim: LiveSessionDotState
+      if (sessionNeedsInput(state, runtimeId)) {
+        claim = 'needs-input'
+      } else if (state.busy) {
+        claim = 'working'
+      } else if (summaries[id] && activeSubagentCount(tasks[runtimeId] ?? [])) {
+        claim = 'delegating'
+      } else if (processes[runtimeId]?.some(p => p.state === 'running') && background.includes(id)) {
+        claim = 'background'
+      } else {
+        continue
+      }
+      const previous = next[key]
+      if (previous === 'idle' || LIVE_STATE_RANK[claim] < LIVE_STATE_RANK[previous]) {
+        next[key] = claim
+      }
+    }
+
+    return (ownedStatuses = stableRecord(ownedStatuses, next))
+  }
+)
 
 const LIVE_STATE_RANK: Record<LiveSessionDotState, number> = {
   'needs-input': 0,
@@ -211,17 +272,7 @@ export const $sessionDotStateById = computed(
     const persistedUnread: string[] = []
 
     for (const s of [...sessions, ...messaging, ...cron]) {
-      const entry = unreadWriteGuard.get(s.id)
-
-      if (entry && Date.now() - entry.at < UNREAD_WRITE_GUARD_MS) {
-        if (entry.value) {
-          persistedUnread.push(s.id)
-        }
-
-        continue
-      }
-
-      if (s.unread === true) {
+      if (guardedUnread(s, unreadWriteGuard.get(s.id))) {
         persistedUnread.push(s.id)
       }
     }

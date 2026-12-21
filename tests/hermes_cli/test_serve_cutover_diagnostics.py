@@ -81,7 +81,7 @@ def test_standalone_service_is_named(host, capsys, gateway, words):
     out, finding = _doctor(capsys)
     assert "systemd hermes-dashboard.service (running)" in out
     assert "desktop-local" not in out and "hermes-serve@x" not in out
-    assert words in out and " webapp`" in out and "--apply --dry-run" in out
+    assert words in out and " webapp`" in out and "gateway migrate --backends`" in out
     assert "⚠" not in out and not finding.issues and not finding.manual_issues
     data = json.loads(json.dumps(serve_cutover.collect().to_dict()))
     assert data["verdict"] == "standalone" and [b["unit"] for b in data["backends"]] == ["hermes-dashboard.service"]
@@ -275,7 +275,7 @@ def test_printed_commands_target_this_profile(host, monkeypatch, tmp_path):
     prefix = hermes_command(str(work))
     assert facts.command == prefix and prefix != "hermes"
     step = serve_cutover.next_step(facts)
-    for args in ("webapp", "gateway migrate --backends --apply --dry-run"):
+    for args in ("webapp", "gateway migrate --backends"):
         assert f"`{prefix} {args}`" in step
     assert f"`{hermes_command(str(root))} gateway install`" in step and f"`{prefix} gateway install`" not in step
     assert f"`{prefix} webapp`" in serve_cutover.status_line(facts)

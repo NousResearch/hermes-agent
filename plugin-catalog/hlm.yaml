@@ -1,0 +1,27 @@
+name: hlm
+repo: https://github.com/Idriz-hax/harbor-ledger-memory
+sha: 726e85170a6be52c2180ba9b58be82d2e741759b
+subdir: integrations/hermes/hlm
+version: "1.0.0"
+title: Harbor Ledger Memory
+description: >-
+  Harbor Ledger Memory — self-hosted shared memory server. Query approved notes,
+  read full notes, propose writes/folders for review, and list pending proposals
+  over HTTP; recall context is prefetched under a configurable character budget.
+  Writes are proposals only — approval happens in the HLM web UI. Disclosure —
+  recall queries, note content, and proposals go to your own HLM server at the
+  configured base URL (default http://127.0.0.1:8765); no third-party endpoints,
+  no telemetry. Requires a reachable HLM service and a profile-scoped HLM_TOKEN
+  secret (read via agent.secret_scope, never from config).
+maintainer: Idriz-hax
+tier: community
+category: memory
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/Idriz-hax/harbor-ledger-memory/tree/main/integrations/hermes#readme
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - HLM_TOKEN

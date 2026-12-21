@@ -125,6 +125,7 @@ function hostedView(overrides: Partial<HostedConnectorsView> = {}): HostedConnec
   return {
     accounts: [],
     accountsLoaded: true,
+    accountsStatus: 'ready',
     listSlugs: new Set(),
     phase: 'ready',
     policy: {
@@ -347,6 +348,34 @@ describe('ConnectionsView directory', () => {
     expect(screen.queryByRole('dialog', { name: 'Slack' })).toBeNull()
   })
 
+  it('keeps the app drawer open on its accounts when a tools page Disconnect turns into removing one', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const gmail = hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true })
+    renderDirectory({
+      cards: [gmail],
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) })
+    })
+
+    fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Review all/ }))
+    expect(screen.getByRole('heading', { level: 1, name: 'Gmail Tools' })).toBeTruthy()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More options' }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Disconnect/ }))
+
+    const confirm = await screen.findByRole('alertdialog', { name: 'Disconnect Gmail?' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remove one account instead' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    const drawer = screen.getByRole('dialog', { name: 'Gmail' })
+    expect(screen.queryByRole('heading', { level: 1, name: 'Gmail Tools' })).toBeNull()
+    expect(drawer.querySelector('.conn-card-accounts')?.textContent).toContain('Personal')
+  })
+
   it('reopens the app sheet from the app crumb and closes the tools page', () => {
     renderDirectory()
 
@@ -458,13 +487,20 @@ describe('ConnectionSheet', () => {
 
     expect(screen.getByRole('heading', { level: 2, name: 'Gmail' })).toBeTruthy()
     expect(screen.getByText('Connected')).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 3, name: 'Available to agents' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 3, name: 'Available to this agent' })).toBeTruthy()
     expect(screen.getByRole('heading', { level: 3, name: 'Account' })).toBeTruthy()
     expect(screen.getByText('Work')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Review all 4' })).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Available to agents' }))
+    fireEvent.click(screen.getByRole('switch', { name: 'Available to this agent' }))
     expect(onToggleForMe).toHaveBeenCalledWith(false)
+  })
+
+  it('counts a single tool in the singular on the tool permissions card', async () => {
+    renderSheet()
+
+    expect(await screen.findByText('1 tool · Permanent deletion')).toBeTruthy()
+    expect(screen.getByText(/^2 tools · /)).toBeTruthy()
   })
 
   it('describes a local server switch as this agent only, with no sign-in claim', () => {
@@ -568,6 +604,7 @@ describe('ConnectionSheet', () => {
 
     await openAccountMenu()
     const confirm = screen.getByRole('alertdialog', { name: 'Remove “Work”?' })
+    expect(confirm.textContent).toContain('Disconnecting deletes nothing in Hermes')
     fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }))
 
     expect(onRemoveAccount).toHaveBeenCalledWith(WORK)
@@ -605,6 +642,300 @@ describe('ConnectionSheet', () => {
     expect(confirm).toBeTruthy()
     fireEvent.click(within(confirm).getByRole('button', { name: 'Disconnect' }))
     await waitFor(() => expect(onDisconnectApp).toHaveBeenCalledTimes(1))
+  })
+
+  it('names every account a disconnect signs out, says Hermes deletes nothing, and offers removing just one', () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const onDisconnectApp = vi.fn(ok)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true }),
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true,
+      onDisconnectApp
+    })
+
+    const confirm = screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })
+    expect(confirm.textContent).toContain('Accounts that stop working: “Work” and “Personal”.')
+    expect(confirm.textContent).toContain('Disconnecting deletes nothing in Hermes')
+    expect(confirm.textContent).not.toMatch(/erased|wiped|history (is|was) deleted/i)
+
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remove one account instead' }))
+    expect(screen.queryByRole('alertdialog', { name: 'Disconnect Gmail?' })).toBeNull()
+    expect(onDisconnectApp).not.toHaveBeenCalled()
+  })
+
+  it('drops a failed app-wide disconnect once the user chooses to remove one account instead', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const onDisconnectApp = vi.fn(fail)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true }),
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true,
+      onDisconnectApp
+    })
+
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).getByRole('button', { name: 'Disconnect' })
+    )
+    expect((await screen.findByRole('alert')).textContent).toContain('Couldn’t disconnect Gmail')
+    // The confirmation names exactly the accounts it showed; a retry may never widen that set.
+    expect(onDisconnectApp).toHaveBeenCalledWith(['ca_work', 'ca_personal'])
+
+    fireEvent.pointerDown(
+      within(screen.getByRole('dialog', { name: 'Gmail' })).getAllByRole('button', { name: 'More options' })[0],
+      {
+        button: 0,
+        ctrlKey: false,
+        pointerType: 'mouse'
+      }
+    )
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Disconnect/ }))
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).getByRole('button', {
+        name: 'Remove one account instead'
+      })
+    )
+
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(onDisconnectApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a disconnect answer that lands after the drawer went away', async () => {
+    let settle: (outcome: WriteOutcome) => void = () => undefined
+    const onClose = vi.fn()
+    const view = renderSheet({
+      initialDisconnect: true,
+      onClose,
+      onDisconnectApp: () => new Promise<WriteOutcome>(resolve => (settle = resolve))
+    })
+
+    fireEvent.click(
+      within(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).getByRole('button', { name: 'Disconnect' })
+    )
+    view.unmount()
+    await act(async () => settle({ ok: true }))
+
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('tells apart accounts that share an unnamed label', () => {
+    const first: AccountRow = { ...WORK, alias: null, connection_id: 'ca_a', label: 'Gmail' }
+    const second: AccountRow = { ...first, active: false, connection_id: 'ca_b' }
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [first, second], connected: true }),
+      hosted: hostedView({ accounts: [first, second], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true
+    })
+
+    const confirm = screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })
+    expect(confirm.textContent).toContain('Accounts that stop working: “Gmail (1)” and “Gmail (2)”.')
+  })
+
+  it('keeps the numbered name of the account picked for removal through its confirmation and result', async () => {
+    const first: AccountRow = { ...WORK, alias: null, connection_id: 'ca_a', label: 'Gmail' }
+    const second: AccountRow = { ...first, active: false, connection_id: 'ca_b' }
+    const onRemoveAccount = vi.fn(fail)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [first, second], connected: true }),
+      hosted: hostedView({ accounts: [first, second], listSlugs: new Set(['gmail']) }),
+      onRemoveAccount
+    })
+
+    const accountCard = screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+    fireEvent.pointerDown(within(accountCard).getAllByRole('button', { name: 'More options' })[1], {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+
+    const confirm = screen.getByRole('alertdialog', { name: 'Remove “Gmail (2)”?' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }))
+
+    expect(onRemoveAccount).toHaveBeenCalledWith(second)
+    expect((await screen.findByRole('alert')).textContent).toContain('Couldn’t remove “Gmail (2)”.')
+  })
+
+  it('asks to confirm again, never widening, when the accounts change under an open confirmation', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const late: AccountRow = { ...WORK, connection_id: 'ca_late' }
+    const onDisconnectApp = vi.fn(ok)
+    const props = (accounts: AccountRow[]) =>
+      baseSheetProps({
+        card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
+        hosted: hostedView({ accounts, listSlugs: new Set(['gmail']) }),
+        initialDisconnect: true,
+        onDisconnectApp
+      })
+    const view = render(
+      <I18nProvider>
+        <ConnectionSheet {...props([WORK, personal])} />
+      </I18nProvider>
+    )
+
+    // Work is replaced by a new account under the same name while the button is held down.
+    const button = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' })
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([late, personal])} />
+      </I18nProvider>
+    )
+    fireEvent.click(button)
+
+    expect(onDisconnectApp).not.toHaveBeenCalled()
+    expect(screen.getByRole('alertdialog', { name: 'Disconnect Gmail?' })).toBeTruthy()
+    // Same words, different account: the change is said out loud before the second confirmation.
+    expect(screen.getByRole('status').textContent).toContain('The accounts changed')
+
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(onDisconnectApp).toHaveBeenCalledWith(['ca_late', 'ca_personal']))
+  })
+
+  it('never closes as done before the accounts it would disconnect are known', async () => {
+    const onDisconnectApp = vi.fn(ok)
+    const onClose = vi.fn()
+    const refetch = vi.fn()
+    const props = (accounts: AccountRow[], accountsLoaded: boolean) =>
+      baseSheetProps({
+        card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
+        hosted: hostedView({
+          accounts,
+          accountsLoaded,
+          accountsStatus: accountsLoaded ? 'ready' : 'pending',
+          listSlugs: new Set(['gmail']),
+          refetch
+        }),
+        initialDisconnect: true,
+        onClose,
+        onDisconnectApp
+      })
+    const view = render(
+      <I18nProvider>
+        <ConnectionSheet {...props([], false)} />
+      </I18nProvider>
+    )
+
+    const confirm = () => within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' })
+    expect(screen.getByRole('alertdialog').textContent).toContain('Loading the accounts')
+    expect((confirm() as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(confirm())
+
+    // Loaded, but the connected app lists no account: say so and offer a fresh read, never a success.
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([], true)} />
+      </I18nProvider>
+    )
+    expect(screen.getByRole('alertdialog').textContent).toContain('Couldn’t load the Gmail accounts')
+    expect((confirm() as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Try again' }))
+    expect(refetch).toHaveBeenCalledTimes(1)
+
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([WORK], true)} />
+      </I18nProvider>
+    )
+    expect(screen.getByRole('alertdialog').textContent).toContain('Accounts that stop working: “Work”.')
+    fireEvent.click(confirm())
+
+    await waitFor(() => expect(onDisconnectApp).toHaveBeenCalledWith(['ca_work']))
+    expect(onDisconnectApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('names a failed removal by the label its account shows now, not one another account took', async () => {
+    const work: AccountRow = { ...WORK, alias: null, label: 'Work' }
+    const dup: AccountRow = { ...work, active: false, connection_id: 'ca_dup' }
+    const literal: AccountRow = { ...work, connection_id: 'ca_late', label: 'Work (1)' }
+    const props = (accounts: AccountRow[]) =>
+      baseSheetProps({
+        card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
+        hosted: hostedView({ accounts, listSlugs: new Set(['gmail']) }),
+        onRemoveAccount: vi.fn(fail)
+      })
+    const view = render(
+      <I18nProvider>
+        <ConnectionSheet {...props([work, dup])} />
+      </I18nProvider>
+    )
+    const accountCard = screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+    fireEvent.pointerDown(within(accountCard).getAllByRole('button', { name: 'More options' })[0], {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+    // A vendor account literally called "Work (1)" arrives: ca_work's number has to move.
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([literal, work, dup])} />
+      </I18nProvider>
+    )
+    const rows = () =>
+      [
+        ...(screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement).querySelectorAll(
+          '.conn-account-row'
+        )
+      ].map(row => row.querySelector('p')?.textContent)
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
+
+    const alert = await screen.findByRole('alert')
+    const workLabel = rows()[1]
+    expect(rows()[0]).toBe('Work (1)')
+    expect(workLabel).not.toBe('Work (1)')
+    expect(alert.textContent).toContain(`Couldn’t remove “${workLabel}”`)
+  })
+
+  it('drops a failed bulk retry once a single account is picked from its row', async () => {
+    const personal: AccountRow = { ...WORK, active: false, alias: 'Personal', connection_id: 'ca_personal' }
+    const onDisconnectApp = vi.fn(fail)
+    renderSheet({
+      card: hostedCard('Gmail', 'gmail', { accounts: [WORK, personal], connected: true }),
+      hosted: hostedView({ accounts: [WORK, personal], listSlugs: new Set(['gmail']) }),
+      initialDisconnect: true,
+      onDisconnectApp
+    })
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }))
+    await screen.findByRole('button', { name: 'Try again' })
+
+    const accountCard = screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+    fireEvent.pointerDown(within(accountCard).getAllByRole('button', { name: 'More options' })[0], {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(onDisconnectApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not send a removed account again when its lost receipt is retried', async () => {
+    const onRemoveAccount = vi.fn(fail)
+    const props = (accounts: AccountRow[]) =>
+      baseSheetProps({
+        card: hostedCard('Gmail', 'gmail', { accounts, connected: true }),
+        hosted: hostedView({ accounts, listSlugs: new Set(['gmail']) }),
+        onRemoveAccount
+      })
+    const view = render(
+      <I18nProvider>
+        <ConnectionSheet {...props([WORK])} />
+      </I18nProvider>
+    )
+    await openAccountMenu()
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
+    const late: AccountRow = { ...WORK, connection_id: 'ca_late' }
+    // The fresh read after the failure no longer lists Work.
+    view.rerender(
+      <I18nProvider>
+        <ConnectionSheet {...props([late])} />
+      </I18nProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull())
+    expect(onRemoveAccount).toHaveBeenCalledTimes(1)
   })
 
   it('asks the parent to clear its disconnect state when the confirmation is canceled', () => {

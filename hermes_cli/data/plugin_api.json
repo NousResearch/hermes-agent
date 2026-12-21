@@ -51,6 +51,7 @@
         "hermes_cli.plugin_provider_requests",
         "hermes_constants",
         "hermes_platform",
+        "hermes_secret_port",
         "hermes_state:AsyncSessionDB",
         "hermes_state:DEFAULT_DB_PATH",
         "hermes_state:DeletedWalGenerationError",
@@ -348,6 +349,12 @@
       "entries": [
         "hermes_cli.config_effective:load_root_config",
         "hermes_cli.config_effective:RootConfigUnavailable"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Hold new work while Hermes is paused",
+      "entries": [
+        "agent.estop:check_paused"
       ]
     }
   ]

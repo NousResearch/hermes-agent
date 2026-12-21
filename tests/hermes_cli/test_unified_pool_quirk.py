@@ -30,6 +30,13 @@ UMA_POOL = 46464 << 20
 UMA_RAM = 48 * GIB
 
 
+@pytest.fixture(autouse=True)
+def _cuda_engine(monkeypatch):
+    """The CUDA engine runs the model: unpinned, a runner without a GPU resolves to the CPU engine,
+    whose budget is system RAM."""
+    monkeypatch.setattr(hw, "_model_engine_backend", lambda: "cuda")
+
+
 def _no_cache(monkeypatch):
     monkeypatch.setattr(hw, "_pool_probe_cache", None)
     # One shared cached nvidia-smi query (see _cached_nvidia_gpu_query): a stale

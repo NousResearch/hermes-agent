@@ -1,4 +1,5 @@
 """Connector file transfers on the user's computer: the existing device.authorize + device.exec, one fixed helper."""
+import base64
 import hashlib
 import json
 import os
@@ -179,3 +180,11 @@ def test_a_5000_entry_scan_answer_fits_the_apps_output_cap_or_fails_clearly():
             for entry in entries]
     error = decode_transfer_answer(encode_transfer_answer(ScanResult(files=huge)))["error"]
     assert error["code"] == "TRANSFER_ANSWER_TOO_LARGE"
+
+def test_transfer_answer_requires_exactly_one_complete_gzip_member():
+    line = encode_transfer_answer({"ok": True})
+    ((key, value),) = json.loads(line).items()
+    packed = base64.b64decode(value)
+    for broken in (packed[:-8], packed[:-1], packed + b"junk", packed + packed):
+        answer = json.dumps({key: base64.b64encode(broken).decode("ascii")})
+        assert decode_transfer_answer(line + "\n" + answer) is None

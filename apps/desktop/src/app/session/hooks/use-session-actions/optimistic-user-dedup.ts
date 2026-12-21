@@ -1,5 +1,5 @@
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
-import { type ChatMessage, chatMessageText, sameAttachmentTurn } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, heldSubmissionIds, sameAttachmentTurn } from '@/lib/chat-messages'
 import { withoutPageTruncatedCoveredPrefix } from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
@@ -164,7 +164,7 @@ export function optimisticUserAlreadyRepresented(
 export function optimisticUserMatchesCommitted(message: ChatMessage, candidate: ChatMessage): boolean {
   return (
     !conflictingTranscriptIdentity(message, candidate) &&
-    ((candidate.submissionId !== undefined && message.id === `user-${candidate.submissionId}`) ||
+    (heldSubmissionIds(candidate).some(id => message.id === `user-${id}`) ||
       textWithoutReferenceLines(chatMessageText(candidate)) === textWithoutReferenceLines(chatMessageText(message)) ||
       sameAttachmentTurn(candidate, message))
   )

@@ -136,6 +136,8 @@ def _python_comment_and_docstring_spans(text: str) -> tuple[dict[int, int], set[
 
 
 def _iter_lines_with_hits(text: str, suffix: str = ""):
+    if "/tmp" not in text:
+        return
     prev_marked = False
     comments: dict[int, int] = {}
     doc_lines: set[int] = set()

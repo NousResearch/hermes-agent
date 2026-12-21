@@ -1,15 +1,15 @@
 name: hireko
 title: Hireko
-repo: https://github.com/HireKoAI/HirekoAiPluginPublicRepo
+repo: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin
 subdir: .hermes-plugin
-sha: e6677304212972d025a25cc74a0ac7fc4562bc0f
-version: "0.1.0"
-image: https://raw.githubusercontent.com/HireKoAI/HirekoAiPluginPublicRepo/hermes/.hermes-plugin/assets/hireko-image.png
-description: "Bring Hireko recruiting into Hermes. Create candidate screening interviews, share interview links, check interview creation status, and review candidate match scores through conversation. Connect your Hireko account to get started.\" Disclosure — sends tool arguments and the user's Hireko bearer token to Hireko's hosted MCP endpoint (an AWS Lambda URL) and recruiter-<tenant>.hireko.ai, POSTs the password (env only) to AWS Cognito, opens a local 127.0.0.1 callback server during browser login, and stores Hireko access/refresh tokens under ~/.HirekoOpenPlugin/credentials."
+sha: 8bcf3b1c90a78a164b61202e203855c5c6f9b934
+version: "0.3.1"
+image: https://raw.githubusercontent.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/8bcf3b1c90a78a164b61202e203855c5c6f9b934/.hermes-plugin/assets/hireko-image.png
+description: "Bring Hireko recruiting into Hermes. Create candidate screening interviews, share interview links, check interview creation status, and review candidate match scores through conversation. Disclosure — Runs a local Node.js MCP helper that sends tool arguments and your Hireko access token to Hireko’s API (AWS API Gateway) and your company’s recruiter subdomain on hireko.ai. It renews sign-in with AWS Cognito and opens a loopback listener for browser sign-in and an optional local settings page. Tokens are stored in the macOS Keychain or a private file under ~/.HirekoOpenPlugin/credentials shared across Hermes profiles."
 maintainer: HireKoAI
 tier: community
 category: tools
-docs_url: https://github.com/HireKoAI/HirekoAiPluginPublicRepo/tree/hermes/.hermes-plugin#readme
+docs_url: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/tree/8bcf3b1c90a78a164b61202e203855c5c6f9b934/.hermes-plugin#readme
 readme: true
 platforms: []
 capabilities:

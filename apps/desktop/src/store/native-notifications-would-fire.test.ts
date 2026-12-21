@@ -124,6 +124,26 @@ describe('turnDoneNotificationWouldFire', () => {
     expect(turnDoneNotificationWouldFire(sessionId)).toBe(false)
   })
 
+  it('retries host notification support after a transient IPC rejection instead of latching false', async () => {
+    const { readHostNotifySupport } = await import('./native-notifications')
+    const notifySupported = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('ipc transient failure'))
+      .mockResolvedValueOnce(true)
+    desktopWindow.hermesDesktop = { notify: vi.fn(async () => true), notifySupported } as unknown as Window['hermesDesktop']
+
+    await readHostNotifySupport()
+    expect(turnDoneHostCanAlert()).toBe(false)
+    // Calling turnDoneHostCanAlert after the failed entry was cleared retries notifySupported.
+    await readHostNotifySupport()
+    expect(notifySupported).toHaveBeenCalledTimes(2)
+    expect(turnDoneHostCanAlert()).toBe(true)
+
+    // Once resolved, subsequent reads reuse the cached value.
+    await readHostNotifySupport()
+    expect(notifySupported).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['granted', 'denied', 'default'] as const)('Webapp: live permission %s agrees with what the browser shows', permission => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     desktopWindow.hermesDesktop = { notify: async (payload: BrowserNotifyPayload) => showBrowserNotification(payload) } as unknown as Window['hermesDesktop']

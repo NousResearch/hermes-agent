@@ -23,6 +23,7 @@ export interface CloudSignInIpcFacts {
 
 /** Main's answer to a refusable invoke: always one of these, never a bare value. */
 export type HermesIpcResult<T> =
+  | { hermesIpc: 'transfer-target-changed' }
   | { facts: CloudSignInIpcFacts; hermesIpc: 'cloud-signin' }
   | { hermesIpc: 'not-found'; message: string }
   | { hermesIpc: 'ok'; value: T }
@@ -79,6 +80,10 @@ export function unwrapCloudSignInIpc<T>(result: HermesIpcResult<T>): T {
 
   if (result.hermesIpc === 'not-found') {
     throw new Error(result.message)
+  }
+
+  if (result.hermesIpc === 'transfer-target-changed') {
+    throw result
   }
 
   const rejection: CloudSignInIpcRejection = {

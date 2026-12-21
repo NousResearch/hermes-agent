@@ -86,7 +86,7 @@ describe('clarify request stream hydration', () => {
     })
   })
 
-  it('reveals a clarify prompt raised by the active session', () => {
+  it('mounts an active-session question without forcing a jump out of scrollback', () => {
     mountStream()
 
     clarifyRequest({
@@ -94,7 +94,8 @@ describe('clarify request stream hydration', () => {
       request_id: 'req-reveal'
     })
 
-    expect(scrollToBottom).toHaveBeenCalledOnce()
+    expect(clarifyParts()).toMatchObject([{ toolCallId: 'req-reveal' }])
+    expect(scrollToBottom).not.toHaveBeenCalled()
   })
 
   it('does not move the active thread for a background session clarify', () => {

@@ -598,6 +598,8 @@ export const zhHantRedesign: RedesignOverlay = {
       grouping: '機器與智慧體',
       aliasHint: '僅變更顯示名稱；機器和智慧體名稱維持不變。'
     },
+    hidePinnedDetails: '隱藏智慧體與機器',
+    showPinnedDetails: '顯示智慧體與機器',
     profileRail: '智慧體列',
     nav: {
       cron: '例行任務',
@@ -907,7 +909,8 @@ export const zhHantRedesign: RedesignOverlay = {
     cwdStagedMessage: '重新啟動桌面後端後，工作目錄變更才會套用至此作用中對話。',
     sessionExported: '對話已匯出',
     sessionExportFailed: '無法匯出對話',
-    sessionOpenFailed: '無法開啟此對話'
+    sessionOpenFailed: '無法開啟此對話',
+    sessionReconnectFailed: '無法重新連線至此對話'
   },
   tips: {
     items: {

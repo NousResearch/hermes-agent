@@ -15,6 +15,19 @@ _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|
 # the anchored passes quadratic on long indented lines (2s per 5k spaces).
 _LINE_NUMBER_GUTTER = r"(?:[0-9]+(?:[|:\-]|\t)[ \t]*)?"
 
+
+def may_have_assignment_key(text: str) -> bool:
+    """Necessary substrings for the equals-only passes in agent.redact._redact_assignments: every
+    cookie, ENV (``_SECRET_ENV_NAMES``, lowercase and glued names) and config (``_SECRET_CFG_NAMES``)
+    key holds one. A new keyword in those grammars belongs here too; test_redact_assignment_gate
+    derives their literal words and fails if one is missing. Unicode keeps the full regex path
+    because re.IGNORECASE folding is not ASCII lowercasing.
+    """
+    if not text.isascii():
+        return True
+    low = text.lower()
+    return any(word in low for word in ("cookie", "key", "token", "secret", "pass", "pw", "credential", "auth"))
+
 # AWS ``credential_process`` (``~/.aws/config`` / ``~/.aws/credentials``) holds the helper command that
 # fetches the credential, not the secret. Only the key of such a line below an INI ``[section]`` header is
 # exempt, so a ``.env`` / shell rc / config.yaml key of that name keeps the assignment gate. The command

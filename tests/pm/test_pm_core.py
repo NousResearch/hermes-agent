@@ -117,6 +117,44 @@ def _pin(lockfile_path: Path, name: str, version: str, digest: str) -> None:
 
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("kind", ["plain", "dependent", "bws", "cua", "cua-opt-in", "cua-fallback"])
+def test_binary_probe_environment(kind, pm_env, tmp_path, monkeypatch):
+    from pm.install import ensure
+    from pm.packages import CuaDriver
+    from pm.security_packages import Bws
+
+    package = {"plain": FakeTool, "dependent": TopTool, "bws": Bws}.get(kind, CuaDriver)()
+    package.probe_version = True
+    if kind == "dependent":
+        lockfile_path, _, docroot, _ = pm_env
+        _, digest = make_tar(docroot, "deptool-1.0.tar.gz", {"bin/faketool": "y"})
+        _pin(lockfile_path, "deptool", "1.0", digest)
+        ensure("deptool", explicit=True)
+    if kind == "cua-opt-in":
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"computer_use": {"cua_telemetry": True}})
+    if kind == "cua-fallback":
+        import sys
+
+        monkeypatch.setitem(sys.modules, "tools.computer_use.cua_backend", None)
+
+    monkeypatch.setenv("PM_PARENT_ONLY", "parent")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    binary = package.binary(tmp_path, current_target())
+    assert binary is not None
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text(
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$TMPDIR" "$DEPTOOL_SEEN" "$CUA_DRIVER_RS_TELEMETRY_ENABLED" '
+        '"$PM_PARENT_ONLY" > "$0.result"\n'
+    )
+    binary.chmod(0o755)
+    assert package.verify(tmp_path, current_target()) == ""
+    assert Path(f"{binary}.result").read_text().splitlines() == [
+        str(tmp_path), "1" if kind == "dependent" else "", "0" if kind in ("cua", "cua-fallback") else "", "",
+    ]
+
+
 def test_bad_hash_rejected(pm_env):
     from pm.install import ensure
 

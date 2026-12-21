@@ -62,6 +62,41 @@ def test_ensure_replaces_an_incompatible_owner_of_this_home(home, monkeypatch):
     assert stopped == [home]
 
 
+@pytest.mark.parametrize("sessions_only", [True, False])
+def test_rollback_never_replaces_an_owner_that_won_the_race_to_restart(home, monkeypatch, sessions_only):
+    import dataclasses
+
+    from hermes_cli.windows_package_update_gateways import _restart_exited
+
+    stopped = []
+    owner = GatewayDiscovery("incompatible", reason_code="runtime_protocol")
+    if sessions_only:
+        endpoint = _ready(home).endpoint
+        assert endpoint is not None
+        owner = GatewayDiscovery("ready", dataclasses.replace(endpoint, sessions_only=True))
+        monkeypatch.setattr(runtime, "_owner_has_live_work", lambda h: False)
+    _script(monkeypatch, [owner, _ready(home)])
+    monkeypatch.setattr(replace, "replace_incompatible_owner",
+                        lambda h, *, deadline: stopped.append(h) or None)
+    assert _restart_exited(os.getpid(), 1.0, home) is sessions_only
+    assert not stopped
+
+
+def test_desktop_rollback_ensure_refuses_an_incompatible_replacement_without_stopping_it(home, monkeypatch):
+    import argparse
+    from hermes_cli.subcommands.gateway import build_gateway_parser
+
+    parser = argparse.ArgumentParser()
+    build_gateway_parser(parser.add_subparsers(), cmd_gateway=print, cmd_proxy=print, cmd_gateway_enroll=print)
+    args = parser.parse_args(["gateway", "ensure", "--json", "--no-replace"])
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _script(monkeypatch, [GatewayDiscovery("incompatible", reason_code="runtime_protocol"), _ready(home)])
+    monkeypatch.setattr(replace, "replace_incompatible_owner", lambda *a, **kw: pytest.fail("stopped new owner"))
+    with pytest.raises(SystemExit) as exit_info:
+        args.func(args)
+    assert exit_info.value.code == 3
+
+
 def test_a_current_protocol_owner_without_session_authority_is_not_replaced(home, monkeypatch):
     """Only the upgrade leftover (no/old ``runtime_protocol``) is replaced; a current owner that
     lacks a capability is a configuration verdict, reported as before."""

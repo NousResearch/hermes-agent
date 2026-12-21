@@ -13,23 +13,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from persistence.conversation.messages import HeldCoverage, HeldMessage, NewMessage, Watermark, stamp_live
 from persistence.core.identity import MessageId, SessionId
+from session_rules.turns import MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, RETIRED_ROW, UNNAMED_DURABLE_ROWS
+
 
 ABSORBED_ROW_IDS = "_absorbed_row_ids"
-# How many durable rows an alternation repair folded into one user dict. A reload without row ids
-# has no other way to tell that dict from a prompt that was never persisted.
-MERGED_DURABLE_ROWS = "_merged_durable_rows"
-# How many more durable rows a dict stands for on a reload without row ids, besides a merged user
-# run: rows the repair dropped behind it (a tool call with no result, a result with no call) or
-# folded into an assistant turn. The caller was handed them, and nothing else names them.
-UNNAMED_DURABLE_ROWS = "_unnamed_durable_rows"
-# What names those rows at commit: role, content and tool-call ids of each, one per counted row.
-# The commit matches each to one active row, so the rest of the held history keeps exact coverage.
-RETIRED_DURABLE_ROWS = "_retired_durable_rows"
-# Tags an entry of RETIRED_DURABLE_ROWS once coverage_for_commit hands it to the commit as unresolved.
-RETIRED_ROW = "_retired_row"
-# Marks the entry for the dict's own row: an assistant fold rewrote its text, so content no longer names it.
-# It stands in the dict's own tail slot and is not one of the counted rows behind it.
-OWN_ROW = "_own_row"
 
 
 def _positive_id(value: Any) -> Optional[int]:
@@ -86,6 +73,19 @@ def commit_compaction(
     storage interface handle *persistence*, which stamps each dict with the row state the commit gave it as
     the store's own writer does, else the method of *session_db*, a client of the file's owner. Held dicts
     become held records; a ``None`` ``covered_ids`` keeps the watermark path."""
+    # A replay notice has no original to rewind or copy. The surviving partial
+    # batch regenerates its notice on the next read. Keep the caller's view intact.
+    def projected(m):
+        return isinstance(m, dict) and m.get("_projected_orphan")
+
+    if any(map(projected, compacted_messages)):
+        start = max(0, len(compacted_messages) - kwargs.get("tail_count", 0))
+        kwargs["tail_count"] = kwargs.get("tail_count", 0) - sum(
+            bool(projected(m)) for m in compacted_messages[start:])
+        compacted_messages = [m for m in compacted_messages if not projected(m)]
+    for key in ("held_for_cas", "carried_messages"):
+        if kwargs.get(key):
+            kwargs[key] = [m for m in kwargs[key] if not projected(m)]
     if persistence is None:
         session_db.archive_and_compact(session_id, compacted_messages, **kwargs)
         return
@@ -120,7 +120,8 @@ def held_archive_coverage(
     unresolved: list[dict[str, Any]] = []
     for batch in (messages or (), verbatim_tail or ()):
         for message in batch:
-            if not isinstance(message, dict):
+            # Replay-only notices skip the append scan but have no durable row to claim.
+            if not isinstance(message, dict) or message.get("_projected_orphan"):
                 continue
             row_id = _positive_id(message.get("_row_id"))
             if row_id is None:

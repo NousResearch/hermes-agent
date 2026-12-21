@@ -25,14 +25,15 @@ def _schema_dimensions(metric: str) -> list[dict]:
 
 @pytest.mark.parametrize("metric", [contract.EXTENSION_INSTALL_METRIC, contract.UPDATE_RUN_METRIC])
 def test_schema_current_shape_is_exactly_the_contract_and_the_pre_split_shape_still_drains(metric):
-    current, legacy = _schema_dimensions(metric)
+    current, *legacies = _schema_dimensions(metric)  # the install row also has its pre-``origin`` shape
     values = contract._COUNTER_DIMENSION_VALUES[metric]
     assert set(current["required"]) == set(values) == contract._METRIC_FIELDS[metric] - set(
         contract._IDENTIFIER_FIELDS.get(metric, ()))
     for field, spec in current["properties"].items():
         if "enum" in spec:
             assert set(spec["enum"]) == set(values[field]), field
-    assert set(legacy["required"]) in {frozenset(s) for s in contract._LEGACY_METRIC_FIELDS[metric]}
+    for legacy in legacies:
+        assert set(legacy["required"]) in {frozenset(s) for s in contract._LEGACY_METRIC_FIELDS[metric]}
 
 
 def test_registry_ids_are_exactly_the_hub_router_adapters():

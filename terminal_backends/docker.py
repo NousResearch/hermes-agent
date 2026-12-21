@@ -572,7 +572,7 @@ _RO_MOUNT_SOURCES = (
     ("get_cache_directory_mounts", False, "cache dir"))
 
 
-def _readonly_skill_mount_args() -> list[str]:
+def _readonly_skill_mount_args(*, include_caches: bool, cache_mounts: dict[str, str] | None = None) -> list[str]:
     """``-v host:container:ro`` args for credential files, skill dirs and cache dirs. Read-only so the
     container can authenticate/read but never modify host state. Missing or wrong-kind sources are
     skipped with a warning (Docker-in-Docker auto-creates a missing file source as a directory,
@@ -581,6 +581,9 @@ def _readonly_skill_mount_args() -> list[str]:
     try:
         import terminal_backends.credential_files as cf
         for getter, expects_file, noun in _RO_MOUNT_SOURCES:
+            # Upload directories belong to the whole profile, not an individual session.
+            if not include_caches and getter == "get_cache_directory_mounts":
+                continue
             for entry in getattr(cf, getter)():
                 src = Path(entry["host_path"])
                 if expects_file:
@@ -592,6 +595,8 @@ def _readonly_skill_mount_args() -> list[str]:
                     logger.warning("Docker: skipping %s mount — %s: %s", noun.split()[0], problem, src)
                     continue
                 args.extend(["-v", f"{entry['host_path']}:{entry['container_path']}:ro"])
+                if getter == "get_cache_directory_mounts" and cache_mounts is not None:
+                    cache_mounts[entry["host_path"]] = entry["container_path"]
                 logger.info("Docker: mounting %s %s -> %s", noun, entry["host_path"], entry["container_path"])
     except Exception as e:
         logger.debug("Docker: could not load credential file mounts: %s", e)
@@ -622,14 +627,21 @@ _HOST_CWD_FALLBACK_MOUNTS = ("/host-cwd", "/host-cwd-2", "/host-cwd-3")
 _REUSE_CANDIDATE_LIMIT = 5
 
 
-def _split_volume_spec(spec: str) -> tuple[str, str] | None:
-    """``host:container[:mode]`` → ``(host, container)``. Drive-letter hosts keep their colon."""
+def _volume_spec_parts(spec: str) -> tuple[str, str, str] | None:
+    """``host:container[:mode]`` → ``(host, container, mode)`` (mode ``""`` when absent).
+    Drive-letter hosts keep their colon."""
     if not isinstance(spec, str):
         return None
     match = _VOLUME_SPEC_RE.match(spec.strip())
     if not match:
         return None
-    return match.group("host"), match.group("container")
+    return match.group("host"), match.group("container"), match.group("mode") or ""
+
+
+def _split_volume_spec(spec: str) -> tuple[str, str] | None:
+    """``host:container[:mode]`` → ``(host, container)``. Drive-letter hosts keep their colon."""
+    parts = _volume_spec_parts(spec)
+    return parts[:2] if parts else None
 
 
 def _container_mount_taken(volume_args: list[str], mount: str) -> bool:
@@ -741,7 +753,8 @@ class DockerEnvironment(BaseEnvironment):
                 mount, cwd)
             cwd = mount
             self.cwd = mount
-        volume_args.extend(_readonly_skill_mount_args())
+        self.cache_mounts: dict[str, str] = {}
+        volume_args.extend(_readonly_skill_mount_args(include_caches=persistent_filesystem, cache_mounts=self.cache_mounts))
         egress_label, egress_volume_args, egress_host_args, env_args, validated_extra = (
             self._egress_and_env_args(extra_args))
         volume_args.extend(egress_volume_args)

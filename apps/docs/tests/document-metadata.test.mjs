@@ -97,7 +97,7 @@ test('the site root declares the large Twitter card and share card the pages inh
   assert.equal(root.openGraph.siteName, 'Hermes Agent');
   assert.deepEqual(root.openGraph.images, [{ url: publicHref('/img/og/docs.png'), width: 1200, height: 630 }]);
   // Next prints og:video as given (no metadataBase), and crawlers need an absolute URL.
-  assert.equal(root.openGraph.videos[0].url, 'https://hermesagent.com/docs/img/og/docs.mp4');
+  assert.equal(root.openGraph.videos[0].url, 'https://hermesagent.com/docs/img/og/docs.mp4?v=2');
   assert.equal(root.other['docsearch:language'], 'en');
 });
 

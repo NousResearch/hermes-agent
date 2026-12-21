@@ -5,6 +5,7 @@
 // resolved against the active locale at call time, never at import time.
 
 import type { ErrorSurface } from '@hermes/shared/gateway-events'
+import { type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared/gateway-failure'
 
 import { messages, t } from '../i18n/runtime.js'
 import type { Translations } from '../i18n/types.js'
@@ -24,6 +25,13 @@ interface RpcErrorShape {
 
 const rpcShape = (err: unknown): RpcErrorShape =>
   err instanceof Error ? { code: (err as { code?: number }).code, message: err.message } : {}
+
+/** A gateway refusal's structured data: its `reason` and its trimmed human `detail` (`''` when absent). */
+const rpcData = (err: unknown): { detail: string; reason?: unknown } => {
+  const data = (err as { data?: { detail?: unknown; reason?: unknown } } | null)?.data
+
+  return { detail: typeof data?.detail === 'string' ? data.detail.trim() : '', reason: data?.reason }
+}
 
 const detailLine = (raw: string | undefined): string | null => {
   const text = (raw ?? '').replace(/\s+/g, ' ').trim()
@@ -126,8 +134,15 @@ export const isVersionSkewError = (err: unknown): boolean => {
 export const versionSkewMessage = (): string => t('userMessages.rpc.versionSkew')
 
 const SESSION_NOT_FOUND_RE = /session not found/i
-const NOT_CONNECTED_RE = /^gateway not (?:connected|running)\b/
-const TIMED_OUT_RE = /^request timed out after (\d+)s/
+
+const GATEWAY_FAILURE_COPY = {
+  connection_changed: 'connectionChanged',
+  disconnected: 'disconnected',
+  no_reply: 'noReply',
+  not_connected: 'notConnected',
+  restarting: 'restarting',
+  unreachable: 'unreachable'
+} as const satisfies Record<GatewayFailureKind, string>
 
 type RpcErrorRow = [
   matcher: (code: number | undefined, text: string) => RegExpExecArray | boolean | null,
@@ -145,10 +160,8 @@ const RPC_ERROR_ROWS: RpcErrorRow[] = [
   // A stored chat the gateway opens read-only (gateway/session_history_mount.py) names its refusal by reason.
   [(_code, text) => text === 'session_read_only', () => t('userMessages.rpc.sessionReadOnly')],
   [(_code, text) => text === 'session_has_children', () => t('userMessages.rpc.sessionHasChildren')],
-  [(_code, text) => NOT_CONNECTED_RE.test(text), () => t('userMessages.rpc.notConnected')],
   [(_code, text) => UNAVAILABLE_METHOD_RE.exec(text), m => t('userMessages.rpc.methodUnavailable', m?.[1] ?? '?')],
-  [(_code, text) => text.trim() === 'launch_credentials_unavailable', () => t('userMessages.rpc.launchCredentialsChanged')],
-  [(_code, text) => TIMED_OUT_RE.exec(text), m => t('userMessages.rpc.timedOut', m?.[1] ?? '?')]
+  [(_code, text) => text.trim() === 'launch_credentials_unavailable', () => t('userMessages.rpc.launchCredentialsChanged')]
 ]
 
 let rpcErrorLogSink: ((line: string) => void) | null = null
@@ -173,6 +186,14 @@ export const describeRpcError = (err: unknown): string => {
     return versionSkewMessage()
   }
 
+  const transport = gatewayFailureKind(err)
+
+  if (transport) {
+    logReplacedWireText(code, text)
+
+    return t(`userMessages.rpc.${GATEWAY_FAILURE_COPY[transport]}`)
+  }
+
   for (const [matcher, render] of RPC_ERROR_ROWS) {
     const m = matcher(code, text)
 
@@ -183,23 +204,23 @@ export const describeRpcError = (err: unknown): string => {
     }
   }
 
-  return text
+  // A canonical refusal's message is its bare reason; the human words ride in `data.detail`.
+  const { detail, reason } = rpcData(err)
+
+  return detail && text === reason ? `${text}\n${detail}` : text
 }
 
 /** The shared owner's slash.exec refuses every command outside its reviewed reads with
  *  `unsupported_command` (gateway/session_commands.py): name the command, as the classic CLI does. */
-export const isUnsupportedCommand = (err: unknown): boolean =>
-  (err as { data?: { reason?: string } } | null)?.data?.reason === 'unsupported_command'
+export const isUnsupportedCommand = (err: unknown): boolean => rpcData(err).reason === 'unsupported_command'
 
 /** The shared owner refuses `!cmd` / `{!cmd}` for a session whose terminal backend is not local
  *  (gateway/session_shell.py): the command would run on the gateway host, outside the session's
  *  sandbox. Name the backend and point at the agent; other errors read as describeRpcError. */
 export const describeShellExecError = (err: unknown): string => {
-  const data = (err as { data?: { detail?: unknown; reason?: unknown } } | null)?.data
+  const { detail: backend, reason } = rpcData(err)
 
-  if (data?.reason === 'unsupported_terminal_backend') {
-    const backend = typeof data.detail === 'string' ? data.detail.trim() : ''
-
+  if (reason === 'unsupported_terminal_backend') {
     // An older gateway names no backend: say so without a backend-shaped sentence.
     return backend ? t('userMessages.rpc.shellBackendRefused', backend) : t('userMessages.rpc.shellBackendRefusedUnnamed')
   }
@@ -215,10 +236,10 @@ export const describeSlashExecError = (command: string, err: unknown): string =>
   if (isUnsupportedCommand(err)) {
     // The owner names what to use instead for its client-local refusals (gateway/session_commands.py
     // REFUSAL_HINTS) in `data.detail`; print it under the refusal.
-    const detail = (err as { data?: { detail?: unknown } } | null)?.data?.detail
+    const { detail } = rpcData(err)
     const refusal = t('canonical.controls.notAvailable', command)
 
-    return typeof detail === 'string' && detail.trim() ? `${refusal}\n${detail.trim()}` : refusal
+    return detail ? `${refusal}\n${detail}` : refusal
   }
 
   if (/slash worker timed out/.test(text)) {

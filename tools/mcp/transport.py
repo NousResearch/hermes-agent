@@ -32,6 +32,7 @@ from tools.mcp.errors import (
     NonMcpEndpointError,
     _apply_identity_header,
     _build_http_ssl_verify,
+    _clear_prior_rpc_status,
     _make_http_rejection_recorder,
     _make_mcp_body_cap_transport,
     _make_redirect_header_stripper,
@@ -151,7 +152,10 @@ def _build_mcp_http_client(
         **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
     }
     if rejection_sink is not None:
-        kwargs["event_hooks"] = {"response": [_make_http_rejection_recorder(rejection_sink)]}
+        kwargs["event_hooks"] = {
+            "request": [_clear_prior_rpc_status],
+            "response": [_make_http_rejection_recorder(rejection_sink)],
+        }
     return build_client(**kwargs)
 
 

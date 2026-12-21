@@ -390,7 +390,9 @@ method("session.cwd.set", params=SessionCwdSetParams, result=SessionCwdSetResult
 
 
 class SessionCloseParams(SessionParams):
-    pass
+    # Explicit /new: the replacement's LIVE id, never an unverified stored-id string.
+    # Create it first, then close the predecessor with this reference.
+    reset_to_session_id: str | None = None
 
 
 class SessionCloseResult(Result):
@@ -664,6 +666,8 @@ class CorrectionStatus(WireEnum):
 class SessionCorrectionParams(SessionParams):
     text: str
     voice_aside: VoiceAside | None = None
+    # ``session.steer`` only: staged media ``[{path, mime}]``, the ``prompt.submit`` attachment shape.
+    attachments: list[dict[str, str]] | None = None
 
 
 class SessionCorrectionResult(Result):

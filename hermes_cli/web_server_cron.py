@@ -10,6 +10,7 @@ import re
 from fastapi import HTTPException
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from cron.job_definition import PausedDraftConflict, create_paused_draft
 from hermes_cli.config import cfg_get
 from hermes_cli.web_models import CronJobCreate
 
@@ -230,7 +231,9 @@ def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args,
     """Run a cron.jobs helper against the selected profile's cron directory."""
     profile_name, home = _cron_profile_home(target_profile)
     with _cron_store_scope(home) as cron_jobs:
-        if func_name == "create_job":
+        if func_name == "create_paused_draft":
+            result = create_paused_draft(*args, **kwargs)
+        elif func_name == "create_job":
             from cron.scheduler import create_job_with_scheduler_registration
             result = create_job_with_scheduler_registration(*args, **kwargs)
         else:
@@ -293,7 +296,7 @@ def _raise_if_cron_registration_error(e: Exception) -> None:
         raise HTTPException(status_code=424, detail=e.to_dict()) from e
 
 
-def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
+def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, draft_id: Optional[str] = None):
     try:
         profile_name, profile_home = _cron_profile_home(profile)
         script = _normalize_dashboard_cron_script(body.script, profile_home)
@@ -322,7 +325,8 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
         })
         return _mutate_cron_for_profile(
             profile_name,
-            "create_job",
+            "create_paused_draft" if draft_id else "create_job",
+            **({"draft_id": draft_id} if draft_id else {}),
             prompt=body.prompt or "",
             schedule=body.schedule,
             name=body.name,
@@ -345,6 +349,8 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
                if key in body.model_fields_set})
     except HTTPException:
         raise
+    except PausedDraftConflict as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except Exception as e:
         _raise_if_cron_registration_error(e)
         _log.exception("POST /api/cron/jobs failed")

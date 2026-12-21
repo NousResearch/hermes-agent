@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain, webContents } from 'electron'
 
+import { notePreviewNavClaim } from './browser-nav-gestures'
 import { notePreviewGuestHidden } from './preview-guest-offscreen'
 import {
   beginPreviewGuestActivity,
@@ -11,6 +12,14 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
   // Kept-alive, off-screen pages must not receive focused-guest gestures.
   ipcMain.on('hermes:preview-guest-hidden', (event, payload) => {
     notePreviewGuestHidden(event.sender, webContents.fromId(Number(payload?.webContentsId)), Boolean(payload?.hidden))
+  })
+
+  // A macOS swipe focused on the app's own chrome: the renderer reports whether a focused preview
+  // pane took it. An unclaimed swipe walks the swiped window's history in main.
+  ipcMain.on('hermes:preview-nav-result', (event, requestId, claimed) => {
+    if (Number.isSafeInteger(requestId)) {
+      notePreviewNavClaim(event.sender, requestId as number, claimed === true)
+    }
   })
 
   ipcMain.handle('hermes:preview-guest-activity:begin', (event, webContentsId: unknown) => {

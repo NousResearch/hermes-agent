@@ -19,7 +19,9 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.system_prompt import is_bot_chat
 from bots.dm_delivery import MESSAGE_MAX_CHARS, Sender, _default_home, _err
+from bots.roster_probe import BOT_CHAT_TITLE
 
 logger = logging.getLogger(__name__)
 
@@ -105,8 +107,7 @@ def message_agent_authorized(agent: Any) -> bool:
 
 def ensure_message_agent_tool(agent: Any) -> bool:
     """Inject the ``message_agent`` schema into a Bot Chat agent's tool list (once per turn).
-    Idempotent and deterministic for the session's life (the gate is stable from the
-    first turn), so the tool list is byte-identical across turns — prompt-cache safe. Never raises."""
+    Idempotent while membership is unchanged. Drop the schema when the chat loses its title."""
     try:
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
@@ -115,9 +116,14 @@ def ensure_message_agent_tool(agent: Any) -> bool:
             isinstance(t, dict) and t.get("function", {}).get("name") == MESSAGE_AGENT_TOOL_NAME
             for t in tools
         )
+        if not message_agent_authorized(agent):
+            if present:
+                agent.tools = [t for t in tools if not (isinstance(t, dict) and
+                               t.get("function", {}).get("name") == MESSAGE_AGENT_TOOL_NAME)]
+                if isinstance(getattr(agent, "valid_tool_names", None), set):
+                    agent.valid_tool_names.discard(MESSAGE_AGENT_TOOL_NAME)
+            return False
         if not present:
-            if not message_agent_authorized(agent):
-                return False
             if agent.tools is None:
                 agent.tools = []
             agent.tools.append(message_agent_tool_schema())
@@ -216,16 +222,6 @@ def _agent_home(agent: Any) -> str:
 
 
 def _session_title(agent: Any) -> str:
-    title = str(getattr(agent, "_session_title_hint", "") or "").strip()
-    if title:
-        return title
     with contextlib.suppress(Exception):
-        from agent.runtime_session_store import RuntimeSessionStore
-
-        persistence, sid = getattr(agent, "persistence", None), getattr(agent, "session_id", None)
-        worker_store = getattr(agent, "_session_db", None)
-        if persistence is not None and sid:
-            return str(persistence.sessions.get_title(sid) or "").strip()
-        if isinstance(worker_store, RuntimeSessionStore) and sid:  # a managed worker reads its owner's row
-            return str(worker_store.get_session_title(sid) or "").strip()
+        return BOT_CHAT_TITLE if is_bot_chat(agent) else ""
     return ""

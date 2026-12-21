@@ -37,12 +37,17 @@ function requestContext(fragments: LiveTranscriptFragment[], utterance: number):
 export interface UtteranceHoldHost {
   /** The delegation Hermes is answering now; an aside goes to it. */
   activeDelegationId(): null | string
+  asideExpired(): void
   /** A hand-off GPT-Live promised and never opened now runs as `id` (see `heardVoice`). */
   delegationRecovered(id: string): void
   /** The session closed: nothing more is handed to the hook. */
   finalized(): boolean
   contextWindow(): LiveTranscriptFragment[]
-  onDelegation(delegationId: string, context: LiveTranscriptFragment[], options: VoiceLiveDelegationOptions): void
+  onDelegation(
+    delegationId: string,
+    context: LiveTranscriptFragment[],
+    options: VoiceLiveDelegationOptions
+  ): Promise<void> | void
 }
 
 /** GPT-Live utterance tracking and the delegation hold: which utterance each user fragment belongs
@@ -55,6 +60,7 @@ export class LiveUtteranceHold {
   private utterance = ''
   private utteranceId = 0
   private utteranceTimer: null | number = null
+  private readonly asideTimers = new Set<number>()
   private lastUserAt = 0
   /** The newest utterance that settled with no delegation and no task to be an aside to, and what
    *  the voice has said since the user last spoke: a promise there, with no delegation after it,
@@ -79,6 +85,21 @@ export class LiveUtteranceHold {
 
   constructor(host: UtteranceHoldHost) {
     this.host = host
+  }
+
+  /** A pause in voice output is not permission to resume a reading until the hook has had
+   *  the chance to discard it. A new utterance can start while an earlier decision is pending. */
+  get pending(): boolean {
+    return this.utteranceTimer !== null || this.asideTimers.size > 0
+  }
+
+  /** A status question can settle before a correction. Only replacing the reading retires
+   *  all its decisions, so their deadlines cannot discard the next reading. */
+  releaseAsides(): void {
+    for (const timer of this.asideTimers) {
+      window.clearTimeout(timer)
+    }
+    this.asideTimers.clear()
   }
 
   /** The number of the utterance a user fragment belongs to: the open one, else a new one. */
@@ -115,7 +136,7 @@ export class LiveUtteranceHold {
       window.clearTimeout(this.utteranceTimer)
     }
 
-    this.utteranceTimer = window.setTimeout(() => {
+    this.utteranceTimer = window.setTimeout(async () => {
       if (this.heldDelegation) {
         return
       }
@@ -125,7 +146,20 @@ export class LiveUtteranceHold {
       const active = this.host.activeDelegationId()
 
       if (request && active && !this.host.finalized()) {
-        this.host.onDelegation(active, this.host.contextWindow(), { action: 'aside', request, utterance })
+        // Discard the uncertain reading, but later chunks still wait for any newer decision.
+        const timer = window.setTimeout(() => {
+          this.asideTimers.delete(timer)
+          this.host.asideExpired()
+        }, DELEGATION_HOLD_MAX_MS)
+        this.asideTimers.add(timer)
+
+        try {
+          await this.host.onDelegation(active, this.host.contextWindow(), { action: 'aside', request, utterance })
+        } finally {
+          if (this.asideTimers.delete(timer)) {
+            window.clearTimeout(timer)
+          }
+        }
       } else if (request) {
         this.unclaimed = utterance
         this.armRecovery()
@@ -163,7 +197,7 @@ export class LiveUtteranceHold {
 
       if (!this.host.finalized()) {
         this.host.delegationRecovered(id)
-        this.host.onDelegation(id, requestContext(this.host.contextWindow(), utterance), { utterance })
+        void this.host.onDelegation(id, requestContext(this.host.contextWindow(), utterance), { utterance })
       }
     }, PROMISE_RECOVERY_MS)
   }
@@ -208,6 +242,7 @@ export class LiveUtteranceHold {
   /** Hand a delegation to the hook now, or hold it while the user may still be finishing their
    *  request (a second one GPT-Live opens for the rest of it replaces the first). */
   delegationCreated(id: string): void {
+    this.releaseAsides()
     const now = Date.now()
     this.unclaimed = null
     this.clearRecovery()
@@ -228,6 +263,7 @@ export class LiveUtteranceHold {
 
   /** The session closed: drop the open utterance's settle and any held delegation. */
   dispose(): void {
+    this.releaseAsides()
     this.clearRecovery()
 
     if (this.utteranceTimer !== null) {
@@ -274,7 +310,7 @@ export class LiveUtteranceHold {
 
     const utterance = this.utteranceId
     this.closeUtterance()
-    this.host.onDelegation(id, context, { utterance })
+    void this.host.onDelegation(id, context, { utterance })
   }
 
   /** End the open utterance: a delegation GPT-Live opened for it owns it (a correction said right

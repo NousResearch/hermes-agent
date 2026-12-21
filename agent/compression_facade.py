@@ -10,6 +10,7 @@ import copy
 import functools
 import logging
 import threading
+import time
 
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity
 
@@ -125,7 +126,7 @@ def _sync_persisted_markers(target_messages, source_messages) -> None:
 
 def _run_under_progress_timeout(
     agent, run, messages, system_message, *, active_fence, registration, fence_registration_lock,
-    idle_timeout, total_ceiling, approx_tokens=None, persist_activity: bool = True,
+    idle_timeout, total_ceiling, approx_tokens=None, persist_activity: bool = True, hard_deadline=None,
 ):
     """Run ``run(fence, target_messages=snapshot)`` on the pool under the progress-aware timeout.
     The pooled worker must NEVER share the caller's live transcript — a late engine after a host timeout could
@@ -144,7 +145,9 @@ def _run_under_progress_timeout(
         # caller-visible state only via the returned value of an ADMITTED commit (the host discards results
         # on timeout/cancel); durable SessionDB mutation is already gated behind the commit fence inside
         # compress_context.
-        snapshot = copy.deepcopy(messages)
+        from agent.turn_identity_projection import WorkerSnapshot
+
+        snapshot = WorkerSnapshot(copy.deepcopy(messages))
         result_msgs, result_prompt = run(
             fence, target_messages=snapshot, same_turn_fallback_recovery=same_turn_fallback_recovery
         )
@@ -187,6 +190,7 @@ def _run_under_progress_timeout(
         on_commit_overrun=lambda waited, ceiling: _warn_commit_overrun(agent, waited, ceiling), fence=active_fence,
         telemetry_agent=agent, new_fence=_publish_new_fence, fallback_worker=_same_turn_fallback_worker,
         request_exceeds_window=request_exceeds_model_window(agent, approx_tokens) is True,
+        hard_deadline_monotonic=hard_deadline,
     )
 
 
@@ -207,7 +211,7 @@ def _mirror_result_onto_live_lists(agent, result, messages, *, direct_path: bool
         # and close() only sees the compressed history.
         from agent.model_metadata_token_memo import forget_message_token_memo
         with contextlib.suppress(Exception):
-            forget_message_token_memo(messages, keep=result_messages)
+            forget_message_token_memo(messages, keep=result_messages, owner=agent, retire=False)
 
 
 def _rebind_caller_session_context(agent) -> None:
@@ -252,7 +256,11 @@ class CompressionFacadeMixin:
             CompressionCommitFence, compress_context, reset_context_compression_timeout_outcome,
             resolve_context_compression_timeouts,
         )
+        from agent.conversation_compression_deadline import resolve_context_compression_hard_ceiling
         reset_context_compression_timeout_outcome(self)
+        # The opt-in hard cap counts from the request, so lease waits and preparation spend it too.
+        hard_ceiling = resolve_context_compression_hard_ceiling() if commit_fence is None else 0.0
+        hard_deadline = time.monotonic() + hard_ceiling if hard_ceiling > 0 else None
         from agent.portal_tags import (
             get_affinity_scope, get_conversation_context, reset_affinity_scope, reset_conversation_context,
             set_affinity_scope, set_conversation_context,
@@ -306,7 +314,12 @@ class CompressionFacadeMixin:
             direct_path = commit_fence is not None
             if not direct_path:
                 idle_timeout, total_ceiling = resolve_context_compression_timeouts()
-                direct_path = idle_timeout <= 0
+                if idle_timeout <= 0 and hard_deadline is not None:
+                    # Keep the explicit hard ceiling active even when the idle watchdog is disabled,
+                    # without introducing a shorter idle timeout than the hard ceiling itself.
+                    idle_timeout = hard_ceiling
+                    total_ceiling = hard_ceiling
+                direct_path = idle_timeout <= 0 and hard_deadline is None
             if direct_path:
                 result = _run(active_fence)
             else:
@@ -316,6 +329,7 @@ class CompressionFacadeMixin:
                     fence_registration_lock=fence_registration_lock,
                     idle_timeout=idle_timeout, total_ceiling=total_ceiling, approx_tokens=approx_tokens,
                     persist_activity=compaction_persists_session_activity(self, trigger),
+                    hard_deadline=hard_deadline,
                 )
             _mirror_result_onto_live_lists(self, result, messages, direct_path=direct_path)
             _rebind_caller_session_context(self)

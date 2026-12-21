@@ -130,7 +130,7 @@ def _future_gateway_environment(kind: str) -> tuple[dict[str, str], Optional[str
     manager = _systemctl("user", ["show-environment"])
     if manager.returncode != 0:
         return {}, f"systemctl --user show-environment failed, so the environment of {service} is unknown"
-    env = _env_tokens(" ".join(shlex.quote(line) for line in (manager.stdout or "").splitlines()))
+    env = _manager_env_tokens(manager.stdout)
     try:
         written, problem = unit_text_environment(gw.generate_systemd_unit())
     except (OSError, ValueError, RuntimeError) as exc:  # the generator's own reads and identity lookups
@@ -160,6 +160,17 @@ def _dotenv_file(path: str) -> dict[str, str]:
     with contextlib.suppress(Exception):
         return dict(load_env_file(Path(path)))
     return {}
+
+
+def _manager_env_tokens(stdout: str | None) -> dict[str, str]:
+    """``systemctl show-environment`` decoded the way the identity check reads it, so a ``$'...'``
+    value (systemd's quoting for a space or quote) is its real value (#142207). A dump that reader
+    refuses keeps the old literal reading: this is a report, not a binding check."""
+    from hermes_cli.gateway_runtime_service_identity import Unverified, manager_environment_pairs
+    try:
+        return manager_environment_pairs(stdout or "")
+    except Unverified:
+        return _env_tokens(" ".join(shlex.quote(line) for line in (stdout or "").splitlines()))
 
 
 def _env_tokens(environment: str) -> dict[str, str]:
@@ -513,7 +524,7 @@ class SystemHost:
         env: dict[str, str] = {}
         manager = _systemctl(scope, ["show-environment"])  # the manager's own environment comes first
         if manager.returncode == 0:
-            env.update(_env_tokens(" ".join(shlex.quote(line) for line in (manager.stdout or "").splitlines())))
+            env.update(_manager_env_tokens(manager.stdout))
         files: list[tuple[str, bool]] = []
         unset: list[str] = []
         for line in (res.stdout or "").splitlines():
@@ -1486,6 +1497,25 @@ class SystemHost:
         except (OSError, ValueError, urllib.error.URLError):
             return None
         return data if isinstance(data, dict) else None
+
+    def nous_redirect(self, host: str, port: int, callback: str) -> tuple[str, str]:
+        """Read only the local login redirect. Never follow the authorization URL or persist its state."""
+        from urllib.parse import parse_qs, urlsplit
+        from hermes_cli.url_utils import format_url_host
+        url = f"http://{format_url_host(host)}:{port}/auth/login?provider=nous"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        try:
+            request = urllib.request.Request(url, headers={"Host": urlsplit(callback).netloc})
+            with opener.open(request, timeout=5):
+                pass  # only a redirect proves the callback
+        except urllib.error.HTTPError as exc:
+            with exc:
+                if exc.code == 302:
+                    query = parse_qs(urlsplit(exc.headers.get("Location", "")).query)
+                    return query.get("redirect_uri", [""])[0], query.get("client_id", [""])[0]
+        except (OSError, ValueError):
+            pass
+        return "", ""
 
     def pid_listens_on(self, pid: int, port: int) -> bool:
         import psutil

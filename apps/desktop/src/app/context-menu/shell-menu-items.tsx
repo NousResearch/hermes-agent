@@ -21,13 +21,11 @@ import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '@/compone
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { $registryVersion, registry } from '@/contrib/registry'
 import { type Translations, useI18n } from '@/i18n'
-import { cloudOwnsUpdates } from '@/store/cloud-updates'
 import { openCommandPalette } from '@/store/command-palette'
 import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
 import { usePortalShell } from '@/store/shell-variant'
 import { toggleStatusbarVisible } from '@/store/statusbar-prefs'
 import { $profileRailAvailable, $statusbarStripAvailable } from '@/store/statusbar-strip'
-import { requestActiveUpdate } from '@/store/updates'
 import { canOpenNewWindow, openNewWindow } from '@/store/windows'
 
 import {
@@ -136,21 +134,11 @@ function shellSections(
     onSelect: () => navigateToWorkspacePage(navigate, SETTINGS_ROUTE)
   })
 
-  // A Webapp served by Hermes Cloud has nothing to update. Desktop connected to Cloud keeps
-  // the row: it updates this machine's app and skips the agent.
-  const updateHidden = cloudOwnsUpdates('client')
-
-  const update = updateHidden
-    ? null
-    : renderActionItem(kit, {
-        icon: 'cloud-download',
-        key: 'shell-update',
-        label: t.commandCenter.updateHermes,
-        onSelect: requestActiveUpdate
-      })
-
+  // Right-click menus hold actions for what was clicked. Updates live where they are
+  // already surfaced: Settings → About & Updates, the status bar version pill, and the
+  // rail's Update available row. Do NOT append an Update Hermes row here (#165407).
   if (primaryOnly) {
-    return [update ? [newChat, settings, update] : [newChat, settings]]
+    return [[newChat, settings]]
   }
 
   return [
@@ -200,8 +188,7 @@ function shellSections(
           })
         : null,
       settings
-    ].filter(Boolean),
-    ...(update ? [[update]] : [])
+    ].filter(Boolean)
   ]
 }
 

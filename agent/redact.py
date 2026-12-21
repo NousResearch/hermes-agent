@@ -25,7 +25,7 @@ from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
-    redact_credential_store_lines,
+    may_have_assignment_key, redact_credential_store_lines,
 )
 from agent.redact_headers import (
     _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
@@ -155,7 +155,8 @@ _PREFIX_PATTERNS = [
     r"ghs_[A-Za-z0-9]{10,}",            # GitHub server-to-server token
     r"ghr_[A-Za-z0-9]{10,}",            # GitHub refresh token
     r"xapp-\d+-[A-Za-z0-9-]{10,}",      # Slack app-Level token
-    r"xox[baprs]-[A-Za-z0-9-]{10,}",    # Slack bot/app/user tokens
+    r"xoxd-[A-Za-z0-9%+/=-]{10,}",      # Slack browser cookie d: URL-encoded body; before the family line
+    r"xox[a-eprs]-[A-Za-z0-9-]{10,}",    # Slack bot/user/app/refresh/session, client c, rotation e
     r"AIza[A-Za-z0-9_-]{30,}",          # Google API keys
     r"GOCSPX-[A-Za-z0-9_-]{8,}",        # Google OAuth client secret (pasted client_secret.json, #64351)
     r"ya29\.(?:[a-z]\.)?[A-Za-z0-9_-]{20,}",  # Google OAuth access token: user a0…, service-account c., STS d. (#64351)
@@ -1342,7 +1343,7 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
     that read a secret-bearing file would hold a head/tail mask shaped like a real but
     truncated key and could write it back as a dead credential (#35519)."""
     mask = _mask_token_nonreusable if mask_nonreusable else _mask_token
-    if "=" in text:
+    if "=" in text and may_have_assignment_key(text):
         text = redact_cookie_assignments(text, mask)
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
             text = redact_spaced_cfg_assignments(text, mask)        # value stops at a quoted value's space
@@ -1578,7 +1579,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     text = redact_labelled_fields(text, _mask_token_nonreusable if file_read else _mask_token,
                                   _key_has_secret_keyword, _has_password_keyword, _should_redact_assignment)
 
-    if force and "=" in text:
+    if force and "=" in text and ":" in text:  # _BASIC_PAIR_ASSIGN_RE needs a literal colon
         # ``NAME=user:pass`` under an innocuous name (#125664): shape-only, so force-only — every
         # force=True caller (persistence boundary, debug dumps, session export) is a safety boundary
         # that must not return raw secrets; ordinary flows keep today's pass-through.

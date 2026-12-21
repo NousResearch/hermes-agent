@@ -97,7 +97,7 @@ def test_user_stop_still_drops_the_steer(tmp_path):
 @pytest.mark.parametrize("kind", list(INTERRUPTS))
 def test_backoff_interrupt_follows_the_same_rule(tmp_path, kind):
     """The retry backoff's interrupt exit goes through the same abort."""
-    from agent.turn_recovery import interruptible_backoff_sleep
+    from agent.turn_interrupt_exit import interruptible_backoff_sleep
 
     db = SessionDB(tmp_path / "state.db")
     try:

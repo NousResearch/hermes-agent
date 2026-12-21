@@ -96,7 +96,8 @@ def collect_parent_loaded_skills(parent_agent, messages: list[dict[str, Any]], l
     return names[:limit]
 
 
-def build_review_task(snapshot: list[dict[str, str]], user_prompt: str = "", loaded_skills: Optional[list[str]] = None) -> tuple:
+def build_review_task(snapshot: list[dict[str, str]], user_prompt: str = "", loaded_skills: Optional[list[str]] = None,
+                      image_count: int = 0) -> tuple:
     """Compose a viewer-friendly goal and the complete reviewer briefing."""
     focus = " ".join(user_prompt.split())
     goal = f"Review: {focus}" if focus else "Review recent work"
@@ -127,6 +128,9 @@ def build_review_task(snapshot: list[dict[str, str]], user_prompt: str = "", loa
         ]
     if user_prompt.strip():
         lines += ["", "Additional review instructions from the user:", user_prompt.strip()]
+    if image_count:
+        lines += ["", f"The user attached {image_count} image(s) to this /review request (shown with your "
+                  "task); they are part of your evidence."]
     lines += [
         "",
         "Your review is delivered back into that conversation, addressed to "
@@ -155,7 +159,8 @@ def _load_review_credentials_cfg() -> Optional[dict[str, Any]]:
     return cfg
 
 
-def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str = "") -> dict[str, Any]:
+def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str = "",
+                 images: Optional[list[str]] = None) -> dict[str, Any]:
     """Dispatch the reviewer subagent; returns the parsed ``delegate_task`` dict (``status: "dispatched"`` +
     ``delegation_id``, or the synchronous result on channels without async completions). Raises ValueError
     when there is nothing to review or the dispatch is rejected/errored."""
@@ -164,11 +169,13 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
     snapshot = snapshot_recent_messages(messages)
     if not snapshot:
         raise ValueError("Nothing to review yet — the conversation is empty.")
-    goal, context = build_review_task(snapshot, user_prompt, collect_parent_loaded_skills(parent_agent, messages))
+    goal, context = build_review_task(snapshot, user_prompt, collect_parent_loaded_skills(parent_agent, messages),
+                                      image_count=len(images or []))
     credentials_cfg = _load_review_credentials_cfg()
 
     from agent.subagents.spawn import delegate_task
-    raw = delegate_task(goal=goal, context=context, background=True, parent_agent=parent_agent, credentials_cfg=credentials_cfg)
+    raw = delegate_task(goal=goal, context=context, background=True, parent_agent=parent_agent, credentials_cfg=credentials_cfg,
+                        images=list(images) if images else None)
     try:
         result = json.loads(raw)
     except Exception:

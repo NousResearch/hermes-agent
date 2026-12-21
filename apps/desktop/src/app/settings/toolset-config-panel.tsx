@@ -96,22 +96,45 @@ function providerConfigured(provider: ToolProvider, envState: Record<string, boo
 }
 
 /**
- * Resolve the readiness pill state for a provider row. Prefers the honest
- * server-computed `status` (keys ∧ Nous entitlement ∧ post-setup install
- * state). Older backends don't send `status` — fall back to the legacy
- * env-var heuristic, mapped onto the same state space (`ready` /
- * `needs_keys`), so the pill still renders against an outdated runtime.
+ * Resolve the readiness pill state for a provider row. The server-computed
+ * `status` (keys ∧ Nous entitlement ∧ post-setup install state) is
+ * authoritative on load: it resolves credential aliases the panel cannot see
+ * (a working `OPENAI_API_KEY` satisfies the voice row's display key) and
+ * optional entries (keyless tiers). A strict `env_vars.every(is_set)` check
+ * would wrongly veto that Ready.
+ *
+ * Only an explicit key edit in this panel overrides the server, because
+ * `envState` is patched locally without a refetch: saving the last missing key
+ * must flip `needs_keys` → `ready`, and clearing a set key must drop `ready`.
+ * Older backends don't send `status` — fall back to the legacy env-var
+ * heuristic, mapped onto the same state space (`ready` / `needs_keys`).
  */
-function providerStatus(provider: ToolProvider, envState: Record<string, boolean>): ToolProviderStatus {
+function providerStatus(
+  provider: ToolProvider,
+  envState: Record<string, boolean>,
+  editedKeys: Record<string, boolean> = {}
+): ToolProviderStatus {
   if (provider.status) {
-    // Env-var edits patch envState locally without a refetch — a stale
-    // server `status` must not keep saying "needs keys" (or "ready") after
-    // the user just saved (or cleared) a key in this panel.
-    if (provider.env_vars.length > 0) {
-      return provider.env_vars.every(ev => envState[ev.key]) ? 'ready' : 'needs_keys'
+    const edited = provider.env_vars.filter(ev => editedKeys[ev.key])
+
+    // No local edit (or no key to edit) → trust the server as-is.
+    if (edited.length === 0) {
+      return provider.status
     }
 
-    return provider.status
+    // `needs_auth` / `needs_setup` are not key-driven; a key edit cannot fix
+    // a missing sign-in or an uninstalled backend.
+    if (provider.status !== 'ready' && provider.status !== 'needs_keys') {
+      return provider.status
+    }
+
+    // Clearing a key the panel showed as set is the one local edit that must
+    // regress a server-ready row — the stale status would keep claiming Ready.
+    if (provider.status === 'ready') {
+      return edited.some(ev => !envState[ev.key]) ? 'needs_keys' : 'ready'
+    }
+
+    return provider.env_vars.every(ev => envState[ev.key]) ? 'ready' : 'needs_keys'
   }
 
   return providerConfigured(provider, envState) ? 'ready' : 'needs_keys'
@@ -254,7 +277,7 @@ export function EnvVarField({ envVar, isSet, onSaved, onCleared, profile, defaul
         )}
 
         {editing && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Input
               autoFocus
               className="min-w-52 flex-1 font-mono"
@@ -263,12 +286,12 @@ export function EnvVarField({ envVar, isSet, onSaved, onCleared, profile, defaul
               type={envVar.default ? 'text' : 'password'}
               value={value}
             />
+            <Button onClick={() => setEditing(false)} size="sm" variant="text">
+              {t.common.cancel}
+            </Button>
             <Button disabled={busy || !value} onClick={() => void handleSave()} size="sm">
               {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Save />}
               {t.common.save}
-            </Button>
-            <Button onClick={() => setEditing(false)} size="sm" variant="text">
-              {t.common.cancel}
             </Button>
           </div>
         )}
@@ -483,8 +506,7 @@ function ModelCatalogPicker({ toolset, providerName, isActiveBackend, profile }:
       })
 
     return () => void (cancelled = true)
-  }, [toolset, providerName, profile])
-
+  }, [toolset, providerName, isActiveBackend, profile])
   const pick = async (modelId: string) => {
     setSaving(modelId)
 
@@ -512,7 +534,7 @@ function ModelCatalogPicker({ toolset, providerName, isActiveBackend, profile }:
     return null
   }
 
-  const selected = catalog.current ?? catalog.default
+  const selected = isActiveBackend ? (catalog.current ?? catalog.default) : null
 
   return (
     <div className="grid gap-1.5">
@@ -523,9 +545,8 @@ function ModelCatalogPicker({ toolset, providerName, isActiveBackend, profile }:
       {!isActiveBackend && <p className="px-0.5 text-[0.68rem] text-muted-foreground">{copy.modelInactiveHint}</p>}
       <div className="grid gap-1">
         {catalog.models.map(model => {
-          const isSelected = selected === model.id
+          const isSelected = selected !== null && selected === model.id
           const isDefault = catalog.default === model.id
-
           return (
             <button
               aria-pressed={isSelected}
@@ -576,6 +597,9 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   const [expandedProvider, setExpandedProvider] = useState<string | null>(null)
   // Live per-key set/unset state, seeded from the endpoint then patched locally.
   const [envState, setEnvState] = useState<Record<string, boolean>>({})
+  // Keys the user explicitly saved/cleared in THIS panel. The server status is
+  // authoritative otherwise, but a local edit has no refetch behind it.
+  const [editedEnvKeys, setEditedEnvKeys] = useState<Record<string, boolean>>({})
   // Default-provider selection and a user click race just after config arrives:
   // a stale initialization effect must never replace an explicit choice.
   const providerChoiceClaimedRef = useRef(false)
@@ -594,6 +618,8 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
       }
 
       setEnvState(seeded)
+      // Fresh server status supersedes every local override.
+      setEditedEnvKeys({})
     } catch (err) {
       notifyError(err, copy.failedLoad)
     } finally {
@@ -692,6 +718,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
 
   function patchEnv(key: string, isSet: boolean) {
     setEnvState(c => ({ ...c, [key]: isSet }))
+    setEditedEnvKeys(c => ({ ...c, [key]: true }))
     onConfiguredChange?.()
   }
 
@@ -778,7 +805,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
       {providers.map(provider => {
         const isExpanded = expandedProvider === provider.name
         const isBackendActive = provider.is_active || cfg?.active_provider === provider.name
-        const status = providerStatus(provider, envState)
+        const status = providerStatus(provider, envState, editedEnvKeys)
         const webCaps = toolset === 'web' ? (provider.capabilities ?? []) : []
         const isSearchBackend = capabilityServedBy(provider, cfg.active_search_backend, cfg.search_via_nous)
         const isExtractBackend = capabilityServedBy(provider, cfg.active_extract_backend, cfg.extract_via_nous)

@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -152,6 +153,48 @@ def _late_ack(request_id: str) -> dict:
         "message_count": 2,
         "session_info": {"model": "host-model", "usage": {"total": 111}},
     }
+
+
+def test_compress_ack_racing_timeout_releases_claim(compute_host_gateway, monkeypatch):
+    sup, sent, _, session = compute_host_gateway
+    monkeypatch.setattr(server, "_compute_host_compress_wait_seconds", lambda: 0)
+    lock = sup._lock
+    waiter = threading.current_thread()
+    timed_out = threading.Event()
+    reader_unlocked = threading.Event()
+    resume = threading.Event()
+
+    class HandoffLock:
+        def __enter__(self):
+            # After send, let the reader select the waiter just before timeout retirement.
+            if sent and threading.current_thread() is waiter:
+                timed_out.set()
+                assert reader_unlocked.wait(5)
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+            if threading.current_thread() is not waiter:
+                reader_unlocked.set()
+                assert resume.wait(5)
+
+    def deliver():
+        assert timed_out.wait(5)
+        assert session["_transcript_claims"]
+        sup._handle_host_frame(_late_ack(sent[0]["request_id"]))
+
+    monkeypatch.setattr(sup, "_lock", HandoffLock())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        reader = pool.submit(deliver)
+        try:
+            resp = server.handle_request({"id": "1", "method": "session.compress", "params": {"session_id": "sid"}})
+        finally:
+            resume.set()
+        reader.result(timeout=5)
+
+    assert not session["_transcript_claims"]
+    assert resp["result"]["status"] == "compressed"
+    assert session["session_key"] == "rotated-session-key"
 
 
 def test_session_compress_reports_pending_and_adopts_late_ack(compute_host_gateway):

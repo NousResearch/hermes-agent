@@ -16,7 +16,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea'
 import type { DelegationModelRoute, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { findCatalogProvider } from '@/lib/model-options'
+import { findCatalogProvider, persistentReasoningOffered } from '@/lib/model-options'
+import { offeredEfforts } from '@/lib/reasoning-effort'
 
 import { displayProviders, useOwnerCatalog } from '../delegation-model-provider-field'
 import { ModelSelect } from '../model-select'
@@ -75,12 +76,27 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
       : r.daybreakUnlisted
 
   const modelChoice = routeModelChoice(selected, draft.model)
+  const persistent = persistentReasoningOffered(selected?.capabilities, draft.model)
+  const visibleEffort = draft.reasoning_effort === 'persistent' && !persistent ? '' : draft.reasoning_effort || INHERIT
 
   const set = (field: RouteField, value: string) => setDraft(current => ({ ...current, [field]: value }))
   const touch = (field: RouteField) => setTouched(current => ({ ...current, [field]: true }))
 
   const errorFor = (field: RouteField) =>
     (submitted || touched[field]) && errors[field] ? r.errors[errors[field]] : null
+
+  const forRoute = (current: ModelRouteDraft, provider: string, model: string) => {
+    const capabilities = findCatalogProvider(providers, provider)?.capabilities
+    const resetEffort = current.reasoning_effort === 'persistent' && !persistentReasoningOffered(capabilities, model)
+
+    return {
+      ...current,
+      provider,
+      model,
+      daybreak: current.daybreak && daybreakFor(provider, model),
+      reasoning_effort: resetEffort ? '' : current.reasoning_effort
+    }
+  }
 
   const chooseProvider = (slug: string) => {
     const models = findCatalogProvider(providers, slug)?.models ?? []
@@ -89,13 +105,13 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
     setDraft(current => {
       const model = models.includes(current.model) ? current.model : ''
 
-      return { ...current, provider: slug, model, daybreak: current.daybreak && daybreakFor(slug, model) }
+      return forRoute(current, slug, model)
     })
     touch('provider')
   }
 
   const chooseModel = (model: string) => {
-    setDraft(current => ({ ...current, model, daybreak: current.daybreak && daybreakFor(current.provider, model) }))
+    setDraft(current => forRoute(current, current.provider, model))
     touch('model')
   }
 
@@ -206,14 +222,14 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
             <Field htmlFor="delegation-route-effort" label={r.effortLabel} optional optionalLabel={r.optional}>
               <Select
                 onValueChange={value => set('reasoning_effort', value === INHERIT ? '' : value)}
-                value={draft.reasoning_effort || INHERIT}
+                value={visibleEffort}
               >
                 <SelectTrigger id="delegation-route-effort">
-                  <SelectValue />
+                  <SelectValue placeholder={draft.reasoning_effort} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={INHERIT}>{r.effortInherit}</SelectItem>
-                  {['none', ...REASONING_EFFORTS].map(effort => (
+                  {offeredEfforts(['none', ...REASONING_EFFORTS], persistent).map(effort => (
                     <SelectItem key={effort} value={effort}>
                       {effort}
                     </SelectItem>

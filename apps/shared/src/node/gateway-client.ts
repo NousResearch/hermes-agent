@@ -9,6 +9,7 @@ import {
   canonicalEvent, canonicalRequest, canonicalResult, type ClientIdentity, type CreationContract, type LaunchSource
 } from '../gateway-canonical.js'
 import type { GatewayEvent } from '../gateway-events.js'
+import { type GatewayFailureKind, GatewayTransportError } from '../gateway-failure.js'
 import { type GatewayText, gatewayText } from '../gateway-text.js'
 import type { AnyGatewayEvent } from '../gateway-types.js'
 import {
@@ -16,6 +17,7 @@ import {
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   JsonRpcGatewayError,
   JsonRpcRequestChannel,
+  type JsonRpcRequestChannelOptions,
   type ServerRequest,
   wireFrameText
 } from '../json-rpc-channel.js'
@@ -78,6 +80,7 @@ export interface GatewayClientOptions {
    *  `session_create.parameters` (never to a non-canonical `attachUrl` listener). A label for
    *  attribution: the gateway never grants anything on it. */
   client?: ClientIdentity
+  replySurface?: JsonRpcRequestChannelOptions['replySurface']
 }
 
 const truncateLine = (line: string) =>
@@ -174,6 +177,7 @@ export class GatewayClient extends EventEmitter {
     this.options = options
     this.text = options.text ?? gatewayText
     this.channel = new JsonRpcRequestChannel({
+      replySurface: options.replySurface,
       // A mid-turn socket streams deltas every second; killing the only
       // transport that carried live traffic split sessions that completed
       // server-side (#115251). Count any inbound frame as liveness, exactly
@@ -275,7 +279,7 @@ export class GatewayClient extends EventEmitter {
 
       if (this.ws === ws) {
         this.closeGatewaySocket()
-        this.handleTransportExit(1, String(error))
+        this.handleTransportExit(1, String(error), 'unreachable')
       }
     })
   }
@@ -397,7 +401,7 @@ export class GatewayClient extends EventEmitter {
     // handlers (now identity-gated to ignore unrelated transports)
     // never settle the channel's pending RPCs, leaving callers hanging on promises
     // attached to a discarded child / socket.
-    this.channel.detach(new Error(this.text('libText.gateway.restarting')))
+    this.channel.detach(new GatewayTransportError('restarting', this.text('libText.gateway.restarting')))
     this.ready = false
     // `subscribed` is NOT reset here: the renderer drain()s once on mount, so a
     // reset would strand every post-reconnect event (gateway.ready included) in
@@ -432,13 +436,16 @@ export class GatewayClient extends EventEmitter {
     }, this.options.startupTimeoutMs ?? 15_000)
   }
 
-  private handleTransportExit(code: null | number, reason?: string) {
+  private handleTransportExit(code: null | number, reason: string | undefined, kind: GatewayFailureKind) {
     this.clearReadyTimer()
     this.ready = false
     this.closeSidecarSocket()
     this.lifecycle(`[lifecycle] transport exit code=${code ?? 'null'} reason=${reason ?? 'none'}`)
     this.channel.detach(
-      new Error(reason || (code === null ? this.text('libText.gateway.exited') : this.text('libText.gateway.exitedWithCode', code)))
+      new GatewayTransportError(
+        kind,
+        reason || (code === null ? this.text('libText.gateway.exited') : this.text('libText.gateway.exitedWithCode', code))
+      )
     )
 
     // Self-heal: a dropped transport (real close OR silent drop caught by the
@@ -642,7 +649,7 @@ export class GatewayClient extends EventEmitter {
 
       this.pushLog(line)
       this.publish({ type: 'gateway.stderr', payload: { line } })
-      this.handleTransportExit(1, this.text('libText.gateway.websocketUnavailable'))
+      this.handleTransportExit(1, this.text('libText.gateway.websocketUnavailable'), 'unreachable')
 
       return
     }
@@ -686,7 +693,7 @@ export class GatewayClient extends EventEmitter {
             if (!settled) {
               this.pushLog('[startup] gateway websocket connect error')
               settled = true
-              reject(new Error(this.text('libText.gateway.websocketConnectionFailed')))
+              reject(new GatewayTransportError('unreachable', this.text('libText.gateway.websocketConnectionFailed')))
             }
           },
           { once: true }
@@ -696,7 +703,7 @@ export class GatewayClient extends EventEmitter {
           ev => {
             if (!settled) {
               settled = true
-              reject(new Error(this.text('libText.gateway.websocketClosedDuringConnect', ev.code)))
+              reject(new GatewayTransportError('unreachable', this.text('libText.gateway.websocketClosedDuringConnect', ev.code)))
             }
           },
           { once: true }
@@ -734,7 +741,8 @@ export class GatewayClient extends EventEmitter {
         this.wsConnectPromise = null
         this.handleTransportExit(
           ev.code,
-          ev.code ? this.text('libText.gateway.websocketClosedWithCode', ev.code) : this.text('libText.gateway.websocketClosed')
+          ev.code ? this.text('libText.gateway.websocketClosedWithCode', ev.code) : this.text('libText.gateway.websocketClosed'),
+          'disconnected'
         )
       })
       ws.addEventListener('error', () => {
@@ -745,7 +753,7 @@ export class GatewayClient extends EventEmitter {
       })
     } catch (err) {
       this.pushLog(`[startup] failed to connect websocket gateway ${safeAttachUrl} (constructor error)`)
-      this.handleTransportExit(1, this.text('libText.gateway.websocketStartupFailed'))
+      this.handleTransportExit(1, this.text('libText.gateway.websocketStartupFailed'), 'unreachable')
     }
   }
 
@@ -865,7 +873,7 @@ export class GatewayClient extends EventEmitter {
 
   private async ensureAttachedWebSocket(method: string): Promise<WebSocket> {
     if (!this.attachUrl) {
-      throw new Error('gateway not running')
+      throw new GatewayTransportError('not_connected', 'gateway not running')
     }
 
     if (!this.ws || this.ws.readyState === WS_CLOSED || this.ws.readyState === WS_CLOSING) {
@@ -883,13 +891,14 @@ export class GatewayClient extends EventEmitter {
     }
 
     if (!this.ws || this.ws.readyState !== WS_OPEN) {
-      throw new Error(`gateway not connected: ${method}`)
+      throw this.notConnected(method)
     }
 
     return this.ws
   }
 
-  private notConnected = (method: string) => new Error(`gateway not connected: ${method}`)
+  private notConnected = (method: string) =>
+    new GatewayTransportError('not_connected', `gateway not connected: ${method}`)
 
   /** Only an owner advertising `clarify-batch-v1` knows `clarify_batch`: an older owner's
    * closed submit params would refuse every prompt carrying it. */
@@ -935,7 +944,7 @@ export class GatewayClient extends EventEmitter {
         // switching from spawned-gateway mode to attach mode also
         // tears down the old Python child. Merely closing `this.ws`
         // would leave a previously spawned gateway process alive.
-        this.channel.detach(new Error(this.text('libText.gateway.attachUrlChanged')))
+        this.channel.detach(new GatewayTransportError('connection_changed', this.text('libText.gateway.attachUrlChanged')))
         this.start()
       }
 
@@ -1019,6 +1028,6 @@ export class GatewayClient extends EventEmitter {
     // and we just nulled `this.ws`, so it will short-circuit and
     // skip handleTransportExit. Reject pending RPCs explicitly so
     // attach-mode promises do not hang after an intentional kill.
-    this.channel.detach(new Error(this.text('libText.gateway.closed')))
+    this.channel.detach(new GatewayTransportError('disconnected', this.text('libText.gateway.closed')))
   }
 }

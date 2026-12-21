@@ -73,9 +73,12 @@ def test_a_sealed_windows_payload_swaps_packaged_tools_for_writable_copies(tmp_p
     monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: False)
     assert user_facing_path(path).split(os.pathsep) == [
         "/usr/bin", bins["python"][shipped], bins["node"][shipped]]
+    assert pm.user_facing.user_cli_path(path) == path
     assert not writable.exists()
 
     monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    assert pm.user_facing.user_cli_path(path).split(os.pathsep) == [
+        bins["python"][shipped], bins["node"][writable], "/usr/bin"]
     assert user_facing_path(path).split(os.pathsep) == [
         "/usr/bin", bins["python"][writable], bins["node"][writable]]
     assert copies([bins["node"][shipped]]) == [bins["node"][writable]]

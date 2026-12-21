@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { SHARED_METRICS_DOCS_URL } from '@/store/shared-metrics'
@@ -29,5 +29,16 @@ describe('UsageStatsDialog', () => {
     fireEvent.click(link)
 
     expect(openExternal).toHaveBeenCalledWith(SHARED_METRICS_DOCS_URL)
+  })
+
+  it('puts Not now at the far left with the two equal answers together on the right (HADESK-1084)', () => {
+    render(<UsageStatsDialog choose={vi.fn()} onClose={vi.fn()} reask={false} saving={false} />)
+
+    const footer = screen.getByRole('dialog').querySelector<HTMLElement>('[data-slot="dialog-footer"]')!
+    const labels = within(footer)
+      .getAllByRole('button')
+      .map(button => button.textContent?.trim())
+
+    expect(labels).toEqual([copy.dialog.notNow, copy.dialog.share, copy.card.decline])
   })
 })

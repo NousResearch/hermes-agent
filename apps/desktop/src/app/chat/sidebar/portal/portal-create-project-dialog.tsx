@@ -24,7 +24,9 @@ import { createPortalProjectSynced, deletePortalProjectSynced, portalSessionRowF
 import { pickProjectFolder } from '@/store/projects'
 import { $sessions } from '@/store/session'
 
+import { CreateProjectShareField, useCreateProjectShareState } from './portal-create-project-share'
 import { usePortalProjectsCopy } from './portal-projects-copy'
+
 /**
  * "Create a new project" modal (Figma 1713:101964, 1713:102008, 1715:9972).
  * Flow A (opened from a chat's Move to project submenu): creates the project and moves that chat.
@@ -36,6 +38,7 @@ export function PortalCreateProjectDialog() {
   const copy = usePortalProjectsCopy()
   const request = useStore($portalCreateProjectDialog)
   const allProjects = useStore($portalAgentProjects)
+  const share = useCreateProjectShareState(request)
   const [name, setName] = useState('')
   const [folder, setFolder] = useState<string | null>(null)
   const [pickingFolder, setPickingFolder] = useState(false)
@@ -73,7 +76,7 @@ export function PortalCreateProjectDialog() {
     setPickingFolder(true)
 
     try {
-      const picked = await pickProjectFolder()
+      const picked = await pickProjectFolder(activeRequest.owner)
 
       if (picked && $portalCreateProjectDialog.get() === activeRequest) {
         setFolder(picked)
@@ -115,6 +118,7 @@ export function PortalCreateProjectDialog() {
     )
     const created = await createPortalProjectSynced(owner, trimmed, {
       folder,
+      ...(share.canShare && share.sharedAgents.length > 0 ? { agents: share.sharedAgents } : {}),
       moveSessionId: sessionId
     })
 
@@ -248,6 +252,15 @@ export function PortalCreateProjectDialog() {
                 {copy.folderHint}
               </p>
             </div>
+
+            {share.canShare && request ? (
+              <CreateProjectShareField
+                agents={share.machineAgents}
+                onToggle={share.toggle}
+                ownerProfile={request.owner.profile}
+                selected={share.sharedAgents}
+              />
+            ) : null}
 
             <DialogFooter>
               <Button onClick={closePortalCreateProjectDialog} type="button" variant="outline">

@@ -699,6 +699,19 @@ slack:
     - "hermes,"
 ```
 
+Each of these keys also has an environment variable for the agent's `.env`, and a few more Slack switches exist only as config key + env pair:
+
+| Config key (`slack:`) | Environment variable | Effect |
+|---|---|---|
+| `strict_mention` | `SLACK_STRICT_MENTION` | See above |
+| `thread_require_mention` | `SLACK_THREAD_REQUIRE_MENTION` | See the table below |
+| `ignore_other_user_mentions` | `SLACK_IGNORE_OTHER_USER_MENTIONS` | See below |
+| `require_mention_channels` | `SLACK_REQUIRE_MENTION_CHANNELS` | See above |
+| `mention_patterns` | `SLACK_MENTION_PATTERNS` | JSON list, or newline/comma-separated regexes |
+| `disable_dms` | `SLACK_DISABLE_DMS` | `true` ignores 1:1 direct messages to the bot |
+| `ignored_channels` | `SLACK_IGNORED_CHANNELS` | Comma-separated channel IDs the bot never responds in |
+| `reactions` | `SLACK_REACTIONS` | `false` turns off the `:eyes:` / outcome reactions (default `true`) |
+
 :::tip[When to use `strict_mention`]
 Set this to `true` in busy workspaces where Slack's default "the bot remembers this thread" behavior surprises users — for example, a long tech-support thread where the bot helped at the start and you'd rather it stay silent unless explicitly pinged again. DMs and active interactive sessions are unaffected.
 :::

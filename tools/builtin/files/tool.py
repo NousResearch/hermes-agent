@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
+from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
@@ -109,12 +110,15 @@ def _apply_char_budget(result_dict: dict, content: str, offset: int, total_lines
     result_dict["content"] = trimmed
     result_dict["truncated"] = True
     result_dict["truncated_by"] = "bytes"
-    result_dict["next_offset"] = next_offset
     result_dict["hint"] = (
         f"Output truncated at the {max_chars:,}-char read budget after "
         f"{lines_kept} line(s) (showing lines {offset}-{next_offset - 1} of "
-        f"{total_lines}). Use offset={next_offset} to continue.")
-    if len(trimmed.split("\n", 1)[0]) >= max_chars:
+        f"{total_lines}).")
+    if not isinstance(total_lines, int) or next_offset <= total_lines:
+        result_dict["next_offset"] = next_offset
+        result_dict["hint"] += f" Use offset={next_offset} to continue."
+    # A newline exactly at the boundary means the first line fit in full.
+    if len(content) > max_chars and content.find("\n", 0, max_chars + 1) == -1:
         result_dict["truncated_lines"] = True
         result_dict["hint"] += (
             " Note: the first line alone exceeded the budget and was "
@@ -327,7 +331,7 @@ def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
     terminal_env = _create_configured_env(
         config, env_type, image=_select_image(env_type, overrides, config), cwd=cwd,
         timeout=config["timeout"], task_id=task_id,
-        host_cwd=host_cwd,
+        host_cwd=host_cwd, overrides=overrides,
     )
     return env_type, terminal_env
 
@@ -354,8 +358,12 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     # thread may have killed it, and an eviction (degraded backend, sandbox image switch) drops it
     # without touching this cache, so a fresh env under the same key must not inherit the dead one.
     # An env on a backend other than the planned one is never reused (``_cached_env_on_backend``).
+    # Named SSH callers share the transport, but each shell has its own PATH.
+    # Keep executable lookups on a call-local wrapper around the live environment.
+    shell = current_machine_shell.get()
+    private_shell = shell is not None and shell.env_task == raw_task_id
     with _file_ops_lock:
-        cached = _file_ops_cache.get(task_id)
+        cached = None if private_shell else _file_ops_cache.get(task_id)
     if cached is not None:
         with _env_lock:
             live = _cached_env_on_backend(task_id, backends)
@@ -399,8 +407,9 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
             logger.info("%s environment ready for task %s", env_type, task_id[:8])
 
     file_ops = ShellFileOperations(terminal_env)
-    with _file_ops_lock:
-        _file_ops_cache[task_id] = file_ops
+    if not private_shell:
+        with _file_ops_lock:
+            _file_ops_cache[task_id] = file_ops
     return file_ops
 
 
@@ -520,15 +529,16 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     total_lines = len(lines)
     offset = tail_start(total_lines, tail, offset)
     end_line = offset + limit - 1
-    page_text = "\n".join(lines[offset - 1:end_line])
-    max_line_length = get_max_line_length()
-    truncated_lines = any(len(line) > max_line_length for line in page_text.split('\n'))
+    # A blank final row is part of the page, not a string terminator.
+    numbered, truncated_lines = ShellFileOperations._number_lines(lines[offset - 1:end_line], offset)
     result_dict = {
-        "content": file_ops._add_line_numbers(page_text, offset) if page_text else "",
+        "content": numbered,
         "total_lines": total_lines,
         "file_size": binary.file_size,
         "truncated": total_lines > end_line,
         "extracted_document": True}
+    if truncated_lines:  # clipped rows are not recoverable by paging; say so like the plain read path
+        result_dict["truncated_lines"] = True
     if wrapped:  # the archive file itself is byte-exact; only this view splits its long lines
         result_dict["long_lines_wrapped_at"] = wrap_width
     if result_dict["truncated"]:
@@ -546,7 +556,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         redacted = result_dict["content"] != rendered
     else:
         redacted = False
-    result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read()))
+    result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read(),
+                                       offset=offset, limit=limit, total_lines=total_lines))
     if (offset == 1 and not result_dict["truncated"] and not redacted
             and not truncated_lines and not result_dict.get("truncated_lines")):
         # SQLite gets UNKNOWN: hashing opens and closes a descriptor, which drops this
@@ -599,7 +610,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
                             offset: int, limit: int, dedup_key: tuple, *, partial: bool,
                             redacted: bool = False, end_line: int | None = None,
                             total_lines=None, version_before=None, snapshot=None,
-                            uses_host: bool = True) -> int:
+                            uses_host: bool = True, content: str | None = None) -> int:
     """Bookkeeping after a real (non-stub) read; returns the consecutive-read count."""
     ledger = file_state.get_ledger()
     snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
@@ -607,7 +618,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
     ledger_version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
     complete = False
     with _read_tracker_lock:
-        count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit)
+        count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit, content)
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
             dedup[dedup_key] = version_before
@@ -773,7 +784,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 unredacted, file_read=True, secret_file=_is_secret_file_arg(resolved_str))
             redacted = result.content != unredacted
             result_dict["content"] = result.content
-        result_dict.update(cell_read_fields(result.content, is_programmatic_read()))
+        result_dict.update(cell_read_fields(result.content, is_programmatic_read(),
+                                           offset=offset, limit=limit, total_lines=result.total_lines))
 
         if result.content:
             conflicts = count_conflict_blocks(result.content)
@@ -792,7 +804,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
 
         total_lines = result_dict.get("total_lines")
         if result_dict.get("truncated_by") == "bytes":
-            end_line = int(result_dict.get("next_offset", offset)) - 1
+            end_line = result_dict["next_offset"] - 1 if "next_offset" in result_dict else total_lines
         else:
             end_line = offset + limit - 1
             if isinstance(total_lines, int) and total_lines > 0:
@@ -803,11 +815,12 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                                         end_line=end_line, total_lines=total_lines,
                                         version_before=version_before,
                                         snapshot=getattr(result, "_snapshot", None),
-                                        uses_host=_file_ops_uses_host_paths(file_ops))
+                                        uses_host=_file_ops_uses_host_paths(file_ops),
+                                        content=result.content)
         if count >= 4:
             return tool_error(
                 f"BLOCKED: You have read this exact file region {count} times in a row. "
-                "The content has NOT changed. You already have this information. "
+                "No content is returned for this repeated request. "
                 "STOP re-reading and proceed with your task.",
                 path=path,
                 already_read=count,
@@ -815,7 +828,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if count >= 3:
             result_dict["_warning"] = (
                 f"You have read this exact file region {count} times consecutively. "
-                "The content has not changed since your last read. Use the information you already have. "
+                "Use the content returned by this read. "
                 "If you are stuck in a loop, stop reading and proceed with writing or responding.")
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
@@ -1209,10 +1222,13 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
     """Search for content or files."""
     try:
         offset, limit = normalize_search_pagination(offset, limit)
+        # Negative context searches like 0; normalize so the repeat key agrees.
+        if isinstance(context, int) and context < 0:
+            context = 0
 
-        # Pagination args (and order) are part of the key so paging through truncated
-        # results doesn't trip the repeated-search guard.
-        search_key = ("search", pattern, target, str(path), file_glob or "", limit, offset, order)
+        # Only include options that affect the result for this search mode.
+        shape = (output_mode, context if output_mode == "content" else 0) if target == "content" else None
+        search_key = ("search", pattern, target, str(path), file_glob or "", limit, offset, order, shape)
         with _read_tracker_lock:
             task_data = _read_tracker.setdefault(task_id, {
                 "last_key": None, "consecutive": 0, "read_history": set()})
@@ -1220,8 +1236,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
 
         if count >= 4:
             return tool_error(
-                f"BLOCKED: You have run this exact search {count} times in a row. "
-                "The results have NOT changed. You already have this information. "
+                f"BLOCKED: You have requested this exact search {count} times in a row. "
+                "This search was not run again. "
                 "STOP re-searching and proceed with your task.",
                 pattern=pattern,
                 already_searched=count,
@@ -1282,8 +1298,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
 
         if count >= 3:
             result_dict["_warning"] = (
-                f"You have run this exact search {count} times consecutively. "
-                "The results have not changed. Use the information you already have.")
+                f"You have requested this exact search {count} times consecutively. "
+                "Change the query or proceed with your task instead of repeating it.")
 
         # Structured like ``_warning`` above: text appended after the JSON
         # breaks every json.loads consumer (execute_code RPC, strict tool-message

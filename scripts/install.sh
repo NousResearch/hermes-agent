@@ -228,6 +228,15 @@ status_line() {
     printf '\r\033[K%s%s%s' "$C_DIM" "$text" "$C_NC"
 }
 
+# Child diagnostics can contain local details. Keep the umask local to log
+# creation and narrow older logs before appending, without following a link.
+prepare_install_log() (
+    umask 077
+    mkdir -p "${INSTALL_LOG%/*}" && [ ! -L "$INSTALL_LOG" ] &&
+        { [ ! -e "$INSTALL_LOG" ] || [ -f "$INSTALL_LOG" ]; } &&
+        : >> "$INSTALL_LOG" && chmod go-rwx "$INSTALL_LOG"
+)
+
 # run_logged [--may-fail] LABEL CMD...: run CMD. Quiet mode shows LABEL with
 # CMD's latest output line rewritten in place, appends everything to
 # $INSTALL_LOG and, on failure, prints the tail and the log path; --may-fail
@@ -238,7 +247,7 @@ run_logged() {
     if [ "$1" = --may-fail ]; then may_fail=true; shift; fi
     local label="$1"; shift
     RUN_LOGGED_ERROR=""
-    if ! quiet_output || ! { mkdir -p "${INSTALL_LOG%/*}" && : >> "$INSTALL_LOG"; } 2>/dev/null; then
+    if ! quiet_output || ! prepare_install_log 2>/dev/null; then
         log "$label"
         local err rc
         err="$(mktemp 2>/dev/null)" || { "$@"; return; }
@@ -790,7 +799,7 @@ stage_repository() {
         # An explicit HERMES_REPO_URL names the source for reruns too, not
         # just the first clone.
         if [ -n "${HERMES_REPO_URL:-}" ]; then
-            git -C "$INSTALL_DIR" remote set-url origin "$REPO_URL" || fail "cannot point origin at $REPO_URL" git_fetch_failed
+            git -C "$INSTALL_DIR" remote set-url origin "$REPO_URL" || fail "cannot update origin URL" git_fetch_failed
         fi
         # No recorded choice: an official checkout tracks stable, as `hermes update` does.
         if [ -z "$channel" ]; then
@@ -959,7 +968,7 @@ stage_repository() {
             # still resolve), file contents fetched on demand. Not treeless:
             # a long-lived treeless checkout re-downloads whole trees on every
             # checkout and history walk (#129712).
-            label="Cloning $REPO_URL ($BRANCH) into $INSTALL_DIR"
+            label="Cloning repository ($BRANCH) into $INSTALL_DIR"
             [ "$attempt" = 1 ] || label="$label (attempt $attempt of 3)"
             # A pinned install materializes only the pin (below): checking out the
             # branch tip first fetches and rewrites every file the two differ in.

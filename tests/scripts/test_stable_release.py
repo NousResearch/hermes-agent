@@ -1382,6 +1382,29 @@ def test_a_not_applicable_windows_arm_reads_as_skipped_never_as_a_pass():
     assert "windows-packaged" in waiver.auto_waive(jobs)[1]
 
 
+def test_a_known_failure_windows_leg_reaches_the_gate_as_its_job_success(tmp_path):
+    """A signed-package leg classified as a known historical failure (tests/install/KNOWN_FAILURES.md)
+    exits 0 only after the user-opened NEW passed every check, so the gate reads the caller's
+    plain `success`: no waiver is read or recorded for it. A red leg still blocks."""
+    from scripts.releases.stable import require_gate
+
+    required = ["windows-baseline", "windows-packaged", "windows-packaged-wait"]
+    published = {"result": "success", "outputs": {"baseline": "published"}}
+    passed = {"windows-baseline": published, "windows-packaged": {"result": "success"},
+              "windows-packaged-wait": {"result": "success"}}
+    require_gate(passed, required, lanes=lane_set.NAMES)
+    summary = tmp_path / "summary.md"
+    env = {**os.environ, "RELEASE_NEEDS": json.dumps(passed), "GITHUB_STEP_SUMMARY": str(summary),
+           "PYTHONPATH": str(ROOT), "LANES": json.dumps(lane_set.flags(lane_set.NAMES)),
+           # A stable claim reads waivers only for a red job; a set claim tag must not change that.
+           "RELEASE_CLAIM_TAG": "rc.5-v1.0.4", "GITHUB_REPOSITORY": "NousResearch/hermes-agent"}
+    argv = [sys.executable, "-m", "scripts.releases.stable", "gate", *required]
+    assert subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, check=False).returncode == 0
+    assert "WAIVED" not in summary.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="windows-packaged=failure"):
+        require_gate({**passed, "windows-packaged": {"result": "failure"}}, required, lanes=lane_set.NAMES)
+
+
 def test_missing_baseline_plans_no_upgrade_arm_but_a_missing_supplied_one_blocks(
         tmp_path, r2_server, https_origin, monkeypatch):
     from scripts.releases import stable

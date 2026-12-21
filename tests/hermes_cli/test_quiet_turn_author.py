@@ -107,6 +107,37 @@ def test_quiet_one_shot_resumes_nested_notify_on_this_session_not_parent(monkeyp
             process_registry.completion_queue.get_nowait()
 
 
+def test_quiet_gateway_viewer_leaves_delegation_recovery_and_delivery_to_owner(monkeypatch, capsys):
+    from hermes_cli.gateway_session_store import GatewaySessionStore
+    from terminal_backends import process_registry as pr
+
+    registry = pr.ProcessRegistry()
+    monkeypatch.setattr(pr, "process_registry", registry)
+    monkeypatch.setattr(registry, "restore_completions", lambda: pytest.fail("viewer replayed the ledger"))
+    delegation = {"type": "async_delegation", "session_key": "s", "delegation_id": "old", "summary": "not a prompt"}
+    registry.completion_queue.put(delegation)
+    registry.completion_queue.put({"type": "completion", "session_id": "proc-c", "session_key": "s",
+                                   "command": "message_agent C", "exit_code": 0, "output": "local reply"})
+    prompts = []
+
+    def turn(user_message, **kwargs):
+        prompts.append(user_message)
+        return {"final_response": "received" if "local reply" in user_message else "waiting"}
+
+    store = GatewaySessionStore(connection=SimpleNamespace(final=False))
+    viewer = SimpleNamespace(agent=SimpleNamespace(run_conversation=turn, session_id="s"),
+                             session_id="s", conversation_history=[], _session_db=store)
+    with pytest.raises(SystemExit) as exit_status:
+        cli._run_quiet_single_query(viewer, "ask C")
+    assert exit_status.value.code == 0
+    assert len(prompts) == 2
+    assert "local reply" in prompts[1]
+    assert "not a prompt" not in prompts[1]
+    assert registry.completion_queue.get_nowait() is delegation
+    assert registry.completion_queue.empty()
+    assert capsys.readouterr().out.strip() == "received"
+
+
 def test_quiet_notify_loop_shares_one_linger_budget(monkeypatch):
     """Round 2 waits only the REMAINING budget, not a fresh one per round.
 

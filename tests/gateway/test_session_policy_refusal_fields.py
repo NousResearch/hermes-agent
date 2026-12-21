@@ -193,6 +193,17 @@ def test_the_cli_copy_names_the_field_a_user_reads():
     assert 'invalid_params' in message and 'toolsets' in message
 
 
+def test_a_contract_refusal_names_every_rejected_field_a_user_reads():
+    """The canonical dispatcher refuses with ``fields`` (a list), not ``field`` (#143653, #145286): the
+    received frame's names reach the panel instead of a bare ``invalid_params``."""
+    from hermes_cli.cli_chat_error_copy import agent_init_failure_message
+    from hermes_cli.gateway_client import rpc_error
+
+    exc = rpc_error({'code': 4001, 'message': 'invalid_params',
+                     'data': {'reason': 'invalid_params', 'fields': ['source', 'cols']}})
+    assert 'invalid_params (source, cols)' in agent_init_failure_message(exc)
+
+
 def test_a_refusal_without_a_named_field_reads_exactly_as_before():
     """Refusals raised elsewhere keep their copy: no empty parentheses on the panel."""
     from hermes_cli.cli_chat_error_copy import agent_init_failure_message

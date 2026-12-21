@@ -214,6 +214,25 @@ _idle_collected_for: float | None = None  # quiet-period stamp the last idle col
 _agent_closed_since_idle_collect = False
 
 
+def freeze_boot_heap(*, reason: str) -> int:
+    """Once a long-lived process finished booting: one full collection, then ``gc.freeze()`` the heap that is
+    left (modules, config, adapters, pools) so every later full collection scans only what was allocated after
+    boot (#153727). A gateway's idle full collection otherwise walks the whole multi-profile heap with the GIL
+    held: 4-12 s on a 9-15 profile macOS host, long enough for the liveness watchdog to exit it while platform
+    adapters still poll. Objects frozen here are still freed by reference counting; only a reference cycle
+    among them that becomes garbage later stays (boot-time objects are the process's own, kept for its life).
+    Off with ``context.memory_trim.enabled: false``, like the idle collection itself. Returns objects frozen."""
+    if not _config_settings()[0]:
+        return 0
+    started = time.perf_counter()
+    gc.collect()
+    gc.freeze()
+    frozen = gc.get_freeze_count()
+    logger.info("boot heap frozen: reason=%s objects=%d duration_ms=%.1f", reason, frozen,
+                (time.perf_counter() - started) * 1000)
+    return frozen
+
+
 def note_agent_closed() -> None:
     """A closed agent may leave reference cycles: re-arm the idle collection even within one quiet period."""
     global _agent_closed_since_idle_collect

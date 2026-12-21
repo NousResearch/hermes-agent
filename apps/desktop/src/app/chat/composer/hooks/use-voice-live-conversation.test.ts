@@ -908,7 +908,7 @@ describe('Live voice while Hermes works', () => {
     )
   })
 
-  it('a long silent task gets one spoken progress line at 12 s, then none before 32 s, never over the user', async () => {
+  it('a long silent task gets one spoken progress line at 12 s, then none before 52 s on the same status, never over the user', async () => {
     const turn: Turn = { reply: null, tool: { args: { query: 'Hacker News top stories' }, name: 'web_search' } }
     const { handlers, session, wait } = await delegating(turn)
 
@@ -918,7 +918,8 @@ describe('Live voice while Hermes works', () => {
     expect(session.progress).toHaveBeenCalledOnce()
     expect(session.progress).toHaveBeenCalledWith('d1', 'Status (do not read out): the task is still running, nothing is finished; latest: searching the web for "Hacker News top stories".')
 
-    await wait(19_600)
+    // Same status: the next line waits 40 s, not 20 s (a rephrase of it sounds like a repeat).
+    await wait(39_600)
     expect(session.progress).toHaveBeenCalledOnce()
 
     // The user is talking when the next one would be due: wait for them.

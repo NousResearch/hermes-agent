@@ -10,6 +10,8 @@ from fastapi import HTTPException
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from utils.booleans import parse_bool_token
+
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -253,11 +255,9 @@ def _coerce_bool(value: Any, *, default: bool = False) -> bool:
         return default
     if isinstance(value, (int, float)):
         return bool(value)
-    text = str(value).strip().lower()
-    if text in {"1", "true", "yes", "on"}:
-        return True
-    if text in {"0", "false", "no", "off"}:
-        return False
+    parsed = parse_bool_token(str(value))
+    if parsed is not None:
+        return parsed
     raise ValueError(f"Invalid boolean value: {value}")
 
 

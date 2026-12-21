@@ -386,4 +386,5 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
             "Firecrawl", "keyless/paid · optional gateway",
             "Full search + extract; supports keyless cloud, direct API, and Nous tool-gateway routing.",
             "FIRECRAWL_API_KEY", "Firecrawl API key (optional; blank = keyless cloud or self-hosted)", "https://docs.firecrawl.dev/introduction",
+            optional=True,
         )

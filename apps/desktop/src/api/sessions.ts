@@ -467,21 +467,30 @@ export function mutateSessionFenced<T>(
   })
 }
 
-export function mutateSessionHttp<T>(
+function sessionMutationScope(id: string, profile?: ProfileScope) {
+  const pinned = Boolean(profile && typeof profile === 'object' && profile.pinnedRoute)
+
+  return {
+    connectionId: pinned
+      ? ((profile as { connectionId?: null | string }).connectionId ?? null)
+      : getApiRequestConnection(),
+    ...sessionScoped(profile),
+    ...sessionMutationOwnerPin(id, profile)
+  }
+}
+
+export async function mutateSessionHttp<T>(
   id: string,
   method: 'DELETE' | 'PATCH',
   payload: Record<string, unknown>,
   profile?: ProfileScope,
   beforeSend?: (identity: Partial<SessionMutationIdentity>) => void,
-  revalidate?: () => Promise<void>
+  revalidate?: () => Promise<void>,
+  after?: Promise<unknown>
 ): Promise<T> {
   // Null is the window's v1 route (its primary, local or remote); defaulting it to
   // the registry's 'local' source would pin a remote primary's edits to this machine.
-  const scope = {
-    connectionId: getApiRequestConnection(),
-    ...sessionScoped(profile),
-    ...sessionMutationOwnerPin(id, profile)
-  }
+  const scope = sessionMutationScope(id, profile)
   const path = `/api/sessions/${encodeURIComponent(id)}`
   const query = new URLSearchParams(scope.profile ? { profile: scope.profile } : {})
   const suffix = query.size ? `?${query}` : ''
@@ -515,6 +524,12 @@ export function mutateSessionHttp<T>(
     })
   }
 
+  // Capture the complete route (including a null primary) before a queued edit waits,
+  // but take its revision snapshot only once the previous save has settled.
+  if (after) {
+    await after
+  }
+
   return mutateSessionFenced(
     key,
     () => hermesApi<SessionMutationSnapshot>({ ...scope, path: `${path}/mutation-snapshot${suffix}` }),
@@ -540,12 +555,20 @@ export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: Pr
   )
 }
 
-export function setSessionUnreadRemote(id: string, unread: boolean, profile?: ProfileScope): Promise<{ ok: boolean }> {
+export function setSessionUnreadRemote(
+  id: string,
+  unread: boolean,
+  profile?: ProfileScope,
+  after?: Promise<unknown>
+): Promise<{ ok: boolean }> {
   return mutateSessionHttp(
     id,
     'PATCH',
     { unread },
-    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile),
+    undefined,
+    undefined,
+    after
   )
 }
 
@@ -584,11 +607,7 @@ export interface SessionProjectMembershipResult {
 }
 
 export function getSessionMutationSnapshot(id: string, profile?: ProfileScope): Promise<SessionMutationSnapshot> {
-  const scope = {
-    connectionId: getApiRequestConnection(),
-    ...sessionScoped(profile),
-    ...sessionMutationOwnerPin(id, profile)
-  }
+  const scope = sessionMutationScope(id, profile)
   const query = new URLSearchParams(scope.profile ? { profile: scope.profile } : {})
   const suffix = query.size ? `?${query}` : ''
 

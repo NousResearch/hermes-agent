@@ -870,7 +870,7 @@ class TestSlashOwnerScope:
         runner.adapters = {Platform.SLACK: adapter}
         runner._delivery_adapter_for.return_value = adapter
         runner._is_goal_continuation_event.side_effect = runner_type._is_goal_continuation_event
-        runner._goal_still_active_for_session = lambda _session: True
+        runner._goal_still_active_for_session = lambda _session, _round=None: True
         goal_text = "[Continuing toward your standing goal]\nGoal: next"
         text = goal_text if row == "goal-overflow" else "queued text"
 
@@ -1011,7 +1011,7 @@ class TestSlashRestartRecovery:
         marks = []
         gateway, _ = make_restart_runner(adapter)
         gateway.adapters = {Platform.SLACK: adapter}
-        gateway.session_store.mark_turn_active = lambda _sk: marks.append("active") or "tok"
+        gateway.session_store.mark_turn_active = lambda _sk, **_kw: marks.append("active") or "tok"
         gateway.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
         monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))
@@ -1040,7 +1040,7 @@ class TestSlashRestartRecovery:
 
         authority, wire, find, gates, _failing = await _shared_session_drain(adapter, monkeypatch)
         runner, stand_in, marks = authority.runner, authority.runner._handle_message, []
-        runner.session_store.mark_turn_active = lambda _sk: marks.append("active") or "tok"
+        runner.session_store.mark_turn_active = lambda _sk, **_kw: marks.append("active") or "tok"
         runner.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
         monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))

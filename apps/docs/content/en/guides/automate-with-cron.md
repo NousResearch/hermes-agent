@@ -197,7 +197,7 @@ Chain skills together for complex scheduled tasks. Skills are loaded in order be
 From the tool directly:
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
     skills=["arxiv", "obsidian"],
     prompt="Search arXiv for papers on 'language model reasoning' from the past day. Save the top 3 as Obsidian notes.",

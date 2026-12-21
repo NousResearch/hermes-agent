@@ -224,6 +224,26 @@ def test_resolve_nous_runtime_credentials_prefers_invoke_jwt_and_mirrors(
     assert pool_entries[0]["agent_key"] == token
     assert pool_entries[0]["source"] == auth_mod.NOUS_DEVICE_CODE_SOURCE
 
+def test_resolving_a_usable_stored_key_builds_no_http_client(tmp_path, monkeypatch):
+    """Every gateway turn resolves credentials; a key that needs no refresh needs no network, so no
+    new HTTP client (TLS context, most of the call's cost) is built for it."""
+    import hermes_cli.auth as auth_mod
+    from hermes_cli import auth_nous
+
+    hermes_home = tmp_path / "hermes"
+    token = _invoke_jwt(seconds=3600)
+    _setup_nous_auth(hermes_home, access_token=token, scope=auth_mod.DEFAULT_NOUS_SCOPE,
+                     expires_at=_future_iso(3600), expires_in=3600)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    auth_mod.resolve_nous_runtime_credentials()  # first call may persist routing metadata
+    built: list[int] = []
+    real = auth_nous._nous_http_client
+    monkeypatch.setattr(auth_nous, "_nous_http_client", lambda *a, **k: (built.append(1), real(*a, **k))[1])
+
+    assert auth_mod.resolve_nous_runtime_credentials()["api_key"] == token
+    assert built == [], "a usable stored key built an HTTP client"
+
+
 def test_resolve_nous_runtime_credentials_invoke_jwt_is_idempotent(
     tmp_path,
     monkeypatch,

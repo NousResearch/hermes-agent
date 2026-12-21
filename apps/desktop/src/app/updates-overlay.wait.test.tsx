@@ -194,6 +194,64 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
     }
   )
 
+  it.each([false, true] as const)(
+    'orders the waiting actions for the shell (portal=%s)',
+    portal => {
+      $shellChoice.set(portal)
+      $backendUpdateApply.set({
+        applying: true,
+        command: null,
+        error: null,
+        log: [],
+        message: 'Waiting for active work…',
+        percent: null,
+        stage: 'pull'
+      })
+      $backendUpdateWait.set({
+        actionId: 'a-order',
+        activeWork: [{ kind: 'cron', title: 'Nightly sync' }],
+        cancelError: null,
+        cancelling: false,
+        canCancel: true,
+        forcing: false,
+        owner: null,
+        ownerMode: null,
+        preflightError: null,
+        preflightInstallPending: false,
+        preflightLoading: false,
+        preflightOwner: null,
+        preflightOwnerMode: null,
+        preflightWork: [],
+        waitRemainingS: null,
+        waitingForIdle: true
+      })
+
+      renderOverlay()
+
+      const force = screen.getByRole('button', { name: 'Stop active work & update now' })
+      const cancel = screen.getByRole('button', { name: 'Cancel update' })
+      const background = screen.getByRole('button', { name: 'Continue in background' })
+      const row = (portal ? force : background).parentElement
+
+      expect(row?.className).toBe(portal ? 'discovery-welcome-actions' : 'grid gap-2')
+
+      if (portal) {
+        // Portal: Force update far left · Cancel update · Continue in background far right.
+        expect(force.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        expect(cancel.compareDocumentPosition(background) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      } else {
+        // Classic's vertical stack: Continue in background on top → Cancel update → Force update on bottom.
+        expect(background.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        expect(cancel.compareDocumentPosition(force) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      }
+
+      fireEvent.click(force)
+      const keepWaiting = screen.getByRole('button', { name: 'Keep waiting' })
+      const stopNow = screen.getByRole('button', { name: 'Stop & update now' })
+      expect(keepWaiting.compareDocumentPosition(stopNow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+  )
+
   it('keeps the update running when clicking Continue in background and hides Cancel past pause', () => {
     $backendUpdateApply.set({
       applying: true,

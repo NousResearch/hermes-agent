@@ -1,7 +1,8 @@
 import { atom } from 'nanostores'
 
+import { $heldBackgroundByStoredId } from './durable-status-holds'
 import { lineageAliases } from './session'
-import type { SubagentStatus } from './subagents'
+import { $subagentsBySession, type SubagentStatus } from './subagents'
 
 // App-wide answer to "which conversations still have work running outside
 // their turn?" from the backend's `subagent.roster` read. The event-fed stores
@@ -48,6 +49,44 @@ export const $liveWorkRoster = atom<LiveWorkRoster>({})
  *  colliding id's count or task label from another source. */
 export const $liveWorkRosterRoutes = atom<LiveWorkRosterRoutes>({})
 
+// Single store-level tracker for the newest event-fed / held live-work timestamp.
+// While `prev.at > lastLiveWorkEventAt`, no stale event-fed row can be waiting for
+// a newer roster `at` watermark to prove idle, so identical idle polls can skip
+// mutating `$liveWorkRoster`.
+let lastLiveWorkEventAt = -Infinity
+
+function recordLiveWorkEvent(at: number) {
+  if (Number.isFinite(at) && at > lastLiveWorkEventAt) {
+    lastLiveWorkEventAt = at
+  }
+}
+
+$liveWorkRoster.listen(roster => {
+  if (Object.keys(roster).length === 0) {
+    lastLiveWorkEventAt = -Infinity
+  }
+})
+
+$subagentsBySession.listen((bySession, previous) => {
+  for (const [runtimeId, items] of Object.entries(bySession)) {
+    if (items === previous[runtimeId] || items.length === 0) {
+      continue
+    }
+
+    recordLiveWorkEvent(Math.max(...items.map(item => item.updatedAt || 0)))
+  }
+})
+
+$heldBackgroundByStoredId.listen((holds, previous) => {
+  for (const [storedId, held] of Object.entries(holds)) {
+    if (held === previous[storedId]) {
+      continue
+    }
+
+    recordLiveWorkEvent(held.heardAt)
+  }
+})
+
 function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   if (a.size !== b.size) {
     return false
@@ -60,6 +99,50 @@ function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean 
   }
 
   return true
+}
+
+function sameRosterTasks(
+  a: readonly RosterSubagentTask[] | undefined,
+  b: readonly RosterSubagentTask[] | undefined
+): boolean {
+  if (a === b) {
+    return true
+  }
+
+  if (!a || !b || a.length !== b.length) {
+    return false
+  }
+
+  return a.every((left, i) => {
+    const right = b[i]!
+
+    return (
+      left.id === right.id &&
+      left.goal === right.goal &&
+      left.status === right.status &&
+      left.startedAt === right.startedAt
+    )
+  })
+}
+
+function sameRosterSessions(a: Record<string, LiveWorkCounts>, b: Record<string, LiveWorkCounts>): boolean {
+  const keys = Object.keys(b)
+
+  if (keys.length !== Object.keys(a).length) {
+    return false
+  }
+
+  return keys.every(key => {
+    const prev = a[key]
+    const next = b[key]!
+
+    return (
+      prev !== undefined &&
+      prev.background === next.background &&
+      prev.subagents === next.subagents &&
+      sameRosterTasks(prev.tasks, next.tasks)
+    )
+  })
 }
 
 export function setLiveWorkRosterRoutes(routes: Record<string, readonly string[]>) {
@@ -115,6 +198,10 @@ function parseRosterTasks(raw: unknown): RosterSubagentTask[] | undefined {
   return tasks
 }
 
+function bucketHasWork(sessions: Record<string, LiveWorkCounts>): boolean {
+  return Object.values(sessions).some(c => c.subagents > 0 || c.background > 0)
+}
+
 export function setLiveWorkRosterSource(
   source: string,
   entries: readonly unknown[] | null,
@@ -157,7 +244,20 @@ export function setLiveWorkRosterSource(
     }
   }
 
-  $liveWorkRoster.set({ ...current, [source]: { at, covers: new Set(covers), sessions: bucket } })
+  const prev = current[source]
+  const nextCovers = new Set(covers)
+
+  if (
+    prev !== undefined &&
+    !bucketHasWork(bucket) &&
+    sameStringSet(prev.covers, nextCovers) &&
+    sameRosterSessions(prev.sessions, bucket) &&
+    prev.at > lastLiveWorkEventAt
+  ) {
+    return
+  }
+
+  $liveWorkRoster.set({ ...current, [source]: { at, covers: nextCovers, sessions: bucket } })
 }
 
 export interface RosterLiveEntry {
@@ -381,7 +481,7 @@ export function noteEventFed(eventFedAt: Map<string, number>, aliases: readonly 
 
 /** True when the source's last read reported any live work. */
 export const rosterSourceHasWork = (roster: LiveWorkRoster, source: string) =>
-  Object.values(roster[source]?.sessions ?? {}).some(c => c.subagents > 0 || c.background > 0)
+  bucketHasWork(roster[source]?.sessions ?? {})
 
 /** Newest roster read timestamp reporting active `kind` work for any alias of a
  *  session, or null when no source currently reports work for it. */

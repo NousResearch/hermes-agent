@@ -166,6 +166,7 @@ CASES = [
     Case("patch_session_sidecars", _w("patch_session_sidecars", patch={"_usage_anchor": 5})),
     Case("set_session_tool_pin", _w("set_session_tool_pin", tool_pin={"version": "1", "tools": ["a"]})),
     Case("append_transcript", _w("append_transcript", messages=[{"role": "user", "content": "x", "timestamp": NOW - 1}])),
+    Case("record_tool_dispatch", _w("record_tool_dispatch", tool_call_id="call-1", tool_name="terminal")),
     Case("record_usage", _w("record_usage", input_tokens=5, output_tokens=2, model="m", source="gui")),
     Case("record_auxiliary_usage", _w("record_auxiliary_usage", task="title", input_tokens=3)),
     Case("reopen_orphaned_compression", _w("reopen_orphaned_compression"), store_seed=_store_compressed),

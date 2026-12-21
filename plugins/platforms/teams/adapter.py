@@ -74,7 +74,7 @@ TextBlock: Any = None
 HttpMethod = str  # type: ignore[assignment,misc]
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.helpers import MessageDeduplicator
+from gateway.platforms.helpers import MessageDeduplicator, authorization_ready
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, SendResult, cache_image_from_url, cache_media_bytes_async,
     describe_proxy_error, env_proxy_for_redaction)
@@ -753,7 +753,7 @@ class TeamsAdapter(BasePlatformAdapter):
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit True
         # permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = getattr(activity, "attachments", None) or []
-        if attachments and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is not True:
+        if attachments and await authorization_ready(self) and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is not True:
             attachments = []
         media: list = [m for m in [await self._cache_attachment(a) for a in attachments] if m]
         media_kinds = [kind for _, _, kind in media]  # media items are (path, media_type, kind)

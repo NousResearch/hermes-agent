@@ -32,12 +32,16 @@ export const esModelMenu = {
   allowanceRemaining: (percent: string) => `${percent} % restante`,
   modelShares: 'Proporción de uso por modelo',
   usageUnavailable: 'Uso no disponible temporalmente',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% restante, lectura ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `Queda ${percent} % · se restablece ${time}` : `Queda ${percent} %`,
   poolAccounts: (count: number) => `${count} ${count === 1 ? 'cuenta' : 'cuentas'}`,
   poolLimited: (limited: number, total: number) => `${limited}/${total} cuentas limitadas`,
   poolAccount: (number: number) => `Cuenta ${number}`,
   poolUnknown: 'Uso no disponible',
+  sessionExpired: 'Sesión caducada',
+  sessionExpiredDetail: 'Tu sesión ha caducado. Vuelve a conectarte para continuar.',
+  signInExpired: (provider: string) => (provider ? `El inicio de sesión en ${provider} ha caducado` : 'El inicio de sesión ha caducado'),
   poolUnavailable: 'Vuelve a iniciar sesión',
   usageTip: (provider: string) => `${provider} está cerca de su límite de uso.`,
   usageWindow: (label: string, percent: number, time: null | string) =>

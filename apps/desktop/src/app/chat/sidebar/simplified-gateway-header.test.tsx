@@ -466,3 +466,36 @@ describe('an inactive device', () => {
     expect(screen.getByRole('button', { name: copy.switchToMachine })).toBeTruthy()
   })
 })
+
+describe('the machine name of a Hermes Cloud machine', () => {
+  // Every shape the canonical Cloud predicate accepts: a synced row, and a hand-saved remote the sync
+  // adopted (kind stays `remote`, the Cloud link is what marks it). A plain remote is the control.
+  const synced = { cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'owl', kind: 'cloud', label: 'Night owl' }
+  const adopted = { cloudAccountId: 'acct', cloudMachineId: 'm2', id: 'lark', kind: 'remote', label: 'Lark', url: 'https://lark.example' }
+  const plain = { id: 'lab', kind: 'remote', label: 'Lab box', url: 'https://lab.example' }
+
+  async function hoverName(row: { id: string; label: string }) {
+    $connectionsRegistry.set({ connections: [row], primary: 'local', version: 1 } as never)
+    mount({ connectionId: row.id, label: row.label, selected: false })
+    const name = heading(row.label).querySelector('.portal-machine-name') as HTMLElement
+    fireEvent.pointerMove(name, { pointerType: 'mouse' })
+    // The control waits as long: a tip that never comes reads null.
+    const tip = await screen.findByRole('tooltip', undefined, { timeout: 1000 }).catch(() => null)
+
+    return { name, tip: tip?.textContent ?? null }
+  }
+
+  it.each([
+    ['synced Cloud row', synced],
+    ['remote the Cloud sync adopted', adopted]
+  ])('says Hermes Cloud Machine on hovering the name of a %s', async (_kind, row) => {
+    expect((await hoverName(row)).tip).toBe('Hermes Cloud Machine')
+  })
+
+  it('leaves the name of any other machine without a tooltip', async () => {
+    const { name, tip } = await hoverName(plain)
+
+    expect(tip).toBeNull()
+    expect(name.hasAttribute('data-state')).toBe(false)
+  })
+})

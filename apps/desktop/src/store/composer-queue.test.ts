@@ -11,12 +11,14 @@ import {
   getFrozenQueuedTransport,
   getQueuedPrompts,
   isQueueParked,
+  isSteerableEntry,
   migrateQueuedPrompts,
   parkQueuedPrompts,
   promoteQueuedPrompt,
   queuedSubmissionId,
   reconcileOwnerQueueHold,
   removeQueuedPrompt,
+  removeSentQueuedPrompt,
   resetFrozenQueuedTransportsForTests,
   resolveQueuedPromptTransport,
   shouldAutoDrain,
@@ -46,6 +48,15 @@ function stubRevokeObjectURL() {
 }
 
 describe('composer queue store', () => {
+  it('keeps edits and new arrivals while acknowledging the popped snapshot', () => {
+    const enqueue = (text: string) => enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text })!
+    const sent = [enqueue('one'), enqueue('two')]
+    updateQueuedPrompt(SESSION_KEY, sent[1]!.id, { text: 'edited' })
+    enqueue('late')
+    removeSentQueuedPrompt(SESSION_KEY, sent)
+    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['edited', 'late'])
+  })
+
   beforeEach(() => {
     window.localStorage.removeItem(QUEUE_STORAGE_KEY)
     $queuedPromptsBySession.set({})
@@ -373,6 +384,17 @@ describe('hidden entries', () => {
       { text: '[setup] links opened', displayKind: 'hidden' },
       { text: 'Start without connections.', displayKind: undefined }
     ])
+  })
+})
+
+describe('steerable entries', () => {
+  const entry = { attachments: [], text: 'next prompt' }
+
+  it('does not steer a quote reply, but steers the same words without one', () => {
+    const replyTo = { author: 'user' as const, excerpt: 'the earlier question', messageId: 'user-1' }
+
+    expect(isSteerableEntry({ ...entry, replyTo })).toBe(false)
+    expect(isSteerableEntry(entry)).toBe(true)
   })
 })
 

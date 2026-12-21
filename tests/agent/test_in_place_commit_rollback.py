@@ -100,6 +100,13 @@ def _counts(db, sid):
     return total, active
 
 
+def _repeat_search(task_id):
+    from tools.builtin.files import tracking
+
+    with tracking._read_tracker_lock:
+        return tracking._bump_consecutive(tracking._task_data(task_id), ("search", "flag"))
+
+
 class TestInPlaceCommitFailureRollback:
     def test_failed_commit_does_not_reinsert_the_transcript(self):
         """The store's compaction commit raises → live list must return to the snapshot."""
@@ -125,10 +132,12 @@ class TestInPlaceCommitFailureRollback:
             def _locked(*_a, **_kw):
                 raise RuntimeError("database is locked (concurrent drain)")
 
+            assert [_repeat_search(sid) for _ in range(3)] == [1, 2, 3]
             with patch.object(type(db.messages), "compact", _locked):
                 compressed, _prompt = compress_context(
-                    agent, messages, approx_tokens=900_000, system_message="sys"
+                    agent, messages, approx_tokens=900_000, system_message="sys", task_id=sid
                 )
+            assert _repeat_search(sid) == 4  # Rollback retained the previous results.
 
             # ── Precondition: the commit genuinely did not land. Without this
             # the assertions below would pass vacuously on a path that
@@ -164,9 +173,11 @@ class TestInPlaceCommitFailureRollback:
             agent._last_flushed_db_idx = 8
 
             messages = [{"role": "user", "content": f"m{i}"} for i in range(8)]
+            assert [_repeat_search(sid) for _ in range(3)] == [1, 2, 3]
             compressed, _prompt = compress_context(
-                agent, messages, approx_tokens=900_000, system_message="sys"
+                agent, messages, approx_tokens=900_000, system_message="sys", task_id=sid
             )
+            assert _repeat_search(sid) == 1
 
             total, active = _counts(db, sid)
             assert active == len(compressed) == 4, "in-place commit must compact"

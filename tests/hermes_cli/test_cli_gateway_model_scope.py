@@ -84,7 +84,6 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     for callback in ("_secret_capture_callback", "_sudo_password_callback", "_approval_callback",
                      "_vault_unlock_callback", "_vault_save_login_callback", "_vault_code_callback"):
         setattr(stub, callback, None)
-    stub._pending_moa_config = None
     stub._resumed = False
     stub.conversation_history = []
     stub._active_agent_route_signature = None

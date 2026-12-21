@@ -6,6 +6,7 @@ import hashlib
 import json
 import secrets
 import shutil
+import subprocess
 import sys
 import time
 import urllib.request
@@ -312,10 +313,21 @@ def summary(run: Run) -> dict:
 
 
 def gc(days: float) -> dict:
-    """Drop cached trees unused for *days* and finished run dirs older than that."""
+    """Drop cached trees unused for *days* and finished run dirs older than that.
+
+    One collector at a time: a second gc would race the first over the same stamps and run dirs.
+    """
+    try:
+        with trees.claim(".gc"):
+            return _gc(days)
+    except trees.SlotBusy:
+        return {"removed_trees": [], "removed_runs": [], "failed": [], "skipped": "another gc is running"}
+
+
+def _gc(days: float) -> dict:
     cutoff = time.time() - days * 86400
     in_use = {row["tree"] for run in live_runs() for row in run.state.get("legs", []) + run.state.get("machines", [])}
-    removed_trees, removed_runs = [], []
+    removed_trees, removed_runs, failed = [], [], []
     for stamp in paths.trees_root().glob("*.used"):
         tree = stamp.with_suffix("")
         if stamp.stat().st_mtime >= cutoff or str(tree) in in_use:
@@ -324,9 +336,13 @@ def gc(days: float) -> dict:
             with trees.claim(tree.name):  # an `up` still preparing this slot holds it
                 # The tree's PM install record (its env) is keyed by the tree path: it goes with it.
                 shutil.rmtree(installs_root() / install_key(tree), ignore_errors=True)
-                trees.git("worktree", "remove", "--force", str(tree))
+                if tree.exists():  # a tree deleted by hand leaves only its stamp behind
+                    trees.git("worktree", "remove", "--force", str(tree))
                 stamp.unlink()
         except trees.SlotBusy:
+            continue
+        except subprocess.CalledProcessError as exc:  # one bad tree must not strand the rest
+            failed.append({"tree": str(tree), "error": (exc.stderr or str(exc)).strip()})
             continue
         removed_trees.append(str(tree))
     trees.git("worktree", "prune")
@@ -335,4 +351,4 @@ def gc(days: float) -> dict:
         if run.id not in live and run.state.get("created", 0) < cutoff:
             shutil.rmtree(run.dir)
             removed_runs.append(run.id)
-    return {"removed_trees": removed_trees, "removed_runs": removed_runs}
+    return {"removed_trees": removed_trees, "removed_runs": removed_runs, "failed": failed}

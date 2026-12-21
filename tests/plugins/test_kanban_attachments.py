@@ -239,6 +239,26 @@ def test_upload_list_download_delete_roundtrip(client):
     ).json()["attachments"] == []
 
 
+def test_upload_rejects_linked_task_attachment_directory(client, kanban_home):
+    task_id = _create_task_via_api(client)
+    outside = kanban_home / "outside"
+    outside.mkdir()
+    task_dir = kb.task_attachments_dir(task_id)
+    task_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        task_dir.symlink_to(outside, target_is_directory=True)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+
+    response = client.post(
+        f"/api/plugins/kanban/tasks/{task_id}/attachments",
+        files={"file": ("notes.txt", b"notes", "text/plain")},
+    )
+
+    assert response.status_code == 400
+    assert not (outside / "notes.txt").exists()
+
+
 def test_upload_sanitizes_traversal_filename(client):
     task_id = _create_task_via_api(client)
     r = client.post(

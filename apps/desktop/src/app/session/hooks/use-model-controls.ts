@@ -9,13 +9,18 @@ import { isBusySessionModelSwitch } from '@/lib/gateway-rpc'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import {
   customDefaultSupersedesPick,
+  markCatalogPending,
   moaPickRemoved,
   modelOptionsQueryKey,
-  requestModelOptions
+  modelSetupOwner,
+  queueCatalogPick,
+  requestModelOptions,
+  withoutRouteUsage
 } from '@/lib/model-options'
+import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
-import { notify, notifyError } from '@/store/notifications'
+import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
@@ -46,6 +51,7 @@ import {
   beginModelPick,
   bumpModelPickEpoch,
   clearReconciledPickRoute,
+  hasPendingModelPick,
   isPickSuperseded,
   modelPickKey,
   type ModelPickSnapshot,
@@ -57,6 +63,8 @@ import { monotonicRevision } from './use-message-stream/utils'
 
 interface ModelControlsOptions {
   cacheOwnerConnectionId?: string
+  /** Desktop route alias for provider setup; cacheProfile may be a backend target. */
+  setupProfile?: string
   cacheProfile?: string
   queryClient: QueryClient
   requestGateway: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
@@ -255,6 +263,7 @@ function shouldDiscardModelRefresh(opts: {
 export function useModelControls({
   cacheOwnerConnectionId,
   cacheProfile,
+  setupProfile,
   queryClient,
   requestGateway
 }: ModelControlsOptions) {
@@ -281,7 +290,7 @@ export function useModelControls({
         // Keep that optimistic cache structurally complete; the composer
         // interprets a response without `providers` as an empty catalog.
         const providers = prev?.providers?.length
-          ? prev.providers
+          ? withoutRouteUsage(prev.providers)
           : provider && model
             ? [{ models: [model], name: provider, slug: provider }]
             : []
@@ -470,6 +479,7 @@ export function useModelControls({
       const baseRevision = liveSessionId ? $sessionStates.get()[liveSessionId]?.revision : undefined
       const composerScope = getComposerSelectionScope()
       const liveGatewayProfile = cacheProfile || $activeGatewayProfile.get()
+      const owner = modelSetupOwner(cacheOwnerConnectionId, liveGatewayProfile, setupProfile)
 
       const paintSelection = () => {
         if (touchesPrimary) {
@@ -487,9 +497,18 @@ export function useModelControls({
         })
       }
 
+      const catalog = {
+        exact: true,
+        queryKey: modelOptionsQueryKey(liveGatewayProfile, liveSessionId, cacheOwnerConnectionId)
+      }
       const cacheSelection = (provider: string, model: string) => {
+        // Cancel before painting: React Query reverts a cancelled fetch to its pre-read state.
+        // Cancelling the query also detaches an RPC transport which cannot itself abort.
+        void queryClient.cancelQueries(catalog)
         updateModelOptionsCache(liveSessionId, provider, model, touchesPrimary && !liveSessionId, liveGatewayProfile)
       }
+
+      const pending = (value: boolean) => markCatalogPending(queryClient.getQueryCache().find(catalog), value)
 
       const restoreSnapshot = (
         snapshot: ModelPickSnapshot,
@@ -520,6 +539,10 @@ export function useModelControls({
           revision
         })
         cacheSelection(snapshot.provider, snapshot.model)
+        if (!hasPendingModelPick(pickKey)) {
+          // Only a live observer should refetch. Inactive sessions stay stale until remount.
+          void queryClient.invalidateQueries(catalog)
+        }
       }
 
       paintSelection()
@@ -536,6 +559,7 @@ export function useModelControls({
       // Per owner: another owner can hold a session with the same id (imports).
       const pickKey = modelPickKey(liveSessionId, cacheOwnerConnectionId, liveGatewayProfile)
       const pickToken = beginModelPick(pickKey, before, readSnapshot(), baseRevision)
+      pending(true)
 
       const handleApplied = (token: number, result?: ModelSwitchResponse) => {
         const receipt = receiptFromSwitchResult(selection, result)
@@ -544,6 +568,19 @@ export function useModelControls({
           liveAuthoritative: readLiveAuthoritative(liveSessionId),
           receipt
         })
+        // Track the ledger's confirmed route even under a newer optimistic pick.
+        // A rejection restores that route, not necessarily the running one.
+        if (
+          settlement.kind === 'reconcile' ||
+          (settlement.kind === 'keep' && (settlement.confirmedWhilePending || settlement.superseded === false))
+        ) {
+          queueCatalogPick(
+            queryClient.getQueryCache().find(catalog),
+            result?.deferred ? selection : undefined,
+            result?.revision ?? baseRevision
+          )
+        }
+        pending(hasPendingModelPick(pickKey))
 
         if (settlement.kind !== 'reconcile') {
           if (settlement.kind === 'keep' && settlement.superseded === false) {
@@ -598,6 +635,7 @@ export function useModelControls({
           liveAuthoritative: readLiveAuthoritative(liveSessionId)
         })
 
+        pending(hasPendingModelPick(pickKey))
         if (settlement.kind === 'overtaken') {
           const auth = settlement.authoritative
           const liveState = $sessionStates.get()[liveSessionId]
@@ -676,9 +714,9 @@ export function useModelControls({
         // the switch publishes session.info when it lands, and that is what
         // re-syncs every surface.
         if (!result?.deferred) {
-          void queryClient.invalidateQueries({
-            queryKey: modelOptionsQueryKey(liveGatewayProfile, liveSessionId, cacheOwnerConnectionId)
-          })
+          if (!hasPendingModelPick(pickKey)) {
+            void queryClient.invalidateQueries(catalog)
+          }
         } else {
           notify({
             id: `model-pick-deferred-${liveSessionId}`,
@@ -717,6 +755,7 @@ export function useModelControls({
           // and that answer only exists once the user answers the dialog.
           void surfaceModelSwitchConfirm({
             confirmMessage: result.confirm_message,
+            owner,
             failureMessage: copy.modelSwitchFailed,
             // Staleness guard — the session or model can move on while the
             // dialog is open. Answering it must not clobber the newer choice:
@@ -741,6 +780,7 @@ export function useModelControls({
               paintSelection()
               cacheSelection(selection.provider, selection.model)
               retryToken = beginModelPick(pickKey, retryBefore, readSnapshot(), retryBaseRevision)
+              pending(true)
             },
             requestConfirmed: () => requestSwitch(true),
             finish: confirmedResult => {
@@ -803,13 +843,13 @@ export function useModelControls({
         }
 
         if (!abandoned && !isConfirmedRouteTimeout(confirmedSameRoute, err)) {
-          notifyError(err, copy.modelSwitchFailed)
+          notifyModelSwitchError(err, copy.modelSwitchFailed, owner)
         }
 
         return false
       }
     },
-    [cacheOwnerConnectionId, cacheProfile, copy, queryClient, requestGateway, t, updateModelOptionsCache]
+    [cacheOwnerConnectionId, cacheProfile, copy, queryClient, requestGateway, setupProfile, t, updateModelOptionsCache]
   )
 
   return { applySavedMainModel, followDefaultModel, refreshCurrentModel, selectModel }

@@ -165,11 +165,13 @@ def _(rid, params: dict) -> dict:
 @method("shared_metrics.desktop_onboarding")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
-    """One Desktop first-run step transition, once per (step, event) per profile. Always ``{ok: true}``."""
+    """One Desktop first-run step transition, once per (step, event) per profile. ``recorded: true``
+    once settled (row and claim committed together, or already claimed) so the client stops resending;
+    false keeps it pending. ``ok`` stays for older clients, which ack on any reply."""
     from hermes_cli.observability.shared_metrics_desktop import record_desktop_onboarding
 
-    record_desktop_onboarding(step=params.get("step"), event=params.get("event"))
-    return _ok(rid, {"ok": True})
+    recorded = record_desktop_onboarding(step=params.get("step"), event=params.get("event"))
+    return _ok(rid, {"ok": True, "recorded": recorded})
 
 
 @method("shared_metrics.desktop_dislike")

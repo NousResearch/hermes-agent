@@ -12,6 +12,7 @@ from ..conversation.messages import ToolCallUids
 from ..conversation.sessions import SessionLifecycleStatus, TitleSource
 from ..core.fences import AuthorityEpoch, ExecutionGeneration
 from ..core.identity import JsonValue, MessageId, SessionId
+from .receipts import WorkerToolDispatch
 from .vocabulary import ROW_ANNOTATION_KEYS
 
 if TYPE_CHECKING:
@@ -202,5 +203,9 @@ class WorkerSessionVerbs(Protocol):
         ...
 
     def append_transcript(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, messages: Sequence[WorkerMessage], **options: Unpack[TranscriptAppendOptions]) -> WorkerAppendResult:
-        """``transcript.append`` with ``{"messages"[, "turn_lease_holder"]}``: at most 1000 dicts within :data:`persistence.workers.vocabulary.WORKER_MESSAGE_FIELDS` with role user, assistant, system or tool (``invalid_params``); a ``_row_id`` outside this transcript is ``permission_denied``; then the transcript append with its write guards (``TurnLeaseLost``, ``CompressionInProgress``, ``CompressionClosed``). Backend lease reclaim: a stale compression lock or turn lease whose holder process is dead is deleted inside the append guard."""
+        """``transcript.append`` with ``{"messages"[, "turn_lease_holder"]}``: dicts within :data:`persistence.workers.vocabulary.WORKER_MESSAGE_FIELDS` with role user, assistant, system or tool (``invalid_params``); a ``_row_id`` outside this transcript is ``permission_denied``; then the transcript append with its write guards (``TurnLeaseLost``, ``CompressionInProgress``, ``CompressionClosed``). Backend lease reclaim: a stale compression lock or turn lease whose holder process is dead is deleted inside the append guard."""
+        ...
+
+    def record_tool_dispatch(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, tool_call_id: str, tool_name: str) -> WorkerToolDispatch:
+        """``tool.dispatch`` with ``{"tool_call_id", "tool_name"}``, each a non-empty string of at most 1024 characters (``invalid_params``): the worker is about to invoke that call's handler, and must not unless this commits. No session state changes (no revision bump): the receipt ``{"tool_dispatch": {"session_id", "tool_call_id", "tool_name", "dispatched_at"}}``, stamped with the owner's clock in the committing transaction, is itself the evidence ``WorkerReceiptReads.tool_dispatches`` reads, and it outlives the execution. An exact retry returns the stored record unchanged."""
         ...

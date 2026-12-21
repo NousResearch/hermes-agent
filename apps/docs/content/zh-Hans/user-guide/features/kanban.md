@@ -128,6 +128,18 @@ Slug 经过验证：小写字母数字 + 连字符 + 下划线，1-64 个字符�
 所有仪表盘 API 端点接受 `?board=<slug>` 进行看板范围限定。事件 WebSocket 在连接时固定到一个看板；在 UI 中切换会针对新看板打开一个新的 WS。
 
 
+### 迁移和检查看板
+
+```bash
+hermes kanban boards export default --output board.tar.gz
+hermes kanban boards import board.tar.gz --as restored
+hermes kanban --board restored list
+```
+
+导入始终创建新看板，不覆盖或合并已有看板。若名称冲突，请使用命令输出的带后缀名称。归档默认包含任务、评论、历史和附件，请妥善保管；可用 `--no-attachments` 排除附件。`hermes kanban --board restored repair` 检查完整性。如果只是可修复的索引损坏，会先备份再重建索引；其他损坏只报告，不修复。
+
+多行任务说明可用 `hermes kanban create "审阅报告" --body-file brief.md`，或用 `--body-file -` 从标准输入读取，不能与 `--body` 并用。`hermes kanban notify-subscribe` 的 `--notifier-profile` 指定负责投递通知的智能体（默认当前智能体），并不改变任务执行者。
+
 ## 快速开始
 
 以下命令是**你**（人类）设置看板和创建任务的操作。一旦任务被分配，调度器就会将分配的智能体作为 worker 启动，从那时起**模型通过 `kanban_*` 工具调用驱动任务，而不是 CLI 命令** —— 详见[Worker 如何与看板交互](#how-workers-interact-with-the-board)。
@@ -297,7 +309,7 @@ kanban_complete(summary="decomposed into 2 research tasks + 1 writer; linked dep
 
 ### 为特定任务固定额外 skill
 
-有时单个任务需要受让人智能体默认不携带的专业上下文 —— 需要 `translation` skill 的翻译任务、需要 `github-code-review` 的审查任务、需要 `security-pr-audit` 的安全审计。与其每次都编辑受让人的智能体，不如直接将 skill 附加到任务上。
+有时单个任务需要受让人智能体默认不携带的专业上下文 —— 需要 `translation` skill 的翻译任务、需要 `requesting-code-review` 的审查任务、需要 `security-pr-audit` 的安全审计。与其每次都编辑受让人的智能体，不如直接将 skill 附加到任务上。
 
 **从编排器 agent**（常见情况 —— 一个 agent 将工作路由到另一个），使用 `kanban_create` 工具的 `skills` 数组：
 
@@ -311,7 +323,7 @@ kanban_create(
 kanban_create(
     title="audit auth flow",
     assignee="reviewer",
-    skills=["security-pr-audit", "github-code-review"],
+    skills=["security-pr-audit", "requesting-code-review"],
 )
 ```
 
@@ -325,7 +337,7 @@ hermes kanban create "translate README to Japanese" \
 hermes kanban create "audit auth flow" \
     --assignee reviewer \
     --skill security-pr-audit \
-    --skill github-code-review
+    --skill requesting-code-review
 ```
 
 **从仪表盘**，在内联创建表单的 **skills** 字段中以逗号分隔输入 skill 名称。

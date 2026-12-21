@@ -1,5 +1,6 @@
 export { sameAttachmentTurn } from './attachment-turn'
 export { retireSupersededErrorCards } from './error-cards'
+export { hiddenTurnMark, opensHiddenTurn } from './hidden-turn'
 export { toChatMessages } from './hydration'
 export {
   appendAssistantTextPart,
@@ -33,6 +34,8 @@ export {
   reconcileLocalAssistantTimeline,
   spliceOlderPreservedRows
 } from './reconciliation'
+export { heldSubmissionIds, storedSubmissionIds } from './submission-ids'
+export { textFromUnknown, withStringText } from './text-coerce'
 export {
   concatPartsByToolCall,
   hasUnresolvedToolCall,

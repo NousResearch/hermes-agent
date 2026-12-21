@@ -10,9 +10,8 @@ active/compacted/display_order/display_identity differing.
 This test rebuilds that measured end-state (compaction carry + a skewed stored
 identity/order on the copy, as left behind by a generation that computed the
 identity differently), drives one more compaction, and asserts the behavior
-contract: one logical message, one projection entry. The heal lives on the
-compaction write path (not the read path) so paged display reads stay bounded
-in the size of the page, not the transcript.
+contract: two distinct physical slots before healing, one slot after healing,
+and a single visible message both before and after.
 """
 
 from persistence.sqlite._holder import StoreHolder
@@ -52,7 +51,11 @@ def _carry_and_split(db, sid, reply_text):
             "AND active = 0 AND id <> ?", (sid, copy_id))
         return copy_id
 
-    return db._execute_write(_split)
+    copy_id = db._execute_write(_split)
+    assert db._read_one(
+        "SELECT COUNT(DISTINCT display_order) FROM messages WHERE session_id = ? AND role = 'assistant' "
+        "AND (active = 1 OR compacted = 1)", (sid,))[0] == 2
+    return copy_id
 
 
 def _compact_again(db, sid, reply_text):
@@ -64,6 +67,9 @@ def _compact_again(db, sid, reply_text):
     tail = [m for m in live if m["role"] == "assistant" and m["content"] == reply_text][-1:]
     archive_and_compact(
         db, sid, [{"role": "user", "content": "[summary 2]"}] + tail, tail_count=0)
+    assert db._read_one(
+        "SELECT COUNT(DISTINCT display_order) FROM messages WHERE session_id = ? AND role = 'assistant' "
+        "AND (active = 1 OR compacted = 1)", (sid,))[0] == 1
 
 
 def _reply_count(db, sid, reply_text):
@@ -76,7 +82,9 @@ class TestSplitDisplayGenerationProjectsOnce:
         from pathlib import Path
         db = StoreHolder(Path(tmp_path) / "state.db")
         _carry_and_split(db, "chat", "same reply")
-        assert _reply_count(db, "chat", "same reply") == 2
+        # One message per uid (#155151): the read shows the split generation once even before the healing
+        # compaction re-folds it on disk.
+        assert _reply_count(db, "chat", "same reply") == 1
         _compact_again(db, "chat", "same reply")
 
         assert _reply_count(db, "chat", "same reply") == 1
@@ -90,7 +98,7 @@ class TestSplitDisplayGenerationProjectsOnce:
         from pathlib import Path
         db = StoreHolder(Path(tmp_path) / "state.db")
         _carry_and_split(db, "chat", "")
-        assert _reply_count(db, "chat", "") == 2
+        assert _reply_count(db, "chat", "") == 1  # read-side: one message per uid (#155151)
         _compact_again(db, "chat", "")
 
         assert _reply_count(db, "chat", "") == 1

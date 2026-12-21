@@ -58,6 +58,45 @@ def test_a_scope_keeps_the_folder_it_resolved_when_its_symlink_is_repointed(tmp_
     assert rebuilt != scope
 
 
+@pytest.mark.platforms("posix")  # symlinked folders
+def test_a_renamed_home_with_a_compat_link_gets_its_new_canonical_key(tmp_path):
+    blue = tmp_path / "profiles" / "blue"
+    blue.mkdir(parents=True)
+    assert ProfileScope(profile_dir=blue, name="p").profile_dir == blue.resolve()  # remembered
+    green = tmp_path / "profiles" / "green"
+    blue.rename(green)
+    blue.symlink_to(green, target_is_directory=True)  # compatibility link at the old name
+    # CONTRACT: one folder, one key: a scope built through the old name after the move names the new folder.
+    moved = ProfileScope(profile_dir=blue, name="p")
+    assert moved.profile_dir == green.resolve()
+    assert moved == ProfileScope(profile_dir=green, name="p")
+    gold = tmp_path / "profiles" / "gold"
+    gold.mkdir()
+    blue.unlink()
+    blue.symlink_to(gold, target_is_directory=True)
+    assert moved.profile_dir == green.resolve()  # a later repoint moves no scope already built
+    store = tmp_path / "store"
+    (store / "p" / "home").mkdir(parents=True)
+    assert ProfileScope(profile_dir=store / "p" / "home", name="p").profile_dir == (store / "p" / "home").resolve()
+    store.rename(tmp_path / "store2")
+    store.symlink_to(tmp_path / "store2", target_is_directory=True)  # a parent moved, link at its old name
+    assert ProfileScope(profile_dir=store / "p" / "home", name="p").profile_dir == (tmp_path / "store2" / "p" / "home").resolve()
+
+
+def test_rebuilding_a_scope_for_an_unchanged_home_resolves_it_once(tmp_path, monkeypatch):
+    home = tmp_path / "profiles" / "a"
+    home.mkdir(parents=True)
+    link = tmp_path / "home-link"
+    link.symlink_to(home, target_is_directory=True)
+    expected = home.resolve()
+    resolves = []
+    real_resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: resolves.append(self) or real_resolve(self, strict))
+    # The change watcher rebuilds scopes for the same homes every 0.5 s (#168783): only the first walks the path.
+    assert [ProfileScope(profile_dir=link, name="a").profile_dir for _ in range(5)] == [expected] * 5
+    assert resolves == [link]
+
+
 def test_a_folder_not_on_disk_gets_its_lenient_key(tmp_path):
     missing = tmp_path / "not-yet" / ".." / "later"
     # CONTRACT: a home that does not exist yet resolves leniently, before the folder is created.

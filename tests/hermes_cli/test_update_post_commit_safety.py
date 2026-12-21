@@ -60,7 +60,7 @@ _CHILD = textwrap.dedent('''
     from hermes_cli import update_cmd_fleet_verify as verify, update_cmd_maint as maint
     entered = cell / "migration-entered"
 
-    def mark_migration_entered() -> None:
+    def mark_migration_entered(**_) -> None:
         entered.write_text("entered", encoding="utf-8")
 
     gateway_migrate.maybe_auto_migrate_after_update = mark_migration_entered

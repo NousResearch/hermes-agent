@@ -99,6 +99,7 @@ import { luminance } from '@/themes/color'
 import { type ThemeMode, useTheme } from '@/themes/context'
 import { isUserTheme, resolveTheme } from '@/themes/user-themes'
 
+import { drawableProjectIcon } from '../chat/sidebar/projects/project-appearance'
 import type { SidebarProjectTree } from '../chat/sidebar/projects/workspace-groups'
 import { buildSessionByAnyId, resolvePinnedSessions } from '../chat/sidebar/session-index'
 import { openSessionFromPicker, openSessionIntentFromModifiers } from '../open-session'
@@ -824,7 +825,11 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     return liveRows.filter(session => !pinned.has(session.id)).map(toSessionEntry)
   }, [liveRows, pinnedSessions])
 
-  const archivedSessions = useMemo(() => (archivedQuery.data?.sessions ?? []).map(toSessionEntry), [archivedQuery.data])
+  // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
+  const archivedSessions = useMemo(
+    () => (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry),
+    [archivedQuery.data]
+  )
 
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.
@@ -937,7 +942,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         },
         ...filterVisibleProjects(projectTree, dismissedAutoProjects).map(project => ({
           comboHint: 'mod+enter',
-          icon: codiconIcon(project.icon || (project.isNoProject ? 'home' : 'folder-library')),
+          icon: codiconIcon(drawableProjectIcon(project.icon) ?? (project.isNoProject ? 'home' : 'folder-library')),
           id: `project-${project.id}`,
           keywords: ['project', 'workspace', 'go to', project.label, ...(project.path ? [project.path] : [])],
           label: project.label,

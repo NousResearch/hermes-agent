@@ -32,12 +32,16 @@ export const jaModelMenu = {
   allowanceRemaining: (percent: string) => `${percent}% 残り`,
   modelShares: 'モデル別の使用割合',
   usageUnavailable: '現在、使用状況を取得できません',
+  usageLastKnown: (percent: number, ago: string) => `残り ${percent}%（${ago}時点）`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `残り ${percent}% · ${time} にリセット` : `残り ${percent}%`,
   poolAccounts: (count: number) => `${count} アカウント`,
   poolLimited: (limited: number, total: number) => `${total} アカウント中 ${limited} 件が制限中`,
   poolAccount: (number: number) => `アカウント ${number}`,
   poolUnknown: '使用量を取得できません',
+  sessionExpired: 'セッションの有効期限切れ',
+  sessionExpiredDetail: 'セッションの有効期限が切れました。再接続して続行してください。',
+  signInExpired: (provider: string) => (provider ? `${provider} のサインインの有効期限が切れました` : 'サインインの有効期限が切れました'),
   poolUnavailable: '再ログインしてください',
   usageTip: (provider: string) => `${provider} は利用上限に近づいています。`,
   usageWindow: (label: string, percent: number, time: null | string) =>

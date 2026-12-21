@@ -175,7 +175,7 @@ def interrupt_side_agents(runner, reason):
     for authority in all_authorities(runner):
         for _, holder in side_agents(authority):
             if holder and holder[0] is not None:
-                count += bool(interrupt_for_stop(authority, holder[0], reason))
+                count += bool(interrupt_for_stop(authority, holder[0], reason, tool_reason='gateway shutdown'))
     return count
 
 
@@ -356,10 +356,14 @@ def stop_authority_work(authority):
             live.pending_retry_pending = False
             live.pending_retry_local_info = False
     from gateway.run_runtime import stop_authority_turns
+    # Every join poll repeats it: a worker that turns up mid-join gets the mode ``_stop_hands_off``
+    # holds at that poll (hand-off or Stop).
     stop_authority_turns(authority, in_process=True)
     for _, holder in [*physical_workers(authority), *side_agents(authority)]:
         if holder and holder[0] is not None:
-            interrupt_for_stop(authority, holder[0], 'Profile runtime is stopping')
+            # Labelled like stop_authority_turns' interrupt: an unlabelled hard interrupt reads as the person's
+            # Stop, which drops a leftover steer and ends the chat's open provider outage.
+            interrupt_for_stop(authority, holder[0], 'Profile runtime is stopping', tool_reason='gateway shutdown')
     for cancel in getattr(authority, '_cron_cancellations', {}).values():
         cancel.set()
 

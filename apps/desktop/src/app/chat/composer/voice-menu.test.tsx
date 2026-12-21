@@ -79,7 +79,7 @@ describe('VoiceMenu wake-word feedback (HADESK-85)', () => {
 })
 
 describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
-  it("opens each missing engine's own vendor key card, and says the live engines are not part of Nous", () => {
+  it("opens each missing engine's own vendor key card, and says only GPT-Live can run on Nous credits", () => {
     $voiceLiveStatus.set({
       available: false,
       engines: {
@@ -114,7 +114,7 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
     }
 
     expect(opened('Grok Voice: sign in or add an xAI API key')).toEqual(['/settings', 'providers', 'keys', 'XAI_API_KEY'])
-    expect(opened('GPT-Live: sign in or add an OpenAI API key')).toEqual([
+    expect(opened('GPT-Live: sign in to Nous or ChatGPT, or add an OpenAI API key')).toEqual([
       '/settings',
       'providers',
       'keys',
@@ -122,7 +122,7 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
     ])
     // Gemini has its key: no row for it.
     expect(screen.queryByText(/^Gemini Live: sign in/)).toBeNull()
-    expect(screen.getByText(/not on your Nous subscription/)).toBeTruthy()
+    expect(screen.getByText(/GPT-Live runs on your Nous account/)).toBeTruthy()
   })
 })
 

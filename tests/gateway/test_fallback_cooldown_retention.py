@@ -106,7 +106,7 @@ def test_resolution_fallback_is_announced_once_while_the_primary_stays_benched(d
     if displaced_provider:  # turn one replaces an agent whose run already fell back (and said so) to that route
         displaced = SimpleNamespace(provider=displaced_provider, model="fb-model", _provider_fallback_active=True)
         runner._agent_cache["test-session-key"] = (displaced, ("primary-sig",), None, "sid")
-    fb = {"provider": "openrouter", "model": "fb-model", "api_key": "k", "base_url": "u"}
+    fb = {"provider": "openrouter", "model": "fb-model", "api_key": "backup-key", "base_url": "u"}
 
     def turn():
         ctx = TurnContext(

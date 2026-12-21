@@ -253,6 +253,12 @@ test('Webapp pages older messages by before_cursor without drift under live appe
       expect(typeof cursor1).toBe('string')
       expect(cursor1.length).toBeGreaterThan(0)
 
+      // Scroll away from the live edge before clicking content above it.
+      const transcript = page.locator('[data-slot="aui_thread-viewport"]').first()
+      await transcript.hover()
+      await page.mouse.wheel(0, -600)
+      await expect.poll(() => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(0)
+
       // Live append 15 rows to the tip segment BEFORE the user pages back.
       appendLiveTurns(sandbox.hermesHome, env, 'BATCH1', 15)
 

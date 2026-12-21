@@ -43,6 +43,8 @@ __all__ = [
     "EventAttachmentConflictError",
     "EventConflictError",
     "EventCursorConflictError",
+    "GroupChatRoom",
+    "GroupChatRooms",
     "HostedMemberGuard",
     "HostedOwnerClaim",
     "HostedPlacement",
@@ -477,6 +479,25 @@ class AttachmentData:
     data: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class GroupChatRoom:
+    """One room for the install snapshot's group chat counts: ``active_since`` is a ``message.user`` event and ``created_since`` the room's creation at or after the asked time; ``linked`` is a member served by another gateway."""
+
+    room_id: str
+    disbanded: bool
+    active_since: bool
+    created_since: bool
+    linked: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GroupChatRooms:
+    """The rooms one store drives and the ids of disbanded rooms it already pruned."""
+
+    rooms: tuple[GroupChatRoom, ...]
+    retired_ids: frozenset[str]
+
+
 @runtime_checkable
 class HostedRoomRepository(Protocol):
     """Hosted room owners, transport bindings, member sessions, rooms and the room event log; the runtime check is an assembly diagnostic only, never contract coverage.
@@ -605,6 +626,10 @@ class HostedRoomRepository(Protocol):
 
     def probe_hosted_room(self, *, placement: HostedPlacement, room_id: str) -> bool:
         """Whether a live room exists, without creating, migrating or waiting: False when the placement's store, or the part of it that keeps rooms, does not exist yet; a store failure raises ``RoomProbeUnavailableError('hosted room ownership is temporarily unavailable')``."""
+        ...
+
+    def group_chat_rooms(self, *, placement: HostedPlacement, since: float) -> GroupChatRooms:
+        """Every room the placement's store drives, disbanded ones included, with its per-room flags at ``since``, and the retired room ids; a room whose authority ends in ``:gateway-store`` was handed to the gateway and is left out. One read that runs none of the hosted-room setup, so it never creates the store or its room tables: no rooms when the store or its room table does not exist; no retired ids when that table does not; ``PermanentStoreError`` when the room table exists without the event or link table."""
         ...
 
     def latest_event_payload(self, *, placement: HostedPlacement, room_id: str, kind: str, before_seq: int | None = None) -> Mapping[str, JsonValue] | None:

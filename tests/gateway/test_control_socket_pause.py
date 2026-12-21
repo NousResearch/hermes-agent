@@ -30,6 +30,20 @@ def _make_server(tmp_path, handler):
     return server
 
 
+def test_sequential_update_clients_keep_the_short_round_trip_budget(tmp_path, monkeypatch):
+    from gateway import control_socket
+
+    calls = []
+
+    def query(home, verb, *, timeout, **kwargs):
+        calls.append((verb, timeout))
+
+    monkeypatch.setattr(control_socket, "query_gateway_control", query)
+    pause_gateway_for_update(tmp_path)
+    control_socket.cancel_gateway_update_pause(tmp_path)
+    assert calls == [("pause-for-update", 2.0), ("cancel-update-pause", 2.0)]
+
+
 def test_pause_verb_dispatches_and_returns_ack(tmp_path):
     calls = []
 

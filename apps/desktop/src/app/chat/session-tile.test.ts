@@ -20,6 +20,7 @@ import {
 
 import {
   requestCloseSessionTile,
+  sessionTileContent,
   sessionTileResumeFailure,
   shouldResumeSessionTile,
   startTileBackendIdentityGuard,
@@ -336,5 +337,51 @@ describe('requestCloseSessionTile', () => {
     requestCloseSessionTile('stored-1')
 
     expect($sessionTiles.get()).toEqual([{ runtimeId: 'rt-1', storedSessionId: 'stored-1' }])
+  })
+})
+
+
+describe('sessionTileContent', () => {
+  it('keeps an already-painted chat mounted after its runtime binding is cleared', () => {
+    // resetTileRuntimeBindings / a dropped secondary clears the binding; the
+    // painted runtime keeps the transcript + composer (and the typed draft)
+    // mounted while the resume effect rebinds.
+    expect(sessionTileContent(null, 'runtime-old', undefined, true)).toEqual({
+      kind: 'chat',
+      runtimeId: 'runtime-old'
+    })
+  })
+
+  it('keeps the painted chat behind an inline error instead of a full-pane wall', () => {
+    expect(sessionTileContent(null, 'runtime-old', 'connection lost', true)).toEqual({
+      kind: 'chat',
+      runtimeId: 'runtime-old'
+    })
+  })
+
+  it('still shows the cold loader for a tile that never painted', () => {
+    expect(sessionTileContent(null, null, undefined, false)).toEqual({ kind: 'spinner' })
+  })
+
+  it('still shows the full-pane error wall when a first open fails', () => {
+    expect(sessionTileContent(null, null, 'boom', false)).toEqual({ error: 'boom', kind: 'error' })
+  })
+
+  it('prefers a live binding over the held one', () => {
+    expect(sessionTileContent('runtime-new', 'runtime-old', undefined, true)).toEqual({
+      kind: 'chat',
+      runtimeId: 'runtime-new'
+    })
+  })
+
+  it('puts a wrong-backend latch on the full-pane card, not behind a chat', () => {
+    expect(sessionTileContent('runtime-old', 'runtime-old', WRONG_BACKEND_TILE_ERROR, true)).toEqual({
+      error: WRONG_BACKEND_TILE_ERROR,
+      kind: 'error'
+    })
+  })
+
+  it('puts an empty tile error on the full-pane card', () => {
+    expect(sessionTileContent(null, 'runtime-old', 'boom', false)).toEqual({ error: 'boom', kind: 'error' })
   })
 })

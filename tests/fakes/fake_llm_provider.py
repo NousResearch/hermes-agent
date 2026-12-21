@@ -46,6 +46,7 @@ class Text:
 
     text: str | None = ""
     reasoning: str | None = None
+    refusal: str | None = None  # streamed as ``delta.refusal`` (OpenAI structured refusal)
     chunk_chars: int = 8
     delay_per_chunk: float = 0.0
     prompt_tokens: int = 100
@@ -389,6 +390,9 @@ def _handler_for(server: FakeLLMServer) -> type[BaseHTTPRequestHandler]:
                 if resp.reasoning:
                     for piece in _pieces(resp.reasoning, resp.chunk_chars):
                         self._sse(_chunk({"reasoning_content": piece}))
+                if resp.refusal:
+                    for piece in _pieces(resp.refusal, resp.chunk_chars):
+                        self._sse(_chunk({"refusal": piece}))
                 if resp.text is not None:
                     for piece in _pieces(resp.text, resp.chunk_chars):
                         if resp.delay_per_chunk:
@@ -445,6 +449,8 @@ def _message_for(
         message: dict[str, Any] = {"role": "assistant", "content": resp.text}
         if resp.reasoning:
             message["reasoning_content"] = resp.reasoning
+        if resp.refusal:
+            message["refusal"] = resp.refusal
         pt = resp.prompt_tokens if prompt_tokens is None else prompt_tokens
         usage = {
             "prompt_tokens": pt,

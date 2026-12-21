@@ -63,8 +63,8 @@ def _sign_in_with_password(client):
     assert signed_in.status_code == 200, signed_in.text
 
 
-def _sign_in_with_oauth(client):
-    started = client.get("/auth/login?provider=stub", follow_redirects=False)
+def _sign_in_with_oauth(client, provider="stub"):
+    started = client.get(f"/auth/login?provider={provider}", follow_redirects=False)
     state = started.headers["location"].split("state=")[1]
     assert client.get(f"/auth/callback?code=stub_code&state={state}", follow_redirects=False).status_code == 302
 

@@ -87,7 +87,7 @@ async function readStatusCardAudit(page: Page): Promise<StatusCardAudit | null> 
     const cardRect = card.getBoundingClientRect()
     const backingRect = backing.getBoundingClientRect()
 
-    // Sample a quiet strip inside the right-middle of the status row (left of the ellipsis action)
+    // Sample between the short status label and the goal controls on the right,
     // and an uncluttered strip near the bottom center of the composer surface backing.
     return {
       backingBackdrop: backingStyle.backdropFilter,
@@ -105,7 +105,7 @@ async function readStatusCardAudit(page: Page): Promise<StatusCardAudit | null> 
       cardClip: {
         height: 8,
         width: 24,
-        x: Math.floor(cardRect.right - 72),
+        x: Math.floor(cardRect.left + cardRect.width / 2) - 12,
         y: Math.floor(cardRect.top + Math.max(4, (cardRect.height - 8) / 2))
       },
       cardFillVar: cardStyle.getPropertyValue('--composer-fill').trim(),

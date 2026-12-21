@@ -153,7 +153,7 @@ def test_soft_interrupt_during_finalizer_cleanup_still_hands_back(tmp_path):
 
 
 def _backoff_exit(agent):
-    from agent.turn_recovery import interruptible_backoff_sleep
+    from agent.turn_interrupt_exit import interruptible_backoff_sleep
 
     agent.steer(TEXT)
     agent.steer(TEXT, ticket="transfer-1")

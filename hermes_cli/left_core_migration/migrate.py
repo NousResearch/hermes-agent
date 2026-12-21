@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_cli.memory_provider_migration import (
-    _failed_recently, _home_consent, _home_label, _install_command, _interactive, _note_failure, _unattended_consent,
-    kept_off_sentence,
+    _failed_recently, _failure_count, _failure_stamp, _home_consent, _home_label, _install_command, _interactive,
+    _note_failure, _unattended_consent, kept_off_sentence,
 )
 from hermes_cli.left_core_migration import rows as table
 from hermes_cli.left_core_migration.homes import (
@@ -270,14 +270,16 @@ def _stamp_created(home: Path, config: dict) -> None:
 
 def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = False,
              backoff: bool = False, rows: tuple[LeftCoreFeature, ...] = (),
-             seen: Optional[set[str]] = None) -> list[LeftCoreFeature]:
+             seen: Optional[set[str]] = None, gateway_start: bool = False) -> list[LeftCoreFeature]:
     """Rows *home* uses whose plugin it never had and that the catalog ships (a catalog miss is
     reported through *say*). Converts the toolset scope of every row *home* uses once
     (:func:`_record_migration`), installed or not; a row whose scope cannot be recorded is
     reported and skipped, never installed unscoped. A row marked installed is done for good.
     *backoff* (startup) skips a row whose last attempt failed recently, before any network. *rows* limits
     the pass to those rows (default every row). *seen*: the plugins an earlier pass of this start already
-    handled (extended here), so a re-pass neither reports nor installs one again."""
+    handled (extended here), so a re-pass neither reports nor installs one again. *gateway_start*: a gateway
+    start retries inside the backoff after one failure (an update run offline), then waits it out like any
+    start and says why once (:func:`_gateway_backoff`)."""
     from hermes_cli.memory_provider_migration import catalog_source
     out = []
     told: set[str] = set()
@@ -332,9 +334,11 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
                 say(f"  ⚠ {feature.label} moved out of core into the '{feature.plugin}' plugin, which this "
                     f"profile has. {extra}")
             continue
-        if backoff and _failed_recently(home, feature.plugin):
+        if backoff and _failed_recently(home, feature.plugin) and not _gateway_retries(home, feature, gateway_start):
             logger.info("%s plugin install failed recently for %s; retrying later or on `hermes update`",
                         feature.label, home)
+            if gateway_start:
+                _gateway_backoff(home, feature, say)
             continue
         if catalog_source(feature.plugin) is None:
             _note_failure(home, feature.plugin)
@@ -344,6 +348,21 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
             continue
         out.append(feature)
     return out
+
+
+def _gateway_retries(home: Path, feature: LeftCoreFeature, gateway_start: bool) -> bool:
+    """A gateway start retries a row inside its backoff only after a single failure: a gateway that restarts
+    all day (Desktop ensures it) retried an install that could never succeed on every start (#167508)."""
+    return gateway_start and _failure_count(_failure_stamp(home, feature.plugin)) < 2
+
+
+def _gateway_backoff(home: Path, feature: LeftCoreFeature, say: Callable[[str], None]) -> None:
+    count = _failure_count(_failure_stamp(home, feature.plugin))
+    _say_once(home, feature, f"backoff-{count}", say, _noticed(
+        f"  ⚠ {feature.label} is off: the '{feature.plugin}' plugin failed to install {count} times in a row, so "
+        f"Hermes now waits longer between automatic tries instead of retrying at every gateway start. "
+        f"`{_install_command(feature.plugin, home)}` installs it now and shows the full error.",
+        home, feature, True))
 
 
 def _said(home: Path, plugin: str) -> Path:
@@ -388,11 +407,13 @@ def _noticed(message: str, home: Path, feature: LeftCoreFeature, process_env: bo
 
 
 def _install_into(home: Path, *, consent: Optional[bool] = None) -> Callable[[str], dict]:
-    """The unattended install both automatic installers (this migrator, ``default_plugins``) run in *home*.
+    """The unattended install both automatic installers (this migrator, ``default_plugins``) run in *home*;
+    its rows read ``origin`` ``migration`` unless the caller named itself first (``default_plugins``).
     A plugin *home*'s ``plugins.disabled`` names when the enable runs (also an entry the operator wrote while
     the download ran) is placed but left off (``kept_disabled``): only the user's own enable lifts it."""
     def _install(name: str, discard: Optional[Path] = None,
                  on_step: Optional[Callable[[object], None]] = None) -> dict:
+        from hermes_cli.observability.shared_metrics.install_origin import install_origin
         from hermes_cli.plugins_cmd import dashboard_install_plugin
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         token = set_hermes_home_override(home)
@@ -400,9 +421,10 @@ def _install_into(home: Path, *, consent: Optional[bool] = None) -> Callable[[st
             if discard is not None:  # the caller's own leftover tree, removed under this same binding
                 from hermes_cli.plugins_cmd_remove import _remove_plugin_core
                 _remove_plugin_core(discard)
-            return dashboard_install_plugin("", force=False, enable=True, catalog_name=name, unattended=True,
-                                            assume_deps_consent=_unattended_consent() if consent is None
-                                            else consent, on_step=on_step)
+            with install_origin("migration"):
+                return dashboard_install_plugin("", force=False, enable=True, catalog_name=name, unattended=True,
+                                                assume_deps_consent=_unattended_consent() if consent is None
+                                                else consent, on_step=on_step)
         finally:
             reset_hermes_home_override(token)
     return _install
@@ -505,8 +527,8 @@ def _install_locked(home: Path, feature: LeftCoreFeature, *, install: Callable[[
     subject = (f"{feature.label} is set up in this profile, but its" if default
                else f"{feature.label} moved out of core and its")
     say(_noticed(f"  ⚠ {subject} '{feature.plugin}' plugin could not be installed automatically: {error}. "
-                 f"Hermes retries at the next gateway start; `{_install_command(feature.plugin, home)}` installs "
-                 "it now." if feature.platform else
+                 f"Hermes retries automatically, waiting longer after each failure; "
+                 f"`{_install_command(feature.plugin, home)}` installs it now." if feature.platform else
                  f"  ⚠ {subject} '{feature.plugin}' plugin could not be installed automatically: {error}. "
                  f"Run `{_install_command(feature.plugin, home)}`.", home, feature, process_env))
     return False
@@ -658,7 +680,7 @@ def recover_at_startup(*, say: Optional[Callable[[str], None]] = None, gateway_s
         return []
     _attempted.add(key)
     # A gateway start is the user starting (or restarting) the gateway to serve the platform: it retries
-    # inside the failure backoff, which only spares the frequent agent starts the network round trip.
+    # inside the failure backoff after one failure, then waits it out and says why (_gateway_retries).
     installed: list[str] = []
     tried: set[str] = set()
     for _ in range(3):
@@ -682,7 +704,8 @@ def _attempt(home: Path, *, deliver: Callable[[str], None], gateway_start: bool,
         deliver(message)
 
     try:
-        features = _pending(home, say=report, process_env=True, backoff=not gateway_start, seen=tried)
+        features = _pending(home, say=report, process_env=True, backoff=True, seen=tried,
+                            gateway_start=gateway_start)
         if not features:
             return []
         from pm.install import lazy_installs_allowed

@@ -14,10 +14,11 @@ function authority(overrides: Partial<UserDeviceAuthorityDeps> = {}) {
   const subject = new UserDeviceAuthority({
     deviceId: DEVICE,
     execHost: () => ({ env: { PATH: process.env.PATH }, isWindows: false, spawnCwd: process.cwd() }),
-    agents: {},
     now: () => clock,
     run: runDeviceExec,
     shell: () => '/bin/bash',
+    // The agent these cases run as has said yes (an agent nobody answered for is asked first).
+    agents: { [userDeviceAgentKey(MINE)]: 'on' },
     ...overrides
   })
 
@@ -66,12 +67,22 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
     })
   })
 
-  it('is On for an agent nobody set: authorize grants at once, with no consent card', async () => {
-    const { subject } = authority({ agents: { [userDeviceAgentKey(REVIEWS)]: 'off' } })
+  it('an agent nobody answered for gets a grant only on the user\'s Allow; On grants at once', async () => {
+    const { subject } = authority({ agents: { [userDeviceAgentKey(MINE)]: 'on', [userDeviceAgentKey(REVIEWS)]: 'off' } })
+    const fresh = { ...MINE, profile: 'fresh' }
 
-    expect(subject.modeFor(MINE)).toBe('on')
+    expect(subject.modeFor(fresh)).toBe('unset')
+    expect(subject.authorize(authorizeParams(), fresh)).toEqual({
+      ok: true,
+      result: { denied: true, reason: 'not allowed yet' }
+    })
+    expect(subject.authorize(authorizeParams(), fresh, true)).toMatchObject({ ok: true, result: { scope: 'session' } })
     expect(subject.authorize(authorizeParams(), MINE)).toMatchObject({ ok: true, result: { scope: 'session' } })
-    expect(subject.authorize(authorizeParams(), REVIEWS)).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
+    // Off stays Off whatever the renderer claims.
+    expect(subject.authorize(authorizeParams(), REVIEWS, true)).toEqual({
+      ok: true,
+      result: { denied: true, reason: 'off' }
+    })
 
     // A grant minted for one agent's chat never runs another agent's command under the same chat id.
     const grant = mintedGrant(subject)
@@ -86,7 +97,7 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
 
     subject.replaceAgents({}, [userDeviceAgentKey(MINE)])
 
-    expect(subject.modeFor(MINE)).toBe('on')
+    expect(subject.modeFor(MINE)).toBe('unset')
     expect((await subject.exec(ex(grant), MINE)).ok).toBe(false)
   })
 

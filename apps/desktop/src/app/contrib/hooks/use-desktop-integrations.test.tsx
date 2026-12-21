@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { onComposerInsertRequest } from '@/app/chat/composer/focus'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
@@ -30,6 +31,7 @@ import {
   setSessionOwnerHint
 } from '@/store/session'
 import { dropSessionState, publishSessionState } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 import type * as WindowsStore from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -193,6 +195,37 @@ describe('useDesktopIntegrations', () => {
       }
     )
   }
+
+  it('claims a native Back swipe in global Settings only, including on the home', () => {
+    const { href } = window.location
+    let swipe!: (command: 'back' | 'forward') => boolean | void
+    desktopWindow.hermesDesktop!.onPreviewNav = callback => {
+      swipe = callback
+
+      return vi.fn()
+    }
+    $shellChoice.set(true)
+    const { unmount } = render()
+
+    try {
+      window.history.replaceState(null, '', '/#/settings?tab=billing')
+      expect(swipe('back')).toBe(true)
+      expect(swipe('forward')).toBe(false)
+      window.history.replaceState(null, '', '/#/settings')
+      expect(swipe('back')).toBe(true)
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings', { replace: true })
+
+      window.history.replaceState(null, '', '/#/settings?agentProfile=work')
+      expect(swipe('back')).toBe(false)
+      $shellChoice.set(false)
+      window.history.replaceState(null, '', '/#/settings?tab=about')
+      expect(swipe('back')).toBe(false)
+    } finally {
+      unmount()
+      $shellChoice.set(null)
+      window.history.replaceState(null, '', href)
+    }
+  })
 
   describe('profile-ready gate', () => {
     it('does NOT restore before profileReady is true', () => {
@@ -1382,6 +1415,25 @@ describe('useDesktopIntegrations', () => {
       expect(openPluginInstallRequest).not.toHaveBeenCalled()
       expect(navigate).not.toHaveBeenCalled()
     })
+  })
+
+  it('quotes blueprint slot values for the slash parser without losing backslashes', async () => {
+    render({ profileReady: true, resumeLastSession: false })
+    const deepLink = vi.mocked(window.hermesDesktop.onDeepLink!).mock.calls[0]![0]
+    const inserts: string[] = []
+    const unsubscribe = onComposerInsertRequest(({ text }) => inserts.push(text))
+
+    try {
+      const params = { path: 'My Docs\\', tag: 'a\\"b', dir: 'C:\\Docs', label: 'a"b', owner: "O'Neil", time: '08:00' }
+
+      act(() => deepLink({ kind: 'blueprint', name: 'daily', params }))
+      await waitFor(() => expect(inserts).toHaveLength(1))
+      expect(inserts[0]).toBe(
+        String.raw`/blueprint daily path="My Docs\\" tag="a\\\"b" dir="C:\\Docs" label="a\"b" owner="O'Neil" time=08:00`
+      )
+    } finally {
+      unsubscribe()
+    }
   })
 
   describe('catalog install deep links', () => {

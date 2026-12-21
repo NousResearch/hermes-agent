@@ -95,6 +95,8 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
         # Message metadata, never model content: dispatch lifts it off before the result is rendered.
         if isinstance(remote, Mapping) and remote.get("data_use"):
             entry["data_use"] = list(remote["data_use"])
+        if isinstance(remote, Mapping) and remote.get("untrusted"):
+            entry["untrusted"] = True
         return entry
 
     code = str(error.get("code") or "PROVIDER_ERROR")

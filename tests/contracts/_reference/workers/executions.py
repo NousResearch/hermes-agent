@@ -149,6 +149,7 @@ OPERATION_HANDLERS: dict[str, receipt.Handler] = {
     "session.tail_role": sessions._tail_role,
     "session.row_role": sessions._row_role,
     "transcript.append": sessions._append,
+    "tool.dispatch": sessions._tool_dispatch,
     "turn.cleanup": _turn_cleanup,
     "compression.append": compaction._append,
     "compression.reopen": compression._reopen,
@@ -241,10 +242,11 @@ class InMemoryWorkerExecutionRepository(
                 and admission["status"] in ("started", "unknown")
                 and (admission["target_session_id"] == session_id or session_id in (admission.get("lineage") or ()))
             ]
-            if len(linked) > 1:
+            # A grouped claim's members share one target and move together; rows of two targets conflict.
+            if len({admission["target_session_id"] for admission in linked}) > 1:
                 refuse("admission_conflict")
-            if linked:
-                linked[0].update(owner_epoch=epoch, status="started")
+            for admission in linked:
+                admission.update(owner_epoch=epoch, status="started")
             row.update(owner_epoch=epoch, status="running")
             return record(row)
 

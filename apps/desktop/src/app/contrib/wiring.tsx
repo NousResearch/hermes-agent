@@ -76,6 +76,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
@@ -158,6 +159,7 @@ import { PluginInstallModal } from '../settings/plugin-install-modal'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
+import { useSessionHistoryReplay } from '../shell/session-history'
 import {
   bandEndsAtWindow,
   TITLEBAR_CHROME_CHANGED_EVENT,
@@ -173,6 +175,7 @@ import { WindowControls } from '../shell/window-controls'
 import { StableNavigateContext, useStableNavigateSource } from '../stable-navigate'
 import { UpdatesOverlay } from '../updates-overlay'
 
+import { archiveSessionActions } from './archive-session-actions'
 import { ContribWiringContext } from './context'
 import {
   hydrateStoredSessionTranscript,
@@ -401,7 +404,8 @@ function openStoredSessionFromWiring(
   sessionId: string,
   session: SessionInfo | undefined,
   navigate: OpenSessionNavigate,
-  runtimeIdByStoredSessionId: Map<string, string>
+  runtimeIdByStoredSessionId: Map<string, string>,
+  intent: 'in-place' | 'sidebar' = 'in-place'
 ): void {
   // An omitted row still has durable metadata in the unified list; resolve it
   // before deciding the owner and whether a speculative read is safe.
@@ -437,7 +441,7 @@ function openStoredSessionFromWiring(
   openSession(
     sessionId,
     navigate,
-    'in-place',
+    intent,
     ownerRoute ? { ownerRoute, workspaceMode: 'sessions' } : { workspaceMode: 'sessions' }
   )
 }
@@ -458,7 +462,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const gatewayState = useStore($gatewayState)
   const activeSessionId = useStore($activeSessionId)
   const currentCwd = useStore($currentCwd)
-
   useRouteRequestNavigation(navigate)
   useRecoveryRequestToasts()
   useEffect(() => preloadRailPagesInRedesign(), [])
@@ -498,6 +501,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useEffect(() => {
     syncWorkspaceRoute(location.pathname)
   }, [location.pathname])
+  useSessionHistoryReplay(navigate)
 
   const {
     agentsOpen,
@@ -1065,21 +1069,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // The tab-strip "+" and ⌘T share one action (see `openNewSessionTab`).
   const openNewSessionTab = useCallback(() => openNewSessionTabAction(openNewSessionTile), [openNewSessionTile])
 
-  // Archive the selected session (rebindable `session.archive` hotkey).
-  const archiveSelectedSession = useCallback(() => {
-    const sessionId = $selectedStoredSessionId.get()
-
-    if (!sessionId) {
-      return
-    }
-
-    void archiveSession(sessionId)
-  }, [archiveSession])
-
   // Single global listener for every rebindable hotkey plus the on-screen
   // keybind editor's capture mode (same as DesktopController).
   useKeybinds({
-    archiveSelectedSession,
+    ...archiveSessionActions(archiveSession, unarchiveSession),
     openNewSessionTab,
     requestGateway,
     startFreshSession: startFreshSessionDraft,
@@ -1152,14 +1145,29 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       setCronFocusJobId(jobId)
       navigate(CRON_ROUTE)
     },
-    onNavigate: selectSidebarItem,
-    onNewSessionInWorkspace: (path, owner) => startSessionInWorkspace(path, { openTab: true, owner }),
-    onNewSessionSplit: (dir, opts) =>
+    onNavigate: item => {
+      if (item.action === 'new-session') {
+        noteUserSessionOpen()
+      }
+
+      selectSidebarItem(item)
+    },
+    onNewSessionInWorkspace: (path, owner) => {
+      noteUserSessionOpen()
+      startSessionInWorkspace(path, { openTab: true, owner })
+    },
+    onNewSessionSplit: (dir, opts) => {
+      noteUserSessionOpen()
       // A CENTER drop or occupied-main "+" stacks a fresh TAB: the tab-strip
       // "+" draft-tab contract (unlisted until its first turn persists,
       // single-flight while session.create is pending). An EDGE drop SPLITS a
       // visible pane — list it like every other split.
-      dir === 'center' ? openNewSessionTabFor(openNewSessionTile, opts) : void openNewSessionTile(dir, opts),
+      if (dir === 'center') {
+        openNewSessionTabFor(openNewSessionTile, opts)
+      } else {
+        void openNewSessionTile(dir, opts)
+      }
+    },
     onPasteClipboardImage: opts => composer.pasteClipboardImage(opts),
     onPickFiles: () => void composer.pickContextPaths('file'),
     onPickFilesOrPhotos: () => void composer.pickContextPaths('file', { attachImages: true }),
@@ -1168,10 +1176,9 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     onReload: reloadFromMessage,
     onRemoveAttachment: id => void composer.removeAttachment(id),
     onRestoreToMessage: restoreToMessage,
-    // Already on screen (open tile, or the main session)? Jump to its tab;
-    // otherwise load it into main. Same owner-aware door every other session
-    // link uses (openStoredSession).
-    onResumeSession: openStoredSession,
+    // Only a sidebar row targets the last chat split; Cron and Command Center still open in main.
+    onResumeSession: (id, row) =>
+      openStoredSessionFromWiring(id, row, navigate, runtimeIdByStoredSessionIdRef.current, 'sidebar'),
     onRetryResume: sessionId => retryManualRouteResume(resumeSession, sessionId),
     onSteer: steerPrompt,
     onStartVoiceChat: said => createBackendSessionForSend(said, { voiceChat: said }),

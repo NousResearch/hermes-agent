@@ -35,6 +35,7 @@ export interface HarnessHandle {
   steerPrompt: (text: string) => Promise<boolean>
   submitTextRaw: (text: string, options?: SubmitTextOptions) => Promise<boolean>
   submitText: (text: string, options?: SubmitTextOptions) => Promise<boolean>
+  transcribeVoiceAudio: ReturnType<typeof usePromptActions>['transcribeVoiceAudio']
 }
 
 export function Harness({
@@ -167,7 +168,8 @@ export function Harness({
         act(async () => actions.steerPrompt(...args)) as Promise<boolean>,
       submitTextRaw: actions.submitText,
       submitText: (...args: Parameters<typeof actions.submitText>) =>
-        act(async () => actions.submitText(...args)) as Promise<boolean>
+        act(async () => actions.submitText(...args)) as Promise<boolean>,
+      transcribeVoiceAudio: actions.transcribeVoiceAudio
     })
   }, [
     actions.cancelRun,
@@ -177,6 +179,7 @@ export function Harness({
     actions.redirectPrompt,
     actions.steerPrompt,
     actions.submitText,
+    actions.transcribeVoiceAudio,
     activeSessionIdRef,
     onReady,
     replaceSessionMessages

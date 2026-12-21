@@ -19,6 +19,7 @@ export { ModelMenuCloseContext } from './model-catalog-menu'
 export type { ModelSelection } from './use-model-menu-controller'
 
 interface ModelMenuPanelProps extends ModelMenuHostProps {
+  setupProfile?: string
   /** Drop the sticky composer pick so new chats follow Settings → Model. */
   onFollowDefaultModel?: () => void
 }
@@ -108,6 +109,7 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
       profile={profile}
       request={requestGateway}
       sessionId={activeSessionId}
+      setupProfile={props.setupProfile}
     />
   )
 }

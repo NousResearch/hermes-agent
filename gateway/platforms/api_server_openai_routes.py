@@ -19,6 +19,7 @@ from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
+from session_rules.api_payloads import history_without_audio
 
 try:
     from aiohttp import web
@@ -375,7 +376,8 @@ class _ResponsesStream:
         return env
 
     def _history_with_user(self) -> list[dict[str, Any]]:
-        return list(self.conversation_history) + [{"role": "user", "content": self.user_message}]
+        # Only snapshots (in-progress, incomplete) read this: same no-inline-audio rule as the terminal one.
+        return history_without_audio(list(self.conversation_history) + [{"role": "user", "content": self.user_message}])
 
     async def persist_snapshot(self, response_env: dict[str, Any], *, history=None, session_id=None):
         if self.store:
@@ -711,7 +713,7 @@ class _ResponsesStream:
         await self.write_event("response.failed", {"type": "response.failed", "response": env})
 
 
-def _parse_chat_messages(messages: list[Any]) -> tuple:
+def _parse_chat_messages(messages: list[Any], *, allow_audio: bool = False) -> tuple:
     """Chat ``messages`` -> ``(system_prompt, conversation_messages, error_response_or_None)``.
 
     System messages -> ephemeral system prompt layered ON TOP of core, flattened to text
@@ -728,14 +730,14 @@ def _parse_chat_messages(messages: list[Any]) -> tuple:
             system_prompt = content if system_prompt is None else system_prompt + "\n" + content
         elif role in {"user", "assistant"}:
             try:
-                content = _normalize_multimodal_content(raw_content)
+                content = _normalize_multimodal_content(raw_content, allow_audio=allow_audio and role == "user")
             except ValueError as exc:
                 return None, None, _multimodal_validation_error(exc, param=f"messages[{idx}].content")
             conversation_messages.append({"role": role, "content": content})
     return system_prompt, conversation_messages, None
 
 
-def _parse_responses_input(raw_input: Any) -> tuple:
+def _parse_responses_input(raw_input: Any, *, allow_audio: bool = False) -> tuple:
     """Responses ``input`` (string or item array) -> ``(input_messages, error_response_or_None)``."""
     from gateway.platforms.api_server import (
         _error_response, _multimodal_validation_error, _normalize_multimodal_content)
@@ -750,7 +752,8 @@ def _parse_responses_input(raw_input: Any) -> tuple:
                 continue
             elif isinstance(item, dict):
                 try:
-                    content = _normalize_multimodal_content(item.get("content", ""))
+                    content = _normalize_multimodal_content(
+                        item.get("content", ""), allow_audio=allow_audio and item.get("role", "user") == "user")
                 except ValueError as exc:
                     return None, _multimodal_validation_error(exc, param=f"input[{idx}].content")
                 input_messages.append({"role": item.get("role", "user"), "content": content})
@@ -864,6 +867,24 @@ class OpenAICompatRoutesMixin:
         agent_task.add_done_callback(_done)
         return agent_task, agent_ref
 
+    def _chat_session_header_error(self, provided_session_id: str) -> Optional[web.Response]:
+        """Why an ``X-Hermes-Session-Id`` continuation is refused, or None."""
+        from gateway.platforms.api_server import _error_response, _invalid_request
+        if not self._api_key:  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+            logger.warning(
+                "Session continuation via X-Hermes-Session-Id rejected: "
+                "no API key configured.  Set API_SERVER_KEY to enable "
+                "session continuity.")
+            return _error_response("Session continuation requires API key authentication. "
+                    "Configure API_SERVER_KEY to enable this feature.", 403)
+        # Same guard as the native gateway: ids are interpolated into on-disk filenames.
+        from gateway.session import _is_path_unsafe
+        if re.search(r'[\r\n\x00]', provided_session_id) or _is_path_unsafe(provided_session_id):
+            return _invalid_request("Invalid session ID")
+        if len(provided_session_id) > self._MAX_SESSION_HEADER_LEN:  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+            return _invalid_request("Session ID too long")
+        return None
+
     async def _handle_chat_completions(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/chat/completions — OpenAI Chat Completions format."""
         from gateway.platforms.api_server import (
@@ -885,7 +906,7 @@ class OpenAICompatRoutesMixin:
             return _invalid_request("Missing or invalid 'messages' field")
         stream = _coerce_request_bool(body.get("stream"), default=False)
 
-        system_prompt, conversation_messages, messages_err = _parse_chat_messages(messages)
+        system_prompt, conversation_messages, messages_err = _parse_chat_messages(messages, allow_audio=True)
         if messages_err is not None:
             return messages_err
         user_message: Any = (conversation_messages[-1].get("content", "") if conversation_messages else "")
@@ -902,19 +923,8 @@ class OpenAICompatRoutesMixin:
         # requires a configured API key or any client could read history by guessing ids.
         provided_session_id = request.headers.get("X-Hermes-Session-Id", "").strip()
         if provided_session_id:
-            if not self._api_key:
-                logger.warning(
-                    "Session continuation via X-Hermes-Session-Id rejected: "
-                    "no API key configured.  Set API_SERVER_KEY to enable "
-                    "session continuity.")
-                return _error_response("Session continuation requires API key authentication. "
-                        "Configure API_SERVER_KEY to enable this feature.", 403)
-            # Same guard as the native gateway: ids are interpolated into on-disk filenames.
-            from gateway.session import _is_path_unsafe
-            if re.search(r'[\r\n\x00]', provided_session_id) or _is_path_unsafe(provided_session_id):
-                return _invalid_request("Invalid session ID")
-            if len(provided_session_id) > self._MAX_SESSION_HEADER_LEN:
-                return _invalid_request("Session ID too long")
+            if (header_error := self._chat_session_header_error(provided_session_id)) is not None:
+                return header_error
             session_id = provided_session_id
             try:
                 store = self._store_beside(await self._ensure_store_async())
@@ -947,6 +957,10 @@ class OpenAICompatRoutesMixin:
             model_alias=model_name)
         if selection_error is not None:
             return selection_error
+        from gateway.platforms.api_server_media_parts import audio_refusal
+        if (refused := await audio_refusal(self, conversation_messages, lambda: _parse_chat_messages(messages)[2],
+                route=route, overrides=agent_overrides, session_key=gateway_session_key or session_id)) is not None:
+            return refused  # today's refusal: this model does not take audio
         run_kwargs = dict(
             user_message=user_message, conversation_history=history,
             ephemeral_system_prompt=system_prompt, session_id=session_id,
@@ -1562,7 +1576,8 @@ class OpenAICompatRoutesMixin:
                 history = prior + [current_user] + agent_messages
         else:
             history = prior + [current_user, {"role": "assistant", "content": final_response}]
-        return _cap_history_tool_outputs(history, tool_output_max_chars)
+        # A stored snapshot keeps no inline audio: chaining replays the omission marker instead.
+        return _cap_history_tool_outputs(history_without_audio(history), tool_output_max_chars)
 
     @staticmethod
     def _response_messages_turn_start_index(

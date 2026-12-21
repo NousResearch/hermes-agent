@@ -1,12 +1,18 @@
-"""Signed-in provider requests that core makes FOR plugins; the token never reaches plugin code.
+"""Signed-in provider requests that core makes FOR plugins, without handing them the credential.
 
-A plugin that needs the user's subscription sign-in (today: Codex / ChatGPT) must not read, refresh
-or rewrite Hermes's auth store or ``~/.codex/auth.json``. Codex refresh tokens are single-use, so a
+A plugin that needs the user's subscription sign-in (Codex / ChatGPT, or Nous Portal) must not read,
+refresh or rewrite Hermes's auth store or ``~/.codex/auth.json``. Refresh tokens are single-use, so a
 second refresher races Hermes's locked refresh and can sign the user out. Instead the plugin declares
-``requires_auth: [openai-codex]`` in its ``plugin.yaml`` and calls :func:`credentialed_provider_request`.
+``requires_auth: [openai-codex]`` (or ``[nous]``) in its ``plugin.yaml`` and calls
+:func:`credentialed_provider_request`.
 Hermes resolves the credential through its own locked-refresh path, attaches ``Authorization``
 itself, sends only to that provider's origins, never follows a redirect, and hands back
-status, headers and body.
+status, headers and body. A plaintext ``http`` request (loopback only) ignores environment proxies, so
+the bearer cannot reach a proxy in clear text; the Nous resolver's own token refresh and guest mint dial a
+plaintext loopback Portal directly too (``auth_nous._nous_http_client``).
+Hermes never hands the plugin its auth objects, and replaces the exact credential it attached with
+``[REDACTED]`` wherever the response or a request error echoes it; encoded or derived forms of the
+credential are not detected.
 
 The caller is identified by file location: the nearest stack frame inside an installed plugin
 directory. Like capabilities this is consent and visibility, not a sandbox. In-process plugin code
@@ -20,7 +26,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
+from urllib.parse import urlsplit
 
+from agent.proxy_bypass import is_loopback_host
 from hermes_cli.urllib_security import url_origin
 
 
@@ -65,10 +73,70 @@ def _codex_auth(url: str) -> tuple[dict[str, str], str]:
     return headers, str(creds.get("base_url") or "")
 
 
-# provider -> (origins its token may be sent to, auth resolver). chatgpt.com is the Codex backend
-# core itself calls; api.openai.com hosts the Realtime client-secret endpoint Codex clients use.
-_PROVIDERS: dict[str, tuple[frozenset, Callable[[str], tuple[dict[str, str], str]]]] = {
-    "openai-codex": (frozenset({("https", "chatgpt.com", 443), ("https", "api.openai.com", 443)}), _codex_auth),
+def _nous_portal_url() -> str:
+    """The Portal this profile's Nous sign-in belongs to (operator override, else the stored one).
+
+    Core routing falls back to production when a stored Portal is not on the allowlist (a sign-in
+    made against a staging override that has since been removed). For a plugin request that fallback
+    would send the staging-issued token to production, so this refuses instead and asks for a new
+    sign-in."""
+    from hermes_cli.auth import get_provider_auth_state, nous_portal_base_url
+
+    state = get_provider_auth_state("nous") or {}
+    portal = nous_portal_base_url(state)
+    stored = str(state.get("portal_base_url") or "").strip()
+    if stored and url_origin(stored) != url_origin(portal):
+        from agent.turn_failure_copy import oauth_relogin_command
+
+        raise ProviderNotSignedIn(
+            "This profile's Nous sign-in belongs to a different Portal. "
+            f"Run `{oauth_relogin_command('nous')}` to sign in again, or restore the original "
+            "HERMES_PORTAL_BASE_URL setting.")
+    return portal
+
+
+def _nous_auth(url: str) -> tuple[dict[str, str], str]:
+    """``(auth headers, credential base URL)`` from Hermes's own locked-refresh Nous resolver."""
+    from agent.turn_failure_copy import oauth_relogin_command
+    from hermes_cli.auth import resolve_nous_access_token
+    from hermes_cli.auth_constants import AuthError
+
+    try:
+        token = resolve_nous_access_token(expected_portal_origin=url_origin(url))
+    except AuthError as exc:
+        if not exc.relogin_required:
+            from hermes_cli.anon_auth import ANON_FAILURE_COPY, anon_failure_copy
+            from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE
+
+            # The message and even an unknown OAuth error code can be supplied by the server.
+            code = exc.code or "refresh_failed"
+            if code in ANON_FAILURE_COPY:
+                message = anon_failure_copy(code, retry_after=exc.retry_after)
+            else:
+                if code not in {"invalid_request", "invalid_scope", "invalid_client", "unauthorized_client",
+                                "temporarily_unavailable", "upstream_blocked", MODEL_RATE_LIMITED_CODE}:
+                    code = "refresh_failed"
+                message = f"Refreshing the Nous sign-in failed ({code})"
+            raise AuthError(message, provider="nous", code=code, retryable=exc.retryable,
+                            retry_after=exc.retry_after) from None
+        token = ""
+    if not str(token or "").strip():
+        raise ProviderNotSignedIn(
+            f"Not signed in to Nous Portal in Hermes. Run `{oauth_relogin_command('nous')}` "
+            "or sign in to Nous Portal in the Hermes desktop app.")
+    # The resolver checked this origin under lock; do not pair the token with another store read.
+    return {"Authorization": f"Bearer {token}"}, url
+
+
+_CODEX_ORIGINS = frozenset({("https", "chatgpt.com", 443), ("https", "api.openai.com", 443)})
+
+# provider -> (origins its token may be sent to, auth resolver). The origins are read per call: a
+# Nous token belongs to the one Portal that issued it (production, or an operator's staging
+# override), so it is never sent to any other Portal. chatgpt.com is the Codex backend core itself
+# calls; api.openai.com hosts the Realtime client-secret endpoint Codex clients use.
+_PROVIDERS: dict[str, tuple[Callable[[], frozenset], Callable[[str], tuple[dict[str, str], str]]]] = {
+    "openai-codex": (lambda: _CODEX_ORIGINS, _codex_auth),
+    "nous": (lambda: frozenset({url_origin(_nous_portal_url())}), _nous_auth),
 }
 
 
@@ -108,6 +176,65 @@ def _detached(exc: BaseException) -> BaseException:
     return exc.with_traceback(None)
 
 
+def _refuse_unsafe_transport(provider: str, url: str) -> None:
+    """Refuse before any credential is resolved: plaintext ``http`` off loopback, and URL userinfo.
+
+    An operator's Portal override may name any HTTPS host (staging, dev), so the origin allowlist alone
+    does not keep the bearer off the network in clear text. Userinfo would make httpx replace the
+    attached bearer with Basic auth, so it is refused for predictable semantics."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    if parts.username is not None or parts.password is not None:
+        raise PermissionError(f"Refusing to send the {provider} sign-in to a URL with userinfo")
+    if not (scheme == "https" or (scheme == "http" and is_loopback_host(parts.hostname))):
+        raise PermissionError(
+            f"Refusing to send the {provider} sign-in to {scheme or '(no scheme)'}://{parts.hostname or ''}: "
+            "use https:// (plaintext http:// only for localhost)")
+
+
+_REDACTED = "[REDACTED]"
+
+
+def _credential_strings(auth_headers: Mapping[str, str]) -> list[str]:
+    """The exact ``Authorization`` value Hermes attached and its credential part, longest first.
+
+    Also their JSON string-escaped forms, which differ only for a token holding quotes, backslashes,
+    control or non-ASCII characters. Other encodings or values derived from the token (base64 of it,
+    a hash) are not detected. Values shorter than eight characters are not redacted on their own."""
+    values: set[str] = set()
+    for name, value in auth_headers.items():
+        if name.lower() == "authorization" and value:
+            values.add(value)
+            values.add(value.split(" ", 1)[-1])
+    forms = {f for v in values for f in (v, _json.dumps(v)[1:-1]) if len(f) >= 8}
+    return sorted(forms, key=len, reverse=True)
+
+
+def _scrub(text: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, _REDACTED)
+    return text
+
+
+def _redacted(response: Any, secrets: list[str]) -> ProviderResponse:
+    """*response* with every known credential string replaced in its header names and values and body."""
+    body = response.content
+    for secret in secrets:
+        body = body.replace(secret.encode(), _REDACTED.encode())
+    headers = {_scrub(name, secrets): _scrub(value, secrets) for name, value in response.headers.items()}
+    return ProviderResponse(response.status_code, headers, body)
+
+
+def _http_error(exc: Exception, message: str) -> Exception:
+    """Rebuild without a request, response, traceback or chain, retaining transport error types."""
+    import httpx
+
+    # HTTPStatusError requires both credential-bearing objects, unlike transport exceptions.
+    if isinstance(exc, httpx.HTTPStatusError):
+        return httpx.HTTPError(message)
+    return type(exc)(message)
+
+
 def declared_auth_providers(manifest: Mapping[str, Any]) -> list[str]:
     """``requires_auth`` from a manifest dict: the providers whose sign-in the plugin uses."""
     raw = (manifest or {}).get("requires_auth")
@@ -120,7 +247,7 @@ def requires_auth_notice(manifest: Mapping[str, Any]) -> str:
 
     providers = declared_auth_providers(manifest)
     sign_in = (f"Uses your sign-in for: {', '.join(providers)} (Hermes sends the requests; "
-               "the plugin never receives the token)") if providers else ""
+               "the plugin is not handed the token)") if providers else ""
     return "; ".join(part for part in (sign_in, oauth_notice(manifest)) if part)
 
 
@@ -142,23 +269,32 @@ def credentialed_provider_request(
     Refuses (``PermissionError``) a caller outside an installed plugin, a plugin whose ``plugin.yaml``
     does not list *provider* under ``requires_auth``, and any origin outside the provider's
     allowlist; raises :class:`ProviderNotSignedIn` when this profile has no sign-in. Redirects are
-    returned as-is, never followed. The result carries no credential.
+    returned as-is, never followed; a plaintext loopback request ignores environment proxies. The
+    exact credential Hermes attached is redacted from the returned headers and body and from the
+    message of a request error. A failed Nous refresh is reported by type or known code.
+    Hermes's own resolver errors (not signed in, re-login required) are its own text.
     """
     from hermes_cli.plugin_oauth import _plugin_oauth_spec
 
     plugin_dir = _calling_plugin_dir()
     if plugin_dir is None:
         raise PermissionError("credentialed_provider_request must be called from an installed plugin's code")
+    _refuse_unsafe_transport(provider, url)
     # The plugin's own oauth: entry first, so a core provider added later under the same id cannot take it over.
     spec = _plugin_oauth_spec(plugin_dir, provider)
     if spec is None:
-        spec = _PROVIDERS.get(provider)
-        if spec is None:
+        core = _PROVIDERS.get(provider)
+        if core is None:
             raise ValueError(f"No signed-in requests for provider {provider!r} (supported: {', '.join(_PROVIDERS)}, "
                              "or an id the plugin declares under oauth: in plugin.yaml)")
         if provider not in _declared_providers(plugin_dir):
             raise PermissionError(
                 f"Plugin '{plugin_dir.name}' must declare `requires_auth: [{provider}]` in plugin.yaml")
+        core_origins, core_resolve = core
+        try:  # reads the auth store: its frames hold the stored tokens
+            spec = (core_origins(), core_resolve)
+        except (RuntimeError, OSError, ValueError, LookupError, TypeError) as exc:
+            raise _detached(exc) from None
     origins, resolve = spec
     if url_origin(url) not in origins:
         raise PermissionError(f"Refusing to send the {provider} sign-in to {url_origin(url)[1] or url!r}")
@@ -167,12 +303,17 @@ def credentialed_provider_request(
     # Every error the plugin receives past this point is rebuilt without traceback, chain or request: those
     # reach the frames and httpx objects that hold the token, refresh token or client secret.
     refusal: Optional[BaseException] = None
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+    # A plaintext request (loopback only, checked above) must reach loopback itself: an environment proxy
+    # would get the bearer in clear text. HTTPS keeps proxy settings; a proxy only tunnels it.
+    plaintext = urlsplit(url).scheme.lower() == "http"
+    with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=not plaintext) as client:
         request = client.build_request(method, url, json=json, headers=dict(headers or {}))  # no credential yet
         try:
             auth_headers, credential_base = resolve(url)
-        except httpx.HTTPError as exc:  # a resolver's own refresh POST failed: its request holds the refresh token
-            refusal = type(exc)(str(exc))
+        except httpx.HTTPError as exc:
+            # A resolver's own refresh POST failed. Its request holds the refresh token and its text may
+            # quote the token endpoint's reply, before Hermes knows what to redact: keep only the type.
+            refusal = _http_error(exc, f"Refreshing the {provider} sign-in failed ({type(exc).__name__})")
         except (RuntimeError, OSError, ValueError, LookupError, TypeError) as exc:
             refusal = _detached(exc)
         else:
@@ -187,11 +328,13 @@ def credentialed_provider_request(
                 try:
                     response = client.send(request)
                 except httpx.HTTPError as exc:
-                    refusal = type(exc)(str(exc))
+                    refusal = _http_error(exc, _scrub(str(exc), _credential_strings(auth_headers)))
+                else:
+                    result = _redacted(response, _credential_strings(auth_headers))
             auth_headers = request = None
     if refusal is not None:
         raise refusal
-    return ProviderResponse(response.status_code, dict(response.headers), response.content)
+    return result
 
 
 __all__ = [

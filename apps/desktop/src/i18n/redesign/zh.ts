@@ -654,6 +654,8 @@ export const zhRedesign: RedesignOverlay = {
       grouping: '机器与智能体',
       aliasHint: '仅更改显示名称；机器和智能体名称保持不变。'
     },
+    hidePinnedDetails: '隐藏智能体和机器',
+    showPinnedDetails: '显示智能体和机器',
     profileRail: '智能体栏',
     nav: {
       cron: '例行任务',
@@ -957,7 +959,8 @@ export const zhRedesign: RedesignOverlay = {
     cwdStagedMessage: '重启桌面后端后，工作目录更改才会应用到当前活跃对话。',
     sessionExported: '对话已导出',
     sessionExportFailed: '无法导出对话',
-    sessionOpenFailed: '无法打开此对话'
+    sessionOpenFailed: '无法打开此对话',
+    sessionReconnectFailed: '无法重新连接此对话'
   },
   tips: {
     items: {

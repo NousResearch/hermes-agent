@@ -5,16 +5,111 @@ runners). Providers register via :meth:`PluginContext.register_terminal_environm
 :func:`terminal_backends.backends._create_environment` consults the registry for any ``TERMINAL_ENV``
 / ``terminal.backend`` value that is not a built-in (built-ins stay in ``terminal_backends/``;
 third-party sandbox vendors do NOT have to live in core). :meth:`create_environment` returns
-any ``BaseEnvironment`` duck type (``execute()``, ``cleanup()`` …); the factory stamps
+a ``TerminalEnvironment``; the factory stamps
 ``_hermes_backend_name`` on the result so file-path resolution can identify plugin backends.
 """
 
-from __future__ import annotations
-
 import abc
-from typing import Any, Dict, List, Optional, Tuple
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import IO, Literal, Protocol
 
 from agent.provider_base import ProviderBase
+
+
+class ProcessHandle(Protocol):
+    """A running script with cancellable, streaming output."""
+
+    def poll(self) -> int | None: ...
+    def kill(self) -> None: ...
+    def wait(self, timeout: float | None = None) -> int: ...
+
+    @property
+    def stdout(self) -> IO[str] | None: ...
+
+    @property
+    def returncode(self) -> int | None: ...
+
+
+class TerminalEnvironment(Protocol):
+    """One terminal session. Explicit working directories need not change the session cwd."""
+
+    @property
+    def cwd(self) -> str: ...
+
+    def execute(
+        self, command: str, cwd: str = "", *, timeout: int | None = None, stdin_data: str | None = None,
+        rewrite_compound_background: bool = True, bounded_capture: bool = False,
+        yield_handler: Callable[[ProcessHandle, str, str], dict[str, object]] | None = None,
+        allow_cwd_fallback: bool = False,
+    ) -> dict[str, object]: ...
+
+    def get_temp_dir(self) -> str: ...
+    def cleanup(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class HostLaunch:
+    """Launch metadata only. A prefix must preserve inherited descriptors when handoff is active."""
+
+    cwd: str
+    kind: Literal["login", "command", "service"]
+    secret_handoff: bool
+
+
+class ShellPolicy:
+    """Sandbox rules applied inside one environment, including the initial shell."""
+
+    def prepare(self, command: str, cwd: str) -> str:
+        """Transform the command body, which runs after restoring shell state."""
+        return command
+
+    def accept_cwd(self, cwd: str) -> bool:
+        """Whether an observed directory may become the next command's default."""
+        return True
+
+    def close(self) -> None:
+        """Release backend resources. Safe to repeat on finalization."""
+
+
+class HostSandbox(ShellPolicy, abc.ABC):
+    """Wrap host processes without taking ownership of the shell or its secret channel."""
+
+    @abc.abstractmethod
+    def prefix(self, launch: HostLaunch) -> tuple[str, ...]:
+        """Nonempty argv prefix. Raise if the sandbox cannot run this launch."""
+        ...
+
+    def open(self, *, cwd: str, timeout: int, scratch: str, persistent: bool = True) -> TerminalEnvironment:
+        """Use an existing scratch directory visible at the same path inside and outside the sandbox."""
+        from terminal_backends.plugin import SandboxedShell
+
+        return SandboxedShell(self, cwd, timeout, scratch, persistent)
+
+
+@dataclass(frozen=True, slots=True)
+class ShellScript:
+    """A complete Bash script with its working directory and shell state already encoded."""
+
+    script: str = field(repr=False)
+    login: bool
+    timeout: int
+    stdin: str | None = field(repr=False)
+
+
+class ScriptBackend(ShellPolicy, abc.ABC):
+    """Run Bash in a separate filesystem. No host files or descriptors cross this boundary."""
+
+    @abc.abstractmethod
+    def start(self, request: ShellScript) -> ProcessHandle:
+        """Start the script with stderr merged into text stdout."""
+        ...
+
+    def open(self, *, cwd: str, timeout: int, scratch: str, persistent: bool = True) -> TerminalEnvironment:
+        """The backend owns its target-side scratch directory and its cleanup."""
+        from terminal_backends.plugin import TransportShell
+
+        return TransportShell(self, cwd, timeout, scratch, persistent)
 
 
 class TerminalEnvironmentProvider(ProviderBase):
@@ -98,15 +193,15 @@ class TerminalEnvironmentProvider(ProviderBase):
         return self.is_container
 
     @property
-    def cache_path_base(self) -> Optional[str]:
+    def cache_path_base(self) -> str | None:
         return None
 
     @property
-    def default_cwd(self) -> Optional[str]:
+    def default_cwd(self) -> str | None:
         return None
 
     @property
-    def strip_env_keys(self) -> frozenset:
+    def strip_env_keys(self) -> frozenset[str]:
         return frozenset()
 
     @property
@@ -118,7 +213,7 @@ class TerminalEnvironmentProvider(ProviderBase):
     def is_available(self) -> bool:
         """True when this backend can service commands. Cheap, NO network calls: runs during UI paints."""
 
-    def check_requirements(self, config: dict[str, Any]) -> bool:
+    def check_requirements(self, config: dict[str, object]) -> bool:
         """Full requirements check with the merged terminal env config; log actionable errors before returning False."""
         return self.is_available()
 
@@ -143,10 +238,10 @@ class TerminalEnvironmentProvider(ProviderBase):
 
     @abc.abstractmethod
     def create_environment(
-        self, *, cwd: str, timeout: int, task_id: str = "default", image: Optional[str] = None,
-        container_config: Optional[dict[str, Any]] = None, **kwargs: Any,
-    ):
-        """Create an execution environment (``BaseEnvironment`` duck type). MUST accept ``**kwargs`` and ignore
+        self, *, cwd: str, timeout: int, task_id: str = "default", image: str | None = None,
+        container_config: dict[str, object] | None = None, **kwargs: object,
+    ) -> TerminalEnvironment:
+        """Create a terminal session. MUST accept ``**kwargs`` and ignore
         unknown keys so the factory can evolve without breaking older plugins. ``task_id`` keys reuse/persistence;
         ``container_config`` carries ``container_cpu/memory/disk/persistent`` when :attr:`is_container`.
         Inside a hosted scope (only for :attr:`serves_hosted_scopes`) it also receives ``scope`` and

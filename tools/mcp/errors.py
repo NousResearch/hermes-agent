@@ -202,6 +202,13 @@ def _tools_call_id(request):
     return rid if isinstance(rid, (int, str)) else None
 
 
+async def _clear_prior_rpc_status(request) -> None:
+    """An OAuth resend can run without returning headers to the response hook."""
+    statuses = _TOOL_CALL_STATUSES.get()
+    if statuses and (rid := _tools_call_id(request)) is not None:
+        statuses.pop(rid, None)
+
+
 def _make_http_rejection_recorder(sink: dict):
     """httpx response hook for the owned Streamable HTTP client: remembers the last 4xx/5xx the server
     sent (status, method, URL, head of the body). mcp >= 2.0 folds a non-2xx whose body it cannot

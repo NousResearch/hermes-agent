@@ -44,6 +44,24 @@ export interface BackendJsonTransportDeps {
   ) => Promise<unknown>
 }
 
+/** Recheck after alias translation and on every redial, using the exact descriptor about to receive the body. */
+async function checkPausedRoute(path: string, read: (path: string) => Promise<unknown>) {
+  const { pathname, searchParams } = new URL(path, 'http://hermes.local')
+  const expected = searchParams.get('expected_profile')
+  const install = searchParams.get('expected_install')
+  const profile = searchParams.get('profile')?.trim().toLowerCase()
+
+  if (!expected || !install || profile !== expected) {
+    throw new Error('The routine no longer routes to the selected agent.')
+  }
+
+  const target = await read(`${pathname}?profile=${encodeURIComponent(profile)}`) as { install_id?: string; profile?: string }
+
+  if (target?.install_id !== install || target.profile !== expected) {
+    throw new Error('The routine no longer routes to the selected machine or agent.')
+  }
+}
+
 /**
  * Shared REST transport for resolved backend descriptors. Attaches
  * `descriptor.headers` and (when present) `gatewayDescriptor` on every
@@ -57,6 +75,10 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
     opts: BackendFetchOptions = {}
   ): Promise<any> {
     const url = joinBackendApiUrl(descriptor.baseUrl, path)
+
+    if (opts.method === 'POST' && path.startsWith('/api/cron/jobs/paused/')) {
+      await checkPausedRoute(path, probe => fetchJsonForBackend(descriptor, probe, { timeoutMs: opts.timeoutMs }))
+    }
 
     // A native grant names one profile and the gateway refuses `all`: assemble the unified
     // session lists, project tree and PR scan from one read per profile, each carrying that

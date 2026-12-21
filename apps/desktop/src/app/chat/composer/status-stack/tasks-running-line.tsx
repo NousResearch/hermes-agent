@@ -14,8 +14,7 @@ export interface SimpleTasks {
   expanded: boolean
   /** A group's default fold: the line opening them means the user asked to see their rows. */
   groupCollapsed: (type: StatusGroup['type']) => boolean
-  /** Subagent polling: while the group is on the shelf, or while the line counts subagents a
-   *  missed completion event could otherwise strand. */
+  /** Subagent polling: armed only while live/unsettled subagents exist for this chat. */
   pollSubagents: boolean
   runningBackground: number
   /** The shelf's visibility: the mode's answer, plus the execution groups while expanded. */
@@ -88,7 +87,7 @@ export function useSimpleTasks(input: SimpleTasksInput): SimpleTasks {
     count,
     expanded,
     groupCollapsed: type => type !== 'todo' && !expanded,
-    pollSubagents: groupShown('subagent') || expanded || (executionHidden && runningSubagents > 0),
+    pollSubagents: runningSubagents > 0,
     runningBackground,
     showGroup,
     toggle: () => setExpandedFor(expanded ? null : here)

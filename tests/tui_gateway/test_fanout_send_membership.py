@@ -45,6 +45,37 @@ def _idle(fanout):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("viewers", [1, 3])
+async def test_publish_encodes_once_for_replay_and_all_viewers(monkeypatch, viewers):
+    from gateway.session_events import SessionEvents
+
+    events = SessionEvents()
+    sockets = [_Socket() for _ in range(viewers)]
+    for socket in sockets:
+        events.fanout.attach(WSTransport(socket, asyncio.get_running_loop()))
+    payload = {"text": "雪", "nested": [1]}
+    encoded = []
+    dumps = json.dumps
+
+    def count(obj, **kwargs):
+        line = dumps(obj, **kwargs)
+        if "雪" in line:
+            encoded.append(line)
+        return line
+
+    monkeypatch.setattr(json, "dumps", count)
+    assert events.publish('public', payload, event_type='message.delta')
+    payload["nested"].append(2)
+    await async_wait_until(lambda: _idle(events.fanout), what="fanout drained")
+    replay = events.since(events.epoch, 0)["events"]
+    assert replay[0]["session_id"] == "public"
+    assert replay[0]["payload"]["nested"] == [1]
+    for socket in sockets:
+        assert socket.frames == [{"jsonrpc": "2.0", "method": "event", "params": replay[0]}]
+    assert len(encoded) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "action",
     ["detach", "reattach", "close", "overflow", "overflow-reattach", "overflow-detach"],
@@ -63,7 +94,7 @@ async def test_detach_discards_batch_waiting_for_send_lock(monkeypatch, action):
 
     monkeypatch.setattr(transport, "_safe_send_many", observed_send)
     # Keep another producer's buffered token in this exact captured send batch.
-    monkeypatch.setattr(transport, "_arm_token_flush", lambda: None)
+    monkeypatch.setattr(transport, "_arm_token_flush", lambda _delay: None)
     buffered = _event("buffered", "other-session")
     reply = {"jsonrpc": "2.0", "id": "private-reply", "result": {"ok": True}}
     notice = _event("resume-required")

@@ -9,6 +9,7 @@ import { resetSessionBackground } from '@/store/composer-status'
 import { clearSessionGoal } from '@/store/goals'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications } from '@/store/notifications'
+import { withoutPinIntent } from '@/store/pinned-sessions'
 import { prunePreviewTabsForSession } from '@/store/preview'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $projectTree, getProjectTreeConnectionId, refreshProjectTree } from '@/store/projects'
@@ -26,6 +27,7 @@ import {
   sessionPinId
 } from '@/store/session'
 import { clearSessionControl } from '@/store/session-control'
+import { forgetPinSyncState } from '@/store/session-pin-sync'
 import { beginSessionMutation, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import {
   profileScopeForSessionOwner,
@@ -254,7 +256,7 @@ function ownerScopedDeletion(
 
     tombstoneSessions(mutationIds, removed ?? owner)
     beginSessionMutation(mutationIds)
-    $pinnedSessionIds.set(previousPins.filter(id => !removedPins.includes(id)))
+    withoutPinIntent(() => $pinnedSessionIds.set(previousPins.filter(id => !removedPins.includes(id))))
 
     const rollback = () => {
       for (const { store, removedRows } of snapshots) {
@@ -273,7 +275,9 @@ function ownerScopedDeletion(
       }
 
       untombstoneSessions(mutationIds)
-      $pinnedSessionIds.set([...new Set([...$pinnedSessionIds.get(), ...removedPins.filter(canClearId)])])
+      withoutPinIntent(() =>
+        $pinnedSessionIds.set([...new Set([...$pinnedSessionIds.get(), ...removedPins.filter(canClearId)])])
+      )
 
       // The listed lookup may now resolve a surviving twin; usage belongs to the deleted row.
       return removed
@@ -291,6 +295,9 @@ function ownerScopedDeletion(
     runtimeByStoredId,
     statesByRuntimeId
   }: DeletionCleanup): void => {
+    // A deleted chat's journaled pin edits have nothing left to write (a twin keeps its own).
+    removedIds.filter((id): id is string => Boolean(id && canClearId(id))).forEach(forgetPinSyncState)
+
     // With no twin claiming the id, sweep every scope (#94914: the save-path and delete-path
     // scopes derive from different sources); a twin keeps its own tail.
     if (canClearId(storedSessionId)) {
@@ -379,7 +386,9 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // the delete RPC is in flight, so a racing refresh can't flash it back.
     tombstoneSessions(removedIds, removed ?? profile)
     beginSessionMutation(removedIds)
-    $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== removedPinId))
+    withoutPinIntent(() =>
+      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== removedPinId))
+    )
 
     const rollback = () => {
       if (listed) {
@@ -390,7 +399,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
       $archivedSessions.set(previousArchived)
 
       untombstoneSessions(removedIds)
-      $pinnedSessionIds.set(previousPinned)
+      withoutPinIntent(() => $pinnedSessionIds.set(previousPinned))
 
       return findListedSession(storedSessionId)?.session
     }
@@ -405,6 +414,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     runtimeByStoredId,
     statesByRuntimeId
   }: DeletionCleanup): void => {
+    // A deleted chat's journaled pin edits have nothing left to write.
+    removedIds.filter((id): id is string => Boolean(id)).forEach(forgetPinSyncState)
     dropTranscriptTailEverywhere(storedSessionId)
     // Only after the RPC lands — the optimistic eviction above can roll
     // back, and a rolled-back row must keep its watermark/marker.

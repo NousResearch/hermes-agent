@@ -1439,7 +1439,13 @@ function failCliAttempt(attempt: CliSignInAttempt | null, provider: OAuthProvide
 export async function retryFailedSignIn(provider: OAuthProvider, ctx: OnboardingContext) {
   // The card said its CLI is missing: read it again first, since the user may have just installed it.
   if (provider.cli_missing) {
+    const generation = flowGeneration
     await refreshProviders()
+
+    if (generation !== flowGeneration) {
+      return
+    }
+
     provider = $desktopOnboarding.get().providers?.find(fresh => fresh.id === provider.id) ?? provider
   }
 

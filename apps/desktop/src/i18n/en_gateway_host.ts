@@ -71,6 +71,7 @@ export const enGatewayHost: GatewayHostTranslations = {
       'Git for Windows is needed to run commands here. Install it from git-scm.com, then restart Hermes.',
     computerUseOn: 'Computer use available',
     computerUseOff: 'Computer use unavailable',
-    failed: 'Could not change this setting'
+    failed: 'Could not change this setting',
+    notAsked: 'Not asked yet: Hermes asks the first time this agent reaches for this computer.'
   }
 }

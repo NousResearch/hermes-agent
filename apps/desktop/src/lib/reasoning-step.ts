@@ -5,7 +5,7 @@ import { normalize } from '@/lib/text'
 import { notify } from '@/store/notifications'
 
 /** The level ladder a shortcut steps through: thinking off, then the normal
- *  levels in ascending order. `max`/`ultra` are deliberately absent — they are
+ *  levels in ascending order. `max`/`ultra`/`persistent` are deliberately absent — they are
  *  expensive tiers kept behind an explicit menu pick, so stepping must not
  *  cross into them (#71627). */
 export const REASONING_STEP_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
@@ -45,14 +45,14 @@ export function stepReasoningEffort(
   direction: ReasoningStepDirection,
   fallback: string = DEFAULT_REASONING_EFFORT,
   levels?: readonly string[] | null
-): ReasoningStepLevel | 'max' | 'ultra' {
+): ReasoningStepLevel | 'max' | 'ultra' | 'persistent' {
   const value = normalize(effort || fallback)
 
   const ladder = levels?.length
     ? REASONING_STEP_LEVELS.filter(level => level === 'none' || levels.includes(level))
     : REASONING_STEP_LEVELS
 
-  if (value === 'max' || value === 'ultra') {
+  if (value === 'max' || value === 'ultra' || value === 'persistent') {
     return direction === -1 ? (ladder.at(-1) ?? 'xhigh') : value
   }
 
@@ -71,7 +71,7 @@ type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => P
 export async function writeSessionReasoningEffort(
   request: RequestGateway,
   sessionId: string,
-  effort: ReasoningStepLevel | 'max' | 'ultra'
+  effort: ReasoningStepLevel | 'max' | 'ultra' | 'persistent'
 ): Promise<ReasoningStepLevel> {
   const result = await request<{ status?: unknown; value?: unknown }>('config.set', {
     key: 'reasoning',

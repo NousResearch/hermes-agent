@@ -58,6 +58,10 @@
   --portal-type-meta-size: 0.75rem;
   /* Nav counts, tags, the "You" label (1036:7434). */
   --portal-type-micro-size: 0.75rem;
+  /* The notifications tray's title and card title (HADESK-1076): Oswald Regular 28/32 over Mona
+     Sans 16/22. The rest of the tray rides the 14px body and 12px meta steps. */
+  --portal-type-tray-title-size: 1.75rem;
+  --portal-type-tray-card-title-size: 1rem;
   /* Keycaps (1038:7401): one step under micro, so ⌘ N sits inside its 20px cap. */
   --portal-type-keycap-size: 0.6875rem;
   /* The simplified composer's own two steps (HADESK-378, Yuna's prototype): the editor is 15/22, the

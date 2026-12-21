@@ -6,7 +6,7 @@ import { mutateSessionHttp } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import { captureIaRecorder } from '@/store/ia-metrics'
 import { $cronSessions, $messagingSessions, $sessions, sessionPinId } from '@/store/session'
-import { $sessionPinWriteIntent, localPinToggles, settleRemotePinWrite } from '@/store/session-pin-sync'
+import { $sessionPinWriteIntent, capturePinEdits, settleRemotePinWrite } from '@/store/session-pin-sync'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -14,7 +14,7 @@ import {
   type SessionTombstoneGenerationSnapshot
 } from '@/store/session-removal'
 
-import { sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
+import { sessionOwnerKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 
 // A successful remote pin must outlive the search and the sidebar mount that discovered it.
 interface CachedPin {
@@ -31,8 +31,23 @@ function pinRowWasRemoved(pin: CachedPin) {
   )
 }
 
-/** The durable identity a pin write is kept under. */
-const pinRowKey = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
+/** The durable identity a pin write is kept under. The third argument pins the fold to `local`: an
+ *  untagged row is a local row, never "whichever gateway the window currently requests through". With
+ *  the ambient default, activating a kept remote gateway turned every untagged local row's key into
+ *  that gateway's, so the local copy collided with its same-id remote twin (and a later gateway
+ *  switch stranded an entry under the old key). */
+const pinRowKey = (row: SessionInfo) => sessionOwnerKey(row, sessionPinId(row), 'local')
+
+/** The write key a shared pin intent names, normalized exactly like the rows it must supersede. A
+ *  non-sidebar unpin stamps `connectionId: 'local'` from `ambientOwnerConnectionId()`, while the
+ *  sidebar's bare local row serializes as `""`; both fold to `local` here, so the newer intent
+ *  matches the in-flight write and the retained row. */
+const pinIntentKey = (intent: { id: string; profile: string; connectionId: string | null }) =>
+  sessionOwnerKey(
+    { connection_id: intent.connectionId ?? undefined, id: intent.id, profile: intent.profile },
+    intent.id,
+    'local'
+  )
 
 /** Keep acknowledged pins visible while older list requests finish. */
 export function useSimplifiedPinWrites(owner: string | null, refresh: () => void | Promise<void>) {
@@ -71,7 +86,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
     () =>
       $sessionPinWriteIntent.listen(intent => {
         if (intent) {
-          supersede(JSON.stringify([intent.connectionId ?? '', intent.profile, intent.id]))
+          supersede(pinIntentKey(intent))
         }
       }),
     [supersede]
@@ -81,7 +96,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
     const next = new Map(retained)
 
     for (const row of [...sessions, ...cron, ...messaging]) {
-      const key = sessionRowKey(row, sessionPinId(row))
+      const key = pinRowKey(row)
 
       if (!writes.has(key) && (row.pinned === false || row.hidden || row.archived)) {
         next.delete(key)
@@ -150,13 +165,13 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
     }
 
     const stopIntent = $sessionPinWriteIntent.listen(intent => {
-      if (intent && JSON.stringify([intent.connectionId ?? '', intent.profile, intent.id]) === key) {
+      if (intent && pinIntentKey(intent) === key) {
         superseded.current.add(key)
       }
     })
     // A pin or unpin of this chat made elsewhere in the app while the write is out is newer intent too. It
     // may publish no write intent (an unloaded row waits as pending), or name the owner differently.
-    const togglesBefore = localPinToggles(row)
+    const edits = capturePinEdits(row)
 
     const record = captureIaRecorder()
     const previous = writes.get(key)
@@ -198,7 +213,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
     } finally {
       stopIntent()
 
-      if (localPinToggles(row) !== togglesBefore) {
+      if (edits.superseded()) {
         supersede(key)
       }
 
@@ -216,7 +231,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
       }
 
       // The local pin set follows, or a stale id there re-pins an older chat when it next loads.
-      settleRemotePinWrite(capturedRow, value)
+      settleRemotePinWrite(capturedRow, value, edits)
 
       $simplifiedPinnedRows.set(retained)
       setWrites(current =>

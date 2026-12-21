@@ -43,11 +43,15 @@ def probe(base):
             created = await rpc(ws, 'session.create', request_id='bot', source='gui', toolsets=[], cwd=str(home))
             sid = created['result']['session_id']
             from bots.relay import enqueue_envelope, relay_root
-            roster = await rpc(ws, 'bot_relay.roster.sync', agents=[{'profile': 'remote', 'handle': 'remote', 'connection_id': 'peer'}])
+            # The Desktop names itself on both calls; the row and its envelope are then that Desktop's.
+            desktop = 'd' * 32
+            roster = await rpc(ws, 'bot_relay.roster.sync', desktop=desktop,
+                               agents=[{'profile': 'remote', 'handle': 'remote', 'connection_id': 'peer'}])
             assert roster.get('result', {}).get('count') == 1, roster
-            envelope = enqueue_envelope(home, target={'profile': 'remote', 'handle': 'remote', 'connection_id': 'peer'},
+            envelope = enqueue_envelope(home, target={'profile': 'remote', 'handle': 'remote', 'connection_id': 'peer', 'desktop': desktop},
                 message='OUTBOUND', sender_profile='default', sender_handle='sender')
-            drained = await rpc(ws, 'bot_relay.outbox.drain')
+            assert (await rpc(ws, 'bot_relay.outbox.drain', desktop='e' * 32))['result']['envelopes'] == [], 'another Desktop drained it'
+            drained = await rpc(ws, 'bot_relay.outbox.drain', desktop=desktop)
             assert drained['result']['envelopes'][0]['id'] == envelope['id'], drained
             reply = await rpc(ws, 'bot_relay.reply', id=envelope['id'], reply='REMOTE_ACK')
             assert reply.get('result', {}).get('ok'), reply

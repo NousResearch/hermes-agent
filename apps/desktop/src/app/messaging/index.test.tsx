@@ -873,6 +873,24 @@ describe('MessagingView catalog platforms', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'QQ Bot' })).toBeTruthy())
   })
 
+  it('shows restart advice instead of requesting credentials when no card registered', async () => {
+    $settingsScopeOverride.set(null)
+    const message = 'Restart Hermes to load qqbot.'
+    getMessagingPlatforms.mockResolvedValue({ available: [qqbot], platforms: [platform()] })
+    installMessagingCatalogPlatform.mockResolvedValue({
+      ok: true,
+      platforms: [],
+      plugin_name: 'qqbot',
+      warnings: [message]
+    })
+
+    await renderMessaging()
+    fireEvent.click(await screen.findByRole('button', { name: /qqbot.*Official/i }))
+    getMessagingPlatforms.mockResolvedValue({ available: [], platforms: [platform()] })
+    fireEvent.click(await screen.findByRole('button', { name: /^Install$/ }))
+    await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'warning', message })))
+  })
+
   it('drops a selected row that was installed elsewhere instead of still offering Install', async () => {
     $settingsScopeOverride.set(null)
     getMessagingPlatforms.mockResolvedValue({ available: [qqbot], platforms: [platform()] })

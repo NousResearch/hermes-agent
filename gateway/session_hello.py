@@ -19,6 +19,7 @@ replay, and the client drops exactly the cursor the owner refused.
 
 from __future__ import annotations
 
+import asyncio
 from functools import partial
 
 from persistence.core.errors import AuthorityRefusal
@@ -29,13 +30,77 @@ _EMPTY_WINDOW = {"events": [], "latest_seq": 0, "last_sequence": 0, "epoch": "",
                  "truncated": False, "snapshot_required": False, "count": 0, "open_requests": None}
 
 
+class _ClientWireRefusal(AuthorityRefusal):
+    """Preserve the sidecar handler wire code and message (4000 unknown key, 4001 invalid value)."""
+
+    def __init__(self, code: int, message: str, *, field: str | None = None):
+        super().__init__("invalid_params", field=field, detail=message)
+        self.wire_code, self.wire_message = code, message
+
+
+def _check_known_keys(method: str, params: dict) -> None:
+    from tui_gateway.contracts.registry import METHODS, validate_params
+    contract = METHODS.get(method)
+    if contract is not None:
+        _, problem = validate_params(contract, params)
+        if problem is not None:
+            raise _ClientWireRefusal(4000, problem)
+
+
+def _require_interactive(connection, method: str) -> None:
+    from tui_gateway.ws_legacy_fallback import legacy_fallback_allowed
+    if not legacy_fallback_allowed(connection.actor, method):
+        raise AuthorityRefusal("permission_denied")
+
+
 def handlers(connection):
-    return {"client.hello": partial(hello, connection)}
+    return {
+        "client.hello": partial(hello, connection),
+        "client.capabilities": partial(capabilities, connection),
+        "client.activity": partial(activity, connection),
+    }
+
+
+async def _apply_capabilities_async(transport, params: dict) -> dict:
+    """Apply capabilities synchronously before any await; offload desktop boot I/O to a worker."""
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    boot_needed = False
+
+    def _mark_boot() -> None:
+        nonlocal boot_needed
+        boot_needed = True
+
+    result = apply_client_capabilities(transport, params, on_desktop_boot=_mark_boot)
+    if boot_needed:
+        from tui_gateway import server
+        await asyncio.to_thread(server.begin_local_desktop_boot)  # ty: ignore[missing-attribute]  # attached by methods_onboarding.register()
+    return result
+
+
+async def capabilities(connection, ref, params):
+    """Apply ``client.capabilities`` directly on the authority connection via the shared seam."""
+    from tui_gateway.connection_capabilities import ClientCapabilitiesRefused
+    _require_interactive(connection, "client.capabilities")
+    _check_known_keys("client.capabilities", params)
+    try:
+        return await _apply_capabilities_async(connection.transport, params)
+    except ClientCapabilitiesRefused as exc:
+        raise _ClientWireRefusal(4001, str(exc)) from exc
+
+
+async def activity(connection, ref, params):
+    """Apply ``client.activity`` directly on the authority connection via ``session_presence.report``."""
+    from gateway.session_presence import report
+    _require_interactive(connection, "client.activity")
+    _check_known_keys("client.activity", params)
+    if problem := report(connection.transport, params):
+        raise _ClientWireRefusal(4001, problem)
+    return {}
 
 
 async def hello(connection, ref, params):
     """Answer the folded handshake: capabilities, skin etag, every watermark's replay, open requests."""
-    from tui_gateway.connection_capabilities import ClientCapabilitiesRefused, apply_client_capabilities
+    from tui_gateway.connection_capabilities import ClientCapabilitiesRefused
     from tui_gateway.contracts.canonical_hello import MAX_HELLO_SESSIONS
 
     raw_caps = params.get("capabilities")
@@ -45,7 +110,7 @@ async def hello(connection, ref, params):
     epochs = _validated_map(params.get("session_epochs"), "session_epochs", MAX_HELLO_SESSIONS)
     profiles = _validated_map(params.get("session_profiles"), "session_profiles", MAX_HELLO_SESSIONS)
     try:
-        capabilities = apply_client_capabilities(connection.transport, raw_caps or {})
+        capabilities = await _apply_capabilities_async(connection.transport, raw_caps or {})
     except ClientCapabilitiesRefused as exc:
         # Refused before anything else in the declaration took effect, as ``client.capabilities`` does.
         raise AuthorityRefusal("invalid_params", field="capabilities.client", detail=exc.problem) from exc

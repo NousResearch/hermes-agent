@@ -154,13 +154,17 @@ describe('portal composer card structure (HADESK-378)', () => {
 })
 
 function DictatingComposer({
+  disabled = false,
   draft = '',
+  onDictate = vi.fn(),
   partial,
   status = 'recording'
 }: {
+  disabled?: boolean
   draft?: string
+  onDictate?: () => void
   partial?: string
-  status?: 'recording' | 'transcribing'
+  status?: 'idle' | 'recording' | 'transcribing'
 }) {
   const runtime = useRuntime()
 
@@ -199,7 +203,7 @@ function DictatingComposer({
               stop: vi.fn(),
               stopAndSend: vi.fn()
             }}
-            disabled={false}
+            disabled={disabled}
             editorRef={{ current: null }}
             hasComposerPayload={false}
             input={
@@ -208,7 +212,7 @@ function DictatingComposer({
               </div>
             }
             model={{ canSwitch: false, model: 'm', provider: 'p' }}
-            onDictate={vi.fn()}
+            onDictate={onDictate}
             onInsertText={vi.fn()}
             onOpenUrlDialog={vi.fn()}
             onQueue={vi.fn()}
@@ -245,6 +249,15 @@ describe('portal composer while dictating: one on/off switch', () => {
     expect(mic?.querySelector("[data-slot='portal-mic-waveform']")).toBeTruthy()
   })
 
+  it('still turns recording off after the gateway disconnects', () => {
+    const onDictate = vi.fn()
+    const view = render(<DictatingComposer onDictate={onDictate} />)
+    view.rerender(<DictatingComposer disabled onDictate={onDictate} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off dictation' }))
+    expect(onDictate).toHaveBeenCalledTimes(1)
+  })
+
   it('reads off (no waveform) while the last words land in the draft', () => {
     const { container } = render(<DictatingComposer partial="three" status="transcribing" />)
     const mic = container.querySelector<HTMLElement>('.portal-composer-mic')
@@ -256,6 +269,29 @@ describe('portal composer while dictating: one on/off switch', () => {
 })
 
 describe('portal composer live dictation transcript (HADESK-621)', () => {
+  it('shows pending transcription after recording stops, even without partial words', () => {
+    const view = render(<DictatingComposer />)
+    const pending = () => view.container.querySelector<HTMLElement>("[data-slot='portal-dictation-pending']")
+    expect(pending()?.textContent ?? '').toBe('')
+    expect(view.container.querySelector("[data-slot='portal-mic-waveform']")).toBeTruthy()
+
+    view.rerender(<DictatingComposer status="transcribing" />)
+    expect(pending()?.getAttribute('role')).toBe('status')
+    expect(pending()?.textContent).toBe('Transcribing')
+    expect(pending()?.querySelector('svg.animate-spin')).toBeTruthy()
+    expect(view.container.querySelector("[data-slot='portal-mic-waveform']")).toBeNull()
+    expect(screen.getByRole('button', { name: 'Dictate' }).hasAttribute('disabled')).toBe(true)
+
+    view.rerender(<DictatingComposer partial="three" status="transcribing" />)
+    expect(screen.getByText('three')).toBeTruthy()
+    expect(pending()?.textContent).toBe('Transcribing')
+
+    view.rerender(<DictatingComposer draft="three" status="idle" />)
+    expect(pending()?.textContent ?? '').toBe('')
+    expect(view.container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
+    expect(screen.getByRole('button', { name: 'Dictate' }).hasAttribute('disabled')).toBe(false)
+  })
+
   it('shows no words pane while the engine streams nothing', () => {
     const { container } = render(<DictatingComposer />)
 

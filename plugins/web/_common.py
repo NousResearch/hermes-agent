@@ -305,10 +305,14 @@ class BaseWebSearchProvider(WebSearchProvider):
         return self.EXTRACT
 
 
-def setup_schema(name: str, badge: str, tag: str, key_env: str = "", prompt: str = "", url: str = "", **extra: Any) -> dict[str, Any]:
-    """``hermes tools`` picker entry; ``env_vars`` is empty when ``key_env`` is blank."""
-    env_vars = [{"key": key_env, "prompt": prompt, "url": url}] if key_env else []
-    return {"name": name, "badge": badge, "tag": tag, "env_vars": env_vars, **extra}
+def setup_schema(name: str, badge: str, tag: str, key_env: str = "", prompt: str = "", url: str = "",
+                 *, optional: bool = False, **extra: Any) -> dict[str, Any]:
+    """``hermes tools`` panel entry. ``optional`` marks a key the provider runs without
+    (keyless cloud / self-hosted tiers), so readiness does not report it as missing."""
+    key: dict[str, Any] = {"key": key_env, "prompt": prompt, "url": url}
+    if optional:
+        key["optional"] = True
+    return {"name": name, "badge": badge, "tag": tag, "env_vars": [key] if key_env else [], **extra}
 
 
 def keyless_variant_schema(display: str, key_env: str, key_url: str, *, free_tag: str, paid_tag: str) -> dict[str, Any]:

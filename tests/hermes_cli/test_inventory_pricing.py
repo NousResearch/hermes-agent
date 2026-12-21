@@ -108,7 +108,7 @@ def test_apply_pricing_omits_sale_when_original_not_cheaper(monkeypatch):
     assert "discount_percent" not in rows[0]["pricing"]["a/eq"]
 
 
-def test_apply_pricing_window_plan_drops_prices_and_stamps_plan_usage(monkeypatch):
+def test_apply_pricing_window_plan_keeps_prices_and_stamps_plan_usage(monkeypatch):
     _patch_pricing(
         monkeypatch, free_tier=False,
         pricing={"nous": {
@@ -129,10 +129,13 @@ def test_apply_pricing_window_plan_drops_prices_and_stamps_plan_usage(monkeypatc
                         lambda: {"model_id": "base/m", "name": "Base Model"})
     rows = [{"slug": "nous", "models": ["a/m", "base/m", "gift/m:free"]}]
     inv._apply_pricing(rows)
-    assert "pricing" not in rows[0]
+    # Prices ride along with the plan so a client that opts into per-Mtok prices can show them;
+    # the CLI picker still keys on plan_usage and paints the multiplier instead.
+    assert rows[0]["pricing"]["a/m"] == {"input": "$1.00", "output": "$5.00", "cache": None, "free": False}
+    assert rows[0]["pricing"]["base/m"]["input"] == "$0.30"
     assert rows[0]["plan_usage"]["kind"] == "usage_window"
     assert rows[0]["plan_usage"]["plan"] == "Window Plan"
-    # The gateway's multipliers and basis, passed through; no prices and no Hermes-side tiers.
+    # The gateway's multipliers and basis, passed through; no Hermes-side tiers.
     assert rows[0]["usage_multipliers"] == {"a/m": 3, "base/m": 1}
     assert rows[0]["usage_basis"] == "base/m"
     assert rows[0]["usage_basis_name"] == "Base Model"
@@ -664,3 +667,15 @@ def test_cached_only_dynamic_pricing_is_profile_scoped(tmp_path, monkeypatch):
     assert in_profile(tmp_path / "b", endpoint_b, cached_only=False) == expected_b
     assert in_profile(tmp_path / "a", endpoint_b, cached_only=True) == expected_a
     assert in_profile(tmp_path / "b", endpoint_a, cached_only=True) == expected_b
+
+def test_cache_only_window_plan_keeps_shape_not_expired_account_numbers(monkeypatch):
+    from hermes_cli import inventory, nous_account
+
+    info = {"logged_in": True, "subscription": {"plan": "Window Plan"},
+            "usage_window": usage_window(day_used_bp=2300, week_used_bp=4500)}
+    monkeypatch.setattr(nous_account, "cached_nous_portal_account_info",
+                        lambda *, any_age=False: info if any_age else None)
+    row: dict = {"slug": "nous", "models": ["a/m"]}
+    inventory._attach_nous_plan_usage(row, warm=False)
+    assert row["plan_usage"]["plan"] == "Window Plan"
+    assert row["plan_usage"]["gauges"] == [] and "usage" not in row

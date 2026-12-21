@@ -115,7 +115,7 @@ class GatewayRuntimeInitMixin:
         # cold-start connect and removed before any reconnect can run.
         self._platform_lock_takeover_on_start = False
         # Capped LRU of live SessionSources for fallback routing (shutdown notices, synthetic events) when
-        # the persisted origin is missing and _parse_session_key can't recover thread_id.
+        # the persisted origin is missing and parse_session_key can't recover thread_id.
         self._session_sources: OrderedDict[str, SessionSource] = OrderedDict()
         self._session_sources_max = 512
         # Lifecycle-scoped completion dedup: closes queue/watcher races inside one gateway without claiming

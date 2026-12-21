@@ -105,18 +105,56 @@ def _copy_dirs(name: str) -> list[str]:
     return _dirs(*location, name) if location is not None else []
 
 
+def in_package() -> bool:
+    """True when the sealed store lies inside an installed MSIX package (the Store build): only
+    there can a program the terminal starts not run packaged Git."""
+    from hermes_platform.resolver.windows_package import package_full_name
+    from pm import paths
+    from pm.install import sealed
+
+    return sealed() and package_full_name(str(paths.store_root()), os.environ) is not None
+
+
+def git_path_for_children(path: str) -> str:
+    """Keep PATH order, substituting only inherited MSIX Git dirs for their verified copies.
+
+    The kernel can run packaged Git, but an external program it starts cannot. Unlike
+    the terminal, a kernel must not add store tools to a client's own toolchain.
+    """
+    if "windowsapps" not in path.casefold() or not in_package():
+        return path
+    entries = path.split(os.pathsep)
+    packaged = [Path(d) for d in _sealed_dirs("git")]
+    if not set(packaged).intersection(map(Path, entries)):
+        return path
+    copied = _copy_dirs("git")
+    if len(copied) != len(packaged):
+        return path
+    swap = dict(zip(packaged, copied))
+    return os.pathsep.join(swap.get(Path(d), d) for d in entries)
+
+
 def copies(dirs: list[str]) -> list[str]:
     """*dirs* with each packaged npm, node and python dir swapped for its writable copy on a
-    sealed Windows payload. A packaged dir stays when PM may not copy it (lazy installs off)."""
+    sealed Windows payload, and Git's dirs too inside an MSIX package, where they carry git, ssh,
+    scp and sftp for every program the terminal starts (#161495). A packaged dir stays when PM
+    may not copy it (lazy installs off)."""
     if not applies():
         return list(dirs)
+    swap = _copy_map(dirs, COPIED + (("git",) if in_package() else ()))
+    return list(dict.fromkeys(c for d in dirs for c in swap.get(os.path.normcase(d), [d])))
+
+
+def _copy_map(dirs: list[str], names: tuple[str, ...]) -> dict[str, list[str]]:
+    """Map only inherited package dirs to available copies, without adding new tools."""
+    inherited = set(map(os.path.normcase, dirs))
     swap: dict[str, list[str]] = {}
-    for name in COPIED:
-        sealed = _sealed_dirs(name)
+    for name in names:
+        sealed = inherited.intersection(map(os.path.normcase, _sealed_dirs(name)))
         copied = _copy_dirs(name) if sealed else []
         if copied:
-            swap.update((os.path.normcase(d), copied) for d in sealed)
-    return list(dict.fromkeys(c for d in dirs for c in swap.get(os.path.normcase(d), [d])))
+            swap.update((d, copied) for d in sealed)
+    return swap
 
 
 def node_env(base_env: dict[str, str] | None = None, *,
@@ -200,6 +238,19 @@ def _python_dirs() -> list[str]:
     from pm.install import env_for
 
     return [d for d in env_for("python", base_env={"PATH": ""}).get("PATH", "").split(os.pathsep) if d]
+
+
+def user_cli_path(path: str) -> str:
+    """*path* for a CLI the user installed that Hermes's own code runs (``bw``, a plugin's manager CLI).
+
+    Keep Hermes's tools first. On sealed Windows, cmd.exe running npm's ``bw.cmd``
+    cannot start the packaged Node, so substitute writable npm/Node copies in place.
+    """
+    if not applies():
+        return path
+    dirs = path.split(os.pathsep)
+    swap = _copy_map(dirs, ("npm", "node"))
+    return os.pathsep.join(c for d in dirs for c in swap.get(os.path.normcase(d), [d]))
 
 
 def user_facing_path(path: str) -> str:

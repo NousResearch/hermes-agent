@@ -5,6 +5,8 @@ import { $apiRequestScope } from '@/api/client'
 import * as sessionsApi from '@/api/sessions'
 import * as iaMetrics from '@/store/ia-metrics'
 import { $pinnedSessionIds } from '@/store/layout'
+import { $portalProjectSessions } from '@/store/portal-projects'
+import { $sessions } from '@/store/session'
 import { $sessionPinWriteIntent, resetSessionPinMirror } from '@/store/session-pin-sync'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { makeSessionInfo } from '@/test/session-info'
@@ -18,6 +20,8 @@ afterEach(() => {
   cleanup()
   $apiRequestScope.set({ connectionId: null, profile: null })
   $simplifiedPinnedRows.set(new Map())
+  $portalProjectSessions.set({})
+  $sessions.set([])
   // A settled write records module-global pin-sync state.
   $pinnedSessionIds.set([])
   resetSessionPinMirror()
@@ -216,6 +220,27 @@ it('lets a newer header intent supersede a sidebar guard only for the same owner
   expect(result.current.rows).toEqual([])
 })
 
+it('supersedes a bare local write with an intent stamped for the ambient local owner', async () => {
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  const bare = makeSessionInfo({ id: 'older-local', profile: 'default', title: 'Older local' })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn()))
+
+  await act(async () => {
+    await result.current.setPinned(bare, true)
+  })
+  expect($simplifiedPinnedRows.get().size).toBe(1)
+
+  // A tab menu / tile header / Command Center unpin stamps the ambient tag
+  // (`local`) while the sidebar's untagged row keyed itself with `""`. The
+  // newer intent must supersede the retained row and its optimistic value.
+  act(() => $sessionPinWriteIntent.set({ connectionId: 'local', id: bare.id, profile: 'default', value: false }))
+
+  expect(result.current.value(bare)).toBeUndefined()
+  expect(result.current.rows).toEqual([])
+  expect($simplifiedPinnedRows.get().size).toBe(0)
+})
+
 it('keeps retained pins out of removed rows while allowing a failed removal to roll back', async () => {
   vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
   const remote = { ...row, id: 'removed-remote-pin', connection_id: 'gateway-b' }
@@ -302,4 +327,96 @@ it('re-filters a bare search-only pin when the ambient request switches to anoth
   act(() => $apiRequestScope.set({ connectionId: 'remote-a', profile: 'default' }))
 
   expect(result.current.rows).not.toContainEqual(expect.objectContaining({ id: 'older-bare' }))
+})
+
+it("repaints a secondary-gateway Portal cache on a direct unpin so it stays unpinned", async () => {
+  vi.useFakeTimers()
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  const cached = makeSessionInfo({
+    id: 'portal-secondary',
+    pinned: true,
+    profile: 'research',
+    connection_id: 'gateway-b'
+  })
+  $portalProjectSessions.set({
+    '["gateway-b","research"]::project': {
+      failed: false,
+      loading: false,
+      sessionCount: 1,
+      sessionIds: [cached.id],
+      sessions: [cached]
+    }
+  })
+
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn()))
+
+  await act(async () => {
+    await result.current.setPinned(cached, false)
+  })
+
+  // The direct sidebar write settled for another machine: paint its cache, leave this window's
+  // pin set alone.
+  expect($portalProjectSessions.get()['["gateway-b","research"]::project'].sessions?.[0].pinned).toBe(false)
+  expect($pinnedSessionIds.get()).toEqual([])
+
+  // The 10 s guard lapses; without the repaint the stale `pinned: true` copy re-listed the chat.
+  await act(async () => {
+    vi.advanceTimersByTime(10_000)
+  })
+  expect(result.current.value(cached)).toBeUndefined()
+  expect(
+    simplifiedPins(
+      $portalProjectSessions.get()['["gateway-b","research"]::project'].sessions ?? [],
+      $pinnedSessionIds.get(),
+      new Set(),
+      result.current.value
+    )
+  ).toEqual([])
+})
+
+it('never keys an untagged local row under the ambient remote gateway', async () => {
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  // A kept remote gateway is the window's ambient request scope while the local pool serves the
+  // primary: an untagged row is local, never that gateway's.
+  $apiRequestScope.set({ connectionId: 'gateway-b', profile: 'default' })
+  const local = makeSessionInfo({ id: 'twin', profile: 'default', pinned: false, title: 'Local' })
+  const remote = makeSessionInfo({
+    id: 'twin',
+    profile: 'default',
+    pinned: false,
+    title: 'Remote',
+    connection_id: 'gateway-b'
+  })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn()))
+
+  await act(async () => {
+    await result.current.setPinned(remote, true)
+  })
+
+  expect(result.current.value(remote)).toBe(true)
+  expect(result.current.value(local)).toBeUndefined()
+
+  // Retention cleanup sees the unpinned local copy under the same (profile, id); it must not evict
+  // the retained remote pin.
+  act(() => $sessions.set([local]))
+  expect($simplifiedPinnedRows.get().size).toBe(1)
+  expect(result.current.rows).toContainEqual(expect.objectContaining({ connection_id: 'gateway-b', pinned: true }))
+})
+
+it('supersedes a bare local write with a local intent while a remote gateway is ambient', async () => {
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  $apiRequestScope.set({ connectionId: 'gateway-b', profile: 'default' })
+  const bare = makeSessionInfo({ id: 'local-open', profile: 'default', title: 'Local' })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn()))
+
+  await act(async () => {
+    await result.current.setPinned(bare, true)
+  })
+  expect($simplifiedPinnedRows.get().size).toBe(1)
+
+  act(() => $sessionPinWriteIntent.set({ connectionId: 'local', id: bare.id, profile: 'default', value: false }))
+
+  expect(result.current.value(bare)).toBeUndefined()
+  expect(result.current.rows).toEqual([])
+  expect($simplifiedPinnedRows.get().size).toBe(0)
 })

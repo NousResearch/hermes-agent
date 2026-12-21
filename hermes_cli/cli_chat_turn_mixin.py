@@ -46,13 +46,22 @@ def _program_outcome(result):
     return ("done", "")
 
 
+
+def _media_path_notes(audio, video) -> str:
+    """Path notes for clips the model does not take natively (the agent can hand them to a tool)."""
+    return "\n".join([*(f"[The user attached an audio file at: {p}]" for p in audio),
+                      *(f"[The user attached a video at: {p}]" for p in video)])
+
 class CLIChatTurnMixin:
     """chat() and its per-turn phase helpers."""
+
+    session_id: str
 
     # Last completed turn's raw agent result. chat() returns only the rendered
     # response string, so one-shot callers that must map an outcome onto a
     # process exit code (see cli._run_single_query_mode) read this instead.
     _last_turn_result = None
+    _unsaved_reply = None  # (session_id, storage cause) once a reply of that session was not saved
     # Interrupted turn whose worker outlived the post-interrupt wait (hermes_cli/cli_abandoned_turn.py).
     _abandoned_turn = None
 
@@ -260,6 +269,8 @@ class CLIChatTurnMixin:
         if agent is None:
             return None
         self._sync_fallback_chain_with_config(agent)  # chain added after this chat opened reaches this turn
+        if hasattr(agent, "set_turn_attachments"):  # gateway-backed: uploads only what the user attached
+            agent.set_turn_attachments(images or ())
         message = self._chat_route_images(message, images)
 
         if isinstance(message, str) and not isinstance(message, TimelineNotification):
@@ -332,45 +343,77 @@ class CLIChatTurnMixin:
             turn.tts_thread.join(timeout=5)
 
     def _chat_route_images(self, message, images):
-        """Attach images natively (vision model) or pre-describe them as text; returns the message to send.
+        """Attach images, audio files and videos natively when the model takes them, else fall back;
+        returns the message to send.
 
-        "native" → OpenAI-style content parts (adapters translate per provider); "text" →
-        vision_analyze each image and prepend the description. Decision: agent/image_routing.py.
+        "native" → OpenAI-style content parts (adapters translate per provider). "text" → images are
+        pre-described with vision_analyze; audio/video get a path note the agent can hand to a tool.
+        Decisions: agent/image_routing.py and agent/media_input.py.
         """
         from cli import _DIM, _RST, _cprint, _split_model_config_default
         if not images:
             return message
+        from agent.media_input import split_media_paths
+        image_strs, audio, video = split_media_paths(str(p) for p in images)
+        images = [Path(p) for p in image_strs]
         text = message if isinstance(message, str) else ""
+        modes = {"image": "text", "audio": "text", "video": "text"}
         try:
-            from agent.image_routing import build_native_content_parts, decide_image_input_mode
+            from agent.image_routing import decide_image_input_mode
+            from agent.media_input import decide_media_input_mode
             from hermes_cli.config import load_config
 
             _img_model = (_split_model_config_default(self.model)[0]
                           if isinstance(self.model, dict) else str(self.model or ""))
             _img_provider = (_split_model_config_default(self.provider)[1]
                              if isinstance(self.provider, dict) else str(self.provider or ""))
-            _img_mode = decide_image_input_mode(
-                _img_provider.strip(), _img_model.strip(), load_config(),
-                requested_provider=(self.requested_provider or "").strip(),
-            )
+            cfg, requested = load_config(), (self.requested_provider or "").strip()
+            modes["image"] = decide_image_input_mode(
+                _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested)
+            api_mode = str(getattr(getattr(self, "agent", None), "api_mode", "") or "")
+            for kind in ("audio", "video") if (audio or video) else ():
+                modes[kind] = decide_media_input_mode(
+                    kind, _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested, api_mode=api_mode)
         except Exception as _img_exc:
             logging.debug("image_routing decision failed, defaulting to text: %s", _img_exc)
-            _img_mode = "text"
+        native_audio = audio if modes["audio"] == "native" else []
+        native_video = video if modes["video"] == "native" else []
+        note_audio = [a for a in audio if a not in native_audio]
+        note_video = [v for v in video if v not in native_video]
+        native_images = [str(p) for p in images] if modes["image"] == "native" else []
+        if images and not native_images and (native_audio or native_video):
+            # Text-mode images ride beside native clips as their vision descriptions, never dropped.
+            text, images = self._preprocess_images_with_vision(text, images), []  # ty: ignore[missing-attribute]
 
-        if _img_mode == "native":
+        if native_images or native_audio or native_video:
             try:
-                _img_str_paths = [str(p) for p in images]
-                _parts, _skipped = build_native_content_parts(text, _img_str_paths)
-                if _skipped:
-                    _cprint(f"  {_DIM}{t('cli.chat.skipped_unreadable_images', count=len(_skipped))}{_RST}")
-                if any(p.get("type") == "image_url" for p in _parts):
-                    _img_names = ", ".join(Path(p).name for p in _img_str_paths)
-                    _cprint(f"  {_DIM}{t('cli.chat.attaching_images_natively', count=len(images), names=_img_names)}{_RST}")
+                from agent.media_input import build_native_media_parts
+                _parts, _skipped = build_native_media_parts(
+                    text, native_images, audio_paths=native_audio, video_paths=native_video,
+                    video_audio=modes["audio"] == "native")
+                _bad_images = [p for p, _ in _skipped if p in native_images]
+                if _bad_images:
+                    _cprint(f"  {_DIM}{t('cli.chat.skipped_unreadable_images', count=len(_bad_images))}{_RST}")
+                for _path, _reason in _skipped:
+                    if _path in native_audio or _path in native_video:
+                        _cprint(f"  {_DIM}{t('cli.chat.media_sent_as_path', name=Path(_path).name, reason=_reason)}{_RST}")
+                        (note_audio if _path in native_audio else note_video).append(_path)
+                if any(p.get("type") != "text" for p in _parts):
+                    _sent = [p for p in (*native_images, *native_audio, *native_video) if p not in dict(_skipped)]
+                    _names = ", ".join(Path(p).name for p in _sent)
+                    _key = ("cli.chat.attaching_images_natively" if not (native_audio or native_video)
+                            else "cli.chat.attaching_media_natively")
+                    _cprint(f"  {_DIM}{t(_key, count=len(_sent), names=_names)}{_RST}")
+                    if note_audio or note_video:
+                        _parts[0] = {"type": "text", "text": f"{_media_path_notes(note_audio, note_video)}\n\n{_parts[0]['text']}"}
                     return _parts
-                # All images unreadable — fall back to text enrichment.
+                # Nothing could be sent natively: fall back to text enrichment / path notes.
             except Exception as _img_exc:
-                logging.warning("native image attach failed, falling back to text: %s", _img_exc)
-        return self._preprocess_images_with_vision(text, images)
+                logging.warning("native attach failed, falling back to text: %s", _img_exc)
+            note_audio, note_video = audio, video
+        if note_audio or note_video:
+            text = f"{_media_path_notes(note_audio, note_video)}\n\n" + (text or "What's in this attachment?")
+        return self._preprocess_images_with_vision(text, images) if images else text
 
     def _chat_stage_user_message(self, agent, message):
         """Append the staged user dict to the transcript under the agent's persist lock."""
@@ -505,8 +548,6 @@ class CLIChatTurnMixin:
         from speech.synthesis.streaming import SPEECH_INTERRUPTED_NOTE, take_speech_interrupted
         if take_speech_interrupted():
             agent_message = _prepend_note_to_message(agent_message, SPEECH_INTERRUPTED_NOTE)
-        _moa_cfg = getattr(self, "_pending_moa_config", None)
-        self._pending_moa_config = None
         # Notes are API-local: the staged input stays the durable transcript
         # value so a close-path marker follows the same dict instead of a second user row.
         _persist_clean_user_message = message if agent_message != message else None
@@ -525,7 +566,7 @@ class CLIChatTurnMixin:
                     user_message=agent_message,
                     conversation_history=self.conversation_history[:-1],
                     stream_callback=None if muted else turn.stream_callback, task_id=self.session_id,
-                    persist_user_message=_persist_clean_user_message, moa_config=_moa_cfg,
+                    persist_user_message=_persist_clean_user_message,
                     **_author_kwargs,
                 )
             if getattr(self, "_pending_moa_disable_after_turn", False):
@@ -755,8 +796,7 @@ class CLIChatTurnMixin:
         if _show_interrupt_marker:
             with _suspend_output_history():
                 _cprint(f"\n{_DIM}{t('cli.chat.interrupted_marker')}{_RST}")
-        if turn.result and turn.result.get("storage_warning"):
-            _cprint(f"\n⚠ {turn.result['storage_warning']}")
+        self._chat_note_unsaved(turn)
         # Focus view: "⋯ N tool lines hidden" after the answer; resets the counter.
         try:
             self._emit_focus_recovery_line()
@@ -809,7 +849,11 @@ class CLIChatTurnMixin:
                     image_parts.extend(part_images or [])
                 else:
                     text_parts.append(part)
+            from hermes_cli.cli_loops_mixin import AutomaticPrompt
             combined = "\n".join(text_parts)
+            if any(isinstance(part, AutomaticPrompt) for part in text_parts):
+                human = "\n".join(part for part in text_parts if not isinstance(part, AutomaticPrompt))
+                combined = AutomaticPrompt(combined, human_text=human)
             payload = (combined, image_parts) if image_parts else combined
             preview = combined[:50] + ("..." if len(combined) > 50 else "")
             if len(all_parts) > 1:
@@ -821,6 +865,19 @@ class CLIChatTurnMixin:
         deliver_leftover_steer(self, turn)  # a /steer the agent finished before absorbing
 
         return response
+
+    def _chat_note_unsaved(self, turn):
+        """The owner could not save this turn's reply: say so under it, and remember it for the exit
+        summary. Sticky for the session: the next turn reloads history from the store, so a later
+        save never brings the lost reply back."""
+        from cli import _cprint
+        result = turn.result or {}
+        warning = result.get("storage_warning")
+        if result.get("unsaved"):
+            self._unsaved_reply = (self.session_id, result["unsaved"])
+            warning = warning or result.get("warning")
+        if warning:
+            _cprint(f"\n⚠ {warning}")
 
     def _chat_resolve_interrupt(self, turn, agent_thread, interrupt_msg, response):
         """Return ``(pending_message, show_marker)``; clears a stale agent interrupt flag.

@@ -133,6 +133,22 @@ def test_unknown_details_kind_from_newer_gateway_renders_without_details():
     }
 
 
+def test_artifact_refusals_show_the_model_their_limit_and_retryability_but_not_pre_commit():
+    quota = {"code": "QUOTA_EXCEEDED", "family": "product", "message": "Quota reached.", "requestId": "req_5",
+             "details": {"kind": "artifact", "limit": "artifacts.max-artifacts", "retryable": False, "pre_commit": True}}
+    stale = {**quota, "code": "STALE_BASE", "details": {"kind": "artifact", "head_version": 4, "retryable": False,
+                                                        "agent_fixable": True}}
+    misplaced = {**quota, "code": "STALE_BASE"}
+
+    entries = [model_entry(FakeTransport(FakeResponse(409, body)))["error"] for body in (quota, stale, misplaced)]
+
+    assert [entry.get("details") for entry in entries] == [
+        {"kind": "artifact", "limit": "artifacts.max-artifacts", "retryable": False},
+        {"kind": "artifact", "head_version": 4, "retryable": False, "agent_fixable": True},
+        None,
+    ]
+
+
 def test_an_unknown_code_with_a_family_still_renders():
     body = {"code": "SOMETHING_NEW", "family": "backend", "message": "new failure"}
     entry = model_entry(FakeTransport(FakeResponse(500, body)))

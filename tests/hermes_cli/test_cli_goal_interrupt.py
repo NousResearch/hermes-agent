@@ -130,15 +130,18 @@ class TestBlockerVerifyTurnEnds:
         that must still settle the check (one failed check, next one scheduled), not leave it pending."""
         sid = f"sid-verify-{uuid.uuid4().hex}"
         cli, mgr = _make_cli_with_goal(sid)
-        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_user", "sign in", False, None, False)):
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_external", "sign in", False, None, False)):
             mgr.evaluate_after_turn("Please sign in.")
         mgr.state.next_blocker_check_at = 1.0
         assert mgr.start_blocker_verify()["should_continue"] is True
+        # A pending process exit is not the next human reply. It must not preempt this probe.
+        from agent.completion_notices.rendering import ProcessNotificationBatch
+        cli._pending_input.put(ProcessNotificationBatch((({"type": "completion"}, "finished"),)))
         cli._last_turn_interrupted = ending == "interrupted"
         cli._last_turn_failed = ending == "failed"
         cli.conversation_history = [{"role": "assistant", "content": "" if ending == "empty" else "partial"}]
         with patch("hermes_cli.goals.manager.judge_goal") as judge:
-            cli._maybe_continue_goal_after_turn()
+            cli._maybe_continue_goal_after_turn(verify_at=mgr.state.next_blocker_check_at)
         judge.assert_not_called()
         from hermes_cli.goals import GoalManager
         state = GoalManager(session_id=sid).state

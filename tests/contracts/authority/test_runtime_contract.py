@@ -8,6 +8,7 @@ from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
 from persistence.authority.admissions import GateRefusal
 from persistence.authority.runtime import Archive, Delete, Rename, SessionGone, Sidebar, mutation_receipt_key
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, NewSession
+from session_rules.state_compat import IncompatibleSavedState
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts.conftest import require_failpoints
 
@@ -47,6 +48,20 @@ def test_begin_epoch_on_a_store_without_a_profile_home_never_refuses(backend, sc
     first, second = backend.open(scope_a), backend.open(scope_a)
     epochs = [first.runtime.begin_epoch(instance_id="instance-a"), second.runtime.begin_epoch(instance_id="instance-b"), first.runtime.begin_epoch(instance_id="instance-a")]
     assert epochs == [1, 2, 3] and first.runtime.current_epoch() == second.runtime.current_epoch() == 3
+
+
+def test_begin_epoch_refuses_saved_state_this_build_cannot_read_and_keeps_the_epoch(backend, scope_a):
+    # CONTRACT: a marker for a feature this build does not know (a newer build's held work) refuses the takeover
+    # before the bump, epoch unchanged; a marker for a feature this build reads is transparent.
+    store = backend.open(scope_a)
+    first = store.runtime.begin_epoch(instance_id="instance-a")
+    store.runtime.seed_state_feature("worker_receipt")
+    assert store.runtime.begin_epoch(instance_id="instance-b") == first + 1
+    store.runtime.seed_state_feature("detached_worker_hold")
+    with pytest.raises(IncompatibleSavedState) as exc:
+        store.runtime.begin_epoch(instance_id="instance-c")
+    assert exc.value.reason == "incompatible_saved_state" and exc.value.verdict.blocking_features == ("detached_worker_hold",)
+    assert store.runtime.current_epoch() == first + 1
 
 
 def test_sidebar_flags_cover_the_compression_lineage_and_bump_each_revision(backend, scope_a):

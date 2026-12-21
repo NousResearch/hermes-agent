@@ -327,6 +327,10 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
 
     // The label follows the hello in a call of its own, exactly as it follows the capabilities probe.
     await vi.waitFor(() => expect(socket.requestFor('client.capabilities')?.params).toEqual({ client: { name: 'hermes-webapp', kind: 'webapp' } }))
+    expect(socket.requestFor('client.hello')?.params.capabilities).toEqual({
+      server_requests: true,
+      client: { name: 'hermes-webapp', kind: 'webapp' }
+    })
     expect(socket.requests().filter(r => r.method === 'client.capabilities')).toHaveLength(1)
 
     let settled = false
@@ -498,5 +502,63 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
       vi.useRealTimers()
       client.close()
     }
+  })
+
+  it('uses clientIdentitySync in client.hello without blocking on async clientIdentity and notifies onCapabilitiesChange', async () => {
+    let resolveAsync: (value: CanonicalClientIdentity) => void = () => undefined
+
+    class AsyncIdentityClient extends JsonRpcGatewayClient {
+      protected override clientIdentitySync(): CanonicalClientIdentity {
+        return { kind: 'desktop', name: 'hermes-desktop' }
+      }
+
+      protected override clientIdentity(): Promise<CanonicalClientIdentity> {
+        return new Promise(resolve => {
+          resolveAsync = resolve
+        })
+      }
+    }
+
+    const client = new AsyncIdentityClient({
+      socketFactory: url => new FakeWebSocket(url) as unknown as WebSocket,
+      heartbeatIntervalMs: 0,
+      heartbeatDeadlineMs: 0,
+      connectTimeoutMs: 1000
+    })
+
+    const onCap = vi.fn()
+    const offCap = client.onCapabilitiesChange(onCap)
+    const connected = client.connect('ws://x')
+    const socket = sockets[sockets.length - 1]
+    socket.open()
+    await connected
+    socket.serverFrame(readyFrame(true))
+
+    const hello = socket.requestFor('client.hello')
+    expect(hello?.params.capabilities).toEqual({
+      server_requests: true,
+      client: { kind: 'desktop', name: 'hermes-desktop' }
+    })
+    // Async version has not settled yet, so client.capabilities has not been sent yet.
+    expect(socket.requestFor('client.capabilities')).toBeUndefined()
+
+    socket.answer(hello!, {
+      capabilities_result: { server_requests: [], client_activity: true, client_activity_connection: true },
+      skin_etag: '',
+      open_requests: [],
+      per_session_replay: []
+    })
+    await vi.waitFor(() => expect(onCap).toHaveBeenCalledTimes(1))
+
+    // Once the async version resolves, client.capabilities announces the versioned identity.
+    resolveAsync({ kind: 'desktop', name: 'hermes-desktop', version: '0.25.0' })
+    await vi.waitFor(() =>
+      expect(socket.requestFor('client.capabilities')?.params).toEqual({
+        client: { kind: 'desktop', name: 'hermes-desktop', version: '0.25.0' }
+      })
+    )
+
+    offCap()
+    client.close()
   })
 })

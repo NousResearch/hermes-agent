@@ -135,10 +135,11 @@ def _is_within(root: Path, path: Path) -> bool:
 
 
 def _store_blob(data: bytes) -> str:
-    """Write *data* keyed by sha256 (existing blob left alone). Returns the hash."""
+    """Write *data* keyed by sha256 (an existing intact blob is left alone; a
+    corrupt one is replaced). Returns the hash."""
     digest = hashlib.sha256(data).hexdigest()
     dest = blobs_dir() / digest
-    if not dest.exists():
+    if read_blob(digest) is None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(f".tmp-{uuid.uuid4().hex[:8]}-{digest}")
         tmp.write_bytes(data)
@@ -147,11 +148,12 @@ def _store_blob(data: bytes) -> str:
 
 
 def read_blob(sha256: str) -> Optional[bytes]:
-    """Return blob content or None when missing/invalid."""
-    if not sha256 or not all(c in "0123456789abcdef" for c in sha256):
+    """Return blob content or None when missing, invalid, or not matching its digest."""
+    if len(sha256 or "") != 64 or not all(c in "0123456789abcdef" for c in sha256):
         return None
     with suppress(OSError):
-        return (blobs_dir() / sha256).read_bytes() if (blobs_dir() / sha256).exists() else None
+        data = (blobs_dir() / sha256).read_bytes()
+        return data if hashlib.sha256(data).hexdigest() == sha256 else None
     return None
 
 
@@ -589,11 +591,13 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
             skill=str(entry.get("skill") or "") or None)
         if path_err := _validate_entry_paths({**entry, "before": before, "after": after}):
             return False, f"refusing rollback: {path_err}"
-    # Pre-check every blob we need so we never fail mid-restore.
+    # Read and verify every blob we need up front so we never fail mid-restore.
+    blobs: dict[str, bytes] = {}
     for item in before:
-        if read_blob(str(item.get("sha256", ""))) is None:
-            return False, (f"missing blob {item.get('sha256')} for {item.get('path')}; "
-                           "rollback aborted, nothing was changed")
+        if (blob := read_blob(str(item.get("sha256", "")))) is None:
+            return False, (f"missing blob {item.get('sha256')} for {item.get('path')} "
+                           "(absent or corrupt); rollback aborted, nothing was changed")
+        blobs[str(item["path"])] = blob
     # Safety entry: CURRENT state of every touched path, so the rollback itself is undoable.
     touched = {str(i["path"]) for i in before + after if i.get("path")}
     try:
@@ -613,9 +617,7 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
     for item in before:
         fp = Path(str(item["path"]))
         fp.parent.mkdir(parents=True, exist_ok=True)
-        blob = read_blob(str(item["sha256"]))
-        assert blob is not None  # pre-checked above
-        fp.write_bytes(blob)
+        fp.write_bytes(blobs[str(item["path"])])
     restored, removed = len(before), 0
     for item in after:
         p = str(item.get("path", ""))

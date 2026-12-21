@@ -26,12 +26,14 @@ High-level categories:
 |----------|----------|-------------|
 | **Web** | `web_search`, `web_extract` | Search the web and extract page content. |
 | **X Search** | `x_search` | Search X (Twitter) posts and threads via xAI's built-in `x_search` Responses tool — gated on xAI credentials (SuperGrok OAuth or `XAI_API_KEY`); off by default, opt in via `hermes tools` → 🐦 X (Twitter) Search. |
-| **Terminal & Files** | `terminal`, `process`, `read_file`, `patch` | Execute commands and manipulate files. |
+| **Terminal & Files** | `terminal`, `process_manage`, `read_file`, `patch` | Execute commands and manipulate files. |
 | **Browser** | `browser_exec`, `browser_cdp`, `browser_dialog`, `browser_vault` | Browser automation: `browser_exec` drives Chromium with Python over CDP (screenshots included). The Camofox browser is a separate catalog plugin (`hermes plugins install camofox`). |
 | **Media** | `vision_analyze`, `image_generate`, `text_to_speech` | Multimodal analysis and generation. |
-| **Agent orchestration** | `todo`, `clarify`, `execute_code`, `delegate_task` | Planning, clarification, code execution, and subagent delegation. |
+| **Agent orchestration** | `todo_list`, `clarify`, `execute_code`, `delegate_task` | Planning, clarification, code execution, and subagent delegation. |
 | **Memory & recall** | `memory`, `session_search` | Persistent memory and session search. |
-| **Automation** | `cronjob` | Scheduled tasks with create/list/update/pause/resume/run/remove actions. Outbound delivery is handled by cron's own delivery, the `hermes send` CLI, and the gateway notifier — not by an agent-callable tool. |
+| **Automation** | `cronjob_manage` | Scheduled tasks with create/list/update/pause/resume/run/remove actions. Outbound delivery is handled by cron's own delivery, the `hermes send` CLI, and the gateway notifier — not by an agent-callable tool. |
+| **Connections** | `manage_connections` | Connect hosted app accounts through the Nous Portal, and add, enable, disable, remove or authorize plain MCP servers from chat. Every change asks you first. |
+| **Phone** | `mobile_location`, `mobile_calendar_events`, … | Calendar, Reminders, Health, Contacts, location, alarms and timers on a phone paired with the Hermes mobile app. See [Phone access through Hermes Mobile](#phone-access-through-hermes-mobile). |
 | **Integrations** | MCP server tools, plugin tools | MCP and plugin integrations, e.g. Home Assistant (`ha_*`, from the [`homeassistant` catalog plugin](../messaging/homeassistant.md)). |
 
 For the authoritative code-derived registry, see [Built-in Tools Reference](../../reference/tools-reference.md) and [Toolsets Reference](../../reference/toolsets-reference.md).
@@ -39,6 +41,16 @@ For the authoritative code-derived registry, see [Built-in Tools Reference](../.
 :::tip[Nous Tool Gateway]
 Paid [Nous Portal](https://portal.nousresearch.com) subscribers can use web search, image generation, TTS, and browser automation through the **[Tool Gateway](tool-gateway.mdx)** — no separate API keys needed. Run `hermes model` to enable it, or configure individual tools with `hermes tools`.
 :::
+
+## Phone access through Hermes Mobile [#phone-access-through-hermes-mobile]
+
+The official **Hermes Mobile** plugin (`hermes-mobile-app-connector`) is installed by default on Hermes 0.23.6 and newer. It sends push notifications to the Hermes Agent mobile apps and adds the `mobile_device` toolset, 16 tools that reach a paired phone: `mobile_devices`, `mobile_request_result`, `mobile_calendar_events`, `mobile_calendar_create`, `mobile_reminders_list`, `mobile_reminder_create`, `mobile_reminder_complete`, `mobile_reminder_update`, `mobile_health_summary`, `mobile_health_log`, `mobile_location`, `mobile_contacts_search`, `mobile_alarms_list`, `mobile_alarm_create`, `mobile_timer_start` and `mobile_alarm_cancel`. The [tools reference](../../reference/tools-reference.md#mobile_device-toolset-hermes-mobile-plugin) lists what each one returns.
+
+- **Pairing.** Pair from the mobile app's notification and Device Access settings. The app pairs over its existing signed-in dashboard connection, so there is nothing to type on the computer. With no phone paired the plugin loads quietly and the tools have nothing to reach.
+- **Permissions.** Every agent starts with no device access. On the phone you grant each capability per agent (Calendar read or write, Reminders, Health read or log, Contacts, location, alarms) and choose which calendars and Health categories to share. The phone's settings are authoritative: revoking a grant or narrowing a scope cancels queued requests and clears cached results at once.
+- **Asynchronous results.** The phone runs each request, not the agent. A tool waits up to 20 seconds for the phone, then returns a pending status that the agent can check later with `mobile_request_result`. Requests expire after five minutes. When push is set up, Hermes wakes the phone, and by default a request still pending schedules one follow-up reply in the same profile when its result arrives or it expires.
+- **Privacy.** Device results such as calendar entries, health data, contacts and location enter the conversation and are sent to your model provider like any other tool result. Request arguments and results are deleted from the Hermes host after 24 hours. Notification previews are end-to-end encrypted, and Live Activity snapshots carry only counts, times and keyed ids, never names or text.
+- **Turning it off.** Revoke grants or unpair in the app, or disable the plugin on the computer with `hermes plugins disable hermes-mobile-app-connector`.
 
 ## Using Toolsets
 
@@ -53,7 +65,7 @@ hermes tools
 hermes tools
 ```
 
-Common toolsets include `web`, `search`, `terminal`, `file`, `browser`, `vision`, `image_gen`, `skills`, `tts`, `todo`, `memory`, `session_search`, `cronjob`, `code_execution`, `delegation`, `clarify`, `messaging`, `discord`, `discord_admin`, `debugging`, and `safe`.
+Common toolsets include `web`, `search`, `terminal`, `file`, `browser`, `vision`, `image_gen`, `skills`, `tts`, `todo`, `memory`, `session_search`, `cronjob`, `code_execution`, `delegation`, `clarify`, `connections`, `debugging`, and `safe`. The `discord` and `discord_admin` toolsets are not switches you set: they are added automatically to Discord sessions.
 
 See [Toolsets Reference](../../reference/toolsets-reference.md) for the full set, including platform presets such as `hermes-cli`, `hermes-telegram`, and dynamic MCP toolsets like `mcp-<server>`.
 

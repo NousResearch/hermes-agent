@@ -20,8 +20,11 @@ const reviews = { connectionId: 'cloud-reviews', profile: 'default' }
 const spark = { connectionId: 'spark', profile: 'coder' }
 
 describe('per-agent execution on this computer', () => {
-  it('is On for an agent nobody set', () => {
-    expect(agentUserDeviceMode({ agents: {} }, spark)).toBe('on')
+  it('is not asked yet for an agent nobody answered for, and its answer is kept either way', () => {
+    expect(agentUserDeviceMode({ agents: {} }, spark)).toBe('unset')
+    expect(agentUserDeviceMode({ agents: { [userDeviceAgentKey(spark)]: 'on' } }, spark)).toBe('on')
+    // An agent not asked yet is still offered the computer: only Off ones are named.
+    expect(userDeviceDeclaration({ agents: {}, descriptor }, 'spark')).toMatchObject({ off_profiles: [] })
   })
 
   it('keys one agent across the spellings of the local machine and default profile', () => {

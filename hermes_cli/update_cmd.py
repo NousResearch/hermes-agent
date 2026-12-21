@@ -41,6 +41,8 @@ from hermes_cli.update_abort_recovery import (
     _warn_stale_serve_runtimes)
 from hermes_cli.update_cmd_windows import (
     _HOLDER_VALUE_FLAGS_FALLBACK,
+    _PauseRefused,
+    _SocketPauseFailed,
     _cold_start_windows_gateway_after_update, _desktop_owns_gateway_lifecycle,
     _detect_venv_python_processes, _hermes_holder_subcommand, _holder_value_flags,
     _holder_value_flags_cache, _looks_like_desktop_control_plane,
@@ -1782,8 +1784,14 @@ def _apply_pulled_update(
 def _pause_gateways_for_update(opts):
     """Windows pauses here (venv locks); Linux/macOS only arm a pause the commit point performs."""
     try:
-        return _m()._pause_windows_gateways_for_update() or _posix_pause.arm_pause(
+        windows = _m()._pause_windows_gateways_for_update
+        paused = windows(force=True) if opts.force and _m()._is_windows() else windows()
+        return paused or _posix_pause.arm_pause(
             no_gateway_restart=opts.no_gateway_restart, force=opts.force)
+    except (_PauseRefused, _SocketPauseFailed) as exc:
+        print(f"✗ {exc}")
+        _record_stop("commit_point_refused" if isinstance(exc, _PauseRefused) else "gateway_pause_failed")
+        raise SystemExit(1) from exc
     except RuntimeError:  # update_cmd_windows._abort_on_error / ServicePauseFailed: nothing moved
         _record_stop("gateway_pause_failed")
         raise

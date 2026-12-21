@@ -2,13 +2,14 @@
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { group } from '@/components/pane-shell/tree/model'
-import { $layoutTree, closeTreePane } from '@/components/pane-shell/tree/store'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $layoutTree, closeTreePane } from '@/components/pane-shell/tree/store'
 import { $pinnedSessionIds } from '@/store/layout'
 import { requestFreshSession } from '@/store/profile'
 import { moveSessionToProject, projectIdForCwd } from '@/store/projects'
 import { $selectedStoredSessionId, $sessions } from '@/store/session'
 import { $sessionTiles, nextSessionTileForWorkspace, openSessionTile } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { requestComposerInsertRefs } from './composer/focus'
 import { startSessionDrag } from './session-drag'
@@ -104,6 +105,8 @@ beforeEach(() => {
 afterEach(() => {
   document.body.innerHTML = ''
   $layoutTree.set(null)
+  $activeTreeGroup.set(null)
+  $shellChoice.set(null)
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   $sessions.set([])
@@ -126,6 +129,65 @@ describe('session drop targeting across stacked tabs', () => {
 
     expect(openSessionTile).toHaveBeenCalledWith('dragged', 'right', 'session-tile:visible', undefined)
     expect(requestComposerInsertRefs).not.toHaveBeenCalled()
+  })
+
+  it('targets a newly dropped Portal split instead of the drag source', () => {
+    const row = mountStackedTabs()
+    $shellChoice.set(true)
+    $activeTreeGroup.set('g1')
+    vi.mocked(openSessionTile).mockImplementationOnce(id => {
+      $layoutTree.set(split('row', [$layoutTree.get()!, group([`session-tile:${id}`], { id: 'destination' })]))
+    })
+
+    dragTo(row, 980, 400)
+
+    expect($activeTreeGroup.get()).toBe('destination')
+  })
+
+  it('targets the destination stack when dropping a tab onto another Portal group strip', () => {
+    document.body.innerHTML = `
+      <div data-tree-group="left">
+        <div data-zone-tabstrip="left">
+          <div data-tree-tab="workspace"></div>
+        </div>
+        <div data-session-anchor="workspace" data-composer-target="main">
+          <div data-slot="composer-root"></div>
+        </div>
+      </div>
+      <div data-tree-group="right">
+        <div data-session-anchor="session-tile:stay" data-composer-target="tile:stay">
+          <div data-slot="composer-root"></div>
+        </div>
+      </div>
+      <div id="row"></div>
+    `
+    stubRect(document.querySelector('[data-tree-group="left"]')!, { bottom: 800, left: 0, right: 500, top: 0 })
+    stubRect(document.querySelector('[data-zone-tabstrip="left"]')!, { bottom: 40, left: 0, right: 500, top: 0 })
+    stubRect(document.querySelector('[data-tree-tab="workspace"]')!, { bottom: 40, left: 0, right: 160, top: 0 })
+    stubRect(document.querySelector('[data-session-anchor="workspace"]')!, { bottom: 800, left: 0, right: 500, top: 40 })
+    stubRect(document.querySelector('[data-tree-group="right"]')!, { bottom: 800, left: 500, right: 1000, top: 0 })
+    stubRect(document.querySelector('[data-session-anchor="session-tile:stay"]')!, { bottom: 800, left: 500, right: 1000, top: 40 })
+    $shellChoice.set(true)
+    $activeTreeGroup.set('right')
+    $layoutTree.set(
+      split('row', [
+        group(['workspace'], { id: 'left' }),
+        group(['session-tile:dragged', 'session-tile:stay'], { id: 'right' })
+      ])
+    )
+    vi.mocked(openSessionTile).mockImplementationOnce(id => {
+      $layoutTree.set(
+        split('row', [
+          group(['workspace', `session-tile:${id}`], { active: `session-tile:${id}`, id: 'left' }),
+          group(['session-tile:stay'], { id: 'right' })
+        ])
+      )
+    })
+
+    dragTo(document.getElementById('row')!, 220, 20)
+
+    expect(openSessionTile).toHaveBeenCalledWith('dragged', 'center', 'workspace', null)
+    expect($activeTreeGroup.get()).toBe('left')
   })
 
   it('commits nothing over a zone that hosts no chat surface', () => {

@@ -383,6 +383,7 @@ def test_classic_config_renders_the_resolved_budget(capsys, limit, label):
     resolved = resolve_turn_limit(limit)
     stand_in = HermesCLI.__new__(HermesCLI)
     stand_in.api_key, stand_in.agent, stand_in.model, stand_in.base_url = None, None, "test/model", "local"
+    stand_in._provider_source = None
     stand_in.max_turns, stand_in.enabled_toolsets, stand_in.verbose = resolved, [], False
     stand_in.session_start = datetime(2026, 1, 1)
     HermesCLI.show_config(stand_in)

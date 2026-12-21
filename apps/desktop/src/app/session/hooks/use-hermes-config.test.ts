@@ -2,6 +2,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { resolveOwnerNow } from '@/api/client'
 import { $terminalFontFamily, setTerminalFontFamilyFromConfig } from '@/app/right-sidebar/terminal/terminal-font'
 import { getHermesConfig } from '@/hermes'
 import { persistString } from '@/lib/storage'
@@ -20,6 +21,7 @@ import {
   setDefaultReasoningEffort
 } from '@/store/session'
 import { $showToolActivity, setShowToolActivityFromConfig } from '@/store/tool-activity'
+import { knownVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 
 import { deferred } from '../../../test/deferred'
 
@@ -188,6 +190,35 @@ describe('useHermesConfig refreshHermesConfig', () => {
     expect($currentFastMode.get()).toBe(false)
     expect($terminalFontFamily.get()).toBe('')
     expect($showReasoning.get()).toBe(true)
+  })
+
+  it('does not let a superseded attempt overwrite the remembered dictation cap', async () => {
+    const attemptA = deferred<Awaited<ReturnType<typeof getHermesConfig>>>()
+    const attemptB = deferred<Awaited<ReturnType<typeof getHermesConfig>>>()
+    vi.mocked(getHermesConfig).mockReturnValueOnce(attemptA.promise).mockReturnValueOnce(attemptB.promise)
+    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+    let currentAttempt = 'A'
+
+    let refreshA!: Promise<void>
+    let refreshB!: Promise<void>
+    act(() => {
+      refreshA = result.current.refreshHermesConfig(false, () => currentAttempt === 'A')
+    })
+    currentAttempt = 'B'
+    act(() => {
+      refreshB = result.current.refreshHermesConfig(false, () => currentAttempt === 'B')
+    })
+
+    attemptB.resolve({ voice: { max_recording_seconds: 600 } } as Awaited<ReturnType<typeof getHermesConfig>>)
+    await act(async () => {
+      await refreshB
+    })
+    attemptA.resolve({ voice: { max_recording_seconds: 10 } } as Awaited<ReturnType<typeof getHermesConfig>>)
+    await act(async () => {
+      await refreshA
+    })
+
+    expect(knownVoiceMaxRecordingSeconds(resolveOwnerNow())).toBe(600)
   })
 
   it('does not let an older profile config overwrite a newer profile', async () => {

@@ -1,0 +1,19 @@
+name: martllm-provider
+repo: https://github.com/AL-Global-Org/martllm-hermes
+sha: 8736fe2469549cfa8e2b8b2ac8be56a7209c7f0d
+subdir: martllm-provider
+title: "MartLLM models"
+description: "Run Hermes on Claude, DeepSeek, Kimi, GLM, Qwen and other chat models with one MartLLM key and prepaid balance, through MartLLM's OpenAI-compatible API. Disclosure: model provider; prompts, tool schemas and your MARTLLM_API_KEY go to api.martllm.com (or MARTLLM_BASE_URL when you set it), and requests are served by third-party providers; the model picker reads GET https://api.martllm.com/v1/models. The key is read and stored by Hermes; Hermes Desktop's Login button gets one through MartLLM's approve-in-browser link flow (POST https://api.martllm.com/api/v1/cli/link/start and /poll, sending the app name and system type) and Hermes saves it as MARTLLM_API_KEY. Submitted by MartLLM, the service's owner. The plugin reads and writes no files. No tools, hooks or background processes."
+maintainer: MartLLM
+tier: community
+category: models
+requires_hermes: ">=0.22.0"
+docs_url: https://martllm.com/docs/hermes
+version: "1.2.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MARTLLM_API_KEY

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import sys
 import threading
 import time
 from typing import TYPE_CHECKING, Callable
@@ -71,6 +72,19 @@ def _quiet_kill(kill: Callable, proc) -> None:
         kill(proc)
     except Exception:
         logger.debug("exit-time kill of a foreground command failed", exc_info=True)
+
+
+def stop_shell_hook_runs(*, fence: bool) -> None:
+    """Stop background shell hooks (``async_rewake``); ``fence`` also refuses later starts, for a caller
+    about to ``os._exit`` after a graceful sweep. They exist only where their module was loaded: never
+    import it on the way out, and never let a failure there cost a foreground kill."""
+    rewake = sys.modules.get("agent.shell_hooks.rewake")
+    if rewake is None:
+        return
+    try:
+        rewake.stop_all(fence=fence)
+    except Exception:  # health: allow BLE001 -- exit sweep: the foreground kill must still run
+        logger.warning("exit-time stop of async_rewake shell hooks failed", exc_info=True)
 
 
 def _quiet_start_graceful(env: BaseEnvironment, proc):
@@ -135,6 +149,7 @@ def kill_live_foreground_processes(*, now: bool = False) -> int:
     ``_HARD_KILL_BUDGET_S`` (skipping a remote cancel rather than blocking the hard-exit caller
     if a thread cannot start)."""
     global _exit_fenced, _cleanup_epoch, _cleanup_waiters
+    stop_shell_hook_runs(fence=now)  # background shell hooks lead their own group: killed in both modes
     killed: dict[int, object] = {}
     pending_graceful: list = []
     remote: list[threading.Thread] = []

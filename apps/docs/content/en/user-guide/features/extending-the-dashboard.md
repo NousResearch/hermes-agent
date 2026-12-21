@@ -733,6 +733,29 @@ The bundle still calls `register()` with a placeholder component (good practice 
 
 ### Backend API routes
 
+For request-scoped session summaries, export `dashboard_backend` instead of `router`.
+Its `build_router(services)` method returns a FastAPI `APIRouter` in either isolation mode.
+Call `recent_sessions` inside a request handler so the selected profile supplies the rows.
+The result includes session IDs, titles, sources and message counts, not message text.
+
+```python
+from fastapi import APIRouter
+from hermes_cli.plugin_events import DashboardServices
+
+class Panel:
+    def build_router(self, services: DashboardServices) -> APIRouter:
+        routes = APIRouter()
+
+        @routes.get("/recent")
+        def recent():
+            return services.recent_sessions(10)
+
+        return routes
+
+dashboard_backend = Panel()
+```
+
+
 Plugins can register FastAPI routes by setting `api` in the manifest. Create the file and export a `router`:
 
 ```python
@@ -755,7 +778,7 @@ Routes are mounted under `/api/plugins/<name>/`, so the above becomes:
 - `GET  /api/plugins/my-plugin/data`
 - `POST /api/plugins/my-plugin/action`
 
-Plugin API routes sit behind the dashboard's normal auth gate — unauthenticated requests get a `401` before the plugin route runs, and requests to a disabled plugin's routes are rejected at request time. Still, **don't expose the dashboard on a public interface with `--host 0.0.0.0` if you run untrusted plugins** — an authenticated session can reach their routes too.
+Plugin API routes sit behind the dashboard's normal auth gate. Unauthenticated HTTP requests get a `401` before the plugin route runs. When sign-in is required, the dashboard also rejects WebSocket upgrades without a credential before the plugin handler runs. Uvicorn returns HTTP `403` for a refused handshake. Requests to a disabled plugin's routes are rejected at request time. Still, **don't expose the dashboard on a public interface with `--host 0.0.0.0` if you run untrusted plugins** — an authenticated session can reach their routes too.
 
 #### Don't block the event loop
 

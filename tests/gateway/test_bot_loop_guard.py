@@ -272,3 +272,18 @@ def test_load_settings_reads_config_yaml(monkeypatch):
 
     monkeypatch.setattr(hermes_config, "load_config_readonly", boom)
     assert load_settings() == BotLoopGuardSettings()
+
+
+def test_settings_from_config_keeps_defaults_on_unrecognized_yaml_numbers():
+    defaults = BotLoopGuardSettings()
+    unrecognized = settings_from_config(
+        {"gateway": {"bot_loop_guard": {"enabled": 0.0, "bot_replies_expect_reply": 2}}}
+    )
+    assert unrecognized.enabled is defaults.enabled
+    assert unrecognized.bot_replies_expect_reply is defaults.bot_replies_expect_reply
+
+    numeric_tokens = settings_from_config(
+        {"gateway": {"bot_loop_guard": {"enabled": 0, "bot_replies_expect_reply": 1}}}
+    )
+    assert numeric_tokens.enabled is False
+    assert numeric_tokens.bot_replies_expect_reply is True

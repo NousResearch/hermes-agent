@@ -40,7 +40,9 @@ function imageFormat(bytes: Buffer): { mime: string; ext: string } {
 }
 
 // Match an existing whole path first, so unquoted filenames with spaces survive.
-async function resolveImagePath(raw: string, base: string): Promise<{ path: string; remainder: string }> {
+export async function resolveImagePath(
+  raw: string, base: string, maxBytes = MAX_IMAGE_BYTES
+): Promise<{ path: string; remainder: string }> {
   const value = raw.trim()
   const quoted = /^(["'])(.*?)\1(?:\s+([\s\S]*))?$/.exec(value)
 
@@ -62,7 +64,7 @@ async function resolveImagePath(raw: string, base: string): Promise<{ path: stri
 
       if (!info.isFile()) { continue }
 
-      if (info.size > MAX_IMAGE_BYTES) { throw new Error(t('canonical.images.tooLarge')) }
+      if (info.size > maxBytes) { throw new Error(t('canonical.images.tooLarge')) }
 
       return { path, remainder: remainder! }
     } catch (error) {

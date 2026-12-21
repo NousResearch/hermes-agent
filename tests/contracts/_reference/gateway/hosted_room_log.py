@@ -14,6 +14,8 @@ from persistence.gateway.hosted_rooms import (
     AuthoritySupersededError,
     EventConflictError,
     EventCursorConflictError,
+    GroupChatRoom,
+    GroupChatRooms,
     HostedPlacement,
     HostedRoomError,
     RoomHeldGrantsPendingError,
@@ -307,3 +309,17 @@ class HostedRoomLogMixin:
             return False
         row = tables["hosted_rooms"].get(room_id)
         return row is not None and row["disbanded_at"] is None
+
+    def group_chat_rooms(self, *, placement: HostedPlacement, since: float) -> GroupChatRooms:
+        tables = peek_tables(self._store, placement)
+        if tables is None:
+            return GroupChatRooms((), frozenset())
+        rooms = tuple(
+            GroupChatRoom(
+                room_id, row["disbanded_at"] is not None,
+                any(event["kind"] == "message.user" and event["created_at"] >= since
+                    for event in tables["hosted_room_events"].get(room_id, {}).values()),
+                row["created_at"] >= since, bool(tables["hosted_room_links"].get(room_id)))
+            for room_id, row in tables["hosted_rooms"].items()
+            if not row["authority_gateway_id"].lower().endswith(":gateway-store"))
+        return GroupChatRooms(rooms, frozenset(tables["hosted_room_retired_ids"]))

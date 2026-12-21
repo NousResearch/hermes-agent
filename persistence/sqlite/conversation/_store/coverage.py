@@ -3,15 +3,16 @@
 
 from __future__ import annotations
 from collections import Counter
+from collections.abc import Collection
 from typing import Any, Optional
 from session_rules.turns import MESSAGE_UID, message_uid_or_none
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import (
-    _decode_content, _encode_content, _loaded_view_content, _row_identity, _serialized_message_row,
+    _decode_content, _decode_display_metadata, _encode_content, _loaded_view_content, _row_identity, _serialized_message_row,
 )
 from persistence.sqlite.conversation._store.messages_sql import _parse_tool_calls
-from persistence.sqlite.conversation._store.rules import DB_ROW_SNAPSHOT, coerce_epoch
+from persistence.sqlite.conversation._store.rules import DB_ROW_SNAPSHOT
 
 
 def _text_of(content: Any) -> str:
@@ -67,7 +68,7 @@ def _carried_tail_ids(
     what it would have seen with the clone minus the second copy: only a dict that names the row
     (``_row_id``, else ``message_uid``) may claim it, never matching text, which another surface can
     append independently. The first pass claims a named dict holding the row's stored content and its
-    replayed sidecars (``_replays_as``). The second lets a still-unclaimed named dict with other content
+    replayed sidecars (``_same_version``). The second lets a still-unclaimed named dict with other content
     claim the row only when the compressor's own rewrite of the row's CURRENT version explains the
     difference (see ``_rewrite_explains``), exactly one tail row carries that uid and no active row
     outside *tail_ids* does (there the dict's original is that row, so the tail row is another version).
@@ -84,9 +85,10 @@ def _carried_tail_ids(
         # Every column: the claims compare replayed sidecars and the row's version digest (DB_ROW_SNAPSHOT).
         f"SELECT * FROM messages WHERE id IN ({_placeholders(tail_ids)}) ORDER BY id", tail_ids,
     ).fetchall()
+    active_named = _active_named_row_ids(conn, rows[0]["session_id"], by_row) if (by_row and rows) else set()
     carried: dict[int, int] = {}
     for row in rows:
-        index = _claim_stored_copy(holder, row, compacted_messages, by_row, by_uid, set(carried.values()))
+        index = _claim_stored_copy(holder, row, compacted_messages, by_row, by_uid, set(carried.values()), active_named)
         if index is not None:
             carried[int(row["id"])] = index
     named_uids = {*by_uid, *(named[2] for named in by_row.values() if named[2] is not None)}
@@ -97,81 +99,93 @@ def _carried_tail_ids(
         row_id, row_uid = int(row["id"]), row[MESSAGE_UID] or None
         if row_id in carried or row_uid is None or tail_uids[row_uid] != 1 or row_uid in held_elsewhere:
             continue
-        index = _rewritten_carry(holder, row, row_uid, compacted_messages, by_row, by_uid, set(carried.values()))
+        index = _rewritten_carry(
+            holder, row, row_uid, compacted_messages, by_row, by_uid, set(carried.values()), active_named)
         if index is not None:
             carried[row_id] = index
             weak.add(row_id)
     return carried, weak
 
 
+def _active_named_row_ids(conn, session_id: str, by_row: dict[int, Any]) -> set[int]:
+    """Row ids named by held dicts that are STILL active in *session_id*.
+
+    A held dict whose ``_row_id`` still names an active row owns that row and must not steal a
+    *different* active row via ``by_uid``; once its ``_row_id`` is gone (e.g. a concurrent
+    ``replace_messages(active_only=True)`` re-issued row ids), ``by_uid`` fallback applies.
+    """
+    named_ids = sorted(by_row)
+    if not named_ids:
+        return set()
+    return {
+        int(found["id"])
+        for chunk in _id_chunks(named_ids)
+        for found in conn.execute(
+            f"SELECT id FROM messages WHERE session_id = ? AND active = 1 AND id IN ({_placeholders(chunk)})",
+            (session_id, *chunk),
+        ).fetchall()
+    }
+
+
 def _index_held_dicts(holder: StoreHolder, compacted_messages: list[dict[str, Any]]) -> tuple[dict, dict]:
-    """Held dicts by the name they carry: ``_row_id`` -> (index, identity, uid); uid -> [(index, identity)].
+    """Held dicts by the name they carry: ``_row_id`` -> (index, identity, uid); uid -> [(index, identity, row_id)].
     A dict naming neither is never a claim: equal text is not the same occurrence."""
     by_row: dict[int, tuple[int, tuple[Any, ...], Optional[str]]] = {}
-    by_uid: dict[str, list[tuple[int, tuple[Any, ...]]]] = {}
+    by_uid: dict[str, list[tuple[int, tuple[Any, ...], Optional[int]]]] = {}
     for index, message in enumerate(compacted_messages):
         if not isinstance(message, dict):
             continue
         identity = _row_identity(
             message.get("role", "unknown"), message.get("content"), message.get("tool_call_id"),
             _parse_tool_calls(message.get("tool_calls")))
-        row_id = message.get("_row_id")
+        raw_row_id = message.get("_row_id")
+        row_id = raw_row_id if isinstance(raw_row_id, int) and not isinstance(raw_row_id, bool) and raw_row_id > 0 else None
         uid = message_uid_or_none(message)
-        if isinstance(row_id, int) and not isinstance(row_id, bool) and row_id > 0:
+        if row_id is not None:
             # Authoritative only while the stored identity still matches (a stale stamp names another row).
             by_row.setdefault(row_id, (index, identity, uid))
-        elif uid is not None:
-            by_uid.setdefault(uid, []).append((index, identity))
+        if uid is not None:
+            by_uid.setdefault(uid, []).append((index, identity, row_id))
     return by_row, by_uid
 
 
-def _claim_stored_copy(holder: StoreHolder, row, compacted_messages, by_row, by_uid, claimed) -> Optional[int]:
+def _claim_stored_copy(
+    holder: StoreHolder, row, compacted_messages, by_row, by_uid, claimed, active_named: Collection[int] = frozenset(),
+) -> Optional[int]:
     """First pass: the unclaimed dict naming *row* (``_row_id``, else uid) that replays exactly as it does."""
     identity = _row_identity(
         row["role"], _decode_content(row["content"]), row["tool_call_id"], _parse_tool_calls(row["tool_calls"]))
     named = by_row.get(int(row["id"]))
-    candidates = [named[0]] if named is not None and named[1] == identity else []
+    candidates = [named[0]] if named and named[1] == identity and named[2] and named[2] == row[MESSAGE_UID] else []
     row_uid = row[MESSAGE_UID] or None
-    candidates += [index for index, held in by_uid.get(row_uid, ()) if held == identity] if row_uid else []
+    if row_uid:
+        candidates += [
+            index for index, held, held_row_id in by_uid.get(row_uid, ())
+            if held == identity and (held_row_id is None or held_row_id not in active_named)
+        ]
     return next((index for index in candidates
-                 if index not in claimed and _replays_as(holder, row, compacted_messages[index], True)), None)
+                 if index not in claimed and _same_version(holder, row, compacted_messages[index])), None)
 
 
-def _rewritten_carry(holder: StoreHolder, row, row_uid, compacted_messages, by_row, by_uid, claimed) -> Optional[int]:
+def _rewritten_carry(
+    holder: StoreHolder, row, row_uid, compacted_messages, by_row, by_uid, claimed, active_named: Collection[int] = frozenset(),
+) -> Optional[int]:
     """Second pass: the one unclaimed dict naming *row* (``_row_id`` with the row's uid, else its uid alone)
     whose different content the compressor's rewrite of that row explains; None means clone."""
     named = by_row.get(int(row["id"]))
     if named is not None and named[2] == row_uid:
         candidates = [named[0]]
     else:
-        candidates = [index for index, _identity in by_uid.get(row_uid, ())]
+        candidates = [
+            index for index, _identity, held_row_id in by_uid.get(row_uid, ())
+            if held_row_id is None or held_row_id not in active_named
+        ]
     candidates = [index for index in candidates if index not in claimed]
     if len(candidates) != 1:
         return None
     if _rewrite_explains(holder, row, compacted_messages[candidates[0]]):
         return candidates[0]
     return None
-
-
-def _replays_as(holder: StoreHolder, row, held: dict[str, Any], same_content: bool) -> bool:
-    """Whether *held* replays the sidecars the next request would read from *row* (``api_content`` and the
-    reasoning carriers in ``REPLAY_SIDECARS``), compared through the writer's own serializer.
-
-    A sidecar the copy carries must equal the row's: a different one is an older version (a later
-    ``set_message_api_content``, a re-stamped reasoning item). A copy WITHOUT the row's ``api_content``
-    stands for it only when its own content is those bytes (the flush stores sanitize-changed text as the
-    sidecar), or when the compressor rewrote the content, which drops the stale sidecar by design."""
-    from persistence.sqlite.conversation._store.transcript_repair import REPLAY_SIDECARS
-
-    serialized = _serialized_message_row(holder, row["session_id"], held, float(row["timestamp"] or 0))
-    content = _decode_content(row["content"])
-    row_api, held_api = (None if api == text else api for api, text in (
-        (row["api_content"], content), (serialized["api_content"], held.get("content"))))
-    if any(serialized[column] is not None and serialized[column] != row[column] for column in REPLAY_SIDECARS):
-        return False
-    if held_api is not None or row_api is None:
-        return held_api == row_api
-    return not same_content or held.get("content") == row_api
 
 
 def _copy_of_current_row(row, held: dict[str, Any]) -> bool:
@@ -202,7 +216,7 @@ def _rewrite_explains(holder: StoreHolder, row, held: dict[str, Any]) -> bool:
         return False
     stored = _loaded_view_content(role, _decode_content(row["content"]))
     content = _loaded_view_content(role, held.get("content"))
-    if not _replays_as(holder, row, held, stored == content):
+    if not _same_version(holder, row, held):
         return False
     if _images_replaced(stored, content):
         return True
@@ -229,6 +243,60 @@ def _uids_active_outside(conn, rows, tail_ids: list[int], named_uids) -> set[str
     }
 
 
+def refuse_stale_replacements(holder: StoreHolder, conn, session_id: str, held: list[Any]) -> dict[int, int]:
+    """Abort the commit when a held dict's row was replaced by another write the compactor never saw.
+
+    A message is its ``message_uid``. When the row a held dict names (``_row_id``) is no longer active but an
+    active row with the same uid is (a concurrent ``replace_messages`` re-issued it), the commit may stand
+    that row in for the dict only if it replays and displays the same: content, tool fields, ``display_kind``
+    and the replay sidecars (``api_content``, reasoning). Otherwise the newer write wins: the commit raises
+    :class:`HeldRowRewrittenError` (the caller keeps its history and retries), never republishing the
+    older text over it (#155151)."""
+    named: dict[int, dict[str, Any]] = {}
+    for message in held:
+        if not isinstance(message, dict):
+            continue
+        row_id = message.get("_row_id")
+        if isinstance(row_id, int) and not isinstance(row_id, bool) and row_id > 0:
+            named.setdefault(row_id, message)
+    if not named:
+        return {}
+    alive = _active_named_row_ids(conn, session_id, named)
+    gone: dict[str, list[dict[str, Any]]] = {}
+    for row_id, message in named.items():
+        if row_id not in alive and (uid := message_uid_or_none(message)):
+            gone.setdefault(uid, []).append(message)
+    if not gone:
+        return {}
+    replacements = {}
+    for chunk in _id_chunks(sorted(gone)):
+        for row in conn.execute(f"SELECT * FROM messages WHERE session_id = ? AND active = 1 "
+                                f"AND {MESSAGE_UID} IN ({_placeholders(chunk)}) ORDER BY id", (session_id, *chunk)).fetchall():
+            if row["id"] in alive:
+                continue
+            pending = gone[row[MESSAGE_UID]]
+            for index, message in enumerate(pending):
+                if _same_payload(row, message) and _same_version(holder, row, message):
+                    replacements[pending.pop(index)["_row_id"]] = row["id"]
+                    break
+            else:
+                from persistence.sqlite._state.errors import HeldRowRewrittenError
+                raise HeldRowRewrittenError(
+                    f"a held message of session {session_id} was replaced by a newer write before the commit")
+    return replacements
+
+
+def _same_version(holder: StoreHolder, row, held: dict[str, Any]) -> bool:
+    """Check both directions: an absent sidecar must not erase one written in the meantime."""
+    from persistence.sqlite.conversation._store.transcript_repair import REPLAY_SIDECARS
+    serialized = _serialized_message_row(holder, row["session_id"], held, float(row["timestamp"] or 0))
+    return (message_uid_or_none(held) == row[MESSAGE_UID]
+            and (row["tool_name"] or None) == (held.get("tool_name") or None)
+            and (row["display_kind"] or None) == (held.get("display_kind") or None)
+            and _decode_display_metadata(serialized["display_metadata"]) == _decode_display_metadata(row["display_metadata"])
+            and all(serialized[col] == row[col] for col in ("api_content", *REPLAY_SIDECARS)))
+
+
 def _carried_tail_slots(carried: dict[int, int], compacted_count: int, tail_count: int) -> int:
     """How many of the carried tail's *tail_count* dicts name a row in *carried*: those originals sit
     above the watermark, so the positional rewind below it must take that many fewer rows."""
@@ -238,66 +306,61 @@ def _carried_tail_slots(carried: dict[int, int], compacted_count: int, tail_coun
 
 
 def _resolve_carried_row_ids(
-    holder: StoreHolder, conn, session_id: str, carried_messages: list[dict[str, Any]],
+    holder: StoreHolder, conn, session_id: str, carried_messages: list[dict[str, Any]], replacements: list[dict[str, Any]],
 ) -> list[int]:
-    """Resolve byte-identical carried-forward live dicts to their ACTIVE durable originals.
-
-    _row_id is authoritative when the message carries it and the stored identity still matches.
-    Resume surfaces that intentionally omit row ids fall back to a UNIQUE
-    (role/content/tool identity, timestamp) match. Ambiguous or timestamp-less fallbacks are left
-    as compacted history rather than risking a false rewind classification.
+    """Rewind unchanged carries. A HeldMessage names a UID but omits replay fields;
+    compare the full replacement, not its lossy coverage record, against the stored version.
     """
-    if not carried_messages:
-        return []
-    carried: list[tuple[tuple[Any, ...], Any, Any]] = []
-    for message in carried_messages:
-        if not isinstance(message, dict):
+    by_uid: dict[str, list[dict[str, Any]]] = {}
+    for msg in replacements:
+        if uid := message_uid_or_none(msg):
+            by_uid.setdefault(uid, []).append(msg)
+    named: dict[str, list[tuple[Any, dict[str, Any]]]] = {}
+    resolved = []
+    for held in carried_messages:
+        uid = message_uid_or_none(held)
+        if not uid:
+            if (legacy := _legacy_coverage_id(conn, session_id, held)) is not None:
+                resolved.append(legacy)
             continue
-        identity = _row_identity(
-            message.get("role", "unknown"), message.get("content"), message.get("tool_call_id"),
-            _parse_tool_calls(message.get("tool_calls")))
-        row_id = message.get("_row_id")
-        if not (isinstance(row_id, int) and not isinstance(row_id, bool) and row_id > 0):
-            row_id = None
-        carried.append((identity, row_id, message.get("timestamp")))
+        candidates = by_uid.get(uid, [])
+        rid = held.get("_row_id")
+        full = next((m for m in candidates if rid is not None and m.get("_row_id") == rid), None)
+        if full is None and len(candidates) == 1:
+            full = candidates[0]
+        named.setdefault(uid, []).append((rid, full or held))
+    for chunk in _id_chunks(sorted(named)):
+        rows = conn.execute(
+            f"SELECT * FROM messages WHERE session_id = ? AND active = 1 "
+            f"AND message_uid IN ({_placeholders(chunk)})", (session_id, *chunk)).fetchall()
+        counts = Counter(row[MESSAGE_UID] for row in rows)
+        for row in rows:
+            uid = row[MESSAGE_UID]
+            if any((counts[uid] == 1 or rid == row["id"]) and _same_payload(row, msg) and _same_version(holder, row, msg)
+                   for rid, msg in named[uid]):
+                resolved.append(int(row["id"]))
+    return resolved
 
-    def _index(ids: Optional[list[int]]):
-        by_id: dict[int, tuple[Any, ...]] = {}
-        by_key: dict[tuple[Any, ...], list[int]] = {}
-        narrow = f" AND id IN ({_placeholders(ids)})" if ids else ""
-        for row in conn.execute(
-            "SELECT id, role, content, tool_call_id, tool_calls, timestamp FROM messages "
-            f"WHERE session_id = ? AND active = 1{narrow} ORDER BY id",
-            (session_id, *(ids or ())),
-        ).fetchall():
-            rid = int(row["id"])
-            by_id[rid] = _row_identity(
-                row["role"], _decode_content(row["content"]), row["tool_call_id"],
-                _parse_tool_calls(row["tool_calls"]))
-            ts = coerce_epoch(row["timestamp"], field="message timestamp")
-            if ts is not None:
-                by_key.setdefault((*by_id[rid], ts), []).append(rid)
-        return by_id, by_key
 
-    # The common micro pass carries dicts that all hold a matching _row_id, so the identity
-    # check only needs those rows; a full active-row scan is reserved for the fallbacks.
-    row_ids = [row_id for _, row_id, _ in carried if row_id is not None]
-    by_id, by_key = _index(row_ids if len(row_ids) == len(carried) else None)
-    if len(row_ids) == len(carried) and any(by_id.get(rid) != ident for ident, rid, _ in carried):
-        by_id, by_key = _index(None)
+def _legacy_coverage_id(conn, session_id: str, held: dict[str, Any]) -> Optional[int]:
+    """Pre-UID coverage records only name physical rewind targets, never timestamp
+    donors or race claims. Validate a row id or a unique stored clock tick; never
+    search for a row by text. Ambiguous ticks cannot identify a rewind target.
+    """
+    sql = "SELECT * FROM messages WHERE session_id = ? AND active = 1 AND "
+    for field, value in (("id", held.get("_row_id")), ("timestamp", held.get("timestamp"))):
+        if value is not None:
+            rows = conn.execute(sql + field + " = ? LIMIT 2", (session_id, value)).fetchall()
+            if len(rows) == 1 and _same_payload(rows[0], held):
+                return int(rows[0]["id"])
+    return None
 
-    resolved: list[int] = []
-    for identity, row_id, raw_timestamp in carried:
-        if row_id is not None and by_id.get(row_id) == identity:
-            resolved.append(row_id)
-            continue
-        timestamp = coerce_epoch(raw_timestamp, field="message timestamp")
-        if timestamp is None:
-            continue
-        matches = by_key.get((*identity, timestamp), [])
-        if len(matches) == 1:
-            resolved.append(matches[0])
-    return list(dict.fromkeys(resolved))
+
+def _same_payload(row, message):
+    return (_row_identity(row["role"], _decode_content(row["content"]), row["tool_call_id"],
+                          _parse_tool_calls(row["tool_calls"]))
+            == _row_identity(message.get("role", "unknown"), message.get("content"), message.get("tool_call_id"),
+                             _parse_tool_calls(message.get("tool_calls"))))
 
 
 def _matching_active_ids(holder: StoreHolder, conn, session_id: str, message: dict[str, Any]) -> list[int]:

@@ -1,12 +1,7 @@
 """The workflow expression evaluator models format() and object filters as Actions does."""
-from pathlib import Path
-
 import pytest
-from ruamel.yaml import YAML
 
 from tests.ci import _gha_expr as gha
-
-DOCKER = Path(__file__).resolve().parents[2] / ".github/workflows/docker.yml"
 
 
 def test_format_substitutes_positional_values():
@@ -93,20 +88,3 @@ def test_filter_on_a_non_collection_is_an_empty_list(labels):
 def test_format_refuses_a_brace_that_is_neither_escaped_nor_a_placeholder(template):
     with pytest.raises(gha.Unsupported):
         gha.evaluate(f"format('{template}', 'a')", {})
-
-
-def _cache_keys() -> list:
-    steps = YAML(typ="base").load(DOCKER.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
-    keys = [step["with"]["cache-key"] for step in steps if "cache-key" in step.get("with", {})]
-    assert keys
-    return keys
-
-
-@pytest.mark.parametrize(("event", "expected"), [
-    ("pull_request", "hermes-agent/pr-slim-amd64"),
-    ("push", ""),
-])
-def test_docker_yml_cache_key_renders(event, expected):
-    ctx = {"github": {"event_name": event}, "inputs": {"release-phase": ""},
-           "matrix": {"variant": "slim", "arch": "amd64"}}
-    assert [gha.render(key, ctx) for key in _cache_keys()] == [expected] * len(_cache_keys())

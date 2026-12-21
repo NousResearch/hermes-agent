@@ -21,7 +21,7 @@ from agent.turn_context import export_current_turn_boundary
 class _Agent:
     def __init__(self, turn_id="session:task:abcd1234"):
         self._current_turn_id = turn_id
-        self._persist_user_message_idx = None
+        self._persist_user_message_idx = self._current_turn_message_uid = None
 
 
 @pytest.mark.parametrize("user_message, messages, expected_idx", [
@@ -49,6 +49,19 @@ def test_boundary_is_exported_only_for_the_verbatim_current_row(user_message, me
         assert result["turn_id"] == agent._current_turn_id
     # the persist funnel has already run by the time the envelope is stamped: never re-anchor it here
     assert agent._persist_user_message_idx is None
+
+
+def test_refusal_does_not_store_the_previous_assistant_as_this_turn():
+    from agent.conversation_loop import _content_policy_blocked_result
+    from session_rules.results import compact_result
+
+    agent = SimpleNamespace(_current_turn_id="turn", _current_turn_message_uid="new", _current_turn_uids={"new"})
+    history = [{"role": "user", "content": "old"}, {"role": "assistant", "content": "prior"}]
+    refused = _content_policy_blocked_result(history, 1, final_response="blocked", error_detail="policy")
+    exported = export_current_turn_boundary(agent, refused, "new")
+    stored = compact_result({"result": exported}, user_message="new")["result"]
+    assert stored["messages"] == [] and stored["final_response"] == "blocked"
+    assert exported["messages"] == history
 
 
 def test_preflight_timeout_envelope_exports_nothing():

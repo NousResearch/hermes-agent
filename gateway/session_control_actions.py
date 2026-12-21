@@ -8,7 +8,7 @@ capability, local-source, admission and busy rules), answered with the owner's c
 import asyncio
 import logging
 
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import AuthorityRefusal, PersistenceError
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +17,7 @@ _ACTION_COMMANDS = {
     'goal.clear': ('goal', 'clear'), 'goal.unwait': ('goal', 'unwait'),
     'loop.pause': ('loop', 'pause'), 'loop.resume': ('loop', 'resume'), 'loop.stop': ('loop', 'stop'),
 }
-_SUBGOAL_ACTIONS = frozenset({'subgoal.add', 'subgoal.remove', 'subgoal.clear'})
+_GOAL_MUTATIONS = frozenset({'goal.edit', 'subgoal.add', 'subgoal.remove', 'subgoal.clear'})
 # A heartbeat saved before /heartbeat retired into `/loop … --later --forever` keeps its card; its buttons
 # act on that row directly (no typed command names it any more: /loop's controls answer the loop first).
 _HEARTBEAT_ACTIONS = {'heartbeat.pause': 'pause', 'heartbeat.resume': 'resume', 'heartbeat.clear': 'stop'}
@@ -25,13 +25,19 @@ _ENVELOPE = ('type', 'output', 'notice', 'message', 'display')
 
 
 def _validate(action, args):
+    if action == 'goal.edit':
+        if (not isinstance(args, dict) or set(args) != {'text', 'expected_title'}
+                or not isinstance(args['expected_title'], str)
+                or not isinstance(args['text'], str) or not args['text'].strip()):
+            raise AuthorityRefusal('invalid_params')
+        return
     if not isinstance(args, dict) or set(args) - {'text', 'index'}:
         raise AuthorityRefusal('invalid_params')
     if action == 'subgoal.remove' and (type(args.get('index')) is not int or args['index'] < 1):
         raise AuthorityRefusal('invalid_params')
     if action == 'subgoal.add' and (not isinstance(args.get('text'), str) or not args['text'].strip()):
         raise AuthorityRefusal('invalid_params')
-    if action not in _ACTION_COMMANDS and action not in _SUBGOAL_ACTIONS and action not in _HEARTBEAT_ACTIONS:
+    if action not in _ACTION_COMMANDS and action not in _GOAL_MUTATIONS and action not in _HEARTBEAT_ACTIONS:
         raise AuthorityRefusal('invalid_params')
 
 
@@ -65,8 +71,8 @@ async def _heartbeat(connection, ref, params, action):
     return {'type': 'exec', 'output': output}
 
 
-async def _subgoal(connection, ref, params, action, args):
-    """A criterion button on the session's goal manager. A goal that is gone or an index that no longer exists is a refusal the card shows; the typed /subgoal command reports the same cases as text."""
+async def _goal_mutation(connection, ref, params, action, args):
+    """An objective or criterion button on the session's goal manager. A goal that is gone or an index that no longer exists is a refusal the card shows; the typed /subgoal command reports the same cases as text."""
     from pathlib import Path
     from agent.i18n import t
     from gateway.platforms.base import MessageEvent
@@ -87,6 +93,9 @@ async def _subgoal(connection, ref, params, action, args):
         if not mgr.has_goal():
             raise AuthorityRefusal('goal_not_active', detail=t('gateway.subgoal.no_goal'))
         try:
+            if action == 'goal.edit':
+                mgr.edit(**args)
+                return {'type': 'exec'}
             if action == 'subgoal.add':
                 added = mgr.add_subgoal(args['text'].strip())
                 output = t('gateway.subgoal.added', index=len(mgr.state.subgoals), text=added)
@@ -102,6 +111,65 @@ async def _subgoal(connection, ref, params, action, args):
         except (RuntimeError, ValueError) as exc:
             raise AuthorityRefusal('invalid_params', detail=str(exc)) from exc
     return {'type': 'exec', 'output': output}
+
+
+def has_running_goal(authority, ref):
+    """A steer should yield a goal's in-flight draft, not finish it before the correction."""
+    from gateway.session_ancillary import physical_target
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.goals import GoalState
+    store = authority_persistence(authority)
+    try:
+        raw = store.state_meta.get('goal:' + store.lineage.tip(physical_target(authority, ref)))
+        return bool(raw and GoalState.from_json(raw).status == 'active')
+    except (PersistenceError, KeyError, ValueError):
+        # An unavailable binding must not stop a live agent receiving ordinary user input.
+        return False
+
+
+def _pause_current_goal(authority, ref, interrupted_at):
+    """Use the goal card's physical target, including a compression that raced delivery."""
+    from gateway.run_goals import goal_round_key
+    from gateway.session_ancillary import physical_target
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.goals import GoalState
+
+    store = authority_persistence(authority)
+    for _ in range(3):
+        key = 'goal:' + store.lineage.tip(physical_target(authority, ref))
+        raw = store.state_meta.get(key)
+        if not raw:
+            return None
+        state = GoalState.from_json(raw)
+        if state.status != 'active' or max(state.created_at, state.resumed_at) > interrupted_at:
+            return None
+        state.status = 'paused'
+        state.paused_reason = 'Interrupted by user. Use /goal resume to continue.'
+        state.clear_wait()
+        if store.state_meta.replace(key, raw, state.to_json()):
+            return goal_round_key(state)
+    raise AuthorityRefusal('storage_unavailable')
+
+
+async def pause_interrupted_goal(authority, ref, interrupted_at):
+    """A human correction took precedence. Never replay accepted input on a bookkeeping error."""
+    from gateway.session_automation import queued_goal_wakes, withdraw_queued
+    from gateway.session_persistence import authority_persistence
+
+    live = authority.sessions.get(ref.session_id)
+    if live is None:
+        return
+    try:
+        stopped = await asyncio.to_thread(_pause_current_goal, authority, ref, interrupted_at)
+        if not stopped:
+            return
+        await publish_async(authority, ref.session_id)
+        # The execution-time round check also suppresses a late admission from a racing judge.
+        rows = await asyncio.to_thread(authority_persistence(authority).admissions.list, session_id=ref.session_id)
+        for row in queued_goal_wakes(rows, live.route, stopped):
+            await withdraw_queued(authority, row)
+    except (PersistenceError, ValueError, KeyError, RuntimeError, OSError):
+        logger.warning('Unable to settle goal after user interruption for %s', ref.session_id, exc_info=True)
 
 
 def publish(authority, session_id, *, only_if_present=False, only_if_changed=False):
@@ -183,8 +251,8 @@ async def control(connection, ref, params):
     scope = {key: params[key] for key in ('session_id', 'profile') if key in params}
     # Other viewers (another Desktop window, Ink) repaint their cards from session.control.update, not the
     # reply: execute_command publishes it for the automation commands, the criterion buttons here.
-    if action in _SUBGOAL_ACTIONS:
-        result = await _subgoal(connection, ref, scope, action, args)
+    if action in _GOAL_MUTATIONS:
+        result = await _goal_mutation(connection, ref, scope, action, args)
         publish(connection.authority, ref.session_id)
     elif action in _HEARTBEAT_ACTIONS:
         result = await _heartbeat(connection, ref, scope, action)
@@ -195,4 +263,5 @@ async def control(connection, ref, params):
         result = await execute_command(connection, ref, {**scope, 'name': name, 'arg': arg}, dispatch=True)
     from gateway.session_ancillary import read
     snapshot = await read(connection, ref, scope, kind='control')
-    return {**snapshot, 'dispatch': {key: result.get(key) for key in _ENVELOPE}}
+    return {**snapshot, 'dispatch': {key: result.get(key) for key in _ENVELOPE},
+            **({'goal_resume': result['goal_resume']} if result.get('goal_resume') else {})}

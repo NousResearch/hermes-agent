@@ -29,9 +29,15 @@ def _unified(size_gb: int) -> HardwareBudget:
     )
 
 
-def test_small_discrete_cards_have_no_automatic_recommendation():
-    for size_gb in (8, 16):
-        assert recommended_entry(_discrete(size_gb)) is None
+def test_a_card_too_small_for_any_resident_model_has_no_automatic_recommendation():
+    assert recommended_entry(_discrete(8)) is None
+
+
+def test_16gb_discrete_card_recommends_the_model_that_runs_resident_on_it():
+    picked = recommended_entry(_discrete(16))
+    assert picked is not None
+    choice = select_variant(picked[0], _discrete(16))
+    assert choice is not None and choice.zero_spill
 
 
 def test_24gb_discrete_card_recommends_resident_qwen_27b():
@@ -49,7 +55,8 @@ def test_spilled_model_remains_explicitly_browseable_on_16gb():
     choice = select_variant(entry, _discrete(16))
     assert choice is not None
     assert not choice.zero_spill
-    assert recommended_entry(_discrete(16)) is None
+    picked = recommended_entry(_discrete(16))
+    assert picked is None or picked[0].id != entry.id
 
 
 def test_unified_memory_policy_does_not_inherit_discrete_recommendations():

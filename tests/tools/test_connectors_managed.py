@@ -176,6 +176,23 @@ def test_watcher_transitions_on_flip_and_settles_by_deadline_when_nothing_flips(
     assert len(gw.reads) == 2  # it polled at deadline-2 and deadline-1, then settled at the deadline
 
 
+def test_a_refused_sign_in_fails_the_row_and_stops_the_watcher_reading():
+    from tools.connectors.gateway.errors import GatewayAuthError
+
+    gw = GatewayFake(rows={"gmail": [GatewayAuthError("token rejected", code="UNAUTHORIZED", status=401)]})
+    with patch("tools.connectors.run.time") as clock:
+        def card(payload):
+            clock.time.return_value = payload["deadline_at"] - 3
+
+        def advance(_operation, tick):
+            clock.time.return_value += tick
+
+        with patch("tools.connectors.run._sleep_until_wake", side_effect=advance):
+            out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=card, tick=1)
+    assert len(gw.reads) == 1  # three ticks ran before the deadline; only the first one read
+    assert "sign-in was refused" in out["targets"][0]["detail"]
+
+
 def test_the_watcher_reads_one_account_per_target_per_tick_and_never_the_list():
     """The per-account route replaced the list walk: the watch loop asks for the accounts the mint
     named and nothing else, once each per tick, and stops reading a target once it resolves."""

@@ -183,6 +183,8 @@ def profile_from_gguf(header: GGUFHeader) -> ModelProfile:
         per_token = round(heads * (layer_dk + layer_dv) * _F16_BYTES_PER_ELEM)
         layers.append((LayerKind.SWA if is_swa else LayerKind.FULL, per_token))
         n_attn_seen += 1
+    # Each later pass over a loop keeps a cache of its own, of the same kind as its block's.
+    layers += [layers[block] for block in header.looped_blocks]
 
     kv_dims = (dk, dv, dk_swa, dv_swa)
     kv_q8_ok = all(d > 0 for d in kv_dims) and all(d % 32 == 0 for d in kv_dims)

@@ -74,6 +74,11 @@ vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() 
 vi.mock('@/store/voice-live', () => ({
   $voiceLiveStatus: { get: () => mocks.status },
   engineStatusFor: (status: null | VoiceLiveStatus, mode: LiveEngineMode) => status?.engines[mode] ?? null,
+  liveEngineToStart: (status: null | VoiceLiveStatus) => {
+    const mode = status?.mode ?? 'chained'
+
+    return mode !== 'chained' && status?.engines[mode]?.available ? mode : null
+  },
   refreshVoiceLiveStatus: vi.fn(async () => mocks.status),
   selectedVoiceChatMode: (status: null | VoiceLiveStatus) => status?.mode ?? 'chained'
 }))
@@ -116,6 +121,7 @@ vi.mock('./use-voice-recorder', () => ({
   useVoiceRecorder: () => ({
     cancel: vi.fn(),
     dictate: vi.fn(),
+    hasDictation: () => false,
     voiceActivityState: {
       elapsedSeconds: 0,
       levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },

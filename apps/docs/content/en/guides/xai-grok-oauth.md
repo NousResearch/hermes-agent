@@ -112,7 +112,7 @@ After login, `~/.hermes/config.yaml` will contain:
 model:
   default: grok-4.6
   provider: xai-oauth
-  base_url: https://api.x.ai/v1
+  base_url: https://cli-chat-proxy.grok.com/v1
 ```
 
 ### Provider aliases
@@ -120,10 +120,10 @@ model:
 All of the following resolve to `xai-oauth`:
 
 ```bash
-hermes --provider xai-oauth        # canonical
-hermes --provider grok-oauth       # alias
-hermes --provider x-ai-oauth       # alias
-hermes --provider xai-grok-oauth   # alias
+hermes chat --provider xai-oauth        # canonical
+hermes chat --provider grok-oauth       # alias
+hermes chat --provider x-ai-oauth       # alias
+hermes chat --provider xai-grok-oauth   # alias
 ```
 
 ## Direct-to-xAI Tools (TTS / Image / Video / Transcription / X Search)

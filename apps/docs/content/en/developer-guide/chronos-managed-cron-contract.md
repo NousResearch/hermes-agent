@@ -263,8 +263,12 @@ degrade; the next reconcile retries them.
 **More than one profile.** The NAS registry is keyed by instance, not by
 profile, so Chronos serves single-profile hosts only. Elsewhere the gateway runs
 the built-in ticker, and every arming path asks the same
-`effective_cron_scheduler()`, so nothing is armed in NAS. A gateway that fell
-back cancels the one-shots armed for each profile's jobs at start (best-effort).
+`effective_cron_scheduler()`, so nothing is armed in NAS. Every installed profile
+counts, standalone and parked ones included, so each process on the host gets the
+same answer. A gateway that fell back cancels the one-shots armed for each
+profile's jobs at start (best-effort). A gateway that booted on Chronos switches
+to the built-in ticker at the first profile rescan that sees a second profile,
+multiplexing or not, cancels them then, and stays on it until restart.
 
 ## Escape hatch (not default)
 

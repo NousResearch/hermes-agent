@@ -34,11 +34,12 @@ drop_stale_root_modules()
 from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
 from hermes_cli.home_data_layout import external_lands_on_proxy_token
+from hermes_cli.import_record import protected_destination
 from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin
 from sqlite_support import read_only_db_uri
-from hermes_cli.config_backend import drop_other_access
+from hermes_cli.config_backend import drop_other_access, nixos_manages_config_mode
 from utils import (
     atomic_replace, mkstemp_beside, preserve_file_mode, preserve_file_owner, restore_file_mode,
     restore_file_owner,
@@ -407,6 +408,9 @@ def _restore_snapshot_entry(rel: str, src: Path, dst: Path) -> bool:
             if not _restore_auth_json(src, dst):
                 logger.error("Failed to restore %s safely", rel)
                 return False
+        elif nixos_manages_config_mode(dst) and dst.is_file():
+            # Activation owns the live mode; the snapshot may predate sharing.
+            shutil.copyfile(src, dst)
         else:
             shutil.copy2(src, dst)
             if dst.name == "config.yaml":  # the snapshot copy carries the mode it was taken with
@@ -474,8 +478,8 @@ class _Undeclared(ValueError):
     """No installed memory provider declares the path."""
 
 
-class _ProxyToken(ValueError):
-    """The path is a profile's proxy token, which an import never restores, whoever declares it."""
+class _LocalState(ValueError):
+    """Local state an import never restores, whoever declares it."""
 
 
 _RERUN_REASON = ("left out because no memory provider installed when this import started declares this path; "
@@ -527,7 +531,7 @@ class ExternalRestoreRoots:
     def target(self, rel: str) -> Path:
         """The path ``_external/<rel>`` is written to, its folder resolved, so the folder judged is
         the one the file lands in; ``ValueError`` naming why it may not be restored. A proxy token is
-        judged first (:class:`_ProxyToken`), so it is never reported as an undeclared path."""
+        judged first (:class:`_LocalState`), so it is never reported as an undeclared path."""
         try:
             lexical = self.home.joinpath(*normalize_archive_parts(rel))
             target = lexical.parent.resolve() / lexical.name
@@ -535,12 +539,14 @@ class ExternalRestoreRoots:
             token = inside and external_lands_on_proxy_token(target, self.hermes_root)
         except OSError as exc:  # a folder that cannot be resolved: reported with its own error
             raise ValueError(str(exc)) from exc
-        except (RuntimeError, ValueError):
-            inside = token = False
+        except (RuntimeError, ValueError) as exc:
+            raise ValueError("path traversal blocked") from exc
         if not inside:
             raise ValueError("path traversal blocked")
         if token:
-            raise _ProxyToken("a profile's proxy token is never restored")
+            raise _LocalState("a profile's proxy token is never restored")
+        if protected_destination(target) and target.is_relative_to(self.hermes_root.resolve()):
+            raise _LocalState("local import state is never restored")
         if not any(target.is_relative_to(root) for root in self.roots):
             raise _Undeclared("no installed memory provider declares this path; "
                               "install the provider, then re-run the import")
@@ -555,7 +561,7 @@ class ExternalRestoreRoots:
         for member in (m for m in members if m.startswith(prefix)):
             try:
                 targets[member] = self.target(member[len(prefix):])
-            except _ProxyToken:
+            except _LocalState:
                 skipped.add(member)
             except ValueError as exc:
                 refused[member] = str(exc)
@@ -701,11 +707,15 @@ def _default_new_file_mode() -> Optional[int]:
     return 0o666 & ~current
 
 
+_before_member_publish: ContextVar[Callable[[Path, Path], None] | None] = ContextVar("before_member_publish", default=None)
+
+
 def _extract_member_atomically(
     zf: zipfile.ZipFile,
     member: str,
     target: Path,
     new_file_mode: Optional[int] = None,
+    *, content: bytes | None = None,
 ) -> None:
     """Restore one zip member onto *target* with no truncation window.
 
@@ -767,10 +777,15 @@ def _extract_member_atomically(
                     os.chmod(tmp_name, mode)
             # Stream instead of ``src.read()``: a multi-gigabyte state.db member
             # must not be held in memory in one piece.
-            with zf.open(member) as src:
-                shutil.copyfileobj(src, dst)
+            if content is not None:
+                dst.write(content)
+            else:
+                with zf.open(member) as src:
+                    shutil.copyfileobj(src, dst)
             dst.flush()
             os.fsync(dst.fileno())
+        if before := _before_member_publish.get():
+            before(Path(tmp_name), target)
         real_path = Path(atomic_replace(tmp_name, target))
         _apply_restored_file_metadata(real_path, owner, mode)
     except BaseException:

@@ -909,3 +909,13 @@ describe('the rail signals a waiting update (HADESK-329)', () => {
     expect(updateRow()?.getAttribute('data-phase')).toBe('installing')
   })
 })
+
+describe('the global-nav header participates in window drag without blocking its buttons', () => {
+  it('marks the header as a drag container while keeping the wing toggle and search button interactive', () => {
+    mount('/')
+    const header = screen.getByRole('navigation').querySelector<HTMLElement>('[data-slot="global-nav-header"]')!
+    expect(header.getAttribute('data-window-drag')).toBe('')
+    expect(header.querySelector<HTMLButtonElement>('[data-slot="global-nav-badge"]')?.type).toBe('button')
+    expect(header.querySelector<HTMLButtonElement>('.portal-nav-search-btn')?.type).toBe('button')
+  })
+})

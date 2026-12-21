@@ -4,9 +4,9 @@
 On ``push`` to ``main``, ``generate`` computes full-repo ``ruff.json`` and ``ty.json``
 once so pull requests can restore the exact baseline for ``HEAD^1`` from cache instead
 of checking out a full ``git worktree`` and re-running both linters on the base commit.
-On a cache miss, ``diff`` checks out the base commit in a temporary worktree and runs
-``ruff`` + ``ty`` over only the PR-touched Python files on both sides, so base files still
-resolve imports and configs from the base tree.
+On a cache miss, ``diff`` checks out the base commit in a temporary worktree. The blocking
+gate checks unchanged callers too. Local ``ty-gate`` keeps the most recent full isolated
+base report in the shared Git directory, including advisory test diagnostics.
 """
 
 from __future__ import annotations
@@ -153,9 +153,8 @@ def _ty_version_of(cmd: list[str]) -> str | None:
     return parts[1] if len(parts) >= 2 and parts[0] == "ty" else None
 
 
-def resolve_ty(repo: Path) -> list[str]:
+def resolve_ty(pin: str) -> list[str]:
     """Command prefix for the pinned ty: a matching install, else ``uvx ty@<pin>``."""
-    pin = pinned_ty_version(repo)
     candidates = [Path(sys.prefix) / "bin" / "ty", Path(sys.prefix) / "Scripts" / "ty.exe"]
     on_path = shutil.which("ty")
     if on_path:
@@ -191,8 +190,12 @@ def compute_key(repo: Path, base_sha: str, ty_version: str | None = None) -> dic
 def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    tmp.write_text(content, encoding="utf-8", newline="\n")
-    tmp.replace(path)
+    try:
+        tmp.write_text(content, encoding="utf-8", newline="\n")
+        tmp.replace(path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _normalize_ruff_json(raw: str, scan_root: Path) -> str:
@@ -261,7 +264,7 @@ def _ty_analysis_python(ty_python: Path | None) -> Generator[Path]:
         for sp in ("lib/python3.13/site-packages", "lib/python3.14/site-packages", "Lib/site-packages"):
             (env_dir / sp).mkdir(parents=True, exist_ok=True)
         (env_dir / "pyvenv.cfg").write_text(
-            f"home = {Path(sys.executable).parent}\ninclude-system-site-packages = false\n",
+            f"home = {Path(sys.executable).resolve().parent}\ninclude-system-site-packages = false\n",
             encoding="utf-8",
             newline="\n",
         )
@@ -509,15 +512,16 @@ def _collect_diff_reports(
             head_sigs,
             f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]}).",
         )
-    ty_head_files = None if full_ty_on_miss else head_py
     with _base_worktree(repo, base_sha) as wt, ThreadPoolExecutor(max_workers=4) as pool:
         present_base = [rel for rel in base_py if (wt / rel).is_file()]
-        ty_base_files = None if full_ty_on_miss else present_base
         f_hr = pool.submit(_run_ruff, repo, head_py, ruff_bin)
-        f_ht = pool.submit(_run_ty, repo, ty_head_files, ty_bin, ty_python=ty_python)
         f_br = pool.submit(_run_ruff, wt, present_base, ruff_bin)
-        f_bt = pool.submit(_run_ty, wt, ty_base_files, ty_bin, ty_python=ty_python)
-        head_ruff, head_ty, base_ruff, base_ty = f_hr.result(), f_ht.result(), f_br.result(), f_bt.result()
+        f_ht = pool.submit(_run_ty, repo, None if full_ty_on_miss else head_py, ty_bin, ty_python=ty_python)
+        # Defer the second full type graph until the first scan and both Ruff jobs succeed.
+        f_bt = None if full_ty_on_miss else pool.submit(_run_ty, wt, present_base, ty_bin, ty_python=ty_python)
+        head_ruff, base_ruff = f_hr.result(), f_br.result()
+        head_ty = f_ht.result()
+        base_ty = f_bt.result() if f_bt is not None else _run_ty(wt, None, ty_bin, ty_python=ty_python)
     if full_ty_on_miss:
         note = (
             f"Comparison mode: full ty diff + sparse ruff fallback "
@@ -677,6 +681,78 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return rc
 
 
+def _has_external_ty_config() -> bool:
+    """User settings can change the base diagnostics independently of Git."""
+    if os.environ.get("TY_CONFIG_FILE") or os.environ.get("TY_UV"):
+        return True
+    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    appdata = os.environ.get("APPDATA")
+    return any((Path(root) / "ty/ty.toml").is_file() for root in (config_home, appdata) if root)
+
+
+def _full_checkout(repo: Path) -> bool:
+    sparse = _git(repo, "config", "--bool", "--default=false", "core.sparseCheckout", check=False)
+    return sparse.returncode == 0 and sparse.stdout.strip() == "false"
+
+
+def _ignore_state(repo: Path, common: Path) -> list[str] | None:
+    """Fingerprint untracked Git exclusion inputs; uncertain resolution means no reuse."""
+    setting = _git(repo, "config", "--path", "--get", "core.excludesFile", check=False)
+    if setting.returncode not in (0, 1):
+        return None
+    paths = [common / "info/exclude", Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git/ignore"]
+    if setting.returncode == 0:
+        configured = Path(setting.stdout.rstrip("\n"))
+        if not configured.is_absolute():
+            return None
+        paths.append(configured)
+    state = []
+    for path in paths:
+        try:
+            state.extend((str(path), hashlib.sha256(path.read_bytes()).hexdigest()))
+        except FileNotFoundError:
+            state.extend((str(path), "absent"))
+        except OSError:
+            return None
+    return state
+
+
+def _local_base_ty(
+    repo: Path, base_sha: str, ty_cmd: str | list[str], ty_python: Path, *, cache_pin: str | None,
+) -> str:
+    """One isolated base report per clone, shared by its linked worktrees. Never cache HEAD."""
+    def scan() -> tuple[str, bool]:
+        with _base_worktree(repo, base_sha) as wt:
+            return _run_ty(wt, None, ty_cmd, ty_python=ty_python), _full_checkout(wt)
+
+    if cache_pin is None or not _full_checkout(repo):
+        return scan()[0]
+    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    cache = Path(common) / "hermes-ty-base"
+    # Atomic replacement keeps readers consistent. Concurrent misses may duplicate
+    # a scan, but cannot queue unrelated worktrees behind a slow checker.
+    ignores = _ignore_state(repo, Path(common))
+    if ignores is None:
+        return scan()[0]
+    key = json.dumps(["local-full", KEY_SCHEMA_VERSION, base_sha, cache_pin, sys.platform,
+                      sys.version_info[:3], str(Path(sys.executable).resolve()), ignores])
+    try:
+        digest, _, report = cache.read_text(encoding="utf-8-sig").partition("\n")
+        if report and digest == hashlib.sha256((key + report).encode()).hexdigest():
+            return report
+    except (OSError, UnicodeError):
+        pass
+    report, complete = scan()
+    if not complete or ignores != _ignore_state(repo, Path(common)):
+        return report
+    digest = hashlib.sha256((key + report).encode()).hexdigest()
+    try:
+        _atomic_write_text(cache, f"{digest}\n{report}")
+    except OSError as exc:
+        print(f"ty gate: could not cache base report: {exc}", file=sys.stderr)
+    return report
+
+
 def cmd_ty_gate(args: argparse.Namespace) -> int:
     """Local blocking ty gate matching CI's ``--ty-gate`` policy (used by ``scripts/check``)."""
     repo = args.repo.resolve()
@@ -692,14 +768,18 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
     if not changes:
         print(f"ty gate: 0 files changed vs {base_sha[:12]} (ok)")
         return 0
-    line_map, base_sigs, head_sigs = _build_diff_context(repo, base_sha, args.head, changes, renames)
     try:
-        ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
-        with _ty_analysis_python(args.ty_python) as ty_python, _base_worktree(repo, base_sha) as wt:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                f_head = pool.submit(_run_ty, repo, None, ty_cmd, ty_python=ty_python)
-                f_base = pool.submit(_run_ty, wt, None, ty_cmd, ty_python=ty_python)
-                head_ty, base_ty = f_head.result(), f_base.result()
+        pin = pinned_ty_version(repo) if args.ty_bin == "ty" else None
+        ty_cmd: str | list[str] = resolve_ty(pin) if pin is not None else args.ty_bin
+        # Overlap tokenization with ty, but never hold two full type graphs in memory.
+        with _ty_analysis_python(args.ty_python) as ty_python, ThreadPoolExecutor(max_workers=1) as pool:
+            context = pool.submit(_build_diff_context, repo, base_sha, args.head, changes, renames)
+            head_ty = _run_ty(repo, None, ty_cmd, ty_python=ty_python)
+            base_ty = _local_base_ty(
+                repo, base_sha, ty_cmd, ty_python,
+                cache_pin=pin if args.ty_python is None and not _has_external_ty_config() else None,
+            )
+            line_map, base_sigs, head_sigs = context.result()
     except RuntimeError as exc:
         print(f"ty gate failed: {exc}", file=sys.stderr)
         return 2

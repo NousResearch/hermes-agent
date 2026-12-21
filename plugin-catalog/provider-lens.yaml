@@ -1,0 +1,36 @@
+name: provider-lens
+title: Provider Lens
+repo: https://github.com/ChrisDOE7/hermes-provider-lens
+sha: 035c6c209e44777ca7d37ba7441f49e0201b2991
+version: "0.1.1"
+description: >-
+  A Hermes Desktop status-bar chip that names the provider actually serving
+  the focused chat (the payer, with (sub) or (API) where the provider ID says which, e.g. Claude (sub), ChatGPT (sub), OpenRouter (API)),
+  confirmed from the running agent rather than guessed from the model name,
+  with the selected route shown muted until a turn confirms it. When Hermes
+  reports a fallback the chip turns amber for 30 s to 5 min, and an in-app
+  popup (off, 5 s or until dismissed) and an optional system
+  notification show the route and the short reason. A confirmed provider
+  change gets one neutral notice. Disclosure — Desktop-only (desktop/plugin.js
+  inside the plugin SDK surface); reads the focused chat's gateway events and
+  makes two read-only gateway calls to that chat's own profile (session.info,
+  model.options); stores its display settings in Desktop plugin storage; posts
+  in-app notices and, only when enabled, OS notifications. No network calls,
+  file access, shell commands, credentials, agent tools, hooks, middleware or
+  telemetry.
+maintainer: ChrisDOE7
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/ChrisDOE7/hermes-provider-lens#readme
+image: https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/035c6c209e44777ca7d37ba7441f49e0201b2991/docs/cover.png
+screenshots:
+  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/035c6c209e44777ca7d37ba7441f49e0201b2991/docs/settings.png
+  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/035c6c209e44777ca7d37ba7441f49e0201b2991/docs/fallback-popup.png
+  - https://raw.githubusercontent.com/ChrisDOE7/hermes-provider-lens/035c6c209e44777ca7d37ba7441f49e0201b2991/docs/tooltip.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

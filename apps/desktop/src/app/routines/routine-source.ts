@@ -36,8 +36,9 @@ export interface RoutineSource {
   /** Owner scope for creating a routine in `profile`. */
   createScope: (profile: string) => CronOwnerScope
   refresh: () => Promise<void>
-  /** Run a change, then re-read; null when a connection or profile switch made the answer stale. */
-  mutate: <T>(change: () => Promise<T>) => Promise<null | T>
+  /** Run a change, then re-read. Check isCurrent after an await before dispatching a write.
+   * A stale scope or replaced owner suppresses the result, errors and follow-up refresh. */
+  mutate: <T>(change: (isCurrent: () => boolean) => Promise<T>, ownsAction?: () => boolean) => Promise<null | T>
 }
 
 /** The machine a routine lives on: `null`/empty means this window's own, which the ambient route names
@@ -102,8 +103,8 @@ function useWindowRoutineSource(): RoutineSource {
   }, [refresh])
 
   const mutate = useCallback(
-    async <T,>(change: () => Promise<T>): Promise<null | T> => {
-      const { refreshError, stale, value } = await mutateAndRefreshCronJobs(listProfile, change)
+    async <T,>(change: (isCurrent: () => boolean) => Promise<T>, ownsAction?: () => boolean): Promise<null | T> => {
+      const { refreshError, stale, value } = await mutateAndRefreshCronJobs(listProfile, change, ownsAction)
 
       if (refreshError) {
         notifyError(refreshError, t.cron.failedLoad)

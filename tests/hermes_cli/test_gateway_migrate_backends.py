@@ -94,6 +94,9 @@ class FakeHost:
 
     def assert_read_only(self):
         for cmd in self.calls:
+            if cmd[0] == "loginctl":
+                assert cmd[1] == "show-user" and cmd[3:] == ["--property=Linger", "--value"], cmd
+                continue
             assert cmd[0] in ("ps", "systemctl", "launchctl"), cmd
             verbs = [c for c in cmd[1:] if not c.startswith("-")]
             if cmd[0] == "systemctl":
@@ -113,6 +116,9 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr("hermes_cli._startup_fast.is_container_startup_environment", lambda: False)
     monkeypatch.setattr("hermes_cli.dashboard_procs._pid_environ", lambda pid: None)
     monkeypatch.setattr(main_dashboard, "_loaded_launchd_backend_jobs", list)
+    # The fake table is the whole table: an empty one must not fall through to this machine's psutil table on
+    # Windows without wmic, where another test's real Hermes-shaped stand-in would be listed.
+    monkeypatch.setattr("hermes_cli.gateway_migrate_backends_windows.process_rows", list)
     monkeypatch.delenv("HERMES_DESKTOP_CHILD_PID", raising=False)
     # On Linux every scan sets the user bus env up from /run/user/<uid>: start without it, never read this
     # machine's runtime dir, and restore both vars afterwards (setenv records them; a bare delenv would not).
@@ -439,19 +445,27 @@ def test_cli_json_mode_exits_zero_and_never_applies(host, no_writes, capsys):
     assert "would:" not in text and "advice:" not in text
 
 
+def _preview_exit_code():
+    try:
+        gm.cmd_migrate(SimpleNamespace(backends=True))
+    except SystemExit as exc:
+        return exc.code
+    return 0
+
+
 @pytest.mark.platforms("linux")  # "detached" needs a non-launchd init as ppid 1
 @pytest.mark.parametrize("mine", [True, False])
-def test_report_ends_by_pointing_at_the_dry_run_only_for_this_homes_backend(host, no_writes, monkeypatch, capsys,
-                                                                             mine):
+def test_report_plans_only_for_this_homes_backend(host, no_writes, monkeypatch, capsys, mine):
     host.proc(4701, _argv("dashboard", "--port", "9119"), ppid=1)
     monkeypatch.setattr("hermes_cli.dashboard_procs._hermes_home_for_pid",
                         lambda pid: str(host.home) if mine else "/other/home")
 
-    gm.cmd_migrate(SimpleNamespace(backends=True, json=False, dry_run=False, yes=False, multiplex=False))
+    # Only a backend in this home reaches preflight, where the fake PID fails the health check.
+    assert _preview_exit_code() == (3 if mine else 0)
 
     out = capsys.readouterr().out.rstrip().splitlines()
-    pointer = [line for line in out if " gateway migrate --backends --apply --dry-run" in line]
-    assert pointer == ([out[-1]] if mine else [])  # only for this home's backend, and as the last line
+    assert any("Backend migration plan" in line for line in out)
+    assert any("old backend:" in line for line in out) is mine
 
 
 def test_cli_text_mode_with_nothing_found(host, no_writes, capsys):
@@ -475,7 +489,7 @@ def test_json_without_backends_is_an_argument_error(host):
     assert exc.value.code == 2
 
 
-def test_parser_accepts_backends_dry_run_json():
+def test_migrate_help_and_machine_compatibility(capsys):
     import argparse
 
     from hermes_cli.subcommands.gateway import build_gateway_parser
@@ -485,6 +499,45 @@ def test_parser_accepts_backends_dry_run_json():
                          cmd_gateway_enroll=noop)
     args = parser.parse_args(["gateway", "migrate", "--backends", "--dry-run", "--json"])
     assert (args.backends, args.dry_run, args.json) == (True, True, True)
+    base = ["gateway", "migrate"]
+    with pytest.raises(SystemExit) as help_exit:
+        parser.parse_args([*base, "--help"])
+    help_text = capsys.readouterr().out
+    assert help_exit.value.code == 0
+    for flag in ("--backends", "--apply", "--status", "--restore", "--dry-run", "-y", "--yes"):
+        assert flag in help_text
+    for flag in ("--multiplex", "--expect", "--detach", "--json", "--force-interrupt", "--address", "--keep-webapp-address"):
+        assert flag not in help_text
+    for removed in (["--address", "localhost:9119"], ["--keep-webapp-address"]):
+        with pytest.raises(SystemExit) as rejected:
+            parser.parse_args([*base, "--backends", "--apply", *removed])
+        assert rejected.value.code == 2
+    assert parser.parse_args([*base, "--multiplex"]).multiplex
+    assert parser.parse_args([*base, "--backends", "--status", "--json"]).status
+    args = parser.parse_args([*base, "--backends", "--apply", "--yes", "--detach", "--json", "--expect", "TOKEN",
+                              "--force-interrupt"])
+    assert args.apply and args.yes and args.detach and args.json and args.force_interrupt and args.expect == "TOKEN"
+
+
+@pytest.mark.parametrize("supervisor,turns,expected", [("systemd", 1, 3), ("container", 0, 6)])
+def test_human_preview_exits_like_the_dry_run(tmp_path, monkeypatch, supervisor, turns, expected):
+    from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost as ApplyHost
+    host = ApplyHost(tmp_path, supervisor=supervisor)
+    host.turns = turns
+    monkeypatch.setattr("hermes_cli.gateway_migrate_backends_host.SystemHost", lambda home: host)
+    assert _preview_exit_code() == expected
+
+
+def test_human_preview_shows_inventory_plan_and_apply_command(tmp_path, monkeypatch, capsys):
+    from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost as ApplyHost
+    host = ApplyHost(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_cli.gateway_migrate_backends_host.SystemHost", lambda home: host)
+    gm.cmd_migrate(SimpleNamespace(backends=True))
+    text = capsys.readouterr().out
+    assert "hermes-dashboard.service" in text and "Backend migration plan" in text
+    assert "Steps:" in text and "hermes -p default gateway migrate --backends --apply" in text
+    assert not host.calls and not (tmp_path / "backend_migration.json").exists()
 
 
 @pytest.mark.platforms("posix")
@@ -603,7 +656,7 @@ def test_the_pointer_names_the_profile_the_report_ran_for(tmp_path, monkeypatch)
     monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: profile)
     item = gmb.BackendItem(supervisor="manual", running=True, pid=4701, argv=_argv("dashboard"), this_home=True)
 
-    assert gmb.format_report([item])[-1].endswith(": hermes -p work gateway migrate --backends --apply --dry-run")
+    assert gmb.format_report([item])[-1].endswith(": hermes -p work gateway migrate --backends")
 
 
 def test_the_pointer_names_the_default_profile_for_the_default_home(monkeypatch):
@@ -611,10 +664,22 @@ def test_the_pointer_names_the_default_profile_for_the_default_home(monkeypatch)
     monkeypatch.setattr("hermes_constants.profile_name_for_home", lambda home: "default")
     item = gmb.BackendItem(supervisor="manual", running=True, pid=4701, argv=_argv("dashboard"), this_home=True)
 
-    assert gmb.format_report([item])[-1].endswith(": hermes -p default gateway migrate --backends --apply --dry-run")
+    assert gmb.format_report([item])[-1].endswith(": hermes -p default gateway migrate --backends")
 
 
 # ── a profile a plugin runs elsewhere (hermes_cli.profiles_run_elsewhere) ────────────
+
+
+def test_human_preview_refuses_a_profile_run_elsewhere_before_recovery(host, capsys):
+    from hermes_cli import profiles_run_elsewhere as pre
+    pre.mark_profile_run_elsewhere("default", "sandbox-plugin", root=host.home)
+    (host.home / "backend_migration.json").write_text(json.dumps({
+        "state": "failed", "steps": [], "old_backend": {}, "gateway": {}, "backups": {}, "dial": {},
+    }), encoding="utf-8")
+    assert _preview_exit_code() == 3
+    text = capsys.readouterr().out
+    assert "Profile 'default' runs elsewhere: the 'sandbox-plugin' plugin runs its backend" in text
+    assert "--apply" not in text
 
 
 def _elsewhere_line(profile: str) -> str:
@@ -640,7 +705,7 @@ def test_a_backend_of_a_profile_a_plugin_runs_elsewhere_is_listed_as_that(host, 
     (item,) = gmb.collect_backends()
     assert (_elsewhere_line(profile) in item.notes) is marked, item.notes
 
-    gm.cmd_migrate(SimpleNamespace(backends=True, json=False, dry_run=False, yes=False, multiplex=False))
+    assert _preview_exit_code() == (3 if profile == "default" else 0)
     text = capsys.readouterr().out
     assert "PID 4801" in text and (f"    note:    {_elsewhere_line(profile)}" in text) is marked, text
     gm.cmd_migrate(SimpleNamespace(backends=True, json=True, dry_run=True, yes=False, multiplex=False))
@@ -662,11 +727,11 @@ def test_the_report_points_at_no_dry_run_for_a_profile_a_plugin_runs_elsewhere(t
         pre.mark_profile_run_elsewhere("work", "sandbox-plugin", root=root)
     item = gmb.BackendItem(supervisor="manual", running=True, pid=4701, argv=_argv("serve"), this_home=True)
 
-    pointers = [line for line in gmb.format_report([item]) if "--apply --dry-run" in line]
+    pointers = [line for line in gmb.format_report([item]) if "gateway migrate --backends" in line]
 
     assert pointers == ([] if marked else
                         ["To see what moving it to the gateway would do (changes nothing): "
-                         "hermes -p work gateway migrate --backends --apply --dry-run"])
+                         "hermes -p work gateway migrate --backends"])
 
 
 def test_the_scan_lists_its_own_process_only_when_that_process_is_a_backend(monkeypatch):

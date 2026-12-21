@@ -22,6 +22,7 @@ export class GatewayClient extends SharedGatewayClient {
       terminalConnectFailure: error =>
         isTerminalBootstrapFailure(error.message) ? error.message.match(/^gateway unavailable: .*$/m)?.[0] : undefined,
       onLifecycle: recordParentLifecycle,
+      replySurface: 'tui',
       requestTimeoutMs: REQUEST_TIMEOUT_MS,
       sidecarUrl: envUrl('HERMES_TUI_SIDECAR_URL'),
       startupTimeoutMs: STARTUP_TIMEOUT_MS,

@@ -2,13 +2,38 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import type * as nodeUrl from 'node:url'
 import { pathToFileURL } from 'node:url'
 
 import type { Session, WebContents } from 'electron'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+// Windows turns a file:// URL with a host into a \\host\share path; POSIX refuses such URLs before
+// any fs call. Tests that need the Windows shape flip this on.
+const windowsUnc = vi.hoisted(() => ({ on: false }))
+
+vi.mock('node:url', async importOriginal => {
+  const actual = await importOriginal<typeof nodeUrl>()
+
+  return {
+    ...actual,
+    fileURLToPath: (value: string | URL) => {
+      const url = new URL(String(value))
+
+      return windowsUnc.on && url.hostname
+        ? `\\\\${url.hostname}${url.pathname.replaceAll('/', '\\')}`
+        : actual.fileURLToPath(value)
+    }
+  }
+})
+
 import { setSensitiveHermesHome } from './hardening'
-import { installPreviewFileScope, type PreviewFilePin, previewFileVerdict } from './preview-file-scope'
+import {
+  fileUrlHostOutsidePin,
+  installPreviewFileScope,
+  type PreviewFilePin,
+  previewFileVerdict
+} from './preview-file-scope'
 import { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION, previewPartitionForProfile } from './preview-guest-throttle'
 
 type Listener = (
@@ -214,6 +239,43 @@ describe('preview file:// gate', () => {
     expect(await load(at('A', 'style.css'), 'xhr', tabB)).toBe(false)
     expect(await load(at('A', 'style.css'), 'xhr', tabA)).toBe(true)
     expect(await load(at('B', 'canary.txt'), 'xhr', tabA)).toBe(false)
+  })
+
+  it('never resolves a file:// URL on another host for a local page, so no share is contacted', async () => {
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(target => String(target))
+    windowsUnc.on = true
+
+    try {
+      for (const type of ['image', 'xhr', 'script', 'subFrame']) {
+        expect(await load('file://share-host.test/share/probe.png', type, guest)).toBe(false)
+      }
+
+      expect(realpath.mock.calls.filter(([target]) => String(target).includes('share-host.test'))).toEqual([])
+      expect(await load(at('A', 'style.css'), 'stylesheet', guest)).toBe(true)
+    } finally {
+      windowsUnc.on = false
+      realpath.mockRestore()
+    }
+  })
+
+  it('never resolves a top-level load onto another host from a local page, yet a new tab opens one', async () => {
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(target => String(target))
+    windowsUnc.on = true
+
+    try {
+      expect(await load('file://share-host.test/share/x.html', 'mainFrame', guest)).toBe(false)
+      expect(realpath.mock.calls.filter(([target]) => String(target).includes('share-host.test'))).toEqual([])
+      expect(await load(at('B', 'page.html'), 'mainFrame', guest)).toBe(true)
+
+      // A fresh tab has no document yet: opening a page from a share stays the user's choice.
+      expect(await load('file://share-host.test/share/x.html', 'mainFrame', fakeGuest())).toBe(true)
+      expect(realpath.mock.calls.some(([target]) => String(target).includes('share-host.test'))).toBe(true)
+    } finally {
+      windowsUnc.on = false
+      realpath.mockRestore()
+    }
   })
 
   it('refuses loads with no committed document or no tab', async () => {
@@ -464,6 +526,29 @@ describe('previewFileVerdict on Windows paths', () => {
     ['C:\\Site\\a.css', pin('C:\\'), true]
   ])('%s', (target, scope, allowed) => {
     expect(previewFileVerdict(target, 'xhr', scope, 'win32')).toBe(allowed)
+  })
+
+  // A page on a share keeps loading from that share; it never reaches a host it was not opened from.
+  it.each([
+    ['file://server/share/site/app.js', 'xhr', pin('\\\\server\\share\\site'), false],
+    ['file://SERVER/share/site/app.js', 'script', pin('\\\\server\\share\\site'), false],
+    [
+      'file://wsl.localhost/Ubuntu/home/u/site/a.css',
+      'stylesheet',
+      pin('\\\\wsl.localhost\\Ubuntu\\home\\u\\site'),
+      false
+    ],
+    ['file:///C:/Users/Ana/Site/app.js', 'xhr', pin('C:\\Users\\Ana\\Site'), false],
+    ['file://other-host/share/x.png', 'image', pin('\\\\server\\share\\site'), true],
+    ['file://server/share/x.png', 'image', pin('C:\\Users\\Ana\\Site'), true],
+    ['file://server/share/x.png', 'xhr', undefined, true],
+    ['file://server/share/site/index.html', 'mainFrame', undefined, false],
+    ['file://server/share/site/index.html', 'mainFrame', pin('C:\\Users\\Ana\\Site'), true],
+    ['file://other-host/share/x.html', 'mainFrame', pin('\\\\server\\share\\site'), true],
+    ['file://server/share/other/x.html', 'mainFrame', pin('\\\\server\\share\\site'), false],
+    ['file:///C:/Users/Ana/page.html', 'mainFrame', pin('\\\\server\\share\\site'), false]
+  ])('%s as %s', (url, type, scope, outside) => {
+    expect(fileUrlHostOutsidePin(url, type, scope)).toBe(outside)
   })
 })
 

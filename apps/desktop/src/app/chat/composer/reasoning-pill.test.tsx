@@ -7,6 +7,7 @@ import type { ChatBarState } from '@/app/chat/composer/types'
 import { PRIMARY_SESSION_VIEW, type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { applySessionInfoStatePatch, sessionInfoStatePatch } from '@/app/session/hooks/use-message-stream/utils'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { I18nProvider } from '@/i18n'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -239,6 +240,33 @@ describe('ReasoningPill', () => {
     const content = pill.ownerDocument.querySelector('[data-slot="dropdown-menu-content"]')
 
     expect(content?.getAttribute('data-model-picker-surface')).toBe('true')
+  })
+
+  it('closes its menu when the keep-alive pane hides and refuses to open while hidden', async () => {
+    const pill = (visible: boolean) => (
+      <PaneVisibleContext.Provider value={visible}>
+        <SessionViewProvider value={tileView('high', 'high')}>
+          <ReasoningPill
+            disabled={false}
+            model={modelState({ reasoningMenuContent: <div>Effort choices</div> })}
+          />
+        </SessionViewProvider>
+      </PaneVisibleContext.Provider>
+    )
+
+    const { rerender } = render(pill(true))
+    const trigger = screen.getByTestId('reasoning-pill')
+
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    expect(screen.queryByRole('menu')).not.toBeNull()
+
+    rerender(pill(false))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+
+    // The controlled Root stays closed even if a press somehow reaches the
+    // hidden trigger: `open` is false while the pane is hidden.
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('renders a localized current-model context header in ReasoningMenuPanel for Portal and updates only the active surface', async () => {

@@ -1,3 +1,4 @@
+import { canonicalResult } from '@hermes/shared/gateway-canonical'
 import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
 import { beforeEach, expect, it, vi } from 'vitest'
 
@@ -24,8 +25,12 @@ function harness(rewindRefusal?: Error) {
       'process.stop': () => ({ killed: 0 }),
       'voice.tts': () => ({ status: params.stop ? 'stopped' : 'speaking' }),
       'reload.mcp': () =>
-        params.confirm
-          ? { message: 'MCP servers reconciled (no server changes)', status: 'reloaded' }
+        params.answer
+          ? {
+              message: 'MCP servers reconciled (no server changes)',
+              status: 'reloaded',
+              ...(params.answer === 'always' ? { opted_out: true } : {})
+            }
           : { message: 'Reloading MCP refreshes every chat of this profile.', status: 'confirm_required' },
       'slash.exec:voice': () => {
         voiceMode = params.command === 'voice on' ? 'voice_only' : params.command === 'voice off' ? 'off' : voiceMode
@@ -318,6 +323,20 @@ it('/tools enable|disable refuses on the shared gateway instead of listing the u
   expect(request.mock.calls.some(([method]) => LEGACY.includes(method))).toBe(false)
 })
 
+it.each([false, true, undefined])('/stop identifies a human halt only for owners advertising queue_held=%s', async held => {
+  const { request, slash } = harness()
+  const { info } = canonicalResult('session.resume', {
+    session_id: 'owner', authority_epoch: 1, execution_generation: 3, running: true, queue_held: held
+  })
+  patchUiState({ busy: true, info })
+  slash('/stop')
+  await flush()
+  expect(request).toHaveBeenCalledWith('session.interrupt', {
+    session_id: 'owner', execution_generation: 3, ...(held === undefined ? {} : { hold_queue: false })
+  })
+  expect(request).toHaveBeenCalledWith('process.stop', { session_id: 'owner' })
+})
+
 it('/status reads through the gateway', async () => {
   const { page, request, slash } = harness()
 
@@ -338,17 +357,21 @@ it('/stop is session-scoped; /reload mcp runs the owner\'s session-scoped reload
 
   // dokterdok N2: a sessionless process.stop was the owner-wide kill_all.
   expect(request).toHaveBeenCalledWith('process.stop', { session_id: 'owner' })
-  // The owner's reload reconciles only this profile's servers; `always` has no owner-side
-  // opt-out (the owner always asks), so it confirms once like `now`.
+  // The owner parses the typed answer (and owns the opt-out); the client forwards it verbatim.
   expect(request).toHaveBeenCalledWith('reload.mcp', { session_id: 'owner' })
-  expect(request.mock.calls.filter(([m, p]) => m === 'reload.mcp' && p.confirm === true)).toHaveLength(2)
-  expect(request.mock.calls.every(([m, p]) => m !== 'reload.mcp' || !('always' in p))).toBe(true)
+  expect(request).toHaveBeenCalledWith('reload.mcp', { answer: 'now', session_id: 'owner' })
+  expect(request).toHaveBeenCalledWith('reload.mcp', { answer: 'always', session_id: 'owner' })
+  expect(request.mock.calls.every(([m, p]) => m !== 'reload.mcp' || !('confirm' in p || 'always' in p))).toBe(true)
 
   const notices = sys.mock.calls.map(([text]) => String(text))
 
   expect(notices.some(line => /not available/.test(line))).toBe(false)
   expect(notices).toContain('Reloading MCP refreshes every chat of this profile.')
-  expect(notices).toContain('MCP servers reconciled (no server changes)')
+  // Each reload shows the owner's message (what did not apply), then confirms the reload; `always` notes
+  // the saved opt-out there.
+  expect(notices.filter(line => line === 'MCP servers reconciled (no server changes)')).toHaveLength(2)
+  expect(notices).toContain('MCP servers reloaded · future /reload mcp will run without confirmation')
+  expect(notices).toContain('MCP servers reloaded')
 })
 
 it('/reasoning --global is the owner\'s /reasoning handler behind config.set; /skin reads still work', async () => {

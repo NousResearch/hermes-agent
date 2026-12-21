@@ -254,6 +254,8 @@ const gatewayRequester: WakeRequester = async <T>(method: string, params: Record
 interface WakeHome {
   /** The registry connection of the backend whose listener this is (null: local / unknown). */
   connectionId: null | string
+  profile: string
+  socket: WakeSocket | WakeRequester
   /** The home socket is open (an explicit requester has no socket state: always). */
   isOpen: () => boolean
   leave: () => void
@@ -305,11 +307,13 @@ export function releaseWakeForConnectionSwitch(): void {
 }
 
 /** The armed listener's home, else a new one: `socket` (an explicit requester) or the agent on screen. */
-async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
+async function wakeHome(socket?: WakeRequester, expected?: WakeHome): Promise<WakeRequester> {
   if (socket) {
     leaveWakeHome()
     home = {
       connectionId: null,
+      profile: activeGatewayRoute().profile,
+      socket,
       isOpen: () => true,
       leave: () => undefined,
       request: socket,
@@ -348,6 +352,12 @@ async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
     return wakeRequester
   }
 
+  if (expected && (gateway !== expected.socket || route.profile !== expected.profile || route.connectionId !== expected.connectionId)) {
+    release()
+
+    return wakeRequester
+  }
+
   // onState reports the current state first; only a reconnect re-arms (the backend dropped the
   // listener with the old connection).
   let open = gateway.connectionState === 'open'
@@ -369,7 +379,8 @@ async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
   })
 
   home = {
-    connectionId: route.connectionId,
+    ...route,
+    socket: gateway,
     isOpen: () => open,
     leave: () => {
       unwatch()
@@ -606,6 +617,30 @@ export async function armWakeWord(socket?: WakeRequester): Promise<void> {
 const WAKE_TOGGLE_TIMEOUT_MS = 120_000
 const WAKE_TOGGLE_TIMEOUT_TEXT = "the wake word didn't respond — try again"
 
+// A start remembers the home that sent it and the foreground route at that moment. While a home is
+// armed, a different home means the user moved; once the UI timeout released it, a different
+// foreground route does.
+interface WakeIssuer {
+  home: WakeHome
+  route: ReturnType<typeof activeGatewayRoute>
+  socket: ReturnType<typeof $gateway.get>
+}
+
+const sameHome = (a: WakeHome, b: WakeHome) =>
+  a.socket === b.socket && a.profile === b.profile && a.connectionId === b.connectionId
+
+function movedFrom(issuer: WakeIssuer): boolean {
+  if (home) {
+    return !sameHome(home, issuer.home)
+  }
+
+  const route = activeGatewayRoute()
+
+  return $gateway.get() !== issuer.socket || route.profile !== issuer.route.profile || route.connectionId !== issuer.route.connectionId
+}
+
+let wakeClick = 0
+
 /** The composer button's click handler: stop when listening, start otherwise. */
 export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
   const state = $wakeWord.get()
@@ -626,6 +661,14 @@ export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
     pending: true
   })
 
+  const click = ++wakeClick
+  // A moved reply never reaches the normal settle path: clear the switch only while this click still owns it.
+  const settleMovedClick = () => {
+    if (click === wakeClick && $wakeWord.get().pending) {
+      $wakeWord.set({ ...$wakeWord.get(), pending: false })
+    }
+  }
+  let issuer: WakeIssuer | undefined
   const toggle = async () => {
     const request = await wakeHome(socket)
 
@@ -635,13 +678,26 @@ export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
       // persist: true — a deliberate click is consent, so the backend flips
       // wake_word.enabled in config.yaml (on/off) and the choice sticks for
       // future sessions. Auto-arm (armWakeWord) never passes it.
-      applyWakeStartResult(
-        await request<WakeStartResponse>('wake.start', {
-          persist: true,
-          surface: 'gui',
-          client_capture: true
-        })
-      )
+      if (home) {
+        const { connectionId, profile } = home
+        issuer = socket
+          ? { home, route: activeGatewayRoute(), socket: $gateway.get() }
+          : { home, route: { connectionId, profile }, socket: home.socket as WakeSocket }
+      }
+      const result = await request<WakeStartResponse>('wake.start', { persist: true, surface: 'gui', client_capture: true })
+      // Timeout dropped the route hold and reconnect watcher. Restore both before the
+      // feeder starts, or the next agent switch redirects every subsequent request.
+      if (result?.started && issuer && !home && !movedFrom(issuer)) {
+        await wakeHome(socket, issuer.home).catch(() => undefined)
+      }
+      if (!issuer || (!movedFrom(issuer) && (!result?.started || home))) {
+        applyWakeStartResult(result)
+      } else {
+        if (result?.started) {
+          void issuer.home.request('wake.stop', {}).catch(() => undefined)
+        }
+        settleMovedClick()
+      }
     }
   }
 
@@ -658,6 +714,10 @@ export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
       })
     ])
   } catch (error) {
+    if (issuer && movedFrom(issuer)) {
+      settleMovedClick()
+      return
+    }
     if (!state.listening) {
       leaveWakeHome()
     }

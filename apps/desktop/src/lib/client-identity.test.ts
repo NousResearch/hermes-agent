@@ -88,4 +88,26 @@ describe('desktopClientIdentity', () => {
     await expect(desktopClientIdentity()).resolves.toEqual({ ...DESKTOP, version: '0.21.5+1913' })
     expect(read).toHaveBeenCalledOnce()
   })
+
+  it('desktopClientIdentitySync returns kind and name immediately and adds version once cached', async () => {
+    vi.resetModules()
+    let resolveVersion: (version: Version) => void = () => undefined
+    const getVersion = vi.fn(() => new Promise<Version>(resolve => (resolveVersion = resolve)))
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { getVersion }
+    const mod = await import('./client-identity')
+
+    // Synchronous read never triggers or waits on the async getVersion IPC.
+    expect(mod.desktopClientIdentitySync()).toEqual(DESKTOP)
+    expect(getVersion).not.toHaveBeenCalled()
+
+    const pending = mod.desktopClientIdentity()
+    expect(mod.desktopClientIdentitySync()).toEqual(DESKTOP)
+
+    resolveVersion({ clientVersion: '0.25.0' })
+    await pending
+    expect(mod.desktopClientIdentitySync()).toEqual({ ...DESKTOP, version: '0.25.0' })
+
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    expect(mod.desktopClientIdentitySync()).toEqual({ kind: 'webapp', name: 'hermes-webapp', version: '0.25.0' })
+  })
 })

@@ -311,18 +311,13 @@ test('a Webapp notification shows through its worker where the constructor throw
     await expect(page.locator('[data-approval-run]').filter({ visible: true })).toHaveCount(1, { timeout: 60_000 })
     expect(context.pages(), 'click after reload did not open an unauthenticated second window').toHaveLength(1)
 
-    // Settings' check, as a user runs it on the device. In the Portal shell the test button sits
-    // inside the Advanced disclosure on Notifications settings.
+    // Settings' check, as a user runs it on the device. The test button is on the page itself,
+    // outside the Advanced disclosure.
     await page.evaluate(() => {
       window.location.hash = '#/settings?tab=notifications'
     })
     const sendTest = page.getByRole('button', { name: 'Send test notification' })
-    const advanced = page.locator('summary', { hasText: 'Advanced' }).first()
-    await expect(sendTest.or(advanced)).toBeVisible({ timeout: 30_000 })
-
-    if (!(await sendTest.isVisible())) {
-      await advanced.click()
-    }
+    await expect(sendTest).toBeVisible({ timeout: 30_000 })
 
     await sendTest.click()
     await expect(page.getByText('Test sent.', { exact: false })).toBeVisible({ timeout: 30_000 })

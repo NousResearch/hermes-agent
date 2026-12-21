@@ -54,7 +54,7 @@ describe('voice speech failure notice', () => {
       </MemoryRouter>
     )
 
-    act(() => reportVoiceSpeechUnavailable())
+    act(() => reportVoiceSpeechUnavailable({ connectionId: null, profile: null }))
     expect(screen.getByRole('alert').textContent).toBe(
       "Can't speak replies: no voice is set up for this agent. Replies stay in the chat."
     )

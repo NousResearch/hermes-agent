@@ -45,6 +45,7 @@ def _sign_in_to_nous(monkeypatch):
     import tools.managed_tool_gateway as gateway
 
     monkeypatch.setattr(nous_account, "get_nous_portal_account_info", lambda *a, **k: _Account())
+    monkeypatch.setattr(nous_account, "local_nous_portal_account_info", lambda: _Account())
     monkeypatch.setattr("hermes_cli.nous_subscription.get_nous_portal_account_info", lambda *a, **k: _Account())
     monkeypatch.setattr(gateway, "read_nous_access_token", lambda: "nous-token")
     monkeypatch.setattr(gateway, "peek_nous_access_token", lambda: "nous-token")

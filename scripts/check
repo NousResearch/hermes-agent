@@ -215,6 +215,10 @@ def _run_jobs(jobs: dict[str, _Job], root: Path = REPO) -> dict[str, tuple[int, 
     external = {name: job for name, job in jobs.items() if job.in_process is None}
     ext_results: dict[str, tuple[int, str]] = {}
 
+    # Release ty's full-project type graph before the guard workers allocate their indexes.
+    if "ty" in external:
+        ext_results["ty"] = _run(external.pop("ty"))
+
     def _run_external() -> None:
         if not external:
             return

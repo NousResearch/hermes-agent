@@ -22,6 +22,7 @@ import logging
 import re
 import threading
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -42,7 +43,11 @@ DEFAULT_TIERS = frozenset({"official", "verified"})
 # Browse taxonomy for the catalog page / picker. Entries without one land on the Desktop shelf
 # (the common case for community submissions); "general" is for plugins that fit no shelf.
 CATALOG_CATEGORIES = ("desktop", "memory", "platform", "web", "tools", "voice", "automation", "models", "general")
-LIVE_CATALOG_URL = "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json"
+# Tried in order. deploy-site.yml mirrors the docs feed to hermes-assets after every Pages deploy.
+LIVE_CATALOG_URLS = (
+    "https://hermes-assets.nousresearch.com/api/plugin-catalog.json",
+    "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json",
+)
 LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 # Offline pins expire, but cached removals remain a permanent kill list.
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
@@ -58,7 +63,8 @@ _MAX_LIVE_BYTES = 16 * 1024 * 1024
 # The docs host 301s the document to GitHub Pages. A redirect anywhere else (or to plain http) is
 # refused: the document names the repo + sha every catalog install clones, so its integrity rests on
 # HTTPS to hosts Nous publishes to, and an open redirect must not extend that trust to a third host.
-_LIVE_CATALOG_HOSTS = frozenset({"hermes-agent.nousresearch.com", "nousresearch.github.io"})
+_LIVE_CATALOG_HOSTS = frozenset({
+    "hermes-assets.nousresearch.com", "hermes-agent.nousresearch.com", "nousresearch.github.io"})
 _MAX_LIVE_REDIRECTS = 5
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -498,12 +504,33 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
 
 
 def _download_live_catalog(httpx: Any) -> bytes:
-    """Body of :data:`LIVE_CATALOG_URL`, following redirects only onto :data:`_LIVE_CATALOG_HOSTS`
-    over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`).
-    The whole download, redirects included, has :data:`_DOWNLOAD_DEADLINE_SECONDS`: httpx's timeout
-    bounds each read, so a body trickling in under it would otherwise hold the caller for minutes."""
+    """Body of the first of :data:`LIVE_CATALOG_URLS` that answers, following redirects only onto
+    :data:`_LIVE_CATALOG_HOSTS` over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES`
+    (see :func:`_read_capped`). The whole download, every URL and redirect included, has
+    :data:`_DOWNLOAD_DEADLINE_SECONDS`: httpx's timeout bounds each read, so a body trickling in under
+    it would otherwise hold the caller for minutes."""
     deadline = time.monotonic() + _DOWNLOAD_DEADLINE_SECONDS
-    url = LIVE_CATALOG_URL
+    failure: Exception = ValueError("live catalog: no URL configured")
+    for url in LIVE_CATALOG_URLS:
+        try:
+            body = _download_from(httpx, url, deadline)
+            # A mirror answering 200 with a broken document must not stop the next URL being tried.
+            _check_live_payload(body)
+            return body
+        except (httpx.HTTPError, OSError, ValueError, zlib.error) as exc:
+            logger.debug("Plugin catalog: %s failed: %s", url, exc)
+            failure = exc
+    raise failure
+
+
+def _check_live_payload(body: bytes) -> None:
+    """Raise ValueError unless *body* is a catalog document: a JSON object with an ``entries`` list."""
+    data = json.loads(body)
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+        raise ValueError("unexpected live catalog payload")
+
+
+def _download_from(httpx: Any, url: str, deadline: float) -> bytes:
     for _hop in range(_MAX_LIVE_REDIRECTS + 1):
         timeout = max(0.1, min(_REQUEST_TIMEOUT, deadline - time.monotonic()))
         with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=timeout,
@@ -527,8 +554,6 @@ def _read_capped(resp: Any, deadline: float) -> bytes:
     encodings, so a 64 KB gzip chunk could expand to 64 MiB before any size check. The raw bytes are
     inflated here with a ``max_length`` bound instead; only ``identity`` and one ``gzip`` layer (all
     we ask for) are accepted."""
-    import zlib
-
     encoding = resp.headers.get("content-encoding", "identity").strip().lower()
     if encoding not in ("identity", "gzip"):
         raise ValueError(f"live catalog: unsupported content-encoding {encoding!r}")
@@ -675,7 +700,7 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
     if not isinstance(raw_entries, list) or not raw_entries:
         return None
     entries = [e for i, raw in enumerate(raw_entries)
-               if (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URL}#{i}")) is not None]
+               if (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URLS[0]}#{i}")) is not None]
     if not entries:
         return None
     in_tree = {e.name: e for e in load_catalog()}

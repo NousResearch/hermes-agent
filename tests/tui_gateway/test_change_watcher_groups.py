@@ -205,24 +205,24 @@ def test_member_progress_is_signed_once_for_the_process(room_watch):
     info = {"task_id": "t9", "execution_generation": 1, "progress_at": 60.0}
     seen = len(tick())
     try:
-        activity.record_task_progress("room-1", "t9", 1, {**info, "tool": "terminal"})
+        activity.record_task_progress("room-1", "t9", 1, {**info, "tool": "terminal"}, owner="o")
         assert tick()[seen:] == [{"room_ids": ["room-1"]}], "a member entered a tool"
-        activity.record_task_progress("room-1", "t9", 1, {**info, "tool": "terminal", "progress_at": 61.0})
+        activity.record_task_progress("room-1", "t9", 1, {**info, "tool": "terminal", "progress_at": 61.0}, owner="o")
         assert tick()[seen + 1:] == [], "a progress tick alone is not a change"
-        activity.record_task_progress("room-1", "t9", 1, {**info, "tool": "terminal", "progress_at": 95.0})
+        activity.record_task_progress("room-1", "t9", 1, {**info, "tool": "terminal", "progress_at": 95.0}, owner="o")
         assert tick()[seen + 1:] == [{"room_ids": ["room-1"]}], "progress 30 s later moves the quiet timer"
-        activity.record_task_progress("room-1", "t9", 1, {**info, "progress_at": 95.0, "tool": "terminal", "active": True})
-        assert activity.task_is_active("room-1", "t9", 1)
+        activity.record_task_progress("room-1", "t9", 1, {**info, "progress_at": 95.0, "tool": "terminal", "active": True}, owner="o")
+        assert activity.task_is_active("room-1", "t9", 1, owner="o")
         assert tick()[seen + 2:] == [{"room_ids": ["room-1"]}], "a recovered attempt confirmed running"
-        activity.record_task_progress("room-1", "t9", 1, {**info, "progress_at": 95.0, "tool": "terminal", "active": False})
+        activity.record_task_progress("room-1", "t9", 1, {**info, "progress_at": 95.0, "tool": "terminal", "active": False}, owner="o")
         assert tick()[seen + 3:] == [{"room_ids": ["room-1"]}], "and no longer confirmed"
-        activity.record_task_progress("room-1", "t9", 1, {**info, "progress_at": 95.0, "tool": "browser", "active": False})
+        activity.record_task_progress("room-1", "t9", 1, {**info, "progress_at": 95.0, "tool": "browser", "active": False}, owner="o")
         assert tick()[seen + 4:] == [{"room_ids": ["room-1"]}], "the member moved to another tool"
-        activity.record_task_progress("room-1", "t9", 1, {**info, "progress_at": float("inf"), "tool": "browser"})
-        assert activity.task_progress("room-1", "t9", 1)["progress_at"] == 95.0, "a non-finite clock is not adopted"
+        activity.record_task_progress("room-1", "t9", 1, {**info, "progress_at": float("inf"), "tool": "browser"}, owner="o")
+        assert activity.task_progress("room-1", "t9", 1, owner="o")["progress_at"] == 95.0, "a non-finite clock is not adopted"
         assert tick()[seen + 5:] == [], "and the watch pass still finishes"
     finally:
-        activity.forget_task_progress("room-1", "t9", 1)
+        activity.forget_task_progress("room-1", "t9", 1, owner="o")
 
 
 def test_a_failing_driver_wake_does_not_end_the_watcher_thread(monkeypatch):
@@ -385,18 +385,18 @@ def test_finished_attempts_fencing_entries_move_no_room(room_watch):
     evicting it changes nothing a room shows, so it must not name that room."""
     _db, tick, _services, _events = room_watch
     for n in range(3):
-        activity.forget_task_progress("room-2", f"done-{n}", 1)
+        activity.forget_task_progress("room-2", f"done-{n}", 1, owner="o")
     seen = len(tick())
     try:
-        activity.forget_task_progress("room-2", "done-0", 2)  # an entry replaced, as an eviction would
-        activity.forget_task_progress("room-2", "done-9", 1)
+        activity.forget_task_progress("room-2", "done-0", 2, owner="o")  # an entry replaced, as an eviction would
+        activity.forget_task_progress("room-2", "done-9", 1, owner="o")
         assert tick()[seen:] == []
-        activity.record_task_progress("room-2", "live-1", 1, {"task_id": "live-1", "execution_generation": 1, "active": True})
+        activity.record_task_progress("room-2", "live-1", 1, {"task_id": "live-1", "execution_generation": 1, "active": True}, owner="o")
         assert tick()[seen:] == [{"room_ids": ["room-2"]}], "a live confirmation before any frame is not a fencing entry"
     finally:
         for n in (0, 1, 2, 9):
-            activity.forget_task_progress("room-2", f"done-{n}", 5)
-        activity.forget_task_progress("room-2", "live-1", 5)
+            activity.forget_task_progress("room-2", f"done-{n}", 5, owner="o")
+        activity.forget_task_progress("room-2", "live-1", 5, owner="o")
 
 
 def test_a_store_only_a_room_service_names_is_watched(room_watch, tmp_path):

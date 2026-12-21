@@ -4,6 +4,7 @@ import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n'
 import { formatCombo } from '@/lib/keybinds/combo'
@@ -447,5 +448,60 @@ describe('Portal tooltips', () => {
 
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
     await waitFor(() => expect(screen.getAllByRole('menuitemcheckbox').length).toBe(2))
+  })
+})
+
+
+/** The same providers as `wrap`, with the keep-alive pane's visibility as the variable. */
+function inPane(visible: boolean, ui: React.ReactNode) {
+  return (
+    <MemoryRouter>
+      <I18nProvider configClient={null} initialLocale="en">
+        <PaneVisibleContext.Provider value={visible}>{ui}</PaneVisibleContext.Provider>
+      </I18nProvider>
+    </MemoryRouter>
+  )
+}
+
+describe('composer menus follow their keep-alive pane', () => {
+  it.each([
+    [
+      'attach',
+      (visible: boolean) =>
+        inPane(
+          visible,
+          <PortalAttachMenu
+            advanced={false}
+            disabled={false}
+            onInsertText={() => {}}
+            onOpenUrlDialog={() => {}}
+            onPickFiles={() => {}}
+          />
+        ),
+      'Add files or links',
+      'Files and photos'
+    ],
+    [
+      'voice options',
+      (visible: boolean) =>
+        inPane(visible, <PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />),
+      'Voice options',
+      'Wake word'
+    ]
+  ])('closes the %s menu when the pane hides, and keeps it closed', async (_, menu, triggerName, row) => {
+    const { rerender } = render(menu(true))
+    const trigger = screen.getByRole('button', { name: triggerName })
+
+    fireEvent.pointerDown(trigger, { button: 0 })
+    expect(await screen.findByText(row)).toBeTruthy()
+
+    rerender(menu(false))
+    await waitFor(() => expect(screen.queryByText(row)).toBeNull())
+
+    // A press cannot reopen it while the pane is hidden: the controlled Root's
+    // open prop is false, so the trigger's internal open is never rendered.
+    fireEvent.pointerDown(trigger, { button: 0 })
+    expect(screen.queryByText(row)).toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 })

@@ -100,7 +100,8 @@ class PromptReadingClock:
     spent queued or loading the model before the reading starts doesn't count.
     """
 
-    def __init__(self, started: float):
+    def __init__(self, started: float, clock=None):
+        self._clock = clock or time.monotonic
         self._mark = started
         self._processed = -1
         self._server_ms = 0
@@ -108,7 +109,7 @@ class PromptReadingClock:
 
     def tick(self, progress: dict) -> bool:
         """Count the reading up to this progress chunk; False when it reports nothing new read."""
-        now = time.monotonic()
+        now = self._clock()
         wall, self._mark = now - self._mark, now
         processed, server_ms = _count(progress, "processed"), _count(progress, "time_ms")
         if processed is None or processed <= self._processed:

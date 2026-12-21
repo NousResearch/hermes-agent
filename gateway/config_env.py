@@ -18,6 +18,7 @@ from gateway.config import (
     _discovered_registry_entry,
     GatewayConfig,
     HomeChannel,
+    PLATFORMS_WITHOUT_MESSAGING_INGRESS,
     Platform,
     PlatformConfig,
     _getenv_str,
@@ -315,12 +316,10 @@ def _relay(config: GatewayConfig) -> None:
     """Relay (connector-fronted, EXPERIMENTAL): enabled by GATEWAY_RELAY_URL or gateway.relay_url;
     the URL is mirrored into extra["relay_url"] for the connected-checker.
 
-    Relay-exclusive: the GATEWAY_RELAY_URL env stamp means the connector owns every platform
-    connection; a directly-connected adapter would be a second unmanaged ingress (duplicate
-    deliveries, split sessions, a socket disarming scale-to-zero). So the env stamp disables all
-    other messaging platforms — even explicitly enabled ones — except non-messaging surfaces (local,
-    api_server, webhook; same set as the scale-to-zero arm gate). relay_url from YAML only keeps the
-    additive behavior. Opt out with GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true.
+    GATEWAY_RELAY_URL gives the connector exclusive ownership of messaging ingress. Disable
+    direct inbound adapters even if explicitly enabled: a second ingress can duplicate deliveries,
+    split sessions and disarm scale-to-zero. A YAML-only URL keeps the additive behavior.
+    Opt out with GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true.
     """
     relay_url_env = getenv("GATEWAY_RELAY_URL").strip()
     existing_relay = config.platforms.get(Platform.RELAY)
@@ -335,9 +334,9 @@ def _relay(config: GatewayConfig) -> None:
 
     if not relay_url_env or is_truthy_value(getenv("GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS")):
         return
-    skip = {Platform.RELAY, Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK}
+    skip = PLATFORMS_WITHOUT_MESSAGING_INGRESS | {Platform.RELAY.value}
     for platform, platform_config in config.platforms.items():
-        if platform in skip or not platform_config.enabled:
+        if platform.value in skip or not platform_config.enabled:
             continue
         if _STATUS_READ.get():
             pass  # status reads repeat this on every poll
@@ -346,7 +345,7 @@ def _relay(config: GatewayConfig) -> None:
                 "Relay connector is configured via GATEWAY_RELAY_URL; "
                 "disabling directly-connected platform '%s' even though "
                 "it is explicitly enabled in this profile's configuration. "
-                "All messaging goes through the connector on this "
+                "All inbound messaging goes through the connector on this "
                 "deployment. Set GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true "
                 "to keep direct platforms alongside the relay.",
                 platform.value,

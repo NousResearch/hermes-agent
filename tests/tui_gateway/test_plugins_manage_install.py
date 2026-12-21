@@ -67,7 +67,7 @@ def test_plugins_manage_list_reports_desktop_half(tmp_path):
     with patch("hermes_cli.plugins_cmd._discover_all_plugins", return_value=rows), \
          patch("hermes_cli.plugins_cmd._get_enabled_set", return_value=set()), \
          patch("hermes_cli.plugins_cmd._get_disabled_set", return_value=set()), \
-         patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {})):
+         patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {}, set())):
         resp = server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "list"}})
 
     by_name = {r["name"]: r for r in resp["result"]["plugins"]}
@@ -85,7 +85,7 @@ def test_plugins_manage_list_reports_a_root_layout_desktop_half(tmp_path):
     with patch("hermes_cli.plugins_cmd._discover_all_plugins", return_value=rows), \
          patch("hermes_cli.plugins_cmd._get_enabled_set", return_value=set()), \
          patch("hermes_cli.plugins_cmd._get_disabled_set", return_value=set()), \
-         patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {})):
+         patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {}, set())):
         resp = server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "list"}})
 
     assert resp["result"]["plugins"][0]["has_desktop_half"] is True
@@ -116,7 +116,7 @@ def test_plugins_manage_list_resolves_the_live_catalog_once_per_listing(tmp_path
     entries = [
         PluginCatalogEntry(
             name=f"example-{i}", repo="https://example.com/repo", sha="0" * 40,
-            description="", maintainer="", title=f"Plug {i}")
+            description="", maintainer="", title=f"Plug {i}", default=i == 1)
         for i in range(3)
     ]
     resolver_calls = []
@@ -136,6 +136,7 @@ def test_plugins_manage_list_resolves_the_live_catalog_once_per_listing(tmp_path
 
     assert "error" not in resp
     assert len(resp["result"]["plugins"]) == 3
+    assert [row["name"] for row in resp["result"]["plugins"] if row["catalog_default"]] == ["plug1"]
     # ONE resolution for the whole listing (the pre-hoist code paid one per installed plugin).
     assert len(resolver_calls) == 1
 

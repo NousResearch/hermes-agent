@@ -241,6 +241,20 @@ def resolve_manifest_winners(manifests: list[PluginManifest]) -> dict[str, Plugi
     return winners
 
 
+def shadowed_bundled_manifests(
+    manifests: list[PluginManifest], winners: Optional[dict[str, PluginManifest]] = None,
+) -> dict[str, tuple[PluginManifest, PluginManifest]]:
+    """``{key: (winning user/project copy, bundled copy it overrides)}``; *winners* defaults to
+    :func:`resolve_manifest_winners` of *manifests*."""
+    bundled: dict[str, PluginManifest] = {}
+    for manifest in manifests:
+        if manifest.source == "bundled":
+            bundled.setdefault(manifest_key(manifest), manifest)
+    resolved = resolve_manifest_winners(manifests) if winners is None else winners
+    return {key: (winner, bundled[key]) for key, winner in resolved.items()
+            if winner.source in {"user", "project"} and key in bundled}
+
+
 @dataclass(frozen=True)
 class ManifestGate:
     """Routing verdict for one winning manifest (see :func:`gate_manifest`)."""

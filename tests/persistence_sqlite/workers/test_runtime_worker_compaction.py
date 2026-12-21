@@ -84,7 +84,7 @@ def test_micro_compaction_live_dicts_persist_through_the_worker_like_direct(work
     closed handoff fields; otherwise the owner refuses the receipt and the sticky journal refuses every
     later persist of the session (helix4u #4)."""
     import types
-    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, MICRO_COMPACT_MARKER_KEY
+    from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY, MICRO_COMPACT_MARKER_KEY
     from agent.micro_compaction import MicroCompactionMixin
     persistence, store = worker
     holder = persistence.holder()

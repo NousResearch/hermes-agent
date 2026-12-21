@@ -2,6 +2,7 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
+import { CopyButton } from '@/components/ui/copy-button'
 import { useI18n } from '@/i18n'
 import {
   Activity,
@@ -385,10 +386,16 @@ function DetailRow({
   return (
     <div className="portal-device-detail">
       <span className="portal-device-detail-label">{label}</span>
-      <span className={cn('portal-device-detail-value', mono && 'portal-device-address')} data-tone={tone}>
-        {dot && <span aria-hidden className="portal-device-connection-dot" />}
-        {value}
-      </span>
+      {mono ? (
+        <CopyButton appearance="inline" className="portal-device-address" iconClassName="shrink-0" text={value} title={value}>
+          <span className="truncate">{value}</span>
+        </CopyButton>
+      ) : (
+        <span className="portal-device-detail-value" data-tone={tone}>
+          {dot && <span aria-hidden className="portal-device-connection-dot" />}
+          {value}
+        </span>
+      )}
     </div>
   )
 }

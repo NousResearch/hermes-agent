@@ -18,6 +18,32 @@ import { seedUiPreferences } from '../ui-preferences-seed'
 
 import { composer, coreAppEnv, REPO_ROOT, webappLaunchLink, withWebapp } from './harness'
 
+test('short touch columns keep a pinned row clear of the resize target', async ({ browser }) => {
+  const page = await browser.newPage({ hasTouch: true })
+  const header = '<div class="portal-section-header"><button class="portal-section-title">Title</button></div>'
+  await page.setContent(`
+    <html data-shell="portal" data-hermes-desktop-host="browser">
+    <style>* { box-sizing: border-box; padding: 0; border: 0 }</style>
+    <div class="portal-sidebar"><div class="portal-sidebar-sections" style="height:220px">
+      <section class="portal-section" data-slot="pinned-section" data-open="true">
+        ${header}
+        <div class="portal-section-scroll" style="overflow-y:auto"><div class="portal-session-row">Pin</div></div>
+        <div class="portal-pinned-resize"></div>
+      </section>
+      <section class="portal-section" data-slot="agent-section">${header}</section>
+    </div></div></html>`)
+  for (const file of ['redesign/tokens/space.css', 'redesign/tokens/sidebar.css', 'chat/sidebar/portal/portal-sidebar.css']) {
+    await page.addStyleTag({ path: path.join(REPO_ROOT, 'apps/desktop/src/app', file) })
+  }
+  const row = page.locator('.portal-session-row')
+  expect(await page.locator('.portal-section-scroll').evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(44)
+  await expect(row).toBeInViewport({ ratio: 1 })
+  expect(await page.locator('.portal-pinned-resize').evaluate(el => el.clientHeight)).toBe(44)
+  await page.locator('[data-slot="agent-section"]').scrollIntoViewIfNeeded()
+  await expect(page.locator('[data-slot="agent-section"]')).toBeInViewport({ ratio: 1 })
+  await page.close()
+})
+
 const GUIDANCE_SEEN = {
   checkIn: 'dismissed',
   firstTimeSplash: 'seen',

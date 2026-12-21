@@ -155,7 +155,7 @@ class TestGatewayApprovalAllowPermanent:
     so the UI offers exactly the scopes the backend will honor.
     """
 
-    def _capture_gateway_payload(self, command, session_key):
+    def _capture_gateway_payload(self, command, session_key, env_type="local"):
         """Run the gateway approval path, denying inline, and return the
         single notify payload the renderer would have received."""
         from approval.gate import (
@@ -178,7 +178,7 @@ class TestGatewayApprovalAllowPermanent:
         os.environ["HERMES_EXEC_ASK"] = "1"
         os.environ["HERMES_SESSION_KEY"] = session_key
         try:
-            check_all_command_guards(command, "local")
+            check_all_command_guards(command, env_type)
         finally:
             os.environ.pop("HERMES_GATEWAY_SESSION", None)
             os.environ.pop("HERMES_EXEC_ASK", None)
@@ -195,3 +195,12 @@ class TestGatewayApprovalAllowPermanent:
         assert payload["command"] == "rm -rf /important"
         assert payload["allow_permanent"] is True
         assert payload["allow_session"] is True
+
+    def test_card_names_the_machine_the_command_runs_on(self):
+        """The same command asked for on the agent's host and on the user's own computer
+        (``device="user"`` runs it under the ``device`` backend) must not paint the same card:
+        the user is told which side of the boundary they are approving."""
+        on_device = self._capture_gateway_payload("rm -rf /important", "gw-where-device", env_type="device")
+        on_agent_host = self._capture_gateway_payload("rm -rf /important", "gw-where-ssh", env_type="ssh")
+        assert on_device["runs_on"] == "device"
+        assert on_agent_host["runs_on"] == "ssh"

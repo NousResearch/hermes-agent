@@ -7,6 +7,7 @@ method_ctx.bind_module), so they reference server.py globals bare.
 from __future__ import annotations
 
 import contextlib
+import uuid
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -349,6 +350,43 @@ def _format_live_model_output(session: dict) -> str:
     return f"Current model: {model}" + (f" ({provider})" if provider else "")
 
 
+def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str | None:
+    """``/reload mcp [now|always]`` runs the gateway's own ``reload.mcp`` with the typed answer (consent gate,
+    reconcile its MCP servers with config, refresh every live session's tools); other ``/reload`` forms stay
+    with the slash worker, whose MCP reload reached only the worker's own connections, never the live agent."""
+    words = arg.split()
+    if [w.lower() for w in words[:1]] != ["mcp"]:
+        return None
+    # The whole rest is the answer: a locale's confirm word may be several words ("ná bac").
+    params = {"session_id": sid, **({"answer": " ".join(words[1:])} if len(words) > 1 else {})}
+    response = _methods["reload.mcp"](f"slash-reload-{uuid.uuid4().hex}", params)  # ty: ignore[unresolved-reference]  # rebound from server.py
+    from agent.i18n import t
+    # The reply is worded in the session profile's language.
+    with _session_profile_runtime_scope(session or {}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        if error := response.get("error"):
+            return t("gateway.reload_mcp.failed", error=str(error.get("message") or ""))
+        result = response.get("result") or {}
+        if result.get("status") in ("confirm_required", "cancelled"):
+            return str(result.get("message") or "")
+        lines = [t("gateway.reload_mcp.header").strip(), *([result["message"]] if result.get("message") else [])]
+        return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
+
+
+def _format_live_approvals_output(sid: str, session: dict | None, arg: str) -> str:
+    """``/approvals`` runs here, against the live session's approval key: the slash worker is another process, so
+    a ``preapproved`` it turned on (or ended) would only change the worker's memory, never this session's gate."""
+    from hermes_cli.approval_mode import CHAT_APPROVAL_MODE, run_approval_mode_command
+    session = session or {}
+    if session and arg.strip().lower() == CHAT_APPROVAL_MODE and _session_uses_compute_host(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        # An isolated turn runs in the compute host, which never sees this process's chat-local mode.
+        return "Preapproved-only is not available while this chat's turns run on an isolated compute host."
+    with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        result = run_approval_mode_command(arg or None, session_key=session.get("session_key") or "")
+    if arg:
+        broadcast_session_info()  # ty: ignore[unresolved-reference]  # rebound from server.py
+    return result.message
+
+
 def _format_live_status_output(sid: str, session: dict, arg: str) -> str:
     response = _methods["session.status"]("status", {"session_id": sid})
     if response.get("error"):
@@ -366,6 +404,8 @@ _LIVE_SLASH_OUTPUT = {
     "history": ("No conversation history yet.", _format_live_history_output),
     "refine": (None, _format_live_refine_output),
     "status": (None, _format_live_status_output),
+    "approvals": (None, _format_live_approvals_output),
+    "reload": (None, _format_live_reload_output),
     "context": ("Conversation is empty (no messages yet).", _format_live_context_output),
     "tools": ("No tools available.", _format_live_tools_output),
     "help": (None, _format_live_help_output),
@@ -460,7 +500,7 @@ def _compress_live_with_feedback(sid: str, session: dict, agent, arg: str, *, sn
 
 
 def _mirror_approvals(sid, session, agent, arg) -> None:
-    if arg:  # the worker already persisted approvals.mode; the bare read-only form needs no repaint
+    if arg:  # a slash worker that ran /approvals persisted approvals.mode out of band; the bare form only reads
         broadcast_session_info()
 
 
@@ -481,11 +521,6 @@ def _mirror_fast(sid, session, agent, arg) -> None:
         if arg.lower() in _FAST_TIERS:
             agent.service_tier = _FAST_TIERS[arg.lower()]
         _emit("session.info", sid, _session_info(agent, session))
-
-
-def _mirror_reload_mcp(sid, session, agent, arg) -> None:
-    if arg.split()[:1] == ["mcp"] and agent and hasattr(agent, "reload_mcp_tools"):
-        agent.reload_mcp_tools()
 
 
 def _mirror_stop(sid, session, agent, arg) -> None:
@@ -514,7 +549,7 @@ _SLASH_MIRRORS = {
     "compress": lambda sid, session, agent, arg: (
         _compress_live_with_feedback(sid, session, agent, arg, snapshot_kwargs=False) if agent else ""),
     "fast": _mirror_fast,
-    "reload": _mirror_reload_mcp, "stop": _mirror_stop,
+    "stop": _mirror_stop,
     "autoprune": _mirror_autoprune}
 
 

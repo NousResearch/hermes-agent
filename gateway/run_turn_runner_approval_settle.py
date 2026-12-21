@@ -104,8 +104,11 @@ async def _edit_card(adapter, chat_id: str, message_id: str, notice: str, comman
     if edit is None:
         return False
     try:
-        result = await edit(chat_id, message_id, _timed_out_card_body(adapter, chat_id, notice, command, reason))
+        # No later preview will replace a timeout that the adapter drops for pacing.
+        body = _timed_out_card_body(adapter, chat_id, notice, command, reason)
+        result = await edit(chat_id, message_id, body, finalize=True)
     except Exception:
         logger.debug("Approval card edit failed; sending the notice as a new message", exc_info=True)
         return False
-    return bool(getattr(result, "success", False))
+    raw = getattr(result, "raw_response", None)
+    return bool(getattr(result, "success", False)) and not (isinstance(raw, dict) and raw.get("skipped"))

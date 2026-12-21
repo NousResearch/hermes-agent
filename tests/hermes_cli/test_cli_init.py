@@ -132,6 +132,20 @@ class TestBusyInputMode:
         cli.process_command("/queue follow up")
         assert cli._pending_input.get_nowait() == "follow up"
 
+    def test_slash_queue_preserves_original_submission(self):
+        from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
+
+        cli = _make_cli()
+        cli.process_command(SubmittedPrompt("/queue add yes", submitted_at=12.0))
+        assert cli._pending_input.get_nowait().submitted_at == 12.0
+        cli.process_command(AutomaticPrompt("/queue yes"))
+        assert isinstance(cli._pending_input.get_nowait(), AutomaticPrompt)
+        cli.process_command("/queue draft")
+        cli.process_command(AutomaticPrompt("/queue edit 1 yes"))
+        assert isinstance(cli._pending_input.get_nowait(), AutomaticPrompt)
+        cli.process_command(SubmittedPrompt("/steer yes", submitted_at=15.0))
+        assert cli._pending_input.get_nowait().submitted_at == 15.0
+
     def test_queue_command_can_edit_remove_move_and_clear_pending_items(self):
         cli = _make_cli()
         cli.process_command("/queue first prompt")

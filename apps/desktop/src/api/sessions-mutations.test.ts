@@ -19,6 +19,26 @@ import {
 
 beforeEach(() => { vi.mocked(hermesApi).mockReset(); setApiRequestConnection('owner'); setApiRequestProfile('work') })
 
+it.each([null, 'machine-a'])('keeps queued untagged unread writes on the clicked route %s', async connectionId => {
+  const { markSessionUnread } = await import('@/store/session-unread-remote')
+  const { makeSessionInfo } = await import('@/test/session-info')
+  const row = makeSessionInfo({ id: 'queued', profile: 'work', unread: false })
+  const gate = Promise.withResolvers<void>()
+  setApiRequestConnection(connectionId)
+  setSessionOwnerResolver(null)
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    await gate.promise
+
+    return (request.method === 'PATCH' ? { ok: true } : { exists: true, runtime_revision: 2, runtime_generation: 1 }) as never
+  })
+  const first = markSessionUnread(row, true)
+  const second = markSessionUnread(row, false)
+  setApiRequestConnection('machine-b')
+  gate.resolve()
+  await Promise.all([first, second])
+  expect(vi.mocked(hermesApi).mock.calls.map(([r]) => r.connectionId)).toEqual(Array(4).fill(connectionId))
+})
+
 it('concurrent equal sidebar edits share the missing-snapshot verdict on older standalone servers', async () => {
   vi.mocked(hermesApi).mockImplementation(async request => {
     if (!request.method || request.method === 'GET') {
@@ -462,6 +482,59 @@ it('still pins a known local owner when the ambient connection is unknown (untag
       method: 'PATCH',
       path: '/api/sessions/local-row-1',
       profile: 'laptop'
+    }
+  ])
+})
+
+it('keeps a pinnedRoute primary pin write on connectionId null despite ambient connection and matching owner hint', async () => {
+  const seen: Array<{
+    body?: unknown
+    connectionId?: null | string
+    method?: string
+    path: string
+    profile?: null | string
+  }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      body: request.body,
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 7, runtime_revision: 1 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  setApiRequestConnection('owner')
+  setSessionOwnerResolver(id =>
+    id === 'primary-1' ? { connectionId: 'remote-b', profile: 'default', targetProfile: 'remote-work' } : undefined
+  )
+
+  try {
+    await setSessionPinnedRemote('primary-1', true, { connectionId: null, pinnedRoute: true, profile: 'default' })
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toEqual([
+    {
+      body: undefined,
+      connectionId: null,
+      method: undefined,
+      path: '/api/sessions/primary-1/mutation-snapshot?profile=default',
+      profile: 'default'
+    },
+    {
+      body: expect.objectContaining({ pinned: true, profile: 'default' }),
+      connectionId: null,
+      method: 'PATCH',
+      path: '/api/sessions/primary-1',
+      profile: 'default'
     }
   ])
 })

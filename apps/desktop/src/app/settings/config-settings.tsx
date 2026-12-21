@@ -448,6 +448,38 @@ function renderUnifiedContextLength(
   return entry ? renderField(entry) : undefined
 }
 
+/** The model page's field sets: the agent page keeps the context window with the visible defaults. */
+function modelPageFields(
+  activeSectionId: string,
+  visibleFields: [string, ConfigFieldSchema][],
+  agentModel: boolean | undefined
+) {
+  const modelFields =
+    activeSectionId === 'model' ? visibleFields.filter(([key]) => !key.startsWith('delegation.')) : []
+  const contextFields = agentModel ? modelFields.filter(([key]) => key === 'model_context_length') : []
+  const mainFields = agentModel ? modelFields.filter(([key]) => key !== 'model_context_length') : modelFields
+  const trailingFields = visibleFields.filter(
+    field => !mainFields.includes(field) && !contextFields.includes(field)
+  )
+
+  return { contextFields, mainFields, trailingFields }
+}
+
+/** The context-window row above Advanced: the agent page's field, or the global model's own row. */
+function modelDefaultsExtra(
+  agentModel: boolean | undefined,
+  contextFields: [string, ConfigFieldSchema][],
+  unifiedGlobalModel: boolean,
+  fields: [string, ConfigFieldSchema][],
+  renderField: (entry: [string, ConfigFieldSchema]) => ReactNode
+) {
+  if (agentModel) {
+    return contextFields.length > 0 ? contextFields.map(renderField) : undefined
+  }
+
+  return renderUnifiedContextLength(unifiedGlobalModel, fields, renderField)
+}
+
 function ConfigSettingsInner({
   activeSectionId,
   subpage,
@@ -863,7 +895,6 @@ function ConfigSettingsInner({
         config={config}
         fields={sectionFields.get('safety')}
         onChange={updateConfig}
-        subpage={subpage}
         usageStats={showSharedMetrics}
       />
     )
@@ -977,10 +1008,11 @@ function ConfigSettingsInner({
 
   // The routing section ends on the "Subagent defaults" heading, so only delegation.* rows may follow
   // it; the model section's other rows (the main model's context window) go above it.
-  const mainModelFields =
-    activeSectionId === 'model' ? visibleFields.filter(([key]) => !key.startsWith('delegation.')) : []
-
-  const trailingFields = visibleFields.filter(field => !mainModelFields.includes(field))
+  const { contextFields: agentContextFields, mainFields: mainModelFields, trailingFields } = modelPageFields(
+    activeSectionId,
+    visibleFields,
+    agentModel
+  )
 
   const renderFields = (list: [string, ConfigFieldSchema][]) =>
     list.length === 0 ? null : compactAgent ? (
@@ -1042,7 +1074,7 @@ function ConfigSettingsInner({
     >
       {pageContent}
     </AdvancedPageSearch>,
-    renderUnifiedContextLength(unifiedGlobalModel, fields, renderField)
+    modelDefaultsExtra(agentModel, agentContextFields, unifiedGlobalModel, fields, renderField)
   )
 }
 

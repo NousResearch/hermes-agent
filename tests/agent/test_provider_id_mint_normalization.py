@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -248,6 +249,59 @@ def test_real_responses_cross_turn_collisions_are_uniquified_at_both_mint_sites(
     assert [tc.call_id for tc in second_message.tool_calls] == [row["id"] for row in second_rows]
     assert not [record for record in caplog.records
                 if "Could not uniquify duplicate tool call id" in record.getMessage()]
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+# Dotted ids are sanitized in captured Anthropic blocks but not in tool calls.
+@pytest.mark.parametrize("ids", [("call_0", "call_0"), ("chatcmpl-tool-aa", "chatcmpl-tool-bb"),
+                                 ("chatcmpl-tool-a.0", "chatcmpl-tool-b.1")])
+def test_native_replay_uses_final_ids_after_history_and_batch_collisions(provider, ids):
+    from agent.anthropic_message_convert import convert_messages_to_anthropic
+    from agent.bedrock_adapter import convert_messages_to_converse
+    from agent.transports.anthropic import AnthropicTransport
+    from agent.transports.bedrock import BedrockTransport
+    from agent.turn_tool_validation import validate_tool_calls
+
+    agent = _agent()
+    prior = _mint([_tool_call(i, n) for n, i in enumerate(ids)])
+    history = [{"role": "assistant", "tool_calls": prior}]
+    before = copy.deepcopy(history)
+    if provider == "anthropic":
+        blocks = [SimpleNamespace(type="thinking", thinking="plan", signature="signed")]
+        blocks.extend(SimpleNamespace(type="tool_use", id=i, name="read_file", input={"path": str(n)})
+                      for n, i in enumerate(ids))
+        msg = AnthropicTransport().normalize_response(SimpleNamespace(content=blocks, stop_reason="tool_use", usage=None))
+    else:
+        blocks = [{"reasoningContent": {"reasoningText": {"text": "plan", "signature": "signed"}}}]
+        blocks.extend({"toolUse": {"toolUseId": i, "name": "read_file", "input": {"path": str(n)}}}
+                      for n, i in enumerate(ids))
+        msg = BedrockTransport().normalize_response({
+            "output": {"message": {"role": "assistant", "content": blocks}}, "stopReason": "tool_use", "usage": {},
+        })
+    verdict = validate_tool_calls(agent, msg, "tool_calls", messages=history, conversation_history=[],
+                                  api_call_count=2, effective_task_id="t1")
+    assert verdict.action == "ok"
+    assert msg.tool_calls and msg.provider_data
+    calls = [_assistant_tool_call_dict(agent, tc, n) for n, tc in enumerate(msg.tool_calls)]
+    expected = [c["id"] for c in calls]
+    assert len(set(expected)) == 2 and not set(expected).intersection(c["id"] for c in prior)
+    rows = [
+        {"role": "user", "content": "read"},
+        {"role": "assistant", "content": "", "tool_calls": calls, **msg.provider_data},
+    ]
+    rows.extend({"role": "tool", "tool_call_id": i, "content": "ok"} for i in expected)
+    convert = convert_messages_to_anthropic if provider == "anthropic" else convert_messages_to_converse
+    _, wire = convert(rows)
+    sent = [b for row in wire for b in row["content"] if isinstance(b, dict) and "text" not in b]
+    if provider == "anthropic":
+        assert sent[0]["signature"] == "signed"
+        assert [b["id"] for b in sent if b.get("type") == "tool_use"] == expected
+        assert [b["tool_use_id"] for b in sent if b.get("type") == "tool_result"] == expected
+    else:
+        assert sent[0]["reasoningContent"]["reasoningText"]["signature"] == "signed"
+        assert [b["toolUse"]["toolUseId"] for b in sent if "toolUse" in b] == expected
+        assert [b["toolResult"]["toolUseId"] for b in sent if "toolResult" in b] == expected
+    assert history == before
 
 
 def test_unencodable_provider_ids_do_not_crash_and_stay_distinct():

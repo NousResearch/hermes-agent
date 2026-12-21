@@ -16,7 +16,7 @@ Ground answers and documents in cited, verifiable sources.
 |---|---|
 | Source | Bundled (installed by default) |
 | Path | `skills/research/grounded-citations` |
-| Version | `1.2.0` |
+| Version | `1.3.0` |
 | Author | Hermes Agent + Teknium |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -63,12 +63,17 @@ Mention a URL only if the user would plausibly want the link.
 
 ## Prerequisites
 
-None beyond the standard toolset. `scripts/sources.py` is stdlib-only Python 3.
+None beyond the standard toolset. `scripts/sources.py` is stdlib-only Python 3;
+its helpers live beside it: `scripts/citation_ledger.py` (ledger storage and
+verification), `scripts/citation_reports.py` (report scope and publishing) and
+`scripts/citation_provenance.py` (read state, origins, claims, redaction).
 Retrieval comes from whatever is configured: `web_search`, `web_extract`,
 `browser_exec`, or `terminal` (curl, CLIs).
 
 Ledger location: `$HERMES_HOME/cache/citations/ledger.json` (profile-aware).
-Override per task with `--ledger <path>` or `HERMES_CITATION_LEDGER`.
+Override per task with `--ledger <path>` or `HERMES_CITATION_LEDGER`. A report
+written to disk gets its own ledger with `--report <dir>` (stored privately in
+`<dir>/.citations/`), so concurrent reports never share or reset each other's ids.
 
 ## How to Run
 
@@ -100,6 +105,14 @@ id within a ledger, so ids stay stable across many search/extract rounds.
 | Render only what a draft cites | `sources.py render --cited-in draft.md` |
 | Rewrite a draft's Sources block in place | `sources.py render --replace-in draft.md` |
 | Check a draft's citations | `sources.py verify draft.md [--strict] [--min-coverage 0.6] [--evidence]` |
+| Report-scoped ledger / a parallel writer's fragment | `sources.py --report DIR [--worker NAME] <cmd>` |
+| Merge worker fragments, rewrite their drafts | `sources.py --report DIR merge --rewrite NAME=draft.md` |
+| Record what was actually read | `sources.py read <id> --state discovered\|partial\|retrieved\|unavailable` |
+| Register a local file under a reader-facing name | `sources.py input <path> --alias "Q3 deck" --state retrieved` |
+| Evidence class / shared origin (reason required) | `sources.py classify <ids> --class vendor --reason R` · `origin <copies> --same-as <id> --reason R` |
+| Disputed claim linked to every account | `sources.py claim "text" --accounts 2,5 --reason R` · `resolve C1 --by 5 --reason R` |
+| Limitations appendix / inputs-used page | `sources.py limitations [--cited-in d.md]` · `receipt [--cited-in d.md]` |
+| Write the one shareable document | `sources.py --report DIR publish draft.md --out report.md [--limitations] [--receipt]` |
 
 ## Procedure
 
@@ -222,6 +235,26 @@ faith. Use `--replace-in <draft>` to rewrite an existing Sources block in place
 to stdout instead. Both emit the heading `## Sources` (`--style plain` emits
 `Sources:`).
 
+## Reports: Read State, Source Limitations, Input Receipt
+
+For a report written to disk, work under `--report <dir>` and record provenance
+as you go; `references/report-provenance.md` has the full procedure.
+
+- **Read state comes from tool output.** `ingest` the raw `web_search` and
+  `web_extract` JSON: a snippet is `discovered`, a truncated page `partial`, a
+  full page `retrieved`, a failed or refused fetch `unavailable`. Use `read`
+  or `add --state` for `browser_exec` and other routes. A citation never
+  upgrades the badge, and `verify` warns on cited sources never read in full.
+- **Independence needs reasons.** `classify` each cited source and group
+  reprints with `origin`; three copies of one press release are one origin.
+- **Disputes stay visible.** `claim` links every account of a contested figure;
+  it stays unresolved until `resolve` names the winning account and why.
+- **Share one document.** `publish` verifies citations, appends the optional
+  `limitations` appendix and `receipt` page, and writes a single file. Local
+  inputs appear only by `--alias`; absolute paths and secret-looking query
+  values are redacted everywhere in the copy, prose included, and files merely
+  listed are counted, never named. A failed check leaves `--out` untouched.
+
 **What `--min-coverage` counts.** Coverage is
 `sentences with declared provenance / prose sentences`. A prose sentence is a
 non-empty line fragment of 4+ words after the Sources block, headings (`#`),
@@ -247,9 +280,12 @@ and read the `info: stats:` line to see the counts before picking a number.
   clause makes text unreadable and hides which source carries the load.
 - **Citing the ledger in code/config artifacts.** Source comments belong in
   prose deliverables and doc headers, not inside generated code.
-- **Parallel subagents.** Each subagent has its own working directory; point
-  them all at one ledger with `--ledger` (or `HERMES_CITATION_LEDGER`) if their
-  outputs get merged, otherwise their ids will collide.
+- **Parallel subagents.** Give each writer `--report DIR --worker <name>` so
+  it numbers its own fragment, then run `merge --rewrite <name>=<draft>` once
+  in the parent: shared URLs collapse to one report id and each draft is
+  rewritten to those ids exactly once (later merges leave it alone, even after
+  edits, so keep citing report ids from then on). Never point writers at one `--ledger` and merge
+  unqualified numbers by hand.
 - **Quoting from a snippet instead of the page.** Evidence quotes must come
   from the extracted page text, not a search-result description — `web_extract`
   first, save the text, then `quote --from` that file.

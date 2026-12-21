@@ -17,8 +17,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from hermes_cli.local_runtime import growth
 from hermes_cli.local_runtime.binaries import select_backend
 from hermes_cli.local_runtime.detect import DetectedServer, probe_port
+from hermes_cli.local_runtime.supervisor import LlamaServerSupervisor
 from tests.loopback_ports import listen_port
 
 
@@ -52,6 +54,7 @@ class _StubHandler(BaseHTTPRequestHandler):
     require_auth = False
     chat_answer = "Paris"
     requests_processing = 0
+    generated = 0
     slots: list = []
     slots_error = 0
     metrics_error = 0
@@ -84,6 +87,7 @@ class _StubHandler(BaseHTTPRequestHandler):
             else:
                 self._send(
                     200, f"llamacpp:requests_processing {self.requests_processing}\n"
+                    f"llamacpp:tokens_predicted_total {self.generated}\n"
                 )
         elif path == "/slots":
             if self.slots_error:
@@ -527,6 +531,51 @@ def test_idle_sweep_unloads_idle_models(tmp_path, monkeypatch, stub_server):
     # Past the threshold: both idle models unload.
     assert sorted(sup.sweep_idle(now=t0 + sup.IDLE_UNLOAD_S + 1)) == ["model-a", "model-b"]
     assert sorted(handler.unloaded) == ["model-a", "model-b"]
+
+
+def test_idle_sweep_counts_a_reply_between_polls(tmp_path, monkeypatch, stub_server):
+    from types import SimpleNamespace
+
+    import agent.prompt_cache_clock as clock
+    from agent.usage_pricing import CanonicalUsage
+
+    port, handler = stub_server
+    handler.models = {"data": [{"id": "qwen", "status": {"value": "loaded"}}]}
+    handler.unloaded = []
+    sup = LlamaServerSupervisor(tmp_path / "i", tmp_path / "m", port=port)
+    url = f"http://127.0.0.1:{port}/v1"
+    monkeypatch.setattr(growth, "is_managed_endpoint", lambda base_url: base_url == url)
+    agent = SimpleNamespace(provider="custom", base_url=url, model="qwen", api_mode="chat_completions",
+                            session_id="s", _session_db=None, _prompt_cache_clock_restored=True)
+    for tick in range(0, 841, 120):
+        assert sup.sweep_idle(now=tick) == []
+
+    # A short generation starts and finishes between the 840s and 960s polls.
+    monkeypatch.setattr(clock.time, "time", lambda: 920.0)
+    handler.generated += 20
+    clock.record_cache_response(agent, CanonicalUsage(input_tokens=500, output_tokens=20),
+                                model=agent.model, provider=agent.provider, base_url=url,
+                                api_mode=agent.api_mode, attempt={"sent_at": 910.0})
+    end = clock.prompt_cache_warm_until(agent)
+    assert end is not None and end > 960
+    assert sup.sweep_idle(now=960) == []
+    assert sup.sweep_idle(now=960 + sup.IDLE_UNLOAD_S) == ["qwen"]
+
+
+def test_an_idle_check_between_sweeps_leaves_the_reply_for_the_sweep(tmp_path, stub_server):
+    """Window growth asks whether a model is idle between sweeps and reads the same counters. The
+    sweep after it still finds the reply the check passed over."""
+    port, handler = stub_server
+    handler.models = {"data": [{"id": "qwen", "status": {"value": "loaded"}}]}
+    handler.unloaded = []
+    sup = LlamaServerSupervisor(tmp_path / "i", tmp_path / "m", port=port)
+    for tick in range(0, 841, 120):
+        assert sup.sweep_idle(now=tick) == []
+
+    handler.generated += 20  # a short reply between the 840s and 960s sweeps
+    assert sup.is_idle("qwen")
+    assert sup.sweep_idle(now=960) == []
+    assert sup.sweep_idle(now=960 + sup.IDLE_UNLOAD_S) == ["qwen"]
 
 
 def test_idle_sweep_busy_model_resets_clock(tmp_path, monkeypatch, stub_server):

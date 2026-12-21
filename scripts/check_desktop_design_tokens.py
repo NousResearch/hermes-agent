@@ -38,10 +38,13 @@ to refresh the baseline (``--write-baseline``). Four findings always fail, basel
                    edge (the routine detail's breadcrumb did this)
   stale-docs       the generated token tables in ``apps/desktop/DESIGN.md`` differ from tokens/
 
-Two performance rules judge every desktop stylesheet, portal-gated or not, and always fail:
-``shell-ancestor-has`` (a descendant ``:has()`` on a root/shell/thread container) and
+Three performance rules judge every desktop stylesheet, portal-gated or not, and always fail:
+``shell-ancestor-has`` (a descendant ``:has()`` on a root/shell/thread container),
 ``editor-ancestor-has`` (a ``:has()`` relation anchored on an ancestor of the composer editor, or a
-Tailwind ``group-has-*``/``peer-has-*`` utility, which restyles the thread per keystroke).
+Tailwind ``group-has-*``/``peer-has-*`` utility, which restyles the thread per keystroke) and
+``universal-transition`` (a non-zero transition duration on ``*``: ``transition-property`` defaults to
+``all``, so every element transitions every property on every style change, which made each chat
+switch under reduced motion ~5x slower).
 
 Tokens defined in tokens/ that nothing reads are listed as an advisory.
 
@@ -986,6 +989,109 @@ def tailwind_has_variant_findings(rel: str, text: str) -> list[Finding]:
     ]
 
 
+def _targets_every_element(selector: str) -> bool:
+    """The selector's subject is the bare universal selector (``*``, ``*::before``, ``:root *``)."""
+    compounds = _split_compounds(selector)
+    return bool(compounds) and re.sub(r"::?(?:before|after)$", "", compounds[-1].strip()) == "*"
+
+
+_TRANSITION_TIMING_KEYWORDS = frozenset({
+    "ease", "ease-in", "ease-out", "ease-in-out", "linear", "step-start", "step-end",
+    "normal", "allow-discrete",
+})
+_IMPORTANT_RX = re.compile(r"!\s*important\b", re.IGNORECASE)
+_DYNAMIC_DURATION_RX = re.compile(r"\b(?:var|calc)\s*\(", re.IGNORECASE)
+_SHORTHAND_TOKEN_RX = re.compile(r"[a-zA-Z_-][\w-]*\([^)]*\)|[a-zA-Z0-9._%-]+")
+
+
+def _clean_transition_value(value: str) -> tuple[str, bool]:
+    is_imp = bool(_IMPORTANT_RX.search(value))
+    return _IMPORTANT_RX.sub("", _bare(value)).strip(), is_imp
+
+
+def _has_nonzero_or_dynamic_time(text: str) -> bool:
+    low = text.lower()
+    if any(float(num) != 0 for num, _ in _TIME.findall(low)):
+        return True
+    return bool(_DYNAMIC_DURATION_RX.search(low))
+
+
+def _parse_transition_shorthand_item(item: str) -> tuple[str, str]:
+    """Return ``(property_name, duration_token)`` for one comma-separated ``transition`` shorthand item."""
+    prop = "all"
+    duration = ""
+    for tok in _SHORTHAND_TOKEN_RX.findall(item):
+        low = tok.lower()
+        if _TIME.fullmatch(low):
+            if not duration:
+                duration = low
+            continue
+        if _DYNAMIC_DURATION_RX.match(low):
+            if not duration:
+                duration = low
+            continue
+        if low[:1].isdigit() or low[:1] == ".":
+            continue
+        if low in _TRANSITION_TIMING_KEYWORDS or low.startswith(("cubic-bezier(", "steps(", "linear(")):
+            continue
+        prop = low
+    return prop, duration or "0s"
+
+
+def _effective_block_transitions(block: Block) -> tuple[list[tuple[str, str]], Decl | None]:
+    """Resolve effective ``(property, duration)`` pairs in ``block``, honoring declaration order and ``!important``."""
+    prop_items, prop_imp = ["all"], False
+    dur_items, dur_imp = ["0s"], False
+    last_trigger: Decl | None = None
+    for decl in block.decls:
+        prop = decl.prop.lower()
+        if prop not in ("transition", "transition-property", "transition-duration"):
+            continue
+        cleaned, is_imp = _clean_transition_value(decl.value)
+        parts = [p.strip() for p in _split_top_level(cleaned, ",") if p.strip()]
+        if prop == "transition":
+            parsed = [_parse_transition_shorthand_item(p) for p in parts] or [("all", "0s")]
+            if is_imp or not prop_imp:
+                prop_items, prop_imp = [p for p, _ in parsed], is_imp
+            if is_imp or not dur_imp:
+                dur_items, dur_imp = [d for _, d in parsed], is_imp
+            last_trigger = decl
+        elif prop == "transition-property":
+            if is_imp or not prop_imp:
+                prop_items, prop_imp = [p.lower() for p in parts] or ["all"], is_imp
+        elif prop == "transition-duration":
+            if is_imp or not dur_imp:
+                dur_items, dur_imp = parts or ["0s"], is_imp
+            last_trigger = decl
+    if last_trigger is None:
+        return [], None
+    return [(p, dur_items[i % len(dur_items)]) for i, p in enumerate(prop_items)], last_trigger
+
+
+def universal_transition_findings(rel: str, text: str) -> list[Finding]:
+    """A non-zero or token-driven ``transition``/``transition-duration`` targeting ``all`` on ``*``."""
+    if "*" not in text or "transition" not in text.lower():
+        return []
+    found: list[Finding] = []
+    for block in parse_css(text).walk():
+        if not block.is_rule or not any(_targets_every_element(sel) for sel in _effective_selectors(block)):
+            continue
+        pairs, trigger = _effective_block_transitions(block)
+        if trigger is not None and any(
+            (p == "all" or _DYNAMIC_DURATION_RX.search(p)) and _has_nonzero_or_dynamic_time(d)
+            for p, d in pairs
+        ):
+            found.append(Finding(rel, trigger.line, "universal-transition", f"{block.prelude[:80]} {{ {trigger.prop}: {trigger.value} }}"))
+    return found
+
+
+def universal_transition_all_findings(src: Path) -> list[Finding]:
+    found: list[Finding] = []
+    for path in css_files(src):
+        found += universal_transition_findings(path.relative_to(src).as_posix(), path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line))
+
+
 def editor_ancestor_has_findings(src: Path) -> list[Finding]:
     found: list[Finding] = []
     for path in css_files(src):
@@ -1253,6 +1359,7 @@ def _collect_check_output(
     composition: list[Finding],
     shell_has: list[Finding] | None = None,
     editor_has: list[Finding] | None = None,
+    universal_transition: list[Finding] | None = None,
     *,
     list_all: bool,
     write_baseline: bool,
@@ -1260,6 +1367,7 @@ def _collect_check_output(
     over, under = ratchet(counts, baseline)
     shell_has = shell_has or []
     editor_has = editor_has or []
+    universal_transition = universal_transition or []
     own_column = page_column_findings(refs)
     own_settings_column = settings_column_findings(refs)
     pulled = [f for f in found if f.kind == "page-top"]
@@ -1297,6 +1405,11 @@ def _collect_check_output(
         "a :has() relation on an ancestor of the composer editor restyles the thread on every keystroke; "
         + EDITOR_HAS_FIX,
     ))
+    lines.extend(_format_rule_findings(
+        universal_transition,
+        "transition-property defaults to `all`, so a non-zero duration on `*` transitions every property of every "
+        "element on each style change; use 0s on `*` and keep a duration only on elements that declare a transition",
+    ))
     if stale:
         lines.append("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
     if under and not write_baseline:
@@ -1310,7 +1423,7 @@ def _collect_check_output(
     )
     failed = bool(
         over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col or composition or shell_has
-        or editor_has
+        or editor_has or universal_transition
     )
     return (1 if failed else 0), lines
 
@@ -1349,7 +1462,7 @@ def run_check(*, list_all: bool = False, write_baseline: bool = False, write_doc
     stale = docs_block(markdown) != docs
     rc, lines = _collect_check_output(
         found, counts, baseline, refs, undefined, stale, unused, card_composition_findings(SRC),
-        shell_ancestor_has_findings(SRC), editor_ancestor_has_findings(SRC),
+        shell_ancestor_has_findings(SRC), editor_ancestor_has_findings(SRC), universal_transition_all_findings(SRC),
         list_all=list_all, write_baseline=write_baseline,
     )
     return rc, "\n".join([*prefix, *lines])

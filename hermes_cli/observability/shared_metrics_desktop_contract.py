@@ -79,6 +79,15 @@ DESKTOP_IA_ACTION_IDS = frozenset(
 DESKTOP_ACTION_IDS = DESKTOP_KEYBIND_ACTION_IDS | DESKTOP_BUTTON_ACTION_IDS | DESKTOP_IA_ACTION_IDS | {"other"}
 DESKTOP_ACTION_VIAS = frozenset({"click", "menu", "palette", "shortcut", "state"})
 
+# App-wide preferences on the finished day, separate from the machine counts in the same report.
+DESKTOP_LAYOUT_METRIC = "hermes.desktop.layout"
+DESKTOP_LAYOUT_VALUES = {
+    "sidebar_style": frozenset({"cards", "slim", "rows"}),
+    "portal_density": frozenset({"comfortable", "compact"}),
+    "session_list_density": frozenset({"compact", "comfortable", "detailed"}),
+    "shell": frozenset({"redesign", "classic"}),
+}
+
 # Saved machine connections (Electron's connection registry, apps/desktop/electron/connection-registry.ts)
 # and how connecting to them went, one report per finished Desktop day. Counts only: never a label,
 # host, URL, user, key path or id. The local connection always exists, so only the others are counted.
@@ -97,9 +106,10 @@ DESKTOP_CONNECTION_OUTCOMES = frozenset({"failed_activate", "failed_dial", "fail
 
 
 def desktop_connection_dimension_values(size_buckets: frozenset[str], yes_no: frozenset[str]) -> dict:
-    """The two connection metrics' closed dimension sets (bucket sets come from the contract)."""
+    """Closed dimensions for the daily connection report, including its optional layout row."""
     saved = ("saved_total_bucket", "saved_ssh_bucket", "saved_remote_bucket", "saved_cloud_bucket")
     return {
+        DESKTOP_LAYOUT_METRIC: DESKTOP_LAYOUT_VALUES,
         DESKTOP_CONNECTIONS_METRIC: {
             **dict.fromkeys(saved, size_buckets),
             "distinct_backends_bucket": size_buckets, "used_count_bucket": size_buckets,

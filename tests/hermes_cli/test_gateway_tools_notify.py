@@ -77,12 +77,14 @@ def test_idle_cli_paints_header_and_streams_the_gateway_admitted_turn(monkeypatc
         assert str(queued) == MODEL_TEXT
 
         # Main's input path renders the header exactly as for a local completion.
+        after_turn = {}
         for attr, value in {"_pending_resume_sessions": [], "_typed_voice_stop": lambda t: False,
                             "handle_bang_shell": lambda t: False, "_turn_summary_begin": lambda: None,
-                            "_tui_after_turn": lambda: None, "_app": SimpleNamespace(invalidate=lambda: None),
+                            "_tui_after_turn": after_turn.update, "_app": SimpleNamespace(invalidate=lambda: None),
                             "chat": Mock()}.items():
             setattr(cli, attr, value)
         cli._tui_process_one_input(queued)
+        assert after_turn["user_message"] == "" and not after_turn["verify_at"]
         assert f"◈ {DISPLAY}" in capsys.readouterr().out
         message = cli.chat.call_args.args[0]
         assert message is queued
@@ -226,12 +228,14 @@ def test_idle_cli_shows_a_gateway_review_subagents_completion(capsys):
         assert queued.display_kind == "async_delegation_complete"
         assert queued.display_text == "Subagent Task Completed: Review the work just discussed"
         assert str(queued) == text
+        after_turn = {}
         for attr, value in {"_pending_resume_sessions": [], "_typed_voice_stop": lambda t: False,
                             "handle_bang_shell": lambda t: False, "_turn_summary_begin": lambda: None,
-                            "_tui_after_turn": lambda: None, "_app": SimpleNamespace(invalidate=lambda: None),
+                            "_tui_after_turn": after_turn.update, "_app": SimpleNamespace(invalidate=lambda: None),
                             "chat": Mock()}.items():
             setattr(cli, attr, value)
         cli._tui_process_one_input(queued)
+        assert after_turn["user_message"] == "" and not after_turn["verify_at"]
         assert f"◈ {queued.display_text}" in capsys.readouterr().out
         deltas = []
         agent = GatewayAgent(connection=conn, session_id=SID, stream_delta_callback=deltas.append)

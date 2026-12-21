@@ -31,7 +31,7 @@ _REQUEST_ID = "relay-prompt-"  # server requests minted here: relay-prompt-<prom
 _ANSWER_ID = "relay-answer-"  # the gateway respond calls sent for them
 _OPEN = {"approval.request": "approval", "clarify.request": "clarify"}
 _SETTLED = {"approval.settled", "clarify.settled"}
-_APPROVAL_FIELDS = ("command", "description", "choices", "timeout_s", "edit")
+_APPROVAL_FIELDS = ("command", "description", "choices", "timeout_s", "edit", "effect")
 
 
 def _frame(text: str) -> dict | None:

@@ -23,6 +23,7 @@ class SourceGitState:
     is_default_managed_path: bool
     safe_to_delete: bool
     keep_reasons: tuple[str, ...] = ()
+    safe_to_switch: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -105,6 +106,10 @@ class SourceInstallInspection:
     running_gateway_allowed_roots: tuple[tuple[int, tuple[str, ...]], ...] = ()
     # Subset of dangling_shims the stale-launcher repair is authorized to remove; empty means none.
     repairable_shims: tuple[str, ...] = ()
+    # Live `hermes dashboard` / `hermes update` processes started from the checkout (#125437 facet V).
+    running_dashboard_pids: tuple[int, ...] = ()
+    running_update_pids: tuple[int, ...] = ()
+    running_dashboard_start_times: tuple[tuple[int, float], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -115,6 +120,8 @@ class SourceInstallInspection:
             "git": self.git.to_dict() if self.git is not None else None,
             "downgrade_risk": self.downgrade_risk.to_dict(),
             "running_gateway_pids": list(self.running_gateway_pids),
+            "running_dashboard_pids": list(self.running_dashboard_pids),
+            "running_update_pids": list(self.running_update_pids),
             "live_work_units": list(self.live_work_units),
             "services": [svc.to_dict() for svc in self.services],
             "cli_shims": list(self.cli_shims),
@@ -132,6 +139,7 @@ MigrationStatus = Literal[
     "switched_only",
     "cleaned_dangling_shims",
     "live_work_blocked",
+    "deferred",
     "refused",
     "failed",
     "nothing_to_migrate",

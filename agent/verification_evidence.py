@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from hermes_constants import get_hermes_home
+from utils.path_containment import is_within
 
 
 _DB_LOCK = threading.Lock()
@@ -425,8 +426,7 @@ def _is_under(token: str, base: str | Path | None) -> bool:
         path = Path(token).expanduser()
         if not path.is_absolute():
             return False
-        resolved, base_path = path.resolve(), Path(base).expanduser().resolve()
-        return resolved == base_path or base_path in resolved.parents
+        return is_within(path, Path(base).expanduser(), resolve=True)
     except Exception:
         return False
 

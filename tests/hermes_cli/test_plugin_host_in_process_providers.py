@@ -117,6 +117,23 @@ def _plugin(home: Path, name: str, source: str, *, layout: str = "nested") -> Pa
     return marker
 
 
+def test_hosted_cli_uses_the_core_acp_client(home: Path) -> None:
+    import providers
+    from agent.acp_client import ACPClient
+
+    marker = _plugin(home, "fixturecli", _MARK + textwrap.dedent("""
+        from providers import ModelProvider, ExternalProcess
+        ModelProvider({name!r}, ExternalProcess("fixture", args=("--stdio",))).register()
+    """))
+    _config(home, isolation="host")
+    profile = providers.get_provider_profile("fixturecli")
+    assert _pids(marker) and str(os.getpid()) not in _pids(marker)
+    assert profile is not None and profile.process_command == "fixture"
+    client = profile.create_client()
+    assert isinstance(client, ACPClient)
+    client.close()
+
+
 def _pids(marker: Path) -> list[str]:
     return [line.split()[0] for line in marker.read_text(encoding="utf-8").splitlines()] if marker.exists() else []
 

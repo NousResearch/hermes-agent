@@ -86,6 +86,7 @@ export const SessionControlSections = memo(function SessionControlSections({
       {snapshot?.goal && (
         <SessionControlGoalSection
           goal={snapshot.goal}
+          key={sessionId}
           onFeedback={handleFeedback}
           onSubmit={onSubmit}
           pendingAction={entry.pendingAction}

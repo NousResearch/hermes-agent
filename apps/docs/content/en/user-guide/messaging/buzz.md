@@ -58,6 +58,10 @@ BUZZ_PRIVATE_KEY=nsec1...
 | `BUZZ_POLL_INTERVAL` | — | Seconds between inbound poll sweeps (default: 4) |
 | `BUZZ_CLI_PATH` | — | Path to the `buzz` binary (default: `buzz` on PATH, then `~/bin/buzz`) |
 | `BUZZ_CREDENTIALS_FILE` | — | JSON credentials file holding the nsec, used when `BUZZ_PRIVATE_KEY` is unset |
+| `BUZZ_REQUIRE_MENTION` | — | In channels, respond only when addressed (default: `true`; DMs always dispatch) |
+| `BUZZ_REPLY_TO_MODE` | — | `first` / `all` thread replies, `off` posts flat (default: `first`) |
+| `BUZZ_REPLY_IN_THREAD` | — | `false` posts replies flat at channel level (same as `BUZZ_REPLY_TO_MODE=off`) |
+| `BUZZ_REACTION_ONLY_USERS` | — | Comma-separated npubs or hex pubkeys outside `BUZZ_ALLOWED_USERS` that get a 👀 reaction (but no reply) when they mention the agent |
 
 ## Recommended default settings
 

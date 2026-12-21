@@ -14,7 +14,8 @@ from tools.connectors.read_request import ReadRequest
 def _portal(monkeypatch, rows: list[dict]) -> list[str]:
     """A Portal holding ``rows`` and a Gmail feed one history id ahead per tick; returns the account
     names the reads were addressed to."""
-    monkeypatch.setattr(accounts, "_portal_accounts", lambda app: [r for r in rows if r["connector"] == app])
+    monkeypatch.setattr(accounts, "_portal_accounts", lambda app, retired=False: [
+        r for r in rows if r["connector"] == app and (retired or not r.get("disabled"))])
     addressed: list[str] = []
 
     def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
@@ -69,6 +70,39 @@ def test_a_removed_connection_is_a_broken_watcher_not_a_read_of_another_account(
     set_watching(account, True)
     ok, output = run_watch_job(ensure_watcher_job(account), account.key)
     assert not ok and "no longer connected" in output and addressed == []
+
+
+def test_a_reconnect_moves_the_watch_only_on_the_portals_link_never_on_the_name(monkeypatch):
+    """A reconnect retires the watched connection and lists a new one under the same name. The name
+    alone may be another mailbox: the watch stays put and asks the user to choose again. Only the
+    Portal's own link (``replacesConnectionId``) moves consent, cursor and job, and re-offers the
+    watch to the Portal under the new id. An explicit new watch on the new connection stops the gone one."""
+    from awareness import watch_jobs
+    from awareness.accounts import REPLACES_FIELD
+
+    offered: list[tuple[str, bool]] = []
+    monkeypatch.setattr(watch_jobs, "mirror_watch", lambda account, on: offered.append((account.key, on)))
+    monkeypatch.setattr(watch_jobs, "ensure_mirrored", lambda account: None)
+    rows = [{"connector": "gmail", "connectionId": "conn_1", "alias": "work", "disabled": True},
+            {"connector": "gmail", "connectionId": "conn_9", "alias": "work"}]
+    addressed = _portal(monkeypatch, rows)
+    account = WatchAccount.parse("gmail/work@conn_1")
+    set_watching(account, True)
+    job = ensure_watcher_job(account)
+    commit_tick(account.key, [], "10")
+
+    ok, output = run_watch_job(job, account.key)
+    assert not ok and "watch gmail/work on" in output and addressed == []
+    assert [a.key for a in watched_accounts()] == ["gmail@conn_1"] and offered == []
+
+    rows[1][REPLACES_FIELD] = "conn_1"
+    assert run_watch_job(job, account.key) == (True, "")
+    assert [a.key for a in watched_accounts()] == ["gmail@conn_9"] and offered == [("gmail@conn_9", True)]
+    assert read_cursor("gmail@conn_9") == "11" and addressed == ["work"]
+
+    rows[:] = [{"connector": "gmail", "connectionId": "conn_4", "alias": "work"}]  # reconnected again, no link
+    start_watching(WatchAccount.parse("gmail/work@conn_4"))  # the user's explicit choice
+    assert [a.key for a in watched_accounts()] == ["gmail@conn_4"]
 
 
 def test_watching_again_after_sign_in_moves_the_name_keyed_watch_instead_of_doubling_it(monkeypatch):

@@ -176,7 +176,11 @@ def _set_watch(account, on: bool) -> None:
         if push:
             print(f"Nous Portal also pushes its changes ({push}), so they arrive within the next check.")
         return
+    from awareness.push import pending_withdrawals
+
     print(f"Stopped watching {account.label}." if stop_watching(account) else f"{account.label} was not watched.")
+    if account.connection_id and account.connection_id in pending_withdrawals():
+        print("Nous Portal has not confirmed it stopped watching yet; Hermes keeps asking until it does.")
 
 
 def _watch(args) -> int:

@@ -18,7 +18,8 @@ from typing import Any, Optional
 
 from awareness.accounts import AccountGone, resolve_for_tick
 from awareness.consent import WatchAccount, watched_accounts
-from awareness.push import ingest_events, mirror_watch
+from awareness.push import (ensure_mirrored, forget_mirror, ingest_events, mirror_watch, pending_withdrawals,
+                            retry_withdrawals)
 from cron.builtin_jobs import builtin_script
 
 __all__ = ["WATCH_RUNNER", "WATCH_SCHEDULE", "ensure_watcher_job", "remove_all_jobs", "run_watch_job",
@@ -106,12 +107,32 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
         _move(stored, account)
     elif stored is not None:
         account = stored
+    for replaced in _replaced_by(account):
+        stop_watching(replaced)  # the user chose the new connection under this name; the gone one stops
     set_watching(account, True)
     from awareness.comeback import seed_last_seen
 
     seed_last_seen()
     job = ensure_watcher_job(account)
     return job, mirror_watch(account, True)
+
+
+def _replaced_by(account: WatchAccount) -> list[WatchAccount]:
+    """Watched entries the user's explicit new watch replaces: same app and name, another connection
+    that the Portal no longer lists as active (reconnected). Never one that is still connected."""
+    if account.app is None or not account.connection_id or account.account is None:
+        return []
+    others = [a for a in watched_accounts() if a.app == account.app and a.account == account.account
+              and a.connection_id and a.connection_id != account.connection_id]
+    if not others:
+        return []
+    from awareness.accounts import AccountGone, active_connection_ids
+
+    try:
+        active = active_connection_ids(account.app)
+    except AccountGone:
+        return []
+    return [a for a in others if a.connection_id not in active]
 
 
 def stop_watching(account: WatchAccount) -> bool:
@@ -125,12 +146,13 @@ def stop_watching(account: WatchAccount) -> bool:
 
     account = _stored(account) or account
     mirror_watch(account, False)
+    forget_mirror(account.key)
     retire_account(account.key)
     job = watcher_job(account)
     removed = bool(job) and remove_job(job["id"])
     changed = set_watching(account, False)
-    if not watched_accounts():
-        remove_pipeline_jobs()
+    if not watched_accounts() and not pending_withdrawals():
+        remove_pipeline_jobs()  # else the Awareness tick keeps retrying the unwatch, then removes itself
     return bool(changed or removed)
 
 
@@ -167,8 +189,12 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
         else:
             _move(account, stored)
             account = stored
+    else:
+        account = stored  # the consent entry carries the account's name; the job's key alone does not
     try:
         account = _resolved(job, account)
+        retry_withdrawals()  # an unwatch the Portal has not confirmed yet
+        ensure_mirrored(account)  # event push switched on since, or a watch the Portal never took
         ingest_events(running_watches())  # pushed changes first (a long-poll), then the pull catches anything else
         run_watch_tick(account)
     except (WatcherBroken, AccountGone) as exc:
@@ -207,6 +233,8 @@ def _resolved(job: dict[str, Any], account: WatchAccount) -> WatchAccount:
         return WatchAccount(key=account.key, app=account.app, account=resolved.account)
     _move(account, store)
     if store.key != account.key:
-        mirror_watch(store, True)  # saved before its id was known: the gateway can push it now
+        # Saved before its id was known, or reconnected under a new id: the gateway can push it now.
+        forget_mirror(account.key)
+        mirror_watch(store, True)
     logger.info("Watcher %s: watched as %s", account.key, store.entry)
     return resolved

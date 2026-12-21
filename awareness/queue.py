@@ -266,6 +266,14 @@ def write_state(key: str, value: str) -> Optional[str]:
     return row["value"] if row is not None else None
 
 
+def state_keys(prefix: str) -> list[str]:
+    """Every awareness_state key starting with ``prefix``."""
+    with _transaction() as conn:
+        rows = conn.execute("SELECT key FROM awareness_state WHERE substr(key, 1, ?) = ? ORDER BY key",
+                            (len(prefix), prefix)).fetchall()
+    return [row["key"] for row in rows]
+
+
 def delete_state(key: str) -> None:
     with _transaction() as conn:
         conn.execute("DELETE FROM awareness_state WHERE key=?", (key,))

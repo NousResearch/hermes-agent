@@ -20,13 +20,14 @@ from typing import Any, Callable, Mapping, Optional
 
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.filters import FILTERS, TickContext
-from awareness.pull import item_key, summarize
-from awareness.queue import Change, ChangeSource, commit_tick, read_cursor, read_state, write_state
-from awareness.watchers import DEFINITIONS
+from awareness.pull import WatcherBroken, account_reader, item_key, summarize
+from awareness.queue import Change, ChangeSource, commit_tick, delete_state, read_cursor, read_state, write_state
+from awareness.watchers import DEFINITIONS, path_get
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
 
-__all__ = ["EVENTS_CURSOR", "ingest_events", "mirror_watch"]
+__all__ = ["EVENTS_CURSOR", "ensure_mirrored", "forget_mirror", "ingest_events", "mirror_watch", "pending_withdrawals",
+           "retry_withdrawals", "withdraw_watch"]
 
 logger = logging.getLogger(__name__)
 
@@ -40,26 +41,73 @@ _MAX_PAGES = 5
 
 
 def _gmail(data: Mapping[str, Any]) -> Optional[dict]:
-    """Gmail's new-message trigger carries the fetch-emails shape (messageId, sender, subject...)."""
-    item_id = data.get("messageId") or data.get("message_id") or data.get("id")
-    return {**data, "id": str(item_id)} if item_id else None
+    """``GMAIL_NEW_GMAIL_MESSAGE``: ``id`` is the Gmail message id the pull keys rows by
+    (``message_id`` names the message too, but only as a fallback); its snake_case fields become the
+    names the pull's summary and filter read (``label_ids`` -> ``labelIds``, so a SPAM or promotions
+    push is filtered exactly like the pulled copy)."""
+    item_id = data.get("id") or data.get("messageId") or data.get("message_id")
+    if not item_id:
+        return None
+    renamed = {"labelIds": data.get("label_ids"), "threadId": data.get("thread_id"),
+               "messageTimestamp": data.get("message_timestamp")}
+    return {**data, **{k: v for k, v in renamed.items() if v is not None and k not in data}, "id": str(item_id)}
+
+
+# One event read per Calendar delivery, at most this many per events page: the rest wait for the pull.
+_MAX_REVISION_READS = 20
+_REVISION_READ = ("GOOGLECALENDAR_EVENTS_GET", "calendar_id", "event_id")
 
 
 def _calendar(data: Mapping[str, Any]) -> Optional[dict]:
-    """A calendar trigger carries the event; one queue row per revision, as the pull keys it."""
+    """A delivery already carrying the full event resource (``id`` + ``updated``), else None: the
+    Calendar triggers send only part of it (created: ``start_time``; updated: ``updated_at`` and the
+    changed fields; cancelled: ``cancelled_at``), so :func:`_calendar_revision` reads the event."""
     nested = data.get("event")
     event: Mapping[str, Any] = nested if isinstance(nested, Mapping) else data
     return dict(event) if event.get("id") and event.get("updated") else None
 
 
+class _Revisions:
+    """Reads the event a Calendar delivery is about, through the watcher's own read-only path, so its
+    row is the pulled revision exactly (``<id>:<updated>``, real start/end and status for the filter's
+    window and cancellation). A failed or skipped read queues nothing: the pull's next tick reads it."""
+
+    def __init__(self) -> None:
+        self.left = _MAX_REVISION_READS
+        self._readers: dict[str, Callable[[str, Mapping[str, Any]], Any]] = {}
+
+    def item(self, account: WatchAccount, data: Mapping[str, Any]) -> Optional[dict]:
+        if (full := _calendar(data)) is not None:
+            return full
+        event_id = data.get("event_id") or data.get("id")
+        if not event_id or self.left <= 0:
+            return None
+        self.left -= 1
+        check_run()
+        tool, calendar_arg, event_arg = _REVISION_READ
+        try:
+            if account.key not in self._readers:
+                self._readers[account.key] = account_reader(account)[1]
+            response = self._readers[account.key](tool, {calendar_arg: str(data.get("calendar_id") or "primary"),
+                                                         event_arg: str(event_id)})
+        except WatcherBroken as exc:
+            logger.info("awareness: pushed calendar change %s left to the pull: %s", event_id, exc)
+            return None
+        event = path_get(response, ())
+        return dict(event) if isinstance(event, Mapping) and event.get("id") and event.get("updated") else None
+
+
 def _slack(data: Mapping[str, Any]) -> Optional[dict]:
-    """The direct-message trigger: the pull's search-match shape, keyed channel:ts like the pull."""
+    """The direct-message trigger: the pull's search-match shape, keyed channel:ts like the pull.
+    ``channel`` is the DM channel's id (a string); ``channel_type`` says it is a DM (``im``)."""
     channel, ts = data.get("channel"), data.get("ts")
     if not channel or not ts:
         return None
     channel_id = channel.get("id") if isinstance(channel, Mapping) else channel
-    return {"ts": str(ts), "channel": {"id": str(channel_id), "is_im": True}, "user": data.get("user"),
-            "username": data.get("user_name") or data.get("username"), "text": data.get("text")}
+    kind = str(data.get("channel_type") or "im")
+    return {"ts": str(ts), "channel": {"id": str(channel_id), "is_im": kind == "im", "is_mpim": kind == "mpim"},
+            "user": data.get("user"), "username": data.get("user_name") or data.get("username"),
+            "text": data.get("text")}
 
 
 _SHAPES: Mapping[str, Callable[[Mapping[str, Any]], Optional[dict]]] = {
@@ -73,22 +121,123 @@ def _client() -> Any:
     return managed_client(creates_guest=False)
 
 
+def _mirrored_key(key: str) -> str:
+    return f"portal_watch:{key}"
+
+
 def mirror_watch(account: WatchAccount, on: bool) -> Optional[str]:
     """Tell the Portal the user's watch choice for an id-keyed hosted account. Returns how the
     gateway will push (``"webhook"``/``"poll"``) when it now watches, else None: no event push
-    there (404), no push triggers for this app (409), or not signed in. Pulling covers all of those."""
+    there (404), no push triggers for this app (409), or not signed in. Pulling covers all of those.
+    A watch the Portal took is remembered per account key, so a key it never took (the feature was
+    off when the user chose) is offered again (:func:`ensure_mirrored`). Turning a watch off is
+    :func:`withdraw_watch`, which keeps retrying until the Portal confirms."""
     from tools.connectors.gateway.errors import ToolGatewayError
 
+    if not on:
+        withdraw_watch(account)
+        return None
     if account.app is None or not account.connection_id:
         return None
+    from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable
+
+    write_state(_tried_key(account.key), _hermes_now().isoformat())
     try:
-        response = _client().watch_account(account.connection_id, on=on)
+        response = _client().watch_account(account.connection_id, on=True)
     except ToolGatewayError as exc:
-        logger.debug("awareness: gateway watch %s for %s: %s", "on" if on else "off", account.key, exc)
+        logger.debug("awareness: gateway watch on for %s: %s", account.key, exc)
+        if not (isinstance(exc, GatewayAuthError) or (isinstance(exc, GatewayUnavailable) and exc.status == 404)):
+            # It may have reached the gateway (a timeout, a 5xx): withdrawing must ask it later.
+            write_state(_mirrored_key(account.key), _MAYBE)
         return None
-    if not (on and response["watched"]):
+    if not response["watched"]:
         return None
-    return ",".join(sorted({str(t["type"]) for t in response["triggers"]})) or None
+    mode = ",".join(sorted({str(t["type"]) for t in response["triggers"]})) or None
+    if mode:
+        write_state(_mirrored_key(account.key), mode)
+    return mode
+
+
+_WITHDRAW = "portal_unwatch:"
+_MAYBE = "unconfirmed"  # a watch request that may have reached the gateway
+
+
+def withdraw_watch(account: WatchAccount) -> bool:
+    """Ask the Portal to stop watching the account (its vendor triggers and held events go with it).
+    True once it no longer holds the watch (done, or 404: nothing there to remove). Any other failure
+    is recorded and retried by :func:`retry_withdrawals` on every later awareness run, never dropped."""
+    if account.app is None or not account.connection_id:
+        return True
+    if read_state(_mirrored_key(account.key)) is None:
+        return True  # the Portal never took (or could have taken) this watch: nothing to remove
+    delete_state(_mirrored_key(account.key))
+    write_state(_WITHDRAW + account.connection_id, account.key)
+    return _withdraw(account.connection_id)
+
+
+def _withdraw(connection_id: str) -> bool:
+    from tools.connectors.gateway.errors import GatewayUnavailable, ToolGatewayError
+
+    try:
+        _client().watch_account(connection_id, on=False)
+    except GatewayUnavailable as exc:
+        if exc.status != 404:
+            logger.info("awareness: the Portal did not stop watching %s yet (%s); retrying later", connection_id, exc)
+            return False
+    except ToolGatewayError as exc:
+        logger.info("awareness: the Portal did not stop watching %s yet (%s); retrying later", connection_id, exc)
+        return False
+    delete_state(_WITHDRAW + connection_id)
+    return True
+
+
+def pending_withdrawals() -> list[str]:
+    from awareness.queue import state_keys
+
+    return [key[len(_WITHDRAW):] for key in state_keys(_WITHDRAW)]
+
+
+def retry_withdrawals() -> int:
+    """Retry every unwatch the Portal has not confirmed; returns how many are still pending. A
+    connection the user watches again is not withdrawn (their newer choice wins)."""
+    from awareness.consent import watched_accounts
+
+    watched = {a.connection_id for a in watched_accounts() if a.connection_id}
+    left = 0
+    for connection_id in pending_withdrawals():
+        if connection_id in watched:
+            delete_state(_WITHDRAW + connection_id)
+        elif not _withdraw(connection_id):
+            left += 1
+    return left
+
+
+def _tried_key(key: str) -> str:
+    return f"portal_watch_tried:{key}"
+
+
+# A watch the Portal has not taken is offered again at most this often (one PUT per account).
+_RETRY_MIRROR = timedelta(hours=1)
+
+
+def ensure_mirrored(account: WatchAccount) -> Optional[str]:
+    """Offer the Portal a watch it does not hold yet: event push switched on after the user chose to
+    watch, or a reconnect that gave the same account a new connection id. Only the consented
+    account's own id is ever sent, at most once per ``_RETRY_MIRROR``; None when nothing was sent."""
+    from datetime import datetime
+
+    held = read_state(_mirrored_key(account.key))
+    if account.app is None or not account.connection_id or (held is not None and held[0] != _MAYBE):
+        return None
+    tried = read_state(_tried_key(account.key))
+    if tried is not None and _hermes_now() - datetime.fromisoformat(tried[0]) < _RETRY_MIRROR:
+        return None
+    return mirror_watch(account, True)
+
+
+def forget_mirror(key: str) -> None:
+    for state in (_mirrored_key(key), _tried_key(key)):
+        delete_state(state)
 
 
 def _due(now_iso: str) -> bool:
@@ -103,6 +252,7 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
     removed watcher's account takes nothing, as its own pull would not); returns how many rows were new."""
     watched = {a.key: a for a in watched_accounts() if a.key in running}
     now = _hermes_now()
+    revisions = _Revisions()
     by_account: dict[str, dict[str, Change]] = {}
     for event in events:
         app, data = str(event["connector"]), event.get("data")
@@ -110,7 +260,7 @@ def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
         shape = _SHAPES.get(app)
         if key not in watched or shape is None or not isinstance(data, Mapping):
             continue  # not (or no longer) watched, or nothing to shape: the pull reads it
-        item = shape(data)
+        item = revisions.item(watched[key], data) if app == "googlecalendar" else shape(data)
         definition = DEFINITIONS[app]
         item_id = item_key(definition, item) if item else None
         if item is None or item_id is None:

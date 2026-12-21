@@ -72,7 +72,7 @@ def portal(monkeypatch):
                              header_provider=lambda _url: {"Authorization": "Bearer t"})
     monkeypatch.setattr(push, "_client", lambda: client)
     monkeypatch.setattr(accounts, "_portal_accounts",
-                        lambda app: [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+                        lambda app, retired=False: [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
     pulled: list[str] = []
 
     def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
@@ -153,3 +153,106 @@ def test_a_gateway_without_event_push_leaves_pull_alone(portal):
     assert run_watch_job(job, account.key) == (True, "")
     assert sorted(c.item_id for c in list_changes(None, limit=100)) == ["m1", "m2"]
     assert read_cursor(push.EVENTS_CURSOR) is None and [a.key for a in watched_accounts()] == [account.key]
+
+
+def test_vendor_trigger_payloads_land_on_the_rows_the_pull_keys(portal, monkeypatch):
+    """The trigger payloads as the vendor documents them: Gmail snake_case (``id`` is the message id
+    the pull keys by, ``label_ids``), Slack's DM channel id as a string, and Calendar's partial
+    deliveries (created: ``start_time``; updated: ``updated_at``; cancelled: ``cancelled_at``), whose
+    event is read so the row is the pulled revision exactly, never a made-up one. A pushed then
+    pulled change is one row; the filters still apply (SPAM, outside the 14-day window)."""
+    from datetime import timedelta
+
+    from awareness.consent import set_watching
+    from awareness.watchers import DEFINITIONS
+    from hermes_time import now as hermes_now
+
+    _watch()
+    for entry in ("googlecalendar/cal@conn_2", "slack/team@conn_3"):
+        set_watching(WatchAccount.parse(entry), True)
+    soon, far = (hermes_now() + timedelta(days=1)).isoformat(), (hermes_now() + timedelta(days=60)).isoformat()
+    events = {"e1": {"id": "e1", "updated": "2026-12-07T10:00:01.000Z", "status": "confirmed", "start": {"dateTime": soon}},
+              "e2": {"id": "e2", "updated": "2026-12-07T10:05:00.000Z", "status": "confirmed", "start": {"dateTime": soon}},
+              "e3": {"id": "e3", "updated": "2026-12-07T10:09:00.000Z", "status": "cancelled", "start": {"dateTime": soon}},
+              "e4": {"id": "e4", "updated": "2026-12-07T10:10:00.000Z", "status": "confirmed", "start": {"dateTime": far}}}
+    read_events: list[dict] = []
+
+    def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        assert request.tool == "GOOGLECALENDAR_EVENTS_GET" and request.account == "cal"
+        read_events.append(dict(request.arguments))
+        found = events.get(request.arguments["event_id"])
+        if found is None:
+            from tools.connectors.read_request import ConnectorReadError, Failure
+            raise ConnectorReadError(Failure.failed, "404 not found")
+        return {"response": {"data": found}}
+
+    monkeypatch.setattr(pull, "connector_read", read)
+    auth = [{"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=acme.example"}]
+    add = portal.fake.add
+    add("gmail", "conn_1", {"id": "m1", "message_id": "<CAx1@mail.gmail.com>", "thread_id": "t1",
+                            "label_ids": ["INBOX", "UNREAD"], "sender": "Dana <dana@acme.example>",
+                            "subject": "Prod is down", "payload": {"headers": auth}})
+    add("gmail", "conn_1", {"id": "p9", "label_ids": ["SPAM"], "payload": {"headers": auth}})
+    add("googlecalendar", "conn_2", {"calendar_id": "primary", "event_id": "e1", "summary": "1:1", "start_time": soon})
+    add("googlecalendar", "conn_2", {"calendar_id": "primary", "event_id": "e2", "change_type": "updated",
+                                     "updated_at": "2026-12-07T10:05:00.000Z", "updated_fields": {"summary": {}}})
+    add("googlecalendar", "conn_2", {"event_id": "e3", "cancelled_at": "2026-12-07T10:09:00.000Z"})
+    add("googlecalendar", "conn_2", {"event_id": "e4", "start_time": far})  # outside the window
+    add("googlecalendar", "conn_2", {"event_id": "gone"})  # the read fails: left to the pull
+    add("slack", "conn_3", {"channel": "D1", "channel_type": "im", "ts": "1765101600.000100", "user": "U1",
+                            "text": "can you look?", "team_id": "T1", "bot_id": ""})
+    running = frozenset({"gmail@conn_1", "googlecalendar@conn_2", "slack@conn_3"})
+    assert push._commit([dict(e) for e in portal.fake.events], running) == 5
+    rows = {(c.account, c.item_id): c for c in list_changes(None, limit=100)}
+    assert sorted(rows) == [("gmail@conn_1", "m1"), ("googlecalendar@conn_2", "e1:2026-12-07T10:00:01.000Z"),
+                            ("googlecalendar@conn_2", "e2:2026-12-07T10:05:00.000Z"),
+                            ("googlecalendar@conn_2", "e3:2026-12-07T10:09:00.000Z"),
+                            ("slack@conn_3", "D1:1765101600.000100")]
+    assert rows[("googlecalendar@conn_2", "e3:2026-12-07T10:09:00.000Z")].kind == "event_cancelled"
+    assert rows[("gmail@conn_1", "m1")].summary["thread"] == "t1"
+    assert read_events[0] == {"calendar_id": "primary", "event_id": "e1"}
+    # The pull reading the same revisions (and a second push) adds nothing.
+    pulled = [pull.Change(app="googlecalendar", item_id=pull.item_key(DEFINITIONS["googlecalendar"], e), kind="event",
+                          summary={}) for e in events.values()]
+    assert commit_tick("googlecalendar@conn_2", pulled[:3], None) == 0
+    assert push._commit([dict(e) for e in portal.fake.events[:1]], running) == 0
+
+
+def test_an_unwatch_the_portal_did_not_confirm_is_retried_until_it_is(portal):
+    """Stopping a watch while the Portal fails keeps the request: the Awareness tick (kept alive for
+    it) retries until the Portal confirms, then removes itself. A 404 (no event push) counts as done."""
+    from awareness.pipeline import TICK_RUNNER, _job, run_tick_job
+
+    _watch()
+    portal.fake.enabled = None  # every call answers 503
+
+    real = portal.fake.request
+
+    def flaky(method, url, **kw):
+        return _Response(503, {"error": "busy"}) if portal.fake.enabled is None else real(method, url, **kw)
+
+    portal.fake.request = flaky
+    stop_watching(WatchAccount.parse("gmail/work"))
+    assert push.pending_withdrawals() == ["conn_1"] and portal.fake.watched == {"conn_1"}
+    tick = _job(TICK_RUNNER)
+    assert tick is not None
+    assert run_tick_job(tick, "") == (True, "") and push.pending_withdrawals() == ["conn_1"]
+    portal.fake.enabled = True
+    assert run_tick_job(tick, "") == (True, "")
+    assert push.pending_withdrawals() == [] and portal.fake.watched == set() and _job(TICK_RUNNER) is None
+
+
+def test_a_watch_saved_before_event_push_existed_is_offered_once_it_does(portal, monkeypatch):
+    """The user watched while the Portal had no event push (404): once it has, the next watcher tick
+    offers the same account's id (at most once per retry period), and pulling went on meanwhile."""
+    portal.fake.enabled = False
+    account = WatchAccount.parse("gmail/work@conn_1")
+    job, mode = start_watching(account)
+    commit_tick(account.key, [], "10")
+    assert mode is None
+    portal.fake.enabled = True
+    assert run_watch_job(job, account.key) == (True, "") and portal.fake.watched == set()  # tried within the hour
+    monkeypatch.setattr(push, "_RETRY_MIRROR", push.timedelta(0))
+    assert run_watch_job(job, account.key) == (True, "") and portal.fake.watched == {"conn_1"}
+    puts = [c for c in portal.fake.calls if c[0] == "PUT"]
+    assert run_watch_job(job, account.key) == (True, "") and [c for c in portal.fake.calls if c[0] == "PUT"] == puts

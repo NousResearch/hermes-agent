@@ -471,6 +471,15 @@ def _within(seconds: float, work: Callable[[threading.Event], str]) -> Optional[
 
 
 def run_tick_job(job: dict, _argument: str) -> tuple[bool, str]:
+    from awareness.consent import watched_accounts
+    from awareness.push import pending_withdrawals, retry_withdrawals
+
+    if pending_withdrawals():
+        left = retry_withdrawals()
+        if not watched_accounts():
+            if not left:  # kept only to retry an unwatch the Portal had not confirmed: done now
+                remove_pipeline_jobs()
+            return True, ""
     sync_digest_schedule()
     return True, run_awareness_tick(job=job)
 

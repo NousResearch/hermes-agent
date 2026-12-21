@@ -101,6 +101,19 @@ In the desktop app and dashboard chat, the backend keeps firing an active loop a
 
 A loop set from the classic CLI is fired by that CLI while it stays open. If the CLI goes away without ending the session (a reboot, a killed terminal) and the conversation stays open elsewhere, such as in the desktop app, the gateway picks the loop up and keeps firing it there. Quitting the CLI normally ends the session, and its loop stays stopped.
 
+## One-shot reminders beside a loop
+
+A session has one `/loop`. For separate deadlines, add reminders: each fires once and leaves the loop running.
+
+```text
+/loop remind 20m check the canary      # ⏰ Reminder r1 set: fires in 20m (the loop is unchanged)
+/loop remind 1h page the on-call       # r2
+/loop reminders                        # countdown, plus fired / cancelled history
+/loop remind cancel r1
+```
+
+Due reminders enter the session one at a time when it is idle, after any due loop wakeup, as a plain message (`[Reminder r2 - set 1h ago] page the on-call`). A typed message always goes first. Reminders survive `/compress`. Up to 20 can be pending per session; delays use the `/loop` interval spellings and the `loops.min_interval_seconds` floor. They are available in the classic CLI; other surfaces reply with a notice instead of setting one. For reminders that must outlive the session, use `hermes cron`.
+
 ## Mixing with `/goal`
 
 Both features inject synthetic turns at idle boundaries, so they follow one rule: **an active goal owns the session.** While a `/goal` is actively driving (judge saying "continue"), loop wakeups defer. The loop resumes using idle time as soon as the goal finishes, pauses, or parks itself on a wait barrier (`/goal wait`, or the judge's automatic WAIT verdict). A parked goal plus a `/loop` is a natural combo: the goal waits on the big async thing while the loop keeps a heartbeat on something else.

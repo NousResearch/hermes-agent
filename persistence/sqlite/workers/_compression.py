@@ -315,6 +315,12 @@ def _migrate_worker_automation(holder, conn, parent, child):
         holder.set_meta(new_key, state.to_json(), cursor=conn)
         state.status = 'cleared'
         holder.set_meta(old_key, state.to_json(), cursor=conn)
+    # The session's wake row (one-shot wake + /loop reminders) moves whole; an empty value is "no row".
+    row = conn.execute('SELECT value FROM state_meta WHERE key=?', (f'wake:{parent}',)).fetchone()
+    prior = conn.execute('SELECT value FROM state_meta WHERE key=?', (f'wake:{child}',)).fetchone()
+    if row is not None and row[0] and not (prior is not None and prior[0]):
+        holder.set_meta(f'wake:{child}', row[0], cursor=conn)
+        holder.set_meta(f'wake:{parent}', '', cursor=conn)
 
 
 def worker_publish(holder, conn, sid, payload):

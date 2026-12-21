@@ -656,6 +656,7 @@ LOOP_HELP = (
     "  /loop 5m watch the queue --until queue is empty\n"
     "  /loop every 1.5h summarize the inbox  — 1.5h / 90min / 1d spellings work too\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
+    "Reminders (one-shot, beside the loop): /loop remind 20m <text> · /loop reminders · /loop remind cancel r1\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
 )
@@ -730,6 +731,7 @@ def dispatch_loop_command(
     *,
     route: Optional[dict[str, str]] = None,
     heartbeat: Any = None,
+    reminders: bool = False,
 ) -> dict[str, Any]:
     """Surface-agnostic handler for ``/loop <args>`` → ``{"output": str, "created": bool}``.
 
@@ -739,6 +741,13 @@ def dispatch_loop_command(
     surface can (re)start or drop its heartbeat driver.
     """
     arg = (args or "").strip()
+    head, _, rest = arg.partition(" ")
+    if head.lower() in {"remind", "reminders"}:
+        # Independent one-shot reminders beside this loop; only a surface whose idle driver fires them opts in.
+        if not reminders:
+            return {"output": "/loop remind is available in the classic CLI session for now.", "created": False}
+        from hermes_cli.wake import reminder_command
+        return {"output": reminder_command(mgr.session_id, rest, min_delay=min_interval_seconds()), "created": False}
     control = _CONTROL_COMMANDS.get(arg.lower())
     if control is not None:
         return _heartbeat_control(mgr, heartbeat, arg.lower()) or {"output": control(mgr), "created": False}

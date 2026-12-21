@@ -140,5 +140,16 @@ describe('provider-auth-health reducer', () => {
     expect(hydrateCount).toBeGreaterThan(0)
     expect(namedProfileCount).toBeGreaterThan(0)
     expect(resetCount).toBeGreaterThan(0)
+
+    // Snapshot omission race: an empty snapshot started BEFORE a live 401 must not wipe the 401,
+    // while a snapshot started AFTER the entry reconciles a genuine omission.
+    const baselineBefore401 = { ...EMPTY_PROVIDER_AUTH_HEALTH_STATE.lastCheckedAt }
+    const afterLive401 = applyProviderAuthEvent(EMPTY_PROVIDER_AUTH_HEALTH_STATE, { ...STALE_CODEX, checked_at: 200 }).state
+    const afterInFlightEmpty = hydrateProviderAuthState(afterLive401, [], null, null, baselineBefore401)
+    expect(visibleStaleProviders(afterInFlightEmpty)).toHaveLength(1)
+    const afterSubsequentEmpty = hydrateProviderAuthState(afterInFlightEmpty, [], null, null, {
+      ...afterInFlightEmpty.lastCheckedAt
+    })
+    expect(visibleStaleProviders(afterSubsequentEmpty)).toHaveLength(0)
   })
 })

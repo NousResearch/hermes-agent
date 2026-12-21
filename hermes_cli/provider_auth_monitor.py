@@ -39,6 +39,7 @@ class _KeySlot:
     health: Optional[ProviderAuthHealth] = None
     rejected_fp: Optional[str] = None
     rev: int = 0
+    verified_rev: int = 0
 
 
 _state_lock = threading.Lock()
@@ -146,9 +147,18 @@ def _publish_if_changed(
     with _state_lock:
         slot = _slots.setdefault(key, _KeySlot())
         prev = slot.health
+        # A completed manual verification supersedes pending checks, not fresh live turn failures.
+        if expected_rev is not None and expected_rev < slot.verified_rev:
+            return False
         if expected_rev is not None and slot.rev != expected_rev and _is_live_401(prev) and not is_401:
             return False
-        if preserve_stale and _is_live_401(prev) and health.status in (AuthHealthStatus.HEALTHY, AuthHealthStatus.ABSENT):
+        has_active_rejection = _is_live_401(prev) or (
+            prev is not None
+            and prev.status == AuthHealthStatus.STALE
+            and prev.reason == StaleReason.PROBE_UNREACHABLE
+            and slot.rejected_fp is not None
+        )
+        if preserve_stale and has_active_rejection and health.status in (AuthHealthStatus.HEALTHY, AuthHealthStatus.ABSENT):
             return False
         same = prev is not None and prev.status == health.status and prev.reason == health.reason and prev.detail == health.detail
         if is_401:
@@ -162,6 +172,8 @@ def _publish_if_changed(
             slot.rev += 1
             if health.status == AuthHealthStatus.HEALTHY:
                 slot.rejected_fp = None
+                if force:
+                    slot.verified_rev = slot.rev
         listeners = list(_listeners)
         if listeners:
             _notify_queue.append((resolved_home, health, listeners))

@@ -156,12 +156,16 @@ export function applyProviderAuthEvent(
   }
 }
 
-/** Merge a full `provider.auth.status` snapshot for *(connectionId, profile)*, removing omitted entries. */
+/**
+ * Merge a full `provider.auth.status` snapshot for *(connectionId, profile)*, removing omitted entries
+ * that have NOT received a newer live event since *baselineCheckedAt* (captured when the RPC began).
+ */
 export function hydrateProviderAuthState(
   state: ProviderAuthHealthState,
   providers: readonly unknown[],
   profile?: null | string,
-  connectionId?: null | string
+  connectionId?: null | string,
+  baselineCheckedAt?: Readonly<Record<string, number>>
 ): ProviderAuthHealthState {
   const scope = profile?.trim() ?? ''
   const conn = connectionId?.trim() ?? ''
@@ -179,7 +183,14 @@ export function hydrateProviderAuthState(
   let dismissedKeys = next.dismissedKeys
 
   for (const [key, entry] of Object.entries(entries)) {
-    if ((entry.connectionId?.trim() ?? '') === conn && (entry.profile?.trim() ?? '') === scope && !seenKeys.has(key)) {
+    const advancedSinceRequest =
+      baselineCheckedAt !== undefined && (next.lastCheckedAt[key] ?? 0) > (baselineCheckedAt[key] ?? 0)
+    if (
+      (entry.connectionId?.trim() ?? '') === conn &&
+      (entry.profile?.trim() ?? '') === scope &&
+      !seenKeys.has(key) &&
+      !advancedSinceRequest
+    ) {
       delete entries[key]
       const entryPrefix = `${conn}\u0000${entry.profile?.trim() ?? ''}\u0000${entry.provider}\u0000`
       dismissedKeys = filterDismissals(dismissedKeys, entryPrefix)

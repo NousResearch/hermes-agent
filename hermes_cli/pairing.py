@@ -67,7 +67,7 @@ def _cmd_approve(store, platform: str, code: str):
             result = store.approve_code(platform, code.upper())
     except PairingStoreUnreadableError as exc:
         print(f"\n  {exc}\n")
-        return
+        raise SystemExit(1) from exc
     if result:
         uid, name = result["user_id"], result.get("user_name") or ""
         display = f"{name} ({uid})" if name else uid

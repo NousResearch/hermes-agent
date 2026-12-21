@@ -1,11 +1,11 @@
 # Hermes upstream parity matrix
 
-**Baseline:** `NousResearch/hermes-agent@c3af30393f99` (`c3af30393f9998ebff6868e57143c0f6b5d9d4c0`); the `d1cde52d3c10..c3af30393f99` Electron desktop (`apps/desktop/`) and upstream Python-repo `AGENTS.md` documentation edits are outside the pure-Rust scope.
+**Baseline:** `NousResearch/hermes-agent@7911d1967194` (`7911d1967194b2fa9bfb659c8576000d875231b2`); the `d1cde52d3c10..7911d1967194` Electron desktop (`apps/desktop/`), upstream Python-repo `AGENTS.md`, and Python test-harness edits are outside the pure-Rust scope.
 
 The table below tracks subsystems, not upstream items; item-level coverage is in the inventory section at the end of this file. It is a bootstrap inventory, not a claim of complete behavioral equivalence. `verified` means the implementation and in-tree regression coverage are backed by the recorded gate run described under **Recorded Rust evidence**; `ported` means the implementation or shared assets exist without a specific passing record cited for that row; `diverged` marks an intentional contract difference; `todo` marks remaining work.
 
 - **Status counts (58 rows):** 50 `verified`, 2 `ported`, 3 `diverged`, 3 `todo`.
-- **Recorded Rust evidence:** the full workspace gate run at commit `c0cfb9510a1` under Rust `1.100.1` covered `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` (0 warnings across 17 crates), `cargo test --workspace --locked` (`3102` passed, `0` failed, `1` ignored across `76` suites), `parity_provenance` (`14/14`, including `parity_counts_match_tree`), `cargo audit` (0 vulnerabilities, 1 allowed unmaintained warning: `unsafe-libyaml 0.2.11`), `cargo deny check`, and secret/public-content scans (`gitleaks` clean). "PR Rust tests" below refers to that baseline plus recorded row-level suites.
+- **Recorded Rust evidence:** the full workspace gate run at commit `f0e0030441e` under Rust `1.100.1` covered `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` (0 warnings across 17 crates), `cargo test --workspace --locked` (`3110` passed, `0` failed, `1` ignored across `76` suites), and `parity_provenance` (`14/14`, including `parity_counts_match_tree`), with the `34` golden fixture families / `1245` cases kept intact. "PR Rust tests" below refers to that baseline plus recorded row-level suites.
 
 | Upstream feature | Rust location | Status | Test / evidence |
 |---|---|---|---|

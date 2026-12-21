@@ -17,7 +17,7 @@ Want the full side-by-side? Read [Hermes Agent vs Codex](https://hermesagent.com
 | | |
 |---|---|
 | Source | Bundled (installed by default) |
-| Path | `skills/autonomous-ai-agents\codex` |
+| Path | `skills/autonomous-ai-agents/codex` |
 | Version | `1.0.1` |
 | Author | Hermes Agent |
 | License | MIT |

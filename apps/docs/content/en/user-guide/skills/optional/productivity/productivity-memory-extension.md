@@ -15,7 +15,7 @@ Extend Hermes memory: index + on-demand detail files.
 | | |
 |---|---|
 | Source | Optional — install with `hermes skills install official/productivity/memory-extension` |
-| Path | `optional-skills/productivity\memory-extension` |
+| Path | `optional-skills/productivity/memory-extension` |
 | Version | `1.3.3` |
 | Author | Franck Iribaren (misstyka), Hermes Agent |
 | License | MIT |

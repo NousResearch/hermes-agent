@@ -15,7 +15,7 @@ Create, read, and edit Word, PowerPoint, and Excel files.
 | | |
 |---|---|
 | Source | Bundled (installed by default) |
-| Path | `skills/productivity\microsoft-office` |
+| Path | `skills/productivity/microsoft-office` |
 | Version | `2.1.0` |
 | Author | Nous Research |
 | License | MIT |

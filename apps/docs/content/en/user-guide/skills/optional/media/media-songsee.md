@@ -15,7 +15,7 @@ Audio spectrograms/features (mel, chroma, MFCC) via CLI.
 | | |
 |---|---|
 | Source | Optional — install with `hermes skills install official/media/songsee` |
-| Path | `optional-skills/media\songsee` |
+| Path | `optional-skills/media/songsee` |
 | Version | `1.0.0` |
 | Author | community |
 | License | MIT |

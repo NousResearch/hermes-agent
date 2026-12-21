@@ -15,7 +15,7 @@ Read the live Hermes desktop DOM/CSS over CDP.
 | | |
 |---|---|
 | Source | Optional — install with `hermes skills install official/software-development/inspecting-hermes-desktop-dom` |
-| Path | `optional-skills/software-development\inspecting-hermes-desktop-dom` |
+| Path | `optional-skills/software-development/inspecting-hermes-desktop-dom` |
 | Version | `1.0.0` |
 | Author | Hermes Agent |
 | License | MIT |

@@ -15,7 +15,7 @@ Drive desktop apps using screenshots and UI controls.
 | | |
 |---|---|
 | Source | Bundled (installed by default) |
-| Path | `skills/autonomous-ai-agents\computer-use` |
+| Path | `skills/autonomous-ai-agents/computer-use` |
 | Version | `2.2.0` |
 | Author | Francesco Bonacci (f-trycua), Hermes Agent |
 | License | MIT |

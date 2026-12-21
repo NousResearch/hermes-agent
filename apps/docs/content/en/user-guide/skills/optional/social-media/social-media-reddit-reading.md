@@ -15,7 +15,7 @@ Read Reddit: subreddits, search, threads, users. No browser.
 | | |
 |---|---|
 | Source | Optional — install with `hermes skills install official/social-media/reddit-reading` |
-| Path | `optional-skills/social-media\reddit-reading` |
+| Path | `optional-skills/social-media/reddit-reading` |
 | Version | `1.0.0` |
 | Author | Teknium (teknium1), Hermes Agent |
 | License | MIT |

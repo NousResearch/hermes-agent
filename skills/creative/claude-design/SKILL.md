@@ -1,7 +1,7 @@
 ---
 name: claude-design
 description: Design one-off HTML artifacts (landing, deck, prototype).
-version: 1.1.0
+version: 1.1.1
 author: BadTechBandit
 license: MIT
 platforms: [linux, macos, windows]
@@ -606,6 +606,7 @@ Better:
 - test key interactions
 - test light/dark or variants if present
 - test responsive breakpoints if relevant
+- for a required gap or flush fit, [measure the rendered edges](references/spacing.md) before and after the change
 
 If verification is limited by environment, say exactly what was and was not verified.
 

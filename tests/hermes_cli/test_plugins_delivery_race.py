@@ -23,7 +23,7 @@ def held_sweep(monkeypatch):
 
     def _inner(self):
         started.set()
-        assert release.wait(timeout=20)
+        assert release.wait(timeout=300)  # far past every join below: only teardown ends the sweep
         self._hooks.setdefault("llm_http_response", []).append(lambda **kw: None)
 
     monkeypatch.setattr(plugins_mod, "get_plugin_manager", lambda: manager)
@@ -77,6 +77,7 @@ def test_a_sweep_that_never_ends_costs_that_manager_one_bounded_wait_off_the_eve
     monkeypatch.setattr(plugins_mod, "_DELIVERY_SWEEP_WAIT_SECONDS", 600.0)
     later = threading.Thread(target=lambda: results.__setitem__("later", plugins_mod.has_hook("llm_http_response")), daemon=True)
     later.start()
-    later.join(timeout=30)
-    assert not later.is_alive() and results == {"later": False}
+    later.join(timeout=10)
+    assert not later.is_alive(), "a later delivery waited on the sweep again"
+    assert results == {"later": False}
     assert PluginManager()._sweep_wait_abandoned is False  # another profile's manager still waits

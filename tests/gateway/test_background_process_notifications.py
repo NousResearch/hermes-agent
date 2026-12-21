@@ -17,7 +17,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gateway.config import GatewayConfig, Platform
-from gateway.run import GatewayRunner, _parse_session_key
+from gateway.run import GatewayRunner
+from gateway.session import parse_session_key as _parse_session_key
 from gateway.run_notifications import INTERNAL_NOTIFICATION_FOOTER
 
 
@@ -111,7 +112,7 @@ async def test_task_contract_reaches_gateway_admission(monkeypatch, tmp_path, ev
     """Real formatters and injection retain payload, provenance and the authorized scope."""
     from gateway.run import _format_gateway_process_notification
     from gateway.run_notifications import _mark_internal_notification
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
 
     runner = _build_runner(monkeypatch, tmp_path, "all")
     entries = []
@@ -125,9 +126,11 @@ async def test_task_contract_reaches_gateway_admission(monkeypatch, tmp_path, ev
         text = _format_gateway_process_notification(entries[0][1])
     else:
         text = entries[0][0]
-    assert text.startswith("[IMPORTANT:")
+    assert text and text.startswith("[IMPORTANT:")
     await runner._inject_watch_notification(text, entries[0][1])
-    injected = runner.adapters[Platform.TELEGRAM].handle_message.await_args.args[0]
+    handler = runner.adapters[Platform.TELEGRAM].handle_message
+    assert isinstance(handler, AsyncMock)
+    injected = handler.await_args.args[0]
     _assert_authorized_task_contract(injected.text)
     assert injected.text.startswith(text)
     for index in range(count):
@@ -183,7 +186,7 @@ async def test_consumed_completion_skips_raw_notification(monkeypatch, tmp_path)
     skip fell through to the text-notification branch, double-delivering the
     same output to the chat (observed on Slack with
     background_process_notifications: all)."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     sessions = [SimpleNamespace(
         output_buffer="done\n", exited=True, exit_code=0, command="sleep 1; echo done",
@@ -217,7 +220,7 @@ async def test_agent_notify_receipt_only_while_launching_turn_is_busy(
     """#112033: with notify_on_complete the agent reports the result itself, so the chat gets no
     separate receipt — except while the launching turn is still running, when the injection only
     queues a follow-up and the concise receipt is the only thing the user would see."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     sessions = [SimpleNamespace(
         output_buffer="done\n", exited=True, exit_code=0, command="echo done", started_at=None,
@@ -272,7 +275,7 @@ async def test_consumed_completion_skips_raw_notification_without_agent_notify(
     """#65379 variant: same double-delivery guard for plain watchers
     (notify_on_complete=False) — wait/log consumption suppresses the raw
     completion message in every mode."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     sessions = [SimpleNamespace(
         output_buffer="done\n", exited=True, exit_code=0, command="echo done",
@@ -554,7 +557,7 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
     """A refused completion injection must not poll an exited process forever, and must not be
     dropped either: bounded backoff, then the plain completion notice (#138940). A last refusal
     whose admission actually committed (lost ACK) must not add a second notice."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
     from gateway import session_automation
     from gateway import run_notifications as rn
 
@@ -604,7 +607,7 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
 @pytest.mark.asyncio
 async def test_concise_mode_no_interim_output_updates(monkeypatch, tmp_path):
     """concise never pushes 'is still running~ New output' interim updates."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     running = SimpleNamespace(
         output_buffer="chunk one\n", exited=False, exit_code=None,
@@ -870,13 +873,14 @@ def test_gateway_drain_retains_and_formats_overflow_events():
     """watch_overflow_* events must survive the gateway drain and render
     their summary — previously they were discarded at the drain (only
     watch_match/watch_disabled were retained) and had no formatter branch."""
-    import asyncio
+    from queue import Queue
+
     from gateway.run import (
         _drain_gateway_watch_events,
         _format_gateway_process_notification,
     )
 
-    queue = asyncio.Queue()
+    queue = Queue()  # the registry's completion_queue type
     tripped = {
         "type": "watch_overflow_tripped",
         "message": "watch flood detected: 47 notifications suppressed for pattern 'ERROR'",
@@ -906,7 +910,7 @@ async def test_raw_output_modes_are_human_facing(monkeypatch, tmp_path):
     """#54266: the chat-facing watcher messages (final in all/result/error, interim in all) carry a
     status header and the (ANSI-stripped) output, never the internal ``proc_*`` id or the bracketed
     ``[Background process …~ …]`` debug wrapper. Full output stays available via the process tool."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     running = SimpleNamespace(output_buffer="\x1b[32mstep 1 ok\x1b[0m\n", exited=False, exit_code=None,
                               command="make -j8 all", started_at=None)

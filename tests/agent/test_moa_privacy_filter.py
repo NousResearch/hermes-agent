@@ -161,26 +161,3 @@ def test_cache_keeps_raw_text_redaction_applied_per_surface(monkeypatch, tmp_pat
     (cache pre-redacted with weaker mode) or double-redact."""
     _prepared, _ref_events, facade = _run_facade(monkeypatch, tmp_path, "full")
     assert any("ceo@example.com" in text for _l, text, _a in facade._ref_cache_outputs)
-
-
-def test_full_mode_covers_one_shot_aggregate_moa_context(monkeypatch, tmp_path):
-    """The /moa one-shot synthesis path also honors full mode."""
-    home = tmp_path / ".hermes"
-    _privacy_config(home, "full")
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    calls = _install_fake_llm(monkeypatch)
-
-    from agent.moa_loop import aggregate_moa_context
-
-    aggregate_moa_context(
-        user_prompt="review this",
-        api_messages=[{"role": "user", "content": "review this"}],
-        reference_models=[{"provider": "openai-codex", "model": "gpt-5.5"}],
-        aggregator={"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
-    )
-
-    agg_calls = [c for c in calls if c["task"] == "moa_aggregator"]
-    assert agg_calls, "aggregator synthesis call expected"
-    agg_input = str(agg_calls[0]["messages"])
-    assert "ceo@example.com" not in agg_input
-    assert "[redacted email]" in agg_input

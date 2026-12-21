@@ -1,25 +1,81 @@
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
+import { esApproval } from './es_approval'
 import { esBoot } from './es_boot'
 import { esClarify } from './es_clarify'
+import { esCloudSignIn } from './es_cloud_sign_in'
 import { esConnectorAccounts } from './es_connector_accounts'
 import { esConnectorCard } from './es_connector_card'
+import { esCronControl } from './es_cron_control'
+import { esDesktopHalf } from './es_desktop_half'
+import { esErrorCard } from './es_error_card'
+import { esErrorCodes } from './es_error_codes'
 import { esFirstRun } from './es_first_run'
+import { esGatewayHost } from './es_gateway_host'
+import { esInbox } from './es_inbox'
 import { esLocalModels } from './es_local_models'
+import { esMemoryLayers } from './es_memory_layers'
 import { esModelMenu } from './es_model_menu'
 import { esModelSettings } from './es_model_settings'
 import { esNotices } from './es_notices'
+import { esNotifications } from './es_notifications'
 import { esOnboarding } from './es_onboarding'
+import { esPersonalities } from './es_personalities'
+import { esPluginPreviewAccess } from './es_plugin_preview_access'
 import { esPluginUpdate } from './es_plugin_update'
+import { esPluginUpdateAll } from './es_plugin_update_all'
+import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
+import { esReportExport } from './es_report_export'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
+import { esUpdateWait } from './es_update_wait'
 import { introEs } from './intro-es'
+import { portalComposerCopy } from './portal-composer-copy'
+import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
+  catalog: {
+    searchCategories: 'Buscar categorías',
+    noCategoryMatches: (query: string) => `Ninguna categoría coincide con «${query}».`,
+    clearSearch: 'Borrar búsqueda',
+    showAllCategories: (count: number) => `Mostrar las ${count}`,
+    relevance: 'Relevancia'
+  },
+  githubPrLink: {
+    stateMerged: 'Fusionado',
+    stateOpen: 'Abierto',
+    stateDraft: 'Borrador',
+    stateClosed: 'Cerrado',
+    branch: 'Rama',
+    privateRepo: 'Repositorio privado'
+  },
+  linearIssueLink: {
+    stateTriage: 'Triaje',
+    stateBacklog: 'Backlog',
+    stateUnstarted: 'Por hacer',
+    stateStarted: 'En curso',
+    stateCompleted: 'Hecho',
+    stateCanceled: 'Cancelado',
+    priorityUrgent: 'Urgente',
+    priorityHigh: 'Alta',
+    priorityMedium: 'Media',
+    priorityLow: 'Baja',
+    priority: 'Prioridad',
+    assignee: 'Responsable',
+    labels: 'Etiquetas'
+  },
+  simplifiedAgents: simplifiedAgentsCopy['es'],
+  gatewayGroupOpen: {
+    opening: 'Abriendo el chat de grupo…',
+    lookupFailed: "No se pudo encontrar este grupo en la pasarela. Inténtalo de nuevo.",
+    missing: 'Este chat de grupo ya no existe.'
+  },
   sharedMetrics: esSharedMetrics,
+  inbox: esInbox,
   firstRun: esFirstRun,
   intro: introEs,
   connectors: esConnectorCard,
@@ -45,12 +101,9 @@ export const esOverrides = {
     },
     card: {
       kindManaged: 'Administrado',
-      kindCatalog: 'MCP · Catálogo',
       kindCustom: 'MCP · Personalizado',
       kindPlugin: (plugin: string) => `MCP · Plugin ${plugin}`,
       inCatalog: 'En el catálogo de Hermes',
-      hostedTwin: 'Versión administrada disponible',
-      alsoLocal: 'También se ejecuta en este dispositivo',
       open: (name: string) => `Abrir ${name}`,
       turnServerOn: (name: string) => `Activar ${name}`,
       turnServerOff: (name: string) => `Desactivar ${name}`,
@@ -80,7 +133,6 @@ export const esOverrides = {
       verb: {
         authenticate: 'Autenticar',
         connect: 'Conectar',
-        install: 'Instalar',
         openLogs: 'Abrir registros',
         reconnect: 'Volver a conectar',
         stopWaiting: 'Dejar de esperar',
@@ -159,11 +211,6 @@ export const esOverrides = {
       removeServerTitle: (name: string) => `¿Quitar ${name}?`,
       removeServerBody: 'La entrada se quita de mcp.json en este equipo. No se elimina nada más.',
       appSwitch: (name: string) => `Hermes puede usar ${name}`,
-      waysTitle: (name: string) => `Dónde se ejecuta ${name}`,
-      wayNotConnected: (name: string) => `Aún no está conectado. Inicia sesión en ${name} desde tu navegador.`,
-      wayHosted: 'Administrado',
-      bothOn: (name: string) => `Ambos están activados, así que Hermes ve cada herramienta de ${name} dos veces.`,
-      turnOffLocal: 'Desactivar el servidor local',
       providedByPlugin: (plugin: string) => `Proporcionado por el plugin ${plugin}`,
       openPlugins: 'Abrir la pestaña Plugins',
       nousLine: 'Las apps de Nous siguen a tu cuenta, no al perfil.',
@@ -184,7 +231,6 @@ export const esOverrides = {
 
     tools: {
       title: 'Herramientas',
-      notInstalledBody: 'Instálalo en este dispositivo para ver las herramientas que incluye.',
       summaryTitle: (name: string) => `Lo que Hermes puede hacer con ${name}`,
       summaryPreviewTitle: (name: string) => `Lo que Hermes podría hacer con ${name} cuando lo conectes`,
       summaryCount: (count: number) => `${count} herramienta${count === 1 ? '' : 's'}`,
@@ -372,6 +418,11 @@ export const esOverrides = {
     on: 'Activado',
     off: 'Desactivado'
   },
+  chatAgentChip: {
+    hideAgentName: 'Ocultar nombre del agente',
+    showAgentName: 'Mostrar nombre del agente'
+  },
+
   fileMenu: {
     revealFinder: 'Mostrar en Finder',
     revealExplorer: 'Mostrar en el Explorador de archivos',
@@ -428,8 +479,13 @@ export const esOverrides = {
       disabledMessage: name => `MCP ${name} desactivado. Vuelve a activarlo cuando quieras desde Capacidades → MCP.`,
       disableFailed: name => `No se pudo desactivar el MCP ${name}.`
     },
+    configIssues: {
+      title: 'Problemas en config.yaml',
+      message: (count: number) => `Hermes encontró ${count} ${count === 1 ? 'problema' : 'problemas'} en config.yaml. Esos ajustes pueden ignorarse hasta que se corrijan.`
+    },
     errors: {
       elevenLabsNeedsKey: 'La entrada de voz necesita una clave de ElevenLabs. Añade una en Configuración → Claves.',
+      noSttProvider: 'Ningún proveedor de voz a texto está listo para este agente. Elige uno en Ajustes → Voz.',
       elevenLabsRejectedKey:
         'ElevenLabs no aceptó tu clave API. Actualízala en Configuración → Claves e inténtalo de nuevo.',
       diskFull: 'Disco lleno — libera espacio y vuelve a intentarlo.',
@@ -439,33 +495,71 @@ export const esOverrides = {
       methodNotAllowed:
         'El servicio en segundo plano de Hermes no está sincronizado con la app, probablemente tras una actualización. Reinícialo para solucionarlo.',
       microphonePermission: 'Se denegó el permiso del micrófono.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'El servidor devolvió un error. Inténtalo de nuevo.'
+          : `El servidor devolvió un error (${status}). Inténtalo de nuevo.`,
       openaiRejectedApiKey:
         'OpenAI no aceptó tu clave API. Actualízala en Configuración → Claves e inténtalo de nuevo.',
       openaiTtsNeedsKey: 'La voz necesita una clave de OpenAI. Añade una en Configuración → Claves.',
       codeSkewRestartRequired:
         'Hermes se actualizó, pero sigue ejecutando la versión anterior. Reinícialo para terminar la actualización.',
       rpcOutOfSync: 'La app y el backend están en versiones distintas. Actualiza ambos.',
-      restartHermesFailed: 'No se pudo reiniciar Hermes'
+      restartHermesFailed: 'No se pudo reiniciar Hermes',
+      gatewayNoReply: 'Hermes está tardando demasiado en responder. Puede que esté ocupado; inténtalo de nuevo en un momento.',
+      gatewayDisconnected: 'Se perdió la conexión con Hermes. Se reconecta sola; inténtalo de nuevo en un momento.',
+      gatewayConnectionChanged: 'Hermes se reconectó mientras esto estaba en curso. Inténtalo de nuevo.',
+      gatewayNotConnected: 'Hermes aún no está conectado. Inténtalo de nuevo en un momento.',
+      gatewayUnreachable: 'No se puede contactar con Hermes. Comprueba que está en ejecución e inténtalo de nuevo.',
+      gatewayRestarting: 'Hermes se está reiniciando. Inténtalo de nuevo en un momento.'
     },
     actions: {
       restartHermes: 'Reiniciar Hermes',
       openKeys: 'Abrir Claves',
       openGateways: 'Abrir Gateways',
-      openMaintenance: 'Abrir Mantenimiento'
+      openMaintenance: 'Abrir Mantenimiento',
+      undoArchive: 'Deshacer'
     },
     voice: {
       configureSpeechToText: 'Configura voz a texto para usar el modo de voz.',
       couldNotStartSession: 'No se pudo iniciar la sesión de voz',
+      autoFallback: (engine, vendor, next) => `${engine} no se inició con tu cuenta de ${vendor}, así que Auto usa ${next} en esta llamada.`,
+      authFallbackQuota: (engine, account, vendor) => `Se agotó tu cupo de voz de ${account}, así que esta llamada de ${engine} usa tu clave API de ${vendor} (se cobra por minuto).`,
+      authFallbackRefused: (engine, account, vendor) => `Tu plan de ${account} rechazó ${engine}, así que esta llamada usa tu clave API de ${vendor} (se cobra por minuto).`,
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `Tu clave API de ${vendor} no pudo atender esta llamada de ${engine}, así que usa tus créditos de Nous (se cobra por segundo).` : `Tu plan de ${account} no pudo atender esta llamada de ${engine}, así que usa tus créditos de Nous (se cobra por segundo).`),
+      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} no pudo iniciarse con tu plan de ${account}: se agotó el cupo de voz o el plan no incluye voz. Cambia ${engine} a tu clave API de ${vendor} para seguir hablando.` : `${engine} no pudo iniciarse con tu plan de ${account}: se agotó el cupo de voz o el plan no incluye voz. Añade una clave API de ${vendor} para seguir hablando.`,
+      useApiKey: vendor => `Usar clave API de ${vendor}`,
       microphoneAccessDenied: 'Acceso al micrófono denegado.',
       microphoneConstraintsUnsupported: 'Este dispositivo no admite las restricciones del micrófono.',
       microphoneFailed: 'Falló el micrófono',
       microphoneInUse: 'El micrófono ya está en uso por otra app.',
+      microphoneNeedsHttps:
+        'El micrófono necesita una conexión segura. Abre la Webapp por HTTPS, o mediante un túnel SSH a 127.0.0.1, para usarlo.',
       microphonePermissionDenied: 'Se denegó el permiso del micrófono.',
       microphoneStartFailed: 'No se pudo iniciar la grabación del micrófono.',
       microphoneUnsupported: 'Este runtime no admite grabación de micrófono.',
       noMicrophone: 'No se encontró ningún micrófono.',
       noSpeechDetected: 'No se detectó voz',
       playbackFailed: 'Falló la reproducción de voz',
+      ackCode: 'Estoy en ello.',
+      ackDefault: 'Un momento.',
+      ackSteer: 'Entendido, lo añado.',
+      ackWeb: 'Lo compruebo ahora.',
+      promptApproval: what => `Hermes quiere ${what}. ¿Sigue adelante? Di sí o no.`,
+      promptChoices: list => `Tus opciones: ${list}.`,
+      fullAnswerInChat: 'La respuesta completa está en el chat.',
+      progressCode: 'Sigo en ello, revisando los detalles.',
+      progressCodeLater: 'Sigo trabajando, juntándolo todo.',
+      progressDefault: 'Sigo trabajando en ello.',
+      progressDefaultLater: 'Sigo en ello, esto lleva un poco.',
+      progressRead: 'Sigo investigando, leyendo los detalles.',
+      progressReadLater: 'Sigo leyendo, sacando lo importante.',
+      progressSearch: 'Sigo investigando, revisando las fuentes.',
+      progressSearchLater: 'Sigo investigando, comparando lo que encontré.',
+      speechFailed: p => `No se pueden leer las respuestas: ${p} falló. Las respuestas siguen en el chat; revisa Ajustes > Voz.`,
+      speechKeyRejected: p => `No se pueden leer las respuestas: ${p} rechazó la clave. Corrígelo en Ajustes > Voz.`,
+      speechProviderUnknown: 'el proveedor de voz',
+      speechUnavailable: 'No se pueden leer las respuestas: este agente no tiene una voz configurada. Las respuestas siguen en el chat.',
       recordingFailed: 'Falló la grabación de voz',
       sayStopToEnd: phrase => `Di "${phrase}" para terminar el chat de voz.`,
       transcriptionFailed: 'Falló la transcripción de voz',
@@ -475,16 +569,26 @@ export const esOverrides = {
       liveEnded: 'Sesión de voz en vivo finalizada',
       liveEndedConnectionLost: 'La sesión de voz en vivo perdió la conexión.',
       liveEndedClosed: 'El servicio cerró la sesión de voz en vivo.',
+      liveEndedSessionLimit: 'La llamada de voz en vivo alcanzó el límite de 10 minutos del servicio.',
+      liveCallAgain: 'Llamar de nuevo',
       liveError: 'Voz en vivo',
       liveDelegationFailed: 'No se pudo pasar la solicitud a Hermes',
       liveUnavailable: reason =>
-        `El chat de voz GPT-Live no está disponible: ${reason}. Se usará voz a texto en su lugar.`
+        `El chat de voz en vivo no está disponible: ${reason}. Se usará voz a texto en su lugar.`
     },
     native: {
       approvalTitle: 'Se necesita aprobación',
       approvalTitleNamed: session => `Se necesita aprobación — ${session}`,
       approveAction: 'Aprobar',
       rejectAction: 'Rechazar',
+      accessTitle: 'Se necesita acceso a una carpeta',
+      accessTitleNamed: session => `Se necesita acceso a una carpeta — ${session}`,
+      accessReadBody: folder => `Solo lectura: ${folder}`,
+      accessReadWriteBody: folder => `Lectura y escritura: ${folder}`,
+      networkTitle: 'Se necesita acceso a un sitio web',
+      networkTitleNamed: session => `Se necesita acceso a un sitio web — ${session}`,
+      allowAction: 'Permitir',
+      denyAction: 'Denegar',
       inputTitle: 'Se necesita información',
       inputTitleNamed: session => `Se necesita una respuesta — ${session}`,
       inputBody: 'Hermes espera tu respuesta.',
@@ -567,6 +671,8 @@ export const esOverrides = {
       'nav.artifacts': 'Abrir artefactos',
       'nav.cron': 'Abrir tareas programadas',
       'nav.agents': 'Abrir agentes',
+      'nav.back': 'Atrás',
+      'nav.forward': 'Adelante',
       'session.new': 'Nueva sesión',
       'session.newTab': 'Nueva pestaña de sesión',
       'session.newWindow': 'Nueva ventana',
@@ -584,16 +690,18 @@ export const esOverrides = {
       'session.focusSearch': 'Buscar sesiones',
       'session.togglePin': 'Fijar / desfijar sesión actual',
       'session.archive': 'Archivar la sesión actual',
+      'session.undoArchive': 'Deshacer archivado',
       'workspace.newWorktree': 'Nuevo worktree',
       'workspace.openFolder': 'Abrir carpeta como proyecto',
       'composer.focus': 'Enfocar compositor',
       'composer.modelPicker': 'Abrir selector de modelo',
       'composer.voice': 'Iniciar / detener conversación por voz',
+      'composer.dictate': 'Iniciar / detener dictado',
       'composer.reasoningUp': 'Subir nivel de razonamiento',
       'composer.reasoningDown': 'Bajar nivel de razonamiento',
       'view.toggleSidebar': 'Alternar barra lateral de sesiones',
       'view.cycleSidebarGrouping': 'Cambiar la agrupación de sesiones',
-      'view.toggleRightSidebar': 'Alternar explorador de archivos',
+      'view.toggleRightSidebar': 'Alternar barra lateral derecha',
       'view.toggleReview': 'Alternar panel de revisión',
       'view.toggleStatusbar': 'Alternar barra de estado',
       'view.toggleTabStrip': 'Mostrar u ocultar pestañas',
@@ -650,6 +758,7 @@ export const esOverrides = {
       'profile.prev': 'Perfil anterior',
       'profile.toggleAll': 'Alternar vista de todos los perfiles',
       'profile.create': 'Crear perfil',
+      'agents.new': 'Nuevo perfil (página Perfiles)',
       'composer.send': 'Enviar mensaje',
       'composer.newline': 'Insertar salto de línea',
       'composer.steer': 'Guiar el turno en ejecución',
@@ -676,6 +785,8 @@ export const esOverrides = {
     noResults: 'No se encontraron idiomas'
   },
   settings: {
+    memoryLayers: esMemoryLayers,
+    personalities: esPersonalities,
     subpages: {
       appearanceTheme: 'Tema',
       appearanceTypography: 'Tipografía',
@@ -708,7 +819,7 @@ export const esOverrides = {
       advancedOutput: 'Límites de salida',
       advancedDelegation: 'Subagentes',
       advancedDesktop: 'Escritorio e inicio',
-      gatewayConnection: 'Esta ventana',
+      gatewayConnection: 'Gateway principal',
       gatewayDevices: 'Conexiones guardadas',
       gatewayManagedUpdates: 'Actualizaciones remotas',
       gatewayManagedUpdatesUnavailable:
@@ -756,9 +867,14 @@ export const esOverrides = {
       keybinds: 'Atajos de teclado',
       keysTools: 'Herramientas',
       keysSettings: 'Configuración',
+      keysCustom: 'Personalizadas',
       mcp: 'MCP',
       archivedChats: 'Chats archivados',
       sessions: 'Sesiones',
+      usage: 'Uso',
+      system: 'Sistema',
+      backup: 'Copia de seguridad y transferencia',
+      backupOnly: 'Copia de seguridad',
       about: 'Acerca de',
       billing: 'Facturación',
       notifications: 'Notificaciones',
@@ -776,6 +892,7 @@ export const esOverrides = {
         runtime: 'en ejecución'
       },
       installModal: {
+        runInBackground: 'Ejecutar en segundo plano',
         installFromGit: 'Instalar desde Git',
         reviewRepository: 'Revisar repositorio',
         repoPlaceholder: 'https://github.com/propietario/repo',
@@ -835,6 +952,17 @@ export const esOverrides = {
         versionLabel: 'Versión',
         reviewedPin: sha => (sha ? `Pin revisado ${sha}` : 'Pin revisado'),
         latestCommit: 'Último commit',
+        sourceMoved: sha =>
+          sha
+            ? `El repositorio cambió desde que lo revisaste. Revisa la nueva versión (commit ${sha}) antes de instalarla.`
+            : 'El repositorio cambió desde que lo revisaste. Leyendo la nueva versión…',
+        legacyBackendConfirm:
+          'Este backend es más antiguo que esta aplicación y no puede garantizar que se instale la versión que revisaste: si el repositorio cambió desde entonces, se instala la versión más nueva. Actualiza el backend para tener esa garantía.',
+        installAnyway: 'Instalar de todos modos',
+        partialInstall: sha =>
+          sha
+            ? `El plugin solo se instaló en parte: la parte del agente está instalada en el commit ${sha}, pero la parte de escritorio no pudo seguirla porque el repositorio cambió desde que lo revisaste. Activa Forzar reinstalación en Avanzado para reemplazar ambas partes por la versión mostrada, o cancela para quedarte solo con la parte del agente.`
+            : 'El plugin solo se instaló en parte: la parte del agente está instalada, pero la parte de escritorio no pudo seguirla porque el repositorio cambió desde que lo revisaste. Activa Forzar reinstalación en Avanzado para reemplazar ambas partes por la versión mostrada, o cancela para quedarte solo con la parte del agente.',
         nothingToInstall: 'Este paquete no tiene nada que instalar aquí.'
       }
     },
@@ -890,6 +1018,17 @@ export const esOverrides = {
       optional: '(opcional)',
       createdOn: date => `Añadido el ${date}`,
       deleteAction: 'Quitar elemento guardado',
+      editAction: 'Editar elemento guardado',
+      editTitle: 'Editar elemento guardado',
+      editDescription:
+        'Los secretos guardados nunca se vuelven a mostrar. Deja un campo secreto en blanco para conservar su valor guardado.',
+      editConfirm: 'Guardar cambios',
+      saving: 'Guardando…',
+      updated: 'Elemento guardado actualizado',
+      keepSecretPlaceholder: 'Déjalo en blanco para conservarlo',
+      editOutdated: 'El elemento ha cambiado. Ciérralo y vuelve a abrirlo para editar la última versión.',
+      editUnsupported:
+        'Esta versión de Hermes aún no puede editar elementos guardados. Actualiza Hermes, o elimina este elemento y vuelve a añadirlo.',
       otpField: 'Clave del autenticador',
       otpPlaceholder: 'Secreto Base32 o enlace otpauth://',
       otpHint:
@@ -909,7 +1048,7 @@ export const esOverrides = {
         lockedDesc:
           'Detectado. El agente te pedirá desbloquearlo cuando necesite un inicio de sesión, o puedes desbloquearlo ahora.',
         unlockedDesc:
-          'Desbloqueado para esta sesión. Se bloquea automáticamente tras 30 minutos de inactividad o al cerrar Hermes.',
+          'Permanece desbloqueado hasta que selecciones Bloquear o Hermes deje de ejecutarse. Así, las tareas programadas y los chats conservan el acceso. Las sesiones interactivas de 1Password pueden caducar antes.',
         statusLocked: 'Bloqueado',
         statusNotDetected: 'No detectado',
         statusOff: 'Desactivado',
@@ -924,53 +1063,7 @@ export const esOverrides = {
         masterPasswordPlaceholder: 'Contraseña maestra'
       }
     },
-    notifications: {
-      title: 'Notificaciones',
-      intro: 'Notificaciones del sistema operativo (no avisos dentro de la app). Por dispositivo.',
-      enableAll: 'Activar notificaciones',
-      enableAllDesc: 'Desactivado silencia todas las notificaciones siguientes.',
-      focusedHint: 'Los avisos de finalización solo se activan cuando Hermes está en segundo plano.',
-      kinds: {
-        approval: {
-          label: 'Se necesita aprobación',
-          description: 'Un comando espera que lo apruebes o rechaces.'
-        },
-        input: {
-          label: 'Se necesita información',
-          description: 'Hermes hizo una pregunta o necesita una contraseña o un secreto.'
-        },
-        turnDone: {
-          label: 'Respuesta lista',
-          description: 'Terminó un turno mientras Hermes estaba en segundo plano.'
-        },
-        turnError: {
-          label: 'El turno falló',
-          description: 'Errores de turnos en segundo plano.'
-        },
-        backgroundDone: {
-          label: 'Tarea en segundo plano finalizada',
-          description: 'Se completó un comando de terminal en segundo plano.'
-        },
-        credits: {
-          label: 'Avisos de crédito',
-          description: 'El acceso a los créditos se pausa o se restablece.'
-        },
-        plugin: {
-          label: 'Notificaciones de complementos',
-          description: 'Un complemento de escritorio envió una notificación mientras Hermes estaba en segundo plano.'
-        }
-      },
-      test: 'Enviar notificación de prueba',
-      testTitle: 'Hermes',
-      testBody: 'Las notificaciones funcionan.',
-      testSent:
-        'Prueba enviada. Si no aparece nada, revisa los permisos de notificaciones del sistema operativo y el modo Concentración o No molestar.',
-      testUnsupported: 'Este sistema no admite notificaciones nativas.',
-      completionSoundTitle: 'Sonido de finalización',
-      completionSoundDesc:
-        'Reproduce un sonido cuando termina el turno de un agente. Elige un ajuste predefinido y pruébalo aquí.',
-      completionSoundPreview: 'Vista previa'
-    },
+    notifications: esNotifications,
     sections: {
       model: 'Modelo',
       chat: 'Chat',
@@ -999,11 +1092,19 @@ export const esOverrides = {
         description: 'Espacio de trabajo con menos brillo'
       },
       system: {
-        label: 'Sistema',
+        label: 'Automático',
         description: 'Seguir la apariencia del SO'
       }
     },
     appearance: {
+      redesign: {
+        toolViewTitle: 'Llamadas a herramientas',
+        toolViewDesc:
+          'Simple oculta los datos sin procesar de las herramientas; Técnico muestra la entrada y salida completas.',
+        product: 'Simple',
+        introSplashTitle: 'Pantalla de bienvenida',
+        embedsTitle: 'Vistas previas de enlaces'
+      },
       chatTextScaleTitle: 'Tamaño del texto del chat',
       chatTextScaleDesc:
         'Ajusta el texto de la conversación y del editor respecto a la escala de la interfaz. Las barras laterales y los controles mantienen su tamaño.',
@@ -1074,6 +1175,11 @@ export const esOverrides = {
       },
       backdropTitle: 'Fondo del chat',
       backdropDesc: 'La tenue imagen de la estatua detrás de la conversación.',
+      edgeHoverRevealTitle: 'Mostrar barras laterales ocultas al pasar el cursor por el borde',
+      edgeHoverRevealDesc: 'Pasar el cursor por el borde de la ventana desliza la barra lateral o el panel de archivos oculto. Desactivado, permanecen cerrados hasta usar el botón o el atajo.',
+      composerAutopredictTitle: 'Sugerencias del compositor',
+      composerAutopredictDesc:
+        'Muestra mientras escribes completados en texto fantasma de prompts anteriores y sugerencias para el próximo mensaje.',
       userBubbleTitle: 'Burbuja de mensaje',
       userBubbleDesc: 'Cuánta transparencia tienen tus propios mensajes. Opaca en 0; en 100 solo queda el contorno.',
       textDirectionTitle: 'Dirección del texto',
@@ -1171,6 +1277,11 @@ export const esOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      'voice.clientDirect': 'Llamar directamente a los proveedores de voz',
+      'stt.streaming': 'Transcripción en vivo',
+      'stt.openai.streamingModel': 'Modelo de transcripción en vivo de OpenAI',
+      'stt.xai.model': 'Modelo STT de xAI',
+      'stt.deepinfra.model': 'Modelo STT de DeepInfra',
       model: 'Modelo predeterminado',
       modelContextLength: 'Ventana de contexto del modelo principal (forzada)',
       fallbackProviders: 'Modelos de respaldo',
@@ -1230,15 +1341,37 @@ export const esOverrides = {
         maxSnapshots: 'Límite de checkpoints'
       },
       voice: {
+        instructions: 'Instrucciones de voz',
+        conciseResponses: 'Respuestas habladas breves',
         maxRecordingSeconds: 'Duración máxima de grabación',
         autoTts: 'Leer respuestas en voz alta',
-        voiceChatMode: 'Modo de chat de voz',
+        voiceChatMode: 'Tipo de llamada',
         gptLive: {
+          model: 'Modelo de GPT-Live',
           voice: 'Voz de GPT-Live',
           instructions: 'Personalidad de GPT-Live'
+        },
+        greeting: 'Saludar al conectar',
+        grokLive: {
+          model: 'Modelo de Grok Voice',
+          voice: 'Voz de Grok Voice',
+          instructions: 'Persona de Grok Voice'
+        },
+        elevenlabsLive: {
+          model: 'Modelo de ElevenLabs Realtime',
+          voice: 'Voz de ElevenLabs Realtime',
+          instructions: 'Persona de ElevenLabs Realtime'
+        },
+        geminiLive: {
+          model: 'Modelo de Gemini Live',
+          voice: 'Voz de Gemini Live',
+          instructions: 'Personalidad de Gemini Live',
+          googleSearch: 'Búsqueda de Google en Gemini Live',
+          turnDetection: 'Detección de turnos de Gemini Live'
         }
       },
       stt: {
+        language: 'Idioma hablado',
         enabled: 'Voz a texto',
         echoTranscripts: 'Eco de transcripciones',
         provider: 'Proveedor de voz a texto',
@@ -1347,6 +1480,10 @@ export const esOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        'Cuando esta app está conectada a una máquina remota, llama ella misma a los proveedores de voz a texto y de texto a voz con la configuración y la clave de esa máquina, en lugar de pasar el audio por ella. Desactivado: todo el audio pasa por la máquina.',
+      'stt.streaming':
+        'Muestra el texto mientras hablas (OpenAI, xAI, ElevenLabs). Ante cualquier fallo usa la grabación.',
       model: 'Se usa para chats nuevos salvo que elijas otro modelo en el compositor.',
       modelContextLength:
         'Sustituye la ventana de contexto detectada solo del modelo de chat PRINCIPAL (en tokens). Déjalo en 0 para usar el valor detectado del modelo seleccionado. No afecta a los modelos auxiliares/MoA.',
@@ -1411,13 +1548,36 @@ export const esOverrides = {
         }
       },
       voice: {
+        instructions: 'Cómo debe hablarte Hermes en cada conversación de voz, con tus propias palabras (idioma, nivel de detalle, pronunciación). Se envían con cada turno hablado y se añaden a la personalidad de GPT-Live; los mensajes escritos nunca las ven.',
+        conciseResponses: 'Pide unas pocas frases breves y fáciles de decir (sin tablas ni bloques de código) cuando la respuesta se va a leer en voz alta. Desactívalo para tratar el dictado como texto escrito.',
         autoTts: 'Lee automáticamente en voz alta las respuestas del asistente.',
         voiceChatMode:
-          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI (gpt-live-1) escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Requiere una clave API de OpenAI; la capa de voz cuesta 0,05 US$ por minuto.',
+          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Usa tu sesión de ChatGPT o una clave API de OpenAI (con la clave, la capa de voz cuesta 0,05 US$ por minuto); las cuentas de abajo eligen cuál. En Auto, gpt-live usa primero la sesión, luego la clave y por último tus créditos de Nous (cuenta de Nous con acceso de pago, se cobra por segundo), también cuando las otras no pueden atender la llamada.',
         gptLive: {
+          model:
+            'Modelo de voz en vivo de OpenAI. Déjalo vacío para usar gpt-live-1.2 con créditos de Nous y gpt-live-1.1 con una clave de API de OpenAI; un inicio de sesión de ChatGPT siempre usa su propio modelo. gpt-live-1 está obsoleto.',
           voice: 'Voz del modo GPT-Live. Se aceptan ID de voz personalizados.',
           instructions:
             'Frases adicionales para la personalidad de voz en vivo (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.'
+        },
+        greeting: 'La voz en vivo dice un breve saludo («Hola, ¿qué puedo hacer?») en cuanto se conecta una llamada.',
+        grokLive: {
+          model: 'Modelo de voz en tiempo real de xAI para el chat de voz full-duplex.',
+          voice: 'Voz para el modo Grok Voice.',
+          instructions: 'Frases adicionales para la persona de Grok Voice (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.'
+        },
+        elevenlabsLive: {
+          model: 'Modelo de ElevenLabs Realtime: Mini es el más rápido y barato, Max razona antes de responder.',
+          voice: 'Voz del modo ElevenLabs Realtime (un nombre de voz de ElevenLabs Realtime).',
+          instructions: 'Frases adicionales para la persona de voz de ElevenLabs (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.'
+        },
+        geminiLive: {
+          model: 'Modelo de audio nativo de Gemini Live usado para el chat de voz full-duplex.',
+          voice: 'Voz del modo Gemini Live.',
+          instructions:
+            'Frases adicionales para la personalidad de voz de Gemini Live (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.',
+          googleSearch: 'Permite que Gemini Live fundamente respuestas rápidas con la Búsqueda de Google.',
+          turnDetection: 'Sensibilidad de detección de actividad vocal para los turnos de Gemini Live.'
         }
       },
       tts: {
@@ -1437,6 +1597,7 @@ export const esOverrides = {
         }
       },
       stt: {
+        language: 'El idioma en que hablas; se envía a cada proveedor de transcripción como pista (en, es, …). Déjalo en blanco para que el proveedor lo detecte.',
         enabled: 'Activa transcripción de voz local o respaldada por proveedor.',
         echoTranscripts: 'Publica la transcripción sin procesar 🎙️ de los mensajes de voz en el chat.',
         elevenlabs: {
@@ -1528,7 +1689,13 @@ export const esOverrides = {
       screenRecording: 'Grabación de pantalla',
       driverHealth: 'Estado del controlador'
     },
-    about: { updates: 'Actualizaciones', channel: esUpdateChannel },
+    about: {
+      updates: 'Actualizaciones',
+      channel: esUpdateChannel,
+      prestageTitle: 'Preparar actualizaciones en segundo plano',
+      prestageDesc: 'Descargar y preparar actualizaciones mientras Hermes se ejecuta para reiniciar en segundos.',
+      prestageFailed: 'No se pudo guardar el ajuste de preparación en segundo plano'
+    },
     config: {
       minimizeToTrayTitle: 'Minimizar a la bandeja',
       minimizeToTrayDesc:
@@ -1537,6 +1704,7 @@ export const esOverrides = {
         'La bandeja del sistema no está disponible. Las ventanas se minimizarán y cerrarán con normalidad. Desactiva y vuelve a activar esta opción para reintentarlo.',
       none: 'Ninguno',
       noneParen: '(ninguno)',
+      builtinEngine: 'Integrado',
       builtinOnly: 'Solo integradas',
       notSet: 'Sin definir',
       commaSeparated: 'valores separados por comas',
@@ -1566,6 +1734,12 @@ export const esOverrides = {
         'Tamaño máximo de archivo local que el escritorio cargará para vistas previas y adjuntos de imagen, en MB. El valor por defecto es 16. Los adjuntos remotos no-imagen usan un límite separado de 256 MB. Un valor muy alto carga el archivo completo en memoria y puede congelar o bloquear la app.',
       attachmentSizeUnit: 'MB',
       attachmentSizeLabel: 'Tamaño máximo de vista previa / carga de imagen en megabytes',
+      voiceShortcutHintTitle: 'Atajo de grabación de voz',
+      voiceShortcutHintDesc:
+        'Configura el atajo de grabación de voz en Ajustes → Atajos de teclado («Iniciar / detener conversación por voz»). El valor de configuración voice.record_key solo se aplica a la CLI y la TUI.',
+      desktopReadAloudTitle: 'Leer respuestas en voz alta en esta app',
+      desktopReadAloudDesc:
+        'Lee cada respuesta terminada en Desktop. Es el mismo interruptor que el del compositor; se aplica a todas las ventanas abiertas, y al apagarlo se detiene una respuesta a mitad de frase. «Leer respuestas en voz alta» abajo es para mensajería y la CLI.',
       showOptions: 'Mostrar opciones'
     },
     hudModifier: {
@@ -1613,7 +1787,29 @@ export const esOverrides = {
       shortcutDesc: 'Necesita al menos un modificador, p. ej. CommandOrControl+Shift+Espacio.',
       active: 'El atajo está activo.',
       takenBy: 'Otra app ya usa este atajo — elige uno diferente.',
-      invalidShortcut: 'No es un atajo válido. Incluye al menos una tecla modificadora.'
+      invalidShortcut: 'No es un atajo válido. Incluye al menos una tecla modificadora.',
+      ask: 'Pregunta a Hermes…',
+      disconnected: 'Sin conexión. Abre Hermes para volver a conectarte.',
+      sendTo: 'Enviar a',
+      targetSession: 'Sesión de destino',
+      currentChat: 'Chat actual',
+      newSession: 'Nueva sesión',
+      captureExpired: 'La captura de la ventana ha caducado.',
+      unconfirmed: 'Envío sin confirmar. Revisa el chat antes de reenviar. Pulsa Esc para cerrar.',
+      sendFailed: 'No se pudo enviar el mensaje.',
+      wrongChat: 'Es posible que el mensaje haya llegado a otro chat. Compruébalo antes de reenviar.',
+      attachWindow: 'Ventana…',
+      windowSearch: 'Buscar una ventana por nombre',
+      windowNone: 'Ninguna ventana abierta coincide.',
+      windowRemove: 'Quitar ventana',
+      windowCaptureFailed: 'Esa ventana está cerrada o no se pudo capturar. No se adjuntó nada.',
+      windowExpired: 'Esa lista de ventanas está desactualizada. Busca de nuevo.',
+      windowPermission: 'Permite la grabación de pantalla a Hermes para capturar la ventana de otra app.',
+      windowOwnerUnavailable: 'No se puede verificar a qué aplicación pertenecen estas ventanas. Prueba con una ventana de otra aplicación.',
+      windowX11FrameUnavailable: 'No se pueden verificar los marcos de X11. Usa un gestor que asigne un marco a cada ventana o envía solo texto.',
+      windowX11Unavailable: 'No se pueden listar las ventanas. Comprueba que X11 o XWayland esté activo y que xprop y xwininfo estén instalados.',
+      windowListFailed: 'No se pudieron listar las ventanas abiertas.',
+      windowReattach: 'La imagen de la ventana no se envió. Vuelve a adjuntar la ventana para incluirla.'
     },
     credentials: {
       pasteKey: 'Pegar clave',
@@ -1640,7 +1836,7 @@ export const esOverrides = {
       intro:
         'Gestiona este dispositivo y cada gateway de Hermes al que puede llegar mediante conexiones remotas, SSH o Cloud.',
       stagedNote:
-        'Cambia de gateway desde Sesiones. Los perfiles, chats, mensajería y tareas cron se quedan con su gateway; el trabajo en otros gateways sigue ejecutándose.',
+        'Todos los gateways permanecen conectados. Los perfiles, chats, mensajería y tareas cron se quedan con su gateway, y Sesiones puede mostrarlos todos a la vez.',
       launchModeTitle: 'Al iniciar, volver a Sesiones en el último gateway usado',
       launchModeDesc: 'Si está desactivado, Sesiones se abre en el gateway principal.',
       searchPlaceholder: 'Buscar gateways…',
@@ -1665,14 +1861,22 @@ export const esOverrides = {
       updateAllRunning: 'Actualizando todas las instancias…',
       updateAllDone: 'Actualizaciones enviadas',
       updateAllFailed: 'Falló el envío de actualizaciones',
+      updateAllConfirmTitle: '¿Actualizar Hermes en todas partes?',
+      updateAllConfirmDesc:
+        'Hermes se actualiza y reinicia en cada uno de estos. Los turnos en curso se detienen hasta que vuelva.',
       updateSkippedCloud: 'Administrado por Hermes Cloud',
+      updateSkippedTargetChanged: 'No actualizado: ahora apunta a una dirección distinta de la que confirmaste',
+      updateUpToDate: 'Al día',
+      updateAvailableShort: 'Actualización disponible',
+      updateAllNothing: 'Todas las instancias están al día.',
+      updateAllUnknown: 'No se pudo comprobar, se deja como está',
       kindLocal: 'Local',
       kindRemote: 'Gateway remoto',
       kindCloud: 'Hermes Cloud',
       kindSsh: 'SSH',
       kindLocalDesc: 'El entorno de ejecución de Hermes administrado por esta app.',
       kindRemoteDesc: 'Un gateway de Hermes accesible por HTTP(S): LAN, Tailscale o internet.',
-      kindCloudDesc: 'Una instancia alojada detectada a través de tu cuenta de Hermes Cloud.',
+      kindCloudDesc: 'Una máquina de Hermes Cloud que se guarda automáticamente al iniciar sesión.',
       kindSshDesc: 'Una instalación de Hermes accesible por SSH.',
       labelTitle: 'Nombre',
       labelDesc:
@@ -1693,7 +1897,7 @@ export const esOverrides = {
       sameBackendHint: (label: string) => `Mismo backend que “${label}”`,
       localAddHint: 'Local no está disponible: la conexión local administrada ya existe (solo puede haber una).',
       cloudAddHint:
-        'Consejo: al iniciar sesión en Hermes Cloud arriba, tus agentes se detectan automáticamente; usa este formulario solo para registrar a mano la URL de una instancia conocida.',
+        'Consejo: al iniciar sesión en Hermes Cloud arriba, tus máquinas se añaden automáticamente; usa este formulario solo para registrar a mano la URL de una máquina conocida.',
       save: 'Guardar conexión',
       saving: 'Guardando…',
       cancel: 'Cancelar',
@@ -1719,9 +1923,7 @@ export const esOverrides = {
     },
     gateway: {
       loading: 'Cargando ajustes del gateway...',
-      unavailableTitle: 'Ajustes del gateway no disponibles',
-      unavailableDesc:
-        'Los ajustes de conexión solo se pueden cambiar desde la app Hermes Desktop en el equipo que la ejecuta.',
+      ...esGatewayHost,
       title: 'Conexión del gateway',
       envOverride: 'anulación de entorno',
       intro:
@@ -1740,40 +1942,9 @@ export const esOverrides = {
       cloudTitle: 'Hermes Cloud',
       cloudDesc:
         'Inicia sesión una vez en Hermes Cloud y elige uno de los agentes de tu cuenta; no tienes que pegar ninguna URL.',
-      cloudSignInTitle: 'Hermes Cloud',
-      cloudSignIn: 'Iniciar sesión en Hermes Cloud',
-      cloudSignedIn: 'Sesión iniciada en Hermes Cloud',
-      cloudNeedsSignIn: 'Inicia sesión en Hermes Cloud para descubrir los agentes de tu cuenta.',
-      cloudSignedInDesc: 'Has iniciado sesión. Elige un agente de abajo; la sesión se actualiza automáticamente.',
-      cloudAgentsTitle: 'Tus agentes',
-      cloudOrgPickerTitle: 'Elige una organización',
-      cloudOrgSelect: 'Seleccionar',
-      cloudOrgChange: 'Cambiar organización',
-      cloudOrgRole: role => `Rol: ${role}`,
-      cloudLoadingAgents: 'Cargando tus agentes…',
-      cloudNoAgents: {
-        before: 'No se encontraron agentes en esta cuenta. Crea uno en el ',
-        linkText: 'Portal de Nous',
-        after: ', y luego actualiza.'
-      },
-      cloudRefresh: 'Actualizar',
-      cloudConnect: 'Conectar',
-      cloudSavedTitle: 'Gateways de Cloud guardados',
-      cloudSavedDesc:
-        'Usa un gateway guardado sin cambiar el predeterminado. Inicia sesión abajo para añadir instancias. Gestiona los nombres y el inicio de sesión en la lista de conexiones guardadas.',
-      cloudUseSaved: 'Usar gateway',
-      cloudActive: 'Activo en esta ventana',
-      cloudConnecting: 'Conectando…',
-      cloudDiscoverFailed: 'No se pudieron cargar tus agentes de Hermes Cloud',
+      ...esCloudSignIn,
       cloudConnectFailed: 'No se pudo conectar con ese agente',
       cloudSignInFailed: 'Falló el inicio de sesión en Hermes Cloud',
-      cloudSignedOutTitle: 'Sesión cerrada en Hermes Cloud',
-      cloudSignedOutMessage: 'Se borró la sesión de Hermes Cloud.',
-      cloudConnectedTitle: 'Conectado',
-      cloudConnectedPill: 'Conectado',
-      cloudConnectedTo: name => `Conectado a ${name}.`,
-      cloudAgentProvisioning: 'Preparando…',
-      cloudStatusLabel: status => `Estado: ${status}`,
       remoteUrlTitle: 'URL remota',
       remoteUrlDesc: 'URL base del backend del dashboard remoto. Se admiten prefijos de ruta, por ejemplo /hermes.',
       probing: 'Comprobando cómo se autentica este gateway…',
@@ -1866,6 +2037,7 @@ export const esOverrides = {
         'Hermes no está instalado en el host remoto. Instálalo allí (curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh) o indica la ruta de Hermes.',
       sshErrPlatform:
         'Plataforma remota no compatible. El modo SSH de Hermes Desktop admite hosts remotos Linux, macOS y Windows.',
+      sshRetryPaused: (seconds: number) => `Reintento en pausa durante ${seconds} s.`,
       sshErrTimeout: 'La conexión SSH agotó el tiempo de espera. Es posible que el host no responda o esté en reposo.',
       sshErrUpdateRequired: 'Actualiza Hermes en el host remoto antes de conectarte con Desktop SSH.',
       sshErrInteractiveAuth:
@@ -1875,11 +2047,27 @@ export const esOverrides = {
     keys: {
       loading: 'Cargando claves API y credenciales...',
       failedLoad: 'No se pudieron cargar las claves API',
-      empty: 'Aún no hay nada configurado en esta categoría.'
+      empty: 'Aún no hay nada configurado en esta categoría.',
+      customTitle: 'Claves personalizadas',
+      customHint:
+        'Variables de entorno del .env que Hermes no define por sí mismo. Úsalas para skills, scripts, servidores MCP o tus propias herramientas.',
+      addCustomKey: 'Añadir una clave personalizada',
+      customKeyName: 'Nombre de la variable',
+      customKeyNamePlaceholder: 'p. ej. MY_SERVICE_API_KEY',
+      customKeyExists: 'Ya existe una variable con este nombre.',
+      invalidKeyName: 'Usa solo letras, números y guiones bajos (debe empezar por una letra o un guion bajo).',
+      add: 'Añadir'
     },
     search: {
       placeholder: 'Buscar en todos los ajustes…',
-      pill: 'Buscar'
+      pill: 'Buscar',
+      menuPlaceholder: 'Buscar en los ajustes…',
+      menuLabel: 'Buscar ajustes',
+      appearancePlaceholder: 'Buscar en apariencia…',
+      advancedPlaceholder: 'Buscar en avanzado…',
+      noResults: query => `Ningún ajuste coincide con “${query}”.`,
+      searchAll: 'Buscar en todos los ajustes',
+      agentPrefix: 'Agente'
     },
     profileScope: {
       appliesTo: 'Se aplica a',
@@ -1898,9 +2086,6 @@ export const esOverrides = {
       serverJson: 'JSON del servidor',
       remove: 'Quitar',
       test: 'Probar conexión',
-      catalogLoading: 'Cargando catálogo MCP...',
-      catalogInstallFailed: name => `No se pudo instalar ${name}`,
-      catalogEnvRequired: 'Completa los valores obligatorios antes de instalar.',
       capabilitySummary: (tools, prompts, resources) =>
         `Habilitado: ${[`${tools} herramientas`, ...(prompts ? [`${prompts} prompts`] : []), ...(resources ? [`${resources} recursos`] : [])].join(', ')}`,
       costTokens: tokens => `~${tokens} tok/llamada`,
@@ -1935,7 +2120,7 @@ export const esOverrides = {
       perMonth: (amount: string) => `${amount}/mes`,
       creditsPerMonth: (amount: string) => `${amount} créditos/mes`,
       usageLabel: (label: string) => `Uso de ${label}`,
-      freeTier: {
+  freeTier: {
         signIn: 'Iniciar sesión',
         title: 'Estás en el plan gratuito de Nous',
         message: 'Inicia sesión con una cuenta de Nous para desbloquear más modelos y herramientas.',
@@ -1996,10 +2181,10 @@ export const esOverrides = {
         invoices: 'Facturas',
         plan: 'Plan',
         paymentAndCredits: 'Pago y créditos',
-        usage: 'Uso'
+        usage: 'Límites del plan'
       },
       usage: {
-        title: 'Uso'
+        title: 'Límites del plan'
       },
       buyCredits: {
         customAmount: 'Importe de créditos personalizado',
@@ -2031,6 +2216,15 @@ export const esOverrides = {
         cancel: 'Cancelar',
         effectScheduled: (targetName: string, effectiveAt: string, creditsDelta?: string) =>
           `Cambio a ${targetName}: entra en vigor ${effectiveAt}. No se cobra nada ahora; conservas tu plan actual hasta entonces.${creditsDelta ? ` Cambio de créditos mensuales: ${creditsDelta}.` : ''}`
+      },
+      keepGoingOnCredits: {
+        title: 'Seguir con créditos',
+        description: 'Usa tus créditos cuando se agote el uso incluido. Desactivado: Hermes espera al reinicio.',
+        approveInBrowser: 'Aprueba Remote Spending en tu navegador para cambiar esto. Se aplica en cuanto lo apruebes.',
+        openAgain: 'Abrir de nuevo',
+        cancel: 'Cancelar',
+        approvedRetry: 'Remote Spending está aprobado, pero el cambio no se guardó.',
+        tryAgain: 'Reintentar'
       },
       autoReload: {
         threshold: 'Umbral',
@@ -2111,6 +2305,20 @@ export const esOverrides = {
             captionDefault: 'Límite predeterminado',
             captionSpending: 'Gasto remoto mensual',
             valueUsed: (spent: string, limit: string) => `${spent} de ${limit} usados`
+          },
+          window: {
+            today: 'Hoy',
+            week: 'Esta semana',
+            month: 'Este mes',
+            topTier: 'Modelos grandes (mensual)',
+            barLabel: (title: string) => `${title}: uso incluido consumido`,
+            captionPaused: 'En pausa: falló el pago de la suscripción',
+            captionPausedOther: 'En pausa: consulta Facturación en el Portal',
+            captionTopTierUsedUp: 'Cuota mensual agotada, los créditos cubren el resto',
+            captionTopTierUsedUpKeepGoingOff: 'Cuota mensual agotada, los demás modelos incluidos siguen funcionando',
+            captionResetsIn: (duration: string) => `Se restablece en ${duration}`,
+            captionIncluded: 'Uso incluido',
+            valueUsed: (percent: string) => `${percent} usado`
           }
         },
         planCard: {
@@ -2230,6 +2438,14 @@ export const esOverrides = {
       removeTerminalRunning: provider => `Ejecutando la desconexión de ${provider} en el terminal…`,
       removedTitle: 'Cuenta eliminada',
       removedMessage: provider => `Se eliminó ${provider}.`,
+      revokeFailedTitle: 'Credenciales locales eliminadas: falló la revocación remota',
+      revokeFailedMessage: provider => `Se eliminó el inicio de sesión local de ${provider}, pero falló la revocación remota.`,
+      revokeFailedMessageWithUrl: (provider, url) => `Se eliminó el inicio de sesión local de ${provider}, pero falló la revocación remota. Revoca el acceso en ${url}.`,
+      manageConnections: 'Gestionar aplicaciones conectadas',
+      signOutLocal: 'Cerrar sesión en este dispositivo',
+      disconnectAccount: 'Desconectar cuenta',
+      signOutConfirm: 'Los demás dispositivos con esta cuenta seguirán conectados.',
+      disconnectConfirm: 'Esto revoca el acceso de Hermes en el proveedor y elimina las credenciales de este dispositivo.',
       failedRemove: provider => `No se pudo eliminar ${provider}`,
       noProviderKeys: 'No hay claves API de proveedores disponibles.',
       searchKeys: 'Buscar proveedores…',
@@ -2262,8 +2478,8 @@ export const esOverrides = {
       defaultDirTitle: 'Directorio de proyecto predeterminado',
       defaultDirDesc:
         'Las sesiones nuevas empiezan en esta carpeta salvo que elijas otra. Déjala sin definir para usar tu directorio de inicio.',
-      defaultDirUpdated:
-        'Directorio de proyecto predeterminado actualizado; inicia un chat nuevo (Ctrl/⌘+N) para que el cambio surta efecto.',
+      defaultDirUpdated: shortcut =>
+        `Directorio de proyecto predeterminado actualizado; inicia un chat nuevo${shortcut ? ` (${shortcut})` : ''} para que el cambio surta efecto.`,
       defaultsTo: label => `Predeterminado: ${label}.`,
       change: 'Cambiar',
       choose: 'Elegir',
@@ -2274,6 +2490,34 @@ export const esOverrides = {
       deleteFailed: 'No se pudo eliminar',
       updateDirFailed: 'No se pudo actualizar el directorio predeterminado',
       clearDirFailed: 'No se pudo limpiar el directorio predeterminado'
+    },
+    backup: {
+      sourceChanged: 'La dirección de origen cambió o no se pudo verificar. Vuelve a empezar para confirmar el origen antes de la transferencia.',
+      allowAccessTitle: 'Permitir el acceso a tus máquinas de Hermes Cloud',
+      allowAccessHelp: 'Ya iniciaste sesión en Nous Portal. Permite una vez que este Hermes abra tus máquinas de Hermes Cloud y aparecerán aquí.',
+      allowAccess: 'Permitir el acceso a tus máquinas de Hermes Cloud',
+      machinesNotListed: 'Todavía no se pudieron listar tus máquinas en la nube.',
+      newAgentTitle: 'Nueva máquina en la nube',
+      pitchTitle: '¿Por qué pasar a Hermes Cloud?',
+      pitchPoints: [
+        'Siempre activo: tus agentes siguen trabajando, respondiendo y ejecutando rutinas cuando este equipo está en reposo o apagado.',
+        'Sin fricciones en la app móvil: chatea con los mismos agentes, con su historial, desde tu teléfono.',
+        'Los mismos agentes en todas partes: escritorio, web y móvil hablan con un solo lugar.',
+        'Tu equipo se queda como está: esto copia tus agentes, no se los lleva.'
+      ],
+      agentsTitle: 'Agentes que copiar',
+      collision: (cloud, name) => `${cloud} ya tiene un agente llamado ${name}. Elige un nombre nuevo para este.`,
+      invalidName: 'Usa minúsculas, dígitos, - y _ (no «default»).',
+      duplicateName: 'Otro agente de aquí ya recibe este nombre.',
+      renameLabel: agent => `Nuevo nombre para ${agent}`,
+      copyAgents: (count, cloud) => `Copiar ${count} ${count === 1 ? 'agente' : 'agentes'} a ${cloud}`,
+      doneAgents: (count, cloud) =>
+        `${count} ${count === 1 ? 'agente está' : 'agentes están'} ahora en ${cloud}, junto a los que ya había.`,
+      signInsAgain: (providers, cloud) =>
+        `Vuelve a iniciar sesión en ${cloud} en ${providers}: los inicios de sesión nunca salen de este equipo.`,
+      notAdded: (name, error) => `No se añadió: ${name}. ${error}`,
+      unavailableHere:
+        'No disponible para este agente: su configuración vive en una configuración remota en lugar de un archivo de ajustes en su máquina, y la copia de seguridad y la transferencia copian ese archivo.'
     },
     toolsets: {
       loadingConfig: 'Cargando configuración',
@@ -2310,6 +2554,9 @@ export const esOverrides = {
       nousAuthFailed: 'No se completó el inicio de sesión en Nous',
       nousAuthFailedMessage: 'Vuelve a intentarlo.',
       nousAuthTryAgain: 'Reintentar',
+      oauthAuthDoneTitle: provider => `${provider} conectado`,
+      oauthAuthDoneMessage: 'Inicio de sesión completado. Este backend está listo para usarse.',
+      oauthAuthFailed: provider => `No se completó el inicio de sesión en ${provider}`,
       noApiKeyRequired: 'No se requiere clave API.',
       postSetupHint: step =>
         `Este backend necesita una instalación única (${step}). Se ejecuta en esta máquina y puede tardar unos minutos.`,
@@ -2374,17 +2621,29 @@ export const esOverrides = {
         switchedToLocal: 'Los comandos de terminal ahora se ejecutan localmente. Se aplica a las sesiones nuevas.'
       },
       browserRealProfile: {
+        unavailable:
+          'No disponible: la máquina que ejecuta Hermes no tiene Chrome, Edge, Brave ni Chromium como navegador predeterminado, así que no hay ningún perfil que copiar. Los agentes en la nube nunca tienen uno.',
+        unavailableNoProfile:
+          'Aún no disponible: el navegador predeterminado de la máquina que ejecuta Hermes nunca se ha abierto, así que no tiene ningún perfil que copiar. Ábrelo una vez para crearlo y vuelve.',
         label: 'Usar mi perfil real del navegador',
         description:
-          'Copia los inicios de sesión y las cookies de tu navegador predeterminado en una instantánea administrada con la que navega el agente. Tu perfil en uso nunca se abre directamente. Se aplica a las sesiones nuevas.',
+          'Copia los inicios de sesión y las cookies de tu navegador predeterminado en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a las sesiones nuevas.',
         enabledTitle: 'Navegación con perfil real activada',
         enabledMessage: 'Las sesiones nuevas navegarán con una instantánea de tu perfil predeterminado del navegador.',
         disabledTitle: 'Navegación con perfil real desactivada',
-        disabledMessage: 'Se eliminará la instantánea del perfil; las sesiones nuevas usan un navegador limpio.',
+        disabledMessage:
+          'Se eliminará la instantánea del perfil y se cerrará su sesión en el navegador integrado; las sesiones nuevas usan un navegador limpio.',
         failedSave: 'No se pudo guardar el ajuste del perfil real',
+        reimportSignins: 'Volver a importar inicios de sesión',
+        signinsImportedTitle: 'Inicios de sesión del navegador integrado',
+        signinsImported: count =>
+          `Se inició sesión en el navegador integrado con ${count} cookie${count === 1 ? '' : 's'} de tu perfil del navegador.`,
+        signinsRemote:
+          'Este backend se ejecuta en otro equipo, así que su perfil del navegador no se importa al navegador integrado.',
+        signinsFailed: 'No se pudieron importar los inicios de sesión al navegador integrado',
         prompt: {
           title: 'Mantén la sesión iniciada en tus sitios',
-          body: 'Deja que Hermes navegue con una instantánea de tu perfil predeterminado del navegador, para que los sitios se abran con la sesión ya iniciada.',
+          body: 'Deja que Hermes navegue con una instantánea de tu perfil predeterminado del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.',
           bulletSnapshot: 'Las cookies y los inicios de sesión se copian en una instantánea administrada.',
           bulletLiveProfile: 'Tu perfil del navegador en uso nunca se abre directamente.',
           bulletLocal: 'Nada sale de este equipo.',
@@ -2396,6 +2655,17 @@ export const esOverrides = {
     }
   },
   skills: {
+    inventoryScopeHint:
+      'Las instalaciones corresponden al agente y a la máquina seleccionados. La activación de herramientas y las personalizaciones específicas de cada agente se gestionan en sus ajustes. Las cuentas de conectores alojados se comparten entre los agentes que usan la misma cuenta de Nous.',
+    agentScopeHint:
+      'Los cambios solo se aplican a este agente. Las conversaciones existentes conservan sus herramientas actuales.',
+    toolSecretsHint:
+      'Claves API, endpoints y proveedores que usa este agente. Los inicios de sesión de proveedores pueden compartirse entre agentes; las cuentas de conectores alojados se comparten entre los agentes que usan la misma cuenta de Nous.',
+    openAgentSettings: 'Ajustes del perfil',
+    openToolLibrary: 'Explorar la biblioteca de herramientas',
+    remotePluginHint:
+      'Abre este perfil en su gateway para gestionar sus plugins. La instalación de plugins usa el gateway conectado.',
+    showAllToolsets: (count: number) => `Mostrar los ${count}`,
     tabSkills: 'Skills',
     tabToolsets: 'Conjuntos de herramientas',
     configuringProfile: 'Configurando:',
@@ -2449,14 +2719,17 @@ export const esOverrides = {
     changesApplyNewSessions: 'Los cambios se aplican a las sesiones nuevas.',
     skillUpdated: 'Skill actualizado',
     edit: 'Editar',
+    lock: 'Bloquear',
+    locked: 'Bloqueado',
+    lockHint: 'El agente no puede cambiar este skill mientras esté bloqueado. Tú puedes seguir editándolo.',
+    unlockedHint: 'Bloquéalo para que el agente no pueda cambiar este skill. Tú puedes seguir editándolo.',
     archive: 'Archivar',
     skillArchivedTitle: 'Skill archivado',
     skillArchivedMessage: 'Puedes restaurarlo con hermes curator restore.',
     tabPlugins: 'Plugins',
     plugins: {
       agentTitle: 'Plugins del agente',
-      agentBlurb:
-        'Amplían el agente del perfil seleccionado: herramientas, hooks, proveedores. Se aplican tras reiniciar el gateway.',
+      agentBlurb: 'Amplían el agente del perfil seleccionado: herramientas, hooks, proveedores. Se aplican tras reiniciar el gateway.',
       pageBlurb: 'Un plugin puede ampliar esta app, el agente o ambos; cada mitad tiene su propio interruptor.',
       halfDesktop: 'Escritorio',
       halfDesktopHint: 'esta app, igual para todos los perfiles',
@@ -2482,6 +2755,13 @@ export const esOverrides = {
       emptyHint: 'Explora el catálogo de abajo e instala un plugin revisado con un clic.',
       loadFailed: 'No se pudieron cargar los plugins del agente',
       toggleFailed: (name: string) => `No se pudo cambiar ${name}`,
+      restartRequired: 'Reinicio necesario',
+      restartRequiredTip: 'Reinicia Hermes para que este plugin surta efecto.',
+      restartRequiredToast: (name: string) => `${name} está activado. Reinicia Hermes para que surta efecto.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} necesita reiniciar Hermes para surtir efecto.`
+          : `${count} plugins necesitan reiniciar Hermes para surtir efecto: ${names}.`,
       toolsetOn: (name: string, profile: string) => `Herramientas de agente de ${name} activadas para ${profile}`,
       toolsetOff: (name: string, profile: string) => `Herramientas de agente de ${name} desactivadas para ${profile}`,
       toolsetToggleFailed: (name: string) =>
@@ -2507,6 +2787,9 @@ export const esOverrides = {
         `Fijado al commit ${sha}. Las actualizaciones se rechazan hasta que se reinstale con un nuevo commit fijado.`,
       pinnedBadge: (sha: string) => `fijado @ ${sha}`,
       ...esPluginUpdate,
+      ...esPluginUpdateAll,
+      ...esDesktopHalf,
+      ...esPluginPreviewAccess,
       uninstall: 'Desinstalar',
       uninstallTip: (name: string, profile: string) => `Desinstalar ${name} de ${profile}`,
       uninstallConfirmTitle: (name: string) => `¿Desinstalar ${name}?`,
@@ -2587,10 +2870,6 @@ export const esOverrides = {
       openLog: 'Abrir registro',
       actionLog: 'Registro de acciones',
       alreadyInstalled: (name: string) => `"${name}" ya está instalada`,
-      pickerTitle: 'Skills Hub',
-      pickerBrowse: 'Explorar todo el hub',
-      pickerHide: 'Ocultar el explorador del hub',
-      pickerHint: 'Pulsa "+ Añadir a este agente" en cualquier skill: se instala y aparece en la lista de arriba.',
       loadFailed: 'No se pudo cargar el hub de skills',
       previewFailed: 'No se pudo cargar la vista previa de la skill',
       scanFailed: 'Falló el análisis de seguridad',
@@ -2654,7 +2933,7 @@ export const esOverrides = {
     agentsCount: count => `${count} ${count === 1 ? 'agente' : 'agentes'}`,
     activeCount: count => `${count} activos`,
     failedCount: count => `${count} fallidos`,
-    toolsCount: count => `${count} herramientas`,
+    toolsCount: count => `${count} herramienta${count === 1 ? '' : 's'}`,
     filesCount: count => `${count} archivos`,
     updatedAgo: age => `actualizado ${age}`,
     ageNow: 'ahora',
@@ -2683,6 +2962,15 @@ export const esOverrides = {
     commandCenter: 'Centro de comandos',
     appearance: 'Apariencia',
     settings: 'Configuración',
+    allAgents: 'Todos los agentes',
+    agentLabel: 'Agente',
+    portalBilling: 'La facturación y los créditos se gestionan en el portal',
+    status: 'Estado',
+    troubleshooting: 'Solución de problemas',
+    logs: 'Registros',
+    thisDevice: 'Este dispositivo',
+    activeChats: 'Chats activos',
+    versionLabel: 'Versión',
     changeTheme: 'Cambiar tema...',
     changeColorMode: 'Cambiar modo de color...',
     pets: {
@@ -2849,12 +3137,24 @@ export const esOverrides = {
       backupDesc: 'Comprimir la configuración, memorias, skills y sesiones en un archivo ZIP',
       debugShare: 'Compartir datos de depuración',
       debugShareDesc:
-        'Sube un informe y registros con datos sensibles ocultos y obtén enlaces para compartir (se eliminan automáticamente en 6 h)',
-      debugShareRunning: 'Subiendo informe de depuración…',
-      debugShareLinks: 'Enlaces para compartir',
+        'Envía un paquete de depuración con los registros completos de forma privada al equipo de Nous (no es un paste público; se elimina automáticamente a los 14 días)',
+      debugShareConfirm: '¿Enviar el informe de depuración de forma privada al equipo de Nous?',
+      debugShareConfirmDesc:
+        'Sube un paquete de depuración al almacenamiento interno de Nous, no a un paste público. Incluye información del sistema (sistema operativo, versiones de Python y Hermes, proveedor, qué claves de API están configuradas, nunca las claves) y los registros completos del agente, del servicio Hermes y de la app de escritorio (hasta 512 KB cada uno, más los registros de actualización si existen), que probablemente contienen contenido de conversaciones, salidas de herramientas y rutas de archivos. Los secretos se ocultan antes de subirlo. Solo el personal de Nous y los moderadores de Discord autorizados pueden verlo, y se elimina automáticamente a los 14 días.',
+      debugShareSend: 'Enviar a Nous',
+      debugShareRunning: 'Enviando a Nous…',
+      debugShareSent: 'Enviado de forma privada al equipo de Nous',
+      debugShareSentDesc:
+        'Solo el personal de Nous puede abrir este enlace. Compártelo, o el ID de referencia, en tu hilo de soporte. El paquete se elimina automáticamente a los 14 días.',
+      debugShareViewLink: 'Enlace para el equipo',
+      debugShareReference: 'ID de referencia',
       debugShareFailed: 'No se pudieron compartir los datos de depuración',
+      debugShareBackendTooOld:
+        'No se envió: el Hermes al que está conectada esta app es demasiado antiguo para compartir datos de depuración en privado. Actualiza Hermes en esa máquina y vuelve a intentarlo.',
       copyLink: 'Copiar enlace',
       linkCopied: 'Enlace copiado',
+      copyId: 'Copiar ID',
+      idCopied: 'ID de referencia copiado',
       curator: 'Curador de skills',
       curatorDesc: 'Revisión en segundo plano que archiva skills creados por agentes que ya no se usan',
       curatorPaused: 'En pausa',
@@ -2866,9 +3166,6 @@ export const esOverrides = {
       resume: 'Reanudar',
       runNow: 'Ejecutar ahora',
       memoryData: 'Datos de memoria',
-      memoryDataDesc: 'Archivos de memoria integrados que se incluyen en cada sesión',
-      memoryProvider: name => `Proveedor activo: ${name}`,
-      builtinMemory: 'integrada',
       memoryFile: 'Memoria del agente (MEMORY.md)',
       userFile: 'Perfil de usuario (USER.md)',
       bytes: size => size,
@@ -2886,6 +3183,32 @@ export const esOverrides = {
     }
   },
   messaging: {
+    sections: { setUp: 'Configurado', notSetUp: 'Sin configurar' },
+    manage: 'Gestionar',
+    setUp: 'Configurar',
+    filter: 'Filtrar',
+    filterShow: 'Mostrar',
+    clearSearch: 'Borrar búsqueda',
+    waitingChip: count => `${count} en espera`,
+    turnOn: name => `Activar ${name}`,
+    noChanges: 'No hay cambios que guardar',
+    emptyTitle: 'No se encontraron plataformas de mensajería',
+    emptyQuery: query => `Ninguna plataforma coincide con «${query}».`,
+    emptyBody: 'Prueba otra búsqueda o filtro.',
+    catalog: {
+      sectionTitle: 'Disponibles para instalar',
+      badges: { official: 'Oficial', verified: 'Verificado' },
+      notInstalled: 'No instalado',
+      intro: (name: string) => `${name} es un plugin del catálogo de Hermes. Al instalarlo se activa y luego puedes introducir sus credenciales aquí.`,
+      disclosure: 'Aviso:',
+      install: 'Instalar',
+      installing: 'Instalando…',
+      installed: (name: string) => `${name} instalado`,
+      installedDetail: 'Introduce sus credenciales para conectarlo.',
+      installFailed: (name: string) => `No se pudo instalar ${name}`,
+      lazyOff: 'Las instalaciones automáticas de plugins están desactivadas (security.allow_lazy_installs), así que Hermes no lo instala desde aquí.',
+      runCommand: 'Instálalo desde una terminal:',
+    },
     search: 'Buscar mensajería...',
     statusFilter: {
       all: 'Todos',
@@ -2930,6 +3253,8 @@ export const esOverrides = {
     replaceValue: 'Reemplazar valor actual',
     openDocs: 'Abrir docs',
     clearField: key => `Limpiar ${key}`,
+    clearConfirmTitle: key => `¿Limpiar ${key}?`,
+    clearConfirmDesc: platform => `${platform} pierde este valor guardado. Pégalo de nuevo para restaurarlo.`,
     addListEntry: 'Añadir otro',
     removeListEntry: 'Quitar',
     listEntryPlaceholder: 'Introduce un ID',
@@ -2973,6 +3298,37 @@ export const esOverrides = {
       'Vuelve a pulsar Reiniciar; si sigue fallando, abre los registros y envía un diagnóstico.',
     restartAgain: 'Reiniciar de nuevo',
     openLogs: 'Abrir registros',
+    relayLink: {
+      title: 'Team Gateway',
+      badge: 'Sin token de bot',
+      intro: (platform: string) =>
+        `${platform} llega a este agente a través del bot compartido de Hermes. Vincula tu cuenta de ${platform} y escribe al bot para hablar con tu agente.`,
+      link: (platform: string) => `Vincular ${platform}`,
+      linkAnother: (platform: string) => `Vincular otra cuenta de ${platform}`,
+      linkedAccounts: 'Cuentas vinculadas',
+      unlink: 'Desvincular',
+      unlinkFailed: 'No se pudo desvincular la cuenta',
+      unlinkConfirmTitle: '¿Desvincular esta cuenta?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} ya no podrá escribir a Hermes en ${platform} hasta que se vuelva a vincular.`,
+      stepOpen: (platform: string) => `1. Escanea el código con el móvil o abre el bot en ${platform}.`,
+      stepSend: '2. Envía al bot este mensaje desde la cuenta que quieres vincular:',
+      open: (platform: string) => `Abrir ${platform}`,
+      copy: 'Copiar mensaje',
+      copied: 'Copiado',
+      copyFailed: (command: string) => `No se pudo copiar. Escribe ${command}.`,
+      waiting: 'Esperando a que el bot vea tu mensaje. El código sirve una sola vez.',
+      linked: (platform: string) => `Cuenta de ${platform} vinculada. Escribe al bot para hablar con tu agente.`,
+      expired: 'El código caducó antes de usarse. Pide uno nuevo e inténtalo otra vez.',
+      refused: (platform: string) => `${platform} rechazó la vinculación. Pide un código nuevo e inténtalo otra vez.`,
+      qrAlt: (platform: string) => `Código QR del bot compartido de ${platform}`,
+      managed: 'Gestionado por Team Gateway',
+      managedNote: (platform: string) => `Team Gateway gestiona la mensajería en esta instancia, así que el gateway desactiva la conexión directa de ${platform} en cada inicio. Para usarla junto al relay, define GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true en el entorno del gateway (una conexión directa impide que la instancia escale a cero y puede entregar mensajes dos veces).`,
+      managedIntro: 'Las cuentas de este agente se vinculan desde Nous Portal.',
+      openPortal: 'Vincular cuentas en Nous Portal',
+      noNewAccount: (platform: string) =>
+        `El código ya no está activo y no apareció ninguna cuenta nueva. Si tu cuenta de ${platform} no aparece, obtén un código nuevo e inténtalo otra vez.`
+    },
     telegramQr: {
       title: 'Elige cómo conectar tu bot de Telegram',
       subtitle:
@@ -3179,6 +3535,14 @@ export const esOverrides = {
     fieldSkillsPlaceholder: 'nombres de skills separados por comas (opcional)',
     fieldDeliver: 'Entregar a',
     fieldDeliverOnly: 'Entregar solo la carga útil',
+    fieldSignature: 'Firma',
+    fieldSignatureHint: 'El único esquema de firma que acepta esta ruta. Las entregas de GitHub, GitLab y Linear necesitan su propio esquema.',
+    signatureOptions: {
+      generic: 'Genérica (con marca de tiempo)',
+      github: 'GitHub',
+      gitlab: 'GitLab',
+      linear: 'Linear'
+    },
     fieldPrompt: 'Prompt',
     fieldPromptPlaceholder: 'Instrucciones para el agente cuando se active este webhook (opcional)',
     nameRequired: 'Nombre obligatorio',
@@ -3210,8 +3574,11 @@ export const esOverrides = {
     exported: 'Perfil exportado',
     failedImport: 'No se pudo importar el perfil',
     failedExport: 'No se pudo exportar el perfil',
+    exportNeedsHost: name =>
+      `El navegador no puede guardar un archivo de perfil. En el host de Hermes, ejecuta: hermes profile export ${name}`,
     allProfiles: 'Todos los perfiles',
     showAllProfiles: 'Mostrar todos los perfiles',
+    notServedHere: 'No se ofrece aquí',
     switchToProfile: name => `Cambiar a ${name}`,
     switchToConnection: name => `Cambiar a ${name}`,
     switchConnectionFailed: name => `No se pudo conectar a ${name}`,
@@ -3222,14 +3589,10 @@ export const esOverrides = {
       gateway: (gateway: string) => `Perfiles en ${gateway}`,
       gatewayUnreachable: (gateway: string) => `${gateway} · inaccesible`,
       onGateway: (name: string, gateway: string) => `${name} · ${gateway}`,
-      switchTo: (name: string, gateway: string) => `Cambiar a ${name} en ${gateway}`,
+      switchTo: (name: string, gateway: string) => `Abrir ${name} en ${gateway}`,
       deleteOn: (gateway: string) => ` en ${gateway}`,
       localDevice: 'Este dispositivo (backend local: instala Hermes si falta; si no, abre una sesión nueva)',
-      switchDeviceTitle: '¿Cambiar a este dispositivo?',
-      switchDeviceDesc:
-        'Esto abre una sesión nueva en este equipo. La conversación actual permanece en el otro gateway.',
-      switchDeviceConfirm: 'Cambiar',
-      installDeviceTitle: '¿Cambiar a este dispositivo?',
+      installDeviceTitle: '¿Instalar Hermes en este dispositivo?',
       installDeviceDesc:
         'Esto instalará Hermes localmente y luego abrirá una sesión nueva en este equipo. No se instala nada hasta que confirmes.',
       installDeviceConfirm: 'Instalar localmente',
@@ -3244,6 +3607,8 @@ export const esOverrides = {
     remoteOverride: {
       menuItem: 'Conectar a un host remoto…',
       badge: (host: string) => `Se ejecuta en ${host}`,
+      runHere: 'Ejecutar en este equipo…',
+      sandboxed: 'En sandbox',
       title: (profile: string) => `Conectar ${profile} a un host remoto`,
       description:
         'Las sesiones de este perfil se ejecutarán en el Hermes remoto que indiques, en lugar de en este equipo.',
@@ -3348,6 +3713,7 @@ export const esOverrides = {
     failedDelete: 'No se pudo eliminar el perfil',
     failedCopy: 'No se pudo copiar el comando de configuración',
     failedLoadSoul: 'No se pudo cargar SOUL.md',
+    unfinishedDelete: 'Eliminación sin terminar',
     failedSaveSoul: 'No se pudo guardar SOUL.md',
     failedCreate: 'No se pudo crear el perfil',
     failedRename: 'No se pudo renombrar el perfil'
@@ -3360,6 +3726,7 @@ export const esOverrides = {
     declined: 'Cambio de modelo cancelado: rechazaste el aviso del nivel con entrenamiento de datos.'
   },
   cron: {
+    control: esCronControl,
     close: 'Cerrar cron',
     title: 'Tareas programadas',
     count: count => `${count} ${count === 1 ? 'tarea' : 'tareas'}`,
@@ -3458,7 +3825,8 @@ export const esOverrides = {
     failedSave: 'No se pudo guardar la tarea cron',
     editTitle: 'Editar tarea cron',
     createTitle: 'Nueva tarea cron',
-    editDesc: 'Actualiza la programación, el prompt o el destino. Los cambios se aplican en la próxima ejecución.',
+    editDesc:
+      'Actualiza la programación, el prompt o el destino. Los cambios se aplican en la próxima ejecución.',
     createDesc:
       'Programa un prompt para ejecutarlo automáticamente. Usa sintaxis cron o una frase como "cada 15 minutos".',
     nameLabel: 'Nombre',
@@ -3569,6 +3937,9 @@ export const esOverrides = {
       profile: 'Perfil',
       project: 'Proyecto',
       archived: 'Archivados',
+      source: 'Origen',
+      hideMessagingChats: 'Ocultar chats de mensajería',
+      messagingChatsHidden: 'Chats de mensajería ocultos',
       resetToDefaults: 'Restablecer valores predeterminados',
       expandAll: 'Expandir todo',
       collapseAll: 'Contraer todo',
@@ -3607,7 +3978,8 @@ export const esOverrides = {
       capabilities: 'Capacidades',
       messaging: 'Mensajería',
       artifacts: 'Artefactos',
-      cron: 'Tareas programadas'
+      cron: 'Tareas programadas',
+      inbox: 'Bandeja de entrada'
     },
     searchAria: 'Buscar sesiones',
     searchPlaceholder: 'Buscar sesiones…',
@@ -3615,6 +3987,9 @@ export const esOverrides = {
     noMatch: query => `Ninguna sesión coincide con “${query}”.`,
     results: 'Resultados',
     pinned: 'Fijadas',
+    resizePinned: 'Redimensionar Fijadas (doble clic para restablecer)',
+    hidePinnedDetails: 'Ocultar perfil y gateway',
+    showPinnedDetails: 'Mostrar perfil y gateway',
     sessions: 'Sesiones',
     terminal: 'Terminal',
     files: 'Archivos',
@@ -3647,6 +4022,7 @@ export const esOverrides = {
     showMoreIn: (count, label) => `Mostrar ${count} más en ${label}`,
     loading: 'Cargando…',
     loadMore: 'Cargar más',
+    loadOlder: 'Cargar anteriores',
     loadCount: step => `Cargar ${step} más`,
     messageCount: (count: number) => `${count} ${count === 1 ? 'mensaje' : 'mensajes'}`,
     toolCallCount: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta' : 'llamadas a herramientas'}`,
@@ -3659,6 +4035,7 @@ export const esOverrides = {
       copyId: 'Copiar ID',
       export: 'Exportar',
       branchFrom: 'Rama',
+      branchTag: branch => `rama ${branch}`,
       rename: 'Renombrar',
       archive: 'Archivar',
       unarchive: 'Desarchivar',
@@ -3667,6 +4044,8 @@ export const esOverrides = {
       hideTabBar: 'Ocultar barra de pestañas',
       openInNewTab: 'Abrir en una pestaña nueva',
       openInSplit: 'Abrir en vista dividida',
+      alreadyOpen: 'Ya está abierto',
+      openInNewTabAlreadyOpen: 'Abrir en una pestaña nueva, no disponible, ya está abierto',
       copyIdFailed: 'No se pudo copiar el ID de sesión',
       sessionActions: 'Acciones de sesión',
       sessionRunning: 'Sesión en ejecución',
@@ -3675,8 +4054,27 @@ export const esOverrides = {
       finishedUnread: 'Finalizada — sin leer',
       backgroundRunning: 'Tarea en segundo plano en ejecución',
       draftSession: 'Borrador — aún no se ha enviado nada',
+      statusWorking: 'Trabajando',
+      statusNeedsYou: 'Te necesita',
+      statusNeedsInput: 'Necesita entrada',
+      statusDelegatingSimple: count => `${count} en curso`,
+      statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'subagente' : 'subagentes'}`,
+      statusBackgroundSimple: 'En curso',
+      statusBackgroundAdvanced: 'Tarea en segundo plano',
+      popoverWorkingSimple: count => `Escribiendo respuesta · ${count} ${count === 1 ? 'tarea' : 'tareas'} en curso`,
+      popoverWorkingAdvanced: count => `Escribiendo respuesta · ${count} ${count === 1 ? 'subagente' : 'subagentes'} en curso`,
+      popoverDelegatingSimple: count => `Terminando · quedan ${count} ${count === 1 ? 'tarea' : 'tareas'}`,
+      popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'subagente' : 'subagentes'} en curso`,
+      taskStatusRunning: 'En curso',
+      taskStatusDone: 'Listo',
+      srDelegatingSimple: count => `respuesta lista, ${count} ${count === 1 ? 'tarea' : 'tareas'} aún en curso`,
+      srDelegatingAdvanced: count => `respuesta lista, ${count} ${count === 1 ? 'subagente' : 'subagentes'} aún en curso`,
+      srAllTasksDoneSimple: 'todas las tareas listas',
+      srAllTasksDoneAdvanced: 'todos los subagentes listos',
+      rollupNeedsYou: count => `${count} te necesita`,
+      rollupWorking: count => `${count} trabajando`,
+      rollupRunning: count => `${count} en curso`,
       handoffOrigin: platform => `Transferido desde ${platform}`,
-      continuationOrigin: 'Continuación automática: esta conversación fue comprimida y continuada',
       ownedByProfile: profile => `Perfil: ${profile}`,
       renamed: 'Renombrada',
       renameFailed: 'No se pudo renombrar',
@@ -3709,11 +4107,17 @@ export const esOverrides = {
     markAllRead: 'Marcar todo como leído'
   },
   composer: {
+    ...portalComposerCopy.es,
     message: 'Mensaje',
-    wakingProfile: profile => `Despertando ${profile}…`,
+    switchingProfile: profile => `Cambiando a ${profile}…`,
+    switchingProfileSlow: 'Aún conectando. Los mensajes que envíes ahora esperarán y llegarán a este agente.',
+    switchProfileFailed: profile => `No se pudo cambiar a ${profile}`,
+    willSendTo: profile => `Se enviará a ${profile}`,
     placeholderStarting: 'Iniciando Hermes...',
     placeholderReconnecting: 'Reconectando con Hermes…',
     placeholderFollowUp: 'Enviar seguimiento',
+    useSuggestion: 'Usar sugerencia',
+    browseAllSessions: 'Ver todas las sesiones…',
     newSessionPlaceholders: [
       '¿Qué vamos a construir?',
       'Dale una tarea a Hermes',
@@ -3753,13 +4157,53 @@ export const esOverrides = {
     stopDictation: 'Detener dictado',
     transcribingDictation: 'Transcribiendo dictado',
     voiceControls: 'Voz',
+    sessionControls: 'Controles de sesión',
     voiceEngine: 'Motor del chat de voz',
     voiceEngineChained: 'Voz a texto + voz de Hermes',
     voiceEngineLive: 'GPT-Live (full-duplex, delega en Hermes)',
-    voiceEngineLiveNeedsKey: 'Requiere una clave API de OpenAI',
+    voiceEngineLiveNeedsKey: 'GPT-Live: inicia sesión en Nous o ChatGPT, o añade una clave API de OpenAI',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega en Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live: añade una clave API de Gemini',
+    voiceEngineNotInNous: 'GPT-Live usa tu cuenta de Nous (acceso de pago), tu sesión de ChatGPT o una clave de OpenAI; las demás voces en vivo usan tu propia cuenta de xAI, Google o ElevenLabs. La transcripción + la voz de Hermes funcionan con Nous.',
+    voiceAccessDescription: 'Las voces en vivo usan tu suscripción, tu propia clave API o (GPT-Live) tu cuenta de Nous. En Auto va primero tu propia suscripción, luego tu clave API y luego los créditos de Nous, cada uno cuando el anterior no puede atender la llamada.',
+    voiceAccessUse: engine => `${engine} usa`,
+    voiceAccessAuto: 'Primero suscripción, luego clave API',
+    voiceAccessAutoNous: 'Primero suscripción, luego clave API, luego Nous',
+    voiceAccessSubscriptionOnly: 'Solo suscripción',
+    voiceAccessApiKeyOnly: vendor => `Solo clave API de ${vendor}`,
+    voiceAccessNousOnly: 'Solo créditos de Nous',
+    voiceAccessSignedIn: account => `Sesión de ${account}: conectada`,
+    voiceAccessNotSignedIn: account => `Sesión de ${account}: no conectada`,
+    voiceAccessNoSubscription: (engine, vendor) =>
+      `${engine} no tiene opción de inicio de sesión: funciona con tu clave API de ${vendor}.`,
+    voiceAccessKeyAdded: vendor => `Clave API de ${vendor}: añadida`,
+    voiceAccessKeyMissing: vendor => `Clave API de ${vendor}: no añadida`,
+    voiceAccessNous: held => (held ? 'Créditos de Nous: disponibles (cuenta de Nous de pago)' : 'Créditos de Nous: no disponibles (requiere una cuenta de Nous de pago)'),
+    voiceAccessNousRefresh: 'Créditos de Nous: tu sesión de Nous se renovará al empezar una llamada',
+    voiceAccessAddKey: 'Añadir clave API',
+    voiceAccessNextSubscription: account => `Próxima llamada: tu plan de ${account}`,
+    voiceAccessNextChain: steps => `Próxima llamada: ${steps}, cada uno cuando el anterior no puede atender la llamada`,
+    voiceAccessThen: (before, after) => `${before}, luego ${after}`,
+    voiceAccessStepPlan: account => `tu plan de ${account}`,
+    voiceAccessStepApiKey: vendor => `tu clave API de ${vendor}`,
+    voiceAccessStepNous: 'tus créditos de Nous',
+    voiceAccessNextApiKey: vendor => `Próxima llamada: tu clave API de ${vendor} (se cobra por minuto)`,
+    voiceAccessNextNous: 'Próxima llamada: tus créditos de Nous (se cobra por segundo)',
+    voiceAccessNextNone: 'Próxima llamada: aún no disponible.',
+    voiceAccessNextPinned: 'Próxima llamada: no disponible con esta opción. Inicia sesión o elige otra opción arriba.',
     voiceEngineChangeFailed: 'No se pudo cambiar el motor del chat de voz',
     voiceEngineChainedShort: 'voz a texto',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: 'Automático (la mejor voz en directo con clave)',
+    voiceEngineAutoPicked: name => `Automático — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice (full-duplex, delega en Hermes)',
+    voiceEngineGrokLiveNeedsKey: 'Grok Voice: inicia sesión o añade una clave API de xAI',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (full-duplex, delega en Hermes)',
+    voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: añade una clave API de ElevenLabs',
+    voiceEngineElevenLabsLiveShort: 'ElevenLabs',
+    voiceEngineGrokLiveShort: 'Grok Voice',
+    voiceEngineSignIn: account => `Iniciar sesión con ${account}`,
     voiceDictation: 'Dictado por voz',
     speakReplies: 'Leer las respuestas en voz alta',
     stopSpeakingReplies: 'Dejar de leer las respuestas en voz alta',
@@ -3807,26 +4251,20 @@ export const esOverrides = {
         'Poner un prompt en cola para el siguiente turno, o listar/editar/quitar/mover/vaciar los prompts en cola',
       '/steer': 'Insertar un mensaje tras la siguiente llamada a herramienta sin interrumpir',
       '/goal': 'Fijar un objetivo permanente en el que Hermes trabaja durante varios turnos hasta cumplirlo',
-      '/heartbeat': 'Configurar un prompt recurrente que vuelve a esta sesión cuando está inactiva',
       '/refine': 'Revisar esta conversación ahora y guardar lo aprendido en memoria/skills',
       '/review':
         'Lanzar un subagente independiente para revisar el trabajo que se acaba de comentar (PR, código, docs)',
       '/loop': 'Volver a ejecutar un prompt a intervalos regulares en esta sesión',
       '/plan': 'Escribir un plan de implementación en markdown en .hermes/plans/ sin ejecutar nada',
       '/moa': 'Ejecutar un prompt con el preajuste predeterminado de Mixture of Agents y luego restaurar tu modelo',
-      '/subgoal': 'Añadir o gestionar criterios adicionales del objetivo activo',
       '/status': 'Mostrar el estado de la sesión actual',
-      '/egress': 'Mostrar el estado del proxy de salida de Docker',
       '/context':
         'Mostrar la vista detallada de la ventana de contexto con indicador de uso, desglose por categoría, estadísticas de compresión y rendimiento',
       '/whoami': 'Mostrar tu acceso a los comandos de barra (admin / usuario)',
       '/profile': 'Cambiar el perfil activo de Hermes',
-      '/codex-runtime': 'Activar o desactivar el runtime codex app-server para modelos OpenAI/Codex',
       '/personality': 'Establecer una personalidad predefinida',
-      '/battery': 'Mostrar u ocultar un indicador de batería por colores en la barra de estado',
       '/timestamps': 'Mostrar u ocultar las marcas de tiempo [HH:MM] en los mensajes y /history',
       '/diff': 'Mostrar los cambios de git en el directorio de trabajo',
-      '/focus': 'Activar o desactivar la vista de enfoque: solo tu prompt y la respuesta final',
       '/yolo': 'Activar o desactivar YOLO: aprobar automáticamente los comandos peligrosos',
       '/approvals': 'Mostrar o establecer el modo persistente de aprobación de comandos peligrosos',
       '/reasoning': 'Esfuerzo o visualización del razonamiento [<level> [--global]|show|hide|full|clamp]',
@@ -3841,15 +4279,13 @@ export const esOverrides = {
       '/init': 'Generar o actualizar las instrucciones de proyecto AGENTS.md a partir de un análisis del repositorio',
       '/suggestions': 'Revisar las automatizaciones sugeridas (aceptar/descartar)',
       '/blueprint': 'Configurar una automatización a partir de una plantilla',
-      '/browser': 'Gestionar el navegador del agente [connect|disconnect|status|use]',
+      '/browser': 'Gestionar el navegador del agente [connect|disconnect|status]',
       '/palette': 'Abrir la paleta de comandos aproximada (también Ctrl+P)',
       '/usage':
         'Mostrar el uso de tokens y los límites de frecuencia; `reset` canjea un restablecimiento de límite de Codex acumulado',
-      '/subscription': 'Ver tu plan de Nous y cambiarlo en el navegador',
-      '/topup': 'Mostrar tu saldo de Nous y gestionar la facturación en el portal',
       '/platform': 'Pausar, reanudar o listar una plataforma del gateway que falla',
       '/version': 'Mostrar la versión de Hermes Agent',
-      '/debug': 'Subir un informe de depuración (información del sistema + registros) y obtener enlaces para compartir',
+      '/debug': 'Informe de depuración (versiones, claves de configuración, recuentos de errores; sin texto de registros): muestra primero el aviso de privacidad; /debug upload comparte enlaces',
       '/model': 'Cambiar el modelo de esta sesión'
     },
     hotkeyDescs: {
@@ -3887,6 +4323,15 @@ export const esOverrides = {
     queueResume: 'Reanudar',
     queueResumeTip: 'La cola se pausó al detener; reanuda el envío de los turnos en cola',
     queueLostNote: 'Turno perdido durante el reinicio',
+    workerChecking: 'Comprobando la ejecución anterior',
+    workerPaused: 'Chat en pausa. Es posible que la ejecución anterior siga en curso.',
+    workerStillPaused: 'Sigue en pausa. Es posible que la ejecución anterior siga en curso.',
+    workerCheckAgain: 'Volver a comprobar',
+    workerInspect: 'Ver progreso',
+    workerLeavePaused: 'Mantener en pausa',
+    workerCheckFailed: 'No se pudo comprobar la ejecución anterior. Este chat sigue en pausa.',
+    workerNoProgress: 'Aún no hay progreso guardado.',
+    workerReadFailed: 'No se pudo leer el progreso guardado.',
     restoreImageDraft: 'Restaurar borrador con imagen',
     queueCancelFailed: 'No se pudo quitar el turno en cola',
     queueLostDiscard: 'Descartar',
@@ -3922,43 +4367,6 @@ export const esOverrides = {
     snippetsDesc: 'Elige un prompt inicial para insertarlo en el compositor.',
     dropFiles: 'Suelta archivos para adjuntarlos',
     dropSession: 'Suelta para enlazar este chat',
-    mcpSuggestions: {
-      label: server => `Añadir ${server}`,
-      tip: keyword => `Sugerido porque mencionaste "${keyword}" — haz clic para conectar`,
-      connecting: server => `Conectando ${server}…`,
-      cancelTip: 'Haz clic para cancelar',
-      added: server => `${server} añadido`,
-      addedTip: 'Conectado — sus herramientas están listas en este chat',
-      connectFailed: server => `No se pudo conectar ${server}`
-    },
-    skillSuggestions: {
-      label: skill => `Usar habilidad: ${skill}`,
-      tip: skill => `Mencionaste "${skill}" — haz clic para empezar con esa habilidad`,
-      done: skill => `Añadido /${skill}`,
-      doneTip: 'La habilidad se carga cuando envíes'
-    },
-    githubSuggestions: {
-      label: 'Configurar GitHub',
-      tip: 'GitHub funciona aquí mediante las skills de la CLI gh: haz clic para conectar tu cuenta',
-      done: 'Se añadió /github-auth',
-      doneTip: 'Envía el mensaje y el agente te guiará para iniciar sesión en GitHub'
-    },
-    repairSuggestions: {
-      label: server => `Reconectar ${server}`,
-      tip: server => `Una llamada a ${server} acaba de fallar con un error de conexión`,
-      working: server => `Reconectando ${server}…`,
-      workingTip: 'Haz clic para cancelar',
-      done: server => `${server} reconectado`,
-      doneTip: 'Las credenciales nuevas están activas en este chat',
-      failed: server => `No se pudo reconectar ${server}`
-    },
-    cronSuggestions: {
-      label: 'Programar esto',
-      tip: phrase => `"${phrase}" suena recurrente — ejecútalo con un horario en su lugar`,
-      prefix: 'Configúralo como tarea programada:',
-      done: 'Marcado para programar',
-      doneTip: 'Envíalo y el agente creará la tarea'
-    },
     snippets: {
       codeReview: {
         label: 'Revisión de código',
@@ -3982,8 +4390,11 @@ export const esOverrides = {
     showStack: 'Mostrar la pila de estado',
     agents: 'Agentes',
     background: count => `${count} en segundo plano`,
+    backgroundTask: 'Tarea en segundo plano',
+    subagent: 'Subagente',
     goalActive: 'Objetivo activo',
     goalBlocked: 'Objetivo bloqueado',
+    goalNeedsYou: 'Objetivo esperando por ti',
     goalDone: 'Objetivo completado',
     goalPaused: 'Objetivo en pausa',
     goalWaiting: 'Objetivo esperando',
@@ -3991,6 +4402,7 @@ export const esOverrides = {
     todos: (done, total) => `Tareas ${done}/${total}`,
     previousTodos: (done, total) => `Tareas anteriores ${done}/${total}`,
     running: 'En ejecución',
+    tasksRunning: count => `${count} tarea${count === 1 ? '' : 's'} en curso`,
     stop: 'Detener',
     dismiss: 'Descartar',
     exit: code => `salida ${code}`,
@@ -3999,6 +4411,9 @@ export const esOverrides = {
       goalDoneTurns: (turns: number) => `${turns} ${turns === 1 ? 'turno' : 'turnos'}`,
       goalTurn: (turn: number) => `Turno ${turn}`,
       goalActions: 'Acciones del objetivo',
+      copyGoal: 'Copiar objetivo',
+      editGoal: 'Editar objetivo',
+      stopGoal: 'Detener objetivo',
       viewDetails: 'Ver detalles',
       addCriterion: 'Añadir criterio',
       addCriterionDialogTitle: 'Añadir criterio',
@@ -4006,6 +4421,7 @@ export const esOverrides = {
       criterionLabel: 'Criterio',
       pauseGoal: 'Pausar objetivo',
       resumeGoal: 'Reanudar objetivo',
+      continueGoal: (turns: number) => `Continuar ${turns} turnos más`,
       resumeNow: 'Reanudar ahora',
       clearGoal: 'Borrar objetivo',
       clearGoalConfirmTitle: '¿Borrar el objetivo?',
@@ -4053,6 +4469,9 @@ export const esOverrides = {
       stopLoopConfirmTitle: '¿Detener el bucle?',
       stopLoopConfirmBody: '¿Seguro que quieres detener este bucle?',
       dismissLoop: 'Descartar bucle',
+      dismissGoal: 'Descartar objetivo',
+      goalIdleHours: hours => `inactivo ${hours} h`,
+      goalIdleDays: days => `inactivo ${days} d`,
       loopPromptLabel: 'Prompt',
       loopCadenceLabel: 'Frecuencia',
       loopUntilLabel: 'Condición de fin',
@@ -4114,6 +4533,8 @@ export const esOverrides = {
       scopeUncommitted: 'Sin confirmar',
       scopeBranch: 'Rama',
       scopeLastTurn: 'Último turno',
+      pinnedTo: title => `Fijado a ${title}`,
+      pinnedToOtherChat: 'Fijado a otro chat',
       commit: 'Hacer commit',
       commitAndPush: 'Hacer commit y enviar',
       commitPlaceholder: (shortcut: string) => `Mensaje (${shortcut} para hacer commit)`,
@@ -4130,6 +4551,10 @@ export const esOverrides = {
       branchOffFrom: base => `Nueva rama desde ${base}`,
       switchTo: branch => `Cambiar a ${branch}`,
       switchFailed: branch => `No se pudo cambiar a ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}, activa en ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 rama' : `${count} ramas`),
+      sessionBranchesTitle: 'Ramas en las que trabaja este chat',
+      mainLane: 'Este chat',
       worktrees: 'Worktrees'
     }
   },
@@ -4155,6 +4580,8 @@ export const esOverrides = {
     versionDetailsBody:
       'Esta instalación se administra fuera de la app. Actualízala de la misma forma en que la instalaste.',
     versionDetailsVersion: 'Versión',
+    versionDetailsClient: 'Este dispositivo',
+    versionDetailsBackend: 'Backend conectado',
     versionDetailsCommit: 'Commit',
     versionDetailsBuildOrigin: 'Origen de la compilación',
     versionDetailsDistribution: 'Distribución',
@@ -4224,6 +4651,8 @@ export const esOverrides = {
     openDownloadPage: 'Abrir la página de descarga',
     latestBody: 'Estás usando la versión más reciente.',
     latestBodyBackend: 'El backend está ejecutando la versión más reciente.',
+    latestBodyBackendTrack: track => `El backend está ejecutando la versión más reciente (${track}).`,
+    latestBodyBackendAhead: track => `El backend está por delante de la última versión (${track}).`,
     allSetTitle: 'Todo listo',
     availableTitle: 'Nueva actualización disponible',
     availableBody: 'Hay una nueva versión de Hermes lista para instalar.',
@@ -4233,6 +4662,9 @@ export const esOverrides = {
     availableBodyNoChangelog:
       'Hay una versión más reciente lista. Las notas de la versión no están disponibles para este tipo de instalación.',
     updateNow: 'Actualizar ahora',
+    restartToUpdate: 'Reiniciar para actualizar',
+    updateStagedReady: 'Actualización lista — reinicia para aplicar',
+    updatePreparingBackground: 'Preparando actualización en segundo plano…',
     maybeLater: 'Quizá más tarde',
     moreChanges: count => `+ ${count} ${count === 1 ? 'cambio incluido' : 'cambios incluidos'}.`,
     copyFullLog: 'Copiar el registro de cambios completo',
@@ -4286,6 +4718,7 @@ export const esOverrides = {
     changeLogOther: 'Otras mejoras',
     changeLogFallbackLabel: 'En esta actualización',
     changeLogFallbackItem: 'Mejoras y correcciones',
+    wait: esUpdateWait,
     applyStatus: {
       preparing: 'Actualizando backend…',
       pulling: 'Actualizando backend…',
@@ -4374,6 +4807,16 @@ export const esOverrides = {
     openLogs: 'Abrir registros'
   },
   onboarding: esOnboarding,
+  pageDescriptions: {
+    library: 'Imágenes, archivos y enlaces que tus agentes crearon o guardaron, todo en un solo lugar.',
+    agent: 'Lo que este agente puede hacer, lo que sabe y cuándo trabaja por su cuenta.',
+    providers: 'Los servicios de IA en los que se ejecutan tus agentes. Inicia sesión con una cuenta o añade una clave.',
+    toolsKeys: 'Claves que permiten a tus agentes usar herramientas externas, como la búsqueda web o la voz.',
+    mainModel: 'El modelo con el que empiezan los chats nuevos y cuánto piensa antes de responder.',
+    behavior: 'Cómo te hablan tus agentes y qué muestran en un chat.',
+    projectsDiscovery:
+      'Dónde trabajan tus agentes en este ordenador y qué carpetas revisa Hermes en busca de proyectos.'
+  },
   freeTier: {
     providerRowTitle: 'Nous · plan gratuito',
     providerRowPitch: 'Inicia sesión con una cuenta de Nous para desbloquear más modelos y herramientas.',
@@ -4391,29 +4834,25 @@ export const esOverrides = {
     signIn: 'Iniciar sesión',
     signInHeading: 'Inicia sesión con una cuenta de Nous para desbloquear más modelos y herramientas.',
     settingUp: 'Configurando la inferencia gratuita…',
-    codeBody: 'Introduce este código en tu navegador para terminar de iniciar sesión.',
-    copyLink: 'Copiar enlace',
+    finishInBrowser: 'Termina en tu navegador',
     doNotShare: 'No compartas este código.',
+    openPageAgain: 'Abrir la página de nuevo',
     waiting: 'Esperando el inicio de sesión…',
     finishingHeading: 'Terminando el inicio de sesión…',
     finishingBody: 'Aprobado en el navegador. Obteniendo los tokens de tu cuenta.',
-    signedInAs: (email: string) => `Sesión iniciada como ${email}`,
+    signedInAsLabel: 'Sesión iniciada como',
     signedIn: 'Sesión iniciada.',
     completedBody: 'Tu cuenta ya incluye inferencia y herramientas.',
+    reconnect: 'Reconectar',
+    openConnectors: 'Abrir Conectores',
     defaultModel: 'Modelo predeterminado',
     change: 'Cambiar',
     done: 'Listo',
     notNow: 'Ahora no',
     tryAgain: 'Reintentar',
-    startAgain: 'Empezar de nuevo',
     didNotComplete: 'No se completó el inicio de sesión',
-    rejectedBody: 'No pasa nada, sigues en el servicio gratuito de Nous. Inicia sesión cuando quieras.',
-    supersededBody:
-      'Un código de inicio de sesión más reciente sustituyó a este. Usa el más reciente o empieza de nuevo.',
     timedOutHeading: 'Ese enlace de inicio de sesión caducó',
     timedOutBody: 'Empieza de nuevo cuando quieras. Sigues en el servicio gratuito de Nous.',
-    retiredBody:
-      'Tu sesión terminó antes de completar el inicio de sesión. Hermes iniciará una nueva; luego vuelve a iniciar sesión cuando quieras.',
     errorBody: 'No se completó el inicio de sesión. Vuelve a intentarlo cuando quieras.',
     busyHeading: 'Ya casi está',
     busyBody: (wait: string) =>
@@ -4470,7 +4909,31 @@ export const esOverrides = {
     wasPrice: 'antes',
     customModel: 'Modelo personalizado',
     addCustomModelAction: 'Añadir modelo personalizado…',
-    customModelPlaceholder: 'Escribe un ID de modelo, p. ej., openai/gpt-5'
+    customModelPlaceholder: 'Escribe un ID de modelo, p. ej., openai/gpt-5',
+    customModelUse: (model, provider) => `Usar «${model}» como modelo personalizado en ${provider}`,
+    today: 'Hoy',
+    week: 'Semana',
+    month: 'Mes',
+    topTier: 'Modelos grandes (mensual)',
+    included: 'Todos los modelos de abajo están incluidos',
+    pausedRenewal: 'en pausa: renovación impagada',
+    pausedOther: 'en pausa',
+    includedUsedUp: 'Uso incluido agotado',
+    limitReached: (name: string) => `Límite ${name} alcanzado`,
+    limitNames: { day: 'diario', month: 'mensual', top_tier: 'mensual de modelos grandes', week: 'semanal' },
+    limitThenCredits: 'los modelos de pago ahora usan tus créditos (pago por uso)',
+    limitThenCreditsLarge: 'los modelos grandes ahora usan tus créditos (pago por uso)',
+    limitThenWait: 'solo modelos gratuitos hasta entonces',
+    limitThenWaitLarge: 'modelos grandes en pausa hasta entonces',
+    percentUsed: (percent: string) => `${percent} usado`,
+    resetsIn: (duration: string) => `se restablece en ${duration}`,
+    usageFree: 'Gratis',
+    usageBasis: (model: string) => `1× = precio de ${model}`,
+    usageMultiplierTip: (multiplier: string, model: string) =>
+      `Usa unas ${multiplier}× veces el uso de tu plan por solicitud que ${model}.`,
+    usageLessTip: (model: string) => `Usa menos del uso de tu plan por solicitud que ${model}.`,
+    sectionRecommended: 'Recomendados',
+    sectionOther: 'Otros modelos'
   },
   modelVisibility: {
     title: 'Modelos',
@@ -4505,11 +4968,17 @@ export const esOverrides = {
       xhigh: 'Extra alto',
       max: 'Máximo',
       ultra: 'Ultra',
+      persistent: 'Persistente',
       sendsOnRoute: (level: string) => `envía ${level} en esta ruta`,
       updateFailed: 'No se pudo actualizar la opción del modelo',
-      fastFailed: 'No se pudo actualizar el modo rápido'
+      fastFailed: 'No se pudo actualizar el modo rápido',
+      daybreak: 'Daybreak',
+      daybreakFailed: 'No se pudo actualizar Daybreak',
+      extendedContext: (size: string) => `Contexto de ${size}`
     },
     gatewayMenu: {
+      connectionLabel: 'Conexión',
+      inferenceLabel: 'Inferencia',
       gateway: 'Gateway',
       connected: 'Conectado',
       connecting: 'Conectando',
@@ -4523,9 +4992,28 @@ export const esOverrides = {
       connection: label => `Conexión: ${label}`,
       recentActivity: 'Actividad reciente',
       viewAllLogs: 'Ver todos los registros →',
-      messagingPlatforms: 'Plataformas de mensajería'
+      messagingPlatforms: 'Plataformas de mensajería',
+      machineStatus: (machine, status) => `Estado de ${machine}: ${status}`,
+
+      address: 'Dirección',
+      cloudMachine: 'Máquina de Hermes Cloud',
+      deviceActions: device => `Detalles y acciones del dispositivo: ${device}`,
+      expandAgentsFor: device => `Expandir los agentes de ${device}`,
+      collapseAgentsFor: device => `Contraer los agentes de ${device}`,
+      openInSettings: 'Abrir en ajustes',
+      ordering: 'Orden',
+      troubleshootConnection: 'Solucionar problemas de conexión',
+      viewActivity: 'Ver actividad',
+      reconnectDevice: 'Reconectar este dispositivo',
+      checkAgain: 'Comprobar de nuevo',
+      switchToMachine: 'Cambiar a este gateway',
+      machineSettings: 'Gateways',
+      restartTitle: '¿Reiniciar el gateway?',
+      restartBody: 'Las respuestas en curso en este gateway se detendrán. Vuelve en unos segundos y se reconecta solo.'
     },
     approvalMode: {
+      perProfile: 'Por perfil',
+      perProfileDescription: 'El modo de aprobación se configura por perfil. Abre un bot o perfil para cambiar su modo.',
       title: 'Modo de aprobación',
       ariaLabel: mode => `Modo de aprobación: ${mode}`,
       manual: 'Manual',
@@ -4533,7 +5021,9 @@ export const esOverrides = {
       smart: 'Inteligente',
       smartDescription: 'Evaluar automáticamente las acciones y preguntar cuando sea necesario',
       off: 'Desactivado',
-      offDescription: 'Ejecutar sin solicitudes de aprobación'
+      offDescription: 'Ejecutar sin solicitudes de aprobación',
+      unread: 'Desconocido',
+      unreadDescription: 'Este agente no está conectado ahora, así que aún no se puede leer su modo de aprobación.'
     },
     statusbar: {
       unknown: 'desconocido',
@@ -4556,6 +5046,12 @@ export const esOverrides = {
       closeCommandCenter: 'Cerrar Centro de comandos',
       openCommandCenter: 'Abrir Centro de comandos',
       showTerminal: 'Mostrar terminal',
+      promptCacheLive: 'Caché activa',
+      promptCacheCold: 'Caché fría',
+      promptCacheLiveTitle: until =>
+        `La caché del prompt sigue activa hasta las ${until}: tu próximo mensaje la reutiliza, cuesta menos y empieza antes`,
+      promptCacheColdTitle: 'La caché del prompt está fría: tu próximo mensaje vuelve a procesar todo el prompt a precio completo',
+      togglePromptCache: 'Caché del prompt',
       hideTerminal: 'Ocultar terminal',
       gateway: 'Gateway',
       gatewayReady: 'listo',
@@ -4581,6 +5077,7 @@ export const esOverrides = {
       toggleVersion: 'Versión y actualizaciones',
       toggleFreeTier: 'Plan gratuito',
       toggleWorkspace: 'Espacio de trabajo',
+      moreProjects: 'Más proyectos',
       cacheHitRateTitle:
         'Tasa de aciertos de la caché de prompts en esta sesión: los tokens en caché cuestan menos, así que cuanto más alta, más barato',
       tokensPerSecondTitle: 'Tokens de salida por segundo, promediados en las últimas 10 llamadas al modelo',
@@ -4608,6 +5105,16 @@ export const esOverrides = {
         toggle: 'Recursos del sistema'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `No se pudo actualizar el uso (próximo intento ${when})`,
+          freshChat: 'Todos los chats de este plan la comparten. Un chat nuevo libera contexto, no cuota.',
+          lastRead: ago => `Última lectura ${ago}, no en vivo.`,
+          resetsIn: when => `se restablece en ${when}`,
+          throttled: when => `Las lecturas de uso están limitadas (próximo intento ${when})`,
+          title: 'Cuota del plan',
+          unavailable: 'El uso no está disponible ahora',
+          used: percent => `${percent} usado`
+        },
         categories: {
           conversation: 'Conversación',
           mcp: 'MCP',
@@ -4617,6 +5124,15 @@ export const esOverrides = {
           subagent_definitions: 'Definiciones de subagente',
           system_prompt: 'Prompt del sistema',
           tool_definitions: 'Definiciones de herramientas'
+        },
+        compact: {
+          action: 'Compactar conversación',
+          busyHint: 'Termina o detén primero la respuesta en curso',
+          confirm: 'Compactar',
+          hint: 'Resume el contexto anterior para hacer espacio. Continúa en esta misma conversación.',
+          question: '¿Compactar esta conversación en un resumen?',
+          questionNamed: title => `¿Compactar «${title}» en un resumen?`,
+          working: 'Compactando…'
         },
         empty: 'Aún no hay datos de contexto',
         loading: 'Cargando desglose…',
@@ -4638,6 +5154,8 @@ export const esOverrides = {
     }
   },
   rightSidebar: {
+    terminalDropUnquotable: (shell, paths) =>
+      `Estos nombres no se pueden escribir de forma segura en ${shell}: ${paths}`,
     aria: 'Barra lateral derecha',
     panelsAria: 'Paneles de la barra lateral derecha',
     files: 'Sistema de archivos',
@@ -4678,6 +5196,16 @@ export const esOverrides = {
     terminalNew: 'Nueva terminal',
     terminalCloseOthers: 'Cerrar las demás',
     terminalCloseAll: 'Cerrar todo',
+    terminalNewOn: 'Nueva terminal en…',
+    terminalGatewayRemoved: 'Gateway eliminado',
+    terminalGatewayRemovedBody:
+      'Se eliminó el gateway donde se ejecutaba esta terminal, así que no puede reabrirse. Cierra esta pestaña.',
+    terminalGatewayNoShellBody:
+      'Este gateway no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
+    terminalGatewayTooOldBody: 'El Hermes de este gateway es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
+    terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus gateways guardados, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.',
+    terminalDisconnectedBody:
+      'Terminal desconectada. Pulsa Intro para iniciar una nueva shell; el historial se conserva.',
     addToChat: 'Añadir al chat'
   },
   preview: {
@@ -4703,9 +5231,9 @@ export const esOverrides = {
     binaryTitle: 'Esto parece un archivo binario',
     binaryBody: label => `Previsualizar ${label} puede mostrar texto ilegible.`,
     largeTitle: 'Este archivo es grande',
-    largeBody: (label, size) => `${label} pesa ${size}. Hermes solo mostrará los primeros 512 KB.`,
+    largeBody: (label, size) => `${label} pesa ${size}. Los archivos grandes pueden tardar un momento en cargarse.`,
     previewAnyway: 'Previsualizar de todos modos',
-    truncated: 'Mostrando los primeros 512 KB.',
+    truncated: 'Vista previa truncada en el límite de tamaño.',
     noInlineTitle: 'Sin vista previa inline',
     noInlineBody: mimeType => `${mimeType || 'Este tipo de archivo'} aún puede adjuntarse como contexto.`,
     edit: 'Editar',
@@ -4739,62 +5267,8 @@ export const esOverrides = {
       sentMessage: count =>
         `${count} ${count === 1 ? 'entrada de registro añadida' : 'entradas de registro añadidas'} al compositor`
     },
-    web: {
-      appFailedToBoot: 'La app de vista previa no arrancó',
-      serverNotFound: 'Servidor no encontrado',
-      remoteLoopback:
-        'Esta dirección apunta al equipo que ejecuta tu agente, no a este. El panel del navegador carga las páginas localmente, así que un servidor de desarrollo remoto necesita un reenvío de puertos o un nombre de host accesible.',
-      failedToLoad: 'No se pudo cargar la vista previa',
-      tryAgain: 'Intentar de nuevo',
-      restarting: 'Hermes se está reiniciando...',
-      askRestart: 'Pedir a Hermes que reinicie el servidor',
-      lookingRestart: taskId => `Hermes está buscando un servidor de vista previa para reiniciar (${taskId})`,
-      restartingTitle: 'Reiniciando servidor de vista previa',
-      restartingMessage:
-        'Hermes está trabajando en segundo plano. Mira la consola de vista previa para ver el progreso.',
-      startRestartFailed: message => `No se pudo iniciar el reinicio del servidor: ${message}`,
-      restartFailed: 'Falló el reinicio del servidor',
-      hideConsole: 'Ocultar consola de vista previa',
-      showConsole: 'Mostrar consola de vista previa',
-      hideDevTools: 'Ocultar DevTools de vista previa',
-      openDevTools: 'Abrir DevTools de vista previa',
-      goBack: 'Atrás',
-      goForward: 'Adelante',
-      reload: 'Recargar página',
-      address: 'Dirección',
-      addressPlaceholder: 'Introduce una dirección',
-      blankPageBody: 'Escribe una dirección arriba para navegar o pide a Hermes que abra una página.',
-      finishedRestarting: message =>
-        `Hermes terminó de reiniciar el servidor de vista previa${message ? `: ${message}` : ''}`,
-      failedRestarting: message => `Falló el reinicio del servidor: ${message}`,
-      unknownError: 'error desconocido',
-      restartedTitle: 'Servidor de vista previa reiniciado',
-      reloadingNow: 'Recargando la vista previa ahora.',
-      restartFailedTitle: 'Falló el reinicio de la vista previa',
-      restartFailedMessage: 'Hermes no pudo reiniciar el servidor.',
-      stillWorking:
-        'Hermes sigue trabajando, pero aún no llegó ningún resultado de reinicio. Puede que el comando del servidor siga en primer plano.',
-      workspaceReloading: 'El espacio de trabajo cambió, recargando vista previa',
-      fileChanged: url => `Archivo cambiado, recargando vista previa: ${url}`,
-      filesChanged: (count, url) => `${count} cambios de archivo, recargando vista previa: ${url}`,
-      watchFailed: message => `No se pudo vigilar el archivo de vista previa: ${message}`,
-      moduleMimeDescription:
-        'Los scripts de módulo se están sirviendo con el tipo MIME incorrecto. Normalmente significa que un servidor de archivos estáticos sirve una app Vite/React en lugar del dev server del proyecto.',
-      loadFailedConsole: (code, message) => `Carga fallida${code ? ` (${code})` : ''}: ${message}`,
-      unreachableDescription: 'No se pudo acceder a la página de vista previa.',
-      openTarget: url => `Abrir ${url}`,
-      fallbackTitle: 'Vista previa',
-      annotate: 'Anotar',
-      annotateOn: 'Dejar de anotar',
-      annotateNeedPage: 'Primero abre una página en el navegador integrado.',
-      annotateFailed: 'No se pudo iniciar el modo de anotación',
-      commenting: 'Comentando',
-      addComments: (count: number) => (count === 1 ? 'Añadir 1 comentario' : `Añadir ${count} comentarios`),
-      commentPlaceholder: 'Añade un comentario...',
-      commentTitle: (n: number) => `Comentario ${n}`,
-      saveComment: 'Guardar',
-      cancelComment: 'Cancelar comentario'
-    }
+    web: esPreviewWeb,
+    reportExport: esReportExport
   },
   interfaceMode: {
     title: 'Modo de interfaz',
@@ -4809,6 +5283,12 @@ export const esOverrides = {
       label: 'Avanzado',
       description:
         'Para desarrolladores. Terminal, archivos, diferencias, barra de estado y diseños, como los configures.'
+    },
+    actions: {
+      switchToAdvanced: 'Cambiar al modo Avanzado',
+      switchToSimple: 'Cambiar al modo Simple',
+      currentlySimple: 'Modo Simple actual',
+      currentlyAdvanced: 'Modo Avanzado actual'
     }
   },
   zones: {
@@ -4818,6 +5298,8 @@ export const esOverrides = {
     hideStripTab: title => `Ocultar ${title}`,
     zoneMenuLabel: title => `Opciones de zona para ${title}`,
     lastTabKeptTitle: 'La última pestaña permanece',
+    resizePanes: 'Cambiar tamaño de los paneles',
+    closePane: 'Cerrar panel y conservar pestañas',
     lastTabKeptBody:
       'Esta zona necesita al menos una pestaña visible. Muestra otra pestaña primero, o colapsa toda la barra lateral.',
     toggleStripTab: title => `Alternar pestaña ${title}`,
@@ -4860,7 +5342,8 @@ export const esOverrides = {
     saveApply: 'Guardar y aplicar',
     notExpressible: 'esta disposición se entrelaza (en molinete) y aún no puede expresarse como divisiones anidadas',
     zoneCount: count => `${count} zonas`,
-    tabCount: count => `${count} pestañas`
+    tabCount: count => `${count} pestañas`,
+    tabActions: title => `Acciones de ${title}`
   },
   contextMenu: {
     link: {
@@ -4889,9 +5372,18 @@ export const esOverrides = {
     thread: {
       loadingSession: 'Cargando sesión',
       showEarlier: 'Mostrar mensajes anteriores',
+      showNewer: 'Mostrar mensajes más recientes',
       loadingResponse: 'Hermes está cargando una respuesta',
       loadingLocalModel: (model: string) => `Cargando ${model} en memoria`,
       processingPrompt: 'Procesando el prompt',
+      waitingForModel: model => `Esperando a ${model}`,
+      waitingForResponse: 'Esperando respuesta',
+      waitingFirstToken: model => `Esperando a ${model} · primer token`,
+      waitingSlowModel: model => `Esperando a ${model} · tarda más de lo habitual`,
+      waitingSlowResponse: 'Tarda más de lo habitual',
+      stillThinking: 'Sigue pensando',
+      reviewingToolOutput: 'Revisando resultado de la herramienta',
+      continuingWithModel: model => `Continuando con ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Se reanudará cuando termine la tarea en segundo plano.'
@@ -4900,7 +5392,10 @@ export const esOverrides = {
       thought: 'Pensamiento',
       thoughtBriefly: 'Pensó brevemente',
       thoughtFor: duration => `Pensó durante ${duration}`,
+      worked: 'Trabajó',
+      workedFor: duration => `Trabajó durante ${duration}`,
       turnDuration: duration => `Este turno tomó ${duration}`,
+      reviewGroup: count => `${count} revisiones de automejora`,
       today: time => `Hoy, ${time}`,
       yesterday: time => `Ayer, ${time}`,
       copy: 'Copiar',
@@ -4908,197 +5403,206 @@ export const esOverrides = {
       moreActions: 'Más acciones',
       branchNewChat: 'Ramificar en chat nuevo',
       react: 'Reaccionar',
+      reply: 'Responder',
+      replyingTo: author => `Respondiendo a ${author}`,
+      replyTargetUser: 'Tú',
+      replyTargetAgent: 'Hermes',
+      cancelReply: 'Cancelar respuesta',
       dismissError: 'Descartar error',
+      responseContinuing: 'Continuando…',
       responseStopped: 'Respuesta detenida',
-      errorLayers: {
-        auth: 'Problema de inicio de sesión',
-        billing: 'Créditos agotados',
-        disk: 'Disco lleno',
-        endpoint: 'No se puede conectar con tu servidor de modelos',
-        gateway: 'Hermes tuvo un problema',
-        generic: 'Hermes no pudo terminar esta respuesta',
-        provider: 'El servicio de IA devolvió un error',
-        runtime: 'Hermes tuvo un problema',
-        streaming: 'La respuesta se cortó'
-      },
-      errorLayerBodies: {
-        auth: 'El servicio de IA rechazó tu inicio de sesión. Revisa las credenciales de este proveedor y vuelve a enviar el mensaje.',
-        billing: 'Tu cuenta no tiene créditos para este proveedor. Recarga o cambia de proveedor y vuelve a enviarlo.',
-        disk: 'Tu disco está lleno, así que Hermes no pudo guardar esta conversación. Libera espacio y reinténtalo.',
-        endpoint:
-          'Hermes no puede conectar con tu servidor de modelos personalizado. Comprueba que esté en ejecución y vuelve a enviar el mensaje.',
-        gateway:
-          'Hermes tuvo un problema interno al iniciar esta respuesta. Vuelve a enviar el mensaje; si sigue ocurriendo, envía un diagnóstico.',
-        generic: 'Algo salió mal mientras Hermes respondía. Reinténtalo o copia los detalles si sigue ocurriendo.',
-        provider:
-          'El servicio de IA no pudo completar esta solicitud. Reinténtalo en un momento o cambia de proveedor.',
-        runtime:
-          'Hermes tuvo un problema interno al iniciar esta respuesta. Vuelve a enviar el mensaje; si sigue ocurriendo, envía un diagnóstico.',
-        streaming: 'La conexión se cortó antes de que terminara la respuesta. Reinténtalo para enviarla de nuevo.'
-      },
+      ...esErrorCard,
       errorCodes: {
+        ...esErrorCodes,
         auth: {
-          title: (provider: string) => `${provider} rechazó tu inicio de sesión`,
-          body: (provider: string) =>
-            `No se aceptaron las credenciales guardadas para ${provider}. Corrígelas en Configuración o cambia de proveedor y vuelve a enviar el mensaje.`
+          title: (provider: string) => `${provider} rechazó tu clave API`,
+          body: () => 'La clave guardada no es válida o se revocó. Actualízala y vuelve a enviar el mensaje.'
         },
         auth_permanent: {
-          title: (provider: string) => `${provider} rechazó tu inicio de sesión`,
-          body: (provider: string) =>
-            `Las credenciales guardadas para ${provider} no son válidas o se revocaron. Actualízalas o cambia de proveedor y vuelve a enviar el mensaje.`
+          title: (provider: string) => `${provider} rechazó tu clave API`,
+          body: () => 'La clave guardada no es válida o se revocó. Actualízala y vuelve a enviar el mensaje.'
         },
         billing: {
-          title: 'Sin créditos',
-          body: (provider: string) =>
-            `Tu cuenta de ${provider} no tiene créditos. Recarga o cambia de proveedor y vuelve a enviarlo.`
+          title: (provider: string) => `Sin créditos en ${provider}`,
+          body: (provider: string) => `Añade créditos para seguir usando modelos de pago en ${provider}.`
         },
         rate_limit: {
-          title: 'El servicio de IA está ocupado',
+          title: (provider: string) => `${provider} está ocupado ahora mismo`,
           body: (provider: string) =>
-            `${provider} está limitando las solicitudes ahora mismo. Espera un minuto y reinténtalo.`
+            `Alcanzaste el límite de solicitudes de ${provider}. Espera un momento y reinténtalo.`
         },
         upstream_rate_limit: {
-          title: 'El servicio de IA está ocupado',
-          body: (provider: string) =>
-            `${provider} está limitando las solicitudes ahora mismo. Espera un minuto y reinténtalo.`
+          title: (_provider: string, model: string) => `${model || 'Este modelo'} está ocupado ahora mismo`,
+          body: (provider: string, model: string) =>
+            `${model || 'Este modelo'} tiene un límite de solicitudes en el origen de ${provider}, no en tu cuenta. Reinténtalo en un momento.`
         },
         overloaded: {
-          title: 'El servicio de IA está sobrecargado',
+          title: (provider: string) => `${provider} está ocupado ahora mismo`,
           body: (provider: string) =>
-            `${provider} tiene problemas ahora mismo. Reinténtalo en un momento o cambia de proveedor.`
+            `${provider} está sobrecargado y no pudo atender esta solicitud. Reinténtalo en un momento.`
         },
         server_error: {
-          title: 'El servicio de IA tuvo un problema',
-          body: (provider: string) =>
-            `${provider} devolvió un error del servidor. Reinténtalo en un momento o cambia de proveedor.`
+          title: (provider: string) => `${provider} tiene problemas`,
+          body: (provider: string) => `${provider} devolvió un error del servidor. Reinténtalo en un momento.`
         },
         timeout: {
-          title: 'No se pudo conectar con el servicio de IA',
+          title: (provider: string) => `Sin conexión con ${provider}`,
           body: (provider: string) =>
-            `No se pudo conectar con ${provider} o no respondió a tiempo. Revisa tu conexión a internet y vuelve a intentarlo.`
+            `Hermes no pudo conectar con ${provider}. Revisa tu conexión y vuelve a intentarlo.`
         },
         no_reply: {
-          title: 'La respuesta no terminó',
-          body: 'Hermes terminó este turno sin respuesta. Reinténtalo para enviarla de nuevo.'
+          title: 'La respuesta no llegó',
+          body: 'Hermes terminó este turno, pero no llegó ninguna respuesta a esta ventana. Reinténtalo para enviarla de nuevo.'
         },
         stream_drop: {
           title: 'La respuesta se cortó',
           body: 'La conexión se cortó antes de que terminara la respuesta. Reinténtalo para enviarla de nuevo.'
         },
         upstream_blocked: {
-          title: 'Un firewall bloqueó la solicitud',
+          title: (provider: string) => `${provider} bloqueó esta solicitud`,
           body: (provider: string) =>
-            `Un firewall o CDN delante de ${provider} bloqueó la solicitud antes de que llegara al modelo; probablemente tu clave está bien. Define un encabezado User-Agent mediante los extra_headers del proveedor en Configuración o cambia de proveedor y vuelve a enviar el mensaje.`
+            `Un firewall delante de ${provider} la rechazó antes de que llegara al modelo. Cambia de proveedor o define un User-Agent personalizado para él.`
         },
         ssl_cert_verification: {
-          title: 'Falló la conexión segura',
+          title: (provider: string) => `Conexión con ${provider} no verificada`,
           body: (provider: string) =>
-            `Hermes no pudo verificar la conexión segura con ${provider}. Revisa la configuración de red o del proxy, o cambia de proveedor, y vuelve a enviar el mensaje.`
+            `Un proxy o un almacén de certificados desactualizado bloqueó la conexión segura con ${provider}. La guía de configuración explica cómo solucionarlo.`
         },
         context_overflow: {
-          title: 'Esta conversación es demasiado larga',
-          body: 'La conversación ya no cabe en el modelo. Comprímela o empieza un chat nuevo y vuelve a enviarlo.'
+          title: 'Este chat es demasiado largo',
+          body: (_provider: string, model: string) =>
+            `La conversación ya no cabe en la ventana de contexto de ${model || 'el modelo'}. Comprímela para continuar.`
         },
         payload_too_large: {
           title: 'Este mensaje es demasiado grande',
-          body: 'La solicitud era demasiado grande para el modelo. Comprime la conversación o empieza un chat nuevo y vuelve a enviarlo.'
+          body: (provider: string) =>
+            `La solicitud, con los adjuntos incluidos, supera el límite de tamaño de ${provider}. Comprime la conversación o quita adjuntos.`
         },
         model_not_found: {
-          title: 'Este modelo no está disponible',
-          body: (provider: string) =>
-            `${provider} no ofrece este modelo en tu cuenta. Elige otro modelo y vuelve a enviar el mensaje.`
+          title: (_provider: string, model: string) => `${model || 'Este modelo'} no está disponible`,
+          body: (provider: string, model: string) =>
+            `${provider} no ofrece ${model || 'este modelo'} en tu cuenta. Elige otro modelo.`
         },
         provider_policy_blocked: {
-          title: 'La configuración de tu cuenta bloquea este modelo',
+          title: (provider: string, model: string) =>
+            `Tu configuración de ${provider} bloquea ${model || 'este modelo'}`,
           body: (provider: string) =>
-            `${provider} no enrutaría esta solicitud con la configuración de datos o privacidad de tu cuenta. Elige otro modelo o cambia de proveedor.`
+            `Tu configuración de privacidad de ${provider} excluye todos los endpoints de este modelo. Cámbiala en ${provider} o elige otro modelo.`
         },
         content_policy_blocked: {
-          title: 'El servicio de IA rechazó esta solicitud',
-          body: (provider: string) => `${provider} no respondería a este mensaje. Edítalo y vuelve a enviarlo.`
+          title: (provider: string) => `${provider} rechazó este mensaje`,
+          body: (provider: string) =>
+            `El filtro de seguridad de ${provider} lo rechazó. Edita el mensaje y vuelve a enviarlo.`
         },
         format_error: {
-          title: 'El servicio de IA rechazó la solicitud',
+          title: (provider: string) => `${provider} rechazó esta solicitud`,
           body: (provider: string) =>
-            `${provider} no aceptó cómo se construyó esta solicitud. Cambia de proveedor o envía un diagnóstico para que lo revisemos.`
+            `${provider} no pudo aceptar cómo está estructurada esta conversación. Cambia de proveedor o empieza un chat nuevo si sigue ocurriendo.`
         },
         truncated: {
           title: 'La respuesta quedó incompleta',
-          body: 'El modelo se detuvo antes de terminar. Reinténtalo para obtener una respuesta completa.'
+          body: (_provider: string, model: string) =>
+            `${model || 'El modelo'} se detuvo antes de terminar su respuesta. Continúa para retomarlo donde se detuvo.`
         },
         invalid_response: {
-          title: 'El servicio de IA envió una respuesta ilegible',
-          body: (provider: string) => `${provider} devolvió algo que Hermes no pudo leer. Reinténtalo en un momento.`
+          title: 'No se pudo leer la respuesta',
+          body: (provider: string) => `${provider} devolvió una respuesta vacía o dañada. Reinténtalo en un momento.`
         },
         empty_response: {
-          title: 'El servicio de IA envió una respuesta vacía',
+          title: 'No se obtuvo respuesta',
           body: (provider: string) => `${provider} no devolvió nada para este mensaje. Reinténtalo en un momento.`
         },
         loop_error: {
-          title: 'Hermes se quedó atascado en un bucle',
-          body: 'La respuesta repetía los mismos pasos, así que Hermes la detuvo. Reinténtalo o empieza un chat nuevo si vuelve a ocurrir.'
+          title: 'Hermes no pudo terminar este paso',
+          body: 'Algo salió mal al procesar la respuesta. Reinténtalo; si vuelve a ocurrir, envía un diagnóstico desde los detalles.'
         },
-        cron_session_read_only: {
-          title: 'Este chat pertenece a una tarea programada',
-          body: 'Solo ejecuta esa tarea, así que tu mensaje no se ejecutó. Empieza un chat nuevo para enviarlo.'
+        agent_init_failed: {
+          title: 'No se pudo iniciar este chat',
+          body: (provider: string) =>
+            `Hermes no pudo conectar con ${provider} para este chat. Reinténtalo; si sigue fallando, revisa el proveedor en Configuración.`
         },
         SESSION_NOT_OWNED: {
-          title: 'Este chat está abierto en otro sitio',
-          body: 'Este chat está abierto en otra ventana de Hermes o en un terminal. Ciérralo allí y vuelve a enviar el mensaje, o empieza un chat nuevo aquí.'
+          title: 'Chat abierto en otro sitio',
+          body: 'Este chat está abierto en otra ventana de Hermes o en un terminal. Empieza un chat nuevo aquí o ciérralo allí primero.'
         },
         disk_full: {
-          title: 'Disco lleno',
-          body: 'Tu disco está lleno, así que Hermes no pudo guardar esta conversación. Libera espacio y reinténtalo.'
+          title: 'Tu disco está lleno',
+          body: 'Hermes no pudo guardar esta conversación. Libera espacio y reinténtalo.'
         },
         free_tier_disabled: {
-          title: 'El uso de Hermes sin iniciar sesión está desactivado ahora mismo',
+          title: 'Inicia sesión para seguir chateando',
           body: 'Inicia sesión con una cuenta de Nous para seguir chateando; es gratis.'
         },
         free_tier_rate_limited: {
-          title: 'Agotaste el cupo para chatear sin iniciar sesión',
-          body: 'Se renueva en breve. Inicia sesión con una cuenta de Nous para tener un cupo mayor; es gratis.'
+          title: 'Cupo gratuito agotado',
+          body: 'Inicia sesión o regístrate en Nous Portal para continuar, o conecta otro proveedor.'
         },
         free_tier_at_capacity: {
-          title: 'Chatear sin iniciar sesión está muy solicitado ahora mismo',
+          title: 'El nivel gratuito está ocupado',
           body: 'Inicia sesión para saltarte la cola (es gratis) o vuelve a intentarlo dentro de un rato.'
         },
         free_tier_model_not_free: {
-          title: 'Ese modelo no está disponible sin iniciar sesión',
+          title: 'Este modelo requiere iniciar sesión',
           body: 'Por ahora Hermes usa el modelo gratuito. Inicia sesión con una cuenta de Nous para tener más modelos; es gratis.'
         },
         free_tier_route: {
-          title: 'Hermes no pudo llegar al modelo gratuito por esta ruta',
+          title: 'Sin acceso al modelo gratuito',
           body: 'Inicia sesión con una cuenta de Nous (es gratis) o revisa el ajuste NOUS_INFERENCE_BASE_URL.'
         },
         free_tier_outage: {
-          title: 'El modelo gratuito tiene problemas para responder ahora mismo',
+          title: 'El modelo gratuito tiene problemas',
           body: 'Vuelve a enviar el mensaje dentro de un minuto.'
         },
         free_tier_refused: {
-          title: 'Hermes no pudo enviarlo sin iniciar sesión',
+          title: 'Inicia sesión para seguir chateando',
           body: 'Iniciar sesión con una cuenta de Nous es gratis.'
+        },
+        usage_window: {
+          title: 'Uso incluido agotado',
+          body: 'El uso incluido de tu plan está agotado hasta el reinicio. Añade créditos en /billing topup para seguir.'
         }
       },
       errorAuthKinds: {
         api_key: {
           title: (provider: string) => `${provider} rechazó tu clave API`,
-          body: (provider: string) =>
-            `La clave guardada para ${provider} no es válida o se revocó. Actualízala y reinténtalo.`
+          body: () => 'La clave guardada no es válida o se revocó. Actualízala y vuelve a enviar el mensaje.'
         },
         oauth: {
-          title: (provider: string) => `Tu sesión de ${provider} caducó`
+          title: (provider: string) => `Vuelve a iniciar sesión en ${provider}`
         }
       },
-      errorDetails: 'Detalles',
+      errorDetails: 'Ver detalles del error',
+      errorHideDetails: 'Ocultar detalles del error',
+      errorDetailsCopy: 'Copiar detalles',
+      errorCopyRaw: 'Copiar error',
+      errorContinue: 'Continuar',
+      errorOpenProviderSettings: (provider: string) => `Abrir ajustes de ${provider}`,
+      errorOpenSetupGuide: 'Abrir guía de configuración',
+      errorSetupGuideLink: 'Guía de configuración',
+      errorOpenModelSettings: 'Abrir ajustes del modelo',
+      errorStartNewChatLink: 'Empezar un chat nuevo',
+      errorChooseModelLink: 'Elegir otro modelo',
+      errorRetryAtResetShort: (time: string) => `Reintentar a las ${time}`,
+      errorRateLimitResetBody: (provider: string, time: string) =>
+        `Alcanzaste el límite de solicitudes de ${provider}. Se restablece a las ${time}.`,
+      errorRateLimitQuotaTitle: (provider: string) => `Límite de uso de ${provider} alcanzado`,
+      errorRateLimitQuotaResetBody: (provider: string) =>
+        `Tu límite de uso de ${provider} se restableció. Reintenta para enviarlo de nuevo.`,
+      errorResolvedNote: (title: string) => `${title} · Resuelto, una respuesta posterior llegó.`,
       errorGenericProvider: 'El servicio de IA',
       errorToastTitle: 'Hermes no pudo terminar la respuesta',
       errorRetry: 'Reintentar',
-      errorLimitResets: (time: string) => `El límite se restablece a las ${time}`,
-      errorRetryAtReset: (time: string) => `Reintentar cuando se restablezca el límite (${time})`,
+      errorSwitchToModel: (model, note) => (note ? `Cambiar a ${model} (${note})` : `Cambiar a ${model}`),
+      errorSwitchModelFailed: 'No se pudo cambiar de modelo',
+      errorUseCredits: 'Activar Seguir con créditos',
+      errorUseCreditsFailed: 'No se pudo activar Seguir con créditos',
+      errorAddCredits: 'Añadir créditos',
+      errorOpenBillingSettings: 'Abrir ajustes de facturación',
       errorRetryScheduled: (time: string, wait: string) => `Reintentando a las ${time}, dentro de ${wait}`,
       errorRetryScheduledCancel: 'Cancelar',
       errorStartNewSession: 'Iniciar sesión nueva',
       errorSwitchProvider: 'Cambiar proveedor',
+      errorConnectProvider: 'Usar otro proveedor',
       errorChooseModel: 'Elegir un modelo',
       errorCompressConversation: 'Comprimir conversación',
       errorCompressFailed: 'No se pudo comprimir la conversación',
@@ -5106,24 +5610,33 @@ export const esOverrides = {
       errorOpenHermesFolderFailed: 'No se pudo abrir la carpeta de Hermes',
       errorUpdateApiKey: 'Actualizar clave API',
       errorSignInAgain: (provider: string) => `Volver a iniciar sesión en ${provider}`,
-      errorSignInFreeTier: 'Iniciar sesión con una cuenta de Nous',
+      errorSignInFreeTier: 'Inicia sesión o regístrate en Nous Portal',
       errorOauthExpired: (provider: string) =>
         `Tu sesión de ${provider} caducó o se revocó. Vuelve a iniciar sesión para seguir chateando.`,
       errorOpenLogs: 'Abrir registros',
       errorOpenLogsFailed: 'No se pudo abrir la carpeta de registros',
       errorOpenDesktopLogs: 'Abrir registros de Desktop',
-      errorCopyDiagnostics: 'Copiar detalles del error',
       errorSendDiagnostics: 'Enviar diagnóstico',
       filesChanged: count => (count === 1 ? '1 archivo cambiado' : `${count} archivos cambiados`),
       reviewChanges: 'Revisar',
       readAloudFailed: 'Falló la lectura en voz alta',
+      saidAloud: 'Dicho en voz alta',
+      youSaid: 'Dijiste:',
       preparingAudio: 'Preparando audio...',
       stopReading: 'Detener lectura',
       readAloud: 'Leer en voz alta',
       copyFullResponse: 'Copiar la respuesta completa',
       readAloudFullResponseHint: 'Mayús+clic: leer la respuesta completa',
+      contentRefusedNotice: 'El filtro de seguridad del modelo rechazó este mensaje: prueba con otra consulta.',
+      failedTurnRetry: {
+        before: 'Tu solicitud no se procesó. ',
+        action: 'Envíala de nuevo',
+        after: ' si aún quieres que la lleve a cabo.'
+      },
       editMessage: 'Editar mensaje',
       expandMessage: 'Expandir mensaje',
+      pinPrompts: 'Fijar mensajes',
+      unpinPrompts: 'Desfijar mensajes',
       scrollToBottom: 'Desplazarse hacia abajo',
       stop: 'Detener',
       restorePrevious: 'Restaurar checkpoint anterior',
@@ -5138,26 +5651,7 @@ export const esOverrides = {
       sendEdited: 'Enviar edición',
       attachingFile: 'Adjuntando…'
     },
-    approval: {
-      gatewayDisconnected:
-        'Hermes está sin conexión ahora mismo. El comando sigue esperando tu respuesta (hasta que se agote el tiempo de aprobación). Reconéctate y vuelve a enviarla.',
-      sendFailed: 'No se pudo enviar tu respuesta',
-      reconnect: 'Reconectar',
-      timedOutSystemLine:
-        'Se agotó el tiempo de aprobación: el comando no se ejecutó. Pide a Hermes que lo intente de nuevo o sube el límite en Configuración → Seguridad → Tiempo de aprobación.',
-      openSafetySettings: 'Abrir configuración de seguridad',
-      run: 'Ejecutar',
-      command: 'Comando',
-      moreOptions: 'Más opciones de aprobación',
-      allowSession: 'Permitir esta sesión',
-      alwaysAllowMenu: 'Permitir siempre…',
-      jumpToApproval: 'Aprobación necesaria',
-      reject: 'Rechazar',
-      alwaysTitle: '¿Permitir siempre este comando?',
-      alwaysDescription: pattern =>
-        `Esto añade el patrón “${pattern}” a tu allowlist permanente (~/.hermes/config.yaml). Hermes no volverá a preguntar por comandos como este, ni en esta sesión ni en futuras.`,
-      alwaysAllow: 'Permitir siempre'
-    },
+    approval: esApproval,
     clarify: esClarify,
     themePicker: esThemePicker,
     catalogInstall: {
@@ -5202,6 +5696,20 @@ export const esOverrides = {
       authorized: server => `${server} autorizado`,
       failed: server => `La configuración falló para ${server}`,
       toolCount: count => (count === 1 ? '1 herramienta' : `${count} herramientas`),
+      launchCommand: target => `Ejecuta: ${target}`,
+      launchRemote: target => `Se conecta a: ${target}`,
+      updateTitle: 'Actualizar servidores MCP',
+      updated: server => `${server} actualizado`,
+      disableTitle: 'Desactivar servidores MCP',
+      removeTitle: 'Eliminar servidores MCP',
+      updateAction: 'Actualizar',
+      disableAction: 'Desactivar',
+      removeAction: 'Eliminar',
+      disabled: server => `${server} desactivado`,
+      removed: server => `${server} eliminado`,
+      launchPrevious: target => `Anterior: ${target}`,
+      launchEnv: keys => `Entorno: ${keys}`,
+      launchCwd: dir => `Directorio de trabajo: ${dir}`,
       envRequired: 'Rellena primero las credenciales obligatorias',
       sendFailed: 'No se pudo enviar la respuesta de configuración MCP',
       reloadFailed: 'Servidor guardado, pero falló la recarga de herramientas MCP — se cargarán en la próxima sesión',
@@ -5220,6 +5728,7 @@ export const esOverrides = {
       copyPath: 'Copiar ruta',
       failedCalls: (count: number) =>
         `${count} ${count === 1 ? 'llamada a herramienta falló' : 'llamadas a herramientas fallaron'}`,
+      notRecordedCalls: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta más no registrada' : 'llamadas a herramientas más no registradas'}`,
       skillActivity: {
         loading: 'Cargando skill',
         loaded: 'Skill cargada',
@@ -5246,6 +5755,12 @@ export const esOverrides = {
       resultUnavailable: 'Resultado no disponible',
       resultInterrupted: 'Interrumpido',
       memoryWriteNoted: 'Escritura de memoria anotada',
+      previewSummary: size => `Mostrando vista previa (${size} en total)`,
+      previewSummaryUnknown: 'Mostrando vista previa',
+      showAllOutput: 'Mostrar todo',
+      loadingFullOutput: 'Cargando…',
+      loadFullOutputFailed: 'No se pudo cargar la salida completa',
+      retryLoadFullOutput: 'Reintentar',
       actions: {
         read: 'Leyó',
         reading: 'Leyendo',
@@ -5394,10 +5909,11 @@ export const esOverrides = {
     gatewayDisconnected: 'Hermes está sin conexión ahora mismo. Reconéctate y vuelve a enviarlo.',
     reconnect: 'Reconectar',
     sudoSendFailed: 'No se pudo enviar la contraseña sudo',
+    sudoRequestClosed: 'El comando dejó de esperar la contraseña. Ejecútalo de nuevo.',
     secretSendFailed: 'No se pudo enviar el secreto',
     sudoTitle: 'Contraseña de administrador',
     sudoDesc:
-      'Revisa el comando antes de introducir tu contraseña de sudo. La contraseña se envía al agente que lo ejecuta y se guarda en caché durante esta sesión.',
+      'Revisa el comando antes de introducir tu contraseña de sudo. Hermes la guarda en memoria y se la pasa a sudo, no al modelo, para este comando y para cualquier comando sudo posterior en esta sesión. La salida del comando sigue llegando al modelo.',
     sudoCommandUnavailable: 'Este agente no indicó el comando. Cancela si no puedes verificarlo en la conversación.',
     sudoInstallDesc:
       'Hermes necesita tu contraseña de sudo para instalar los paquetes de Bot Screen (TigerVNC + Xfce) en el host del gateway. Solo se envía a ese host.',
@@ -5434,11 +5950,17 @@ export const esOverrides = {
   },
   desktop: {
     audioReadFailed: 'No se pudo leer el audio grabado',
+    sessionOpenFailed: 'No se pudo abrir esta sesión',
     sessionUnavailable: 'Sesión no disponible',
+    sessionOwnerConflictTitle: 'No se pudo abrir este chat',
+    sessionOwnerConflictBody:
+      'Ya hay otro chat abierto con el mismo ID. Ciérralo primero o abre este chat en una ventana nueva.',
     createSessionFailed: 'No se pudo crear una sesión nueva',
     promptFailed: 'Falló el prompt',
     providerCredentialRequired: 'Añade una credencial de proveedor antes de enviar tu primer mensaje.',
     emptySlashCommand: 'comando slash vacío',
+    slashCommandIgnoredTitle: 'Archivos adjuntos no enviados',
+    slashCommandIgnoredBody: 'Este comando no envió tus archivos adjuntos. Siguen en el borrador.',
     desktopCommands: 'Comandos de escritorio',
     skillCommandsAvailable: count => `${count} comandos de skill disponibles.`,
     warningLine: message => `advertencia: ${message}`,
@@ -5454,7 +5976,10 @@ export const esOverrides = {
     newChatsProfile: name => `Los chats nuevos usarán el perfil ${name}.`,
     setProfileFailed: 'No se pudo definir el perfil',
     sttDisabled: 'Voz a texto está deshabilitado en la configuración.',
+    sttCheckFailed: 'No se pudo comprobar si voz a texto está activado para este agente. Inténtalo de nuevo.',
     stopFailed: 'No se pudo detener',
+    stopRetry: 'Reintentar',
+    stopHoldNotStored: 'Detenido, pero no se pudo guardar la pausa de la cola: reiniciar Hermes ejecutaría los mensajes en cola.',
     regenerateFailed: 'No se pudo regenerar',
     editFailed: 'No se pudo editar',
     editTurnUnavailable: 'Este turno ya no está en el historial del servidor (puede haber sido comprimido).',
@@ -5464,6 +5989,10 @@ export const esOverrides = {
       'Ningún backend conectado reclama todavía este chat antiguo, así que se abrió como transcripción de solo lectura. Su historial está intacto; el envío está desactivado hasta que un backend lo reclame.',
     readOnlyTranscriptSendBlocked:
       'Este chat está abierto como transcripción de solo lectura: el envío está desactivado.',
+    machineUnreachable: machine =>
+      machine ? `No se puede conectar con ${machine}` : 'No se puede conectar con la máquina',
+    chatUpdatesPaused: 'Actualizaciones y envío en pausa',
+    sessionReconnectFailed: 'No se pudo reconectar esta sesión',
     resumeStrandedTitle: 'No se pudo cargar esta sesión',
     resumeStrandedBody:
       'No se pudo conectar con esta sesión y se agotaron los reintentos automáticos. Comprueba que el gateway esté en ejecución y vuelve a intentarlo.',
@@ -5476,6 +6005,9 @@ export const esOverrides = {
     sessionBusy: 'Sesión ocupada',
     branchStopCurrent: 'Detén el turno actual antes de ramificar este chat.',
     branchNoText: 'Este mensaje no tiene texto desde el que ramificar.',
+    branchHistoryMissing: 'Este turno ya no está en el historial guardado del chat, así que no hay nada desde lo que ramificar.',
+    branchHistoryTooLarge: 'Este chat es demasiado grande para cargarlo completo, así que no se puede ramificar desde un turno del historial anterior. Ramifica desde un turno más reciente.',
+    branchHistoryUnreadable: 'No se pudo leer el historial guardado del chat, así que este turno no se ramificó. Inténtalo de nuevo.',
     branchTitle: n => `Borrador: rama n.º ${n}`,
     branchFailed: 'No se pudo ramificar',
     deleteFailed: 'No se pudo eliminar',
@@ -5504,10 +6036,13 @@ export const esOverrides = {
     openImage: 'Abrir imagen',
     downloadImage: 'Descargar imagen',
     savingImage: 'Guardando imagen',
+    previousImage: 'Imagen anterior',
+    nextImage: 'Imagen siguiente',
     imagePreviewFailed: 'Falló la vista previa de imagen',
     imageAttach: 'Adjuntar imagen',
     imageWriteFailed: 'No se pudo escribir la imagen en disco.',
     imageAttachFailed: 'No se pudo adjuntar la imagen',
+    attachFailed: 'No se pudo adjuntar',
     pastedContent: 'Contenido pegado',
     pasteAttachFailed: 'No se pudo adjuntar el texto pegado',
     attachImages: 'Adjuntar imágenes',
@@ -5515,6 +6050,7 @@ export const esOverrides = {
     noClipboardImage: 'No se encontró ninguna imagen en el portapapeles',
     clipboardPasteFailed: 'No se pudo pegar desde el portapapeles',
     dropFiles: 'Soltar archivos',
+    dropFilesMore: (count: number) => `y ${count} más`,
     handoff: {
       pickPlatform: 'Elige un destino',
       success: platform => `Transferido a ${platform}. Puedes reanudar aquí cuando quieras.`,

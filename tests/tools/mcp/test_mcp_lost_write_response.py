@@ -417,3 +417,66 @@ def test_a_refused_json_body_counts_only_as_a_json_rpc_error() -> None:
         watch.feed(body)
         watch.close()
         assert bool(mark.get("answered")) is answered, body
+
+
+@pytest.mark.parametrize("resume", ["answers", "fails"])
+def test_the_sdks_own_sse_resumption_never_reexecutes_and_keeps_the_answer(resume) -> None:
+    """Independent of the scripted harness above: the real SDK ``StreamableHTTPTransport`` sends one
+    tools/call over Hermes's transport, the server primes a resumable stream and closes it, and the SDK
+    resumes with a GET carrying ``Last-Event-ID``. The server executes the request once; an answer on
+    the resumed GET is that request's (the server's own words reach the session), and a resumption that
+    never delivers one leaves the write uncertain, never re-POSTed."""
+    anyio = pytest.importorskip("anyio")
+    httpx2 = pytest.importorskip("httpx2")
+    sdk = pytest.importorskip("mcp.client.streamable_http")
+    from mcp.shared.message import SessionMessage
+    from mcp_types import JSONRPCError, JSONRPCRequest
+
+    from tools.mcp.errors import _TOOL_CALL_WIRE
+
+    executed: list[str] = []
+    resumed_from: list[str] = []
+
+    class _Server(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            if request.method == "POST":
+                await _read_request(request)
+                executed.append(json.loads(request.content)["method"])
+                body = [b"id: ev-1\nretry: 0\ndata: \n\n"]  # priming event, then the stream closes
+                return httpx2.Response(200, headers={"content-type": "text/event-stream"},
+                                       stream=_body(httpx2, body), request=request)
+            resumed_from.append(request.headers.get("last-event-id"))
+            if resume == "fails":
+                return httpx2.Response(503, stream=_body(httpx2, []), request=request)
+            return httpx2.Response(200, headers={"content-type": "text/event-stream"},
+                                   stream=_body(httpx2, [SSE_ANSWER.replace(b'"id":3', b'"id":0')]),
+                                   request=request)
+
+    async def run():
+        marks: dict = {}
+        _TOOL_CALL_WIRE.set(marks)
+        transport = _make_mcp_body_cap_transport(httpx2, _Server())
+        send, receive = anyio.create_memory_object_stream(10)
+        async with httpx2.AsyncClient(transport=transport,
+                                      event_hooks={"request": [_clear_prior_rpc_status]}) as client:
+            message = JSONRPCRequest(jsonrpc="2.0", id=3, method="tools/call", params={"name": "write_item"})
+            ctx = sdk.RequestContext(client=client, session_id="s-1", session_message=SessionMessage(message),
+                                     metadata=None, read_stream_writer=send)
+            with anyio.fail_after(10):
+                await sdk.StreamableHTTPTransport(URL)._handle_post_request(ctx)
+        delivered = receive.receive_nowait().message
+        return marks[3], delivered
+
+    mark, delivered = asyncio.run(run())
+    assert executed == ["tools/call"]  # one execution, whatever the resumption did
+    assert isinstance(delivered, JSONRPCError) and delivered.id == 3
+    wire = handlers._AttemptWire(http=True, sent=True, status=200, answered=bool(mark.get("answered")))
+    closed = _McpError(delivered.error.message, delivered.error.code)
+    if resume == "answers":
+        assert resumed_from == ["ev-1"]
+        assert delivered.error.message == "Validation failed" and mark["answered"] is True
+        assert handlers._answer_lost(closed, wire) is False
+    else:
+        assert resumed_from and set(resumed_from) == {"ev-1"}
+        assert "reconnection attempts were exhausted" in delivered.error.message  # the SDK's own closure
+        assert not mark.get("answered") and handlers._answer_lost(closed, wire) is True

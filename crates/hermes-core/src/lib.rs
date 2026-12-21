@@ -9,6 +9,7 @@ pub mod display_kinds;
 pub mod error;
 pub mod i18n;
 pub mod paths;
+pub mod replay_ids;
 pub mod safe_continuation;
 pub mod secrets;
 mod subagent_schema;
@@ -36,6 +37,12 @@ pub use error::{HermesError, HermesResult};
 pub use i18n::{I18nCatalog, normalize_language};
 pub use paths::{
     DEFAULT_PROFILE, HermesHome, ensure_private_dir, open_regular_nofollow, validate_profile_name,
+};
+pub use replay_ids::{
+    MAX_REPLAY_ID_BYTES, MAX_REPLAY_ID_SEGMENTS, MAX_REPLAY_TOOL_CALLS_PER_TURN, MAX_REPLAY_TURNS,
+    PROVISIONAL_FINISH_REASONS, ReplayMessage, ReplayToolCall, coalesce_tool_call_id,
+    is_provisional_finish_reason, reconcile_chat_tool_ids, tool_call_id_variants,
+    tool_result_id_variants, unique_variant_map,
 };
 pub use safe_continuation::{
     ContinuationFences, ContinuationReason, SafeContinuationVerdict, StoredTurnRow,

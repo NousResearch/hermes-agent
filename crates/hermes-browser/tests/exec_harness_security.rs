@@ -187,6 +187,8 @@ async fn swapped_and_unlinked_workspace_file_still_executes_sealed_bytes() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn resolved_snapshot_is_redacted_and_memfd_is_sealed() {
+    use std::os::unix::fs::MetadataExt as _;
+
     let directory = TempDir::new().unwrap();
     let policy = hermes_security::PathPolicy::new(directory.path()).unwrap();
     let path = directory.path().join("run.sh");
@@ -241,8 +243,18 @@ async fn resolved_snapshot_is_redacted_and_memfd_is_sealed() {
         std::fs::read(&materialized_path).unwrap(),
         b"original-secret"
     );
+
+    let before_meta = std::fs::metadata(&materialized_path).unwrap();
+    let before_identity = (before_meta.dev(), before_meta.ino());
     drop(materialized);
-    assert!(!materialized_path.exists());
+    match std::fs::metadata(&materialized_path) {
+        Err(_) => {}
+        Ok(after_meta) => assert_ne!(
+            (after_meta.dev(), after_meta.ino()),
+            before_identity,
+            "closed sealed memfd path still refers to the original kernel object"
+        ),
+    }
 }
 
 #[cfg(target_os = "linux")]

@@ -1,0 +1,659 @@
+{
+  "upstream_sha": "997291122501b5e6040065ddfd8f00417b9abc46",
+  "upstream_paths": [
+    "session_rules/turns.py",
+    "session_rules/recovery.py",
+    "agent/transports/chat_completions.py"
+  ],
+  "derivation": "Ported from 997291122501: provisional finish reasons and unique variant mapping in recovery.py, call identifier variant expansion and coalescing in turns.py, and chat completion identifier reconciliation in chat_completions.py.",
+  "family": "replay_tool_call_reconciliation_contract",
+  "description": "Bounded replay identifier expansion, coalescing, unique variant ownership, provisional finish reasons, and chat tool-result reconciliation.",
+  "cases": [
+    {
+      "name": "provisional_verification_required",
+      "kind": "provisional_finish_reason",
+      "reason": "verification_required",
+      "expected": true
+    },
+    {
+      "name": "provisional_verify_hook_continue",
+      "kind": "provisional_finish_reason",
+      "reason": "verify_hook_continue",
+      "expected": true
+    },
+    {
+      "name": "provisional_none",
+      "kind": "provisional_finish_reason",
+      "reason": null,
+      "expected": false
+    },
+    {
+      "name": "provisional_untrimmed_value",
+      "kind": "provisional_finish_reason",
+      "reason": " verification_required ",
+      "expected": false
+    },
+    {
+      "name": "provisional_case_sensitive",
+      "kind": "provisional_finish_reason",
+      "reason": "Verification_Required",
+      "expected": false
+    },
+    {
+      "name": "provisional_other_reason",
+      "kind": "provisional_finish_reason",
+      "reason": "stop",
+      "expected": false
+    },
+    {
+      "name": "coalesce_call_id_precedence",
+      "kind": "coalesce_tool_call_id",
+      "call_id": "call-a",
+      "id": "item-b",
+      "expected": "call-a"
+    },
+    {
+      "name": "coalesce_id_fallback",
+      "kind": "coalesce_tool_call_id",
+      "call_id": null,
+      "id": "item-b",
+      "expected": "item-b"
+    },
+    {
+      "name": "coalesce_trimmed_value",
+      "kind": "coalesce_tool_call_id",
+      "call_id": "  call-a  ",
+      "id": null,
+      "expected": "call-a"
+    },
+    {
+      "name": "coalesce_whitespace_call_id_falls_back",
+      "kind": "coalesce_tool_call_id",
+      "call_id": "   ",
+      "id": "item-b",
+      "expected": "item-b"
+    },
+    {
+      "name": "coalesce_composite_first_segment",
+      "kind": "coalesce_tool_call_id",
+      "call_id": "call-a|item-b",
+      "id": null,
+      "expected": "call-a"
+    },
+    {
+      "name": "coalesce_composite_trimmed_segment",
+      "kind": "coalesce_tool_call_id",
+      "call_id": "  call-a  | item-b",
+      "id": null,
+      "expected": "call-a"
+    },
+    {
+      "name": "coalesce_empty_first_segment_keeps_composite",
+      "kind": "coalesce_tool_call_id",
+      "call_id": "|item-b",
+      "id": null,
+      "expected": "|item-b"
+    },
+    {
+      "name": "coalesce_absent_returns_empty",
+      "kind": "coalesce_tool_call_id",
+      "call_id": null,
+      "id": null,
+      "expected": ""
+    },
+    {
+      "name": "tool_call_variants_all_fields",
+      "kind": "tool_call_id_variants",
+      "call_id": " call-a ",
+      "id": " item-b ",
+      "response_item_id": "resp-c",
+      "expected": ["call-a", "item-b", "resp-c"]
+    },
+    {
+      "name": "tool_call_variants_composite",
+      "kind": "tool_call_id_variants",
+      "call_id": "call-a|item-b",
+      "id": null,
+      "response_item_id": null,
+      "expected": ["call-a", "call-a|item-b", "item-b"]
+    },
+    {
+      "name": "tool_call_variants_whitespace_segments",
+      "kind": "tool_call_id_variants",
+      "call_id": " call-a |  | item-b ",
+      "id": null,
+      "response_item_id": null,
+      "expected": ["call-a", "call-a |  | item-b", "item-b"]
+    },
+    {
+      "name": "tool_call_variants_duplicate_across_fields",
+      "kind": "tool_call_id_variants",
+      "call_id": " shared ",
+      "id": "shared|item",
+      "response_item_id": " item ",
+      "expected": ["item", "shared", "shared|item"]
+    },
+    {
+      "name": "tool_call_variants_empty_inputs",
+      "kind": "tool_call_id_variants",
+      "call_id": null,
+      "id": "",
+      "response_item_id": "   ",
+      "expected": []
+    },
+    {
+      "name": "tool_call_variants_pipe_only",
+      "kind": "tool_call_id_variants",
+      "call_id": "|",
+      "id": null,
+      "response_item_id": null,
+      "expected": ["|"]
+    },
+    {
+      "name": "tool_result_variants_trimmed",
+      "kind": "tool_result_id_variants",
+      "tool_call_id": " result-a ",
+      "expected": ["result-a"]
+    },
+    {
+      "name": "tool_result_variants_composite",
+      "kind": "tool_result_id_variants",
+      "tool_call_id": "call-a|item-b",
+      "expected": ["call-a", "call-a|item-b", "item-b"]
+    },
+    {
+      "name": "tool_result_variants_whitespace_segments",
+      "kind": "tool_result_id_variants",
+      "tool_call_id": " call-a | item-b ",
+      "expected": ["call-a", "call-a | item-b", "item-b"]
+    },
+    {
+      "name": "tool_result_variants_absent",
+      "kind": "tool_result_id_variants",
+      "tool_call_id": null,
+      "expected": []
+    },
+    {
+      "name": "unique_map_single_owner",
+      "kind": "unique_variant_map",
+      "pairs": [
+        {
+          "variants": ["call-a", "item-a"],
+          "target_id": "wire-a"
+        }
+      ],
+      "expected": {
+        "call-a": "wire-a",
+        "item-a": "wire-a"
+      }
+    },
+    {
+      "name": "unique_map_shared_variant_skipped",
+      "kind": "unique_variant_map",
+      "pairs": [
+        {
+          "variants": ["shared", "only-a"],
+          "target_id": "wire-a"
+        },
+        {
+          "variants": ["shared", "only-b"],
+          "target_id": "wire-b"
+        }
+      ],
+      "expected": {
+        "only-a": "wire-a",
+        "only-b": "wire-b"
+      }
+    },
+    {
+      "name": "unique_map_duplicate_owner_skipped",
+      "kind": "unique_variant_map",
+      "pairs": [
+        {
+          "variants": ["shared"],
+          "target_id": "wire-a"
+        },
+        {
+          "variants": ["shared"],
+          "target_id": "wire-a"
+        }
+      ],
+      "expected": {}
+    },
+    {
+      "name": "unique_map_multiple_unique_targets",
+      "kind": "unique_variant_map",
+      "pairs": [
+        {
+          "variants": ["a", "b"],
+          "target_id": "wire-a"
+        },
+        {
+          "variants": ["c"],
+          "target_id": "wire-b"
+        }
+      ],
+      "expected": {
+        "a": "wire-a",
+        "b": "wire-a",
+        "c": "wire-b"
+      }
+    },
+    {
+      "name": "unique_map_empty_pairs",
+      "kind": "unique_variant_map",
+      "pairs": [],
+      "expected": {}
+    },
+    {
+      "name": "unique_map_conflicting_targets",
+      "kind": "unique_variant_map",
+      "pairs": [
+        {
+          "variants": ["a", "shared"],
+          "target_id": "wire-a"
+        },
+        {
+          "variants": ["b", "shared"],
+          "target_id": "wire-b"
+        },
+        {
+          "variants": ["c"],
+          "target_id": "wire-a"
+        }
+      ],
+      "expected": {
+        "a": "wire-a",
+        "b": "wire-b",
+        "c": "wire-a"
+      }
+    },
+    {
+      "name": "reconcile_single_remap",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "call_id": "call-a",
+              "id": "item-a"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "wire-a"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "call-a",
+          "cur_tool_call_id": "call-a"
+        }
+      ],
+      "expected": [null, "wire-a"]
+    },
+    {
+      "name": "reconcile_mistral_composite_rewrite",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": true,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "id": "call-a|item-a"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "call-a|item-a"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "call-a",
+          "cur_tool_call_id": "call-a"
+        }
+      ],
+      "expected": [null, "call-a|item-a"]
+    },
+    {
+      "name": "reconcile_non_mistral_composite_preserved",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "id": "call-a|item-a"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "call-a|item-a"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "call-a",
+          "cur_tool_call_id": "call-a"
+        }
+      ],
+      "expected": [null, null]
+    },
+    {
+      "name": "reconcile_unchanged_composite_full_preserved",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "id": "call-a|item-a"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "call-a|item-a"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "call-a|item-a",
+          "cur_tool_call_id": "call-a|item-a"
+        }
+      ],
+      "expected": [null, null]
+    },
+    {
+      "name": "reconcile_unchanged_composite_prefix_other_rewrites",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "id": "call-a|item-a"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "call-a|item-a"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "call-a",
+          "cur_tool_call_id": "other-id"
+        }
+      ],
+      "expected": [null, "call-a|item-a"]
+    },
+    {
+      "name": "reconcile_responses_field_strip_recovery",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "call_id": "call-a",
+              "response_item_id": "item-a"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "call-a"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "item-a",
+          "cur_tool_call_id": "item-a"
+        }
+      ],
+      "expected": [null, "call-a"]
+    },
+    {
+      "name": "reconcile_tool_call_length_mismatch_reset",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "call_id": "call-a"
+            },
+            {
+              "call_id": "call-b"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "wire-a"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "call-a",
+          "cur_tool_call_id": "call-a"
+        }
+      ],
+      "expected": [null, null]
+    },
+    {
+      "name": "reconcile_intervening_user_message_reset",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "call_id": "call-a"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "wire-a"
+            }
+          ]
+        },
+        {
+          "role": "user"
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "call-a",
+          "cur_tool_call_id": "call-a"
+        }
+      ],
+      "expected": [null, null, null]
+    },
+    {
+      "name": "reconcile_pipe_variant_fallback",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "call_id": "a",
+              "id": "b"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "wire-a"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "a|b",
+          "cur_tool_call_id": "a|b"
+        }
+      ],
+      "expected": [null, "wire-a"]
+    },
+    {
+      "name": "reconcile_pipe_variant_ambiguous_skips",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "call_id": "a"
+            },
+            {
+              "call_id": "b"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "wire-a"
+            },
+            {
+              "id": "wire-b"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "a|b",
+          "cur_tool_call_id": "a|b"
+        }
+      ],
+      "expected": [null, null]
+    },
+    {
+      "name": "reconcile_ambiguous_variant_collision_skips",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "call_id": "shared",
+              "id": "left"
+            },
+            {
+              "call_id": "shared",
+              "id": "right"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "wire-a"
+            },
+            {
+              "id": "wire-b"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "shared",
+          "cur_tool_call_id": "shared"
+        }
+      ],
+      "expected": [null, null]
+    },
+    {
+      "name": "reconcile_missing_cur_tool_id_rewrites",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "call_id": "call-a"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "wire-a"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "call-a",
+          "cur_tool_call_id": null
+        }
+      ],
+      "expected": [null, "wire-a"]
+    },
+    {
+      "name": "reconcile_without_assistant_mapping_is_noop",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "tool",
+          "orig_tool_call_id": "call-a",
+          "cur_tool_call_id": "call-b"
+        }
+      ],
+      "expected": [null]
+    },
+    {
+      "name": "reconcile_repeated_assistant_resets_prior_map",
+      "kind": "reconcile_chat_tool_ids",
+      "mistral_tool_ids": false,
+      "messages": [
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "call_id": "call-a"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "wire-a"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "orig_tool_calls": [
+            {
+              "call_id": "call-b"
+            }
+          ],
+          "cur_tool_calls": [
+            {
+              "id": "wire-b"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "orig_tool_call_id": "call-a",
+          "cur_tool_call_id": "call-a"
+        }
+      ],
+      "expected": [null, null, null]
+    }
+  ]
+}

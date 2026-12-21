@@ -279,13 +279,19 @@ export function voiceReplyReaders(
    * finishing) runs as its own follow-up turn; the backend flags that row (`voiceAside`): it
    * continues the turn. `turn`: only that admission's turn (a live request queued behind it has its own).
    */
-  const pendingTurnResponse = (turn?: TurnWindow) => {
+  const turnSpeech = (answerOnly: boolean, turn?: TurnWindow) => {
     const all = messages()
 
     return collectUnspokenTurnSpeech(inTurnWindow(all, turn), resolveSpokenReply(sessionId, all)?.id ?? null, continuesTurn, {
+      answerOnly,
       turnRunning: turnRunning()
     })
   }
+
+  const pendingTurnResponse = (turn?: TurnWindow) => turnSpeech(false, turn)
+  /** A live voice's answer to say: within the admission's turn, its text after the last tool call
+   *  (`collectUnspokenTurnSpeech` answerOnly; the working notes before it are never spoken). */
+  const pendingLiveAnswer = (turn?: TurnWindow) => turnSpeech(true, turn)
 
   const consumePendingResponse = (turn?: TurnWindow) => {
     const all = messages()
@@ -296,5 +302,5 @@ export function voiceReplyReaders(
     }
   }
 
-  return { consumePendingResponse, pendingResponse, pendingTurnResponse }
+  return { consumePendingResponse, pendingLiveAnswer, pendingResponse, pendingTurnResponse }
 }

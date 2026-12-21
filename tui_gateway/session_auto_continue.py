@@ -157,6 +157,14 @@ def _has_reply_target(display_metadata: object) -> bool:
     return isinstance(display_metadata, dict) and bool(display_metadata.get(REPLY_METADATA_KEY))
 
 
+def _runs_alone(display_metadata: object) -> bool:
+    """Whether a queued envelope must drain as its own turn: a quote target, or a live-voice delegation
+    whose spoken transcript (voice note and stored record) a merged batch would drop."""
+    from session_rules.turns import VOICE_TRANSCRIPT_METADATA_KEY
+    return _has_reply_target(display_metadata) or (
+        isinstance(display_metadata, dict) and VOICE_TRANSCRIPT_METADATA_KEY in display_metadata)
+
+
 def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[str] | None = None,
                     turn_author: dict | None = None,
                     display_metadata: dict | None = None, automatic: bool = False,
@@ -446,13 +454,13 @@ def _ac_claim_batch(session: dict) -> list[dict]:
     (the batch's display metadata would otherwise land on an unrelated prompt), so either change ends
     the batch and the rest stays queued for the next pop. Caller holds turn admission."""
     entries = [e for e in ([session.get("queued_prompt")] + list(session.get("queued_prompts") or [])) if e]
-    if entries and _has_reply_target(entries[0].get("_queued_display_metadata")):
+    if entries and _runs_alone(entries[0].get("_queued_display_metadata")):
         batch = entries[:1]
     else:
         author = entries[0].get("turn_author") if entries else None
         cut = next((i for i, e in enumerate(entries)
                     if e.get("turn_author") != author
-                    or _has_reply_target(e.get("_queued_display_metadata"))), len(entries))
+                    or _runs_alone(e.get("_queued_display_metadata"))), len(entries))
         batch = entries[:cut]
     _ac_set_queue(session, entries[len(batch):])
     return batch

@@ -253,6 +253,26 @@ jobs:
           python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
             --name windows-universal --root apps/desktop/release "${includes[@]}"
 
+      # The arm64 acceptance leg downloads this bundle next over a ~6-19 MB/s link; a cold CDN
+      # fill on top of that stalls it. Best-effort: a cold cache is only slower.
+      - name: Warm the CDN for the universal bundle
+        if: inputs.skip-signed != true && !startsWith(inputs.tag, 'commit.')
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        env:
+          CDN77_API_TOKEN: ${{ secrets.CDN77_API_TOKEN }}
+          CDN77_CDN_ID: ${{ vars.CDN77_CDN_ID }}
+        run: |
+          # A claimed commit older than the prefetch command has nothing to run.
+          grep -q 'def prefetch' scripts/releases/cdn77.py || exit 0
+          shopt -s nullglob
+          bundles=()
+          for file in apps/desktop/release/*.msixbundle; do
+            case "$(basename "$file")" in Store-*) ;; *) bundles+=("$file") ;; esac
+          done
+          [ "${#bundles[@]}" -eq 0 ] || python -m scripts.releases.cdn77 prefetch --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" "${bundles[@]}"
+
       - name: Stage the stable win32-bundle receipt
         # Same receipt-before-smoke contract as the darwin arches (decision 11):
         # the bundle and its per-arch metadata are staged and digest-verified;

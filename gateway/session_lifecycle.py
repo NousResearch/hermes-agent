@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, UTC
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional
 
-from gateway.session_persistence import _apply_to_held_row, _held_row_entry
+from gateway.session_persistence import RESUME_RESET, _apply_to_held_row, _held_row_entry
+from gateway.session_routing_state import SessionStoreHost
 from persistence.conversation.sessions import parse_model_config
 from session_rules.session_ids import new_session_id
 
@@ -63,6 +67,25 @@ def is_delegate_child_row(row: dict) -> bool:
     return (bool(config.get("_delegate_from")) or row.get("created_source") == "subagent") and not chat_owned(config)
 
 
+def crash_turn_max_age() -> int:
+    """Oldest crash-left turn marker recovery still re-arms (older ones are cleared, never
+    resumed); the stuck-loop counter uses the same bound so it counts only turns that replay."""
+    try:
+        timeout = float(os.environ.get("HERMES_AGENT_TIMEOUT") or 1800)
+    except ValueError:
+        timeout = 1800.0
+    return max(60 * 60, int(max(1.0, timeout) * 2))
+
+
+def _is_live_turn_marker(entry: SessionEntry, epoch_now: float, max_age_seconds: int) -> bool:
+    """A turn marker the dead process left on a non-suspended session, recent enough to resume."""
+    started_at = entry.active_turn_started_at
+    if not entry.active_turn_token or started_at is None or entry.suspended:
+        return False
+    # Epoch arithmetic: a pre-upgrade naive marker reads as local time, an aware one exactly.
+    return max_age_seconds <= 0 or epoch_now - started_at.timestamp() <= max_age_seconds
+
+
 def chat_owned(config: dict) -> bool:
     """A /new continuation, or a row the user switched a chat onto: the chat's own conversation."""
     return "_reset_from" in config or bool(config.get(CHAT_ADOPTED_MARKER))
@@ -77,24 +100,24 @@ def auto_continue_freshness_window() -> float:
         return float(_AUTO_CONTINUE_FRESHNESS_SECS_DEFAULT)
 
 
-class SessionLifecycleMixin:
-    """SessionStore explicit boundaries and crash-recovery markers."""
+def _reset_resume(entry: SessionEntry) -> None:
+    for field, value in RESUME_RESET.items():
+        setattr(entry, field, value)
 
-    if TYPE_CHECKING:
-        _lock: Any
-        _entries: dict[str, Any]
-        _rows_pending: set[str]
-        def _lazy(self, name: str, factory: Any) -> Any: ...
-        def _ensure_loaded(self) -> None: ...
-        def _ensure_loaded_locked(self) -> None: ...
-        def _save(self) -> None: ...
-        def _save_entry(self, session_key: str, *, entry_data: Optional[dict[str, Any]] = None, lock_held: bool = False, revision: Optional[int] = None) -> bool: ...
-        def _persist_entry_candidate(self, session_key: str, prepare_locked: Any, publish_locked: Any) -> bool: ...
-        def _routing_data_locked(self) -> dict[str, Any]: ...
-        def _next_full_snapshot_generation_locked(self) -> int: ...
-        def _persist_routing_data(self, data: dict[str, Any], generation: int) -> bool: ...
-        def _drop_routes_locked(self, keys: list[str]) -> None: ...
-        def _has_active_processes_safe(self, session_key: str, *, context: str) -> bool: ...
+
+@dataclass(frozen=True)
+class StopDurableTarget:
+    """Pre-await ownership snapshot for atomic user-stop durable marker cleanup."""
+
+    session_key: str
+    session_id: str
+    expected_token: Optional[str]
+    clear_resume: bool
+    expected_resume_marked_at: Optional[datetime]
+
+
+class SessionLifecycleMixin(SessionStoreHost):
+    """SessionStore explicit boundaries and crash-recovery markers."""
 
     def _is_session_ended_in_db(self, session_id: str, session_key: Optional[str] = None) -> bool:
         """True iff state.db says the session is gone: ended (non-null end_reason), hard-deleted
@@ -203,21 +226,13 @@ class SessionLifecycleMixin:
             entry = self._entries.get(session_key)
             if entry is None or mutate(entry) is False:
                 return False
-            needs_reconcile = (
-                not getattr(self, "_routing_db_loaded", False)
-                and getattr(self, "_routing_fallback_baseline", None) is not None
-            )
-            data = None if needs_reconcile else self._routing_data_locked()
-            generation = 0 if needs_reconcile else self._next_full_snapshot_generation_locked()
-        if needs_reconcile:
-            # Reconcile recovered state.db off-lock before a full-index write so DB-only routes
-            # are never erased if state.db recovered after startup fallback.
+            save = None if self._state.awaits_db_reconcile else self._routing_save_locked()
+        if save is None:
+            # Reconcile a recovered state.db off-lock first, so the full write keeps DB-only routes.
             self._ensure_loaded()
             with self._lock:
-                data = self._routing_data_locked()
-                generation = self._next_full_snapshot_generation_locked()
-        assert data is not None
-        self._persist_routing_data(data, generation)
+                save = self._routing_save_locked()
+        self._persist_routing_data(*save)
         return True
 
     def _update_entry_metadata(self, session_key: str, mutate) -> bool:
@@ -235,18 +250,20 @@ class SessionLifecycleMixin:
         return True
 
     def _update_all_entries_locked(self, mutate) -> int:
-        """Apply ``mutate(entry) -> bool`` to every entry under ``_lock``; save once if any
-        returned True. Returns the count that did."""
+        """Apply ``mutate(entry) -> bool`` to every entry under ``_lock``; save once, after
+        releasing it, if any returned True. Returns the count that did."""
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             changed = sum(1 for entry in self._entries.values() if mutate(entry))
-            held = getattr(self, "_unparsed_routes", None) or {}
+            held = self._unparsed_routes
             for key, data in list(held.items()):  # a held row gets the verdict now, on disk too
                 updated = _apply_to_held_row(data, mutate)
                 if updated is not None:
                     held[key], changed = updated, changed + 1
-            if changed:
-                self._save()
+            save = self._routing_save_locked() if changed else None
+        if save is not None:
+            self._persist_routing_data(*save)
+            self._ensure_loaded()  # a fallback-only load reconciles now: state.db takes the verdict too
         return changed
 
     def suspend_session(self, session_key: str) -> bool:
@@ -259,9 +276,18 @@ class SessionLifecycleMixin:
     def _persist_turn_marker(
         self, session_key: str, token: Optional[str], started_at: Optional[datetime],
         *, expected_token: Optional[str] = None,
+        expected_session_id: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> bool:
-        """Persist the active-turn pair outside ``_lock`` BEFORE publishing it in memory."""
+        """Persist the active-turn pair outside ``_lock`` BEFORE publishing it in memory.
+        ``cancel_event`` is checked in ``_prepare``; if a prior attempt already wrote a candidate
+        before a retry aborted, ``_persist_entry_candidate`` reconciles SQLite to memory before
+        returning False, and once published, ``mark_turn_active`` compensates if cancelled."""
         def _prepare(entry: SessionEntry):
+            if cancel_event is not None and cancel_event.is_set():
+                return ("abort", None, None)
+            if expected_session_id is not None and entry.session_id != expected_session_id:
+                return ("abort", None, None)
             if expected_token is not None and entry.active_turn_token != expected_token:
                 return ("abort", None, None)
             candidate = entry.to_dict()
@@ -275,6 +301,8 @@ class SessionLifecycleMixin:
             return ("write", candidate, touched)
 
         def _publish(current: SessionEntry, touched: Optional[datetime]) -> bool:
+            if expected_session_id is not None and current.session_id != expected_session_id:
+                return False
             if expected_token is not None and current.active_turn_token != expected_token:
                 return False
             current.active_turn_token = token
@@ -285,19 +313,88 @@ class SessionLifecycleMixin:
 
         return self._persist_entry_candidate(session_key, _prepare, _publish)
 
-    def mark_turn_active(self, session_key: str) -> Optional[str]:
+    def mark_turn_active(
+        self, session_key: str, *, token: Optional[str] = None,
+        expected_session_id: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Optional[str]:
         """Persist exact ownership of the running agent turn; returns the opaque token for
         :meth:`clear_turn_active`. Re-marking replaces the previous token so a stale asynchronous
         unwind cannot clear a newer turn."""
-        token = uuid.uuid4().hex
+        token = token or uuid.uuid4().hex
         # Aware UTC, unlike the local wall clock elsewhere: the next process compares it with
         # epoch transcript timestamps and may run in another zone (DST, container vs unit TZ).
-        return token if self._persist_turn_marker(session_key, token, datetime.now(UTC)) else None
+        ok = self._persist_turn_marker(
+            session_key, token, datetime.now(UTC),
+            expected_session_id=expected_session_id, cancel_event=cancel_event,
+        )
+        if not ok:
+            return None
+        # Cancellation arrived while the durable write was in flight: compensate durably now that
+        # memory mirrors disk, so no invisible active-turn marker survives a crash.
+        if cancel_event is not None and cancel_event.is_set():
+            self.clear_turn_active(session_key, token)
+            return None
+        return token
 
     def clear_turn_active(self, session_key: str, token: str) -> bool:
         """Compare-and-swap clear an active-turn marker; ``False`` when the entry disappeared or a
         newer turn owns it."""
         return self._persist_turn_marker(session_key, None, None, expected_token=token)
+
+    def turn_strikes(self, max_age_seconds: int, keys: Optional[Iterable[str]] = None) -> dict[str, tuple]:
+        """``{key: (conversation, turn_token)}`` naming one interrupted turn each for the stuck-loop
+        counter: every crash-left marker :meth:`recover_interrupted_turns` would re-arm (including
+        held plugin-platform rows in ``_unparsed_routes``), or the sessions under *keys* (token None
+        when recovery would not re-arm theirs). The conversation is the route entry's creation stamp:
+        compression rotates ``session_id`` on the same entry, while ``/new``, ``/resume`` and resets
+        publish a fresh entry, so only those restart a count."""
+        self._ensure_loaded()
+        epoch_now = time.time()
+
+        def _conversation(entry: SessionEntry) -> str:
+            return entry.created_at.isoformat() if entry.created_at else entry.session_id
+
+        def _entry_for(key: str) -> Optional[SessionEntry]:
+            entry = self._entries.get(key)
+            if entry is not None:
+                return entry
+            held = self._unparsed_routes.get(key)
+            return _held_row_entry(held) if held is not None else None
+
+        with self._lock:
+            if keys is not None:
+                out: dict[str, tuple] = {}
+                for key in keys:
+                    entry = _entry_for(key)
+                    if entry is not None:
+                        tok = entry.active_turn_token if _is_live_turn_marker(entry, epoch_now, max_age_seconds) else None
+                        out[key] = (_conversation(entry), tok)
+                return out
+            live = {key: (_conversation(entry), entry.active_turn_token) for key, entry in self._entries.items()
+                    if _is_live_turn_marker(entry, epoch_now, max_age_seconds)}
+            for key, data in self._unparsed_routes.items():
+                if key not in live and (entry := _held_row_entry(data)) is not None and _is_live_turn_marker(entry, epoch_now, max_age_seconds):
+                    live[key] = (_conversation(entry), entry.active_turn_token)
+            return live
+
+    def suspend_sessions(self, session_keys: Iterable[str]) -> list[str]:
+        """Suspend every matching session (including held plugin-platform rows) in one save.
+        Returns the keys that transitioned from non-suspended to suspended."""
+        targets = set(session_keys)
+        if not targets:
+            return []
+        suspended: list[str] = []
+
+        def _suspend(entry: SessionEntry) -> bool:
+            if entry.session_key not in targets or entry.suspended:
+                return False
+            entry.suspended = True
+            suspended.append(entry.session_key)
+            return True
+
+        self._update_all_entries_locked(_suspend)
+        return suspended
 
     def recover_interrupted_turns(self, max_age_seconds: int = 60 * 60) -> int:
         """Promote crash-left turn markers into ``resume_pending`` (unclean startup only).
@@ -310,12 +407,7 @@ class SessionLifecycleMixin:
             nonlocal promoted
             if not entry.active_turn_token:
                 return False
-            started_at = entry.active_turn_started_at
-            # Epoch arithmetic: a pre-upgrade naive marker reads as local time, an aware one exactly.
-            marker_is_stale = started_at is None or (
-                max_age_seconds > 0 and epoch_now - started_at.timestamp() > max_age_seconds
-            )
-            if not marker_is_stale and not entry.suspended:
+            if _is_live_turn_marker(entry, epoch_now, max_age_seconds):
                 if entry.resume_pending:
                     # A drain-timeout marker is more specific; keep it.
                     if entry.last_resume_marked_at is None:
@@ -355,13 +447,110 @@ class SessionLifecycleMixin:
 
     def clear_resume_pending(self, session_key: str) -> bool:
         """Clear the resume-pending flag after a successful resumed turn; True if cleared."""
-        def _apply(entry: SessionEntry):
+        def _prepare(entry: SessionEntry):
             if not entry.resume_pending:
+                return ("abort", None, None)
+            # Save first (off-lock via _persist_entry_candidate). Clearing in memory before a save
+            # that fails would let a retry see the flag as cleared and send, while the next boot
+            # loads it as still set.
+            candidate = entry.to_dict()
+            candidate.update(RESUME_RESET)
+            return ("write", candidate, None)
+
+        def _publish(current: SessionEntry, _state: Any) -> bool:
+            if not current.resume_pending:
                 return False
-            entry.resume_pending = False
-            entry.resume_reason = None
-            entry.last_resume_marked_at = None
-        return self._update_entry(session_key, _apply)
+            _reset_resume(current)
+            return True
+
+        return self._persist_entry_candidate(session_key, _prepare, _publish)
+
+    def snapshot_stop_targets(
+        self,
+        keys: Iterable[str],
+        *,
+        marker_key: Optional[str] = None,
+        marker_token: Optional[str] = None,
+    ) -> list[StopDurableTarget]:
+        """Non-blocking in-memory snapshot of durable stop targets under ``_lock``."""
+        unique_keys = tuple(dict.fromkeys(k for k in (*keys, marker_key) if k))
+        if not unique_keys:
+            return []
+        token_key = marker_key or unique_keys[0]
+        targets: list[StopDurableTarget] = []
+        with self._lock:
+            for key in unique_keys:
+                entry = self._entries.get(key)
+                if entry is None:
+                    continue
+                expected_token = marker_token if (marker_token and key == token_key) else None
+                if expected_token or entry.resume_pending:
+                    targets.append(StopDurableTarget(
+                        session_key=key,
+                        session_id=entry.session_id,
+                        expected_token=expected_token,
+                        clear_resume=bool(entry.resume_pending),
+                        expected_resume_marked_at=entry.last_resume_marked_at,
+                    ))
+        return targets
+
+    def clear_stopped_turn_state(
+        self,
+        session_key: str,
+        *,
+        expected_session_id: Optional[str] = None,
+        expected_token: Optional[str] = None,
+        clear_resume: bool = False,
+        expected_resume_marked_at: Optional[datetime] = None,
+    ) -> tuple[bool, bool]:
+        """Atomically clear a user-stopped turn's durable recovery markers via CAS.
+
+        Returns ``(cleared_token, cleared_resume)``. Preserves newer owners:
+        - Clears ``active_turn_token`` whenever ``expected_token`` matches (unique UUID4 per turn,
+          so an in-place compression-child ``session_id`` rotation still clears the stopped token).
+        - Clears ``resume_pending`` only when ``clear_resume`` is True, ``expected_session_id``
+          still matches (preserving ``/new`` or ``/resume``), no newer active turn owns the entry
+          (``active_turn_token`` is None or matches ``expected_token``), and
+          ``last_resume_marked_at`` still matches ``expected_resume_marked_at``.
+        """
+        cleared_token = False
+        cleared_resume = False
+
+        def _decide(entry: SessionEntry) -> tuple[bool, bool]:
+            clear_token = expected_token is not None and entry.active_turn_token == expected_token
+            same_session = expected_session_id is None or entry.session_id == expected_session_id
+            same_owner = entry.active_turn_token is None or entry.active_turn_token == expected_token
+            same_mark = entry.last_resume_marked_at == expected_resume_marked_at
+            clear_rp = clear_resume and same_session and bool(entry.resume_pending) and same_owner and same_mark
+            return clear_token, clear_rp
+
+        def _prepare(entry: SessionEntry):
+            clear_token, clear_rp = _decide(entry)
+            if not clear_token and not clear_rp:
+                return ("abort", None, None)
+            candidate = entry.to_dict()
+            if clear_token:
+                candidate["active_turn_token"] = None
+                candidate["active_turn_started_at"] = None
+            if clear_rp:
+                candidate.update(RESUME_RESET)
+            return ("write", candidate, (clear_token, clear_rp))
+
+        def _publish(current: SessionEntry, prepared: tuple[bool, bool]) -> bool:
+            nonlocal cleared_token, cleared_resume
+            clear_token, clear_rp = prepared
+            if _decide(current) != prepared:
+                return False
+            if clear_token:
+                current.active_turn_token = None
+                current.active_turn_started_at = None
+            if clear_rp:
+                _reset_resume(current)
+            cleared_token, cleared_resume = clear_token, clear_rp
+            return True
+
+        self._persist_entry_candidate(session_key, _prepare, _publish)
+        return cleared_token, cleared_resume
 
     def prune_old_entries(self, max_age_days: int) -> int:
         """Drop routing entries idle (by ``updated_at``) for more than max_age_days; suspended
@@ -375,16 +564,18 @@ class SessionLifecycleMixin:
             return (not entry.suspended and entry.updated_at < cutoff
                     and not self._has_active_processes_safe(key, context="prune"))
 
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
-            held = getattr(self, "_unparsed_routes", None) or {}
+            held = self._unparsed_routes
             removed_keys = [key for key, entry in list(self._entries.items()) if _idle(entry.session_key, entry)]
             # A held route (platform not registered yet) expires on the same clock, or it outlives every peer.
             removed_keys += [key for key, data in held.items()
                              if key not in self._entries and _idle(key, _held_row_entry(data))]
-            self._drop_routes_locked(removed_keys)
-            if removed_keys:
-                self._save()
+            self._state.drop_routes_locked(removed_keys)
+            save = self._routing_save_locked() if removed_keys else None
+        if save is not None:
+            self._persist_routing_data(*save)
+            self._ensure_loaded()  # a fallback-only load reconciles now: state.db drops the routes too
         if removed_keys:
             logger.info("SessionStore pruned %d entries older than %d days",
                         len(removed_keys), max_age_days)

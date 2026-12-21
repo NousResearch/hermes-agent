@@ -20,6 +20,7 @@ import { $freeTierStatus } from '@/store/free-tier'
 import { INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
 import { markOnboardingDecided, setOnboardingSurfaceActive } from '@/store/onboarding-presence'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $projectTree } from '@/store/projects'
 import {
   $connection,
   $currentCwd,
@@ -286,6 +287,63 @@ describe('statusbar workspace menu — change working directory', () => {
     await vi.waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/srv/bot', 'tile-rt'))
 
     $sessions.set([{ connection_id: 'conn-remote', cwd: '/opt/data', id: 'tile' }] as never)
+    expect(workspaceMenuIds()).not.toContain('change-workspace-path')
+  })
+})
+
+// A Webapp tab names the gateway serving it `local` and tags every listed row
+// with it, so an existing chat's row is the front gateway's own.
+describe('statusbar workspace menu — rows on the gateway in front', () => {
+  const projectIds = () => workspaceMenuIds().filter(id => id.startsWith('workspace-project:'))
+
+  beforeEach(() => {
+    $projectTree.set([{ id: 'proj-1', label: 'Atlas', path: '/srv/atlas', repos: [], sessionCount: 1 }])
+    $selectedStoredSessionId.set('existing')
+  })
+
+  afterEach(() => {
+    $projectTree.set([])
+    delete window.document.documentElement.dataset.hermesDesktopHost
+  })
+
+  it('offers projects and Change working directory for a row tagged with the gateway in front', () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $connection.set({ connectionId: 'local', mode: 'remote' } as never)
+    $sessions.set([{ connection_id: 'local', cwd: '/srv/atlas', id: 'existing' }] as never)
+
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toContain('change-workspace-path')
+
+    // A saved gateway's chat, relayed through the tab, still runs elsewhere.
+    $sessions.set([{ connection_id: 'gw-mini', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual([])
+    expect(workspaceMenuIds()).not.toContain('change-workspace-path')
+
+    // Electron: This device foregrounded beside a remote primary tags its rows `local`.
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    $sessions.set([{ connection_id: 'local', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toContain('change-workspace-path')
+
+    // A remote primary's REST rows carry its own registry id.
+    $connection.set({ connectionId: 'gw-mini', mode: 'remote' } as never)
+    $sessions.set([{ connection_id: 'gw-mini', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toContain('change-workspace-path')
+  })
+
+  it('keeps Electron unchanged for untagged local rows and for another gateway\'s rows', () => {
+    $connection.set({ mode: 'local' } as never)
+    $sessions.set([{ cwd: '/srv/atlas', id: 'existing' }] as never)
+
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toEqual(expect.arrayContaining(['change-workspace-path', 'reveal-workspace-finder']))
+
+    // This device's row while a remote gateway is in front is browsed on the wrong machine.
+    $connection.set({ connectionId: 'gw-mini', mode: 'remote' } as never)
+    $sessions.set([{ connection_id: 'local', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual([])
     expect(workspaceMenuIds()).not.toContain('change-workspace-path')
   })
 })
@@ -562,10 +620,15 @@ describe('context meter beside an agentless breakdown', () => {
     expect(isValidElement<{ breakdown: ContextBreakdown | null }>(panel) && panel.props.breakdown).toBe(agentless)
   })
 
-  it("never borrows another session's reading from the global usage", async () => {
-    const item = await contextItem({ calls: 0, input: 0, output: 0, total: 0 })
+  it('shows only estimated prompt tokens when neither the window nor a live reading is known', async () => {
+    const item = await contextItem({ calls: 0, input: 1_900_000, output: 100_000, total: 2_000_000 })
 
-    expect(item?.label).not.toBe(usageContextLabel(measured))
+    expect(item?.label).toBe('~3.2k tok')
+    expect(item?.detail).toBeUndefined()
+    const content = item?.menuContent
+    const panel = render(typeof content === 'function' ? content(vi.fn()) : content)
+    expect(panel.container.textContent).toContain('~3.2k tok')
+    expect(panel.container.textContent).not.toContain('0% Full')
   })
 })
 
@@ -804,6 +867,59 @@ describe('plan usage chip', () => {
     expect(item?.toggleLabel).toBeUndefined()
   })
 
+  it("reads the focused tile's own owner catalog for the popover allowance, and swaps back with focus", () => {
+    const codex = (used: number) =>
+      ({
+        provider: 'openai-codex',
+        providers: [
+          { name: 'Nous', plan_usage: WINDOW_PLAN, slug: 'nous' },
+          { name: 'OpenAI Codex', slug: 'openai-codex', usage: { windows: [{ label: 'Session', used_percent: used }] } }
+        ]
+      }) as unknown as ModelOptionsResult
+
+    const local = {
+      provider: 'custom:local',
+      providers: [
+        { is_user_defined: true, name: 'Local', slug: 'custom:local' },
+        { name: 'Nous', plan_usage: WINDOW_PLAN, slug: 'nous' }
+      ]
+    } as unknown as ModelOptionsResult
+
+    // The primary chat runs a local route on the window's connection; its composer keys the catalog by it.
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    $selectedStoredSessionId.set('primary')
+    setActiveSessionId('rt-primary')
+    queryClient.setQueryData(modelOptionsQueryKey($activeGatewayProfile.get(), 'rt-primary', 'local'), local)
+    // A tile owned by another agent on another gateway: its catalog lives under ITS owner route only.
+    $sessionTiles.set([
+      {
+        ownerRoute: { connectionId: 'gw-b', mode: 'remote', profile: 'work' },
+        runtimeId: 'rt-tile',
+        storedSessionId: 'tile-b'
+      }
+    ] as never)
+    queryClient.setQueryData(modelOptionsQueryKey($activeGatewayProfile.get(), 'rt-tile'), codex(92))
+
+    const popover = () => {
+      const item = renderStatusbarItems().statusbarItems.find(entry => entry.id === 'context-usage')
+      const { container, unmount } = render(<>{item?.menuContent as ReactNode}</>)
+      const section = container.querySelector('[data-slot="context-allowance"]')?.textContent ?? null
+      unmount()
+
+      return section
+    }
+
+    // A local route has no allowance; the signed-in Nous plan next to it is not this route's.
+    expect(popover()).toBeNull()
+    focusPane('tile-b')
+    expect(popover()).toBeNull() // No owner result yet; the ambient account cannot stand in.
+    queryClient.setQueryData(modelOptionsQueryKey('work', 'rt-tile', 'gw-b'), codex(30))
+    expect(popover()).toContain('OpenAI Codex')
+    expect(popover()).toContain('30% used')
+    focusPane(null)
+    expect(popover()).toBeNull()
+  })
+
   it('drops a fallback gauge whose reset has passed', () => {
     queryClient.setQueryData(
       cacheKey(),
@@ -819,4 +935,3 @@ describe('plan usage chip', () => {
     expect(item?.toggleLabel).toBeUndefined()
   })
 })
-

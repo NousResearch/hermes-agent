@@ -250,7 +250,7 @@ def _session_reach(capture: Any, names: Optional[frozenset]) -> tuple[frozenset,
     deferred catalog, read with the classification the session's own ``tool_call`` unwrap uses
     (:func:`agent.tool_executor._tool_search_scoped_names`). ``unreached`` is None when every name
     is reachable; ``deferred`` holds the names reached only through the bridge."""
-    from tools.tool_search_catalog import TOOL_CALL_NAME
+    from session_rules.recovery import TOOL_CALL_NAME
 
     if names is None or not all(isinstance(n, str) for n in names):
         return frozenset(), frozenset(names or ())
@@ -278,7 +278,7 @@ def _deferred_call_note(names: Iterable[str]) -> str:
     to reach the tool through ``tool_call`` and given the parameters ``tool_call`` validates
     against. ``tool_describe`` and ``tool_search`` are therefore never needed, and stay refused."""
     from tools.registry import registry
-    from tools.tool_search_catalog import TOOL_CALL_NAME
+    from session_rules.recovery import TOOL_CALL_NAME
 
     def _parameters(name: str) -> str:
         schema = registry.get_schema(name) or {}
@@ -450,8 +450,7 @@ def _pin_capture(fork: Any, capture: Any) -> None:
 def _called_tool(tc: dict) -> Optional[str]:
     """The tool a call runs: its own name, or a ``tool_call`` carrier's single target (the only
     form the executor unwraps; the dispatch guard then checks the target, never the bridge)."""
-    from tools.tool_search_catalog import TOOL_CALL_NAME
-    from tools.deferral import normalize_tool_call_entries
+    from session_rules.recovery import TOOL_CALL_NAME, normalize_tool_call_entries
 
     fn = tc.get("function") or {}
     name = fn.get("name")

@@ -22,7 +22,7 @@ from agent.redact_phone_policy import redact_assistant_reply
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
-from agent.stream_diag import buffer_connect_exhausted_notice
+from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
 from agent.usage_anchor import set_usage_anchor
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
 
@@ -102,10 +102,13 @@ def _prune_zero_event_retry_payload(api_kwargs: dict, attempt: int, attempts: in
     before = len(json.dumps(items, default=str).encode("utf-8"))
     if before <= DEFAULT_BUDGET.turn_budget:
         return api_kwargs
+    # A skill_view output loads whole (tools/results.py PINNED_THRESHOLDS), on a retry too.
+    skill_calls = {item.get("call_id") for item in items
+                   if isinstance(item, dict) and item.get("type") == "function_call" and item.get("name") == "skill_view"}
     pruned_items, pruned = [], 0
     for item in items:
         output = item.get("output") if isinstance(item, dict) and item.get("type") == "function_call_output" else None
-        if isinstance(output, str):
+        if isinstance(output, str) and item.get("call_id") not in skill_calls:
             replaced = maybe_persist_tool_result(content=output, tool_name="codex_zero_event_retry",
                                                  tool_use_id=str(item.get("call_id") or "call"),
                                                  config=DEFAULT_BUDGET, threshold=DEFAULT_BUDGET.default_result_size)
@@ -137,18 +140,21 @@ def _coerce_usage_int(value: Any) -> int:
     return 0
 
 
-def _queue_token_counts(agent, fail_msg: str, *fail_extra: Any, counts: Callable[[], dict]) -> None:
+def _queue_token_counts(
+    agent, fail_msg: str, *fail_extra: Any, counts: Callable[[], dict], session_id: Any = None,
+) -> None:
     """Enqueue per-call accounting for the session store's usage writer. ``counts`` is built
     lazily inside the guarded try so a stub agent without a session DB is never touched."""
-    if not (agent._session_db and agent.session_id):
+    if not (agent._session_db and (session_id or agent.session_id)):
         return
+    target_session_id = agent.session_id if session_id is None else session_id
     try:
         if not agent._session_db_created:
             agent._ensure_db_session()
         from agent.turn_usage import queue_usage
-        queue_usage(agent, **counts())
+        queue_usage(agent, session_id=target_session_id, **counts())
     except Exception as exc:
-        logger.debug(fail_msg, agent.session_id, *fail_extra, exc)
+        logger.debug(fail_msg, target_session_id, *fail_extra, exc)
 
 
 def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]:
@@ -157,22 +163,28 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
     ``messages`` (the transcript mirror) lets real usage anchor the next preflight: this runtime bypasses
     the main loop's capture, and the mirror is never compacted natively, so without an anchor the rough
     estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381)."""
-    agent.session_api_calls += 1
+    from agent.prompt_cache_lifecycle import session_totals_lock
+    from agent.turn_usage import (
+        add_session_usage, cache_clock_column, unlatch_compressor_on_usage_less_response, usage_cost_or_unknown,
+    )
+
     usage = getattr(turn, "token_usage_last", None)
     compressor = getattr(agent, "context_compressor", None)
 
     def billing(**extra):
         return dict(model=agent.model, billing_provider=agent.provider, billing_base_url=agent.base_url, api_call_count=1, **extra)
     if not isinstance(usage, dict) or not usage:
-        if compressor is not None and getattr(compressor, "awaiting_real_usage_after_compression", False):
-            # No usage cannot adjudicate the pending compaction; unlatch preflight deferral.
-            compressor.update_from_response({})
-        if compressor is not None and callable(getattr(compressor, "note_usage_less_response", None)):
-            compressor.note_usage_less_response()
-        _queue_token_counts(agent, "Codex app-server api-call persistence failed (session=%s): %s",
-                            counts=lambda: billing(billing_mode="subscription_included"))
+        with session_totals_lock(agent):
+            agent.session_api_calls += 1
+            commit_session_id = agent.session_id if agent._session_db else None
+        unlatch_compressor_on_usage_less_response(compressor)
+        _queue_token_counts(
+            agent, "Codex app-server api-call persistence failed (session=%s): %s",
+            counts=lambda: billing(billing_mode="subscription_included"),
+            session_id=commit_session_id,
+        )
         return {}
-    from agent.usage_pricing import CanonicalUsage, estimate_usage_cost
+    from agent.usage_pricing import CanonicalUsage
     # ``inputTokens`` is INCLUSIVE of ``cachedInputTokens`` (same contract as the Responses API, see
     # normalize_usage's codex_responses branch); CanonicalUsage.prompt_tokens re-adds cache_read on top of
     # input_tokens, so the canonical input bucket must be the UNCACHED remainder or cached tokens count twice.
@@ -209,25 +221,32 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
         anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages)
         if anchor is not None:
             set_usage_anchor(agent, anchor)
-    for key, value in usage_dict.items():
-        setattr(agent, f"session_{key}", getattr(agent, f"session_{key}") + value)
-    cost_result = estimate_usage_cost(
+    cost_result = usage_cost_or_unknown(
         agent.model, canonical_usage, provider=agent.provider, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""),
     )
     cost_usd = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
-    if cost_usd is not None:
-        agent.session_estimated_cost_usd += cost_usd
-    agent.session_cost_status, agent.session_cost_source = cost_result.status, cost_result.source
+    with session_totals_lock(agent):
+        commit_session_id = agent.session_id if agent._session_db else None
+        agent.session_api_calls += 1
+        add_session_usage(
+            agent, canonical_usage,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=canonical_usage.output_tokens,
+            total_tokens=total_tokens,
+        )
+        if cost_usd is not None:
+            agent.session_estimated_cost_usd += cost_usd
+        agent.session_cost_status, agent.session_cost_source = cost_result.status, cost_result.source
     cost_fields = {"estimated_cost_usd": cost_usd, "cost_status": cost_result.status, "cost_source": cost_result.source}
     # The app-server builds its own requests (cache options included), so Hermes cannot know the
     # window: an explicit unknown keeps an older window from outliving this cache activity.
     from agent.prompt_cache_clock import record_unobserved_cache_response
-    from agent.turn_usage import cache_clock_column
     clock = cache_clock_column(record_unobserved_cache_response(agent, canonical_usage, reason="codex_app_server"))
     _queue_token_counts(
         agent, "Codex app-server token persistence failed (session=%s, tokens=%d): %s", total_tokens,
         counts=lambda: billing(**token_counts, **cost_fields, **clock,
                                billing_mode="subscription_included" if cost_result.status == "included" else None),
+        session_id=commit_session_id,
     )
     return {**usage_dict, "last_prompt_tokens": prompt_tokens, **cost_fields}
 
@@ -615,10 +634,15 @@ def _codex_turn_effort(agent, model: str | None) -> str | None:
         "base_url": getattr(agent, "base_url", None), "is_codex_backend": route.is_codex_backend,
         "is_xai_responses": route.is_xai_responses,
     })
-    # ``ultra`` is codex's harness mode, not an inference level: keep it where the route accepts it
-    # instead of the ``max`` the Responses clamp maps it to.
-    if effort == "max" and reasoning_config.get("effort") == "ultra" and "ultra" in route_supported_efforts(
-            getattr(agent, "provider", None), model, "codex_app_server"):
+    # ``ultra`` and ``persistent`` are codex harness modes, not fixed inference levels: pass them
+    # verbatim to ``codex app-server`` where the route accepts them instead of the Responses wire map.
+    requested = str(reasoning_config.get("effort") or "").strip().lower()
+    app_server_efforts = route_supported_efforts(
+        getattr(agent, "provider", None), model, "codex_app_server", getattr(agent, "base_url", None),
+    )
+    if _enabled and requested == "persistent" and "persistent" in app_server_efforts:
+        return "persistent"
+    if _enabled and effort == "max" and requested == "ultra" and "ultra" in app_server_efforts:
         return "ultra"
     return effort
 
@@ -889,6 +913,22 @@ def _codex_event_has_content(event: Any) -> bool:
         return "function_call" in str(_event_field(item, "type") or "") and any(
             bool(_event_field(item, field)) for field in ("id", "call_id", "name", "arguments"))
     return False
+
+
+def _codex_wire_output_kind(event: Any) -> str | None:
+    """First-output kind of an event no delivery seam surfaces: a function call starting (``tool``), or
+    a refusal (``refusal``: a non-empty refusal delta, or a done message item carrying a refusal part,
+    collected as answer text and never streamed). Text/reasoning/commentary stamp where delivered."""
+    event_type = str(_event_field(event, "type") or "")
+    if event_type == "response.refusal.delta":
+        return "refusal" if _event_field(event, "delta") else None
+    if event_type == "response.output_item.done":
+        parts = _event_field(_event_field(event, "item"), "content") or ()
+        return "refusal" if any(_event_field(p, "type") == "refusal" and _event_field(p, "refusal")
+                                for p in parts if p is not None) else None
+    if ("function_call" in event_type or event_type == "response.output_item.added") and _codex_event_has_content(event):
+        return "tool"
+    return None
 
 
 def _raise_stream_error(event: Any) -> None:
@@ -1296,7 +1336,10 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         # wrapper around this callback already keeps a retired worker from overwriting a newer request.
         if getattr(agent, "_last_api_first_chunk_at", None) is None:
             agent._last_api_first_chunk_at = now
+        api_timing_mark(agent, "first_chunk")
         has_progress = _codex_event_has_content(event)
+        if kind := _codex_wire_output_kind(event):  # text/reasoning/commentary stamp at delivery
+            note_first_output(agent, kind)
         first_event = first_progress = False
         if watchdog_state is not None:
             with watchdog_state.lock:
@@ -1334,7 +1377,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             )
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
         stream_kwargs["stream"] = True
-        return active_client.responses.create(**bypass_sdk_request_transform(stream_kwargs))
+        return api_timed_open(agent, active_client.responses.create, **bypass_sdk_request_transform(stream_kwargs))
 
     def _log_failure(exc: BaseException) -> None:
         request_body_bytes, exception_chain = _codex_request_failure_details(exc)
@@ -1435,8 +1478,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     show_commentary = getattr(agent, "show_commentary", True)
     wants_commentary = getattr(agent, "interim_assistant_callback", None) is not None and show_commentary
     on_commentary_message = _live(agent._fire_streamed_codex_commentary) if wants_commentary else None
-    call_role = ("delegated" if getattr(agent, "is_subagent", False)
-                 else "fallback" if int(getattr(agent, "_fallback_index", 0) or 0) > 0 else "primary")
+    call_role = relay_llm.model_call_role(agent)
     for attempt in range(max_stream_retries + 1):
         if not _request_is_current():
             raise TimeoutError("Codex Responses stream request retired before retry")

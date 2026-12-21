@@ -1,4 +1,4 @@
-import { useAui, useAuiState } from '@assistant-ui/react'
+import { useAuiState } from '@assistant-ui/react'
 import { createContext, type ReactNode, use } from 'react'
 
 import { ranOnUserDevice, UserDeviceMark } from '@/components/assistant-ui/tool/user-device-badge'
@@ -10,9 +10,13 @@ import { isSilentTool, isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
  * A finished turn's work folds into one line.
  *
  * While the agent works, every thought and tool call is its own one-line row,
- * with whatever it said between them. Once the turn settles, all of that folds
- * into a single "Worked for 1m 3s" line above the answer; opening it brings the
- * rows back, and each row still opens onto its command and output.
+ * with whatever it said between them. Once the turn settles, the thoughts and
+ * calls fold into a single "Worked for 1m 3s" line above the answer; opening it
+ * brings the rows back, and each row still opens onto its command and output.
+ *
+ * Prose never folds. Anything the agent wrote for the user (a report before a
+ * last check, a note between two calls) stays in view where it was written; the
+ * cutoffs below only ever hide thoughts and tool rows.
  *
  * "Work" is everything up to the turn's last thought or tool call, across every
  * bubble the turn spans (the live view spreads one turn over several bubbles,
@@ -171,7 +175,7 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
 
     if (drawnCall && !isVisibleWhenWorkFolded(part.toolName ?? '')) {
       tools += 1
-      userDevice ||= ranOnUserDevice(part.args)
+      userDevice ||= ranOnUserDevice(part)
     }
 
     for (const value of [part.timestamp, part.completedAt]) {
@@ -280,23 +284,14 @@ export function FoldedMessageMark(): ReactNode {
   const keepsSomething = useAuiState(
     s =>
       s.message.status?.type === 'incomplete' ||
-      s.message.content.some(part => part.type === 'tool-call' && isVisibleWhenWorkFolded(part.toolName))
+      s.message.content.some(
+        part =>
+          (part.type === 'tool-call' && isVisibleWhenWorkFolded(part.toolName)) ||
+          (part.type === 'text' && part.text.trim() !== '')
+      )
   )
 
   return whole && !keepsSomething ? <span aria-hidden className="hidden" data-slot="aui_work-folded-message" /> : null
-}
-
-/**
- * A text part's own index; assistant-ui hands it only to group components. A
- * part rendered outside an indexed provider (a quote, a standalone text) has
- * none and is never work.
- */
-export function useTextPartFolded(messageId: string): boolean {
-  const part = useAui().part
-  const query = part.source ? (part.query as { index?: unknown } | null) : null
-  const index = typeof query?.index === 'number' ? query.index : Number.POSITIVE_INFINITY
-
-  return useWorkFolded(messageId, index)
 }
 
 /** The single line a finished turn's work folds into. */

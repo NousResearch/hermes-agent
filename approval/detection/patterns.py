@@ -36,6 +36,7 @@ from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
+from approval.detection.remote_power import SshRemotePowerMatcher
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -130,13 +131,20 @@ _MULTI_CALL_PREFIX = r'(?:' + _CMD_PATH + r'(?:busybox|toybox)\b\s++)?+'
 # leading and trailing \s (cubic on a long blank-line run, and re.search holds the GIL while it runs).
 # Only the last newline of a whitespace run starts a match: an earlier one consumes the same run and
 # reaches the same command word, so trying each would rescan the run once per newline.
-_CMDPOS = (
-    r'(?:^|\n(?![^\S\n]*+\n)|`|\$\()' r'\s*+'  # start position, optional whitespace
+_COMMAND_START = r'(?:^|\n(?![^\S\n]*+\n)|`|\$\()\s*+'
+_COMMAND_PREFIX = (
     r'(?:sudo\s++(?:-[^\s]++\s++)*+)?' r'(?:env\s++(?:\w+=\S*+\s++)*+)?'  # optional sudo with flags, env VAR=VAL pairs
     r'(?:(?:exec|nohup|setsid|time)\s++)*+' r'\s*+'  # optional wrapper commands
     + _MULTI_CALL_PREFIX  # other wrappers (nice, timeout, command ...) are peeled by approval.detection.wrappers
     + _CMD_PATH
 )
+_CMDPOS = _COMMAND_START + _COMMAND_PREFIX
+
+# The wrapper parser already leaves sudo listings intact. Don't peel them a second time
+# in the power rules. Only consume unambiguous flags before -l: in `sudo -p -l reboot`
+# the prompt is "-l". Keep the check local to this command start so later commands still match.
+_SUDO_LIST = r'sudo[ \t]++(?:(?:-n++|--non-interactive)[ \t]++)*+(?:-n*+l[ln]*+|--list)(?=[ \t])'
+_POWER_CMDPOS = _COMMAND_START + rf'(?!{_SUDO_LIST})' + _COMMAND_PREFIX
 
 # Destructive-path matcher for the rm hardline rules: accept the path fully wrapped in a matching
 # quote pair (`rm -rf "/"`, `rm -rf "$HOME"`) OR bare with a terminator (whitespace, end, or
@@ -211,10 +219,10 @@ HARDLINE_PATTERNS = [
     # Kill every process on the system — anchor the command-name token so `echo "kill -1 sends SIGHUP to
     # everything"` doesn't trip (#93392).
     (_CMDPOS + r'kill\s+(-[^\s]+\s+)*-1\b', "kill all processes"),
-    (_CMDPOS + r'(shutdown|reboot|halt|poweroff)\b(?!-|\.(?!exe\b))', "system shutdown/reboot"),
-    (_CMDPOS + r'init\s+[06]\b', "init 0/6 (shutdown/reboot)"),
-    (_CMDPOS + r'systemctl\s+(poweroff|reboot|halt|kexec)\b', "systemctl poweroff/reboot"),
-    (_CMDPOS + r'telinit\s+[06]\b', "telinit 0/6 (shutdown/reboot)"),
+    (_POWER_CMDPOS + r'(shutdown|reboot|halt|poweroff)\b(?!-|\.(?!exe\b))', "system shutdown/reboot"),
+    (_POWER_CMDPOS + r'init\s+[06]\b', "init 0/6 (shutdown/reboot)"),
+    (_POWER_CMDPOS + r'systemctl\s+(poweroff|reboot|halt|kexec)\b', "systemctl poweroff/reboot"),
+    (_POWER_CMDPOS + r'telinit\s+[06]\b', "telinit 0/6 (shutdown/reboot)"),
     *windows_hardline_patterns(_CMDPOS),
 ]
 
@@ -285,6 +293,7 @@ _PIPE_BARE_SINK_RE = re.compile(rf"\|\s*(?:[/\w]*/)?(?:{_SHELL_NAMES_RE})(?:\s|$
 
 _WMIC_SHADOW_DELETE_DESCRIPTION = "delete volume shadow copies (wmic)"
 _DOWNLOAD_THEN_RUN_DESCRIPTION = "execute a just-downloaded file"
+_SSH_REMOTE_POWER_DESCRIPTION = "shut down or reboot a remote host (ssh)"
 class _PipeRemoteToShellMatcher:
     """Linear stand-in for the pipe-to-shell regex: find the first curl/wget, then try a sink only at
     each later `|` / `>(` (a leading `.*` rescanned the tail from every fetch word: quadratic).
@@ -780,7 +789,12 @@ DANGEROUS_PATTERNS = [
     # counts, but for ln only the destination (last operand) does, so linking OUT of these paths stays safe.
     # `touch -r REF` / `--reference REF` only reads REF (its timestamps), so that operand is not a create target.
     (rf'{_CMDPOS}(?:touch|mkdir)\s(?:[^\n;&|]*\s)?(?:(?<!\s-r\s)(?<!\s--reference\s)|(?<=\s--\s-r\s)|(?<=\s--\s--reference\s))["\']?{_HOME_SENSITIVE_CREATE_TARGET}', "create a file in a sensitive credential/SSH/shell-rc path"),
-    (rf'{_CMDPOS}ln\s[^\n;&|]*\s["\']?{_HOME_SENSITIVE_CREATE_TARGET}[^\s"\'<>;&|)`]*+["\']?(?:\s*+\d*+[<>]++&?\s*+[^\s<>;&|)`]*+)*+\s*+(?:[\n;&|)`]|$)', "link a file into a sensitive credential/SSH/shell-rc path"),
+    # A quoted destination ends at its closing quote: `"$HOME/.bashrc #x"` is one filename. Only .ssh/
+    # takes arbitrary child names, so only there may a quoted operand continue past the matched path.
+    (rf'{_CMDPOS}ln\s[^\n;&|]*\s(?:"{_SSH_SENSITIVE_PATH}[^"]*+"|\'{_SSH_SENSITIVE_PATH}[^\']*+\''
+     rf'|(?P<ln_quote>["\']?){_HOME_SENSITIVE_CREATE_TARGET}[^\s"\'<>;&|)`]*+(?P=ln_quote))'
+     r'(?:\s*+\d*+[<>]++&?\s*+[^\s<>;&|)`]*+)*+\s*+(?:[\n;&|)`]|$|(?<=\s)#)',
+     "link a file into a sensitive credential/SSH/shell-rc path"),
     # Hermes home / session-store floor (#109367): delete, wipe, move, or overwrite of the home or a
     # protected store. cp/install/rsync only as the destination, so `cp ~/.hermes/state.db /tmp/bak` stays clean.
     (_CMDPOS + rf'(?:rm|unlink|shred|truncate)\b[^;|&\n]*\s["\']?{_HERMES_STORE_PATH}', "delete/move/wipe Hermes home or session store"),
@@ -880,6 +894,9 @@ DANGEROUS_PATTERNS = [
     (_CMDPOS + r'yarn\s+' + _PKG_OPTS + r'(?:global\s+)?(?:uninstall|remove)\b', "package manager uninstall"),
     (_CMDPOS + r'pip(?:3)?\s+' + _PKG_OPTS + r'uninstall\b', "package manager uninstall"),
     (_CMDPOS + r'brew\s+' + _PKG_OPTS + r'(?:uninstall|remove|rm)\b', "package manager uninstall"),
+    # The hardline floor guards this machine only; powering off another one over ssh prompts. Not compiled:
+    # SshRemotePowerMatcher (approval/detection/remote_power.py) runs the local power rules on the remote command.
+    (r'ssh host poweroff', _SSH_REMOTE_POWER_DESCRIPTION),
 ]
 
 
@@ -887,6 +904,7 @@ _PIPE_REMOTE_TO_SHELL_DESCRIPTION = "pipe remote content to shell"
 _CUSTOM_MATCHERS = {
     _PIPE_REMOTE_TO_SHELL_DESCRIPTION: _PipeRemoteToShellMatcher,
     _WMIC_SHADOW_DELETE_DESCRIPTION: WmicShadowDeleteMatcher,
+    _SSH_REMOTE_POWER_DESCRIPTION: SshRemotePowerMatcher,
     _DEV_TCP_REDIRECT_DESCRIPTION: _DevSocketRedirectMatcher,
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
 }
@@ -1842,11 +1860,11 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                     )
                 if pattern_re.search(masked_lower) or (
                     description == _PS_PIPE_ALIAS_DESCRIPTION and pattern_re.search(command_lower)
-                    and _quoted_text_is_executed(command_variant, pattern_re)
+                    and _quoted_text_is_executed(command_variant, pattern_re)  # ty: ignore[invalid-argument-type]  # a regex row
                 ):
                     yield description
             elif description == _CREDENTIAL_UPLOAD_DESCRIPTION:
-                matches = list(pattern_re.finditer(command_lower))
+                matches = list(pattern_re.finditer(command_lower))  # ty: ignore[missing-union-attribute]  # a regex row
                 owner_ranges = _upload_flag_owner_ranges(command_lower) if matches else ([], [])
                 if any(_upload_flag_owned_by_curl_or_wget(owner_ranges, match.start()) for match in matches):
                     yield description

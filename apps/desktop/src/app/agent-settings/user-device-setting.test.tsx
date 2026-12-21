@@ -41,8 +41,6 @@ describe('Remote execution for an SSH alias', () => {
   }))
 
   beforeEach(() => {
-    // Radix Select scrolls its options into view; jsdom has no layout.
-    HTMLElement.prototype.scrollIntoView ??= () => undefined
     setMode.mockClear()
     $fleetRoster.set({ agents: [], sources: [] } as never)
     $userDevice.set({ agents: {}, descriptor })
@@ -59,20 +57,20 @@ describe('Remote execution for an SSH alias', () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it("saves Off under the profile the connection's route serves, not the Desktop name", async () => {
+  it("reads Off until asked, and saves On under the profile the connection's route serves, not the Desktop name", async () => {
     $connectionsRegistry.set(registry)
 
     await act(async () => {
       render(<AgentUserDeviceSetting owner={owner} />)
     })
+    expect(screen.getByRole('switch', { name: 'Remote execution' }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByText(/Not asked yet/)).toBeTruthy()
+
     await act(async () => {
-      fireEvent.click(screen.getByRole('combobox', { name: 'Remote execution' }))
-    })
-    await act(async () => {
-      fireEvent.click(await screen.findByRole('option', { name: 'Off' }))
+      fireEvent.click(screen.getByRole('switch', { name: 'Remote execution' }))
     })
 
-    expect(setMode).toHaveBeenCalledWith({ connectionId: 'box', profile: 'default' }, 'off')
+    expect(setMode).toHaveBeenCalledWith({ connectionId: 'box', profile: 'default' }, 'on')
   })
 
   it('saves nothing while the connection is not known yet', async () => {
@@ -80,6 +78,6 @@ describe('Remote execution for an SSH alias', () => {
       render(<AgentUserDeviceSetting owner={owner} />)
     })
 
-    expect(screen.getByRole('combobox', { name: 'Remote execution' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('switch', { name: 'Remote execution' })).toHaveProperty('disabled', true)
   })
 })

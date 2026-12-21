@@ -304,10 +304,10 @@ compression:
   codex_gpt55_autoraise: true  # gpt-5.5 on Codex OAuth: raise trigger to 85% (default: true)
   codex_gpt55_autoraise_notice: true  # Show the one-time autoraise notice (default: true)
   codex_app_server_auto: native  # native|hermes|off for Codex app-server thread compaction
-  codex_responses_native: false  # Opt-in server compaction: gpt-5.6 on OpenAI/Codex; Astra on Codex OAuth
-  codex_responses_compact_threshold: null  # Server compaction trigger; only used when codex_responses_native: true
+  codex_responses_native: auto  # Official Codex subscriptions by default; false disables native compaction
+  codex_responses_compact_threshold: null  # Server trigger, used only when native compaction is active
   in_place: true             # Compact on the same session id, no rotation (default: true)
-  prepare_ahead: false       # Opt-in: prepare the next summary in the background (default: false)
+  prepare_ahead: true        # Prepare the next summary in the background (default: true)
 
 # Summarization model/provider configured under auxiliary:
 auxiliary:
@@ -333,10 +333,10 @@ auxiliary:
 | `codex_gpt55_autoraise` | `true` | bool | Raise the trigger to 85% for gpt-5.4/5.5/5.6 and gpt-6 Astra on the ChatGPT Codex OAuth route (see below). Set `false` to keep the global `threshold` |
 | `codex_gpt55_autoraise_notice` | `true` | bool | Show the one-time Codex gpt-5.5 autoraise notice. Set `false` to keep the 85% autoraise but suppress the banner |
 | `codex_app_server_auto` | `native` | `native`, `hermes`, `off` | Thread-compaction mode for Codex app-server sessions (see below) |
-| `codex_responses_native` | `false` | bool | Opt in to OpenAI's server-side compaction on the Responses API. Engages for gpt-5.6-family models on the direct OpenAI API or a ChatGPT Codex subscription, and `gpt-6-astra` (including its `-900k` picker alias) on official Codex OAuth (see below) |
-| `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when `codex_responses_native: true`** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
+| `codex_responses_native` | `auto` | `auto`, `true`, `false` | Request server-side compaction automatically on official Codex OAuth. `true` also enables other eligible Responses routes, `false` disables it. Local compression remains available as a fallback. |
+| `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
 | `in_place` | `true` | bool | Compact on the same session id instead of rotating to a new one (see below) |
-| `prepare_ahead` | `false` | bool | Opt-in: near the trigger, write the next summary in the background and splice it at the next automatic compaction when it still covers the same messages (see below) |
+| `prepare_ahead` | `true` | bool | Near the trigger, write the next summary in the background and splice it at the next automatic compaction or plain `/compress` when it still covers the same messages (see below) |
 
 Cache-edge compaction is step 2 of the prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no key; see Prompt caching below). Every compaction path summarizes first and archives after. `CompactionWindowMixin._plan_compaction_window` (`agent/context_compressor_window.py`) is write-free and only sets the boundaries; `summary_view` puts the window's ORIGINAL tool results back for the summarizer (a `clarify` result keeps its filtered one-liner, which drops legacy headless notices), and `_commit_window` runs only once a summary exists: `tools.results.archive_compaction_drops` writes each removed or shortened original byte-exact to `cache/pruned/` (short and duplicate string results too) and points its stub at the file, `_offload_window_results` archives the window's whole results, and lean mode demotes stale tail results. The prepared pass (`agent/prepared_compaction.py`) summarizes `summary_view` rows and writes nothing; the splicing `compress()` archives. An aborted summary writes no archive; a failed write keeps that result whole and the compaction proceeds; on a sandboxed backend the stub names the path the sandbox reads (`tools.results._archive_stub_path`: `cache/pruned` is in `credential_files._CACHE_DIRS`, so docker bind-mounts it and modal/ssh/daytona/vercel_sandbox sync it), and only a backend that does not publish the folder (plugin, hosted scope; `_archive_backend()` is None) keeps plain stubs.
 
@@ -496,10 +496,11 @@ mechanism instead:
   compaction entirely (codex may still compact natively).
 
 Hermes' local transcript is never rewritten on this runtime — state.db records
-the compaction boundary while the visible transcript stays intact. All other
-routes (including Codex OAuth chat sessions) keep Hermes' summary compressor.
+the compaction boundary while the visible transcript stays intact. Codex OAuth
+chat sessions use the separate Responses mechanism below, with Hermes summaries
+as a fallback.
 
-### Native Responses compaction (gpt-5.6 and Astra on supported routes)
+### Native Responses compaction
 
 OpenAI's Responses API supports server-side compaction: when a request includes
 `context_management: [{type: "compaction", compact_threshold: N}]` and the
@@ -510,33 +511,34 @@ turns, standing in for the pruned history — long-horizon recall without a
 client-side summary pass, and ZDR-friendly (`store: false`, no
 `previous_response_id`).
 
-Opt in with `compression.codex_responses_native: true`. The gate is deliberately
-narrow, re-checked on every request:
+`compression.codex_responses_native` defaults to `auto`. Hermes checks the active
+route on every request, including after a model switch or fallback:
 
-- **Models:** the gpt-5.6 family, plus `gpt-6-astra` (and its `-900k` picker
-  alias) on official Codex subscription OAuth. Astra on the direct API, other
-  Astra variants and other GPT-6 models are excluded. gpt-5.1/5.2 return HTTP 500 or stall the stream when the
-  field is present (no structured rejection to downgrade on, verified live Aug 2026).
-- **Routes:** `api.openai.com` (OpenAI API key) or the ChatGPT Codex backend
-  (Codex subscription OAuth) only. xAI, plugin providers, OpenRouter, relays, and
-  local servers never see the field.
+- **Codex subscription OAuth:** Hermes requests compaction for every model,
+  including new releases and `-900k` picker aliases. This requires both the
+  `openai-codex` provider and the official `https://chatgpt.com/backend-api/codex`
+  endpoint. A proxy cannot opt into this model-independent behavior.
+- **Direct OpenAI API:** Requires `true`. Only the gpt-5.6 family is eligible. On `api.openai.com`,
+  gpt-5.1 and gpt-5.2 have returned HTTP 500 or stalled instead of explicitly
+  rejecting `context_management`.
 
-For Astra, both the resolved `openai-codex` provider and an official HTTPS
-`chatgpt.com/backend-api/codex` endpoint are required. A trusted proxy override
-does not enable Astra compaction. This uses the existing automatic
-`context_management` path and does not add `configuration_update` history.
+Existing `true` and `false` values are preserved. Older installers wrote `false`
+even when you hadn't made a choice. On an eligible chat Hermes offers a one-time
+notice. To use the new default, run `hermes config set compression.codex_responses_native auto`
+in the active profile on the gateway host. To keep Hermes summaries, leave `false`
+in place. `compression.enabled: false` disables automatic compression entirely;
+`compression.checkpoint_required: true` keeps Hermes in control of compression.
 
-Everything else about compression is unchanged: the local compressor stays
-armed as the fallback owner (the native threshold is clamped ~8K tokens below
-the local trigger so the server compacts first), and a structured provider
-rejection of the field disables native compaction for the session and retries
-the request without it. Switching the session to a non-eligible model or route
-simply stops the field from being sent — captured checkpoints are dropped from
-replay by the existing cross-issuer guard when the endpoint changes.
+Requesting compaction does not guarantee a checkpoint. If the server returns
+none, Hermes can still compress locally at the local threshold. If the server
+explicitly rejects the compaction field, Hermes disables native compaction for
+that route and retries once without it. Timeouts and 5xx errors follow normal
+retry handling. Switching to an ineligible route stops both the request field
+and checkpoint replay. Switching Codex models does not make a checkpoint from
+a different model replayable.
 
 `compression.codex_responses_compact_threshold` is consulted only while
-`codex_responses_native: true` is in effect; with native compaction off (the
-default) it is ignored and local compression triggers on `threshold` /
+native compaction is active. Otherwise local compression triggers on `threshold` /
 `threshold_tokens` alone. By default, `codex_responses_compact_threshold: null`
 derives the native threshold from the resolved local trigger. For example, a local trigger
 of 765,000 selects 756,808. Set a positive integer to preserve an absolute
@@ -688,9 +690,23 @@ The `_previous_summary` field on the compressor instance stores the last summary
 text for this purpose. A deterministic fallback summary is stored there too, since
 it is the handoff the transcript now carries.
 
-### Prepared compaction (opt-in)
+### Rapid-refill pause
 
-With `compression.prepare_ahead: true` (read at agent construction, so it takes effect on the next
+A compaction can clear the threshold by only a sliver, when the system prompt,
+tool schemas and verbatim tail already sit near it, and then refill within a
+call or two. After three consecutive compactions that leave less than 10% of the
+threshold free (judged by the provider's real prompt count) and are back over it
+within three calls, automatic compaction pauses and Hermes warns once, naming the
+floor and suggesting `/compress <topic>` for a narrower summary or `/new`. The
+pause covers only elective passes: provider-proven overflow recovery and manual
+`/compress` still run. A refill caused by one large new input (a single step of at
+least 25% of the threshold, such as an attachment) neither counts toward the pause
+nor resets it, and any compaction that frees real headroom lifts it. The state is
+in memory, so a rebuilt agent starts unpaused (`agent/context_compressor_refill.py`).
+
+### Prepared compaction
+
+With `compression.prepare_ahead` on (the default; read at agent construction, so it takes effect on the next
 session or gateway agent rebuild), `agent/prepared_compaction.py` writes the next summary before
 the trigger fires. When the last provider-reported prompt count is within 12% of the trigger
 (`threshold_tokens`) below it, the turn loop starts one background pass, before a tool batch runs or
@@ -700,7 +716,7 @@ the same `_generate_summary` on a copy of the compressor and of the window's mes
 transcript, the system prompt and the prompt cache are untouched until compaction. There is one pass
 per compaction: while a summary is held, no further pass starts, however much the prompt grows.
 
-At the next automatic threshold compaction `compress()` splices the completed summary when it still
+At the next automatic threshold compaction, or a plain manual `/compress`, `compress()` splices the completed summary when it still
 covers the same messages: same session, unchanged head boundary, and the same message structure up to that boundary (role, tool call ids and
 names, tool result ids), each message vouched for by its durable `message_uid`. The text of a
 persisted message, tool arguments and tool bodies are not compared: the no-LLM prune and plugins
@@ -725,16 +741,33 @@ stream, and time a llama.cpp server spends reading the pass's prompt pushes the 
 as it would inline. The wait ends at the host's deadline (the compression aux timeout when there is none), on
 cancellation, or when a session boundary discards the pass, and compaction then summarizes inline.
 
+A plain manual `/compress` (no focus topic, no `here [N]`) takes the summary through the same checks and
+the same bounded wait: it was prepared for exactly this compaction. The messaging gateway compacts on a
+throwaway agent, so `_run_manual_compression_outcome` (messaging `/compress`, cache-expiry and idle
+compaction) first hands it the cached live agent's prepared state (`prepared_compaction.hand_over`), as
+hygiene does.
+
 Everything else runs inline exactly as without the flag: no candidate, a candidate or running pass
-that no longer fits, manual `/compress`, focus compaction, provider-overflow recovery, and
+that no longer fits, `/compress <focus>` (`focus_topic`), `/compress here [N]` (`compress_context` passes
+`fresh_summary` when it has a verbatim tail), provider-overflow recovery, and
 compactions where a memory provider contributes summary context (the first such compaction also stops
 further passes for that agent, since each would be thrown away). A running pass overtaken by compaction or a session
 boundary (including a rebind to another session id on `/resume` or `/branch`) is cancelled: it
-cannot publish, and its summary stream is closed rather than billed to completion. A failed pass pauses further passes but never arms the live compressor's failure cooldown. State is per compressor and in memory only, so a gateway agent
-eviction or process restart simply means the next compaction runs inline; releasing the agent (cache
-eviction, a rewind, `close()`) also cancels a running pass. A held summary therefore helps only an
-agent that lives across turns (interactive CLI, TUI/Desktop and messaging sessions); a `-q --resume`
-chain builds a new agent per run and gets no head start. Pass log lines carry `session=<id>`, and
+cannot publish, and its summary stream is closed rather than billed to completion. A failed pass pauses further passes but never arms the live compressor's failure cooldown.
+
+A completed summary survives its chat closing. When the agent is released (gateway cache or idle
+eviction, a rewind, `close()` at CLI/TUI/Desktop exit or gateway shutdown), the session ends, the user
+switches to another chat (`/resume`, `/branch`), or the compressor is rebound to another session, the summary, its window and the message fingerprints the
+splice checks are saved on the session row (`model_config` key `_prepared_compaction_summary`,
+`prepared_compaction.SAVED_SUMMARY_KEY`) through the compressor's bound store, which is the owning
+profile's. The next agent of that session (a `--resume`, a gateway rebuild after eviction) loads it
+once, deleting the row, and its next automatic compaction splices it under the rules above; a
+transcript that no longer matches (rewound, branched, edited, shorter) refuses it, checked at the
+first tool batch or compaction. `/new` and `/reset` drop the summary and delete any saved copy for
+the session they leave. A running pass is still cancelled at close. A summary no smaller than the
+window it would replace (planned when the window was smaller) never splices: the commit would refuse
+it as growing the transcript and strike the anti-thrash breaker, so that compaction summarizes its
+fresh window inline instead. Pass log lines carry `session=<id>`, and
 opt-in shared metrics count adoption and every pass and splice outcome
 (`hermes.prepared_compaction.count`, see the shared-metrics guide). Plugin context engines,
 Codex app-server sessions, native Responses compaction and micro-compaction are not prepared.
@@ -879,7 +912,7 @@ prompt_caching:
 
 `"auto"` resolves once per session in `agent/agent_init.py::_init_prompt_cache_config` via `agent/prompt_caching.py::auto_cache_ttl_for_source`: `1h` for human-paced sources, `5m` for `MACHINE_PACED_SOURCES` (subagent, cron, oneshot, webhook, kanban, api, api_server, tool, batch, curator); under `auto` a side agent (`side_agent=True`: `/background`, `/btw`, `/refine`) takes `5m`, and a background-review or `/btw` fork routed to a different model is clamped to `5m` like a delegated child. Auxiliary/stub calls (`configured_cache_ttl()`) treat `auto` as `5m`.
 
-The prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no config key: `__init__` facade, `replay.py` replay shape and caps, `economics.py` `evaluate_economics`, `warmer.py` the controller, `edge.py` `EdgeDecision`, `human_paced` and the compaction/offload gates) is one controller per agent (`PromptCacheWarmer`, from `get_prompt_cache_warmer`) driven by the shared clock (`agent/prompt_cache_clock.py`, the only TTL source). The clock follows the API spec (`classify_route`, two rows): a request with `cache_control` markers is `anthropic_spec` on any wire or gateway (5m/1h declared as asked, clamped by `route_ttl_ceiling`); every other cached request is `openai_spec` (declared `30m`, a read refreshes to `max(existing, read + 30m)`), whatever the vendor or model generation. Only the expiry estimate departs from the tier (`_estimated_end`): a request sent with `prompt_cache_retention: 24h` keeps `guaranteed_until` at 30m (the warming deadline) but `estimated_until` at `read + 24h`, and an `is_local_endpoint` host has `estimated_until=None` with a known confidence, so neither is cold-pruned on the clock while `route_changed` and compaction still offload (chatgpt.com Codex strips the retention field: 30m stands). A provider profile with `prompt_cache_markers_from_catalog=True` (Nous) lets its `/models` catalog pick marker models (`prompt_caching.catalog_cache_markers`: a `cache_write` rate means markers); `agent/prompt_cache_routes.py` is the cross-session layer: `prompt_cache_clock._learn` feeds `observe` from every folded response (gap = send time minus the previous event's `sent_at`, against its tier), `PromptCacheWarmer.start`/`_refresh` apply `learned_window`, and `prompt_caching.learned_or_catalog_markers` lets a learned marker preference beat the catalog; rules need `MIN_SAMPLES` agreeing samples from `MIN_SAMPLES` distinct sessions (`observe(session_id=...)`), `_learn` skips a reply whose upstream differs from the cached one, a learned lifetime must exceed `longest_hit` (kept outside the trimmed `hit_gaps`), and facts expire after `EXPIRY_SECONDS`; the file lives under `get_hermes_home()` resolved per call. Pricing takes a catalog's `cache_write_1h` (else its single write rate) for 1h writes instead of the fixed 2x. At `cache_warming_delay_s` (5/6 of the TTL, at least 10 s before expiry) it decides once: **warm** (replay the last request with `replay_output_cap(model)`, 1 or 16 for OpenAI GPT-5/o-series, at most `WARM_BUDGET`=3 idle keep-alives per user message; while `agent._executing_tools` is set a keep-alive is booked on its run instead (`tool_warms`/`tool_spent_usd`), uncounted and bounded only by `evaluate_economics`' one-rewrite cap on that tool wait's spend; the same booking covers a request whose reply is still generating: `build_api_request` arms `start_in_flight` right after `record_attempt_sent`, a run replaying that request (`awaiting_reply`) whose window starts at this send for the tier it asks, clamped by `route_ttl_ceiling` (`_in_flight_window`: a request with `cache_control` markers declares its tier as the clock's Anthropic-spec rule does; an automatic cache needs a proven/declared event on the clock first), sized from the payload (`_request_tokens`), and each of its keep-alives moves the agent's `_prompt_cache_attempt` send time on (`_carry_renewal`) so the reply folds from the latest renewal; the reply's `start` replaces it, a retry rebuilds it, `end_turn` cancels it; a miss counts in `_miss_streak` unless `prompt_cache_clock.response_upstream` (a gateway's upstream field, else the response id family: `chatcmpl` vs `gen` on Nous) differs from the reply that cached the prefix or it still read half the stable system+tools prefix; `REAL_MISSES_TO_STOP`=2 real misses (or `ANY_MISSES_TO_STOP`=3 of any kind) in a row set `_missed_route` (`_disable_warming`), so `start` refuses every later arm on that route for the session (`WARMING_DISABLED`, shown on `/context` as `warming_off`); a retried miss's rewrite is not charged to the money limit; `_MISSED_ROUTES` keeps it per session id across agent rebuilds and carries it to the compaction child; only a route switch or `/new` (`reset_session_state`, also dropping budget and latches) clears it. The idle budget is one `_Budget` object keyed on `_user_turn_count` that every run of the turn shares, each keep-alive reserved against it at admission (`_admit`) and reconciled with its billed cost in `_record`, so a run replaced mid-flight still counts; a miss, the third keep-alive or the money cap ends it (`_end_budget`; steps 2/3 decide either way), and a later tool-round reply carries the ended budget to the prompt the turn ends on (`_carry_ended_budget`). The replay is bounded per client: `replay_cap_honoured` admits the OpenAI/Anthropic SDKs as they are and any other client only through its `effective_output_cap` (native Gemini lifts thinking requests to 65,535, so they are not warmed); `bounded_chat_replay` drops `extra_body` output caps such as Gemini's long-decode `max_output_tokens`), then **compact** (budget over, proven/declared window of any tier, context at least `COMPACT_CONTEXT_FRACTION` of `threshold_tokens`, growth guard; no warmth check, the summary is a fresh aux request), else **expire + offload** (idle, cache certainly cold, once per stretch; the owner runs `turn_proactive_prune.offload_cold_history`). `PromptCacheWarmer.claim_edge(*, releasing=False, now=None) -> "compact" | "offload" | None` decides and latches steps 2/3 under the warmer lock (`edge_decision(...)` is the read-only `EdgeDecision(action, compact, offload)`); owners pass the action to their job as an argument. Nothing is sent after a compaction until the next user message. A budget ends at whichever comes first, `WARM_BUDGET` keep-alives, a miss, or the owner releasing the agent: `claim_edge(releasing=True)` runs the same gates at the release moment and cancels the live run; past the window the release offloads instead. Step 4 (cold return) is `agent/turn_proactive_prune.turn_start_cold_prune`; `prompt_cache_clock.prompt_cache_is_cold` (the one cold reading every prune and offload uses) also answers True on `route_changed`, so a `/model` or fallback switch offloads before the first request on the new route: `turn_proactive_prune.route_change_offload` runs before every request assembly, so a mid-turn fallback restart offloads too (the running turn is never shortened). Economics (`evaluate_economics`): read cost, plus the replay's real output cap (`replay_output_cap`, 16 on GPT-5/o-series) and any per-request fee, below the rewrite it prevents, a budget's total at most one rewrite, known prices, prefix at least `MIN_CACHEABLE_PREFIX_TOKENS`; no dollar floor. `write-on-hit` is learned only from keep-alive replays. `prompt_cache_lifecycle/tier.py` owns the `auto` tier for a person's chat: `adaptive_start_tier` starts a 1h choice on 5m (`_cache_ttl_adaptive`), `maybe_upgrade_cache_tier` (turn start, after `_user_turn_count += 1`) switches `_cache_ttl` to 1h only when a cache-edge compaction claimed this stretch committed (the clock reads `compacted`/`session_rotated`), or when the clock holds no guarantee and the last cache touch (keep-alives included, one still in flight counted from its send; `warmer.cache_touch_snapshot` reads the clock and the in-flight mark under the lock the reply's fold takes, and `prompt_cache_is_cold` answers False while a keep-alive is in flight) is over `UPGRADE_AFTER_SECONDS` old (so markers never change on a warm prefix: on Nous Portal a 1h request over a warm 5m entry re-writes the whole prompt at 2x, and a 1h keep-alive only reads the 5m entry), the upgrade is kept per session id (`carry_cache_tier` at the compaction boundary) and re-derived from a stored clock whose `requested_ttl` is 1h; idle keep-alives run on the 5m window before the upgrade too.
+The prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no config key: `__init__` facade, `replay.py` replay shape and caps, `economics.py` `evaluate_economics`, `warmer.py` the controller, `edge.py` `EdgeDecision`, `human_paced` and the compaction/offload gates) is one controller per agent (`PromptCacheWarmer`, from `get_prompt_cache_warmer`) driven by the shared clock (`agent/prompt_cache_clock.py`, the only TTL source). The clock follows the API spec (`classify_route`, two rows): a request with `cache_control` markers is `anthropic_spec` on any wire or gateway (5m/1h declared as asked, clamped by `route_ttl_ceiling`); a request without markers follows the spec its provider profile declares in `prompt_cache_spec` (`prompt_caching.declared_cache_spec`: a runtime that places its own markers, such as Claude Code behind an external-process provider, so the payload cannot tell). On a marker-less `anthropic_spec` route only a reply's write split proves a tier, and a reply that names none leaves the window `unknown` (`runtime_tier_unreported`). Every other cached request is `openai_spec` (declared `30m`, a read refreshes to `max(existing, read + 30m)`), whatever the vendor or model generation. Only the expiry estimate departs from the tier (`_estimated_end`): a request sent with `prompt_cache_retention: 24h` keeps `guaranteed_until` at 30m (the warming deadline) but `estimated_until` at `read + 24h`, and an `is_local_endpoint` host has `estimated_until=None` with a known confidence, so neither is cold-pruned on the clock while `route_changed` and compaction still offload (chatgpt.com Codex strips the retention field: 30m stands). A declared `prompt_cache_spec` takes the route out of the local rule: a `process://<name>` base URL reads as an unqualified local host, but the cache behind it is the hosted API's. An undeclared process route keeps `estimated_until=None`, because cold-pruning it on the guessed 30m renewal offloaded warm 1h Claude entries (#163323). A provider profile with `prompt_cache_markers_from_catalog=True` (Nous) lets its `/models` catalog pick marker models (`prompt_caching.catalog_cache_markers`: a `cache_write` rate means markers); `agent/prompt_cache_routes.py` is the cross-session layer: `prompt_cache_clock._learn` feeds `observe` from every folded response (gap = send time minus the previous event's `sent_at`, against its tier), `PromptCacheWarmer.start`/`_refresh` apply `learned_window`, and `prompt_caching.learned_or_catalog_markers` lets a learned marker preference beat the catalog; rules need `MIN_SAMPLES` agreeing samples from `MIN_SAMPLES` distinct sessions (`observe(session_id=...)`), `_learn` skips a reply whose upstream differs from the cached one, a learned lifetime must exceed `longest_hit` (kept outside the trimmed `hit_gaps`), and facts expire after `EXPIRY_SECONDS`; the file lives under `get_hermes_home()` resolved per call. Pricing takes a catalog's `cache_write_1h` (else its single write rate) for 1h writes instead of the fixed 2x. At `cache_warming_delay_s` (5/6 of the TTL, at least 10 s before expiry) it decides once: **warm** (replay the last request with `replay_output_cap(model)`, 1 or 16 for OpenAI GPT-5/o-series, at most `WARM_BUDGET`=3 idle keep-alives per user message; while `agent._executing_tools` is set a keep-alive is booked on its run instead (`tool_warms`/`tool_spent_usd`), uncounted and bounded only by `evaluate_economics`' one-rewrite cap on that tool wait's spend; the same booking covers a request whose reply is still generating: `build_api_request` arms `start_in_flight` right after `record_attempt_sent`, a run replaying that request (`awaiting_reply`) whose window starts at this send for the tier it asks, clamped by `route_ttl_ceiling` (`_in_flight_window`: a request with `cache_control` markers declares its tier as the clock's Anthropic-spec rule does; an automatic cache needs a proven/declared event on the clock first), sized from the payload (`_request_tokens`), and each of its keep-alives moves the agent's `_prompt_cache_attempt` send time on (`_carry_renewal`) so the reply folds from the latest renewal; the reply's `start` replaces it, a retry rebuilds it, `end_turn` cancels it; a miss counts in `_miss_streak` unless `prompt_cache_clock.response_upstream` (a gateway's upstream field, else the response id family: `chatcmpl` vs `gen` on Nous) differs from the reply that cached the prefix or it still read half the stable system+tools prefix; `REAL_MISSES_TO_STOP`=2 real misses (or `ANY_MISSES_TO_STOP`=3 of any kind) in a row set `_missed_route` (`_disable_warming`), so `start` refuses every later arm on that route for the session (`WARMING_DISABLED`, shown on `/context` as `warming_off`); a retried miss's rewrite is not charged to the money limit; `_MISSED_ROUTES` keeps it per session id across agent rebuilds and carries it to the compaction child; only a route switch or `/new` (`reset_session_state`, also dropping budget and latches) clears it. The idle budget is one `_Budget` object keyed on `_user_turn_count` that every run of the turn shares, each keep-alive reserved against it at admission (`_admit`) and reconciled with its billed cost in `_record`, so a run replaced mid-flight still counts; a miss, the third keep-alive or the money cap ends it (`_end_budget`; steps 2/3 decide either way), and a later tool-round reply carries the ended budget to the prompt the turn ends on (`_carry_ended_budget`). The replay is bounded per client: `replay_cap_honoured` admits the OpenAI/Anthropic SDKs as they are and any other client only through its `effective_output_cap` (native Gemini lifts thinking requests to 65,535, so they are not warmed); `bounded_chat_replay` drops `extra_body` output caps such as Gemini's long-decode `max_output_tokens`), then **compact** (budget over, proven/declared window of any tier, context at least `COMPACT_CONTEXT_FRACTION` of `threshold_tokens`, growth guard; no warmth check, the summary is a fresh aux request), else **expire + offload** (idle, cache certainly cold, once per stretch; the owner runs `turn_proactive_prune.offload_cold_history`). `PromptCacheWarmer.claim_edge(*, releasing=False, now=None) -> "compact" | "offload" | None` decides and latches steps 2/3 under the warmer lock (`edge_decision(...)` is the read-only `EdgeDecision(action, compact, offload)`); owners pass the action to their job as an argument. Nothing is sent after a compaction until the next user message. A budget ends at whichever comes first, `WARM_BUDGET` keep-alives, a miss, or the owner releasing the agent: `claim_edge(releasing=True)` runs the same gates at the release moment and cancels the live run; past the window the release offloads instead. Step 4 (cold return) is `agent/turn_proactive_prune.turn_start_cold_prune`; `prompt_cache_clock.prompt_cache_is_cold` (the one cold reading every prune and offload uses) also answers True on `route_changed`, so a `/model` or fallback switch offloads before the first request on the new route: `turn_proactive_prune.route_change_offload` runs before every request assembly, so a mid-turn fallback restart offloads too (the running turn is never shortened). Economics (`evaluate_economics`): read cost, plus the replay's real output cap (`replay_output_cap`, 16 on GPT-5/o-series) and any per-request fee, below the rewrite it prevents, a budget's total at most one rewrite, known prices, prefix at least `MIN_CACHEABLE_PREFIX_TOKENS`; no dollar floor. `write-on-hit` is learned only from keep-alive replays. `prompt_cache_lifecycle/tier.py` owns the `auto` tier for a person's chat: `adaptive_start_tier` starts a 1h choice on 5m (`_cache_ttl_adaptive`), `maybe_upgrade_cache_tier` (turn start, after `_user_turn_count += 1`) switches `_cache_ttl` to 1h only when a cache-edge compaction claimed this stretch committed (the clock reads `compacted`/`session_rotated`), or when the clock holds no guarantee and the last cache touch (keep-alives included, one still in flight counted from its send; `warmer.cache_touch_snapshot` reads the clock and the in-flight mark under the lock the reply's fold takes, and `prompt_cache_is_cold` answers False while a keep-alive is in flight) is over `UPGRADE_AFTER_SECONDS` old (so markers never change on a warm prefix: on Nous Portal a 1h request over a warm 5m entry re-writes the whole prompt at 2x, and a 1h keep-alive only reads the 5m entry), the upgrade is kept per session id (`carry_cache_tier` at the compaction boundary) and re-derived from a stored clock whose `requested_ttl` is 1h; idle keep-alives run on the 5m window before the upgrade too.
 
 - Arming: `turn_response_check.check_api_response` calls `start_prompt_cache_warming` after each response is folded into the clock; `turn_api_request.build_request_payload` cancels the run (the real request refreshes the entry). `conversation_loop.run_conversation` calls `end_turn_prompt_cache_warming` on every turn exit: `human_paced` agents keep their budget and warm while idle; subagents, side agents (`/bg`, `/btw`), cache-parity forks (`_skip_prompt_cache_warming`) and `MACHINE_PACED_SOURCES` stop.
 - Step 2/3 owners poll `claim_edge()` every `CHECK_INTERVAL_SECONDS` and run `compress_now(..., trigger="cache_expiry")` (normal compression model; a ready `prepare_ahead` summary is reused because the trigger is not `force`) or the cold offload: `tui_gateway/session_reaper.py` (ticker and reapers queue jobs on at most 3 daemon workers, `_cache_expiry_submit`; profile scope per session; the action picks compaction or `_offload_expired_cache`) and `GatewaySessionWatchersMixin._compact_idle_sessions_before_cache_expiry` (its own `_cache_edge_watcher` on the same cadence, never the 300 s housekeeping pass, which landed past the entry's end; a committed compaction publishes the compacted size and a cold cache to the session's viewers, `session_usage.publish_compacted_context`; also serves `hermes chat --cli`, whose `GatewayAgent` turns run in the gateway; the due-scan runs in `asyncio.to_thread`; `claim_gate` held across load→commit, `_profile_scope_for_source`, detached Desktop chats via `route_entry`, per-session bounded jobs). No owner sends anything after a compaction. Release owners: `GatewayAgentCacheMixin._sweep_idle_cached_agents` and `_enforce_agent_cache_cap` hand each evicted agent to `GatewaySessionWatchersMixin._compact_then_release` (release claim in `asyncio.to_thread`; a due chat runs its compact or offload job, then the agent is released exactly once: task done-callback, plus `run_watchers.drain_pending_cache_releases` at shutdown), and the TUI reapers (`_reap_idle_sessions`, `_enforce_session_cap`) go through `_compact_then_close` (compact or offload, then close if still reapable). A queued TUI job whose chat closed meanwhile is refused at `_manual_compress_turn` (`_closing`).

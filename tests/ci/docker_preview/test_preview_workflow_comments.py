@@ -3,7 +3,10 @@
 ``admit`` decides whether another admitted run of the PR is still active; ``ack`` posts the
 "started" comment, ``notify`` the one-off "ignored"/"could not start" comment, and ``finish`` edits
 the ``ack`` comment when the run ends. These four jobs run only the default-branch tools, fetched
-without a token, with ``actions: read`` or ``issues: write`` and nothing else.
+without a token, with ``actions: read`` or ``pull-requests: write`` and nothing else. A PR comment needs
+``pull-requests: write``: with ``issues: write`` alone, GitHub refuses the ``GITHUB_TOKEN``'s
+``POST /issues/{n}/comments`` on a pull request with HTTP 403, although the endpoint's reference
+lists either permission (the first live run, 17 Dec 2026).
 
 Conditions are evaluated with the harness of ``test_preview_workflow`` (implicit ``success()``),
 over the whole job graph: each job starts or is skipped given the results before it.
@@ -65,13 +68,13 @@ EXPECTED_NEEDS = {
 PERMISSIONS = {
     "auth": {"contents": "read", "pull-requests": "read"},
     "admit": {"actions": "read"},
-    "ack": {"issues": "write"},
-    "notify": {"issues": "write"},
+    "ack": {"pull-requests": "write"},
+    "notify": {"pull-requests": "write"},
     "plan": {"contents": "read"},
     "build": {},
     "publish": {"contents": "read", "pull-requests": "read"},
     "report": {"contents": "read"},
-    "finish": {"issues": "write"},
+    "finish": {"pull-requests": "write"},
 }
 
 COMMAND_ENV = {

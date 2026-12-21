@@ -4,44 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type { DesktopVersionInfo } from '@/global'
 
-const storage = new Map<string, string>()
-
-vi.mock('@/lib/storage', () => ({
-  persistBoolean: (key: string, value: boolean) => {
-    storage.set(key, String(value))
-  },
-  persistString: (key: string, value: null | string) => {
-    if (value === null) {
-      storage.delete(key)
-    } else {
-      storage.set(key, value)
-    }
-  },
-  // store/session persists its exact owner hints through the JSON helpers.
-  readJson: (key: string) => {
-    const value = storage.get(key)
-
-    try {
-      return value === undefined ? null : JSON.parse(value)
-    } catch {
-      return null
-    }
-  },
-  writeJson: (key: string, value: unknown) => {
-    if (value === null) {
-      storage.delete(key)
-    } else {
-      storage.set(key, JSON.stringify(value))
-    }
-  },
-  storedBoolean: (key: string, fallback: boolean) => {
-    const value = storage.get(key)
-
-    return value === undefined ? fallback : value === 'true'
-  },
-  storedString: (key: string) => storage.get(key) ?? null
-}))
-
 // The real connections store drags in the profile/gateway-switch graph.
 const { atom: registryAtom } = await import('nanostores')
 const $mockConnectionsRegistry = registryAtom<unknown>(null)
@@ -53,7 +15,6 @@ vi.mock('@/store/notifications', () => ({
   notify: vi.fn(),
   dismissNotification: vi.fn()
 }))
-// The metrics pipeline reads the storage this file mocks; these tests are about version scope.
 vi.mock('@/store/ia-metrics', () => ({ recordIaAction: vi.fn() }))
 
 vi.mock('@/store/connections', () => ({

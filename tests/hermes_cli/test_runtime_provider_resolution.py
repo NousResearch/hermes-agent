@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli import runtime_provider as rp
+from hermes_constants import get_hermes_home
 
 
 def test_configured_api_key_provider_without_key_fails_closed(monkeypatch):
@@ -718,9 +719,7 @@ def test_openrouter_env_file_key_survives_exhausted_pool(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     or_env_name = "OPENROUTER_" + "API_KEY"
     monkeypatch.delenv(or_env_name, raising=False)
-    monkeypatch.setattr(
-        "hermes_cli.config.load_env", lambda: {or_env_name: "dotenv-or-key"}
-    )
+    (get_hermes_home() / ".env").write_text(f"{or_env_name}=dotenv-or-key\n")
 
     resolved = rp.resolve_runtime_provider(requested="openrouter")
 
@@ -747,9 +746,7 @@ def test_openrouter_raw_op_ref_in_dotenv_loses_to_resolved_env(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     or_env_name = "OPENROUTER_" + "API_KEY"
     monkeypatch.setenv(or_env_name, "resolved-or-key")
-    monkeypatch.setattr(
-        "hermes_cli.config.load_env", lambda: {or_env_name: "op://Vault/Item/field"}
-    )
+    (get_hermes_home() / ".env").write_text(f"{or_env_name}=op://Vault/Item/field\n")
 
     resolved = rp.resolve_runtime_provider(requested="openrouter")
 
@@ -774,9 +771,7 @@ def test_openai_env_file_key_used_as_fallback_without_openrouter_key(monkeypatch
     or_env_name = "OPENROUTER_" + "API_KEY"
     monkeypatch.delenv(oa_env_name, raising=False)
     monkeypatch.delenv(or_env_name, raising=False)
-    monkeypatch.setattr(
-        "hermes_cli.config.load_env", lambda: {oa_env_name: "sk-or-dotenv-openai-key"}
-    )
+    (get_hermes_home() / ".env").write_text(f"{oa_env_name}=sk-or-dotenv-openai-key\n")
 
     resolved = rp.resolve_runtime_provider(requested="openrouter")
 

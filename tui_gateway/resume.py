@@ -31,6 +31,18 @@ def child_history(persistence, target: str, *, repair: bool) -> list:
         target, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
 
 
+def resume_with_prefix(persistence, target: str) -> tuple[list, list, list]:
+    """Use a combined read when supported, otherwise fetch the prefix separately."""
+    messages = persistence.messages
+    read = getattr(messages, "read_resume_with_prefix", None)
+    resume = read(target) if read is not None else messages.read_resume_conversations(target)
+    prefix = getattr(resume, "ancestor_prefix", None)
+    if prefix is None:
+        prefix = persistence.lineage.ancestor_display_prefix(target)
+    return ([m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display],
+            [m.as_openai_message() for m in prefix])
+
+
 def read_history(persistence, target: str, *, omit_messages: bool) -> tuple[list, list, list]:
     """Retire abandoned queue rows on ``persistence``, then restore the model/display projections and the ancestor
     display prefix (model-fed history drops a dangling tool-call tail; display keeps it) as one retryable read. The
@@ -43,8 +55,5 @@ def read_history(persistence, target: str, *, omit_messages: bool) -> tuple[list
         with open_long_read(persistence) as reader:
             if omit_messages:
                 return child_history(reader, target, repair=True), [], []
-            history = reader.messages.read_resume_conversations(target)
-            prefix = reader.lineage.ancestor_display_prefix(target)
-        return ([m.as_openai_message() for m in history.model], [m.as_openai_message() for m in history.display],
-                [m.as_openai_message() for m in prefix])
+            return resume_with_prefix(reader, target)
     return read_with_retry(read)

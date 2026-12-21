@@ -259,7 +259,7 @@ def test_hermes_pkce_row_still_syncs_from_the_pool_store(monkeypatch):
         "expires_at_ms": int(time.time() * 1000) + 3_600_000,
     }
     monkeypatch.setattr(
-        "agent.credential_pool.read_credential_pool", lambda provider=None: [rotated]
+        "agent.credential_pool.pool.read_credential_pool", lambda provider=None: [rotated]
     )
 
     entry = PooledCredential(

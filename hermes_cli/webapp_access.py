@@ -21,6 +21,7 @@ file under the gateway home, which the gateway reads when it serves the Webapp; 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
 import threading
@@ -28,13 +29,30 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+logger = logging.getLogger(__name__)
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 # Web Access's portal client: its id, the Portal it lives on and the callback last registered on it.
 _REGISTRATION_PATH = Path("webapp") / "sign-in-registration.json"
+# Homes whose stale self-hosted registration already logged a warning on Hermes Cloud (hermes_home_key).
+_WARNED_CLOUD_REGISTRATIONS: set[str] = set()
+_WARNED_CLOUD_REGISTRATIONS_LOCK = threading.Lock()
+#: Why Web Access does not register a client or edit ``webapp:`` on Hermes Cloud (``hosting.hosted_by_nous_cloud``).
+HERMES_CLOUD_REFUSAL = (
+    "This agent is run by Hermes Cloud, so Web Access does not register a client or change its config. "
+    "The Webapp OAuth client and config are provisioned by Hermes Cloud."
+)
 
 
 class WebappAccessError(RuntimeError):
     """Remote access cannot be set up as asked; ``str(exc)`` is the user-facing reason."""
+
+
+def _refuse_on_hermes_cloud() -> None:
+    """Refuse Web Access mutations on Hermes Cloud so the platform-provisioned client and config stay intact."""
+    from hermes_cli.hosting import hosted_by_nous_cloud
+
+    if hosted_by_nous_cloud():
+        raise WebappAccessError(HERMES_CLOUD_REFUSAL)
 
 
 def lan_address() -> Optional[str]:
@@ -83,9 +101,31 @@ def nous_signed_in() -> bool:
 
 
 def _registration(home: Path) -> dict:
-    """*home*'s registration record, or ``{}`` when there is none or it cannot be read."""
+    """*home*'s registration record, or ``{}`` when there is none, it cannot be read, or this agent
+    runs on Hermes Cloud (where the platform-provisioned OAuth client stays in effect)."""
+    from hermes_cli.hosting import hosted_by_nous_cloud
+    from hermes_constants import hermes_home_key
     from utils import read_json_or_empty
-    return read_json_or_empty(Path(home) / _REGISTRATION_PATH)
+
+    reg_path = Path(home) / _REGISTRATION_PATH
+    record = read_json_or_empty(reg_path)
+    if hosted_by_nous_cloud():
+        own = _registration_client(record)
+        if own is not None:
+            key = hermes_home_key(home)
+            with _WARNED_CLOUD_REGISTRATIONS_LOCK:
+                first = key not in _WARNED_CLOUD_REGISTRATIONS
+                if first:
+                    _WARNED_CLOUD_REGISTRATIONS.add(key)
+            if first:
+                logger.warning(
+                    "Ignoring self-hosted Webapp sign-in registration at %s (client_id=%s) on Hermes Cloud; "
+                    "using the platform-provisioned OAuth client instead.",
+                    reg_path,
+                    own[0],
+                )
+        return {}
+    return record
 
 
 def sign_in_client(home) -> Optional[tuple[str, str]]:
@@ -173,6 +213,7 @@ def _register_nous_sign_in(
     URI on every registration. The same callback for the same client and Portal is never posted
     twice (unless *name* is explicitly given to rename it), so a start with nothing changed asks
     the Portal nothing."""
+    _refuse_on_hermes_cloud()
     from agent.secret_scope import get_secret
     from hermes_cli.auth import AuthError, resolve_nous_access_token
     from hermes_cli.dashboard_register import (
@@ -247,6 +288,7 @@ def plan(mode: str, public_url: Optional[str] = None) -> tuple[str, Optional[int
     pin for :func:`serve`, and the sign-in callback for :func:`register`. Changes nothing but the port
     claim of a standalone profile that has none (:func:`_port_to_serve`), so Start runs it, in the
     config write scope, before any slow or lasting step. A refusal before that claim writes nothing."""
+    _refuse_on_hermes_cloud()
     if not nous_signed_in():
         raise WebappAccessError("Sign in to your Nous account under Providers first.")
     if mode == "lan":
@@ -463,18 +505,24 @@ def _write_config(*, enabled: bool, host: str = "", public_url: str = "", port: 
     own-URL mode and drops it for LAN, where the callback follows each request; stopping changes
     only ``enabled``, so the next start offers the same address. ``webapp.port`` is the user's; only a
     standalone profile that has none gets the free one :func:`plan` chose, once."""
-    from hermes_cli.config import load_config, save_config
+    _refuse_on_hermes_cloud()
+    from hermes_cli.config import is_managed, managed_error
+    from hermes_cli.config_store import ConfigStore
 
-    cfg = load_config()
-    raw_webapp = cfg.get("webapp")
-    webapp: dict[str, Any] = raw_webapp if isinstance(raw_webapp, dict) else {}
-    webapp.update(enabled=enabled, **({"host": host} if enabled else {}), **({"port": port} if port else {}))
-    if enabled and public_url:
-        webapp["public_url"] = public_url
-    elif enabled:
-        webapp.pop("public_url", None)
-    cfg["webapp"] = webapp
-    save_config(cfg)
+    if is_managed():
+        managed_error("save configuration")
+        return
+    sets: dict[str, Any] = {"webapp.enabled": enabled}
+    unsets: list[str] = []
+    if enabled:
+        sets["webapp.host"] = host
+        if public_url:
+            sets["webapp.public_url"] = public_url
+        else:
+            unsets.append("webapp.public_url")
+    if port:
+        sets["webapp.port"] = port
+    ConfigStore.active().patch_keys(set_keys=sets, unset_keys=unsets)
 
 
 def _gateway_state(home: Path) -> dict:
@@ -797,6 +845,11 @@ def cmd_webapp_register(args) -> int:
     if is_managed():
         print("✗ `hermes webapp register` is not available in a managed/hosted install.\n"
               "  The Webapp OAuth client is provisioned by the hosting platform.")
+        return 1
+    try:
+        _refuse_on_hermes_cloud()
+    except WebappAccessError as exc:
+        print(f"✗ {exc}")
         return 1
     home = get_hermes_home()
     if (refusal := _deleted_profile_refusal(home)) is not None:

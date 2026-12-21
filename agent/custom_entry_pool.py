@@ -104,7 +104,7 @@ def _warn_withheld_builtin_key(pool_key: str, entry: dict[str, Any], rows: list[
     logger.warning(
         "providers.%s points at %s (%s) and declares no key: the built-in's credentials%s are only sent to "
         "the host they were recorded for, so this endpoint gets no key. To send one here, %s.",
-        name, base_url_hostname(target) or target, where,
+        name, base_url_hostname(target) or "an unknown host", where,
         f" ({', '.join(env_vars)})" if env_vars else "", remedy)
 
 
@@ -172,7 +172,7 @@ def custom_entry_for_endpoint(
     """``(normalized_name, entry)`` of the configured custom entry that owns ``base_url``: by name
     first (a named entry's pool never serves another URL), else by URL. ``config`` is a frozen
     route's config, whose entry owns the endpoint even after a live edit."""
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     if not base_url:
         return None
     url = cp._norm_url(base_url)
@@ -189,7 +189,7 @@ def bare_custom_owner(base_url: Optional[str], config: Optional[dict] = None) ->
     model's, #100413), else no entry: a same-URL entry with another key is another account, so it
     neither receives the model's key nor lends its own. Otherwise the first entry on the URL.
     Seeding, resolution, the pool gates, restore and delegation all take the owner from here."""
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     url = cp._norm_url(base_url)
     if config is None:
         config = cp._load_config_safe() or {}
@@ -205,7 +205,7 @@ def bare_custom_key_owner(base_url: Optional[str], config: Optional[dict] = None
                           ) -> tuple[bool, Optional[tuple[str, dict[str, Any]]]]:
     """``(decided, owner)``: whether the ``provider: custom`` model block's own key picks the entry that
     owns ``base_url`` (it declares one there), and :func:`bare_custom_owner`'s answer (None: withheld)."""
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     if config is None:
         config = cp._load_config_safe() or {}
     url = cp._norm_url(base_url)
@@ -215,7 +215,7 @@ def bare_custom_key_owner(base_url: Optional[str], config: Optional[dict] = None
 def bare_custom_withheld(base_url: Optional[str], config: Optional[dict] = None) -> bool:
     """Whether ``base_url`` has entries that :func:`bare_custom_owner` all ruled another account's:
     none lends the bare route its pool, so the model block must send its own key."""
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     if config is None:
         config = cp._load_config_safe() or {}
     url = cp._norm_url(base_url)
@@ -302,12 +302,36 @@ def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool
         identity = f"{CUSTOM_POOL_PREFIX}{str(owner.get('provider_key') or '').strip() or owner['name']}"
         return pool_key.strip().lower() in _pool_keys_for_custom_entry(owner["name"], owner) and (
             credential_pool_matches_provider(pool, identity, base_url=snap.get("base_url")))
+    if _entry_supplies_builtin_route_key(snap):
+        return False
     return pool_matches_runtime(pool, snap.get("provider"), snap.get("requested_provider"), str(snap.get("base_url") or ""))
+
+
+def _entry_supplies_builtin_route_key(snap: dict[str, Any]) -> bool:
+    """Whether the snapshot's built-in route uses an endpoint whose ``providers:`` entry
+    declares its own credential. Resolution then sends that key and attaches no pool: the
+    built-in's rows are another account's, and one that recorded no address (a Claude Code login)
+    would pass the endpoint check and take the entry's host."""
+    from agent.credential_pool.providers import _load_config_safe, _norm_url
+    from hermes_cli.runtime_provider_custom import owned_config_url_credential
+    config = _load_config_safe() or {}
+    model = config.get("model")
+    model_cfg = model if isinstance(model, dict) else {}
+    if snap.get("provider") == "openrouter":
+        from hermes_cli.runtime_provider_backends import _openrouter_endpoint
+        requested = str(snap.get("requested_provider") or "openrouter").strip().lower()
+        url, _, native, context = _openrouter_endpoint(requested, model_cfg, None)
+        if context and not native and url == _norm_url(snap.get("base_url")):
+            owner = custom_entry_for_endpoint(url, config=config)
+            return bool(owner and entry_declares_credential(owner[1]))
+    declared, _ = owned_config_url_credential(str(snap.get("base_url") or ""), model_cfg,
+                                              str(snap.get("provider") or ""), declaration_only=True)
+    return declared
 
 
 def named_custom_entry(provider_name: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:
     """``(normalized_name, entry)`` of the configured custom entry ``provider_name`` names, else None."""
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     aliases = cp._requested_custom_name_aliases(provider_name) if provider_name else set()
     return next(((n, e) for n, e in cp._iter_custom_providers(config) if aliases & cp._custom_entry_name_aliases(n, e)), None) if aliases else None
 
@@ -319,7 +343,7 @@ def custom_entry_for_identity(provider: Optional[str], config: Optional[dict] = 
     built-in name means its same-keyed entry only when the resolver routes it there (#151775).
     None for a built-in, bare ``custom`` and ``auto``: the one test of "is this a custom entry's
     identity" for every pool acquisition, never a name prefix."""
-    from agent.credential_pool import CUSTOM_POOL_PREFIX, _iter_custom_providers, _load_config_safe, _normalize_custom_pool_name
+    from agent.credential_pool.providers import CUSTOM_POOL_PREFIX, _iter_custom_providers, _load_config_safe, _normalize_custom_pool_name
     name = str(provider or "").strip().lower()
     if not name or name in {"auto", "custom", "main"}:
         return None
@@ -394,7 +418,7 @@ def custom_header_name(provider: Optional[str], requested_provider: Optional[str
     key = api_key.strip() if isinstance(api_key, str) else ""
     if not key:
         return "custom"
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     from hermes_cli.providers import custom_provider_slug
     config, url = cp._load_config_safe() or {}, cp._norm_url(base_url)
     owner = bare_custom_owner(url, config)

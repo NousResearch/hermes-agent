@@ -27,10 +27,18 @@ export type {
   UserDeviceOff
 }
 
-/** One agent's setting. `ask` is the default: an action waits for the user's Allow on a consent card. */
-export type UserDeviceMode = 'always' | 'ask' | 'off'
+/**
+ * One agent's saved setting. `on`: its actions on this computer go through the same command approvals as
+ * anything else it runs (and skip them only when the user turned approvals off). `off`: refused.
+ */
+export type UserDeviceMode = 'off' | 'on'
 
-export const DEFAULT_USER_DEVICE_MODE: UserDeviceMode = 'ask'
+/**
+ * An agent's effective setting: its saved mode, or `unset` when the user has not answered yet. An unset
+ * agent is offered this computer like an On one, and its first reach asks the user once (Allow saves On,
+ * Don't allow saves Off).
+ */
+export type UserDeviceSetting = 'unset' | UserDeviceMode
 
 /**
  * What a connection to another machine is told: the full descriptor (with the agents there the setting
@@ -39,7 +47,7 @@ export const DEFAULT_USER_DEVICE_MODE: UserDeviceMode = 'ask'
  */
 export type UserDeviceDeclaration = UserDeviceDescriptor | UserDeviceOff
 
-export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['off', 'ask', 'always']
+export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['on', 'off']
 
 /**
  * The agent a setting is for: its machine (connection registry id, `local` for this one) and profile.
@@ -71,6 +79,15 @@ export const requestUserDeviceAgent = (connectionId: null | string | undefined, 
 export const isUserDeviceMode = (value: unknown): value is UserDeviceMode =>
   typeof value === 'string' && (USER_DEVICE_MODES as readonly string[]).includes(value)
 
+/**
+ * A saved answer; null when unreadable or not answered. Builds before the first-use question never saved
+ * an On (it was the default), and an older build's `ask` / `always` are not answers to it either: every
+ * one of those agents is asked once. A saved Off stays Off.
+ */
+export function savedUserDeviceMode(value: unknown): null | UserDeviceMode {
+  return isUserDeviceMode(value) ? value : null
+}
+
 /** JSON-RPC error codes the device.* requests answer with (tui_gateway/contracts/server_requests.py). */
 export const DEVICE_REFUSED = 4403
 export const DEVICE_NOT_THIS = 4404
@@ -81,30 +98,33 @@ export type DeviceGrantScope = 'once' | 'session'
 /** A main-process answer: the result, or the JSON-RPC error the renderer relays. */
 export type UserDeviceAnswer<T> = { ok: false; code: number; message: string } | { ok: true; result: T }
 
-/** `device.authorize` as main sees it: `ask` means the renderer must show the consent card. */
-export type UserDeviceAuthorizeAnswer = UserDeviceAnswer<DeviceAuthorizeResult | { ask: true }>
+export type UserDeviceAuthorizeAnswer = UserDeviceAnswer<DeviceAuthorizeResult>
 
 /** Everything the settings row and the declaration need, in one read. */
 export interface UserDeviceState {
-  /** Agents whose setting is not the default, by `userDeviceAgentKey`. */
+  /** Agents the user answered for, by `userDeviceAgentKey` (any other is `unset`). */
   agents: Record<string, UserDeviceMode>
   /** The descriptor this window declares to connections on other machines (its `mode` is per agent). */
   descriptor: Omit<UserDeviceDescriptor, 'mode' | 'off_profiles'>
 }
 
-export function agentUserDeviceMode(state: Pick<UserDeviceState, 'agents'>, agent: UserDeviceAgent): UserDeviceMode {
+export function agentUserDeviceMode(
+  state: Pick<UserDeviceState, 'agents'>,
+  agent: UserDeviceAgent
+): UserDeviceSetting {
   if (agentProfile(agent) !== null) {
-    return state.agents[userDeviceAgentKey(agent)] ?? DEFAULT_USER_DEVICE_MODE
+    return state.agents[userDeviceAgentKey(agent)] ?? 'unset'
   }
 
-  // Owner unknown: Off when any agent on that machine is Off, else Ask (Always never applies to a guess).
+  // Owner unknown: Off when any agent on that machine is Off (its strictest setting); otherwise the user is
+  // asked, since no saved answer is known to be this agent's.
   const machine = agentMachine(agent)
 
   const anyOff = Object.entries(state.agents).some(
     ([key, mode]) => mode === 'off' && (JSON.parse(key) as [string, string])[0] === machine
   )
 
-  return anyOff ? 'off' : 'ask'
+  return anyOff ? 'off' : 'unset'
 }
 
 /** The agent saved under *key* (a `userDeviceAgentKey`) is on the machine *connectionId*. */
@@ -119,21 +139,18 @@ export function withoutUserDeviceMachine(
   return Object.fromEntries(Object.entries(agents).filter(([key]) => !isUserDeviceMachineKey(key, connectionId)))
 }
 
-/** *agents* with *agent* set to *mode* (an agent back on the default is dropped). */
+/** *agents* with *agent* set to *mode*: an answer, so it is saved whether On or Off. */
 export function withAgentUserDeviceMode(
   agents: Record<string, UserDeviceMode>,
   agent: UserDeviceAgent,
   mode: UserDeviceMode
 ): Record<string, UserDeviceMode> {
-  const key = userDeviceAgentKey(agent)
-  const { [key]: _previous, ...others } = agents
-
-  return mode === DEFAULT_USER_DEVICE_MODE ? others : { ...others, [key]: mode }
+  return { ...agents, [userDeviceAgentKey(agent)]: mode }
 }
 
 /**
  * The declaration for the connection *connectionId*: the computer, with every agent there whose setting
- * is Off named in `off_profiles` (the backend offers them nothing; the app refuses them on its own too),
+ * is Off named in `off_profiles` (an agent not asked yet is offered it, and asked on its first reach) (the backend offers them nothing; the app refuses them on its own too),
  * and the connection itself (`connection_id`): another saved connection to that backend has its own.
  */
 export function userDeviceDeclaration(state: UserDeviceState, connectionId: null | string): UserDeviceDeclaration {
@@ -145,5 +162,6 @@ export function userDeviceDeclaration(state: UserDeviceState, connectionId: null
     return mode === 'off' && owner === machine ? [profile] : []
   })
 
-  return { ...state.descriptor, connection_id: machine, mode: DEFAULT_USER_DEVICE_MODE, off_profiles: off.sort() }
+  // `always` on the wire: no consent card, the backend's own command approvals decide (an older backend reads it).
+  return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: off.sort() }
 }

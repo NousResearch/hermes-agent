@@ -185,6 +185,14 @@ class TestTelegramBotCommands:
 
 
 class TestSkillBundleGatewayCatalogs:
+    def test_telegram_menu_omits_bundle_shadowed_by_builtin_alias(self, monkeypatch):
+        monkeypatch.setattr("hermes_cli.commands_platforms._gateway_bundles", lambda: [
+            ("/reset", {"description": "My reset bundle"}), ("/snapshot", {"description": "Snapshot"}),
+            ("/research", {"description": "Research"})])
+        menu, _ = telegram_menu_commands(max_commands=1000)
+        assert ("research", "Research") in menu
+        assert not {"reset", "snapshot"}.intersection(dict(menu))
+
     def test_bundle_is_advertised_on_telegram_and_discord_with_precedence(self, tmp_path, monkeypatch):
         bundle_dir = tmp_path / "skill-bundles"
         bundle_dir.mkdir()

@@ -495,6 +495,16 @@ def mark_stop_requested(token: dict, pids, markers: dict | None = None) -> None:
     write(token, owner=identity())
 
 
+def mark_stop_prepared(token: dict, pid: int) -> None:
+    """Commit socket custody before dispatch. A timed-out RPC can still run on the gateway loop.
+
+    Unlike a marker, the pipe leaves no evidence on disk. Never send if this checkpoint failed.
+    This is after the Cancel gate, never during the read-only wait.
+    """
+    token["stop_prepared"] = sorted({*token.get("stop_prepared", []), str(pid)})
+    write(token, owner=identity())
+
+
 def mark_stop_sent(token: dict, pid) -> None:
     """Persist that *pid*'s stop request was issued (its planned-stop marker is on disk, or the
     POSIX pause records it just before its socket request): from here a live *pid* is draining and
@@ -570,6 +580,7 @@ def sync(token: dict) -> None:
         if token.get("resume_needed") or token.get("resume_deferred"):
             owed = {**token, "resume_needed": True}
             owed.pop("resume_deferred", None)
+            owed.pop("resume_deferred_keys", None)
             write(owed)
         else:
             discharge(token)
@@ -792,7 +803,7 @@ def record_pause(token: dict, adopted: dict | None, claims: list[Path]) -> dict:
     return token
 
 
-_CARRIED = ("pause_id", "baselines", "identities", "stop_requested", "stop_sent", "stopper_pid",
+_CARRIED = ("pause_id", "baselines", "identities", "stop_requested", "stop_prepared", "stop_sent", "stopper_pid",
             "stop_markers", "absorbed")
 
 
@@ -826,6 +837,25 @@ def _without(token: dict, pids: set[str]) -> dict:
     if "posix_units" in token:  # supervised POSIX entries (update_cmd_posix_pause) are judged like the rest
         token["posix_units"] = [u for u in token["posix_units"] or [] if str(u.get("pid")) not in pids]
     return token
+
+
+def retire_restored(adopted: dict, intended: dict, restored: set[int]) -> dict | None:
+    """Verified readiness settles the profile even if an earlier unverified launch changed PID.
+    For unmapped gateways only the exact incarnation proves which obligation was restored."""
+    identities = adopted.get("identities") or {}
+    done = {p for p in map(str, restored) if identities.get(p) and identities[p] == intended["identities"].get(p)}
+    done.update(str(old) for name, old in adopted.get("profiles", {}).items()
+                if intended["profiles"].get(name) in restored)
+    if not done:
+        return adopted
+    _without(adopted, done)
+    for key in ("identities", "stop_markers"):
+        if key in adopted:
+            adopted[key] = {p: v for p, v in adopted[key].items() if str(p) not in done}
+    for key in ("stop_requested", "stop_prepared", "stop_sent", "unmapped_pids"):
+        if key in adopted:
+            adopted[key] = [p for p in adopted[key] if str(p) not in done]
+    return adopted if _has_work(adopted) or adopted.get("unmapped") else None
 
 
 def _request_on_disk(token: dict, pid: str) -> bool | None:
@@ -887,7 +917,7 @@ def drop_never_stopped(token: dict) -> dict:
         return token
     asked, unknown = _asked(token)
     token["stop_sent"] = sorted(asked)
-    return _without(token, _live_pids(token) - asked - unknown)
+    return _without(token, _live_pids(token) - asked - unknown - set(token.get("stop_prepared") or []))
 
 
 def split_draining(token: dict) -> dict:
@@ -899,6 +929,12 @@ def split_draining(token: dict) -> dict:
     draining = {"profiles": {p: pid for p, pid in (token.get("profiles") or {}).items() if str(pid) in live},
                 "unmapped": [u for u in (token.get("unmapped") or []) if str(u.get("pid")) in live],
                 "posix_units": [u for u in (token.get("posix_units") or []) if str(u.get("pid")) in live]}
+    if token.get("stop_prepared"):
+        # _hand_back reunites the entries with the original token. A standalone merge of the
+        # draining subset also needs the birth and evidence, without promoting intent to sent.
+        draining["identities"] = {pid: token["identities"][pid] for pid in live}
+        for key in ("stop_requested", "stop_prepared", "stop_sent"):
+            draining[key] = sorted(live.intersection(token.get(key) or []))
     _without(token, live)
     if stopping := [u for u in token.get("posix_units") or [] if u.get("stop_unsettled") and _unit_stop_pending(u)]:
         draining["posix_units"] += stopping
@@ -937,6 +973,10 @@ def merge_into(token: dict | None, adopted: dict) -> dict:
             requested = sent = list(adopted.get("identities") or {})
         token["stop_requested"] = sorted({*map(str, token.get("stop_requested") or []), *map(str, requested)})
         token["stop_sent"] = sorted({*map(str, token.get("stop_sent") or []), *map(str, sent or [])})
+    if adopted.get("stop_prepared"):
+        prepared = {str(p) for p in adopted["stop_prepared"]
+                    if identities.get(str(p)) == (adopted.get("identities") or {}).get(str(p))}
+        token["stop_prepared"] = sorted({*token.get("stop_prepared", []), *prepared})
     cold = token.setdefault("cold_start_profiles", {})
     for name, generation in (adopted.get("cold_start_profiles") or {}).items():
         cold.setdefault(name, generation)
@@ -985,6 +1025,8 @@ def _resume_fenced(claim_path: Path, body: dict) -> None:
         draining = split_draining(token)
     _hold_backing_off(token, draining)
     attempted = _relaunch_keys(token)
+    token.pop("resume_deferred", None)
+    token.pop("resume_deferred_keys", None)
     token.update(resume_needed=True, recovery=True)
     try:
         if _has_work(token):
@@ -1011,10 +1053,20 @@ _RELAUNCH_RETRY_BASE_S = 60.0
 _RELAUNCH_RETRY_MAX_S = 3600.0
 
 
+def _unmapped_key(entry: dict) -> str:
+    return f"unmapped:{json.dumps([entry.get('pid'), entry.get('ct'), entry.get('home')], separators=(',', ':'))}"
+
+
+def _unit_key(entry: dict) -> str:
+    name = entry.get("unit") or entry.get("label")
+    scope = entry.get("scope") or entry.get("domain")
+    return f"unit:{json.dumps([scope, name, entry.get('pid'), entry.get('ct')], separators=(',', ':'))}"
+
+
 def _relaunch_keys(token: dict) -> set[str]:
     return ({f"profile:{name}" for name in token.get("profiles") or {}}
-            | {f"unmapped:{u.get('pid')}" for u in token.get("unmapped") or [] if u.get("argv")}
-            | {f"unit:{u.get('unit') or u.get('label')}" for u in token.get("posix_units") or []})
+            | {_unmapped_key(u) for u in token.get("unmapped") or [] if u.get("argv")}
+            | {_unit_key(u) for u in token.get("posix_units") or []})
 
 
 def _hold_backing_off(token: dict, held: dict) -> None:
@@ -1023,21 +1075,23 @@ def _hold_backing_off(token: dict, held: dict) -> None:
     now = time.time()
     waiting = {key for key, state in (token.get("relaunch_retry") or {}).items() if now < float(state.get("next_at") or 0)}
     held["profiles"].update({n: p for n, p in token["profiles"].items() if f"profile:{n}" in waiting})
-    held["unmapped"].extend(u for u in token["unmapped"] if u.get("argv") and f"unmapped:{u.get('pid')}" in waiting)
+    held["unmapped"].extend(u for u in token["unmapped"] if u.get("argv") and _unmapped_key(u) in waiting)
     token["profiles"] = {n: p for n, p in token["profiles"].items() if f"profile:{n}" not in waiting}
     token["unmapped"] = [u for u in token["unmapped"] if u not in held["unmapped"]]
     if units := token.get("posix_units"):
-        held["posix_units"].extend(u for u in units if f"unit:{u.get('unit') or u.get('label')}" in waiting)
+        held["posix_units"].extend(u for u in units if _unit_key(u) in waiting)
         token["posix_units"] = [u for u in units if u not in held["posix_units"]]
 
 
 def _back_off_unready(token: dict, attempted: set[str], held: dict) -> None:
     """Start or extend the backoff of each attempted entry the resume left owed (not ready, not
-    launched); forget it for one that came back. A tree-gate deferral attempted nothing."""
+    launched); forget it for one that came back. A whole-token deferral attempted nothing; a
+    per-entry deferral (``resume_deferred_keys``) skips only the deferred keys."""
     retry = dict(token.get("relaunch_retry") or {})
-    if not token.get("resume_deferred"):
+    deferred = token.get("resume_deferred_keys") if token.get("resume_deferred") else ()
+    if deferred is not None:
         unready = _relaunch_keys(token)
-        for key in attempted:
+        for key in attempted - set(deferred):
             if key not in unready:
                 retry.pop(key, None)
                 continue
@@ -1061,7 +1115,8 @@ def _hand_back(claim_path: Path, body: dict, token: dict, draining: dict) -> Non
                 or draining["unmapped"] or draining.get("posix_units"))
     with suppress(OSError), _mutex():
         if owed:
-            kept = {key: value for key, value in token.items() if key not in ("recovery", "resume_deferred")}
+            kept = {key: value for key, value in token.items()
+                    if key not in ("recovery", "resume_deferred", "resume_deferred_keys")}
             _atomic_write(claim_path, {**body, "token": {**kept, "resume_needed": True}, "claimer": UNOWNED})
         else:
             _retire(record_path(), [(claim_path, read(claim_path) or body)])

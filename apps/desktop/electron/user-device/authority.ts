@@ -1,9 +1,9 @@
 // Electron main's authority over "Execution on this computer": each agent's
 // mode, the grants it minted ({grant → agent, session, scope, expiry}) and the
 // commands it is running. Every `device.*` request the renderer relays is judged
-// here, for the agent the request came from — the renderer can ask for a grant
-// after the user consents, but only this module mints one and `exec` refuses
-// any grant it did not mint for that agent's chat.
+// here, for the agent the request came from: only this module mints a grant and
+// `exec` refuses any grant it did not mint for that agent's chat. Whether a
+// command may run at all is the backend's command approvals, as for any other.
 import crypto from 'node:crypto'
 
 import {
@@ -26,14 +26,15 @@ import {
   type UserDeviceAnswer,
   type UserDeviceAuthorizeAnswer,
   type UserDeviceMode,
+  type UserDeviceSetting,
   withAgentUserDeviceMode,
   withoutUserDeviceMachine
 } from '../../../shared/src/user-device'
 
 import type { DeviceExecSpec, RunningDeviceExec } from './executor'
 
-/** How long a grant lives: a once-grant covers one tool call, a session grant one working day. */
-export const GRANT_TTL_S: Record<DeviceGrantScope, number> = { once: 2 * 60, session: 12 * 60 * 60 }
+/** How long a grant lives: one chat's working day. */
+export const GRANT_TTL_S = 12 * 60 * 60
 
 const DEFAULT_TIMEOUT_S = 180
 const MAX_TIMEOUT_S = 24 * 60 * 60
@@ -59,7 +60,7 @@ interface Grant {
 
 export interface UserDeviceAuthorityDeps {
   deviceId: string
-  /** Agents whose mode is not the default, by userDeviceAgentKey. */
+  /** The agents the user answered for, by userDeviceAgentKey (any other has not been asked). */
   agents: Record<string, UserDeviceMode>
   /** The shell `exec` spawns; null when none is installed. */
   shell: () => null | string
@@ -92,7 +93,7 @@ export class UserDeviceAuthority {
     return { ...this.agentModes }
   }
 
-  modeFor(agent: UserDeviceAgent): UserDeviceMode {
+  modeFor(agent: UserDeviceAgent): UserDeviceSetting {
     return agentUserDeviceMode({ agents: this.agentModes }, agent)
   }
 
@@ -161,8 +162,15 @@ export class UserDeviceAuthority {
     return deviceId !== this.deps.deviceId
   }
 
-  /** Off: denied. Always: a session grant now. Ask: the renderer shows the consent card. */
-  authorize(params: DeviceAuthorizeRequestParams, agent: UserDeviceAgent): UserDeviceAuthorizeAnswer {
+  /**
+   * Off: denied. On: a session grant now; the backend's command approvals still gate each command. Not asked
+   * yet: a grant only when the user just allowed it (*consented*: the renderer's first-use card), else denied.
+   */
+  authorize(
+    params: DeviceAuthorizeRequestParams,
+    agent: UserDeviceAgent,
+    consented = false
+  ): UserDeviceAuthorizeAnswer {
     if (this.foreign(params.device_id)) {
       return notThis()
     }
@@ -173,25 +181,17 @@ export class UserDeviceAuthority {
       return { ok: true, result: { denied: true, reason: 'off' } }
     }
 
-    if (mode === 'always') {
-      return { ok: true, result: this.mint(agent, params.session_id, 'session') }
+    if (mode === 'unset' && !consented) {
+      return { ok: true, result: { denied: true, reason: 'not allowed yet' } }
     }
 
-    return { ok: true, result: { ask: true } }
+    return { ok: true, result: this.mint(agent, params.session_id) }
   }
 
-  /** The user allowed the consent card. Refused once the agent's setting is Off. */
-  grant(agent: UserDeviceAgent, sessionId: string, scope: DeviceGrantScope): UserDeviceAnswer<DeviceAuthorizeResult> {
-    if (this.modeFor(agent) === 'off') {
-      return refuse(TURNED_OFF)
-    }
-
-    return { ok: true, result: this.mint(agent, sessionId, scope) }
-  }
-
-  private mint(agent: UserDeviceAgent, sessionId: string, scope: DeviceGrantScope): DeviceAuthorizeResult {
+  private mint(agent: UserDeviceAgent, sessionId: string): DeviceAuthorizeResult {
     const grant = crypto.randomBytes(24).toString('base64url')
-    const ttl = GRANT_TTL_S[scope]
+    const scope: DeviceGrantScope = 'session'
+    const ttl = GRANT_TTL_S
 
     this.grants.set(grant, {
       agent: userDeviceAgentKey(agent),
@@ -227,6 +227,7 @@ export class UserDeviceAuthority {
       return notThis()
     }
 
+    // Not asked yet runs only on a grant minted on the user's Allow (an agent the backend did not name).
     if (this.modeFor(agent) === 'off') {
       return refuse(TURNED_OFF)
     }

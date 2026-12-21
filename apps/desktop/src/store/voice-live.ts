@@ -132,7 +132,7 @@ export function signInForLiveEngine(provider: string, scope?: ProfileScope): voi
       clearLiveGrants()
       // Credentials changed: a read already in flight answers for the old ones.
       writeEpoch += 1
-      void refreshVoiceLiveStatus(owner).catch(() => undefined)
+      void refreshAgentVoiceLiveStatus(owner).catch(() => undefined)
     }
   })
 }
@@ -232,6 +232,18 @@ async function writeVoiceConfig(key: string, value: string, owner?: null | Owner
   writeEpoch += 1
   // A prewarmed grant carries the old engine's persona/voice.
   clearLiveGrants()
+
+  return refreshAgentVoiceLiveStatus(owner)
+}
+
+/** Re-read `owner`'s status, and the ambient one when the active route is that same agent: an
+ *  ambient composer's action runs with its resolved owner, but the composer reads the ambient slot. */
+function refreshAgentVoiceLiveStatus(owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
+  const key = voiceLiveOwnerKey(owner)
+
+  if (key && key === backendScopeKey(activeGatewayConnectionId(), activeGatewayProfileKey())) {
+    void refreshVoiceLiveStatus().catch(() => undefined)
+  }
 
   return refreshVoiceLiveStatus(owner)
 }

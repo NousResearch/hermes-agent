@@ -75,13 +75,16 @@ def test_watch_switch_writes_main_hermes_and_status_lists_it(homes):
 
 
 def test_a_named_profile_is_refused_and_nothing_is_written(homes):
-    """Only main Hermes watches: the switch in a bot's profile is refused with one line."""
+    """Only main Hermes watches: the switch in a bot's profile is refused with one line, and that
+    profile's status says so up front, so the Desktop never offers a switch that cannot work."""
     launch, worker = homes
 
     answer = _call("awareness.watch.set", profile="worker", account="mcp:mailfeed", on=True)
 
     assert "error" in answer and "Only your main Hermes" in answer["error"]["message"], answer
     assert _watched(launch) == [] and _watched(worker) == []
+    assert _call("awareness.status", profile="worker")["result"]["watch_refusal"] == answer["error"]["message"]
+    assert _call("awareness.status")["result"]["watch_refusal"] == ""
 
 
 def test_an_unknown_app_is_refused_and_nothing_is_written(homes):

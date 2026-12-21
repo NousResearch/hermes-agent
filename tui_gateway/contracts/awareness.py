@@ -139,6 +139,8 @@ class AwarenessStatusResult(Result):
     people: list[AwarenessPerson] = Field(default_factory=list)  # read-only: who Hermes treats as important, and why
     # Stopped hosted watches the Portal has not confirmed removing (never shown as watching).
     stopping: list[AwarenessStopping] = Field(default_factory=list)
+    # Why this profile cannot turn a watch on (only main Hermes watches), "" when it can. Stopping always works.
+    watch_refusal: str = ""
 
 
 method(

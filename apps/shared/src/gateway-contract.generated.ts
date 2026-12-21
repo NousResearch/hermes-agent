@@ -48,6 +48,7 @@ export interface AwarenessStatusResult {
   sorted_by_model?: string
   people?: AwarenessPerson[]
   stopping?: AwarenessStopping[]
+  watch_refusal?: string
 }
 export interface AwarenessAccountStatus {
   key: string

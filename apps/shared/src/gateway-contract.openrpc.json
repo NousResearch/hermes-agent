@@ -7013,6 +7013,11 @@
             },
             "title": "Stopping",
             "type": "array"
+          },
+          "watch_refusal": {
+            "default": "",
+            "title": "Watch Refusal",
+            "type": "string"
           }
         },
         "required": [

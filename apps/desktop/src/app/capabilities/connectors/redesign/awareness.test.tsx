@@ -233,7 +233,8 @@ describe('Let Hermes watch this', () => {
     fireEvent.click(toggle)
 
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
-    expect(calls(request, 'awareness.watch.set')).toEqual([{ account: 'gmail@conn_1', on: false }])
+    // Exactly the grant this row shows: never another one that only shares its label.
+    expect(calls(request, 'awareness.watch.set')).toEqual([{ account: 'gmail@conn_1', exact: true, on: false }])
   })
 
   it('after a reconnect with a new id, never shows the new account as watched and asks for consent again', async () => {
@@ -930,5 +931,35 @@ describe('independent re-review (0eeef0cc)', () => {
     await screen.findByText(/not watching any account/)
     expect(screen.getByText('12')).toBeTruthy()
     expect(screen.queryByText(/sorted by/)).toBeNull()
+  })
+})
+
+describe('review round (#165938, profile scope)', () => {
+  it('in a profile that cannot watch, offers no switch to turn on, only the reason; stopping still works', async () => {
+    const refusal = 'Only your main Hermes (the default profile) watches accounts and reaches out; turn watching on there.'
+    const SECOND: ConnectorAccountRow = { ...ACCOUNT, alias: 'home', connection_id: 'conn_2', label: 'Gmail 2' }
+    const TWO = {
+      ...GMAIL,
+      ways: { ...GMAIL.ways, hosted: { ...GMAIL.ways.hosted!, accounts: [ACCOUNT, SECOND] } }
+    } as ConnectorCardModel
+    const legacy = entry({ app: 'gmail', key: 'gmail', label: 'gmail' })
+    const valid = entry({ app: 'gmail', connection_id: 'conn_1', key: 'gmail@conn_1', label: 'gmail/work' })
+    const request = serveAwareness([legacy, valid], { watch_refusal: refusal })
+
+    const { container } = renderWith(<Watch accounts={[ACCOUNT, SECOND]} card={TWO} />)
+
+    await waitFor(() => expect(container.querySelector('[data-slot="awareness-watch-refused"]')?.textContent).toBe(refusal))
+    // No switch that could only fail: the unwatched account has none; the watched one can be turned off.
+    expect(screen.queryByRole('switch', { name: 'Let Hermes watch home' })).toBeNull()
+    const on = screen.getByRole('switch', { name: 'Let Hermes watch work' })
+    expect(on.getAttribute('aria-checked')).toBe('true')
+    expect(within(container.querySelector('[data-awareness-grant="gmail"]') as HTMLElement).getByRole('button', {
+      name: 'Stop this watch'
+    })).toBeTruthy()
+
+    fireEvent.click(on)
+
+    await waitFor(() => expect(screen.queryByRole('switch', { name: 'Let Hermes watch work' })).toBeNull())
+    expect(calls(request, 'awareness.watch.set')).toEqual([{ account: 'gmail@conn_1', exact: true, on: false }])
   })
 })

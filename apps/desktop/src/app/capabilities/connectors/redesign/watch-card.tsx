@@ -108,10 +108,21 @@ export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }
     return null
   }
 
+  // A profile that cannot watch (only main Hermes does) offers no switch to turn on, only its reason;
+  // a watch that is on still shows, so it can be turned off, and every stop button stays.
+  const refusal = state.status.watch_refusal || ''
+  const shown = refusal ? targets.filter(target => watchedEntry(state.status, target) !== undefined) : targets
+
   const toggle = async (target: WatchTarget, on: boolean) => {
     setNotice(null)
     const entry = watchedEntry(state.status, target)
-    const outcome = await setWatching(profile, on || !entry ? watchOnSpelling(target) : entry.key, on)
+
+    // Off stops exactly the stored grant this row shows: by label, a bare legacy "gmail" would go with
+    // "gmail@conn_1" (both labelled "gmail"), withdrawing a consent the user never saw here.
+    const outcome =
+      on || !entry
+        ? await setWatching(profile, watchOnSpelling(target), on)
+        : await setWatching(profile, entry.key, false, { exact: true })
 
     // The row's own status line already says Watching / Off; only a refusal or a caveat adds words.
     setNotice(outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}`)
@@ -185,8 +196,16 @@ export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }
           </Button>
         </div>
       ))}
+      {refusal ? (
+        <p
+          className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)"
+          data-slot="awareness-watch-refused"
+        >
+          {refusal}
+        </p>
+      ) : null}
       <ul className="grid">
-        {targets.map(target => (
+        {shown.map(target => (
           <WatchRow
             appName={card.name}
             entry={watchedEntry(state.status, target)}

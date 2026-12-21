@@ -96,6 +96,8 @@ class AwarenessOverview:
     people: tuple[PersonOverview, ...] = ()  # read-only: who Hermes treats as important, and why
     # Stopped hosted watches the Portal has not confirmed removing (``awareness.push.pending_withdrawals``).
     stopping: tuple[StoppingOverview, ...] = ()
+    # MAIN_PROFILE_ONLY in a named profile (turning a watch on is refused there), else "".
+    watch_refusal: str = ""
 
 
 def _digest_job() -> Optional[dict[str, Any]]:
@@ -175,7 +177,7 @@ def _stopping() -> tuple[StoppingOverview, ...]:
 
 
 def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
-    from awareness.consent import watched_accounts
+    from awareness.consent import main_profile_refusal, watched_accounts
     from awareness.notices import open_watcher_incidents
     from awareness.settings import awareness_settings
     from awareness.status import status_report
@@ -210,4 +212,4 @@ def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
         triage_model=report.triage_model, triaged_by_model_today=report.triaged_by_model_today,
         sorted_by_model=report.sorted_by_model,
         people=tuple(PersonOverview(name=p.name, reason=p.reason, reasons=p.reasons, sent=p.sent) for p in report.people),
-        stopping=_stopping())
+        stopping=_stopping(), watch_refusal=main_profile_refusal() or "")
